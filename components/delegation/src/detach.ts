@@ -6,7 +6,7 @@
  */
 
 /**
- * Account-delegation plugin — authoritative teardown (detach) + mirror
+ * Account-delegation plugin: authoritative teardown (detach) + mirror
  * reconciliation.
  *
  * Every power a delegation grants lives in accesses stored ON the controlled
@@ -14,18 +14,19 @@
  * delegate PAT is the owner-equivalent token itself. Deleting them on B is the
  * AUTHORITATIVE teardown; the delegate's (A's) mirror grants nothing and is
  * advisory. This deliberately differs from the advisory-revoke model some peer
- * relationships use — a full-owner delegation must die authoritatively.
+ * relationships use: a full-owner delegation must die authoritatively.
  *
  * The security crux is the genuine-login gate (isGenuineLoginAccess): detach may
- * only be driven by a clean B login — a `type:'personal'` access carrying NO
+ * only be driven by a clean B login, a `type:'personal'` access carrying NO
  * forge-protected `clientData.delegation` marker. A delegate PAT is ALSO
  * `type:'personal'`, so the type check alone discriminates nothing; the ABSENCE
  * of the marker is what proves the token came from B's own login flow. The
  * marker is forge-protected on create AND update for every token class (the
  * plugin's forge hooks), so a clean personal token provably originated from a
  * genuine login. A control access (type `shared`) is rejected by the type check.
- * Consequence: no delegate can remove any delegation relationship — not a
- * co-delegate's, not its own.
+ * Consequence: no delegate token can detach any delegation relationship, not a
+ * co-delegate's, not its own. (A relationship ends from the delegate's side
+ * only when the delegate account is deleted: see releaseRelationship.)
  *
  * Pure module: all storage, the session destroy, and cross-core delivery arrive
  * via injected deps, so the whole teardown is unit-testable with fakes.
@@ -49,7 +50,7 @@ type DetachDeps = {
   /** Destroy a session by its id (the delegate PAT token IS the session id). */
   destroySession: (token: string) => Promise<void>;
   resolveTarget: (username: string) => Promise<TargetResolution>;
-  /** Reused for the pending-invite cancel path (admin-key system delivery). */
+  /** Reused for the pending-invite cancel path (the core-to-core system delivery of the invite). */
   deliverInvite: (target: TargetResolution, payload: InvitePayload) => Promise<PeerResult>;
   /** Best-effort A-notify for the active-teardown path (notify-marker channel). */
   notifyDetach: (notifyApiEndpoint: string, relId: string) => Promise<PeerResult>;
@@ -90,7 +91,7 @@ type GateAccessLike = {
  * True ONLY for a genuine B login: a `type:'personal'` access carrying no
  * `clientData.delegation` marker. A delegate PAT (also personal, but marked)
  * and a control access (shared) both return false. This is the whole detach
- * authorization rule — the marker's ABSENCE, not the personal type, is the
+ * authorization rule: the marker's ABSENCE, not the personal type, is the
  * discriminator, and the marker is forge-protected so its absence is provable.
  */
 function isGenuineLoginAccess (access: GateAccessLike): boolean {
@@ -106,17 +107,17 @@ function isGenuineLoginAccess (access: GateAccessLike): boolean {
 // ========================================================= B-side: detach
 
 /**
- * detachDelegate — authoritative removal of a delegation relationship, driven
+ * detachDelegate: authoritative removal of a delegation relationship, driven
  * by a genuine B login (the caller-side gate enforces isGenuineLoginAccess
  * before this runs). Two cases:
  *
  *   - PENDING INVITE → cancel: sweep the invite capability, delete the anchor,
- *     best-effort tell A to drop its mirror (admin-key system cancel — the
- *     notify marker does not exist yet at invite stage).
+ *     best-effort tell A to drop its mirror (a system cancel over the invite's
+ *     delivery: the notify marker does not exist yet at invite stage).
  *
- *   - ACTIVE → full teardown, ORDER-SENSITIVE so no live credential ever
- *     outlives the anchor: (1) destroy the delegate PAT's backing session AND
- *     delete the PAT access (both required — deleting the access does not kill
+ *   - ACTIVE (or stale) → full teardown, ORDER-SENSITIVE so no live credential
+ *     ever outlives the anchor: (1) destroy the delegate PAT's backing session
+ *     AND delete the PAT access (both required: deleting the access does not kill
  *     the session, and the session alone would let a re-issue resurrect the same
  *     token); (1b) delete every `delegated-child` access of the relationship
  *     (what the delegate granted on B, consent grants included); (1c)
@@ -128,7 +129,7 @@ function isGenuineLoginAccess (access: GateAccessLike): boolean {
  *     anchor; then (5) best-effort notify A via the notify-marker channel so A
  *     drops its mirror + notify access. If the notify is lost, A's mirror lingers
  *     until lazy reconciliation (a later getToken 401/403 flips it stale, or the
- *     user dismisses it) — there is NO background sweep.
+ *     user dismisses it); there is NO background sweep.
  *
  * The owner's review: `keepAccessIds` names the consent grants the delegate
  * gave that the owner keeps. Every id must be such a grant of THIS
@@ -209,7 +210,7 @@ async function teardownAnchor (deps: DetachDeps, params: {
     const capability = await store.findMarkerAccess(mall, params.bUserId, relId, C.CLIENTDATA_KIND.INVITE_CAPABILITY);
     if (capability != null) await store.deleteAccessById(mall, params.bUserId, capability.id);
     await store.deleteAnchor(mall, params.bUserId, anchor);
-    // Best-effort: tell A's core to drop the mirror (admin-key system cancel).
+    // Best-effort: tell A's core to drop the mirror (system cancel).
     try {
       const target = await deps.resolveTarget(delegateUsername);
       if (target.found) {
@@ -227,9 +228,10 @@ async function teardownAnchor (deps: DetachDeps, params: {
   // -------- active → authoritative teardown (order-sensitive) --------------
 
   // (1) delegate PAT: destroy the backing session AND delete the access. Both
-  // are required and both are best-effort-robust: the access delete is the
-  // authoritative kill (the token 401s at access lookup on the next request),
-  // the session destroy prevents a resurrected token from a later re-issue.
+  // are required. The access delete is the authoritative kill (the token 401s
+  // at access lookup on the next request) and a failure of it stops the
+  // teardown; the session destroy, best-effort, prevents a resurrected token
+  // from a later re-issue.
   const pat = await store.findMarkerAccess(mall, params.bUserId, relId, C.CLIENTDATA_KIND.DELEGATE_PAT);
   if (pat != null) {
     if (pat.token != null) {
@@ -280,7 +282,7 @@ async function teardownAnchor (deps: DetachDeps, params: {
     try { await deps.notifyConsentGrantsRevoked(params.bUserId, consentGrants); } catch (_e) { /* best-effort: the grants are already gone */ }
   }
 
-  // (2) control access — after this, issueToken authenticates nothing and can
+  // (2) control access: after this, issueToken authenticates nothing and can
   // mint no further PAT.
   const control = await store.findMarkerAccess(mall, params.bUserId, relId, C.CLIENTDATA_KIND.CONTROL);
   if (control != null) await store.deleteAccessById(mall, params.bUserId, control.id);
@@ -290,7 +292,7 @@ async function teardownAnchor (deps: DetachDeps, params: {
   const capability = await store.findMarkerAccess(mall, params.bUserId, relId, C.CLIENTDATA_KIND.INVITE_CAPABILITY);
   if (capability != null) await store.deleteAccessById(mall, params.bUserId, capability.id);
 
-  // (4) anchor — teardown is now complete + authoritative on B.
+  // (4) anchor: teardown is now complete + authoritative on B.
   await store.deleteAnchor(mall, params.bUserId, anchor);
 
   // (5) best-effort A-notify via the notify-marker channel. Swallowed on
@@ -303,7 +305,7 @@ async function teardownAnchor (deps: DetachDeps, params: {
 }
 
 /**
- * releaseRelationship — end ONE relationship, named by its relId, from the
+ * releaseRelationship: end ONE relationship, named by its relId, from the
  * delegate's side: the delegate account is being deleted. Runs on the
  * controlled account's core, either called directly (same core) or by the
  * delegate's core through the control access of that very relationship.
@@ -411,7 +413,7 @@ function isConsentGrant (access: AccessRow): boolean {
 // =================================================== A-side: detach notify
 
 /**
- * handleDetachNotify — runs on A's core, authenticated by the notify marker
+ * handleDetachNotify: runs on A's core, authenticated by the notify marker
  * access. Drops the mirror + the notify access for the relationship. Idempotent:
  * already gone → ok. Deletes regardless of the mirror's current status (it may
  * already have been flipped to `stale` by a prior getToken reconciliation).
@@ -431,7 +433,7 @@ async function handleDetachNotify (deps: NotifyDeps, params: {
 // ============================================ A-side: local stale dismissal
 
 /**
- * dismissControlledMirror — A locally removes a `stale` mirror row (lazy
+ * dismissControlledMirror: A locally removes a `stale` mirror row (lazy
  * reconciliation housekeeping, as in the list UI's Dismiss action). This is NOT a
  * detach: it removes no authority (all authority lives on B) and touches B not
  * at all. Only a `stale` mirror may be dismissed; an `invite`/`active` mirror is

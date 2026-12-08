@@ -5,8 +5,10 @@
  * Refer to LICENSE file
  */
 /**
- * Account-delegation plugin — public entry point. Re-exports namespace
- * constants, the typed error-id catalogue, and the guard-hook factories.
+ * Account-delegation plugin: public entry point. Re-exports the namespace
+ * constants, the typed error-id catalogue, the guard-hook factories, the
+ * record store and seal, and the handshake, token, teardown and
+ * account-creation orchestration.
  */
 
 import * as constants from './constants.ts';
@@ -46,8 +48,9 @@ export const {
   getToken,
 } = patMint;
 
-// Authoritative teardown (B-side), the genuine-login gate predicate, the
-// A-side detach-notify handler, and local stale-mirror dismissal.
+// Authoritative teardown (B-side) and its release on the delegate account's
+// deletion, the genuine-login gate predicate, the A-side detach-notify
+// handler, and local stale-mirror dismissal.
 export const {
   isGenuineLoginAccess,
   detachDelegate,

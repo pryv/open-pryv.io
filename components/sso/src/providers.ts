@@ -6,16 +6,17 @@
  */
 
 /**
- * Third-party sign-in — provider registry + discovery cache.
+ * Third-party sign-in: provider registry + discovery cache.
  *
  * Reads the operator's `sso:providers` allow-list into a typed registry and
  * lazily builds (and caches, per provider) an openid-client `Configuration`
  * from the IdP's discovery document. Discovery is a network fetch, so it is
- * memoised for `DISCOVERY_TTL_MS` (rotating keys are still picked up within the
- * window because openid-client re-fetches the JWKS on demand during token
- * validation).
+ * memoised for `DISCOVERY_TTL_MS`: a change to the IdP's endpoints is picked up
+ * at the next discovery after expiry. (Signing-key rotation does not matter
+ * here: the id_token signature is not checked in this flow, see the note in
+ * `getConfiguration`.)
  *
- * `allowInsecureRequests` is enabled ONLY for an `http:` issuer — which the
+ * `allowInsecureRequests` is enabled ONLY for an `http:` issuer, which the
  * boot validator (`checkSsoConfig`) forbids in real config, so it is reachable
  * only from tests pointing at the in-process fake IdP on `127.0.0.1`.
  */
@@ -32,7 +33,7 @@ export type ProviderDef = {
   label: string;
 };
 
-/** Public descriptor (id + label only) — safe to serve to a sign-in page. */
+/** Public descriptor (id + label only), safe to serve to a sign-in page. */
 export type ProviderPublic = { id: string; label: string };
 
 /** How long a discovered Configuration is reused before re-discovery. */
@@ -93,7 +94,7 @@ export function createRegistry (config: ConfigLike, nowMs: () => number = () => 
     // NOTE (security posture): the authorization-code flow receives the
     // id_token over a direct TLS + client-authenticated channel, so
     // openid-client (per OIDC Core §3.1.3.7) validates iss/aud/exp/nonce but
-    // NOT the JWS signature — token authenticity rests on the TLS server-cert
+    // NOT the JWS signature: token authenticity rests on the TLS server-cert
     // check + the client secret. `enableNonRepudiationChecks(configuration)`
     // would add signature validation as defense-in-depth; deferred (it forces
     // a JWKS fetch per validation with retry latency). Flagged for review.

@@ -26,8 +26,9 @@ const require = createRequire(import.meta.url);
  * tests asserting on `error.code`) keep working unmodified.
  *
  * Per-schema fresh ajv instance (Pryv schemas build fresh schema objects per
- * request — a shared registry would error with "reference resolves to more
+ * request: a shared registry would error with "reference resolves to more
  * than one schema" on the second compile of e.g. `accessesMethods.checkApp`).
+ * Compiled validators are cached per schema object (WeakMap), per validator.
  */
 
 const Ajv = require('ajv-draft-04');
@@ -91,7 +92,7 @@ function translateError (e: AjvError): ZSchemaError {
   // z-schema reported `required` errors with a trailing `/` and no field
   // name (e.g. `#/` for root-level missing-required), expecting the consumer
   // (`commonFunctions._addCustomMessage`) to fall back to `params[0]` for
-  // the paramId. Mirror that exactly — ajv's instancePath is always the
+  // the paramId. Mirror that exactly: ajv's instancePath is always the
   // parent's path, so just append a `/` for `required`.
   let path = '#' + (e.instancePath || '');
   if (e.keyword === 'required' && !path.endsWith('/')) {

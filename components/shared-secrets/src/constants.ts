@@ -6,7 +6,7 @@
  */
 
 /**
- * Shared secrets — reserved stream-id namespace and item shape.
+ * Shared secrets: reserved stream-id namespace and item shape.
  *
  * Stream-id model:
  *
@@ -14,14 +14,15 @@
  *     :_shared-secrets:<accessId>       one substream per creating access
  *
  * Items are ordinary events in the local store, distinguished only by this
- * prefix — the plugin owns a namespace, it is not a storage engine. Each item
+ * prefix: the plugin owns a namespace, it is not a storage engine. Each item
  * reuses standard event fields: `time` + `duration` carry the TTL (expiry is
- * exactly `now > time + duration`), `trashed` marks an item that has left the
- * `pending` status, and `modified` tracks the last transition.
+ * exactly `now > time + duration`; a missing or non-positive duration counts as
+ * expired), `trashed` marks an item that has left the `pending` status, and
+ * `modified` tracks the last transition.
  *
- * An access sees its own substream and nothing else, and the whole namespace is
- * kept out of wildcard queries — a shared secret only ever appears when its
- * stream is named explicitly.
+ * An app access sees its own substream and nothing else (a personal token sees
+ * them all), and the whole namespace is kept out of wildcard queries: a shared
+ * secret only ever appears when its stream is named explicitly.
  */
 
 /** Reserved root. */

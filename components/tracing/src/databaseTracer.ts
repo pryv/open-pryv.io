@@ -6,8 +6,8 @@
  */
 
 // No-op shim. Was a Jaeger-driven monkey-patcher of database method callbacks;
-// now a passthrough. Preserved as an export of components/tracing/ so callers
-// in storages/index.js and components/storage/src/index.js need no edits.
+// now does nothing. Kept as an export of components/tracing/ (`dataBaseTracer`)
+// for a future tracer; no caller imports it today.
 
 function databaseTracer () {}
 export { databaseTracer };

@@ -6,12 +6,12 @@
  */
 
 /**
- * Account-delegation plugin — data model (TypeScript types only).
+ * Account-delegation plugin: data model (TypeScript types only).
  *
- * These types describe the anchor (B-side, controlling account) and mirror
- * (A-side, controlled account) records plus the `clientData.delegation`
+ * These types describe the anchor (B-side, controlled account) and mirror
+ * (A-side, delegate account) records plus the `clientData.delegation`
  * payload the plugin stamps onto its managed accesses. They carry no runtime
- * behaviour — pure shape declarations shared across the plugin and its
+ * behaviour: pure shape declarations shared across the plugin and its
  * consumers.
  */
 
@@ -27,7 +27,7 @@ type DelegationStatus = 'invite' | 'active' | 'stale';
  */
 type DelegationOrigin = 'created' | 'attached';
 
-/** Reference to a delegate account (the account being controlled). */
+/** Reference to a delegate account (the account controlling another one). */
 type DelegateRef = {
   username: string;
   hostSlug: string;
@@ -42,15 +42,15 @@ type DelegateRef = {
   userId?: string;
 };
 
-/** Reference to a controlled account, from the controlled side's view. */
+/** Reference to a controlled account, as the delegate's mirror records it. */
 type ControlledRef = {
   username: string;
   hostSlug: string;
 };
 
 /**
- * B-side anchor content — stored on the controlling account. One anchor per
- * delegate the account controls. `notifyApiEndpoint` is a credential: stored
+ * B-side anchor content, stored on the controlled account. One anchor per
+ * delegate controlling the account. `notifyApiEndpoint` is a credential: stored
  * sealed (see recordSeal.ts), clear in this type.
  */
 type AnchorContent = {
@@ -75,8 +75,8 @@ type AnchorContent = {
 };
 
 /**
- * A-side mirror content — stored on the controlled account. One mirror per
- * account that controls this one. `capabilityUrl` and `controlApiEndpoint`
+ * A-side mirror content, stored on the delegate's account. One mirror per
+ * account this one controls. `capabilityUrl` and `controlApiEndpoint`
  * are credentials: stored sealed (see recordSeal.ts), clear in this type.
  */
 type MirrorContent = {

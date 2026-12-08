@@ -47,7 +47,8 @@ class Cache {
     this.cleanUpInProgress = false;
   }
 
-  // Removes all cached files that haven't been accessed since the given time.
+  // Removes the cached files not accessed in the last `maxAge` seconds (per
+  // their last-accessed xattr; a file without one is logged and kept).
   async cleanUp (): Promise<void> {
     if (this.cleanUpInProgress) {
       throw new Error('Clean-up is already in progress.');

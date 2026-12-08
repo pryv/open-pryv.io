@@ -6,7 +6,7 @@
  */
 
 /**
- * Shared secrets — item shape, validation and status transitions.
+ * Shared secrets: item shape, validation and status transitions.
  *
  * Kept free of storage and HTTP so the state machine can be exercised directly:
  * these are the rules that decide whether a secret is handed over or burned,
@@ -17,8 +17,8 @@ import * as C from './constants.ts';
 import { SIGNATURE_TYPES, isStorableHash } from './key.ts';
 
 export type OnConsumed = { message: string; returnUrl?: string };
-// `value` is required at creation, but dropped once the item leaves pending —
-// see applyTransition. A stored terminal item keeps only the type.
+// `value` is required at creation, but dropped once the item leaves pending
+// (see applyTransition). A stored terminal item keeps only the type.
 export type ItemSignature = { type: string; value?: string };
 
 export type StatusEntry = { status: string; time: number; info?: string };
@@ -52,7 +52,7 @@ const HTTP_URL_RE = /^https?:\/\/[^\s]+$/i;
 /**
  * Validate creation parameters. Returns null when they are acceptable.
  *
- * `ttl` is mandatory and has no default on purpose — a caller must decide how
+ * `ttl` is mandatory and has no default on purpose: a caller must decide how
  * long the secret may live. A non-positive ttl is refused rather than coerced,
  * since `duration: null` means "running" for an event and would make the secret
  * immortal.
@@ -75,7 +75,9 @@ export function validateCreate (params: CreateParams, limits: Limits): Invalid |
   }
   if (oc.returnUrl != null) {
     // Handed to unauthenticated consumers who are expected to follow it, so a
-    // javascript:/data:/file: scheme here would be an open-redirect vector.
+    // javascript:/data:/file: scheme here would run script or open local
+    // content in the consumer. Only the scheme is checked: any http(s) host
+    // passes.
     if (typeof oc.returnUrl !== 'string' || !HTTP_URL_RE.test(oc.returnUrl)) {
       return { id: 'shared-secret-invalid-return-url', message: 'onConsumed.returnUrl must be an http(s) URL.' };
     }
@@ -99,7 +101,7 @@ export function validateCreate (params: CreateParams, limits: Limits): Invalid |
   return null;
 }
 
-/** Byte length of the secret as persisted — serialized JSON, not character count. */
+/** Byte length of the secret as persisted: serialized JSON, not character count. */
 export function serializedSize (secret: unknown): number {
   return Buffer.byteLength(JSON.stringify(secret) ?? '', 'utf8');
 }
@@ -130,7 +132,7 @@ export function buildContent (params: {
  *
  * The clear secret is dropped at this point: once consumed or discarded it has
  * served its purpose, and keeping it only adds at-rest exposure in backups and
- * exports. The signature `value` goes with it — for a `secret`-type signature it
+ * exports. The signature `value` goes with it: for a `secret`-type signature it
  * is the user's passphrase in clear, same class of liability. Title, status,
  * history and the signature TYPE survive so the record stays auditable.
  */
@@ -151,7 +153,7 @@ export function applyTransition (content: ItemContent, params: {
   return next;
 }
 
-/** Only a pending item is retrievable — everything else is terminal. */
+/** Only a pending item is retrievable (and only before it expires); everything else is terminal. */
 export function isPending (content: ItemContent | null | undefined): boolean {
   return content?.status === C.STATUS_PENDING;
 }

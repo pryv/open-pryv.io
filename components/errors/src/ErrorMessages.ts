@@ -11,10 +11,7 @@ import { USERNAME_MIN_LENGTH, USERNAME_MAX_LENGTH } from 'api-server/src/schema/
  * Identifier constants for API errors' messages.
  */
 const ErrorMessages = {
-  /**
-   * Invitation token validation in the service-register
-   */
-  // ErrorIds.
+  // Overridden by the later InvalidInvitationToken entry (the last key wins).
   [ErrorIds.InvalidInvitationToken]: 'Invalid invitation',
   [ErrorIds.InvalidUsername]: 'Username should have between ' +
         USERNAME_MIN_LENGTH +

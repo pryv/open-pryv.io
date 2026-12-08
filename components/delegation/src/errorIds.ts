@@ -6,24 +6,22 @@
  */
 
 /**
- * Account-delegation plugin — typed error-id catalogue.
+ * Account-delegation plugin: typed error-id catalogue.
  *
  * Stable, kebab-case `error.id` strings the plugin emits via Pryv API error
  * responses. Clients can pattern-match on these strings to drive per-outcome
  * UX without parsing English `error.message`.
  *
  * Naming convention: `delegation-<subject>-<state>`. This set is the
- * authoritative catalogue — every new error.id the plugin introduces should
+ * authoritative catalogue: every new error.id the plugin introduces should
  * land here first and be referenced everywhere else via
- * `DelegationErrorIds.<NAME>`.
- *
- * Only the guard-hook ids are wired in the first phase; the remaining entries
- * are pre-enumerated so the catalogue stays stable as later phases (handshake
- * / PAT / detach / create) land.
+ * `DelegationErrorIds.<NAME>`. (Account creation also answers some
+ * registration ids as they are, e.g. `item-already-exists`, see
+ * createAccount.ts.)
  */
 
 const DelegationErrorIds = {
-  // --- Guard hooks (wired) ---
+  // --- Guard hooks ---
 
   // User code attempted to write under the `clientData.delegation` namespace
   // via the api-server accesses.create / accesses.update routes. That
@@ -33,10 +31,10 @@ const DelegationErrorIds = {
   // access, bypassing the handshake entirely. Reject up-front.
   CLIENTDATA_FORBIDDEN: 'delegation-clientdata-forbidden',
 
-  // Lifecycle protection: a delegation-marker access or event (one carrying
-  // `clientData.delegation`, or living in the `:_delegation:*` namespace) may
-  // not be deleted or updated via the generic accesses.* / events.* APIs by
-  // ANY token. The plugin owns these resources and manages their lifecycle
+  // Lifecycle protection: a plugin-owned marker access (one carrying a
+  // `clientData.delegation` marker other than `delegated-child`) or an event
+  // living in the `:_delegation:*` namespace may not be deleted or updated via
+  // the generic accesses.* / events.* APIs by ANY token. The plugin owns these resources and manages their lifecycle
   // itself; removing or mutating one out of band would silently break an
   // active delegation relationship.
   MANAGED_RESOURCE: 'delegation-managed-resource',
@@ -46,10 +44,11 @@ const DelegationErrorIds = {
   // user code may neither create, delete, nor write events into it.
   RESERVED_STREAM: 'delegation-reserved-stream',
 
-  // --- Handshake / lifecycle (pre-enumerated; not wired in this phase) ---
+  // --- Handshake / lifecycle ---
 
-  // The delegate/controlling username supplied for a delegation request does
-  // not resolve to a known account.
+  // The delegate username supplied for a delegation request (or the username
+  // of an account to create) is missing, or does not resolve to a known
+  // account.
   UNKNOWN_USERNAME: 'delegation-unknown-username',
   // An account may not delegate to (or be controlled by) itself.
   SELF_NOT_ALLOWED: 'delegation-self-not-allowed',
@@ -60,8 +59,9 @@ const DelegationErrorIds = {
   ALREADY_EXISTS: 'delegation-already-exists',
   // Delivery of a delegation message to the counterparty core failed.
   DELIVERY_FAILED: 'delegation-delivery-failed',
-  // The operation requires a genuine (freshly authenticated) login, not a
-  // long-lived token — e.g. accepting or detaching a delegation.
+  // The operation requires a direct login to the account (a personal token
+  // carrying no delegation marker), not a delegated session: detaching a
+  // delegate, cancelling an invite, changing the account's MFA.
   GENUINE_LOGIN_REQUIRED: 'delegation-genuine-login-required',
   // The referenced delegation relationship / resource was not found.
   NOT_FOUND: 'delegation-not-found',
@@ -81,7 +81,8 @@ const DelegationErrorIds = {
   // Creation of the delegate account / relationship failed.
   CREATION_FAILED: 'delegation-creation-failed',
   // The operation requires a personal token (provably present + authenticated
-  // user) but was attempted with an app / shared token.
+  // user) but was attempted with an app / shared token. Not emitted at
+  // present: those refusals answer the generic `forbidden`.
   PERSONAL_TOKEN_REQUIRED: 'delegation-personal-token-required',
   // A local mirror-dismissal (Dismiss) was attempted on a mirror that is not in
   // the `stale` state. Only a stale mirror is locally deletable housekeeping; a

@@ -13,11 +13,9 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const { getConfigSync } = require('@pryv/boiler');
 
-// Lazy memoized read: previously a module-top
-// `getConfigUnsafe(true).get(...)` capture which depended on the partial
-// boiler config being far enough along at module-load. All three readers
+// Lazy memoized read, not a module-load capture: all three readers
 // (ensurePreviewPath, getPreviewPath, removeAllPreviews) are called at
-// request/test time — post-init by lifecycle — so `getConfigSync()` is safe.
+// request/test time, after config init, so `getConfigSync()` is safe.
 let _previewsDirPath: string | undefined;
 function getPreviewsDirPath (): string {
   if (_previewsDirPath == null) {
@@ -26,13 +24,13 @@ function getPreviewsDirPath (): string {
   return _previewsDirPath as string;
 }
 
-/**
- * Ensures the preview path for the specific event exists.
- * Only support JPEG preview images (fixed size) at the moment.
- *
- */
 type UserLike = { id: string };
 
+/**
+ * Creates the event's previews directory if needed and returns the path of the
+ * file for `dimension` (`<dimension>.jpg`). Previews are JPEG only; dimension 0
+ * is the local copy of the source attachment, whatever its format.
+ */
 async function ensurePreviewPath (user: UserLike, eventId: string, dimension: string | number): Promise<string> {
   const dirPath = getEventPreviewsDir(user, eventId);
   await fsp.mkdir(dirPath, { recursive: true });

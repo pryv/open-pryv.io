@@ -151,7 +151,7 @@ export default async function (expressApp: ExpressApp, initContextMiddleware: un
       }
       // Prepare path
       // Query values arrive as strings; getPreviewSize's arithmetic coerces
-      // them numerically (legacy behavior — '0' stays truthy, unlike Number('0')).
+      // them numerically (legacy behavior: '0' stays truthy, unlike Number('0')).
       const targetSize = getPreviewSize(originalSize, {
         width: (req.query.width || req.query.w) as unknown as number,
         height: (req.query.height || req.query.h) as unknown as number

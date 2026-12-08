@@ -27,7 +27,8 @@ const ErrorIds = {
   InvalidEventType: 'invalid-event-type',
   InvalidItemId: 'invalid-item-id',
   /**
-   * Used for Socket.IO support.
+   * A method id the API does not know (batch calls and socket.io name the
+   * method). Answered with 404.
    */
   InvalidMethod: 'invalid-method',
   InvalidOperation: 'invalid-operation',
@@ -35,8 +36,9 @@ const ErrorIds = {
   InvalidRequestStructure: 'invalid-request-structure',
   ItemAlreadyExists: 'item-already-exists',
   /**
-   * Caller passed a stale `<base>:<serial>` composite id on
-   * `accesses.update` or `accesses.delete`. Refetch + retry.
+   * The caller named a version that is no longer the current one: a stale
+   * `<base>:<serial>` access id on `accesses.update` or `accesses.delete`, or
+   * a stale review digest or row of the OAuth administration. Refetch + retry.
    */
   StaleResource: 'stale-resource',
   MissingHeader: 'missing-header',
@@ -49,7 +51,8 @@ const ErrorIds = {
    */
   TooManyResults: 'too-many-results',
   /**
-   * Too many failed attempts against an account-level limiter; the caller
+   * An attempt limiter tripped (failed logins or codes, code or mail
+   * requests, lookups; per account, address, membership or code); the caller
    * must wait before retrying (see the Retry-After header when present).
    */
   TooManyAttempts: 'too-many-attempts',
@@ -64,13 +67,18 @@ const ErrorIds = {
    */
   MfaMethodInactive: 'mfa-method-inactive',
   /**
-   * A per-core resource ceiling is reached, so the request is refused rather
-   * than served (not a per-account limiter: see TooManyAttempts for that).
-   * The caller retries later, guided by the Retry-After header.
+   * A ceiling on work in progress or on a request rate is reached (calls or
+   * connections of an account or access, a per-process capacity such as the
+   * password-check slots, mails sent, requests from one address), so the
+   * request is refused rather than served. Attempt limiters answer
+   * TooManyAttempts instead. The caller retries later, guided by the
+   * Retry-After header.
    */
   TooManyRequests: 'too-many-requests',
   /**
-   * Request body / uploaded attachment exceeds the configured size limit.
+   * An uploaded attachment (or the multipart JSON part) exceeds the
+   * configured size limit (`uploads.maxSizeMb`), or an attached image has too
+   * many pixels to be previewed.
    */
   PayloadTooLarge: 'payload-too-large',
   /**
@@ -144,11 +152,13 @@ const ErrorIds = {
    */
   Gone: 'removed-method',
   /**
-   * Used for open source version
+   * A method turned off on this platform (a disabled feature); the message
+   * says which. Answered with 451.
    */
   unavailableMethod: 'unavailable-method',
   /**
-   * Invitation token validation in the service-register
+   * Registration validation codes (the `code` of the items of an
+   * invalid-parameters-format error) and keys of their texts in ErrorMessages.
    */
   InvalidInvitationToken: 'invitationToken-invalid',
   InvalidUsername: 'username-invalid',
@@ -159,7 +169,10 @@ const ErrorIds = {
   InvalidPassword: 'password-invalid',
   Invalidreferer: 'referer-invalid',
   /**
-   * Throw this error for methods that are valid only for pryv.io
+   * Keys of the texts of account-stream refusals in ErrorMessages: these
+   * refusals are answered as invalid-operation, so these ids are not sent.
+   * EmailRequired and PasswordRequired are registration validation codes, as
+   * above; MissingRequiredField keys a text only.
    */
   DeniedStreamAccess: 'denied-stream-access',
   TooHighAccessForSystemStreams: 'too-high-access-for-account-stream',

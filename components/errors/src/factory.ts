@@ -97,7 +97,7 @@ function fromDataStoreError (err: DataStoreErrorLike): APIErrorT | null {
 }
 
 /**
- * The full factory contract — one entry per error producer below.
+ * The full factory contract: one entry per error producer below.
  * Keeping the interface next to the assignments means a signature change
  * in either place is a compile error.
  */
@@ -150,7 +150,7 @@ interface ErrorFactory {
 
 /**
  * Helper "factory" methods for API errors (see error ids).
- * Populated by the assignments below — the cast is resolved by the time
+ * Populated by the assignments below: the cast is resolved by the time
  * the module finishes evaluating.
  */
 const factory: ErrorFactory = {} as ErrorFactory;
@@ -290,8 +290,10 @@ factory.tooManyResults = function (limit: number) {
 };
 
 /**
- * A per-account or per-connection capacity ceiling refused the call before it
- * ran (too many calls in progress, too many connections): retry later.
+ * A ceiling on work in progress or on a request rate refused the call before
+ * it ran (calls or connections of an account or access, audit summaries, mails
+ * sent, requests from one address, a few administration flows): retry later.
+ * Always 429 with `Retry-After` and `data.retryAfterSeconds` (1 by default).
  */
 factory.tooManyRequests = function (message: string, retryAfterSeconds = 1) {
   const err = new APIError(ErrorIds.TooManyRequests, message,
@@ -301,9 +303,11 @@ factory.tooManyRequests = function (message: string, retryAfterSeconds = 1) {
 };
 
 /**
- * Account-level attempt limiter tripped. Carries no count and no ceiling so a
- * caller learns nothing about how close it got; `Retry-After` (seconds) is set
- * when the remaining lock time is known, so a legitimate client can back off.
+ * An attempt limiter tripped (per account, address, membership or code: failed
+ * logins and codes, code and mail requests, lookups). Carries no count and no
+ * ceiling so a caller learns nothing about how close it got; `Retry-After`
+ * (seconds, rounded up) is set when a positive wait is known, so a legitimate
+ * client can back off.
  */
 factory.tooManyAttempts = function (retryAfterSeconds?: number, options?: { message?: string; data?: unknown }) {
   // The MFA wording is the default for back-compatibility; other throttled
@@ -478,8 +482,9 @@ factory.unavailableMethod = function (message?: string) {
 };
 
 /**
- * Check in service-register if email is used
- * The name is used in the service-core and service-register
+ * An invalid registration invitation token (400, `data.param`). No caller uses
+ * it: registration answers an invalid token as invalid-operation with the
+ * same text.
  **/
 factory.InvalidInvitationToken = () => {
   const opts = {

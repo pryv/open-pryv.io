@@ -7,18 +7,26 @@
 /**
  * Middleware factories for the account-delegation plugin's guard hooks.
  *
- * Each factory takes a `deps` object (errors factory) and returns an
- * api-server-shaped middleware: `(context, params, result, next) → void`.
+ * Each factory returns an api-server-shaped middleware:
+ * `(context, params, result, next) → void`; those that can refuse take a
+ * `deps` object (the errors factory).
  *
- * These are pure factories — no module-level side effects, no api-server
- * imports — so they can be unit-tested with fake deps. Wiring into the real
- * chain lives in api-server (methods/accesses.ts + methods/events.ts).
+ * These are pure factories (no module-level side effects, no api-server
+ * imports), so they can be unit-tested with fake deps. Wiring into the real
+ * chain lives in api-server (methods/accesses.ts, methods/events.ts and
+ * methods/streams.ts).
  *
- * Three protection families:
+ * Protection families:
  *   - FORGE PREVENTION: user code may not supply `clientData.delegation` on
  *     accesses.create / accesses.update.
- *   - LIFECYCLE PROTECTION: a delegation-marker access/event may not be
- *     deleted or updated via the generic APIs by ANY token.
+ *   - LINEAGE: a grant made with a delegation-derived access is stamped
+ *     `delegated-child`, and the consent triggers whose grant path records no
+ *     lineage are refused to such an access.
+ *   - INTERNAL READ PROTECTION: the `:_delegation:_internal` subtree is kept
+ *     out of events.get / events.getOne / streams.get answers.
+ *   - LIFECYCLE PROTECTION: a plugin-owned marker access, or an event in the
+ *     `:_delegation:*` namespace, may not be deleted or updated via the
+ *     generic APIs by ANY token.
  *   - NAMESPACE WRITE PROTECTION: the `:_delegation:*` stream namespace is
  *     plugin-owned; user code may not create/delete its streams nor write
  *     events into it.
@@ -51,7 +59,7 @@ type MethodContext = {
   newEvent?: EventLike;
   oldEvent?: EventLike;
   // events.getOne stages the resolved event here; the getOne guard reads its
-  // streamIds (the event carries more fields at runtime — only streamIds is read).
+  // streamIds (the event carries more fields at runtime; only streamIds is read).
   event?: EventLike;
 };
 // streams.get response node: the guard reads only id + children; runtime nodes
@@ -109,7 +117,7 @@ function streamIdsReferenceDelegation (streamIds: unknown): boolean {
 // ------------------------------------------------------------- FORGE PREVENTION
 
 /**
- * accesses.create hook — forge-prevention.
+ * accesses.create hook: forge-prevention.
  *
  * The `clientData.delegation` namespace is owned end-to-end by the plugin.
  * User code has no legitimate reason to populate it, and allowing it would let
@@ -131,8 +139,9 @@ function createAccessCreateForgePreventionHook (deps: Deps): Middleware {
 }
 
 /**
- * accesses.update hook — forge-prevention on the `params.update.clientData`
- * path. Pair of `createAccessCreateForgePreventionHook`.
+ * accesses.update hook: forge-prevention on the `params.update.clientData`
+ * path. Pair of `createAccessCreateForgePreventionHook`. Refuses values only:
+ * `delegation: null` passes (see `createAccessesUpdateMarkerPreserveHook`).
  */
 function createAccessUpdateForgePreventionHook (deps: Deps): Middleware {
   return function delegationAccessUpdateForgePreventionHook (context, params, result, next) {
@@ -159,7 +168,7 @@ function isDelegationDerivedAccess (access: AccessLike | null | undefined): bool
 }
 
 /**
- * events.create hook — refuse the consent triggers that create or widen a
+ * events.create hook: refuse the consent triggers that create or widen a
  * durable data grant (`gatedEventTypes`, supplied by the host) when written
  * with a delegation-derived access. Those grants are made outside
  * accesses.create; a trigger whose grant path does not record lineage would
@@ -223,7 +232,7 @@ function lineageOf (access: AccessLike | null | undefined): ChildLineage | null 
 }
 
 /**
- * accesses.create hook — lineage marker. An access created while
+ * accesses.create hook: lineage marker. An access created while
  * authenticated by a delegate PAT (or by an access such a PAT created) lives
  * on the controlled account but was granted by the delegate: stamp
  * `clientData.delegation = { kind: 'delegated-child', relId, delegate,
@@ -250,15 +259,15 @@ function createAccessCreateLineageHook (): Middleware {
 // ------------------------------------------------------- INTERNAL READ PROTECTION
 
 /**
- * events.get hook — defense-in-depth: strip every explicit `:_delegation:_internal:*`
+ * events.get hook, defense-in-depth: strip every explicit `:_delegation:_internal:*`
  * stream-id from a caller's `params.streams` before the query reaches the store.
  *
- * The internal subtree holds the plugin's private records — including the
+ * The internal subtree holds the plugin's private records, including the
  * A-side mirror, whose payload carries a control credential onto another
  * account. It is personal-visibility only and must never reach a client, so a
  * direct-target read must return nothing.
  *
- * MUST be wired AFTER `coerceStreamsParam` — that step normalises the wire
+ * MUST be wired AFTER `coerceStreamsParam`: that step normalises the wire
  * forms (a single-value `streams=<id>` arrives as a bare string, not an array)
  * into an array, so running before it would let a single-value internal query
  * slip past the array filter. Handles all post-coerce shapes: bare id strings,
@@ -291,7 +300,7 @@ function createEventsGetInternalGuardHook (): Middleware {
 }
 
 /**
- * events.getOne hook — defense-in-depth: if the fetched event lives in
+ * events.getOne hook, defense-in-depth: if the fetched event lives in
  * `:_delegation:_internal:*`, return 404 instead of leaking its existence.
  *
  * Wired AFTER the existing findEvent middleware (which loads `context.event`)
@@ -315,7 +324,7 @@ function createEventGetOneInternalGuardHook (deps: Deps): Middleware {
 }
 
 /**
- * streams.get hook — defense-in-depth: prune the `:_delegation:_internal`
+ * streams.get hook, defense-in-depth: prune the `:_delegation:_internal`
  * subtree from the response tree. The tree returned by findAccessibleStreams is
  * a forest of `{id, children}` nodes; we recursively drop any node whose id is
  * in the internal region.
@@ -345,12 +354,12 @@ function createStreamsGetInternalGuardHook (): Middleware {
 // ---------------------------------------------------------- LIFECYCLE PROTECTION
 
 /**
- * accesses.delete hook — reject deletion of a plugin-owned access.
+ * accesses.delete hook: reject deletion of a plugin-owned access.
  *
  * Wired AFTER the delete chain has resolved the targets: `params.accessToDelete`
  * (the primary target loaded by checkAccessForDeletion) and
  * `params.relatedAccessesToDelete` (cascade descendants). If any target carries
- * a plugin-owned `clientData.delegation` marker, reject — the plugin tears
+ * a plugin-owned `clientData.delegation` marker, reject: the plugin tears
  * those down itself during detach. A `delegated-child` access is revocable
  * like any access (by the account owner, the delegate, or the app itself).
  */
@@ -372,10 +381,10 @@ function createAccessesDeleteGuardHook (deps: Deps): Middleware {
 }
 
 /**
- * accesses.update hook — reject updating an access that carries a
+ * accesses.update hook: reject updating an access that carries a
  * plugin-owned `clientData.delegation` marker. The pre-image target is loaded
  * onto `params.targetAccess` by loadAccessForUpdate; this hook is wired
- * directly after it. A `delegated-child` access is updatable like any access
+ * after it. A `delegated-child` access is updatable like any access
  * (its marker is kept by `createAccessesUpdateMarkerPreserveHook`).
  */
 function createAccessesUpdateGuardHook (deps: Deps): Middleware {
@@ -391,7 +400,7 @@ function createAccessesUpdateGuardHook (deps: Deps): Middleware {
 }
 
 /**
- * accesses.update hook — keep a `delegated-child` marker across updates.
+ * accesses.update hook: keep a `delegated-child` marker across updates.
  * Storage merges an update's `clientData` one level deep and removes a key
  * sent as `null`, so `{ delegation: null }` (which the forge hook lets
  * through: it refuses values only) or a null `clientData` would drop the
@@ -423,7 +432,7 @@ function createAccessesUpdateMarkerPreserveHook (): Middleware {
 // ----------------------------------------------------- NAMESPACE WRITE PROTECTION
 
 /**
- * streams.create hook — reject creation of any `:_delegation:*` stream, and
+ * streams.create hook: reject creation of any `:_delegation:*` stream, and
  * of any stream under a `:_delegation:*` parent. Unlike the cross-account
  * messaging namespace there is NO user-creatable region: the whole namespace
  * is plugin-managed and auto-provisioned, and the plugin reads its records by
@@ -460,7 +469,7 @@ function reservedParentError (deps: Deps, parentId: string, streamId: unknown): 
 }
 
 /**
- * streams.update hook — a `:_delegation:*` stream cannot be trashed.
+ * streams.update hook: a `:_delegation:*` stream cannot be trashed.
  * `streams.update` takes `{ id, update: { trashed?, parentId?, ... } }`.
  * Trashing a reserved stream would break the delegation records on it like a
  * delete would, so `update.trashed === true` on a `:_delegation:*` stream is
@@ -486,7 +495,7 @@ function createStreamUpdateReservedRootHook (deps: Deps): Middleware {
 }
 
 /**
- * streams.delete hook — reserved-namespace immutability. Symmetric counterpart
+ * streams.delete hook: reserved-namespace immutability. Symmetric counterpart
  * to the create hook: even a personal token may not delete a `:_delegation:*`
  * stream.
  */
@@ -503,10 +512,10 @@ function createStreamDeleteReservedRootHook (deps: Deps): Middleware {
 }
 
 /**
- * events.create hook — reject writes into the delegation namespace. User code
+ * events.create hook: reject writes into the delegation namespace. User code
  * may not write an event that targets a `:_delegation:*` stream OR carries a
  * `delegation/*` type; the plugin writes the namespace via the data-access
- * layer in later phases.
+ * layer.
  */
 function createEventsWriteGuardHook (deps: Deps): Middleware {
   return function delegationEventsWriteGuard (context, params, result, next) {
@@ -526,9 +535,11 @@ function createEventsWriteGuardHook (deps: Deps): Middleware {
 }
 
 /**
- * events.delete hook — reject deletion of an event living in a `:_delegation:*`
- * stream. Wired alongside blockAccountEventDeletion, which reads the pre-image
- * from `context.oldEvent`.
+ * events.delete hook: reject deletion of an event living in a `:_delegation:*`
+ * stream. Wired after blockAccountEventDeletion; reads the pre-image from
+ * `context.oldEvent`. An event under `:_delegation:_internal` is already
+ * answered unknown by the delete prerequisites, so this refusal is reached
+ * for the rest of the namespace.
  */
 function createEventsDeleteGuardHook (deps: Deps): Middleware {
   return function delegationEventsDeleteGuard (context, params, result, next) {
@@ -544,9 +555,11 @@ function createEventsDeleteGuardHook (deps: Deps): Middleware {
 }
 
 /**
- * events.update hook — reject updating an event living in a `:_delegation:*`
+ * events.update hook: reject updating an event living in a `:_delegation:*`
  * stream. The pre-image is loaded onto `context.oldEvent` by
- * applyPrerequisitesForUpdate; this hook is wired directly after it.
+ * applyPrerequisitesForUpdate; this hook is wired after it. It judges the
+ * stored event only (`context.oldEvent`), not the streams or type the update
+ * sets.
  */
 function createEventsUpdateGuardHook (deps: Deps): Middleware {
   return function delegationEventsUpdateGuard (context, params, result, next) {

@@ -6,25 +6,27 @@
  */
 
 /**
- * `GET /auth/sso/:provider/callback` — finish a third-party sign-in.
+ * `GET /auth/sso/:provider/callback`: finish a third-party sign-in.
  *
  * Reads the state cookie and issues a clear before using it (best-effort with
  * a cooperating browser; genuine replay defence is the IdP's one-time `code` +
  * the cookie's 10-min TTL), verifies it, and runs openid-client's
- * `authorizationCodeGrant` — which validates the id_token `iss`, `aud`, `exp`,
+ * `authorizationCodeGrant`, which validates the id_token `iss`, `aud`, `exp`,
  * the `nonce`, the returned `state`, and completes the PKCE code exchange
  * server-side. (The id_token JWS SIGNATURE is NOT checked in the code flow: the
  * token arrives over the direct TLS + client-secret channel; see providers.ts
  * for the posture + the defense-in-depth option.) On success it extracts
  * `{ sub, email, email_verified }` and hands them to the injected `onIdentity`
- * seam (P2: a placeholder; later: account resolution + session mint). Every
- * failure mode collapses to ONE coarse error redirect — no oracle.
+ * seam (in the api-server: account resolution, session mint and hand-off),
+ * whose returned location it redirects to. An unknown provider is a flat 404;
+ * every other failure here collapses to ONE coarse error redirect (no oracle).
  *
- * When the start carried an `ssoReturn`, it is appended unchanged to the
- * fragment of whatever location we redirect to, on every outcome. It is read
- * from the cookie ONLY after that cookie's signature, TTL and provider binding
- * have verified, so a third party cannot inject a return context into an
- * in-flight sign-in; the callback never reads it from its own query.
+ * When the start carried an `ssoReturn`, it is appended (percent-encoded as one
+ * value) to the fragment of whatever location we redirect to, on every outcome
+ * reached after the cookie has verified. It is read from the cookie ONLY after
+ * that cookie's signature, TTL and provider binding have verified, so a third
+ * party cannot inject a return context into an in-flight sign-in; the callback
+ * never reads it from its own query.
  */
 
 import * as oidc from 'openid-client';
@@ -145,7 +147,7 @@ export function handleCallback (deps: CallbackDeps) {
       const result = await deps.onIdentity({ provider, sub: claims.sub, email, emailVerified });
       res.redirect(withReturn(result.location, returnState));
     } catch (err) {
-      // Log the error CLASS only — an openid-client error message can embed
+      // Log the error CLASS only: an openid-client error message can embed
       // attacker-supplied callback query params (error_description), which
       // could inject newlines / forge log lines.
       deps.logger?.warn(`[sso] callback failed for provider "${provider}": ${err instanceof Error ? err.name : 'error'}`);

@@ -5,7 +5,7 @@
  * Refer to LICENSE file
  */
 
-// Tracing component — currently a no-op shim. See Tracing.js for the rationale.
+// Tracing component: currently a no-op shim. See Tracing.ts for the rationale.
 // The exported API surface (DummyTracing, dataBaseTracer, getHookerTracer,
 // initRootSpan, tracingMiddleware) is preserved so a future tracer can replace
 // the implementations without touching consumers.

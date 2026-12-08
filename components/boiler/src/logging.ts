@@ -21,15 +21,15 @@ const debugModule = require('debug');
  *
  * Winston's stock File / DailyRotateFile transports buffer through an
  * async stream: entries still in that buffer are LOST when the process
- * ends via `process.exit()` — which is exactly what a mocha run does
+ * ends via `process.exit()`, which is exactly what a mocha run does
  * (`exit: true`). The consequence is a silent one: a server-side error
  * is logged, the process exits, and the line never reaches the disk, so
  * the failure looks causeless.
  *
  * A synchronous write cannot be lost that way. It costs an fs call per
- * entry, so this transport is meant for LOW-VOLUME levels (warn/error) —
- * keep the chatty levels on the async transport above. Enable via
- * `logs:fileSync:active`.
+ * entry, so this transport is meant for LOW-VOLUME levels (warn/error,
+ * `warn` by default): keep the chatty levels on the async `logs:file`
+ * transport. Enable via `logs:fileSync:active`.
  */
 class SyncFileTransport extends Transport {
   filePath: string;
@@ -84,15 +84,16 @@ type CustomLogger = {
   log (level: LogLevel, key: string, message: string, context: unknown): void;
 };
 type BoilerConfig = {
-  // Typing the config getter cascades to every config.get() call site —
+  // Typing the config getter cascades to every config.get() call site:
   // belongs to a dedicated config-typing pass, not here.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   get (key: string): any;
   has? (key: string): boolean;
 };
 
-// Set by init() before any getLogger() consumer runs — the `!` uses below
-// rely on that boot ordering.
+// Set by setGlobalName() (rootLogger) and initLoggerWithConfig() (winston),
+// both called by boiler init() before any getLogger() consumer runs: the `!`
+// uses below rely on that boot ordering.
 let winstonInstance: WinstonLogger | null = null;
 let rootLogger: Logger | null = null;
 let customLoggerInstance: CustomLogger | null = null;
@@ -100,10 +101,11 @@ let customLoggerInstance: CustomLogger | null = null;
 // ------ winston formating
 
 /**
- *
+ * Human-readable console format (`logs:console:format`).
  * @param options.color - set to true to have colors
- * @param options.time - set to true to for timestamp
- * @param options.align - set to true to allign logs items
+ * @param options.time - set to true for a timestamp
+ * @param options.align - set to true to align log items (the hard-coded
+ *   default sets `aligned`, which is not read here)
  */
 function generateFormat (options: { color?: boolean; time?: boolean; align?: boolean }) {
   const formats: unknown[] = [];
@@ -154,7 +156,7 @@ function generateFormat (options: { color?: boolean; time?: boolean; align?: boo
 /**
  * Structured console format: one JSON object per line, with `level`,
  * `name`, `pid` (and timestamp/message/context) as proper fields so
- * log-based alerting can query e.g. `WHERE level = 'error'` — the
+ * log-based alerting can query e.g. `WHERE level = 'error'`: the
  * human-readable text lines are unparseable for collectors.
  *
  * Activated via `logs:console:format:json: true` or `LOG_FORMAT=json`.
@@ -162,7 +164,7 @@ function generateFormat (options: { color?: boolean; time?: boolean; align?: boo
 function generateJsonFormat () {
   function printf (info: { timestamp?: string; level: string; message: string; [k: string | symbol]: unknown }) {
     const { timestamp, level, message } = info;
-    // globalLog always prefixes the logger name as `[a:b:c] ` — lift it
+    // globalLog always prefixes the logger name as `[a:b:c] `: lift it
     // back out into a proper field (names never contain `]`).
     let name: string | undefined;
     let msg = message;
@@ -269,7 +271,7 @@ function createFileTransports (config: BoilerConfig): unknown[] {
     }
   }
 
-  // sync file — a loss-proof trail for the levels you cannot afford to
+  // sync file: a loss-proof trail for the levels you cannot afford to
   // miss. Separate from `logs:file` above on purpose: that one keeps the
   // high-volume async stream, this one guarantees delivery even when the
   // process is killed with process.exit() before the stream drains.
@@ -293,8 +295,9 @@ function hasLogTarget (config: BoilerConfig): boolean {
 }
 
 /**
- * Config initialize Logger right after beeing loaded
- * This is done by config Only
+ * Set up the winston logger from the config: called by Config.initSync()
+ * once the synchronous scopes are loaded (before the async extras), and only
+ * once (a second call rejects).
  */
 async function initLoggerWithConfig (config: BoilerConfig) {
   if (winstonInstance) {
@@ -463,7 +466,7 @@ export { getLogger, setGlobalName, initLoggerWithConfig, inspectAndHide };
 // ----------------- Hide sensite data -------------------- //
 
 function inspectAndHide (o: unknown): unknown {
-  // Bypass values that don't survive JSON.parse(JSON.stringify()) — passing
+  // Bypass values that don't survive JSON.parse(JSON.stringify()): passing
   // them through would crash the logger (and the caller) on every log call.
   // - functions: JSON.stringify(fn) returns undefined, then JSON.parse
   //   throws. A marker stands for one: the function itself would be printed
@@ -585,7 +588,7 @@ function maskError (e: Error, depth: number): Error {
     if (SENSITIVE_KEYS.has(key.toLowerCase())) {
       out[key] = hiddenValue(key);
     } else {
-      // A getter that throws leaves the field out.
+      // A getter that throws gives `(not logged)` for that field.
       try { out[key] = maskNested(fields[key], depth); } catch { out[key] = '(not logged)'; }
     }
   }
@@ -597,8 +600,8 @@ function maskError (e: Error, depth: number): Error {
 }
 
 // A value held by an Error (a field, the cause); nested Errors are bounded.
-// An object that cannot be masked (circular, e.g. an HTTP client's request
-// with its headers) is left out rather than printed as is.
+// An object JSON cannot serialise (circular, e.g. an HTTP client's request
+// with its headers) is replaced by `(not logged)` rather than printed as is.
 function maskNested (value: unknown, depth: number): unknown {
   if (value instanceof Error) return depth < MAX_NESTED_ERRORS ? maskError(value, depth + 1) : '(not logged)';
   if (value !== null && typeof value === 'object') {
@@ -667,7 +670,9 @@ const SENSITIVE_KEYS = new Set(['password', 'passwordhash', 'newpassword', 'oldp
   'client_secret', 'clientsecret', 'code_verifier', 'cookie', 'set-cookie']);
 
 // `"<key>":"<value>"` (or `=`) inside a string, for the same keys as above in
-// any case: a JSON body or header dump logged as text.
+// any case (`-` and `_` interchangeable): a compact JSON body or header dump
+// logged as text. No whitespace is allowed around the separator, and only
+// quoted string values are matched.
 const SENSITIVE_PAIR_REGEXP = new RegExp('"(' + [...SENSITIVE_KEYS].map((k) => k.replace(/[-_]/g, '[-_]')).join('|') + ')"[:=]"([^"]*)"', 'gi');
 
 // The text of a log message, whatever was passed (String() as a template
@@ -677,7 +682,9 @@ function messageText (raw: unknown): string {
   try { return String(raw); } catch { return '[Unprintable message]'; }
 }
 
-// Hides sensitive values (auth tokens, passwords, credentials in URLs) in log messages
+// Hides sensitive values in log messages: `auth=` query values, quoted
+// credential pairs (SENSITIVE_PAIR_REGEXP) and URL user info. Non-strings are
+// returned as is.
 function hideSensitiveValues (msg: unknown) {
   if (typeof msg !== 'string') return msg;
   const tokenRegexp = /auth=([^&\s"']+)/g;

@@ -5,8 +5,9 @@
  * Refer to LICENSE file
  */
 
-// TCP-based pub/sub broker + client — zero external deps.
-// First process to call init() becomes the broker; others connect as clients.
+// TCP-based pub/sub broker + client, zero external deps (127.0.0.1 only).
+// The first process to bind the port becomes the broker; every process,
+// the broker included, also connects to it as a client.
 // Protocol: newline-delimited JSON over TCP.
 
 import type { Socket, Server } from 'node:net';
@@ -36,8 +37,10 @@ type TransportSubscription = { unsubscribe (): void; isConfirmed (): boolean };
 
 let testDeliverHook: DeliverHook | null = null;
 // Told when the broker connection drops and when it is back (subscriptions
-// re-sent): messages published in between are lost, so local state built on
-// them (e.g. caches) must not be trusted across the gap.
+// re-sent), and when the broker stops and resumes answering pings (see the
+// heartbeat below): messages other processes published in between are lost,
+// so local state built on them (e.g. caches) must not be trusted across the
+// gap. 'disconnected' can be told again at every failed reconnect attempt.
 type ConnectionState = 'disconnected' | 'reconnected';
 const connectionStateListeners = new Set<(state: ConnectionState) => void>();
 let client: TcpClient | null = null;
@@ -69,7 +72,7 @@ let pingSentAt: number | null = null;
 let brokerStalled = false;
 
 // ──────────────────────────────────────────────────────────────────────
-// TcpBroker — net.createServer, tracks clients + subscriptions
+// TcpBroker: net.createServer, tracks clients + subscriptions
 // ──────────────────────────────────────────────────────────────────────
 
 class TcpBroker {
@@ -198,7 +201,7 @@ class TcpBroker {
 }
 
 // ──────────────────────────────────────────────────────────────────────
-// TcpClient — net.createConnection, newline-delimited JSON
+// TcpClient: net.createConnection, newline-delimited JSON
 // ──────────────────────────────────────────────────────────────────────
 
 class TcpClient {
@@ -211,8 +214,10 @@ class TcpClient {
   // broker echoes it in `subok`, so an answer to an earlier one confirms nothing.
   subGenerations: Map<Scope, number>;
   nextSubSeq: number;
-  // Publications made while disconnected, sent once the connection is back: a
-  // bust published then must still reach the processes that cached its data.
+  // Publications made while the socket is closed, sent once the connection is
+  // back (the newest MAX_OUTBOX): a bust published then must still reach the
+  // processes that cached its data. One made while a connect attempt is in
+  // flight is written to that socket instead.
   outbox: WireMessage[];
   _buffer: string;
   _welcomeResolve: ((value?: unknown) => void) | null;
@@ -259,7 +264,7 @@ class TcpClient {
     });
   }
 
-  // Re-send a 'sub' for every scope we still hold — called after a reconnect so a
+  // Re-send a 'sub' for every scope we still hold, called after a reconnect so a
   // fresh broker learns our subscriptions again (localSubs persisted across the drop).
   resubscribe () {
     for (const scope of this.localSubs.keys()) {
@@ -353,16 +358,17 @@ async function getPort (): Promise<number> {
 }
 
 async function init () {
-  // `client` is set for the process lifetime after the first _doInit (even while a
-  // reconnect is in flight), so this short-circuit no longer strands a resolved
-  // initPromise on a failed startup connect — the client self-heals in background.
+  // `client` is set for the process lifetime once the first _doInit read the
+  // port (even while a reconnect is in flight): later calls return at once,
+  // connected or not, and a failed startup connect is retried in the
+  // background. Only the calls made before that wait for the first connect.
   if (client != null) return;
   if (initPromise != null) return initPromise;
   initPromise = _doInit();
   return initPromise;
 }
 
-// Elect a broker (idempotent — only listens if we aren't already a live broker),
+// Elect a broker (idempotent: only listens if we aren't already a live broker),
 // then (re)connect the client. Shared by first init and every reconnect attempt,
 // so a survivor can take over the freed port when the elected broker dies.
 async function _electBrokerAndConnect (port: number): Promise<void> {
@@ -555,8 +561,9 @@ const FLUSH_POLL_MS = 10;
  * one connection's messages in order, so its answer to a subscription sent after
  * them means they were routed. 'alone': this process is the broker and no other
  * process is connected (nobody to tell). 'unreachable': not connected to a
- * broker now (the connection is made when the process starts publishing or
- * subscribing, so it is not waited for), or no answer in time.
+ * broker when checked, or no answer in time. The first connect is waited for
+ * (within `timeoutMs`) only while init() has not yet set the client; a
+ * connect or reconnection already under way is not.
  */
 async function flushPublished (timeoutMs: number): Promise<FlushOutcome> {
   const deadline = Date.now() + timeoutMs;

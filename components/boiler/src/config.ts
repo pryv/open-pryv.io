@@ -15,23 +15,25 @@ const require = createRequire(import.meta.url);
  * .0b 'platform-store' -> empty at start; filled from the platform store's
  *                       platform-wide rows once the storages are ready
  *                       (business/src/platformConfig), replaced on each change
- * .1 'override-file' -> Loaded at from override-config.yml (if present;
+ * .1 'override-file' -> Loaded from override-config.yml (if present;
  *                       skipped when `options.skipOverrideConfig: true`,
  *                       which the test harness sets so a developer's
- *                       local override-config.yml — gitignored, used by
- *                       NODE_ENV=development — does not bleed into test
+ *                       local override-config.yml (gitignored, used by
+ *                       NODE_ENV=development) does not bleed into test
  *                       expectations)
  * .1b 'bootstrap-file' -> Loaded from bootstrap-config.yml (if present; same
  *                       skip rule): written by `bin/master.js --bootstrap`
  *                       when a core joins a cluster; the operator's
  *                       override-config.yml wins over it
- * .2 'test' -> empty, used by test to override any other config parameter
+ * .2 'test' -> empty, used by test to override the scopes below it (not
+ *              'memory', 'platform-store' nor the override / bootstrap files)
  * .3 'argv' -> Loaded from arguments
  * .4 'env' -> Loaded from environement variables
- * .5 'base' -> Loaded from ${process.env.NODE_ENV}-config.yml (if present) or --config parameter
+ * .5 'base' -> Loaded from the --config parameter if set, else from
+ *              ${baseConfigDir}/${NODE_ENV}-config.yml (if present)
  * .6 and next -> Loaded from extras
  * .end
- *  . 'default-file' -> Loaded from ${baseDir}/default-config.yml
+ *  . 'default-file' -> Loaded from ${baseConfigDir}/default-config.yml
  *  . 'defaults' -> Hard coded defaults for logger
  */
 
@@ -57,7 +59,7 @@ const defaults = {
         time: true,
         aligned: true,
         // emit one JSON object per line ({timestamp, level, name, pid,
-        // message, context}) instead of human-readable text — for
+        // message, context}) instead of human-readable text, for
         // log-based alerting / collectors. Overridable per-run with
         // LOG_FORMAT=json.
         json: false
@@ -151,12 +153,13 @@ class Config {
     // 0b. platform-wide values held in the platform store: booked empty here,
     // filled (and later replaced) with `replaceScopeConfig(PLATFORM_STORE_SCOPE, ...)`
     // once the storages are ready. Above every file, the environment and the
-    // test scope: a row of the store wins wherever the local value comes from.
+    // test scope: a row of the store wins over any local value except one set
+    // with config.set() ('memory').
     store.use(PLATFORM_STORE_SCOPE, { type: 'literal', store: {} });
 
-    // 1. eventual override-config.yml — skipped when the test harness
-    // requests it (via `skipOverrideConfig: true`) so a developer's
-    // local override-config.yml doesn't poison test expectations.
+    // 1. eventual override-config.yml, then bootstrap-config.yml: both skipped
+    // when the test harness requests it (via `skipOverrideConfig: true`) so a
+    // developer's local override-config.yml doesn't poison test expectations.
     if (options.skipOverrideConfig !== true) {
       loadFile('override-file', path.resolve(baseConfigDir, 'override-config.yml'));
       loadFile('bootstrap-file', path.resolve(baseConfigDir, 'bootstrap-config.yml'));
@@ -164,14 +167,14 @@ class Config {
       logger.debug('Skipping override-config.yml (skipOverrideConfig: true)');
     }
 
-    // 2. put a 'test' store up in the list that could be overwitten afterward and override other options
-    // override 'test' store with store.add('test', {type: 'literal', store: {....}});
+    // 2. put a 'test' store in the list, replaced afterward to override the scopes below it
+    // (replaced with injectTestConfig(), i.e. store.add('test', {type: 'literal', store: {....}}))
     store.use('test', { type: 'literal', store: {} });
 
     // get config from arguments and env variables
     // memory must come first for config.set() to work without loading config files
-    // 3. `process.env`
-    // 4. `process.argv`
+    // 3. `process.argv`
+    // 4. `process.env` (`__` separates nested keys)
     store.argv({ parseValues: true }).env({ parseValues: true, separator: '__' });
 
     // 5. Values in `${NODE_ENV}-config.yml` or from --config parameter
@@ -223,7 +226,7 @@ class Config {
       }
     }
 
-    // .end-1 load default and custom config from configs/default-config.json
+    // .end-1 load ${baseConfigDir}/default-config.yml
     loadFile('default-file', path.resolve(baseConfigDir, 'default-config.yml'));
 
     // .end load hard coded defaults
@@ -323,7 +326,7 @@ class Config {
   }
 
   /**
-   * Return true if key as value
+   * Return true if key has a value in any scope
    */
   has (key: string) {
     if (!this.store) { throw (new Error('Config not yet initialized')); }
@@ -353,7 +356,9 @@ class Config {
   }
 
   /**
-   * Retreive value and store info that applies
+   * The highest-priority scope that defines `key`, with that scope's own value
+   * (a copy, not merged with lower scopes as get() does) and a description of
+   * its store; null when no scope defines it.
    * @param [skipScope] - a scope left out (e.g. the platform-store one)
    */
   getScopeAndValue (key: string, skipScope?: string): { value: unknown; scope: string; info: string } | null {
@@ -388,17 +393,19 @@ class Config {
   }
 
   /**
-   * Inject Test Config and override any other option
-   * @param configObject;
+   * Replace the 'test' scope: overrides argv, env, the base and extra files and
+   * the defaults, not 'memory', 'platform-store' nor the override / bootstrap files
+   * @param configObject - the whole new content of the scope
    */
   injectTestConfig (configObject: Record<string, unknown>) {
     this.replaceScopeConfig('test', configObject);
   }
 
   /**
-   * Replace a scope config set
-   * @param scope;
-   * @param configObject;
+   * Replace the content of a scope, keeping its rank; a scope not yet in the
+   * chain is added at the end (lowest priority)
+   * @param scope - scope name
+   * @param configObject - the whole new content of the scope
    */
   replaceScopeConfig (scope: string, configObject: Record<string, unknown>) {
     if (!this.store) { throw (new Error('Config not yet initialized')); }
@@ -510,14 +517,15 @@ function stripFileProtocol (filePath: string) {
 /**
  * @typedef ConfigPlugin
  * @property {Object} plugin
- * @property {Function} plugin.load - a function that takes the "nconf store" as argument and returns the "name" of the plugin
+ * @property {Function} plugin.load - a function that takes the Config instance as argument and returns the "name" of the plugin
  */
 
 /**
  * @typedef ConfigData
  * @property {string} scope - scope for nconf hierachical load
- * @property {string} [key] - (optional) key to load result of url. If null loaded at root of the config
+ * @property {string} [key] - (optional) key to load the data under. If absent loaded at root of the config
  * @property {object} data - the data to load
+ */
 
 /**
  * @typedef ConfigRemoteURL
@@ -528,6 +536,6 @@ function stripFileProtocol (filePath: string) {
 /**
  * @typedef ConfigRemoteURLFromKey
  * @property {string} scope - scope for nconf hierachical load
- * @property {string} [key] - (optional) key to load result of url. If null override
- * @property {string} urlFromKey - retrieve url from config matching this key
+ * @property {string} [key] - (optional) key to load result of url. If absent loaded at root of the config
+ * @property {string} urlFromKey - retrieve url from config matching this key (nothing loaded when that key is unset)
  */
