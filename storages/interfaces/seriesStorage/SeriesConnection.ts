@@ -19,6 +19,9 @@ export type SeriesPoint = {
   [k: string]: unknown;
 };
 
+/** The namespace (one per user, the "database") a call targets. */
+export type SeriesNamespaceOptions = { database: string };
+
 export interface SeriesConnection {
   createDatabase (name: string): Promise<void> | void;
   dropDatabase (name: string): Promise<void> | void;
@@ -30,10 +33,14 @@ export interface SeriesConnection {
    * `conformance/SeriesConnection.test.js`.
    */
   renameDatabase (from: string, to: string): Promise<void> | void;
-  writeMeasurement (measurement: string, points: SeriesPoint[]): Promise<void> | void;
-  dropMeasurement (measurement: string): Promise<void> | void;
-  writePoints (points: SeriesPoint[]): Promise<void> | void;
-  query (q: string | object): Promise<unknown> | unknown;
+  /** Write `points` of one measurement into the namespace `options.database`. */
+  writeMeasurement (measurement: string, points: SeriesPoint[], options: SeriesNamespaceOptions): Promise<void> | void;
+  /** Remove one measurement of the namespace `dbName`. */
+  dropMeasurement (measurement: string, dbName: string): Promise<void> | void;
+  /** Write points, each naming its measurement, into the namespace `options.database`. */
+  writePoints (points: SeriesPoint[], options: SeriesNamespaceOptions): Promise<void> | void;
+  /** Run an InfluxQL statement (the subset every engine reads) against the namespace `options.database`. */
+  query (q: string, options: SeriesNamespaceOptions): Promise<unknown> | unknown;
   getDatabases (): Promise<string[]> | string[];
 }
 
