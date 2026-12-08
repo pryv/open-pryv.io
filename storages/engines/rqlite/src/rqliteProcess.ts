@@ -154,8 +154,16 @@ function buildArgs (opts: RqliteOpts): string[] {
       '-disco-config', JSON.stringify({ name: discoName, port: raftPort })
     );
     // rqlited requires -bootstrap-expect together with -disco-mode for
-    // VOTING nodes. 1 lets the first core come up alone; subsequent cores
-    // find it via the DNS record and join. Once the cluster is formed,
+    // VOTING nodes. 1 lets the first core come up alone. A later voting core
+    // starting from an empty data dir (rqlite 10 bootstrapper) first tries to
+    // join the addresses the DNS record lists, and joins the cluster when that
+    // succeeds. When the join fails (the cluster's nodes unreachable, or the
+    // record listing only the new core), it notifies the listed addresses, its
+    // own included, and with an expected count of 1 one notification is
+    // enough: it bootstraps a separate one-node cluster. So a voting core is
+    // added only while the existing cluster is reachable through the record;
+    // two empty voting cores started together form two clusters. New cores
+    // normally join as non-voters (`-raft-non-voter` above). Once a node holds Raft state,
     // -bootstrap-expect is ignored on restarts (raft log wins).
     // A non-voter must NOT get -bootstrap-expect: read-only nodes cannot
     // bootstrap a cluster, and rqlited terminates with an error if it sees
