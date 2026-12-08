@@ -170,6 +170,15 @@
   enforces. Test `[WHUQ1]`.
 - Backup writer: a user id or attachment id that is not one path segment is refused instead of being
   joined to its directory (hardening; ids come from the core's own storage). Test `[BKWP1]`.
+- Account storage, store key-values: `_exportAll` gives each value as itself on both engines
+  (SQLite gave its stored JSON text) with `storeKeyValuesFormat: 2` (`STORE_KEY_VALUES_FORMAT`);
+  `_importAll` takes values on both engines and stores their JSON (SQLite stored a string as
+  is), a null value being no entry. `storeKeyValuesAsValues(data, sourceEngine)`
+  (`interfaces/baseStorage/UserAccountStorage.ts`) turns an export without the marker into that
+  form: from any source but PostgreSQL its string values are JSON text, parsed. The restore
+  applies it with the manifest's `config.engine` (`_importUser` / `_writeUserData` take the source
+  engine). A caller of `_importAll` holding an earlier SQLite export must convert it the same way.
+  Tests `[UAKV1]` to `[UAKV3]`, `[BKKV1]` to `[BKKV3]`.
 
 ### Fixes: access-scope matching by base id, one usable-core-url check
 

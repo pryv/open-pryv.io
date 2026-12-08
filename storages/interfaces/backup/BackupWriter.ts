@@ -43,7 +43,11 @@ export interface UserBackupWriter {
   /** Write HF series data: the series engine's exported measurements (one JSONL file). */
   writeSeries (items: AsyncIterable<unknown> | unknown[]): Promise<void>;
   writeAttachment (eventId: string, fileId: string, readStream: Readable): Promise<void>;
-  /** Account data as returned by UserAccountStorage.exportAll(). */
+  /**
+   * Account data as returned by `UserAccountStorage._exportAll()`: store
+   * key-values as values, marked by `storeKeyValuesFormat` (the same form
+   * on every engine, so a backup restores on the other engine).
+   */
   writeAccountData (data: unknown): Promise<void>;
   /**
    * The account's external ids, `{ namespace, blindedValue, claimedAt }` each

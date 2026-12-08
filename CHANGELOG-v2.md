@@ -204,6 +204,13 @@ Operators: these settings can be changed once for the whole platform, from the p
   fixed namespace (user cores, core infos, invitations, DNS records, certificates, observability
   values, mail templates, an account's field rows, and the counter and access-state sweeps). Tests
   `[KPFX1]` to `[KPFX5]`.
+- Backup and restore across storage engines: the key-values data stores keep per account are
+  restored as they were. A SQLite backup restored on PostgreSQL turned an object value into a
+  string, and a PostgreSQL backup restored on SQLite left values that could not be read. The
+  account data of a backup now holds each value as itself on both engines (marked
+  `storeKeyValuesFormat: 2` in the account file); backups written before are still read right
+  (their engine is the manifest's `config.engine`). Tests `[UAKV1]` to `[UAKV3]`, `[BKKV1]` to
+  `[BKKV3]`.
 - Filesystem file engine: deleting an attachment whose file is missing on disk now succeeds and
   removes it from the event, as on the s3 and PostgreSQL file engines. Test `[EFRM1]`.
 - `decrypt-backup.mjs` (shipped in encrypted backups): an incremental run whose `encryption.json` is

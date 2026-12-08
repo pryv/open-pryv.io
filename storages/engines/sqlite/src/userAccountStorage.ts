@@ -24,6 +24,7 @@ const timestamp = require('unix-timestamp');
 const { _internals } = require('./_internals.ts');
 const concurrentSafeWrite = require('./concurrentSafeWrite.ts');
 const encryption = require('utils').encryption;
+const { STORE_KEY_VALUES_FORMAT } = require('../../../interfaces/baseStorage/UserAccountStorage.ts');
 
 /** Same-instant writes of one account field placed after each other, at most. */
 const MAX_SAME_TIME_RETRIES = 10;
@@ -317,13 +318,23 @@ async function clearHistory (userId: string): Promise<void> {
 
 // MIGRATION METHODS
 
-async function _exportAll (userId: string): Promise<{ passwords: Array<{ hash: string; time: number; createdBy: string }>, storeKeyValues: Array<{ storeId: string; key: string; value: string }>, accountFields: Array<{ field: string; value: unknown; time: number; createdBy: string }> }> {
+/**
+ * Store key-values are exported as values (format `STORE_KEY_VALUES_FORMAT`,
+ * as on PostgreSQL), not as their stored JSON text. A stored text that does
+ * not parse (written raw by an earlier import; `get` cannot read it either)
+ * is exported as that string.
+ */
+async function _exportAll (userId: string): Promise<{ storeKeyValuesFormat: number, passwords: Array<{ hash: string; time: number; createdBy: string }>, storeKeyValues: Array<{ storeId: string; key: string; value: unknown }>, accountFields: Array<{ field: string; value: unknown; time: number; createdBy: string }> }> {
   const passwords = await _getPasswordHistory(userId);
-  const storeKeyValues = await _getAllStoreData(userId);
+  const storeKeyValues = (await _getAllStoreData(userId)).map((kv) => {
+    let value: unknown = kv.value;
+    try { value = JSON.parse(kv.value); } catch { /* kept as stored */ }
+    return { storeId: kv.storeId, key: kv.key, value };
+  });
   const db = await getUserDB(userId);
   const accountFieldRows = db.prepare('SELECT field, value, time, createdBy FROM account_fields ORDER BY field, time DESC').all() as Array<{ field: string; value: string; time: number; createdBy: string }>;
   const accountFields = accountFieldRows.map(r => ({ field: r.field, value: JSON.parse(r.value), time: r.time, createdBy: r.createdBy }));
-  return { passwords, storeKeyValues, accountFields };
+  return { storeKeyValuesFormat: STORE_KEY_VALUES_FORMAT, passwords, storeKeyValues, accountFields };
 }
 
 // `created_by` (the PostgreSQL column spelling) is accepted as well as
@@ -350,10 +361,14 @@ async function _importAll (userId: string, data: ImportData): Promise<void> {
       await addPasswordHash(userId, p.hash, importedCreatedBy(p), p.time);
     }
   }
+  // Store key-values: each value as itself, stored as its JSON text
+  // (`storeKeyValuesAsValues` turns an earlier SQLite export's text into
+  // values first). A null value is no entry, as with `set`.
   if (data.storeKeyValues) {
     const db = await getUserDB(userId);
     for (const kv of data.storeKeyValues) {
-      const valueStr = typeof kv.value === 'string' ? kv.value : JSON.stringify(kv.value);
+      if (kv.value == null) continue;
+      const valueStr = JSON.stringify(kv.value);
       await concurrentSafeWrite.execute(() => {
         db.prepare('REPLACE INTO storeKeyValueData (storeId, key, value) VALUES (@storeId, @key, @value)').run({
           storeId: kv.storeId,

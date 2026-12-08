@@ -20,6 +20,7 @@ export default function conformanceTests (getStorage, cleanupFn, newUserId) {
   const cuid = require('cuid');
   const timestamp = require('unix-timestamp');
   const encryption = require('utils').encryption;
+  const { storeKeyValuesAsValues, STORE_KEY_VALUES_FORMAT } = require('../UserAccountStorage.ts');
   const newId = newUserId ?? (async () => cuid());
 
   describe('UserAccountStorage conformance', () => {
@@ -259,6 +260,50 @@ export default function conformanceTests (getStorage, cleanupFn, newUserId) {
         });
         assert.strictEqual(await storage.getPasswordHash(dst), 'hash_legacy');
         await storage._clearAll(dst);
+      });
+
+      // Store key-values cross engines in a backup: both engines export each
+      // value as itself, with the format marker, and import that form. The
+      // documents below are what either engine writes, so this suite run on
+      // one engine restores what the other wrote.
+      const KV_VALUES = { obj: { a: 1, nested: ['x', true] }, str: 'plain text', num: 42 };
+      const kvRows = (values) => Object.entries(values).map(([key, value]) => ({ storeId: 'kv-store', key, value }));
+
+      it('[UAKV1] _exportAll() exports store key-values as values, with the format marker', async () => {
+        const uId = await newId();
+        const kv = storage.getKeyValueDataForStore('kv-store');
+        for (const [key, value] of Object.entries(KV_VALUES)) await kv.set(uId, key, value);
+        const exported = await storage._exportAll(uId);
+        assert.strictEqual(exported.storeKeyValuesFormat, STORE_KEY_VALUES_FORMAT);
+        const byKey = Object.fromEntries(exported.storeKeyValues.filter((r) => r.storeId === 'kv-store').map((r) => [r.key, r.value]));
+        assert.deepStrictEqual(byKey, KV_VALUES);
+        await storage._clearAll(uId);
+      });
+
+      it('[UAKV2] _importAll() of an export of either engine restores each value as itself', async () => {
+        const dst = await newId();
+        await storage._importAll(dst, { storeKeyValuesFormat: STORE_KEY_VALUES_FORMAT, passwords: [], storeKeyValues: kvRows(KV_VALUES) });
+        assert.deepStrictEqual(await storage.getKeyValueDataForStore('kv-store').getAll(dst), KV_VALUES);
+        // and this engine's own export of it, again
+        const again = await newId();
+        await storage._importAll(again, await storage._exportAll(dst));
+        assert.deepStrictEqual(await storage.getKeyValueDataForStore('kv-store').getAll(again), KV_VALUES);
+        await storage._clearAll(dst);
+        await storage._clearAll(again);
+      });
+
+      it('[UAKV3] an export of an earlier release restores each value as itself, from SQLite (JSON text) and from PostgreSQL', async () => {
+        const fromSqlite = { passwords: [], storeKeyValues: Object.entries(KV_VALUES).map(([key, value]) => ({ storeId: 'kv-store', key, value: JSON.stringify(value) })) };
+        const fromPg = { passwords: [], storeKeyValues: kvRows(KV_VALUES) };
+        for (const [data, engine] of [[fromSqlite, 'sqlite'], [fromPg, 'postgresql']]) {
+          const dst = await newId();
+          await storage._importAll(dst, storeKeyValuesAsValues(data, engine));
+          const kv = storage.getKeyValueDataForStore('kv-store');
+          assert.deepStrictEqual(await kv.getAll(dst), KV_VALUES, engine);
+          assert.deepStrictEqual(await kv.get(dst, 'obj'), KV_VALUES.obj, engine);
+          assert.strictEqual(await kv.get(dst, 'str'), 'plain text', engine);
+          await storage._clearAll(dst);
+        }
       });
 
       it('_clearAll() must remove all data for user', async () => {

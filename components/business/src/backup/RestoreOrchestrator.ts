@@ -24,6 +24,7 @@ type SsoBinding = import('./ssoBindings.ts').SsoBinding;
 const timestamp = require('unix-timestamp');
 const { seriesNamespace, formerUsernames } = require('../series/namespace.ts');
 const { deletedUserMessage } = require('storages/interfaces/backup/chain.ts');
+const { storeKeyValuesAsValues } = require('storages/interfaces/baseStorage/UserAccountStorage.ts') as typeof import('../../../../storages/interfaces/baseStorage/UserAccountStorage.ts');
 const { importDnsRecordRows, emptyDnsRecordRestoreSummary } = require('platform/src/dnsRecordRows.ts') as typeof import('../../../platform/src/dnsRecordRows.ts');
 type DnsRecordRestoreSummary = import('../../../platform/src/dnsRecordRows.ts').DnsRecordRestoreSummary;
 
@@ -236,7 +237,7 @@ class RestoreOrchestrator {
         }
 
         imported.push(await this._restoreSingleUser(reader, userId, username, opts, undefined, report.erasuresWithdrawn,
-          { snapshotMs: snapshotMsOf(manifest, userId), override: erased.override.find((r) => r.userId === userId) ?? null }));
+          { snapshotMs: snapshotMsOf(manifest, userId), override: erased.override.find((r) => r.userId === userId) ?? null, sourceEngine: sourceEngineOf(manifest) }));
         pendingAliases.push({ userId, username, aliases: aliasesOf(userManifest) });
         report.restored.push({ userId, username });
       }
@@ -342,7 +343,7 @@ class RestoreOrchestrator {
 
     const erasuresWithdrawn: AccountErasureRow[] = [];
     const imported = await this._restoreSingleUser(reader, userId, username, opts, targetUserId, erasuresWithdrawn,
-      { snapshotMs: snapshotMsOf(manifest, userId), override: erased.override[0] ?? null });
+      { snapshotMs: snapshotMsOf(manifest, userId), override: erased.override[0] ?? null, sourceEngine: sourceEngineOf(manifest) });
 
     const restored = [{ userId: targetUserId, username }];
     try {
@@ -416,7 +417,7 @@ class RestoreOrchestrator {
    * not linked: the caller links them after the platform rows are written.
    */
   async _restoreSingleUser (reader: BackupReaderLike, userId: string, username: string, opts: RestoreOptions, targetUserId?: string, erasuresWithdrawn: AccountErasureRow[] = [],
-    backup: { snapshotMs: number | null; override: ErasedSinceRef | null } = { snapshotMs: null, override: null }): Promise<ImportedAccount> {
+    backup: { snapshotMs: number | null; override: ErasedSinceRef | null; sourceEngine?: string | null } = { snapshotMs: null, override: null }): Promise<ImportedAccount> {
     targetUserId = targetUserId || userId;
 
     this.logger.info(`Restoring user: ${username} (${userId}${targetUserId !== userId ? ' -> ' + targetUserId : ''})`);
@@ -448,7 +449,7 @@ class RestoreOrchestrator {
     }
     let pending: ImportedAccount;
     try {
-      pending = await this._importUser(reader, userId, username, opts, targetUserId);
+      pending = await this._importUser(reader, userId, username, opts, targetUserId, backup.sourceEngine ?? null);
     } catch (err) {
       if (rowCreated) await this._releaseUnindexedClaim(username);
       if (withdrawn != null) await this.rearmWithdrawnErasures([withdrawn], errorMessage(err));
@@ -518,7 +519,7 @@ class RestoreOrchestrator {
    * account fields, audit, series) and read its external ids and its verified
    * email addresses.
    */
-  async _importUser (reader: BackupReaderLike, userId: string, username: string, opts: RestoreOptions, targetUserId: string): Promise<ImportedAccount> {
+  async _importUser (reader: BackupReaderLike, userId: string, username: string, opts: RestoreOptions, targetUserId: string, sourceEngine: string | null = null): Promise<ImportedAccount> {
     // The account in the backup first: a reader that refuses it (a file that
     // differs from its run's file table, a link) does so before anything of
     // the account is written or cleared.
@@ -548,7 +549,7 @@ class RestoreOrchestrator {
       // Entry refused above (overwrite): an erased marker left in the
       // account's kept local directory goes all the same, before its data.
       await userLocalDirectory.unmarkErased(targetUserId);
-      return await this._writeUserData(userReader, username, opts, targetUserId, userId);
+      return await this._writeUserData(userReader, username, opts, targetUserId, userId, sourceEngine);
     } catch (err) {
       await this._clearFailedAccount(targetUserId, username, indexedHere, err);
       if (wasErased) {
@@ -623,7 +624,7 @@ class RestoreOrchestrator {
   }
 
   /** Write the data of one account, opened in the backup and indexed. */
-  async _writeUserData (userReader: UserReader, username: string, opts: RestoreOptions, targetUserId: string, sourceUserId: string = targetUserId): Promise<ImportedAccount> {
+  async _writeUserData (userReader: UserReader, username: string, opts: RestoreOptions, targetUserId: string, sourceUserId: string = targetUserId, sourceEngine: string | null = null): Promise<ImportedAccount> {
     const user = { id: targetUserId };
 
     // Clear existing data if overwrite requested
@@ -714,7 +715,10 @@ class RestoreOrchestrator {
     }
 
     // Account data
-    const accountData = await userReader.readAccountData();
+    // Store key-values as values: an export of an earlier release from SQLite
+    // holds their JSON text (the manifest's `config.engine` names the source).
+    const readAccount = await userReader.readAccountData();
+    const accountData = readAccount == null ? null : storeKeyValuesAsValues(readAccount, sourceEngine);
     if (accountData) {
       if (sourceUserId !== targetUserId && Array.isArray(accountData.accountFields)) {
         accountData.accountFields = await this._rebindIdentityFields(accountData.accountFields, sourceUserId, targetUserId);
@@ -1794,6 +1798,12 @@ function snapshotMsOf (manifest: Manifest, userId: string): number | null {
   return typeof manifest.backupTimestamp === 'number' ? manifest.backupTimestamp : null;
 }
 
+/** The storage engine that wrote the backup (`config.engine` of its manifest), or null. */
+function sourceEngineOf (manifest: Manifest): string | null {
+  const engine = manifest.config?.engine;
+  return typeof engine === 'string' ? engine : null;
+}
+
 /** An erasure after the backup, for a log line or an error. */
 function erasedText (ref: ErasedSinceRef): string {
   if (ref.ledgerUserId != null) {
@@ -1968,6 +1978,8 @@ type Manifest = {
   /** A chain: per account, the snapshot of the newest run that holds it. */
   snapshotBeforeByUser?: Record<string, number | null>;
   backupTimestamp?: number;
+  /** `engine`: the base storage engine of the core that wrote it. */
+  config?: { engine?: unknown };
 };
 /** An account the erasure ledger says was erased after the backup (`snapshotBefore` in ms). */
 type ErasedSinceRef = {
@@ -2019,7 +2031,7 @@ type UserReader = {
   readWebhooks (): AsyncIterable<unknown>;
   readEvents (): AsyncIterable<unknown>;
   readAttachments (): AsyncIterable<{ eventId: string | null; fileId: string; stream: unknown }>;
-  readAccountData (): Promise<{ accountFields?: unknown[] } | null>;
+  readAccountData (): Promise<{ accountFields?: unknown[], storeKeyValues?: Array<{ value: unknown }>, storeKeyValuesFormat?: number } | null>;
   readAudit (): AsyncIterable<unknown>;
   readSeries (): AsyncIterable<unknown>;
   readExternalIds? (): AsyncIterable<unknown>;

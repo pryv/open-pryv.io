@@ -11,6 +11,7 @@ const require = createRequire(import.meta.url);
 const timestamp = require('unix-timestamp');
 const { _internals } = require('./_internals.ts');
 const encryption = require('utils').encryption;
+const { STORE_KEY_VALUES_FORMAT } = require('../../../interfaces/baseStorage/UserAccountStorage.ts');
 
 /** Same-instant writes of one account field placed after each other, at most. */
 const MAX_SAME_TIME_RETRIES = 10;
@@ -33,6 +34,7 @@ interface ImportData {
   accountFields?: Array<{ field: string; value: unknown; time: number; createdBy?: string; created_by?: string }>;
 }
 interface UserExport {
+  storeKeyValuesFormat: number;
   passwords: PasswordExport[];
   storeKeyValues: StoreKVExport[];
   accountFields: AccountFieldExport[];
@@ -193,6 +195,7 @@ const userAccountStorage = (_internals.createUserAccountStorage as (impl: unknow
       [userId]
     );
     return {
+      storeKeyValuesFormat: STORE_KEY_VALUES_FORMAT,
       passwords: passwords.rows.map((r: Record<string, unknown>) => ({
         time: r.time as number,
         hash: r.hash as string,
@@ -221,8 +224,12 @@ const userAccountStorage = (_internals.createUserAccountStorage as (impl: unknow
         );
       }
     }
+    // Store key-values: each value as itself (`storeKeyValuesAsValues` turns
+    // an earlier SQLite export's JSON text into values first). A null value
+    // is no entry, as with `set`.
     if (data.storeKeyValues) {
       for (const kv of data.storeKeyValues) {
+        if (kv.value == null) continue;
         await db.query(
           'INSERT INTO store_key_values (user_id, store_id, key, value) VALUES ($1, $2, $3, $4) ON CONFLICT (user_id, store_id, key) DO UPDATE SET value = $4',
           [userId, kv.storeId || kv.store_id, kv.key, JSON.stringify(kv.value)]

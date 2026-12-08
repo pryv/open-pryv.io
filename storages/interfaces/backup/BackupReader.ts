@@ -42,7 +42,12 @@ export interface UserBackupReader {
   readSeries (): AsyncIterable<unknown>;
   /** `eventId` is null for a file no event of the backup references (not to be restored). */
   readAttachments (): AsyncIterable<{ eventId: string | null, fileId: string, stream: Readable }>;
-  /** Resolves to null when the archive has no account data file. */
+  /**
+   * Resolves to null when the archive has no account data file. As written:
+   * store key-values of a backup of an earlier release may be JSON text
+   * (no `storeKeyValuesFormat`); `storeKeyValuesAsValues` with the manifest's
+   * `config.engine` gives the form `_importAll` takes.
+   */
   readAccountData (): Promise<UserAccountStorageExport | null>;
   /** The account's external ids; nothing for a backup written without them. */
   readExternalIds (): AsyncIterable<unknown>;
