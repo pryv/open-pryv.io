@@ -57,7 +57,8 @@ const defaults = {
       format: {
         color: true,
         time: true,
-        aligned: true,
+        // `align: true` (or `aligned: true`) adds winston's align(), a tab
+        // before each message: off unless set
         // emit one JSON object per line ({timestamp, level, name, pid,
         // message, context}) instead of human-readable text, for
         // log-based alerting / collectors. Overridable per-run with
@@ -229,8 +230,9 @@ class Config {
     // .end-1 load ${baseConfigDir}/default-config.yml
     loadFile('default-file', path.resolve(baseConfigDir, 'default-config.yml'));
 
-    // .end load hard coded defaults
-    store.defaults(defaults);
+    // .end load hard coded defaults (given as `store`: nconf would otherwise
+    // set `type: 'literal'` on the object itself, a stray root config key)
+    store.defaults({ type: 'literal', store: defaults });
 
     // init Logger
     logging.initLoggerWithConfig(this);

@@ -235,7 +235,8 @@ function collectFromRootItem<T extends TreeItem, R> (item: T, iterator: Iter<T, 
     throw new Error('Invalid argument: expected a single item');
   }
   const result: R[] = [iterator(item)];
-  collectRecursive(item.children!, result, iterator);
+  // A leaf may come without a `children` array.
+  collectRecursive(item.children ?? [], result, iterator);
   return result;
 }
 

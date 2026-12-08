@@ -54,6 +54,15 @@ let initPromise: Promise<void> | null = null;
 // and re-run broker election on each attempt (the freed port lets a survivor
 // take over as the new broker).
 const MAX_OUTBOX = 10000;
+// A connection that does not say `welcome` within this delay is not our broker
+// (another service bound to the port, e.g. a NATS server on 4222): the attempt
+// fails like a refused connection and a reconnect is scheduled.
+let welcomeTimeoutMs = 2000;
+// Bytes the broker may hold for one subscriber that does not read (its event
+// loop blocked): past it, that subscriber is disconnected. It reconnects and
+// is told of the gap, so its caches are flushed instead of the broker's memory
+// growing without bound.
+let maxSubscriberBacklogBytes = 32 * 1024 * 1024;
 const INITIAL_RECONNECT_DELAY_MS = 200;
 const MAX_RECONNECT_DELAY_MS = 5000;
 let reconnectTimer: NodeJS.Timeout | null = null;
@@ -160,7 +169,13 @@ class TcpBroker {
       for (const cid of subs) {
         if (cid === senderCid) continue; // noEcho
         const sock = this.clients.get(cid);
-        if (sock && !sock.destroyed) sock.write(out);
+        if (sock == null || sock.destroyed) continue;
+        if (sock.writableLength > maxSubscriberBacklogBytes) {
+          logger.warn('pubsub broker: client ' + cid + ' left ' + sock.writableLength + ' bytes unread, disconnecting it (it reconnects and flushes its caches)');
+          sock.destroy();
+          continue;
+        }
+        sock.write(out);
       }
     }
   }
@@ -214,13 +229,13 @@ class TcpClient {
   // broker echoes it in `subok`, so an answer to an earlier one confirms nothing.
   subGenerations: Map<Scope, number>;
   nextSubSeq: number;
-  // Publications made while the socket is closed, sent once the connection is
-  // back (the newest MAX_OUTBOX): a bust published then must still reach the
-  // processes that cached its data. One made while a connect attempt is in
-  // flight is written to that socket instead.
+  // Publications made while no broker has welcomed the connection (socket
+  // closed, or a connect attempt still in flight), sent right after the
+  // subscriptions once one does (the newest MAX_OUTBOX): a bust published then
+  // must still reach the processes that cached its data.
   outbox: WireMessage[];
   _buffer: string;
-  _welcomeResolve: ((value?: unknown) => void) | null;
+  _welcomeResolve: (() => void) | null;
   _onDisconnect: (() => void) | null;
   _intentionalClose: boolean;
   _outboxOverflowWarned = false;
@@ -239,23 +254,45 @@ class TcpClient {
     this._intentionalClose = false;
   }
 
+  // Resolves once the broker said `welcome`; rejects on a connection error, a
+  // close before the welcome, or no welcome within welcomeTimeoutMs.
   connect (port: number) {
-    return new Promise((resolve, reject) => {
+    return new Promise<void>((resolve, reject) => {
       this._buffer = '';
       this._intentionalClose = false;
+      let settled = false;
+      let welcomeTimer: NodeJS.Timeout | null = null;
+      const settle = (err: Error | null) => {
+        if (settled) return;
+        settled = true;
+        if (welcomeTimer != null) { clearTimeout(welcomeTimer); welcomeTimer = null; }
+        if (this._welcomeResolve === onWelcome) this._welcomeResolve = null;
+        if (err == null) resolve(); else reject(err);
+      };
+      const onWelcome = () => settle(null);
       const socket = net.createConnection({ port, host: '127.0.0.1' }, () => {
-        socket.removeListener('error', reject);
         socket.unref(); // don't keep process alive
         // Wait for welcome message to get cid
-        this._welcomeResolve = resolve;
+        this._welcomeResolve = onWelcome;
+        welcomeTimer = setTimeout(() => {
+          logger.warn('pubsub: 127.0.0.1:' + port + ' accepted the connection but sent no welcome within ' + welcomeTimeoutMs + ' ms (is another service using tcpBroker:port?), retrying');
+          settle(new Error('no welcome from the pubsub broker on port ' + port));
+          socket.destroy();
+        }, welcomeTimeoutMs);
+        welcomeTimer.unref();
       });
       this.socket = socket;
-      socket.once('error', reject);
-      socket.on('data', (chunk: Buffer) => this._onData(chunk));
-      socket.on('error', (err: Error) => logger.warn('tcp client error', err.message));
+      socket.on('data', (chunk: Buffer) => { if (this.socket === socket) this._onData(chunk); });
+      socket.on('error', (err: Error) => {
+        logger.warn('tcp client error', err.message);
+        settle(err);
+      });
       // Unexpected socket close (broker gone, or a failed (re)connect attempt) →
-      // let the module schedule a reconnect. Skipped on close() (intentional teardown).
+      // let the module schedule a reconnect. Skipped on close() (intentional
+      // teardown) and for a socket a later attempt already replaced.
       socket.on('close', () => {
+        settle(new Error('pubsub broker connection closed before its welcome'));
+        if (this.socket !== socket) return;
         this.cid = null;
         this.confirmedScopes.clear();
         if (this._intentionalClose) return;
@@ -264,8 +301,9 @@ class TcpClient {
     });
   }
 
-  // Re-send a 'sub' for every scope we still hold, called after a reconnect so a
-  // fresh broker learns our subscriptions again (localSubs persisted across the drop).
+  // Re-send a 'sub' for every scope we still hold, called on every welcome so a
+  // fresh broker learns our subscriptions (localSubs persist across drops, and
+  // a subscription made before the welcome was not sent).
   resubscribe () {
     for (const scope of this.localSubs.keys()) {
       this.send({ t: 'sub', scope, n: this.subGenerations.get(scope) });
@@ -296,13 +334,17 @@ class TcpClient {
 
   _handleMessage (msg: WireMessage) {
     switch (msg.t) {
-      case 'welcome':
+      case 'welcome': {
         this.cid = msg.cid;
-        if (this._welcomeResolve) {
-          this._welcomeResolve();
-          this._welcomeResolve = null;
-        }
+        // Before anything else goes out on this connection: the subscriptions
+        // (a fresh broker knows none), then what was published meanwhile.
+        this.resubscribe();
+        this.flushOutbox();
+        const welcomeResolve = this._welcomeResolve;
+        this._welcomeResolve = null;
+        if (welcomeResolve) welcomeResolve();
         break;
+      }
       case 'subok':
         if (msg.n != null && this.subGenerations.get(msg.scope) === msg.n) this.confirmedScopes.add(msg.scope);
         break;
@@ -320,8 +362,11 @@ class TcpClient {
     }
   }
 
+  // Written only on a connection the broker welcomed: before that (closed, or a
+  // connect attempt in flight that may still fail) a publication waits in the
+  // outbox and anything else is dropped (subscriptions are re-sent on welcome).
   send (obj: WireMessage) {
-    if (this.socket && !this.socket.destroyed) {
+    if (this.cid != null && this.socket && !this.socket.destroyed) {
       this.socket.write(JSON.stringify(obj) + '\n');
       return;
     }
@@ -400,7 +445,8 @@ async function _doInit () {
     await _electBrokerAndConnect(port);
     logger.debug('connected as client, cid=', client.cid);
   } catch (err: unknown) {
-    // Lost the startup race (broker not yet listening). The socket's close handler
+    // Lost the startup race (broker not yet listening), or the port answered
+    // without a welcome. The socket's close handler
     // has already scheduled a reconnect; stay non-null so we keep retrying.
     logger.warn('tcp connect failed, retrying in background', (err as Error).message);
   }
@@ -489,9 +535,8 @@ async function _reconnect () {
   if (shuttingDown || client == null) return;
   const port = await getPort();
   try {
+    // Subscriptions and the outbox went out on the welcome (TcpClient).
     await _electBrokerAndConnect(port);
-    client.resubscribe();
-    client.flushOutbox();
     logger.info('pubsub reconnected, subscriptions restored');
     _notifyConnectionState('reconnected');
   } catch (err: unknown) {
@@ -560,10 +605,10 @@ const FLUSH_POLL_MS = 10;
  * the call, for a short-lived process (a CLI) about to exit. The broker handles
  * one connection's messages in order, so its answer to a subscription sent after
  * them means they were routed. 'alone': this process is the broker and no other
- * process is connected (nobody to tell). 'unreachable': not connected to a
- * broker when checked, or no answer in time. The first connect is waited for
- * (within `timeoutMs`) only while init() has not yet set the client; a
- * connect or reconnection already under way is not.
+ * process is connected (nobody to tell). 'unreachable': no broker connection
+ * within `timeoutMs`, or no answer in time. A connect under way (the first one
+ * or a reconnection) is waited for within `timeoutMs`; publications made while
+ * it was in flight go out on its welcome, before the check.
  */
 async function flushPublished (timeoutMs: number): Promise<FlushOutcome> {
   const deadline = Date.now() + timeoutMs;
@@ -571,6 +616,11 @@ async function flushPublished (timeoutMs: number): Promise<FlushOutcome> {
   const expired = new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); });
   await Promise.race([init(), expired]);
   clearTimeout(timer);
+  while (Date.now() < deadline) {
+    const pending = client;
+    if (pending == null || pending.cid != null) break;
+    await new Promise((resolve) => setTimeout(resolve, FLUSH_POLL_MS));
+  }
   // Publications whose own init() await is still pending go out first.
   await new Promise((resolve) => setImmediate(resolve));
   const localClient = client;
@@ -624,5 +674,16 @@ function _setHeartbeatForTests (intervalMs: number, deadlineMs: number): void {
   if (heartbeatTimer != null) { _stopHeartbeat(); _startHeartbeat(); }
 }
 
-export { init, deliver, subscribe, flushPublished, setTestDeliverHook, onConnectionStateChange, _closeForTests, _isConnectedForTests, _emitConnectionStateForTests, _setHeartbeatForTests };
+// Test-only: how long a connection may stay without a welcome (default 2000 ms).
+function _setWelcomeTimeoutForTests (ms: number): void {
+  welcomeTimeoutMs = ms;
+}
+
+// Test-only: the unread bytes the broker holds for one subscriber before
+// disconnecting it (default 32 MiB).
+function _setSubscriberBacklogLimitForTests (bytes: number): void {
+  maxSubscriberBacklogBytes = bytes;
+}
+
+export { init, deliver, subscribe, flushPublished, setTestDeliverHook, onConnectionStateChange, _closeForTests, _isConnectedForTests, _emitConnectionStateForTests, _setHeartbeatForTests, _setWelcomeTimeoutForTests, _setSubscriberBacklogLimitForTests };
 export type { TransportSubscription, FlushOutcome };

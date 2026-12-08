@@ -134,6 +134,13 @@ function init (options: InitOptions, fullyLoadedCallback?: LoadedCallback) {
   config.initASync().then((config: ConfigInstance) => {
     configInitialized = true;
     if (fullyLoadedCallback) fullyLoadedCallback(config);
+  }, (err: unknown) => {
+    // An async source that fails (a config URL answering an error, a missing
+    // file) leaves the config incomplete: the process cannot start. Said in
+    // the log before exiting, after a short delay for the log to be written.
+    logger.error('Config loading failed: ' + ((err as Error)?.message ?? String(err)), err);
+    process.exitCode = 1;
+    setTimeout(() => process.exit(1), 100);
   });
 
   return boiler;

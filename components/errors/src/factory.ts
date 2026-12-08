@@ -131,7 +131,6 @@ interface ErrorFactory {
   unsupportedContentType: (contentType: string) => APIErrorT;
   goneResource: () => APIErrorT;
   unavailableMethod: (message?: string) => APIErrorT;
-  InvalidInvitationToken: () => APIErrorT;
   externalIdAlreadyClaimed: (namespace: string, reason: 'value-taken' | 'namespace-taken') => APIErrorT;
   externalIdNamespaceInUse: (namespace: string) => APIErrorT;
   autoDeletionDelegateRefused: () => APIErrorT;
@@ -479,19 +478,6 @@ factory.unavailableMethod = function (message?: string) {
     'API method unavailable in current version. This method is only available in the commercial license.', {
     httpStatus: 451
   });
-};
-
-/**
- * An invalid registration invitation token (400, `data.param`). No caller uses
- * it: registration answers an invalid token as invalid-operation with the
- * same text.
- **/
-factory.InvalidInvitationToken = () => {
-  const opts = {
-    httpStatus: 400,
-    data: { param: 'invitationToken' }
-  };
-  return new APIError(ErrorIds.InvalidInvitationToken, ErrorMessages[ErrorIds.InvalidInvitationToken], opts);
 };
 
 /**

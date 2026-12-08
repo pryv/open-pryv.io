@@ -104,10 +104,10 @@ let customLoggerInstance: CustomLogger | null = null;
  * Human-readable console format (`logs:console:format`).
  * @param options.color - set to true to have colors
  * @param options.time - set to true for a timestamp
- * @param options.align - set to true to align log items (the hard-coded
- *   default sets `aligned`, which is not read here)
+ * @param options.align - set to true to align log items (`aligned`, the name
+ *   the hard-coded default once used, is read when `align` is not set)
  */
-function generateFormat (options: { color?: boolean; time?: boolean; align?: boolean }) {
+function generateFormat (options: { color?: boolean; time?: boolean; align?: boolean; aligned?: boolean }) {
   const formats: unknown[] = [];
   if (options.color) {
     formats.push(winston.format.colorize());
@@ -115,7 +115,7 @@ function generateFormat (options: { color?: boolean; time?: boolean; align?: boo
   if (options.time) {
     formats.push(winston.format.timestamp());
   }
-  if (options.align) {
+  if (options.align ?? options.aligned) {
     formats.push(winston.format.align());
   }
 
@@ -670,10 +670,16 @@ const SENSITIVE_KEYS = new Set(['password', 'passwordhash', 'newpassword', 'oldp
   'client_secret', 'clientsecret', 'code_verifier', 'cookie', 'set-cookie']);
 
 // `"<key>":"<value>"` (or `=`) inside a string, for the same keys as above in
-// any case (`-` and `_` interchangeable): a compact JSON body or header dump
-// logged as text. No whitespace is allowed around the separator, and only
-// quoted string values are matched.
-const SENSITIVE_PAIR_REGEXP = new RegExp('"(' + [...SENSITIVE_KEYS].map((k) => k.replace(/[-_]/g, '[-_]')).join('|') + ')"[:=]"([^"]*)"', 'gi');
+// any case (`-` and `_` interchangeable): a JSON body or header dump logged as
+// text, compact or pretty-printed (whitespace around the separator), the value
+// read up to its closing quote (escaped quotes included). Only quoted string
+// values are matched.
+const SENSITIVE_PAIR_REGEXP = new RegExp('"(' + [...SENSITIVE_KEYS].map((k) => k.replace(/[-_]/g, '[-_]')).join('|') + ')"\\s*[:=]\\s*"((?:[^"\\\\]|\\\\.)*)"', 'gi');
+
+// Query parameters holding credentials, as utils/src/redactUrl.ts hides them
+// in a request URL (`auth` is masked wherever it appears, see below): a URL
+// logged as text keeps its path, not these values.
+const SENSITIVE_QUERY_REGEXP = /([?&](?:readToken|resetToken|verifyToken|mfaToken|token|key|poll|code|state|blindedValue|targetUsername|search)=)[^&#\s"']*/gi;
 
 // The text of a log message, whatever was passed (String() as a template
 // literal would do; an object String() cannot convert gives a marker).
@@ -682,9 +688,9 @@ function messageText (raw: unknown): string {
   try { return String(raw); } catch { return '[Unprintable message]'; }
 }
 
-// Hides sensitive values in log messages: `auth=` query values, quoted
-// credential pairs (SENSITIVE_PAIR_REGEXP) and URL user info. Non-strings are
-// returned as is.
+// Hides sensitive values in log messages: `auth=` values, the other credential
+// query parameters (SENSITIVE_QUERY_REGEXP), quoted credential pairs
+// (SENSITIVE_PAIR_REGEXP) and URL user info. Non-strings are returned as is.
 function hideSensitiveValues (msg: unknown) {
   if (typeof msg !== 'string') return msg;
   const tokenRegexp = /auth=([^&\s"']+)/g;
@@ -694,6 +700,7 @@ function hideSensitiveValues (msg: unknown) {
 
   const res = msg
     .replace(tokenRegexp, 'auth=' + mask)
+    .replace(SENSITIVE_QUERY_REGEXP, '$1' + mask)
     .replace(SENSITIVE_PAIR_REGEXP, '$1=' + mask)
     .replace(userinfoRegexp, '//' + mask + '@');
 
