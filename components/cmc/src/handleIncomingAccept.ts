@@ -783,7 +783,7 @@ async function handleIncomingAccept (params: {
         });
         return {
           ok: false,
-          reason: 'cmc-incoming-accept-back-channel-update-failed',
+          reason: CmcErrorIds.INCOMING_ACCEPT_BACK_CHANNEL_UPDATE_FAILED,
           detail: { accessId: existing.id ?? null },
         };
       }

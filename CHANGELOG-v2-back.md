@@ -12,6 +12,54 @@
   live accesses with stream permissions created by a live non-personal access, apart from its
   `findings`; `bin/access-scope-audit.js` prints them.
 
+### Security (CMC): write gates and re-runs judged like first runs
+
+- `cmcAcceptAccessGate`: the capability access is exempt only for `consent/accept-cmc`, the
+  counterparty access only for `consent/scope-update-cmc`; a `consent/refuse-cmc` by a relationship
+  role (counterparty, member) outside `:_cmc:inbox` is refused with `EVENT_TYPE_NOT_ALLOWED`.
+  `GATED_EVENT_TYPES` is unchanged.
+- `capability.mintCapability` drops any `originStreamId` from the offer copy before stamping it.
+- `handleAccept`: the tree-aware guard (`assertGrantedWithinOffer`, injectable) runs whenever
+  `grantedPermissions` is sent; on a retry without `triggerAccess` the writer is rebuilt from the
+  stored trigger's `createdBy` (`replayWriterOf`, `deps.accessLogicFor` injectable), failing closed
+  (`cmc-insufficient-permissions`), an unreadable access list being retryable
+  (`cmc-handler-writer-unreadable`). `handleSystemScopeUpdate` does the same with
+  `handleRevoke.replayWriterOf` (now exported); the "already applied, deliver again" branch is not
+  re-judged.
+- `retryQueue` `NON_RETRYABLE_REASONS` gains `cmc-capability-access-not-found` and the unprefixed
+  spelling earlier releases recorded.
+
+### Fixes (CMC): scope updates, incoming revokes, error ids, group accounts
+
+- `handleSystemScopeUpdate`: `forcedStreams` entries are server-owned like the plugin's own
+  permissions: dropped from the supplied set, and the grant's are appended after the chain check
+  unless an equal one is there (`isDeepStrictEqual`); `holdsUserFacing` ignores every server-owned
+  entry, so a grant holding one is no longer refused `stale-access-id` on a re-processed trigger.
+- `dispatch` keeps `handleIncomingRevoke`'s result: `ok: false` goes through `markFailed` (stamped
+  and queued), the handler gets the retry context, and a successful re-run by the loop reports
+  `delivered`. `handleIncomingRevoke`, on a re-run whose arrival access is gone, deletes the
+  record's `failedAccessIds` that still carry a relationship role (`finishLeftOver`); delete,
+  settle and withdrawal steps are factored out (`deleteEach`, `settleEnded`, `stampWithdrawals`).
+- `handleIncomingAccept`: a failed heal of a same-name relationship access returns
+  `cmc-incoming-accept-back-channel-update-failed` (retryable) before anything is consumed.
+- `CmcErrorIds` lists every id recorded on a trigger or answered at write (dispatch, incoming
+  accept and back-channel, system, revoke and write-hook ids, the writer and heal ids above);
+  `handleInvalidateLink` and `handleIncomingRefuse` use `CAPABILITY_ACCESS_NOT_FOUND`, a flip
+  failure `INVALIDATE_LINK_FAILED` with `detail.cause`.
+- `hooks` events.delete guard refuses an event under `:_cmc:_internal` for every token, a personal
+  one included (the route already answers 404 for those events; defense in depth).
+- `MemberMintRegistry.acquire` returns a lock token and `release(token)` frees that lock only, so a
+  request that outlived the stale limit no longer frees a newer request's lock on the same pair.
+- `mallAccessesAdapter.update` throws `AccessGoneError` (`unknown-resource`) when the re-read finds
+  no row (the access was deleted meanwhile) instead of answering a made-up row; delegation
+  `detach` skips a kept consent grant deleted during the teardown.
+- `handleMemberRevoke` completes when every residual is `grant-replaced` or `grant-unknown`.
+- `relationshipKey.selectRelationshipAccess` and the member's own-chat-stream check compare user
+  names lower-cased.
+- Tests: two api-server tests shared a code with another file's (`[CN95]` to `[CN97]` in
+  `cmc-handshake.test.js` and `cmc-ns.test.js`); the handshake ones are now `[CHTC1]` to
+  `[CHTC3]`.
+
 ### Fixes: OAuth2 grants, client tombstones, client authentication, registry clients
 
 - Refresh grant: the DPoP binding is checked on the non-consuming read of the refresh row; the

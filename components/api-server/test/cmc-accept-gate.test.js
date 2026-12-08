@@ -339,6 +339,40 @@ describe('[CMCAUTH] cmc accept access gate (events.create integration)', functio
       assert.strictEqual(res.status, 201, JSON.stringify(res.body));
     });
 
+    it('[ZFRF2] a relationship (counterparty) access writing consent/refuse-cmc where it may write is refused with cmc-event-type-not-allowed (400), nothing stored', async function () {
+      // No protocol flow has the peer's token write a refuse: one stored here
+      // would reach the local refuse handler and deliver a refusal in this
+      // account's name.
+      const scopeStreamId = ':_cmc:apps:my-app';
+      const token = cuid();
+      const accessId = 'c' + cuid().slice(-24);
+      await alice.fixture.access({
+        id: accessId,
+        token,
+        type: 'shared',
+        name: 'zfrf2-cp-' + cuid().slice(-6),
+        createdBy: 'system',
+        modifiedBy: 'system',
+        permissions: [{ streamId: scopeStreamId, level: 'contribute' }],
+        clientData: { cmc: { role: 'counterparty', appCode: 'my-app', scopeStreamId, counterparty: { username: 'peer-z', host: 'core.example.org' } } },
+      });
+      const res = await coreRequest.post(alice.eventsPath)
+        .set('Authorization', token)
+        .send({
+          streamIds: [scopeStreamId],
+          type: 'consent/refuse-cmc',
+          content: { capabilityUrl: 'https://placeholder@example.com/' },
+        });
+      assert.strictEqual(res.status, 400, JSON.stringify(res.body));
+      assert.strictEqual(res.body?.error?.id, 'invalid-operation');
+      assert.strictEqual(res.body?.error?.data?.id, 'cmc-event-type-not-allowed');
+      const events = await coreRequest.get(alice.eventsPath)
+        .set('Authorization', alice.personalToken)
+        .query({ streams: [scopeStreamId], types: ['consent/refuse-cmc'], limit: 100 });
+      assert.strictEqual(events.status, 200, JSON.stringify(events.body));
+      assert.strictEqual(events.body.events.filter((e) => String(e.createdBy).split(' ')[0] === accessId).length, 0);
+    });
+
     it('[COSI2] a capability request written on an ordinary stream is taken, and its offer carries no client-chosen originStreamId', async function () {
       await ensureStream(alice.streamsPath, alice.personalToken, { id: 'cosi2-diary', name: 'cosi2 diary' });
       const app = await createAccess(alice.accessesPath, alice.personalToken, {

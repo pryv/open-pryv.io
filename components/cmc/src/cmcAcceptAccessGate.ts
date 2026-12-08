@@ -49,7 +49,9 @@ const require = createRequire(import.meta.url);
  *     contribute on a `:_cmc:apps:*` scope stream publishes offers in the
  *     account's name.
  *   - consent/refuse-cmc: no access mutation; sender-attributable
- *     but no escalation surface.
+ *     but no escalation surface. A relationship access (counterparty or
+ *     membership) may not write one, though: refused by this middleware
+ *     with `cmc-event-type-not-allowed` (no protocol flow has it do so).
  *   - consent/invalidate-link-cmc: closes an open-link capability
  *     to new accepters; existing relationships untouched. Not a
  *     destructive state change on data-grants.
@@ -101,6 +103,25 @@ function createCmcAcceptAccessGateHook (deps: Deps): Middleware {
   return function cmcAcceptAccessGateHook (context, _params, _result, next) {
     const event = context?.newEvent;
     if (event == null || typeof event.type !== 'string') return next();
+    const access = context?.access;
+    const cmcMeta = access?.clientData?.cmc;
+
+    // A refuse is un-gated for the account's own accesses (it mints nothing),
+    // but no protocol flow has a relationship access (counterparty or
+    // membership) write one: the invited party's refusal reaches the
+    // requester through the capability access, on its responses stream. One
+    // written on a channel stream would reach the local refuse handler and
+    // deliver a refusal in this account's name, so it is refused here. One
+    // on `:_cmc:inbox` is left to the inbox hook, which refuses it with the
+    // same id.
+    if (event.type === C.ET_REFUSE && C.RELATIONSHIP_ROLES.includes(cmcMeta?.role) &&
+        !(event.streamIds ?? []).includes(C.NS_INBOX)) {
+      return next(deps.errors.invalidOperation(
+        'A relationship access may not write "' + event.type + '"',
+        { id: CmcErrorIds.EVENT_TYPE_NOT_ALLOWED, eventType: event.type }
+      ));
+    }
+
     if (!GATED_EVENT_TYPES.has(event.type)) return next();
 
     // Plugin-managed access exemption: pass through the one gated type each
@@ -125,8 +146,6 @@ function createCmcAcceptAccessGateHook (deps: Deps): Middleware {
     // either of these plugin-stamped markers in clientData.cmc.
     // A membership access (`role === 'member'`) is deliberately NOT
     // exempt: a member may not accept consents on the group's behalf.
-    const access = context?.access;
-    const cmcMeta = access?.clientData?.cmc;
     if ((cmcMeta?.kind === 'capability' && event.type === C.ET_ACCEPT) ||
         (cmcMeta?.role === C.ROLE_COUNTERPARTY && event.type === C.ET_SYSTEM_SCOPE_UPDATE)) {
       return next();

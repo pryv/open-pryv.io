@@ -46,6 +46,72 @@ Each point is detailed in its section below.
   access is gone), and an entry the access does not hold as sent (created, changed, or given a
   `setting`) is refused with `403`. Tests `[FSRT1]` to `[FSRT4]`.
 
+### Security (CMC): what the plugin's own accesses may write, the offer's origin stream, accepts and scope updates run again
+
+- A relationship access (the peer's token on this account, `role: counterparty`) could write a
+  `consent/accept-cmc` where it holds `contribute`: it was stored and handled as an accept by this
+  account, with only the handler's permission check left to refuse it. The plugin's own accesses are now exempt from the personal-token rule only for
+  the one type each delivers: the invite link's capability access for the accept, the relationship
+  access for the scope-update notice. Any other accept or scope update they write is refused at
+  write: `400 invalid-operation`, `data.id: 'cmc-accept-requires-personal-token'`, nothing stored.
+  Tests `[CMCAUTH-ACC-CP]`, `[CMCAUTH-CAP]`, `[CMCAUTH-CP]`.
+- A relationship access (counterparty or membership) writing a `consent/refuse-cmc` on any stream
+  but `:_cmc:inbox` is refused at write: `400 invalid-operation`, `data.id:
+  'cmc-event-type-not-allowed'`, nothing stored (on the inbox it already was, with the same id). No
+  protocol flow has one write a refuse; one stored on a channel stream would deliver a refusal in
+  this account's name. The account's own accesses, app accesses included, write refuses as before.
+  Tests `[ZFRF1]`, `[ZFRF2]`.
+- The offer an invite link serves kept the `originStreamId` written in the `consent/request-cmc`
+  content when the request was on no `:_cmc:apps:*` stream, and the requester's core takes that
+  value as the invite's scope. The server now always sets it from the request's `:_cmc:apps:*`
+  stream, and leaves it out when there is none. Tests `[COSI1]`, `[COSI2]`.
+- An accept or a scope update run again by the retry loop (after a retryable failure) is now
+  checked against the access that wrote it, as it is now, and an accept that chose its permissions
+  also against the offer under the stream tree (`cmc-granted-permissions-not-subset`), as on the
+  first run. Before, a
+  re-run skipped both checks. A writer deleted, expired or narrowed since is refused with
+  `cmc-insufficient-permissions` (not retried), nothing created or changed. A re-run also hands the
+  writer's forced streams to the grant, as the first run does. Tests `[HARP1]` to `[HARP3]`,
+  `[ZKRW1]`, `[ZKRW2]`.
+
+For integrators, what a client can now see: `cmc-accept-requires-personal-token` where a
+relationship access posts an accept on `:_cmc:inbox` (was `cmc-event-type-not-allowed`);
+`cmc-event-type-not-allowed` for a refuse a relationship access writes outside the inbox;
+`cmc-insufficient-permissions` on an accept or scope update whose writer was deleted or expired
+before a retry ran; `cmc-back-channel-create-failed` and `cmc-capability-access-not-found` as
+below. No event type or field changes.
+
+### Fixes (CMC): forced streams on scope updates, incoming revokes retried, error ids, group accounts
+
+- A `consent/scope-update-cmc` keeps the grant's `forcedStreams` permission (accesses migrated
+  from v1, or inherited from their creator) whoever writes it, the account owner included, and when
+  the retry loop runs it again; a `forcedStreams` entry in the permissions sent is ignored, as on
+  `accesses.update`. Tests `[ZKFS1]` to `[ZKFS3]`.
+- A `consent/revoke-cmc` received from a peer whose teardown could not delete a relationship access
+  (a storage error, or the accesses could not be read) now marks the arrival `failed`
+  (`cmc-revoke-delete-failed`, `failure.detail.failedAccessIds`) and is retried until the accesses
+  are gone. Before, the failure was only logged and the peer's token stayed valid. Tests `[ZKIR1]`
+  to `[ZKIR3]`.
+- The requester's core, receiving an accept for a relationship whose access with the same name it
+  cannot update to the new grant, fails the accept (retryable,
+  `cmc-incoming-accept-back-channel-update-failed`) instead of completing on the stale access.
+  Test `[HIAH1]`.
+- Error ids: a back-channel access that cannot be created fails the incoming accept with the
+  documented `cmc-back-channel-create-failed` (was `cmc-incoming-accept-back-channel-create-failed`).
+  `consent/invalidate-link-cmc` naming a capability the account does not hold, and a refuse
+  delivered through an invite link naming one, fail with `cmc-capability-access-not-found` (was
+  `capability-access-not-found`), not retried; a link that could not be closed fails with
+  `cmc-invalidate-link-failed` (`failure.detail.cause`). `CmcErrorIds` (and the IMPLEMENTERS-GUIDE
+  catalogue) lists every id the plugin records on a trigger or answers at write. Tests `[IA07]`,
+  `[CMCIL-B]`, `[ZKIL1]`, `[IR04]`, `[ZFNR1]`.
+- Group accounts: a member-revoke record whose only leftover accesses are ones no call can delete
+  (`grant-replaced`, `grant-unknown`, bounded by their expiry) ends `completed` with them listed in
+  `residuals`, instead of being retried six times and ending `failed`. Tests `[CSA10]`, `[CSA11]`,
+  `[CSA16]`, `[MRVU1]`.
+- Relationships are matched on the counterparty's user name whatever its case: a peer whose user
+  name holds an upper-case letter was not found by chat, system messages, revokes or back-channel
+  stamping. Test `[RKLC1]`.
+
 ### Fixes: OAuth2 refresh, revocation, introspection, client authentication, forwarded headers
 
 - Refresh of a DPoP-bound token chain: a request without the chain's key (no proof, or a proof by

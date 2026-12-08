@@ -78,13 +78,22 @@ describe('[CMCIRF] cmc/handleIncomingRefuse', () => {
     assert.equal(res.reason, 'cmc-incoming-refuse-missing-capability-id');
   });
 
-  it('[IR04] an unknown capability fails with capability-access-not-found', async () => {
+  it('[IR04] an unknown capability fails with cmc-capability-access-not-found', async () => {
     const mall = fakeMall();
     const res = await handleIncomingRefuse({
       userId: 'u1', event: refuse({ capabilityId: 'cap-unknown' }, 'nobody caller-1'), deps: { mall },
     });
     assert.equal(res.ok, false);
-    assert.equal(res.reason, 'capability-access-not-found');
+    assert.equal(res.reason, 'cmc-capability-access-not-found');
+    assert.deepEqual(res.detail, { capabilityId: 'cap-unknown' });
+  });
+
+  it('[ZFNR1] a capability not held is not retried, under its id and the unprefixed one of earlier releases', () => {
+    const { isRetryableReason } = require('../src/retryQueue.ts');
+    assert.equal(isRetryableReason('cmc-capability-access-not-found'), false);
+    assert.equal(isRetryableReason('capability-access-not-found'), false);
+    // Not a blanket change: an unknown reason stays retryable.
+    assert.equal(isRetryableReason('cmc-some-unknown-reason'), true);
   });
 
   it('[IR06] a refusedBy that is not a username/host pair is recorded as null', async () => {

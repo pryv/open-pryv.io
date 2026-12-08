@@ -4227,7 +4227,7 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
         a.clientData.cmc.scopeStreamId === scope);
     }
 
-    it('[CN95] a holder of another invite of the scope cannot take over the relationship of the counterparty it names', async function () {
+    it('[CHTC1] a holder of another invite of the scope cannot take over the relationship of the counterparty it names', async function () {
       const h = await runFreshHandshake('from-' + cuid().slice(-6));
       const before = relationshipWith(
         (await coreRequest.get(alice.accessesPath).set('Authorization', alice.token)).body.accesses, bob.username, h.triggerStreamId);
@@ -4385,7 +4385,7 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       return { malloryTokenOnBob, aliceToken: aliceRel.token };
     }
 
-    it('[CN96] access-info does not hand the holder a credential another account stamped on its access', async function () {
+    it('[CHTC2] access-info does not hand the holder a credential another account stamped on its access', async function () {
       const { malloryTokenOnBob, aliceToken } = await crossWire();
       const info = await coreRequest.get('/' + bob.username + '/access-info').set('Authorization', malloryTokenOnBob);
       assert.strictEqual(info.status, 200, JSON.stringify(info.body));
@@ -4393,7 +4393,7 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       assert.ok(!JSON.stringify(info.body).includes(aliceToken), 'access-info returned another account\'s token');
     });
 
-    it('[CN97] an app-type grant reading its own access by id does not get that credential either', async function () {
+    it('[CHTC3] an app-type grant reading its own access by id does not get that credential either', async function () {
       const { malloryTokenOnBob, aliceToken } = await crossWire('app');
       const info = await coreRequest.get('/' + bob.username + '/access-info').set('Authorization', malloryTokenOnBob);
       assert.strictEqual(info.body.type, 'app', JSON.stringify(info.body));

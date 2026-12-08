@@ -507,8 +507,10 @@ const CmcErrorIds = {
   // Dispatch: this account's own identity (`{ username, host }`) could not be
   // resolved. Retryable.
   DISPATCH_SELF_IDENTITY_FAILED: 'cmc-dispatch-self-identity-failed',
-  // `consent/invalidate-link-cmc`: no capability access of this account
-  // carries the `capabilityId` named (never minted here, or deleted since).
+  // `consent/invalidate-link-cmc`, or a refuse delivered through an invite
+  // link (requester side): no capability access of this account carries the
+  // `capabilityId` named (never minted here, or deleted since). Permanent.
+  // Earlier releases recorded it as `capability-access-not-found`.
   CAPABILITY_ACCESS_NOT_FOUND: 'cmc-capability-access-not-found',
   // `consent/invalidate-link-cmc`: the capability could not be flipped to
   // `invalidated` (detail `cause`). The link stays open.
@@ -523,6 +525,9 @@ const CmcErrorIds = {
   // since (a newer accept of the same relationship) could not be deleted.
   // Retryable.
   HANDLER_REPLACED_GRANT_DELETE_FAILED: 'cmc-handler-replaced-grant-delete-failed',
+  // Accepter side, retry only: the account's accesses could not be read to
+  // judge again the access that wrote the accept (storage error). Retryable.
+  HANDLER_WRITER_UNREADABLE: 'cmc-handler-writer-unreadable',
   // Requester side, an accept received through an invite link
   // (`handleIncomingAccept`):
   //   - not a `consent/accept-cmc` (defensive);
@@ -540,6 +545,9 @@ const CmcErrorIds = {
   INCOMING_ACCEPT_ANCHOR_STREAM_CREATE_FAILED: 'cmc-incoming-accept-anchor-stream-create-failed',
   //   - the back-channel access name is taken, yet no access holds it;
   INCOMING_ACCEPT_BACK_CHANNEL_DUPLICATE_BUT_NOT_FOUND: 'cmc-incoming-accept-back-channel-duplicate-but-not-found',
+  //   - the relationship access holding that name could not be updated to
+  //     the new grant (detail `accessId`). Nothing consumed. Retryable;
+  INCOMING_ACCEPT_BACK_CHANNEL_UPDATE_FAILED: 'cmc-incoming-accept-back-channel-update-failed',
   //   - the time of the accept could not be read while the relationship is
   //     paired with a stamped accept (a storage error). Retryable;
   INCOMING_ACCEPT_AGE_UNREADABLE: 'cmc-incoming-accept-age-unreadable',
@@ -584,7 +592,9 @@ const CmcErrorIds = {
   // The content of a CMC event does not validate (detail `errors`).
   INVALID_EVENT_CONTENT: 'cmc-invalid-event-content',
   // `:_cmc:inbox`: written by an access that is no relationship access, or
-  // an event type the inbox does not take.
+  // an event type the inbox does not take. EVENT_TYPE_NOT_ALLOWED also
+  // refuses a `consent/refuse-cmc` a relationship access writes on any other
+  // stream (cmcAcceptAccessGate.ts).
   NOT_COUNTERPARTY: 'cmc-not-counterparty',
   EVENT_TYPE_NOT_ALLOWED: 'cmc-event-type-not-allowed',
   // A relationship access with no stored counterparty identity wrote a CMC

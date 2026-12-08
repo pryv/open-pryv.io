@@ -21,6 +21,7 @@
 import * as capabilityMod from './capability.ts';
 import * as inviteState from './inviteState.ts';
 import * as C from './constants.ts';
+import { CmcErrorIds } from './errorIds.ts';
 import type { CmcLogger, MallLike } from './_types.ts';
 
 type RefuseEvent = {
@@ -49,7 +50,7 @@ async function handleIncomingRefuse (params: {
   }
   const capabilityId = event.content?.capabilityId;
   if (typeof capabilityId !== 'string' || capabilityId.length === 0) {
-    return { ok: false, reason: 'cmc-incoming-refuse-missing-capability-id' };
+    return { ok: false, reason: CmcErrorIds.INCOMING_REFUSE_MISSING_CAPABILITY_ID };
   }
   // Written with the capability token, so `createdBy` names the capability
   // access (`<accessId> <callerId>` when a callerId was given).
@@ -58,7 +59,7 @@ async function handleIncomingRefuse (params: {
     userId, capabilityId, accessId: accessIdHint, deps: { mall: deps.mall },
   });
   if (capabilityAccess == null) {
-    return { ok: false, reason: 'capability-access-not-found', detail: { capabilityId } };
+    return { ok: false, reason: CmcErrorIds.CAPABILITY_ACCESS_NOT_FOUND, detail: { capabilityId } };
   }
   if (capabilityAccess.clientData?.cmc?.capability?.mode === 'open-link') {
     return { ok: true, capabilityId, inviteRefused: false };

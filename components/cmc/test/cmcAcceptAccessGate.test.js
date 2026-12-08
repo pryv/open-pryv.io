@@ -197,6 +197,31 @@ describe('[CMCAG] cmc/cmcAcceptAccessGate', () => {
     }
   });
 
+  it('[ZFRF1] a relationship access (counterparty or membership) writing a refuse on a channel stream is refused; the capability access and the account\'s own accesses pass', async () => {
+    const errors = fakeErrors();
+    const mw = createCmcAcceptAccessGateHook({ errors: errors.factory });
+    const MEMBER = { type: 'shared', isPersonal: () => false, clientData: { cmc: { role: 'member' } } };
+    const run = async (access, streamIds) => await runMiddleware(mw, {
+      newEvent: { streamIds, type: 'consent/refuse-cmc', content: {} },
+      access,
+    }, {}, {});
+    for (const access of [COUNTERPARTY, MEMBER]) {
+      for (const streamIds of [[':_cmc:apps:my-app:chats:peer'], [':_cmc:apps:my-app:collectors:peer'], [':_cmc:apps:my-app']]) {
+        const err = await run(access, streamIds);
+        assert.ok(err instanceof Error, access.clientData.cmc.role + ' ' + streamIds[0]);
+        assert.equal(err.details.id, 'cmc-event-type-not-allowed');
+        assert.equal(err.details.eventType, 'consent/refuse-cmc');
+      }
+      // On the inbox: left to the inbox hook (same id there).
+      assert.equal(await run(access, [':_cmc:inbox']), undefined);
+    }
+    // The invited party's refusal, delivered through the capability access.
+    assert.equal(await run(CAPABILITY, [':_cmc:_internal:responses:capid']), undefined);
+    for (const access of [PERSONAL, APP, SHARED]) {
+      assert.equal(await run(access, [':_cmc:apps:my-app']), undefined, access.type);
+    }
+  });
+
   it('[CMCAUTH-NV] passes through when newEvent is missing (defensive)', async () => {
     const errors = fakeErrors();
     const mw = createCmcAcceptAccessGateHook({ errors: errors.factory });

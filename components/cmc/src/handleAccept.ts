@@ -1169,7 +1169,7 @@ async function replayWriterOf (
   try {
     accesses = await mall.accesses.get(userId, {});
   } catch (err: unknown) {
-    return { ok: false, failure: { ok: false, reason: 'cmc-handler-writer-unreadable', detail: { message: String((err as Error)?.message || err) } } };
+    return { ok: false, failure: { ok: false, reason: CmcErrorIds.HANDLER_WRITER_UNREADABLE, detail: { message: String((err as Error)?.message || err) } } };
   }
   const accessId = accessIdOf(createdBy);
   const row = (Array.isArray(accesses) ? accesses : []).find((a) => a?.id === accessId);

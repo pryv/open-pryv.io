@@ -976,6 +976,8 @@ Revoke needs no equivalent exemption: peer-delivered revokes are short-circuited
 
 A group's membership access (`clientData.cmc.role === 'member'`) is deliberately **not** exempt, although it is treated as a peer for protocol deliveries elsewhere (flow 15): a member may not accept consents or scope updates on the group's behalf.
 
+The same middleware refuses a `consent/refuse-cmc` written by a relationship access (counterparty or membership) on any stream but `:_cmc:inbox` (`400 invalid-operation`, `cmc-event-type-not-allowed`, the id the inbox hook gives one on the inbox). A refuse is otherwise un-gated (it mints nothing), but no flow has a relationship access write one: the invited party's refusal reaches the requester through the capability access, on its responses stream. One written on a channel stream would reach `handleRefuse` and deliver a refusal in this account's name.
+
 ## Accept by a delegate (account delegation)
 
 A delegate token (account delegation) is personal-type, so it passes the mint gate. The delegation plugin's own events.create guard (`delegation-grant-requires-owner`) is fed `consent/scope-update-cmc` and `consent/request-cmc` only: the accept's grant records the delegation lineage, the other two paths do not. The guard takes a host-declared exemption, and `events.ts` exempts membership accesses (flow 15, "Delegation").

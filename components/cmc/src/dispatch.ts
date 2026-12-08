@@ -159,11 +159,13 @@ type DispatchDeps = {
   // tokens at the events.create boundary (the plugin's own capability and
   // counterparty accesses aside); the chain check here closes the mall
   // bypass for any path that reaches handleAccept without the gate (test
-  // fixtures, hypothetical future feature). Undefined in unit-test contexts
-  // that mock dispatch directly and on a retry-loop re-dispatch: the chain
-  // check is skipped then (the gate is the primary guard). handleRevoke
-  // instead re-judges the stored writer, failing closed (see replayWriterOf
-  // there).
+  // fixtures, hypothetical future feature). Undefined on a retry-loop
+  // re-dispatch: handleAccept, handleRevoke and the scope update then rebuild
+  // the writer from the stored trigger's `createdBy` and judge it as it is
+  // now, failing closed when it is gone, expired or cannot be resolved (see
+  // replayWriterOf). Undefined too in unit-test contexts that mock dispatch
+  // directly without a retry context: the chain check is skipped there (the
+  // gate is the primary guard).
   triggerAccess?: {
     canCreateAccess?: (payload: unknown) => boolean | Promise<boolean>;
     canDeleteAccess?: (access: { type: string; id?: string; createdBy?: string }) => boolean | Promise<boolean>;

@@ -1254,6 +1254,8 @@ async function runRetryLoop (params: {
  *     uniquified retry: no attempt can converge)
  *   - cmc-handler-delivery-rejected (4xx), and the capability refusals
  *     reported in its place (consumed / invalidated / already accepted)
+ *   - cmc-capability-access-not-found (the capability a link trigger or a
+ *     delivered refuse names is not held, or no longer)
  *   - cmc-offer-empty-permissions
  *   - cmc-offer-invalid-permissions / cmc-granted-permissions-not-subset /
  *     cmc-insufficient-permissions (a refused permission set)
@@ -1277,6 +1279,12 @@ const NON_RETRYABLE_REASONS = new Set([
   'cmc-handler-wrong-type',
   'cmc-handler-missing-capability-url',
   'cmc-incoming-refuse-missing-capability-id',
+  // The capability an invalidate-link trigger or a delivered refuse names is
+  // not held by this account (never minted here, or deleted since): it does
+  // not come back. The unprefixed spelling is the one earlier releases
+  // recorded.
+  CmcErrorIds.CAPABILITY_ACCESS_NOT_FOUND,
+  'capability-access-not-found',
   // The invalidate trigger's stream does not hold the invite it names.
   'cmc-invalidate-link-scope-mismatch',
   // The capability URL no longer authenticates (unknown or expired token):
@@ -1308,8 +1316,9 @@ const NON_RETRYABLE_REASONS = new Set([
   'cmc-offer-empty-permissions',
   'cmc-offer-stream-not-offerable',
   // Refusals of the permission set itself. Their checks judge the offer, the
-  // granted set and the accepting access; a replay runs without that access,
-  // so it could only skip the access-dependent checks, never pass them.
+  // granted set and the accepting access; a replay re-runs the same checks
+  // (the accepting access rebuilt from its stored row, refused when gone or
+  // expired), so it cannot change the verdict.
   'cmc-offer-invalid-permissions',
   // The accepting account's address is not proved. A retry could complete the
   // accept long after it was reported failed, without a new approval: once
