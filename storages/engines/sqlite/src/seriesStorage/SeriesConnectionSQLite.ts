@@ -115,7 +115,8 @@ class SeriesConnectionSQLite {
 
   /**
    * Merge the namespace's series file into the target's (points the target
-   * already holds are kept), then remove it like {@link dropDatabase}.
+   * already holds are kept), then remove it like {@link dropDatabase}. A
+   * source without a file or without points creates no target.
    */
   async renameDatabase (from: string, to: string): Promise<void> {
     if (from === to) return;
@@ -123,8 +124,10 @@ class SeriesConnectionSQLite {
     const fromPath = this.existingPathForUser(from);
     if (await fileIdentity(fromPath) == null) return;
     // The source's own handle: its schema, and its WAL folded in on close.
-    await this.forUser(from);
+    const source = await this.forUser(from);
+    const empty = source.listEventIds().length === 0;
     this.cache.delete(from);
+    if (empty) return this.dropDatabase(from);
     const target = await this.forUser(to);
     await target.importAbsentFrom(fromPath);
     await this.dropDatabase(from);

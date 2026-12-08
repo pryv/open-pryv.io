@@ -10,6 +10,19 @@ const require = createRequire(import.meta.url);
 const helpers = require('../../../test/helpers');
 const { DatabasePG } = require('../src/DatabasePG.ts');
 const { PGSeriesConnection } = require('../src/pg_connection.ts');
+const seriesConformanceTests = require('storages/interfaces/seriesStorage/conformance/SeriesConnection.test.js').default;
+
+describe('[PGSC] SeriesConnection conformance (PostgreSQL)', function () {
+  let conn;
+  before(async function () {
+    if (process.env.STORAGE_ENGINE !== 'postgresql') return this.skip();
+    await helpers.dependencies.init();
+    const db = new DatabasePG(helpers.state.config);
+    await db.waitForConnection();
+    conn = new PGSeriesConnection(db);
+  });
+  seriesConformanceTests(() => conn, (prefix) => prefix + Date.now() + Math.random().toString(36).slice(2, 8));
+});
 
 describe('[PGSR] PostgreSQL series', function () {
   let conn;

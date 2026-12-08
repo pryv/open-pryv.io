@@ -72,17 +72,44 @@ class InfluxConnection {
   /**
    * Copy every measurement of `from` into `to` on the server (tags kept by
    * `GROUP BY *`), then drop `from`. InfluxDB has no database rename. A point
-   * both hold (same series and time) takes the copied fields.
+   * both hold (same series and time) keeps the target's values, as on the
+   * other engines: the target's points are saved aside, the source copied in,
+   * then the saved points written back over it. (InfluxDB merges a clashing
+   * point field by field, so a field only the source point has is added; the
+   * points of one measurement share one set of fields.) A source that is
+   * absent or holds nothing creates nothing; an empty one is dropped.
    */
   async renameDatabase (from: string, to: string): Promise<void> {
     if (from === to) return;
-    if (!(await this.conn.getDatabaseNames()).includes(from)) return;
+    const names = await this.conn.getDatabaseNames();
+    if (!names.includes(from)) return;
+    const sourceMeasurements = await this.conn.query('SHOW MEASUREMENTS', { database: from });
+    if (sourceMeasurements.length === 0) {
+      await this.conn.dropDatabase(from);
+      return;
+    }
     this.logger.debug(`Moving database ${from} to ${to}.`);
-    await this.conn.createDatabase(to);
     const quote = (name: string) => '"' + name.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
     // An empty retention policy (`db..measurement`) is the database's default
     // one, which every write and read of this engine uses.
-    await this.conn.query(`SELECT * INTO ${quote(to)}..:MEASUREMENT FROM ${quote(from)}../.*/ GROUP BY *`, { database: from });
+    const copy = (src: string, dst: string) =>
+      this.conn.query(`SELECT * INTO ${quote(dst)}..:MEASUREMENT FROM ${quote(src)}../.*/ GROUP BY *`, { database: src });
+    const targetHasPoints = names.includes(to) &&
+      (await this.conn.query('SHOW MEASUREMENTS', { database: to })).length > 0;
+    if (!targetHasPoints) {
+      await this.conn.createDatabase(to);
+      await copy(from, to);
+    } else {
+      const keep = `${to}.rename-keep.${Date.now()}`;
+      await this.conn.createDatabase(keep);
+      try {
+        await copy(to, keep);
+        await copy(from, to);
+        await copy(keep, to);
+      } finally {
+        await this.conn.dropDatabase(keep);
+      }
+    }
     await this.conn.dropDatabase(from);
   }
 

@@ -24,8 +24,10 @@ export interface SeriesConnection {
   dropDatabase (name: string): Promise<void> | void;
   /**
    * Move every point of namespace `from` into namespace `to` (created if
-   * needed, merged with what it holds), then remove `from`. No-op when
-   * `from` holds nothing, and creates nothing then.
+   * needed, merged with what it holds), then remove `from`. A point both
+   * hold (same measurement and time) keeps the target's values. No-op when
+   * `from` holds nothing, and creates nothing then. Shared conformance case:
+   * `conformance/SeriesConnection.test.js`.
    */
   renameDatabase (from: string, to: string): Promise<void> | void;
   writeMeasurement (measurement: string, points: SeriesPoint[]): Promise<void> | void;
