@@ -54,6 +54,61 @@ function writerMayCreateAccesses (context: MwContext): boolean {
   return access.canCreateAccesses();
 }
 
+// An app code: the segment after `:_cmc:apps:` (the shape the plugin accepts
+// for an app scope it provisions, see hooks.ts), not a reserved sub-segment.
+const APP_CODE_RE = /^[a-z0-9-]{1,100}$/;
+const RESERVED_APP_SEGMENTS: ReadonlySet<string> = new Set(C.APP_RESERVED_SEGMENTS);
+
+type ScopeVerdict =
+  | { ok: true; originStreamId: string | null }
+  | { ok: false; id: string; message: string };
+
+/**
+ * The app scope of a capability request's offer.
+ *
+ * - Written on a `:_cmc:apps:*` stream: that stream, set by mintCapability
+ *   (`originStreamId: null` here, nothing to pass).
+ * - Written elsewhere by the account's personal token:
+ *   `:_cmc:apps:<requesterMeta.appId>`. The owner may name any of its own
+ *   apps; requester and accepter then anchor the relationship under the same
+ *   app scope, so chat and system messages line up. A missing or malformed
+ *   app id is refused (`cmc-capability-request-app-id-invalid`).
+ * - Written elsewhere by any other token (app, shared, a relationship or
+ *   membership access): refused (`cmc-capability-request-app-scope-required`).
+ *   Such a token writes the request on its app's stream, where a write
+ *   permission chose the scope; `requesterMeta.appId` is the app's own claim
+ *   and would let it pick any app scope of the account.
+ */
+function offerScopeOf (event: NonNullable<MwContext['newEvent']>, context: MwContext): ScopeVerdict {
+  const streamIds = Array.isArray(event.streamIds) ? event.streamIds as unknown[] : [];
+  if (streamIds.some((s) => typeof s === 'string' && s.startsWith(C.NS_APPS + ':'))) {
+    return { ok: true, originStreamId: null };
+  }
+  const access = context.access as { type?: string; isPersonal?: () => boolean } | null | undefined;
+  const isPersonal = typeof access?.isPersonal === 'function'
+    ? access.isPersonal() === true
+    : access?.type === 'personal';
+  if (!isPersonal) {
+    return {
+      ok: false,
+      id: CmcErrorIds.CAPABILITY_REQUEST_APP_SCOPE_REQUIRED,
+      message: 'A consent/request-cmc with a capability must be written on a ' + C.NS_APPS +
+        ':<app> stream; only the personal token may write it elsewhere',
+    };
+  }
+  const appId = (event.content?.requesterMeta as { appId?: unknown } | null | undefined)?.appId;
+  if (typeof appId !== 'string' || !APP_CODE_RE.test(appId) || RESERVED_APP_SEGMENTS.has(appId)) {
+    return {
+      ok: false,
+      id: CmcErrorIds.CAPABILITY_REQUEST_APP_ID_INVALID,
+      message: 'A consent/request-cmc with a capability written on no ' + C.NS_APPS +
+        ':* stream takes its app scope from content.requesterMeta.appId, which must be an app code ' +
+        '(lower-case letters, digits and "-", at most 100 characters, not "chats" or "collectors")',
+    };
+  }
+  return { ok: true, originStreamId: C.NS_APPS + ':' + appId };
+}
+
 type Deps = {
   mall: MallLike;
   errors: ErrorFactory;
@@ -152,6 +207,12 @@ function createCapabilityMintHook (deps: Deps): Middleware {
       ));
     }
 
+    // The invite's app scope (the offer's origin stream). On a
+    // `:_cmc:apps:*` stream: that stream (capability.ts). Elsewhere: only the
+    // personal token may write it, its `requesterMeta.appId` naming the scope.
+    const scope = offerScopeOf(event, context);
+    if (!scope.ok) return next(deps.errors.invalidOperation(scope.message, { id: scope.id }));
+
     // The identity stamped on the offer is this core's account, never a
     // value of the trigger. A lookup that fails or names no account refuses
     // the request: no offer without it (the trigger is not stored).
@@ -236,6 +297,7 @@ function createCapabilityMintHook (deps: Deps): Middleware {
           serviceUrlBase: deps.serviceUrlBase,
         },
         requesterIdentity,
+        ...(scope.originStreamId != null ? { originStreamId: scope.originStreamId } : {}),
       });
 
       // Stamp the trigger's content BEFORE createEvent persists it, so

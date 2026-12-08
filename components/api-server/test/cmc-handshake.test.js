@@ -522,6 +522,60 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
     });
   });
 
+  describe('[CMCHS-OWN] an invite the owner writes on no :_cmc:apps:* stream', function () {
+    it('[ZSCE1] both sides anchor the relationship under :_cmc:apps:<requesterMeta.appId>, and chat lines up', async function () {
+      const appId = 'own-app-' + cuid().slice(-6).toLowerCase();
+      const scope = ':_cmc:apps:' + appId;
+      const diary = 'zsce1-diary-' + cuid().slice(-6).toLowerCase();
+      await ensureStream(alice.streamsPath, alice.token, { id: diary, name: diary });
+      const reqRes = await coreRequest.post(alice.eventsPath)
+        .set('Authorization', alice.token)
+        .send({
+          streamIds: [diary],
+          type: 'consent/request-cmc',
+          content: {
+            to: null,
+            capabilityRequested: true,
+            request: {
+              title: { en: 'ZSCE1' },
+              description: { en: 'an invite written outside the app scopes' },
+              consent: { en: 'I consent.' },
+              permissions: [{ streamId: 'fertility', level: 'read' }],
+            },
+            requesterMeta: { username: alice.username, appId },
+          },
+        });
+      assert.strictEqual(reqRes.status, 201, JSON.stringify(reqRes.body));
+      const capabilityUrl = reqRes.body.event.content.capabilityUrl;
+      const accRes = await coreRequest.post(bob.eventsPath)
+        .set('Authorization', bob.token)
+        .send({ streamIds: [scope], type: 'consent/accept-cmc', content: { capabilityUrl, accessName: 'cmc-grant-zsce1-' + Date.now() } });
+      assert.strictEqual(accRes.status, 201, JSON.stringify(accRes.body));
+
+      const TEST_HOST = 'x.pryv.me';
+      const aliceSlug = C.slug.counterpartySlug({ username: alice.username, host: TEST_HOST });
+      const bobSlug = C.slug.counterpartySlug({ username: bob.username, host: TEST_HOST });
+      await pollInboxFor(bob.eventsPath, bob.token, 'consent/back-channel-cmc',
+        (e) => e.content?.from?.username === alice.username && e.content?.remoteChatStreamId === C.chatStreamUnder(scope, bobSlug),
+        POLL_TIMEOUT_MS * 4);
+      const bobGrant = await pollCounterpartyAccessForScope(bob, alice.username, scope);
+      const aliceBackChannel = await pollCounterpartyAccessForScope(alice, bob.username, scope);
+      for (const cmc of [bobGrant.clientData.cmc, aliceBackChannel.clientData.cmc]) {
+        assert.strictEqual(cmc.appCode, appId, JSON.stringify(cmc));
+        assert.strictEqual(cmc.scopeStreamId, scope, JSON.stringify(cmc));
+      }
+
+      const text = 'zsce1 hello ' + Date.now();
+      const chatRes = await coreRequest.post(alice.eventsPath)
+        .set('Authorization', alice.token)
+        .send({ streamIds: [C.chatStreamUnder(scope, bobSlug)], type: 'message/chat-cmc', content: { content: text } });
+      assert.strictEqual(chatRes.status, 201, JSON.stringify(chatRes.body));
+      const received = await pollStreamFor(bob.eventsPath, bob.token, C.chatStreamUnder(scope, aliceSlug), 'message/chat-cmc',
+        (e) => e.content?.content === text);
+      assert.strictEqual(received.content.from?.username, alice.username);
+    });
+  });
+
   describe('[CMCHS-EXT] bidirectional messaging post-handshake', function () {
     let h; // handshake handles
 

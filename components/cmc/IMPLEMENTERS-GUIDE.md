@@ -170,10 +170,12 @@ const result = await doctorConnection.api([
   }
 ]);
 
-// requesterMeta.appId is display metadata. The relationship's app-code is the
-// app segment of the stream the request is written on (here `my-app`, from
+// requesterMeta.appId is display metadata here. The relationship's app-code is
+// the app segment of the stream the request is written on (here `my-app`, from
 // `:_cmc:apps:my-app:study-A`): both accounts stamp that value as
-// `clientData.cmc.appCode` on their relationship access.
+// `clientData.cmc.appCode` on their relationship access. (A request the
+// personal token writes on no `:_cmc:apps:*` stream takes its scope from
+// requesterMeta.appId instead: see "Where the request is written" below.)
 
 const requestEvent = result[0].event;
 // Plugin processed synchronously; event content now contains:
@@ -188,6 +190,31 @@ The plugin saw the `consent/request-cmc` trigger and:
 2. Wrote the access's apiEndpoint into the trigger event's `content.capabilityUrl`.
 
 The doctor's app encodes the URL into a QR code, email, deep-link, whatever the operator uses for hand-off.
+
+**Where the request is written: the invite's app scope.** The offer the link
+serves names the requester's app scope (`originStreamId`, set by the server
+only; a value in the request's content is dropped). Both accounts anchor the
+relationship under it (anchor streams, chats, collectors, `appCode`,
+`scopeStreamId`), so it decides where chat and system messages meet.
+
+- Written on a `:_cmc:apps:<app>[:...]` stream (the usual case, any token
+  allowed to write there): that stream is the scope. `requesterMeta.appId` is
+  not read for it.
+- Written on any other stream by the account's **personal token**: the scope
+  is `:_cmc:apps:<requesterMeta.appId>` (the owner may name any of its apps).
+  `requesterMeta.appId` must then be an app code: lower-case letters, digits
+  and `-`, at most 100 characters, not `chats` or `collectors`; missing or
+  malformed, the request is refused (`400 invalid-operation`, `data.id:
+  'cmc-capability-request-app-id-invalid'`), nothing stored or minted.
+- Written on any other stream by **any other token** (app, shared, a
+  relationship or membership access): refused (`400 invalid-operation`,
+  `data.id: 'cmc-capability-request-app-scope-required'`), nothing stored or
+  minted. Write it on the app's `:_cmc:apps:*` stream.
+
+To withdraw an invite (`consent/invalidate-link-cmc`), write on that scope or
+an ancestor of it. An offer minted by an earlier release for a request on no
+`:_cmc:apps:*` stream names no scope: an accept of it is anchored under
+`:_cmc:apps:unknown` on the requester's side.
 
 **Capability expiry.** Default lifetime is **7 days**, set per invite via
 `content.request.expiresAt` (Unix seconds) on the trigger event. The plugin
@@ -312,7 +339,7 @@ const result = await pryv.cmc.requestAccept({
 That's the user's only call. Everything else is server-orchestrated by the user's plugin:
 
 1. Reads the offer through the capability connection.
-2. Creates the local data-grant access with permissions derived from the offer (default name derived from the request's app-code + requester username, override with `content.accessName` if you want). The app-code is the app segment of the stream the requester wrote its request on (`my-app` for `:_cmc:apps:my-app:study-A`), the value the requester's side uses too; `requesterMeta.appId` is used only for an offer that does not name that stream (older requester cores).
+2. Creates the local data-grant access with permissions derived from the offer (default name derived from the request's app-code + requester username, override with `content.accessName` if you want). The app-code is the app segment of the offer's origin stream: the stream the requester wrote its request on (`my-app` for `:_cmc:apps:my-app:study-A`), or `:_cmc:apps:<requesterMeta.appId>` for a request its owner wrote elsewhere (see Step 2); the requester's side uses the same value. `requesterMeta.appId` is read directly only for an offer that names no origin stream (older requester cores).
 3. Delivers the accept to the requester's platform via the capability connection.
 4. Requester's plugin creates the back-channel access on its side and returns its apiEndpoint.
 5. Patient's plugin stores the back-channel apiEndpoint internally on the data-grant access (the token-bearing URL server-only; `clientData.cmc.counterparty.apiEndpoint` and `clientData.cmc.backChannelApiEndpoint` name it without its token).
@@ -1780,6 +1807,8 @@ npm package.
 | `CHAT_NO_REMOTE_CHAT_STREAM` | `cmc-chat-no-remote-chat-stream` | Same, for `remoteChatStreamId`. |
 | `CAPABILITY_TTL_OUT_OF_RANGE` | `cmc-capability-ttl-out-of-range` | Caller's numeric `content.request.expiresAt` resolves outside the bounds for the mode: [60 s, 30 d] for single-use, at least 60 s (no upper bound) for open-link. Details carry `mode`, `minTtlSeconds`, `maxTtlSeconds` (`null` for open-link). Omit `expiresAt` (default 7 d) or pick a value in range and re-issue. |
 | `CAPABILITY_NO_EXPIRY_NOT_ALLOWED` | `cmc-capability-no-expiry-not-allowed` | `request.expiresAt: null` (no expiry) on a single-use invite. Use `capability.mode: 'open-link'`, or give a bounded `expiresAt`. |
+| `CAPABILITY_REQUEST_APP_SCOPE_REQUIRED` | `cmc-capability-request-app-scope-required` | HTTP 400 at write: a `consent/request-cmc` with a capability, written on no `:_cmc:apps:*` stream by a token other than the personal one. Write it on the app's `:_cmc:apps:<app>[:...]` stream. Nothing stored or minted. See Step 2, "Where the request is written". |
+| `CAPABILITY_REQUEST_APP_ID_INVALID` | `cmc-capability-request-app-id-invalid` | HTTP 400 at write: the same request written by the personal token, whose `requesterMeta.appId` (then the invite's app scope, `:_cmc:apps:<appId>`) is missing or not an app code (lower-case letters, digits and `-`, at most 100 characters, not `chats` or `collectors`). Nothing stored or minted. |
 | `CHAT_DISABLED` | `cmc-chat-disabled` | The offer negotiated `features.chat: false`; chat write rejected at send time. Also answered as HTTP 403 `forbidden` with `data.id` set to this id when a counterparty writes the event directly. Re-issue the request with chat enabled, or use the system channel. |
 | `SYSTEM_MESSAGING_DISABLED` | `cmc-system-messaging-disabled` | The offer negotiated `features.systemMessaging: false`; alert/ack write rejected. Also answered as HTTP 403 `forbidden` with `data.id` set to this id when a counterparty writes the event directly. Scope-request / scope-update are protocol-level and remain permitted regardless. |
 | `CLIENTDATA_CMC_FORBIDDEN` | `cmc-clientdata-cmc-forbidden` | User code tried to write under `clientData.cmc.*` via `accesses.create` / `accesses.update`, or sent any `clientData` (`null` included) in an `accesses.update` of an access that carries `clientData.cmc` (it would remove it). That namespace is plugin-owned end-to-end; remove the field. |
@@ -1811,7 +1840,7 @@ Also recorded on a trigger (`content.failure.reason`), with the same constant na
 | `cmc-revoke-counterparty-missing`, `cmc-revoke-counterparty-access-not-found` | A revoke that names neither a counterparty (by its stream) nor an `accessId`, or no relationship access matches. Not retried. |
 | `cmc-revoke-delivery-threw` | In a revoke's `deliveryFailure.reason`: the delivery to the peer threw. |
 
-API errors of the plugin's write hooks (`error.data.id`, HTTP 400 `invalid-operation`): `cmc-invalid-event-content` (the content does not validate; `data.errors`), `cmc-not-counterparty` and `cmc-event-type-not-allowed` (a write on `:_cmc:inbox` by an access that is no relationship access, or of a type the inbox does not take; `cmc-event-type-not-allowed` also refuses a `consent/refuse-cmc` written by a relationship access on any other stream), `cmc-reserved-stream` and `cmc-reserved-stream-undeletable` (a stream created or moved into a plugin-managed region of `:_cmc:`, a reserved stream deleted), `cmc-mint-failed` and `cmc-mint-missing-user` (the capability of a `consent/request-cmc` could not be minted).
+API errors of the plugin's write hooks (`error.data.id`, HTTP 400 `invalid-operation`): `cmc-invalid-event-content` (the content does not validate; `data.errors`), `cmc-not-counterparty` and `cmc-event-type-not-allowed` (a write on `:_cmc:inbox` by an access that is no relationship access, or of a type the inbox does not take; `cmc-event-type-not-allowed` also refuses a `consent/refuse-cmc` written by a relationship access on any other stream), `cmc-reserved-stream` and `cmc-reserved-stream-undeletable` (a stream created or moved into a plugin-managed region of `:_cmc:`, a reserved stream deleted), `cmc-mint-failed` and `cmc-mint-missing-user` (the capability of a `consent/request-cmc` could not be minted), `cmc-capability-request-app-scope-required` and `cmc-capability-request-app-id-invalid` (the invite's app scope, see the table above).
 
 The group-account ids (`cmc-member-*`, `cmc-membership-permissions-invalid`) are listed in [Group accounts, Error ids](#error-ids).
 

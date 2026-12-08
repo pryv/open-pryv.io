@@ -63,15 +63,25 @@ Each point is detailed in its section below.
   Tests `[ZFRF1]`, `[ZFRF2]`.
 - The offer an invite link serves kept the `originStreamId` written in the `consent/request-cmc`
   content when the request was on no `:_cmc:apps:*` stream, and the requester's core takes that
-  value as the invite's scope. The server now always sets it from the request's `:_cmc:apps:*`
-  stream, and leaves it out when there is none. Tests `[COSI1]`, `[COSI2]`.
+  value as the invite's scope. The server now always sets it: from the request's `:_cmc:apps:*`
+  stream, as before. A request with a capability on any other stream is taken only from the
+  account's personal token, its scope then being `:_cmc:apps:<requesterMeta.appId>` (the owner
+  may name any of its apps); `requesterMeta.appId` must then be an app code (lower-case letters,
+  digits and `-`, at most 100 characters, not `chats` or `collectors`), else `400
+  invalid-operation`, `data.id: 'cmc-capability-request-app-id-invalid'`. Any other token writing
+  one there is refused: `400 invalid-operation`, `data.id:
+  'cmc-capability-request-app-scope-required'` (it was taken, with no scope). Nothing is stored or
+  minted on a refusal. The requester and the accepter of such an owner's invite now anchor the
+  relationship under the same app scope, so its chat and system messages meet, and the invite can
+  be withdrawn from that scope. Tests `[COSI1]`, `[COSI2]`, `[ZSCM1]` to `[ZSCM4]`, `[ZSCE1]` to
+  `[ZSCE3]`.
 - The requester's core, receiving an accept through an invite link whose offer has no origin stream,
   took the relationship's scope from the accept's `requesterOriginStreamId` / `requesterAppCode`,
   which whoever holds the link writes: the accepter could anchor the relationship (and the
   back-channel's permissions) under any `:_cmc:apps:*` scope of the requester's account. The scope of
-  such an accept now comes from the offer alone: its origin stream, else `:_cmc:apps:unknown`. A
-  request written on its app's `:_cmc:apps:*` stream, the documented way, is unchanged. Test
-  `[ZRVS3]`.
+  such an accept now comes from the offer alone: its origin stream, else `:_cmc:apps:unknown`. Every
+  offer minted from this release names one, so only an invite minted earlier for a request on no
+  `:_cmc:apps:*` stream ends there. Test `[ZRVS3]`.
 - An accept or a scope update run again by the retry loop (after a retryable failure) is now
   checked against the access that wrote it, as it is now, and an accept that chose its permissions
   also against the offer under the stream tree (`cmc-granted-permissions-not-subset`), as on the
@@ -88,9 +98,13 @@ relationship access posts an accept on `:_cmc:inbox` (was `cmc-event-type-not-al
 before a retry ran; `cmc-back-channel-create-failed` and `cmc-capability-access-not-found` as
 below; `cmc-dispatch-handler-threw` on a received revoke whose handling threw (it read
 `delivered`); `failure.detail.failedPairings` and `failure.detail.incomingRevoke` beside
-`failedAccessIds` on a received revoke that failed; a relationship anchored under
-`:_cmc:apps:unknown` for an invite link whose request was written on no `:_cmc:apps:*` stream. No
-event type changes.
+`failedAccessIds` on a received revoke that failed; `cmc-capability-request-app-scope-required`
+and `cmc-capability-request-app-id-invalid` (400 at write) for an invite written on no
+`:_cmc:apps:*` stream by another token than the personal one, or by the personal token without a
+usable `requesterMeta.appId`; an invite the owner writes there anchored under
+`:_cmc:apps:<requesterMeta.appId>` on both sides; a relationship anchored under
+`:_cmc:apps:unknown` on the requester's side only for an invite link minted before this release on
+no `:_cmc:apps:*` stream. No event type changes.
 
 ### Fixes (CMC): forced streams on scope updates, incoming revokes retried, error ids, group accounts
 

@@ -228,12 +228,14 @@ async function handleIncomingAccept (params: {
   // An accept on a responses stream answers the offer this side minted for
   // that capability: its copy alone decides the scope. The accepter's content
   // (which could name any other scope of this account, and is written by
-  // whoever holds the capability URL) is never read then. A copy without an
-  // origin stream (a request written on no `:_cmc:apps:*` stream, so no app
-  // scope was ever chosen by a write permission) anchors under `unknown`,
-  // like any accept whose scope cannot be resolved: neither the accepter
-  // nor the self-declared `requesterMeta.appId` may pick an app scope of
-  // this account.
+  // whoever holds the capability URL) is never read then. Every copy minted
+  // now carries an origin stream (the request's `:_cmc:apps:*` stream, or the
+  // scope the owner named for a request written elsewhere, see
+  // capabilityMintHook.ts). A copy without one was minted by an earlier
+  // release for a request on no `:_cmc:apps:*` stream: it anchors under
+  // `unknown`, like any accept whose scope cannot be resolved; neither the
+  // accepter nor the copy's `requesterMeta.appId` (written by whichever token
+  // wrote the request) may pick an app scope of this account.
   if (offerCopy.via === 'responses-stream') {
     const fromCopy = await resolveRequestScope({ userId, acceptEvent, mall, requestEvent: offerCopy.event });
     if (fromCopy.scopeStreamId != null && fromCopy.appCode != null) {

@@ -91,6 +91,18 @@ const CmcErrorIds = {
   // invite. No expiry is only allowed for open-link. Remedy: set
   // `capability.mode: 'open-link'` or give a bounded `expiresAt`.
   CAPABILITY_NO_EXPIRY_NOT_ALLOWED: 'cmc-capability-no-expiry-not-allowed',
+  // A `consent/request-cmc` with a capability written on no `:_cmc:apps:*`
+  // stream by a token other than the account's personal one. Only the owner
+  // may name the invite's app scope outside it; any other token writes the
+  // request on its app's `:_cmc:apps:<app>[:...]` stream. HTTP 400, the
+  // trigger is not stored.
+  CAPABILITY_REQUEST_APP_SCOPE_REQUIRED: 'cmc-capability-request-app-scope-required',
+  // The same request written by the personal token: its
+  // `requesterMeta.appId`, which then names the invite's app scope
+  // (`:_cmc:apps:<appId>`), is missing or is not an app code (lower-case
+  // letters, digits and `-`, at most 100 characters, not `chats` or
+  // `collectors`). HTTP 400, the trigger is not stored.
+  CAPABILITY_REQUEST_APP_ID_INVALID: 'cmc-capability-request-app-id-invalid',
 
   // --- Trigger-event content shape ---
   // The accept-cmc or refuse-cmc trigger event's content omitted `capabilityUrl`.

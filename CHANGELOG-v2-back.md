@@ -18,10 +18,17 @@
   counterparty access only for `consent/scope-update-cmc`; a `consent/refuse-cmc` by a relationship
   role (counterparty, member) outside `:_cmc:inbox` is refused with `EVENT_TYPE_NOT_ALLOWED`.
   `GATED_EVENT_TYPES` is unchanged.
-- `capability.mintCapability` drops any `originStreamId` from the offer copy before stamping it.
+- `capability.mintCapability` drops any `originStreamId` from the offer copy before stamping it,
+  and takes a new `originStreamId` param for a trigger on no `:_cmc:apps:*` stream (ignored
+  otherwise). `capabilityMintHook` resolves it (`offerScopeOf`, after the `accessCreation`
+  refusal, before the identity read): personal token, `:_cmc:apps:<requesterMeta.appId>` (app code
+  checked, `CAPABILITY_REQUEST_APP_ID_INVALID`); any other token, or no access on the context,
+  refused (`CAPABILITY_REQUEST_APP_SCOPE_REQUIRED`). Both ids added to `CmcErrorIds` and to the
+  `@pryv/cmc` `errorIds` mirror.
 - `handleIncomingAccept`: an accept on a responses stream whose offer copy was found takes its scope
-  from that copy only (`originStreamId`, else `:_cmc:apps:unknown`); the accept content's
-  `requesterOriginStreamId` / `requesterAppCode` are read only when no copy was found.
+  from that copy only (`originStreamId`, else `:_cmc:apps:unknown`, now reached only by offers
+  minted before the rule above); the accept content's `requesterOriginStreamId` /
+  `requesterAppCode` are read only when no copy was found.
 - `handleAccept`: the tree-aware guard (`assertGrantedWithinOffer`, injectable) runs whenever
   `grantedPermissions` is sent; on a retry without `triggerAccess` the writer is rebuilt from the
   stored trigger's `createdBy` (`replayWriterOf`, `deps.accessLogicFor` injectable), failing closed

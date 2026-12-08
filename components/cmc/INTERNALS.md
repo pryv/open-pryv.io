@@ -86,6 +86,8 @@ When `consent/request-cmc` is written with `capabilityRequested: true`, the plug
 
 These are real streams, not virtual, per-event access scoping doesn't exist in core (see [audit notes](#audit-notes)). The plugin keeps the access and both streams (state is tracked on the access; nothing is garbage-collected automatically, see the README, Capability accesses, Retention).
 
+**The offer's origin stream** (`originStreamId` on the offer copy, the invite's app scope both accounts anchor the relationship under) is set by the server only: `mintCapability` drops any client value, then stamps the request's first `:_cmc:apps:*` stream. For a request on no such stream, `capabilityMintHook` (`offerScopeOf`) decides before anything is minted: the personal token gets `:_cmc:apps:<requesterMeta.appId>` (passed as `originStreamId`; the app id must match `^[a-z0-9-]{1,100}$` and not be `chats` / `collectors`, else `cmc-capability-request-app-id-invalid`), any other token is refused (`cmc-capability-request-app-scope-required`), both `400 invalid-operation` with nothing stored. The personal token alone may name a scope it did not write on, as it may write on any of its app scopes; another token's `requesterMeta.appId` is its own claim, and taking it would let it pick any app scope of the account. The check runs after the `accessCreation: forbidden` refusal (403), so that one keeps its answer. Offers minted before this rule for a request on no app stream have no origin: `handleIncomingAccept` anchors their accepts under `:_cmc:apps:unknown` on the requester's side.
+
 ```mermaid
 sequenceDiagram
     autonumber

@@ -153,6 +153,11 @@ async function mintCapability (params: {
   // would give a different slug on each side). From the mint hook's
   // `selfIdentityFor`.
   requesterIdentity: { username: string; host: string };
+  // The offer's origin stream when the trigger is on no `:_cmc:apps:*`
+  // stream: the mint hook passes `:_cmc:apps:<requesterMeta.appId>` for a
+  // request the account's personal token wrote there (see
+  // capabilityMintHook.ts). A trigger on an app-scope stream ignores it.
+  originStreamId?: string;
 }): Promise<MintResult> {
   const { userId, triggerEvent, deps } = params;
   const requesterIdentity = params.requesterIdentity;
@@ -228,10 +233,11 @@ async function mintCapability (params: {
   // it, the requester falls back to the request the accept names, else to
   // bare :_cmc:apps:<app-code>, and chat/system handlers that target a
   // per-request scope can't find the back-channel access.
-  // Server-derived only: whatever the trigger carried is removed first, so a
-  // request written on no `:_cmc:apps:*` stream leaves the copy without one
-  // (this copy is trusted as the invite's scope by the requester's own
-  // handlers, so a client must not choose it).
+  // Server-derived only: whatever the trigger carried is removed first (this
+  // copy is trusted as the invite's scope by the requester's own handlers, so
+  // a client must not choose it). A request written on no `:_cmc:apps:*`
+  // stream takes `params.originStreamId` (the scope the mint hook resolved
+  // for the owner's request), else leaves the copy without one.
   delete offerContent.originStreamId;
   const triggerStreamIds: string[] = Array.isArray(triggerEvent.streamIds) ? triggerEvent.streamIds : [];
   for (const sid of triggerStreamIds) {
@@ -239,6 +245,10 @@ async function mintCapability (params: {
       offerContent.originStreamId = sid;
       break;
     }
+  }
+  if (offerContent.originStreamId == null && typeof params.originStreamId === 'string' &&
+      params.originStreamId.startsWith(C.NS_APPS + ':')) {
+    offerContent.originStreamId = params.originStreamId;
   }
   // The requester's identity is this core's, never the client's: whatever
   // the trigger carried is removed, then this account's canonical identity

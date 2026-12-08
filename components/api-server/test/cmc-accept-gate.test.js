@@ -373,17 +373,12 @@ describe('[CMCAUTH] cmc accept access gate (events.create integration)', functio
       assert.strictEqual(events.body.events.filter((e) => String(e.createdBy).split(' ')[0] === accessId).length, 0);
     });
 
-    it('[COSI2] a capability request written on an ordinary stream is taken, and its offer carries no client-chosen originStreamId', async function () {
-      await ensureStream(alice.streamsPath, alice.personalToken, { id: 'cosi2-diary', name: 'cosi2 diary' });
-      const app = await createAccess(alice.accessesPath, alice.personalToken, {
-        name: 'cosi2-app-' + cuid().slice(-6),
-        type: 'app',
-        permissions: [{ defaultName: 'diary', level: 'contribute', streamId: 'cosi2-diary' }],
-      });
-      const res = await coreRequest.post(alice.eventsPath)
-        .set('Authorization', app.token)
+    /** A capability request with `content` overrides, written by `token` on `streamIds`. */
+    async function writeCapabilityRequest (token, streamIds, contentOverrides = {}) {
+      return await coreRequest.post(alice.eventsPath)
+        .set('Authorization', token)
         .send({
-          streamIds: ['cosi2-diary'],
+          streamIds,
           type: 'consent/request-cmc',
           content: {
             to: null,
@@ -391,18 +386,74 @@ describe('[CMCAUTH] cmc accept access gate (events.create integration)', functio
             originStreamId: ':_cmc:apps:other-app:study',
             request: { title: { en: 't' }, description: { en: 'd' }, consent: { en: 'c' }, permissions: [{ streamId: 'fertility', level: 'read' }] },
             requesterMeta: { displayName: 'x', appId: 'my-app' },
+            ...contentOverrides,
           },
         });
-      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+    }
+    /** The offer copy the capability of a stored request serves. */
+    async function offerCopyOf (res) {
       const capabilityUrl = res.body.event?.content?.capabilityUrl;
       assert.ok(typeof capabilityUrl === 'string' && capabilityUrl.length > 0, JSON.stringify(res.body.event?.content));
-      const capabilityToken = new URL(capabilityUrl).username;
       const offers = await coreRequest.get(alice.eventsPath)
-        .set('Authorization', capabilityToken)
+        .set('Authorization', new URL(capabilityUrl).username)
         .query({ types: ['consent/request-cmc'] });
       assert.strictEqual(offers.status, 200, JSON.stringify(offers.body));
       assert.strictEqual(offers.body.events.length, 1, JSON.stringify(offers.body));
-      assert.strictEqual('originStreamId' in offers.body.events[0].content, false, JSON.stringify(offers.body.events[0].content));
+      return offers.body.events[0].content;
+    }
+    async function capabilityAccessNames () {
+      const res = await coreRequest.get(alice.accessesPath).set('Authorization', alice.personalToken);
+      return (res.body.accesses || []).map((a) => a.name).filter((n) => String(n).startsWith('__cmc-cap-')).sort();
+    }
+
+    it('[COSI2] a capability request an app token writes on an ordinary stream is refused, nothing stored or minted', async function () {
+      await ensureStream(alice.streamsPath, alice.personalToken, { id: 'cosi2-diary', name: 'cosi2 diary' });
+      const app = await createAccess(alice.accessesPath, alice.personalToken, {
+        name: 'cosi2-app-' + cuid().slice(-6),
+        type: 'app',
+        permissions: [{ defaultName: 'diary', level: 'contribute', streamId: 'cosi2-diary' }],
+      });
+      const before = await capabilityAccessNames();
+      const res = await writeCapabilityRequest(app.token, ['cosi2-diary']);
+      assert.strictEqual(res.status, 400, JSON.stringify(res.body));
+      assert.strictEqual(res.body.error?.data?.id, 'cmc-capability-request-app-scope-required', JSON.stringify(res.body));
+      assert.deepStrictEqual(await capabilityAccessNames(), before);
+      const stored = await coreRequest.get(alice.eventsPath).set('Authorization', alice.personalToken)
+        .query({ streams: ['cosi2-diary'], types: ['consent/request-cmc'] });
+      assert.strictEqual(stored.body.events.length, 0, JSON.stringify(stored.body));
+    });
+
+    it('[ZSCE2] the personal token on an ordinary stream: the offer is anchored under :_cmc:apps:<requesterMeta.appId>; without a well-formed app id it is refused', async function () {
+      await ensureStream(alice.streamsPath, alice.personalToken, { id: 'zsce2-diary', name: 'zsce2 diary' });
+      const ok = await writeCapabilityRequest(alice.personalToken, ['zsce2-diary']);
+      assert.strictEqual(ok.status, 201, JSON.stringify(ok.body));
+      assert.strictEqual((await offerCopyOf(ok)).originStreamId, ':_cmc:apps:my-app');
+      const before = await capabilityAccessNames();
+      for (const requesterMeta of [{ displayName: 'x' }, { appId: 'Not-An-App-Code' }, { appId: 'chats' }]) {
+        const res = await writeCapabilityRequest(alice.personalToken, ['zsce2-diary'], { requesterMeta });
+        assert.strictEqual(res.status, 400, JSON.stringify(res.body));
+        assert.strictEqual(res.body.error?.data?.id, 'cmc-capability-request-app-id-invalid', JSON.stringify(res.body));
+      }
+      const noMeta = await writeCapabilityRequest(alice.personalToken, ['zsce2-diary'], { requesterMeta: undefined });
+      assert.strictEqual(noMeta.status, 400, JSON.stringify(noMeta.body));
+      assert.strictEqual(noMeta.body.error?.data?.id, 'cmc-capability-request-app-id-invalid', JSON.stringify(noMeta.body));
+      assert.deepStrictEqual(await capabilityAccessNames(), before);
+    });
+
+    it('[ZSCE3] on a :_cmc:apps:* stream the offer keeps that stream as its scope, for an app token too; requesterMeta.appId is not read', async function () {
+      // Its own app scope: the pending invites stay out of the my-app settle check in after().
+      const scope = ':_cmc:apps:zsce3-app';
+      await ensureStream(alice.streamsPath, alice.personalToken, { id: scope, parentId: ':_cmc:apps', name: 'zsce3' });
+      const app = await createAccess(alice.accessesPath, alice.personalToken, {
+        name: 'zsce3-app-' + cuid().slice(-6),
+        type: 'app',
+        permissions: [{ defaultName: 'cmc app scope', level: 'contribute', streamId: scope }],
+      });
+      for (const token of [app.token, alice.personalToken]) {
+        const res = await writeCapabilityRequest(token, [scope], { requesterMeta: { appId: 'other-app' } });
+        assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+        assert.strictEqual((await offerCopyOf(res)).originStreamId, scope);
+      }
     });
 
     it('[VIL2] an invalidate-link of another shape, and an offer whose requesterMeta is too large, are refused when written', async function () {
