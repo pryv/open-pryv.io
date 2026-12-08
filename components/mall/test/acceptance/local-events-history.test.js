@@ -122,4 +122,33 @@ describe('[LEVH] local events store: history of updates, bulk removal', function
       `AND NOT EXISTS (SELECT 1 FROM ${store.t.events} e WHERE e.user_id = $1 AND e.id = es.event_id)`, [userId]);
     assert.strictEqual(orphans.rows[0].n, 0);
   });
+
+  it('[LEVH5] without account streams, an event created during the removal keeps its stream links', async function () {
+    if (storages.pluginLoader.getEngineFor('baseStorage') !== 'postgresql') this.skip(); // the junction table is PostgreSQL's
+    await newEvent();
+    const realDb = store.db;
+    const realAccountStreamIds = store.accountStreamIds;
+    const lateId = cuid();
+    // An event created right after the first statement of the removal.
+    store.db = {
+      query: async (sql, params) => {
+        const res = await realDb.query(sql, params);
+        store.db = realDb;
+        await mall.events.create(userId, { id: lateId, type: 'note/txt', streamIds: [streamId], time: 1000, content: 'late' });
+        return res;
+      }
+    };
+    store.accountStreamIds = [];
+    try {
+      await store.removeAllNonAccountEventsForUser(userId);
+    } finally {
+      store.db = realDb;
+      store.accountStreamIds = realAccountStreamIds;
+    }
+    const late = await store.getOne(userId, lateId);
+    assert.ok(late, 'the late event is kept');
+    const links = await realDb.query(
+      `SELECT stream_id FROM ${store.t.eventStreams} WHERE user_id = $1 AND event_id = $2`, [userId, lateId]);
+    assert.deepStrictEqual(links.rows.map((r) => r.stream_id), [streamId]);
+  });
 });

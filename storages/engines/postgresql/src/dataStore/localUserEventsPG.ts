@@ -683,9 +683,10 @@ const USER_EVENTS_IMPL = {
     // Events first, then the junction rows left without their event: a
     // junction insert in flight holds its event row (see _syncEventStreams),
     // so the event delete waits for it and the junction delete removes it.
+    // An event created between the two statements keeps its row and its
+    // links: only the links of events gone are removed, in both branches.
     if (allAccountStreamIds.length === 0) {
       await this.db.query(`DELETE FROM ${this.t.events} WHERE user_id = $1`, [userId]);
-      await this.db.query(`DELETE FROM ${this.t.eventStreams} WHERE user_id = $1`, [userId]);
     } else {
       // Delete events that do NOT have any account stream in their streamIds,
       // found through the junction table.
@@ -698,12 +699,12 @@ const USER_EVENTS_IMPL = {
          )`,
         [userId, ...allAccountStreamIds]
       );
-      await this.db.query(
-        `DELETE FROM ${this.t.eventStreams} es WHERE es.user_id = $1
-         AND NOT EXISTS (SELECT 1 FROM ${this.t.events} e WHERE e.user_id = $1 AND e.id = es.event_id)`,
-        [userId]
-      );
     }
+    await this.db.query(
+      `DELETE FROM ${this.t.eventStreams} es WHERE es.user_id = $1
+       AND NOT EXISTS (SELECT 1 FROM ${this.t.events} e WHERE e.user_id = $1 AND e.id = es.event_id)`,
+      [userId]
+    );
     await this.eventsFileStorage.removeAllForUser(userId);
   }
 };

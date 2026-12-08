@@ -160,7 +160,9 @@
   history version; the check, the version and the update run in one transaction on both engines
   (no caller combines the two today). Tests `[LEVH2]`, `[LEVH3]`.
 - PostgreSQL events: removing a user's non-account events deletes the events before their stream
-  links, so a link written concurrently cannot be left orphaned. Test `[LEVH4]`.
+  links, so a link written concurrently cannot be left orphaned. Test `[LEVH4]`. Without account
+  streams, only the links of the events removed are deleted, so an event created during the
+  removal keeps its links. Test `[LEVH5]`.
 - PostgreSQL audit engine: a stream query item holding both `any` and `not` denies (reads nothing)
   instead of ignoring `not`; the SQLite engine already refused it. Test `[PGASX]`.
 - SQLite engine: two concurrent creations of the same webhook (same access and url) could both be
