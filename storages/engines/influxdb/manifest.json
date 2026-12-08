@@ -1,6 +1,6 @@
 {
   "storageTypes": ["seriesStorage"],
-  "interfaceVersions": { "seriesStorage": 1 },
+  "interfaceVersions": { "seriesStorage": 2 },
   "entrypoint": "src/index.ts",
   "requiredInternals": [],
   "configuration": {

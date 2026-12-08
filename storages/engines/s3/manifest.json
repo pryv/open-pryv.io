@@ -1,6 +1,6 @@
 {
   "storageTypes": ["fileStorage"],
-  "interfaceVersions": { "fileStorage": 1 },
+  "interfaceVersions": { "fileStorage": 2 },
   "entrypoint": "src/index.ts",
   "requiredInternals": ["userLocalDirectory"],
   "configuration": {
