@@ -46,7 +46,8 @@ const STANDALONE_DECRYPT_SCRIPT = `#!/usr/bin/env node
 //   PRYV_BACKUP_PASSPHRASE=... node decrypt-backup.mjs          [--out DIR]
 //
 // Writes a plaintext mirror of the backup tree to --out (default: <dir>-decrypted;
-// for a run directory decrypted alone, <backup dir>-<runId>-decrypted).
+// for a run directory decrypted alone under an incrementals/ directory,
+// <backup dir>-<runId>-decrypted).
 // The plaintext files are JSONL (optionally gzip-compressed, *.jsonl.gz) plus
 // raw attachment blobs, exactly as an unencrypted backup would contain.
 //
