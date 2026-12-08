@@ -190,7 +190,10 @@ Operators: these settings can be changed once for the whole platform, from the p
 
 - `accesses.update`: renaming an access (`name` or `deviceName`) onto another live access of the
   same type now answers `item-already-exists` (409), as `accesses.create` does; it answered an
-  unexpected error on PostgreSQL and wrote a duplicate on SQLite. Test `[ACRN1]`.
+  unexpected error on PostgreSQL and wrote a duplicate on SQLite. Test `[ACRN1]`. On SQLite, an
+  update that leaves `name`, `type` and `deviceName` as they are is not refused, so an access that
+  already shares them with another live access (written before this release) can still be
+  updated. Tests `[ASC10]`, `[ASC11]`.
 - PostgreSQL series engine: a series batch holding two elements for the same event with a shared
   `deltaTime` was refused (500); the last point is now kept, as on SQLite and InfluxDB. Tests
   `[SRDUP]`, `[HBDUP]`.

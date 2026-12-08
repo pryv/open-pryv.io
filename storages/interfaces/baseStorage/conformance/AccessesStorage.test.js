@@ -152,5 +152,33 @@ export default function conformanceTests (getStorage, getUserId, cleanupFn) {
       assert.strictEqual(both.filter((r) => r != null).length, 1);
       assert.strictEqual((await history(a.id)).length, 1);
     });
+
+    it('[ASC10] updateVersioned() renaming onto another live access is refused, nothing written', async () => {
+      await insert({ name: 'taken' });
+      const a = await insert({ name: 'free' });
+      await assert.rejects(versioned(a.id, null, stamps(1, { name: 'taken' })));
+      const head = await promised((cb) => storage.findOne(userId, { id: a.id }, null, cb));
+      assert.deepStrictEqual([head.name, head.serial ?? null], ['free', null]);
+      assert.strictEqual((await history(a.id)).length, 0);
+    });
+
+    it('[ASC11] updateVersioned() leaving name, type and device name as they are is not refused by a duplicate already stored', async function () {
+      // Only an engine without a unique index can hold such a pair (written
+      // before its check existed): insertMany writes rows without the check.
+      const pair = [1, 2].map((i) => ({ id: 'dup-' + i, token: 'dup-token-' + i + '-' + userId, type: 'shared', name: 'dup', deviceName: 'd', permissions: [], created: i, createdBy: 'owner', modified: i, modifiedBy: 'owner' }));
+      try {
+        await promised((cb) => storage.insertMany(userId, pair, cb));
+      } catch (err) {
+        return this.skip(); // the engine refuses the pair itself
+      }
+      const live = await promised((cb) => storage.find(userId, { name: 'dup', deleted: null }, null, cb));
+      if (live.length !== 2) return this.skip();
+      const updated = await versioned('dup-1', null, stamps(1, { name: 'dup', deviceName: 'd', permissions: [{ streamId: 's1', level: 'read' }] }));
+      assert.ok(updated, 'the update is written');
+      assert.deepStrictEqual(updated.permissions, [{ streamId: 's1', level: 'read' }]);
+      // A rename onto the other one is still refused.
+      await promised((cb) => storage.insertOne(userId, { id: 'dup-3', token: 'dup-token-3-' + userId, type: 'shared', name: 'other', permissions: [], created: 3, createdBy: 'owner', modified: 3, modifiedBy: 'owner' }, cb));
+      await assert.rejects(versioned('dup-3', null, stamps(1, { name: 'dup', deviceName: 'd' })));
+    });
   });
 }

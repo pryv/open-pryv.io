@@ -1005,11 +1005,14 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
    * the access is gone, or at another serial. One BEGIN IMMEDIATE
    * transaction: the write lock is held from the read on. An update that
    * gives the access the name, type and device name of another live access
-   * is refused with the duplicate error of `insertOne`, nothing written.
+   * is refused with the duplicate error of `insertOne`, nothing written. An
+   * update that leaves these three as they are is not checked: an access
+   * already sharing them with another (written before this check) can still
+   * be updated.
    */
   updateVersioned (userOrUserId: UserOrId, target: { id: string, serial: number | null }, update: AccessUpdate, callback: Callback<AccessItem | null>): void {
-    const touchesNameKey = ['name', 'type', 'deviceName'].some((key) => [update, update.$set, update.$unset]
-      .some((sub) => sub != null && Object.prototype.hasOwnProperty.call(sub, key)));
+    const nameKeyChanged = (before: AccessItem, after: AccessItem): boolean => (['name', 'type', 'deviceName'] as const)
+      .some((key) => (before[key] ?? null) !== (after[key] ?? null));
     this._userDbAndWrite(userOrUserId, callback, (udb) => udb.db.transaction(() => {
       const { sql: where, params } = this.buildWhere({ id: target.id, serial: target.serial, deleted: null, headId: null }, udb.userId);
       const row = udb.db.prepare<DbRow>(`SELECT * FROM ${this.tableName} ${where}`.trim()).get(...params);
@@ -1020,7 +1023,7 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
         ? this._updateWithIntegritySync(udb, { id: target.id }, update)
         : this._findOneAndUpdateSync(udb, { id: target.id }, clearingIntegrity(update));
       // Thrown inside the transaction: the history row and the update roll back.
-      if (updated != null && touchesNameKey) this._refuseDuplicateLiveSync(udb, updated, null);
+      if (updated != null && nameKeyChanged(head, updated)) this._refuseDuplicateLiveSync(udb, updated, null);
       return updated;
     }).immediate());
   }
