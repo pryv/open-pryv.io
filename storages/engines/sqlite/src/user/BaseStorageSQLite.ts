@@ -447,6 +447,14 @@ class BaseStorageSQLite<TItem extends SqliteStoredItem = SqliteStoredItem> imple
         setArgs.push(`${jsonPathSql(s.path)}, json(?)`);
         setParams.push(JSON.stringify(s.value));
       }
+      // A top-level field that is absent or null counts as an empty object
+      // (as a NULL column does on PostgreSQL): a 2-segment set starts it.
+      let base = 'data';
+      const tops = new Set(sets.filter((s) => s.path.length === 2).map((s) => s.path[0]));
+      for (const top of tops) {
+        const p = jsonPathSql([top]);
+        base = `(CASE WHEN json_type(${base}, ${p}) = 'object' THEN ${base} ELSE json_set(${base}, ${p}, json('{}')) END)`;
+      }
       const { sql: where, params: whereParams } = this.buildWhere(query || {}, this.getUserIdFromUserOrUserId(userOrUserId));
       const conds: string[] = [where || 'WHERE 1'];
       const guardParams: SqlParam[] = [];
@@ -463,11 +471,15 @@ class BaseStorageSQLite<TItem extends SqliteStoredItem = SqliteStoredItem> imple
         }
       }
       // Same contract as the PostgreSQL engine: a set's parent must already be
-      // an object, so `true` always means written.
+      // an object (or, for a top-level field, be absent or null), so `true`
+      // always means written.
       for (const s of sets) {
-        conds.push(`json_type(data, ${jsonPathSql(s.path.slice(0, -1))}) = 'object'`);
+        const parent = jsonPathSql(s.path.slice(0, -1));
+        conds.push(s.path.length === 2
+          ? `COALESCE(json_type(data, ${parent}), 'null') IN ('object', 'null')`
+          : `json_type(data, ${parent}) = 'object'`);
       }
-      sql = `UPDATE ${this.tableName} SET data = json_set(data, ${setArgs.join(', ')}) ${conds.join(' AND ')}`;
+      sql = `UPDATE ${this.tableName} SET data = json_set(${base}, ${setArgs.join(', ')}) ${conds.join(' AND ')}`;
       params = [...setParams, ...whereParams, ...guardParams];
     } catch (err) {
       return callback(err as Error);
