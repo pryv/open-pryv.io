@@ -822,27 +822,15 @@ UserDatabase.prototype.deleteEventHistory = async function (this: UserDatabaseIn
   });
 };
 
-/** @returns how many rows went, `{ changes }`, on every path (as on PostgreSQL) */
+/**
+ * One statement, so all or nothing, a stream query included: its condition
+ * reads the full-text index through `rowid IN (SELECT rowid FROM events_fts
+ * WHERE streamIds MATCH ?)`, a set SQLite builds before deleting (the delete
+ * trigger then updates `events_fts`).
+ * @returns how many rows went, `{ changes }`, on every path (as on PostgreSQL)
+ */
 UserDatabase.prototype.deleteEvents = async function (this: UserDatabaseInstance, params: GetParams): Promise<{ changes: number }> {
   const query = prepareEventsDeleteQuery(params);
-  if (query.usesFullText) {
-    this.logger.debug(`DELETE events one by one as the query reads the full-text index: ${query.sql}`);
-    // HACK: SQLite does not know how to delete with "MATCH" statement,
-    //       so we're getting events that match and deleting them one by one
-    const selected = prepareEventsGetQuery(this.db, params);
-    const selectEventsToBeDeleted = selected.bounded?.fallback ?? selected;
-
-    let changes = 0;
-    for (const event of this.db.prepare(selectEventsToBeDeleted.sql).iterate(...selectEventsToBeDeleted.params) as Iterable<{ eventid: string }>) {
-      this.logger.debug(`  > DELETE event: ${event.eventid}`);
-      await concurrentSafeWrite.execute(() => {
-        changes += this.eventQueries.deleteById.run(event.eventid).changes;
-      });
-    }
-    await rebuildTerms(this);
-    return { changes };
-  }
-  // else
   let changes = 0;
   this.logger.debug(`DELETE events: ${query.sql}`);
   await concurrentSafeWrite.execute(() => {

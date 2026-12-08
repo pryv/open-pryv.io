@@ -253,13 +253,13 @@ describe('[SQQB] SQLite events query: bound values, exact stream ids', function 
     assert.deepStrictEqual(await ids([streams([[{ any: ['action-callbatch'] }]])]), []);
   });
 
-  it('[SQQBH] deleting with a stream filter keeps exactly the other events (full-text candidates one by one, or one statement)', async function () {
+  it('[SQQBH] deleting with a stream filter keeps exactly the other events (one statement, full-text candidates included)', async function () {
     const cases = [
-      [[{ any: ['*'] }, { not: ['abc', 'x', ...q(6)] }], false, ['lower', 'pair']],
-      [[{ any: ['*'] }, { not: ['abc'] }], false, ['lower']],
-      [[{ any: ['abc', 'x'] }], true, without('lower', 'pair')]
+      [[{ any: ['*'] }, { not: ['abc', 'x', ...q(6)] }], ['lower', 'pair']],
+      [[{ any: ['*'] }, { not: ['abc'] }], ['lower']],
+      [[{ any: ['abc', 'x'] }], without('lower', 'pair')]
     ];
-    for (const [block, oneByOne, kept] of cases) {
+    for (const [block, kept] of cases) {
       const otherId = cuid();
       const otherDb = await storage.forUser(otherId);
       try {
@@ -272,7 +272,7 @@ describe('[SQQB] SQLite events query: bound values, exact stream ids', function 
         } finally {
           otherDb.logger.debug = debug;
         }
-        assert.strictEqual(messages.some((m) => m.startsWith('DELETE events one by one')), oneByOne, messages.join('\n'));
+        assert.strictEqual(messages.filter((m) => m.startsWith('DELETE events: DELETE FROM events ')).length, 1, messages.join('\n'));
         const left = (await otherDb.getEvents({ query: [] })).map((e) => e.id).sort();
         assert.deepStrictEqual(left, kept, JSON.stringify(block));
       } finally {
