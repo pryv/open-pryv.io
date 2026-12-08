@@ -34,7 +34,7 @@ const logger = _internals.lazyLogger('sqlite-account-storage');
 const VERSION = '1.0.0';
 const DB_OPTIONS = {};
 
-type SQLite3Instance = { prepare: (sql: string) => { run: (...args: unknown[]) => unknown; all: (...args: unknown[]) => unknown[]; get: (...args: unknown[]) => Record<string, unknown> | undefined; iterate: (...args: unknown[]) => Iterable<Record<string, unknown>> }; pragma: (s: string) => unknown; unsafeMode: (b: boolean) => unknown; close: () => void };
+type SQLite3Instance = { prepare: (sql: string) => { run: (...args: unknown[]) => unknown; all: (...args: unknown[]) => unknown[]; get: (...args: unknown[]) => Record<string, unknown> | undefined; iterate: (...args: unknown[]) => Iterable<Record<string, unknown>> }; pragma: (s: string) => unknown; unsafeMode: (b: boolean) => unknown; close: () => void; transaction: (fn: () => void) => { (): void; immediate: () => void } };
 
 /** A cached connection and the identity of the file it was opened on. */
 interface CachedAccountDb { db: SQLite3Instance; dbPath: string; fileId: string | null }
@@ -355,34 +355,34 @@ function importedCreatedBy (item: { createdBy?: string | null; created_by?: stri
   return item.createdBy ?? item.created_by ?? '';
 }
 
+/**
+ * A restore, in one write transaction. It targets an empty account: an entry
+ * already stored (password or field version at the same time, a key of a
+ * store) refuses the whole import, nothing written (as on PostgreSQL). Field
+ * versions keep their time: no same-instant shift as in `setAccountField`.
+ */
 async function _importAll (userId: string, data: ImportData): Promise<void> {
-  if (data.passwords) {
-    for (const p of data.passwords) {
-      await addPasswordHash(userId, p.hash, importedCreatedBy(p), p.time);
-    }
-  }
-  // Store key-values: each value as itself, stored as its JSON text
-  // (`storeKeyValuesAsValues` turns an earlier SQLite export's text into
-  // values first). A null value is no entry, as with `set`.
-  if (data.storeKeyValues) {
-    const db = await getUserDB(userId);
-    for (const kv of data.storeKeyValues) {
-      if (kv.value == null) continue;
-      const valueStr = JSON.stringify(kv.value);
-      await concurrentSafeWrite.execute(() => {
-        db.prepare('REPLACE INTO storeKeyValueData (storeId, key, value) VALUES (@storeId, @key, @value)').run({
-          storeId: kv.storeId,
-          key: kv.key,
-          value: valueStr
-        });
-      });
-    }
-  }
-  if (data.accountFields) {
-    for (const af of data.accountFields) {
-      await setAccountField(userId, af.field, af.value, importedCreatedBy(af), af.time);
-    }
-  }
+  const db = await getUserDB(userId);
+  await concurrentSafeWrite.execute(() => {
+    db.transaction(() => {
+      const password = db.prepare('INSERT INTO passwords (time, hash, createdBy) VALUES (?, ?, ?)');
+      for (const p of data.passwords ?? []) {
+        password.run(p.time, p.hash, importedCreatedBy(p));
+      }
+      // Store key-values: each value as itself, stored as its JSON text
+      // (`storeKeyValuesAsValues` turns an earlier SQLite export's text into
+      // values first). A null value is no entry, as with `set`.
+      const keyValue = db.prepare('INSERT INTO storeKeyValueData (storeId, key, value) VALUES (?, ?, ?)');
+      for (const kv of data.storeKeyValues ?? []) {
+        if (kv.value == null) continue;
+        keyValue.run(kv.storeId, kv.key, JSON.stringify(kv.value));
+      }
+      const field = db.prepare('INSERT INTO account_fields (field, value, time, createdBy) VALUES (?, ?, ?, ?)');
+      for (const af of data.accountFields ?? []) {
+        field.run(af.field, JSON.stringify(af.value), af.time, importedCreatedBy(af));
+      }
+    }).immediate();
+  });
 }
 
 async function _clearAll (userId: string): Promise<void> {

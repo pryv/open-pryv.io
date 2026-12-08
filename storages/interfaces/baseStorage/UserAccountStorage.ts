@@ -80,7 +80,13 @@ export interface UserAccountStorage {
   // Migration methods
   /** Store key-values as values, `storeKeyValuesFormat` set: the same form on every engine. */
   _exportAll (userId: string): Promise<UserAccountStorageExport>;
-  /** Store key-values as values (an earlier export first through {@link storeKeyValuesAsValues}); a null value is no entry. */
+  /**
+   * Store key-values as values (an earlier export first through
+   * {@link storeKeyValuesAsValues}); a null value is no entry. A restore
+   * targets an empty account: an entry already stored (password or field
+   * version at the same time, a key of a store) refuses the whole import,
+   * nothing written.
+   */
   _importAll (userId: string, data: UserAccountStorageExport): Promise<void>;
   _clearAll (userId: string): Promise<void>;
 

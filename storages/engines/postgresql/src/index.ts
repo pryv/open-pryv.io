@@ -20,9 +20,12 @@ const require = createRequire(import.meta.url);
 const { _internals } = require('./_internals.ts');
 const { checkedColumn } = require('./columnNames.ts');
 
-type PgConnection = {
+type PgQueryable = {
   query (sql: string, params?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>;
+};
+type PgConnection = PgQueryable & {
   queryIterable (sql: string, params?: unknown[], batchSize?: number): AsyncGenerator<Record<string, unknown>>;
+  withTransaction<T> (fn: (client: PgQueryable) => Promise<T>): Promise<T>;
 };
 type StorageLayer = {
   connection?: unknown;
@@ -170,36 +173,45 @@ function initStorageLayer (storageLayer: StorageLayer, connection: PgConnection,
             placeholders.push(`$${idx}`);
             idx++;
           }
+          // A restore targets an empty account: an event id already stored (or
+          // repeated) refuses the whole import, nothing written.
           statements.push({
             event,
-            sql: `INSERT INTO events (${cols.join(', ')}) VALUES (${placeholders.join(', ')}) ON CONFLICT DO NOTHING`,
+            sql: `INSERT INTO events (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`,
             vals
           });
         }
 
-        for (const { event, sql, vals } of statements) {
-          await connection.query(sql, vals);
+        await connection.withTransaction(async (client) => {
+          for (const { event, sql, vals } of statements) {
+            await client.query(sql, vals);
 
-          // Populate event_streams junction table
-          if (event.streamIds && event.streamIds.length > 0) {
-            for (const streamId of event.streamIds) {
-              const pathRes = await connection.query(
-                'SELECT path FROM streams WHERE user_id = $1 AND id = $2',
-                [userId, streamId]
-              );
-              const streamPath = pathRes.rows.length > 0 ? pathRes.rows[0].path : streamId + '/';
-              // Only while its event row exists, held (as in localUserEventsPG).
-              await connection.query(
-                'INSERT INTO event_streams (user_id, event_id, stream_id, stream_path) ' +
-                'SELECT $1::text, $2::text, $3::text, $4::text ' +
-                'WHERE EXISTS (SELECT 1 FROM events WHERE user_id = $1::text AND id = $2::text FOR KEY SHARE) ' +
-                'ON CONFLICT DO NOTHING',
-                [userId, event.id, streamId, streamPath]
-              );
+            // Populate event_streams junction table (a stream an event lists
+            // twice is linked once)
+            if (event.streamIds && event.streamIds.length > 0) {
+              for (const streamId of event.streamIds) {
+                const pathRes = await client.query(
+                  'SELECT path FROM streams WHERE user_id = $1 AND id = $2',
+                  [userId, streamId]
+                );
+                const streamPath = pathRes.rows.length > 0 ? pathRes.rows[0].path : streamId + '/';
+                // Only while its event row exists, held (as in localUserEventsPG).
+                await client.query(
+                  'INSERT INTO event_streams (user_id, event_id, stream_id, stream_path) ' +
+                  'SELECT $1::text, $2::text, $3::text, $4::text ' +
+                  'WHERE EXISTS (SELECT 1 FROM events WHERE user_id = $1::text AND id = $2::text FOR KEY SHARE) ' +
+                  'ON CONFLICT DO NOTHING',
+                  [userId, event.id, streamId, streamPath]
+                );
+              }
             }
           }
-        }
-      })().then(() => callback(null)).catch(callback);
+        });
+      })().then(() => callback(null)).catch((err: Error) => {
+        const { DatabasePG } = require('./DatabasePG.ts');
+        DatabasePG.handleDuplicateError(err);
+        callback(err);
+      });
     },
 
     clearAll (userOrUserId: UserOrId, callback: (err: Error | null) => void) {

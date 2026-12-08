@@ -888,12 +888,25 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
 
         statements.push({ sql: `INSERT INTO ${this.tableName} (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`, vals });
       }
-      for (const { sql, vals } of statements) {
-        await this.db.query(sql, vals);
+      // One transaction: a restore targets an empty account, so a row already
+      // stored (or a repeated id) refuses the whole batch, nothing written.
+      const run = async (q: PgDbLike): Promise<void> => {
+        for (const { sql, vals } of statements) {
+          await q.query(sql, vals);
+        }
+      };
+      const withTx = (this.db as PgDbLike & { withTransaction?: <R>(fn: (client: PgDbLike) => Promise<R>) => Promise<R> }).withTransaction;
+      if (withTx != null && statements.length > 1) {
+        await withTx.call(this.db, run);
+      } else {
+        await run(this.db);
       }
     };
 
-    doInserts().then(() => callback(null)).catch(callback);
+    doInserts().then(() => callback(null)).catch((err: Error) => {
+      DatabasePG.handleDuplicateError(err);
+      callback(err);
+    });
   }
 
   dropCollection (userOrUserId: UserOrId, callback: Callback<number>): void {

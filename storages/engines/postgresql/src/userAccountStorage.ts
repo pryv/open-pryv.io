@@ -23,6 +23,7 @@ interface PgQueryResult {
 interface PgDb {
   ensureConnect: () => Promise<void>;
   query: (sql: string, params?: unknown[]) => Promise<PgQueryResult>;
+  withTransaction: <T>(fn: (client: { query: (sql: string, params?: unknown[]) => Promise<PgQueryResult> }) => Promise<T>) => Promise<T>;
 }
 
 interface PasswordExport { time: number; hash: string; createdBy: string }
@@ -215,35 +216,36 @@ const userAccountStorage = (_internals.createUserAccountStorage as (impl: unknow
     };
   },
 
+  /**
+   * A restore, in one transaction. It targets an empty account: an entry
+   * already stored (password or field version at the same time, a key of a
+   * store) refuses the whole import, nothing written (as on SQLite).
+   */
   async _importAll (userId: string, data: ImportData): Promise<void> {
-    if (data.passwords) {
-      for (const p of data.passwords) {
-        await db.query(
-          'INSERT INTO passwords (user_id, time, hash, created_by) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING',
+    await db.withTransaction(async (client) => {
+      for (const p of data.passwords ?? []) {
+        await client.query(
+          'INSERT INTO passwords (user_id, time, hash, created_by) VALUES ($1, $2, $3, $4)',
           [userId, p.time, p.hash, p.createdBy || p.created_by]
         );
       }
-    }
-    // Store key-values: each value as itself (`storeKeyValuesAsValues` turns
-    // an earlier SQLite export's JSON text into values first). A null value
-    // is no entry, as with `set`.
-    if (data.storeKeyValues) {
-      for (const kv of data.storeKeyValues) {
+      // Store key-values: each value as itself (`storeKeyValuesAsValues` turns
+      // an earlier SQLite export's JSON text into values first). A null value
+      // is no entry, as with `set`.
+      for (const kv of data.storeKeyValues ?? []) {
         if (kv.value == null) continue;
-        await db.query(
-          'INSERT INTO store_key_values (user_id, store_id, key, value) VALUES ($1, $2, $3, $4) ON CONFLICT (user_id, store_id, key) DO UPDATE SET value = $4',
+        await client.query(
+          'INSERT INTO store_key_values (user_id, store_id, key, value) VALUES ($1, $2, $3, $4)',
           [userId, kv.storeId || kv.store_id, kv.key, JSON.stringify(kv.value)]
         );
       }
-    }
-    if (data.accountFields) {
-      for (const af of data.accountFields) {
-        await db.query(
-          'INSERT INTO account_fields (user_id, field, value, time, created_by) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING',
+      for (const af of data.accountFields ?? []) {
+        await client.query(
+          'INSERT INTO account_fields (user_id, field, value, time, created_by) VALUES ($1, $2, $3, $4, $5)',
           [userId, af.field, JSON.stringify(af.value), af.time, af.createdBy || af.created_by]
         );
       }
-    }
+    });
   },
 
   async _clearAll (userId: string): Promise<void> {

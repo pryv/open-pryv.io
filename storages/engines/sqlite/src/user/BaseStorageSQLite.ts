@@ -585,28 +585,40 @@ class BaseStorageSQLite<TItem extends SqliteStoredItem = SqliteStoredItem> imple
     });
   }
 
+  /**
+   * A restore (and the test fixtures' `insertMany`): every item in one write
+   * transaction. A restore targets an empty account, so an id already stored
+   * (or repeated in `items`) refuses the whole batch, nothing written, with
+   * the duplicate error shape `insertOne` gives (as on PostgreSQL).
+   */
   importAll (userOrUserId: UserOrId, items: Array<Partial<TItem>>, callback: Callback<void>): void {
     if (!items || items.length === 0) return callback(null);
-    this._userDbAndWrite(userOrUserId, callback, (udb) => {
-      const cols: string[] = ['id'];
-      const placeholders: string[] = ['?'];
-      if (this.hasHeadIdCol) { cols.push('head_id'); placeholders.push('?'); }
-      if (this.hasDeletedCol) { cols.push('deleted'); placeholders.push('?'); }
-      cols.push('data'); placeholders.push('?');
-      const stmt = udb.db.prepare(`INSERT OR IGNORE INTO ${this.tableName} (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`);
-      const tx = udb.db.transaction((arr: Array<Partial<TItem>>) => {
-        for (const it of arr) {
-          const row = this.itemToRow(this.applyDefaults(it), udb.userId);
-          const vals: SqlParam[] = [row.id];
-          if (this.hasHeadIdCol) vals.push(row.head_id);
-          if (this.hasDeletedCol) vals.push(row.deleted);
-          vals.push(row.data);
-          stmt.run(...vals);
-        }
-      });
-      tx(items);
-      return null;
+    const duplicateAwareCallback: Callback<void> = (err, result) => {
+      if (err != null) decorateSQLiteDuplicateError(err);
+      callback(err, result);
+    };
+    this._userDbAndWrite(userOrUserId, duplicateAwareCallback, (udb) => {
+      udb.db.transaction(() => this._importAllSync(udb, items)).immediate();
+      return undefined;
     });
+  }
+
+  /** Synchronous core of `importAll`, inside the caller's write transaction. */
+  protected _importAllSync (udb: UserDb, items: Array<Partial<TItem>>): void {
+    const cols: string[] = ['id'];
+    const placeholders: string[] = ['?'];
+    if (this.hasHeadIdCol) { cols.push('head_id'); placeholders.push('?'); }
+    if (this.hasDeletedCol) { cols.push('deleted'); placeholders.push('?'); }
+    cols.push('data'); placeholders.push('?');
+    const stmt = udb.db.prepare(`INSERT INTO ${this.tableName} (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`);
+    for (const it of items) {
+      const row = this.itemToRow(this.applyDefaults(it), udb.userId);
+      const vals: SqlParam[] = [row.id];
+      if (this.hasHeadIdCol) vals.push(row.head_id);
+      if (this.hasDeletedCol) vals.push(row.deleted);
+      vals.push(row.data);
+      stmt.run(...vals);
+    }
   }
 
   clearAll (userOrUserId: UserOrId, callback: Callback<number>): void {

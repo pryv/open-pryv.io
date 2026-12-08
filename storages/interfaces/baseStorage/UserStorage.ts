@@ -71,6 +71,9 @@ export interface UserStorage<T extends StoredItem = StoredItem> {
   // Migration methods (backup, restore, engine migration): one user's whole
   // collection, deletion records and history versions included
   exportAll (userOrUserId: UserOrId, callback: Callback<Array<T | null>>): void;
+  /** A restore targets an empty collection: an id already stored or repeated
+   *  (and, for accesses, a live token or name already in use) refuses the
+   *  whole batch with a duplicate error (`isDuplicate`), nothing written. */
   importAll (userOrUserId: UserOrId, data: T[], callback: Callback<void>): void;
   clearAll (userOrUserId: UserOrId, callback: Callback<number>): void;
 }

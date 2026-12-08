@@ -319,32 +319,38 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
     });
   }
 
+  /** A restore targets an empty account: an event id already stored (or
+   *  repeated) refuses the whole import, nothing written. */
   async function importUserEvents (userId: string, events: StoredEvent[]): Promise<void> {
     await initStorage();
-    for (const event of events ?? []) {
-      const cols: string[] = ['user_id'];
-      const vals: unknown[] = [userId];
-      for (const [prop, val] of Object.entries(event as Record<string, unknown>)) {
-        const col = EVENT_COLUMNS[prop] ?? prop;
-        if (!EVENT_COLUMN_SET.has(col)) continue;
-        cols.push(col);
-        vals.push(val === undefined ? null : (EVENT_JSONB_COLUMNS.has(col) && val != null ? JSON.stringify(val) : val));
+    if (events == null || events.length === 0) return;
+    await db!.withTransaction(async (client: { query: (sql: string, params: unknown[]) => Promise<unknown> }) => {
+      const q = (sql: string, params: unknown[]) => client.query(sql, params) as Promise<{ rows: Row[] }>;
+      for (const event of events) {
+        const cols: string[] = ['user_id'];
+        const vals: unknown[] = [userId];
+        for (const [prop, val] of Object.entries(event as Record<string, unknown>)) {
+          const col = EVENT_COLUMNS[prop] ?? prop;
+          if (!EVENT_COLUMN_SET.has(col)) continue;
+          cols.push(col);
+          vals.push(val === undefined ? null : (EVENT_JSONB_COLUMNS.has(col) && val != null ? JSON.stringify(val) : val));
+        }
+        const placeholders = cols.map((_c, i) => `$${i + 1}`);
+        await q(`INSERT INTO ${TABLES.events} (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`, vals);
+        // The stream links of the event, with each stream's path (as the events code writes them).
+        for (const streamId of (event as { streamIds?: string[] }).streamIds ?? []) {
+          const res = await q(`SELECT path FROM ${TABLES.streams} WHERE user_id = $1 AND id = $2`, [userId, streamId]);
+          const streamPath = res.rows.length > 0 ? res.rows[0].path : streamId + '/';
+          await q(
+            `INSERT INTO ${TABLES.eventStreams} (user_id, event_id, stream_id, stream_path) ` +
+            'SELECT $1::text, $2::text, $3::text, $4::text ' +
+            `WHERE EXISTS (SELECT 1 FROM ${TABLES.events} WHERE user_id = $1::text AND id = $2::text FOR KEY SHARE) ` +
+            'ON CONFLICT DO NOTHING',
+            [userId, (event as { id: string }).id, streamId, streamPath]
+          );
+        }
       }
-      const placeholders = cols.map((_c, i) => `$${i + 1}`);
-      await db!.query(`INSERT INTO ${TABLES.events} (${cols.join(', ')}) VALUES (${placeholders.join(', ')}) ON CONFLICT DO NOTHING`, vals);
-      // The stream links of the event, with each stream's path (as the events code writes them).
-      for (const streamId of (event as { streamIds?: string[] }).streamIds ?? []) {
-        const res = await db!.query(`SELECT path FROM ${TABLES.streams} WHERE user_id = $1 AND id = $2`, [userId, streamId]);
-        const streamPath = res.rows.length > 0 ? res.rows[0].path : streamId + '/';
-        await db!.query(
-          `INSERT INTO ${TABLES.eventStreams} (user_id, event_id, stream_id, stream_path) ` +
-          'SELECT $1::text, $2::text, $3::text, $4::text ' +
-          `WHERE EXISTS (SELECT 1 FROM ${TABLES.events} WHERE user_id = $1::text AND id = $2::text FOR KEY SHARE) ` +
-          'ON CONFLICT DO NOTHING',
-          [userId, (event as { id: string }).id, streamId, streamPath]
-        );
-      }
-    }
+    });
   }
 
   async function close (): Promise<void> {

@@ -306,6 +306,33 @@ export default function conformanceTests (getStorage, cleanupFn, newUserId) {
         }
       });
 
+      // A restore targets an empty account: an entry already stored refuses
+      // the whole import, on every engine, nothing of it written.
+      it('[UAIM1] _importAll() onto a stored password, field version or store key: refused, nothing of the import written', async () => {
+        const time = timestamp.now('-1d');
+        const conflicts = {
+          password: { passwords: [{ hash: 'hash_restored', time, createdBy: 'r' }] },
+          field: { accountFields: [{ field: 'language', value: 'fr', time, createdBy: 'r' }] },
+          key: { storeKeyValues: [{ storeId: 'kv-store', key: 'k', value: 'restored' }] }
+        };
+        for (const [what, conflict] of Object.entries(conflicts)) {
+          const dst = await newId();
+          await storage.addPasswordHash(dst, 'hash_stored', 'test', time);
+          await storage.setAccountField(dst, 'language', 'en', 'test', time);
+          await storage.getKeyValueDataForStore('kv-store').set(dst, 'k', 'stored');
+          const before = await storage._exportAll(dst);
+          const data = {
+            storeKeyValuesFormat: STORE_KEY_VALUES_FORMAT,
+            passwords: [{ hash: 'hash_new', time: time - 3600, createdBy: 'r' }, ...(conflict.passwords ?? [])],
+            storeKeyValues: [{ storeId: 'kv-store', key: 'new', value: 1 }, ...(conflict.storeKeyValues ?? [])],
+            accountFields: [{ field: 'phone', value: '1', time, createdBy: 'r' }, ...(conflict.accountFields ?? [])]
+          };
+          await assert.rejects(storage._importAll(dst, data), Error, what);
+          assert.deepStrictEqual(await storage._exportAll(dst), before, what);
+          await storage._clearAll(dst);
+        }
+      });
+
       it('_clearAll() must remove all data for user', async () => {
         const uId = await newId();
         await storage.addPasswordHash(uId, 'hash_clear', 'test', timestamp.now());

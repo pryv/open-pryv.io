@@ -183,6 +183,25 @@ export default function conformanceTests (getStorage, getUserId, cleanupFn) {
         await call(storage.clearAll);
       });
 
+      // A restore targets an empty account: a conflicting row refuses the
+      // whole batch on every engine, nothing written.
+      it('[USIM1] importAll() of an id already stored: a duplicate error, the stored row kept, nothing of the batch written', async () => {
+        const call = (fn, ...args) => new Promise((resolve, reject) => fn.call(storage, userId, ...args, (err, res) => err ? reject(err) : resolve(res)));
+        await call(storage.insertOne, { id: 'im-kept', data: 'stored' });
+        await assert.rejects(call(storage.importAll, [{ id: 'im-new', data: 'new' }, { id: 'im-kept', data: 'restored' }]),
+          (err) => err.isDuplicate === true);
+        const ids = (await call(storage.exportAll)).map((d) => [d.id, d.data]);
+        assert.deepStrictEqual(ids, [['im-kept', 'stored']]);
+        await call(storage.clearAll);
+      });
+
+      it('[USIM2] importAll() of an id repeated in the batch: a duplicate error, nothing written', async () => {
+        const call = (fn, ...args) => new Promise((resolve, reject) => fn.call(storage, userId, ...args, (err, res) => err ? reject(err) : resolve(res)));
+        await assert.rejects(call(storage.importAll, [{ id: 'im-1', data: 'a' }, { id: 'im-2', data: 'b' }, { id: 'im-1', data: 'c' }]),
+          (err) => err.isDuplicate === true);
+        assert.deepStrictEqual(await call(storage.exportAll), []);
+      });
+
       it('[US14] importAll() with empty array must be a no-op', (done) => {
         storage.importAll(userId, [], (err) => {
           if (err) return done(err);

@@ -1157,6 +1157,22 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
   }
 
   /**
+   * Each live head row is checked as `insertOne` checks it (token, then name,
+   * type and device name), against what is stored and the rows imported
+   * before it, as PostgreSQL's unique indexes do for its batch insert.
+   */
+  protected _importAllSync (udb: UserDbHandle, items: Array<Partial<AccessItem>>): void {
+    for (const item of items) {
+      const prepared = this.applyDefaults(item);
+      if (prepared.headId == null && prepared.deleted == null) {
+        const hash = prepared.token != null ? this.tokenProtection.hashAccessToken(udb.userId as string, prepared.token) : null;
+        this._refuseDuplicateLiveSync(udb, prepared, hash);
+      }
+      super._importAllSync(udb, [item]);
+    }
+  }
+
+  /**
    * A restore: a backup taken before deleted accesses dropped their token
    * still carries it on deletion records and their history rows; it goes
    * after the import, as at deletion.

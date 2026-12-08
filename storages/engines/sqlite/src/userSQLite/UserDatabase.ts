@@ -1000,12 +1000,18 @@ UserDatabase.prototype.exportAllEventsStreamed = async function * (this: UserDat
 };
 
 /**
- * Import raw event rows into the database. A row whose id is already there
- * makes the import throw (the restore of the account then fails and is
- * cleaned up).
+ * Import raw event rows into the database, in one write transaction. A row
+ * whose id is already there (or repeated) makes the import throw with nothing
+ * written: a restore targets an empty account (the restore of the account
+ * then fails and is cleaned up).
  */
 UserDatabase.prototype.importAllEvents = async function (this: UserDatabaseInstance, events: EventRow[]): Promise<void> {
-  await importRows(this, events, false);
+  if (events.length === 0) return;
+  await concurrentSafeWrite.execute(() => {
+    this.db.transaction(() => {
+      for (const event of events) insertRow(this, event, event.streamIds);
+    }).immediate();
+  });
 };
 
 /**
