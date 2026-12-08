@@ -95,6 +95,22 @@ export default function conformanceTests (getStore, cleanupFn) {
       });
     });
 
+    it('[PRGC1] concurrent generate() calls for one username leave exactly one live request', async () => {
+      const name = 'test-user-reset-concurrent';
+      const generate = () => new Promise((resolve, reject) => {
+        store.generate(name, (err, token) => err ? reject(err) : resolve(token));
+      });
+      const get = (token) => new Promise((resolve, reject) => {
+        store.get(token, name, (err, request) => err ? reject(err) : resolve(request));
+      });
+      for (let round = 0; round < 5; round++) {
+        const tokens = await Promise.all(Array.from({ length: 10 }, generate));
+        const live = (await Promise.all(tokens.map(get))).filter((r) => r != null);
+        assert.strictEqual(live.length, 1, `round ${round}: ${live.length} live requests out of ${tokens.length}`);
+      }
+      await new Promise((resolve, reject) => store.destroyAllForUser(name, (err) => err ? reject(err) : resolve()));
+    });
+
     describe('migration methods', () => {
       it('[PR08] exportAll() must return all raw documents', (done) => {
         store.generate('export-user', (err) => {

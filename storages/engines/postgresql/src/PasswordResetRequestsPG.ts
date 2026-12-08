@@ -15,6 +15,11 @@ const { hashResetToken, importedExpiry } = require('../../../interfaces/baseStor
 
 const DEFAULT_MAX_AGE = 60 * 60 * 1000; // 1 hour
 
+// First key of the two-key transaction advisory lock `generate` takes per
+// username ('prst' in hex). The two-key form lives in its own key space: it
+// cannot collide with the single bigint keys of the schema and migration locks.
+const RESET_LOCK_CLASS = 0x70727374;
+
 type PgDb = {
   query (sql: string, params?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>;
 };
@@ -53,16 +58,29 @@ class PasswordResetRequestsPG {
   /**
    * Create a new password reset request, replacing any previous one of the
    * same username and removing expired ones. Returns the token.
+   *
+   * One live request per username, also under concurrent calls: the delete
+   * and the insert run in one transaction holding a per-username advisory
+   * lock, so a second call waits for the first to commit and its delete then
+   * sees (and removes) the first call's row. Without the lock, two calls
+   * under READ COMMITTED each delete with a snapshot that misses the other's
+   * insert, and both requests stay live.
    */
   generate (username: string, callback: Cb<string>): void {
     const token = secureToken();
     const now = new Date();
     const expires = this.getNewExpirationDate();
-    this.db.query(
-      'WITH removed AS (DELETE FROM password_resets WHERE username = $2 OR expires <= $4) ' +
-      'INSERT INTO password_resets (id, username, expires) VALUES ($1, $2, $3)',
-      [hashResetToken(token), username, expires, now]
-    )
+    const replace = async (db: PgDb): Promise<void> => {
+      await db.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [RESET_LOCK_CLASS, username]);
+      await db.query('DELETE FROM password_resets WHERE username = $1 OR expires <= $2', [username, now]);
+      await db.query(
+        'INSERT INTO password_resets (id, username, expires) VALUES ($1, $2, $3)',
+        [hashResetToken(token), username, expires]
+      );
+    };
+    const withTx = (this.db as PgDb & { withTransaction?: <T>(fn: (client: PgDb) => Promise<T>) => Promise<T> }).withTransaction;
+    if (withTx == null) return callback(new Error('PasswordResetRequestsPG.generate: the connection offers no transactions'));
+    withTx.call(this.db, replace)
       .then(() => callback(null, token))
       .catch(callback);
   }
