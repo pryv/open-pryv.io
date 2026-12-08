@@ -422,6 +422,38 @@ export default async function produceDelegationsApiMethods (api: { register (...
   }
 
   /**
+   * Remove an account this core created for `delegateUsername` that the
+   * delegate could not record (its mirror write failed): the account would
+   * otherwise stand with no way in for its delegate. Only on this core, and
+   * only the account whose active anchor carries `relId`, created by that
+   * delegate; erased as a failed creation is rolled back (the invitation token
+   * given back). What the creation already did that cannot be undone stays
+   * done: a proof of the email consumed, a verification mail sent. Answers
+   * whether the account is gone. An account on another core is not removed
+   * (false): no core-to-core call removes an account.
+   */
+  async function undoCreatedAccount (target: { isSelf: boolean }, created: { username: string; relId: string; invitationToken?: string }, delegateUsername: string): Promise<boolean> {
+    if (!target.isSelf) {
+      logger.warn('createAccount: the new account on another core was not recorded by its delegate and stays there', { relId: created.relId });
+      return false;
+    }
+    const userId = await usersRepository.getUserIdForUsername(created.username);
+    if (userId == null) return false;
+    const anchor = await delegation.store.findAnchorByRelId(mall, userId, created.relId);
+    const content = anchor?.content as { status?: string; origin?: string; delegate?: { username?: string } } | undefined;
+    if (content == null || content.status !== delegation.STATUS.ACTIVE || content.origin !== delegation.constants.ORIGIN.CREATED ||
+        String(content.delegate?.username ?? '').toLowerCase() !== delegateUsername.toLowerCase()) {
+      return false;
+    }
+    const sysDeps = await buildSystemCreateAccountDeps();
+    await sysDeps.rollbackAccount(created.username, userId,
+      typeof created.invitationToken === 'string' ? { invitationToken: created.invitationToken } : undefined);
+    const gone = (await usersRepository.getUserIdForUsername(created.username)) == null;
+    if (!gone) logger.warn('createAccount: a new account its delegate could not record was not removed', { relId: created.relId });
+    return gone;
+  }
+
+  /**
    * Build the controlled-side caller for a given controlled account. Same-core
    * dispatches directly to the plugin handler (no HTTP); cross-core posts to
    * the controlled account's core via the capability bearer endpoint.
@@ -840,6 +872,8 @@ export default async function produceDelegationsApiMethods (api: { register (...
           self,
           resolveTargetCore,
           callCreateAccount: makeCallCreateAccount(),
+          undoCreatedAccount: (target: { isSelf: boolean }, created: { username: string; relId: string; invitationToken?: string }) =>
+            undoCreatedAccount(target, created, context.user.username),
         };
         const res = await delegation.createControlledAccount(deps, {
           aUserId: context.user.id,
@@ -1040,11 +1074,19 @@ export default async function produceDelegationsApiMethods (api: { register (...
 
   // controlledStatus — A's core → B's core (bearer = control access): whether
   // B has a primary email, i.e. a way back in (a password reset) if its
-  // delegate goes.
+  // delegate goes. Answered only while the relationship's anchor is active,
+  // as issueToken: a control access left without one answers
+  // `delegation-not-active` (410), nothing about the account.
   api.register('delegations.controlledStatus',
     requireMarker('control'),
     async function (context: MethodContext, _params: unknown, result: Record<string, unknown>, next: MethodNext) {
       try {
+        const relId = String(context.access?.clientData?.delegation?.relId ?? '');
+        const anchor = relId === '' ? null : await delegation.store.findAnchorByRelId(mall, context.user.id, relId);
+        if ((anchor?.content as { status?: string } | undefined)?.status !== delegation.STATUS.ACTIVE) {
+          throw delegation.attach.delegationError(delegation.errorIds.DelegationErrorIds.NOT_ACTIVE,
+            'This delegation relationship is not active', 410);
+        }
         result.hasEmail = await accountHasEmail(String(context.user.id));
         next();
       } catch (err) { next(toApiError(err)); }
@@ -1106,6 +1148,10 @@ export default async function produceDelegationsApiMethods (api: { register (...
         deps: { fetch: peerFetch, timeoutMs: 5000, logger: getLogger('delegations:outbound') },
       });
       const hasEmail = (r.body as { hasEmail?: unknown } | null)?.hasEmail;
+      // The controlled account's core holds no active relationship for it:
+      // nothing there depends on this account.
+      const peerBody = r.body as { id?: unknown; error?: { id?: unknown } } | null;
+      if (r.status === 410 && (peerBody?.error?.id ?? peerBody?.id) === delegation.errorIds.DelegationErrorIds.NOT_ACTIVE) continue;
       if (r.ok && hasEmail === false) {
         withoutEmail.push(controlledUsername);
       } else if (!r.ok || typeof hasEmail !== 'boolean') {

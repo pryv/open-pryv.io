@@ -127,6 +127,13 @@ type CreateAccountDeps = {
    * `/system/delegation/create-account` with the core-to-core credential.
    */
   callCreateAccount: (target: CoreResolution, payload: CreateAccountPayload) => Promise<PeerResult>;
+  /**
+   * Remove the account the target core created, when this account could not
+   * record it (its mirror write failed twice). Answers true once the account
+   * is gone, false when it is not removed (it then stays with its
+   * relationship). A throw counts as false. Absent: nothing is removed.
+   */
+  undoCreatedAccount?: (target: CoreResolution, created: { username: string; relId: string; invitationToken?: string }) => Promise<boolean>;
 };
 
 type SystemCreateAccountDeps = {
@@ -194,8 +201,9 @@ function isDelegationErr (e: unknown): e is DelegationError {
  * On a delivery/creation failure answered by the target core the
  * pre-provisioned notify access is swept so A is left with no dangling
  * half-relationship. A failure writing A's mirror after the target created
- * the account is tried once more, then answered 502 (see `writeMirror`): the
- * account on the target is not undone from here.
+ * the account is tried once more, then answered 502 (see `writeMirror`); the
+ * account is then removed through `undoCreatedAccount` when the host can, and
+ * the notify access with it.
  */
 async function createAccount (deps: CreateAccountDeps, params: {
   aUserId: string;
@@ -279,7 +287,16 @@ async function createAccount (deps: CreateAccountDeps, params: {
     requestedAt: activatedAt,
     activatedAt,
   };
-  await writeMirror(mall, params.aUserId, mirrorContent, now);
+  try {
+    await writeMirror(mall, params.aUserId, mirrorContent, now);
+  } catch (err) {
+    const created = { username, relId, ...(typeof params.invitationToken === 'string' ? { invitationToken: params.invitationToken } : {}) };
+    if (!(await undoCreated(deps, target, created))) throw err;
+    // The account is gone: the notify access its anchor named serves nothing.
+    try { await sweepNotify(mall, params.aUserId, relId); } catch (_e) { /* found by no relationship, harmless */ }
+    throw delegationError(DelegationErrorIds.CREATION_FAILED,
+      'The account "' + username + '" could not be recorded by this account and was not kept', 502);
+  }
 
   return {
     delegation: {
@@ -299,8 +316,9 @@ async function createAccount (deps: CreateAccountDeps, params: {
  * failed write is tried once more (unless the first one landed after all):
  * the account and its relationship exist on the target, and without the
  * mirror this account cannot reach it. A second failure answers
- * `delegation-creation-failed` (502) without the storage detail; the notify
- * access is kept, the new account's anchor names it (its owner can end the
+ * `delegation-creation-failed` (502) without the storage detail; unless the
+ * host then removes the account (see createAccount), the notify access is
+ * kept, the new account's anchor names it (its owner can end the
  * relationship).
  */
 async function writeMirror (mall: MallLike, aUserId: string, content: MirrorContent, now: () => number): Promise<void> {
@@ -314,6 +332,16 @@ async function writeMirror (mall: MallLike, aUserId: string, content: MirrorCont
   } catch (_second) {
     throw delegationError(DelegationErrorIds.CREATION_FAILED,
       'The account "' + content.controlled.username + '" was created but this account could not record it', 502);
+  }
+}
+
+/** Whether the host removed the created account; a throw counts as not removed. */
+async function undoCreated (deps: CreateAccountDeps, target: CoreResolution, created: { username: string; relId: string; invitationToken?: string }): Promise<boolean> {
+  if (deps.undoCreatedAccount == null) return false;
+  try {
+    return (await deps.undoCreatedAccount(target, created)) === true;
+  } catch (_e) {
+    return false;
   }
 }
 

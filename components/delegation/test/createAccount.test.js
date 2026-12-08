@@ -289,6 +289,60 @@ describe('delegation create-from-delegate', function () {
       const notify = (await mall.accesses.get(USER_A)).filter((a) => a.clientData?.delegation?.kind === C.CLIENTDATA_KIND.NOTIFY);
       assert.equal(notify.length, 1, 'the notify access the new account\'s anchor names is kept');
     });
+
+    it('[DCMW3] a second failure has the host remove the created account, then the notify access goes too', async function () {
+      const mall = makeFakeMall();
+      failMirrorWrites(mall, 2);
+      const { systemDeps } = makeProvisioning(mall);
+      const undone = [];
+      const deps = createDeps(mall, systemDeps);
+      deps.undoCreatedAccount = async (target, created) => { undone.push({ isSelf: target.isSelf, ...created }); return true; };
+      await assert.rejects(
+        createAccountMod.createAccount(deps, { aUserId: USER_A, aUsername: NAME_A, username: NAME_B, invitationToken: 'inv-1' }),
+        (e) => {
+          assert.deepEqual([e.id, e.httpStatus], ['delegation-creation-failed', 502]);
+          assert.equal(e.message.includes('/var/secret'), false, e.message);
+          assert.match(e.message, /not kept/);
+          return true;
+        });
+      assert.equal(undone.length, 1);
+      assert.deepEqual(undone[0], { isSelf: true, username: NAME_B, relId: undone[0].relId, invitationToken: 'inv-1' });
+      const anchor = await store.findAnchorByRelId(mall, USER_B, undone[0].relId);
+      assert.ok(anchor, 'the relId handed over is the one of the created relationship');
+      const notify = (await mall.accesses.get(USER_A)).filter((a) => a.clientData?.delegation?.kind === C.CLIENTDATA_KIND.NOTIFY);
+      assert.equal(notify.length, 0, 'the notify access is removed with the account');
+    });
+
+    it('[DCMW4] a host that does not remove the account (false or a throw) keeps the notify access and the first answer', async function () {
+      for (const undo of [async () => false, async () => { throw new Error('peer gone'); }]) {
+        const mall = makeFakeMall();
+        failMirrorWrites(mall, 2);
+        const { systemDeps } = makeProvisioning(mall);
+        const deps = createDeps(mall, systemDeps);
+        deps.undoCreatedAccount = undo;
+        await assert.rejects(
+          createAccountMod.createAccount(deps, { aUserId: USER_A, aUsername: NAME_A, username: NAME_B }),
+          (e) => {
+            assert.deepEqual([e.id, e.httpStatus], ['delegation-creation-failed', 502]);
+            assert.match(e.message, /could not record it/);
+            return true;
+          });
+        const notify = (await mall.accesses.get(USER_A)).filter((a) => a.clientData?.delegation?.kind === C.CLIENTDATA_KIND.NOTIFY);
+        assert.equal(notify.length, 1);
+      }
+    });
+
+    it('[DCMW5] the host is not asked when the mirror is recorded', async function () {
+      const mall = makeFakeMall();
+      failMirrorWrites(mall, 1);
+      const { systemDeps } = makeProvisioning(mall);
+      const deps = createDeps(mall, systemDeps);
+      let asked = 0;
+      deps.undoCreatedAccount = async () => { asked++; return true; };
+      const res = await createAccountMod.createAccount(deps, { aUserId: USER_A, aUsername: NAME_A, username: NAME_B });
+      assert.equal(res.delegation.status, C.STATUS.ACTIVE);
+      assert.equal(asked, 0);
+    });
   });
 
   it('rejects self-delegation', async function () {

@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-### Operator notices: OAuth2, invitation tokens, forced streams
+### Operator notices: OAuth2, invitation tokens, forced streams, previews, inter-worker messages, config order
 
-Each point is detailed in its section below.
+Each point is detailed in its section below (the last two in the internal changelog).
 
 - **Forced streams:** the fix applies to accesses created or updated from this release on. Run
   `node bin/access-scope-audit.js` (read only): its new "lacking forced streams" section lists the
@@ -28,6 +28,64 @@ Each point is detailed in its section below.
 - **Behind a reverse proxy:** `X-Forwarded-Host` and `X-Forwarded-Proto` (from a host listed in
   `http.trustedProxies`) are read from the right: the last entry, the one the proxy next to the core
   wrote. A proxy that overwrites these headers is unaffected; one that appends to them is now safe.
+- **Previews:** cached previews are now named by their rendered size, so each preview is
+  rendered once more on its first request after the upgrade. The files cached under the
+  earlier names are no longer served; the nightly clean-up removes them once they are older
+  than `eventFiles:previewsCacheMaxAge` (or a change of the event's attachment does).
+- **Inter-worker messages:** the process holding the broker port now disconnects a
+  subscriber that leaves more than 32 MiB unread (its event loop blocked); the subscriber
+  reconnects and flushes its caches, as after any reconnection. A warning names it.
+  A process whose broker port is held by another service no longer waits forever: it warns
+  (`is another service using tcpBroker:port?`) and retries.
+- **Config order:** `AGENTS.md` now lists the layers as `components/boiler/src/config.ts`
+  applies them. A platform-wide value set in the platform store wins over
+  `override-config.yml`; only run-time values set in memory win over it.
+
+### Security (delegation): an event updated into the delegation namespace
+
+- `events.update` refuses an update that would move an event into a `:_delegation:*`
+  stream (the `:local:` form included) or give it a `delegation/*` type, whatever the token,
+  the account's personal token included: `400 invalid-operation`, `data.id:
+  'delegation-reserved-stream'`, as `events.create` already answered. Such an update was
+  stored, and the account-delegation plugin then read it as one of its own records; any
+  token able to update an event of the account could write it, an app token with `manage`
+  on `*` included. An update of an event already in that namespace is refused as before
+  (`delegation-managed-resource`). Tests `[DEU04]` to `[DEU06]`, `[DUPG1]` to `[DUPG3]`.
+- A token obtained through account delegation can no longer change an event's type into
+  `consent/scope-update-cmc` or `consent/request-cmc` through `events.update`: `400
+  invalid-operation`, `data.id: 'delegation-grant-requires-owner'`, as on `events.create`.
+  An update that keeps the event's type is not affected. Tests `[DDG05]`, `[DUPG4]`.
+
+### Fixes: account delegation, previews, registration password message
+
+- `delegations.acceptAttach`: a request the controlled account no longer holds (it answers
+  `delegation-not-found`, for instance a cancel that did not reach the delegate's core) is
+  removed from the delegate's list, as an expired one is; the answer stays `410
+  delegation-invite-expired`. Tests `[DA404]`, `[DA405]`.
+- `delegations.getToken`: a relationship the controlled account answers as no longer
+  active (`delegation-not-active`) is marked `stale` on the delegate's side, as when its
+  control credential is refused. Test `[DGTS1]`.
+- `delegations.createAccount`: when the new account was created but the delegate's record
+  of it could not be written, the write is tried once more, then answered `502
+  delegation-creation-failed` without the storage detail. When the account is on the
+  delegate's own core it is then removed (its name is free again, an invitation token it
+  used is given back) and the answer says it was not kept; an account on another core stays,
+  with its relationship. Tests `[DCMW1]` to `[DCMW5]`, `[DUCA1]`.
+- `delegations.cancelInvite` on a stale relationship (its delegate account is gone) no
+  longer says the relationship is active. Test `[DSTM1]`.
+- The core-to-core status call of a controlled account answers only while its relationship
+  is active: a control access left without an active relationship gets `410
+  delegation-not-active`, and the deletion check of the delegate's account does not wait on
+  such a relationship. Tests `[DCSA1]`, `[DCSA2]`.
+- Previews: a desired `w` / `h` equal to a standard size (256, 512, 768, 1024) is used as
+  is, as documented ("rounded up"): `w=256` rendered 512 before. Test `[PVSD1]`.
+- Previews: previews with the same longest side but another shape (the default 256 x 256
+  crop and `?w=100` on a 2:1 image) are cached apart; one could be served for the other.
+  Test `[PVGK1]`.
+- Previews: a failure to record a preview's last access no longer answers an error in place
+  of the image. Test `[PVLA1]`.
+- Registration: the `password-invalid` message states the bounds enforced (6 to 100
+  characters; it said 5 to 23). Test `[ERPW1]`.
 
 ### Fixes: forced streams handed down to child accesses
 

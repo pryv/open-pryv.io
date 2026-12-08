@@ -2,6 +2,78 @@
 
 ## Unreleased
 
+### Security (delegation): events.update judged on the updated event
+
+- `createEventsUpdateGuardHook` also judges `context.newEvent` (the stored event merged
+  with the update): `:_delegation:*` stream ids (the `:local:` alias too) or a
+  `delegation/*` type answer `RESERVED_STREAM`; the check on the stored event
+  (`MANAGED_RESOURCE`) is unchanged.
+- `createDelegatedGrantGuardHook` passes when `context.oldEvent.type` equals the new type,
+  and is wired in the events.update chain right after the delegation update guard: a type
+  changed INTO a gated type by a delegation-derived access is refused. events.create is
+  unchanged (no `oldEvent`).
+
+### Fixes: account delegation, inter-worker messages, boiler, log masking, previews cache
+
+- Account delegation: `cancelInvite` and the pending branch of `detach.teardownAnchor`
+  delete every control access of the relationship after deleting its anchor, so a cancel
+  racing an accept leaves no control access without its record. The losing accept of two
+  concurrent ones re-reads the anchor, keeps the winner's activation (time, notify
+  endpoint), and asks the host (and undoes on a refusal) only when it is the one that flips
+  the anchor. Tests `[DCRC1]`, `[DCRC2]`, `[DCOL1]`.
+- Account delegation: `store.ignoreNotFound` treats a removal as already done on the error
+  ids `unknown-resource` / `unknown-referenced-resource` only, never on the message. Tests
+  `[DIGN1]`, `[DIGN2]`.
+- Account delegation: `createAccount` writes the mirror through `writeMirror` (one more
+  try unless the first landed, then `CREATION_FAILED` 502); on a second failure a new
+  optional dep, `undoCreatedAccount(target, { username, relId, invitationToken })`, removes
+  the created account. The api-server removes it only on this core and only when its active
+  anchor carries that relId, origin `created` and that delegate, through the creation's own
+  `rollbackAccount` (a proof consumed or a verification mail sent by the creation stays
+  done); the notify access is then swept. On another core nothing is removed: no
+  core-to-core call removes an account.
+- Account delegation: `delegations.controlledStatus` checks that the marker's anchor is
+  active, as `handleIssueToken` does; the delegate-deletion guard skips a peer answering
+  `410 delegation-not-active`.
+- Account delegation: a detach whose delegate token session cannot be ended logs it
+  (`logger.warn`, relId, token redacted from the error text). Test `[DSDF1]`.
+  `ClientDataDelegation` type corrected (`control` carries `delegate`, `delegated-child`
+  added). `patMint.ts` imports `delegationError` instead of a duplicate.
+- Inter-worker messages (`messages/src/tcp_pubsub.ts`): `TcpClient.connect()` settles in
+  every case (welcome, connection error, close before the welcome, or no welcome within
+  2000 ms, which warns, destroys the socket and lets the reconnect run); a socket replaced
+  by a later attempt no longer touches the client state. `send()` writes only once the
+  broker welcomed the connection (`cid` set): before that a publication waits in the outbox
+  and anything else is dropped. Subscriptions, then the outbox, are sent on the welcome
+  itself (no longer in `_reconnect`), so they precede any newer write and a first connect
+  also sends subscriptions made while it was in flight. `flushPublished` waits, within its
+  timeout, for a connect under way. The broker destroys a subscriber socket holding more
+  than 32 MiB unread (`writableLength`) with a warning. Test-only setters
+  `_setWelcomeTimeoutForTests`, `_setSubscriberBacklogLimitForTests`. Tests `[TCWT1]` to
+  `[TCWT4]`, `[TCFP]`, `[TCBL1]`.
+- Boiler: the hard-coded defaults are given to nconf as `{ type: 'literal', store }`, so
+  no stray root `type: 'literal'` key; `logs:console:format:align` is the alignment key
+  (`aligned` also read; the never-read `aligned: true` default removed, output unchanged);
+  a rejected `initASync()` (a failing async config source) logs `Config loading failed:
+  <message>` and exits with code 1. Tests `[BCTY1]`, `[BCAL1]`, `[BCAF1]`.
+- Log masking: credential pairs are matched with whitespace around the separator and
+  values holding escaped quotes; the credential query values `redactUrl` hides
+  (`readToken`, `resetToken`, `verifyToken`, `mfaToken`, `token`, `key`, `poll`, `code`,
+  `state`, `blindedValue`, `targetUsername`, `search`) are masked in logged text too (the
+  list is kept in step with `utils/src/redactUrl.ts`). Tests `[BLSP1]`, `[BLQK1]`.
+- Previews cache clean-up also removes `.tmp` files left by an interrupted write (after
+  one hour, `Cache.StaleTempFileAge`) and the empty directories below the previews root.
+  Tests `[PVCU1]`, `[PVCU2]`.
+- `AGENTS.md`: the config precedence lists the eleven layers as `boiler/src/config.ts`
+  applies them (the platform-store scope above `override-config.yml`); the tracing truth
+  names its six consumers with their `.ts` files.
+- Removed dead code: `errors.factory.InvalidInvitationToken`, the duplicated (overridden)
+  `InvalidInvitationToken` message key, `tracing/src/hooks.ts`.
+  `treeUtils.collectFromRootItem` accepts a root item without `children`. Tests `[TRCR1]`,
+  `[TRCR2]`.
+- Tests: 24 test codes that named two tests now name one (renamed in api-server, audit,
+  business, cmc and utils tests).
+
 ### Fixes: forced streams handed down to child accesses
 
 - `AccessLogic.inheritForcedStreams` appends the creator's forced streams to a candidate child once
