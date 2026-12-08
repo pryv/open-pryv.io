@@ -737,7 +737,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
     async function (context: MethodContext, params: { username?: string }, result: Record<string, unknown>, next: MethodNext) {
       try {
         const self = await selfIdentity(context.user.username);
-        const deps = { mall, now: nowSeconds, self, resolveTarget, deliverInvite: makeDeliverInvite() };
+        const deps = { mall, now: nowSeconds, self, resolveTarget, deliverInvite: makeDeliverInvite(), destroySession, logger };
         await delegation.cancelInvite(deps, {
           bUserId: context.user.id,
           bUsername: context.user.username,
@@ -777,7 +777,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
         const anchor = await delegation.store.findAnchorByDelegate(mall, owner.id, delegateUsername);
         if (anchor == null || (anchor.content as { status?: string }).status !== delegation.STATUS.INVITE) return;
         const self = await selfIdentity(owner.username);
-        const deps = { mall, now: nowSeconds, self, resolveTarget, deliverInvite: makeDeliverInvite() };
+        const deps = { mall, now: nowSeconds, self, resolveTarget, deliverInvite: makeDeliverInvite(), destroySession, logger };
         await delegation.cancelInvite(deps, { bUserId: owner.id, bUsername: owner.username, delegateUsername });
       } catch (err) { throw toApiError(err); }
     }

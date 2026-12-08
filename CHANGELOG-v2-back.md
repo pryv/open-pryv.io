@@ -8,16 +8,27 @@
   with the update): `:_delegation:*` stream ids (the `:local:` alias too) or a
   `delegation/*` type answer `RESERVED_STREAM`; the check on the stored event
   (`MANAGED_RESOURCE`) is unchanged.
-- `createDelegatedGrantGuardHook` passes when `context.oldEvent.type` equals the new type,
-  and is wired in the events.update chain right after the delegation update guard: a type
-  changed INTO a gated type by a delegation-derived access is refused. events.create is
-  unchanged (no `oldEvent`).
+- `createDelegatedGrantGuardHook` judges the stored type (`context.oldEvent.type`) as well
+  as the new one, and is wired in the events.update chain right after the delegation update
+  guard: any update by a delegation-derived access of an event whose stored or new type is
+  gated is refused (a type changed into one, an owner's trigger edited in place, a trigger
+  retyped away). The `exempt` rule is unchanged. events.create is unchanged (no
+  `oldEvent`). Tests `[DDG05]`, `[DUPG5]`.
+- `attach.sweepRacedGrants(deps, bUserId, relId)` (new, used by `cancelInvite` and the
+  pending branch of `detach.teardownAnchor`, after the anchor delete): removes the delegate
+  token (its session ended first through the new optional `CancelDeps.destroySession`,
+  token redacted from a logged failure), the `delegated-child` accesses, then the control
+  accesses of the relationship. The api-server passes `destroySession` and `logger` to both
+  cancel paths. `handleIssueToken`: when its final anchor write fails and the anchor is gone
+  (the relationship ended while it ran), the token just minted is removed (session, then
+  access) and `410 delegation-not-active` answered. Tests `[DCRC3]` to `[DCRC5]`.
 
 ### Fixes: account delegation, inter-worker messages, boiler, log masking, previews cache
 
 - Account delegation: `cancelInvite` and the pending branch of `detach.teardownAnchor`
   delete every control access of the relationship after deleting its anchor, so a cancel
-  racing an accept leaves no control access without its record. The losing accept of two
+  racing an accept leaves no control access without its record (and, through
+  `sweepRacedGrants` above, no delegate token either). The losing accept of two
   concurrent ones re-reads the anchor, keeps the winner's activation (time, notify
   endpoint), and asks the host (and undoes on a refusal) only when it is the one that flips
   the anchor. Tests `[DCRC1]`, `[DCRC2]`, `[DCOL1]`.
@@ -47,13 +58,18 @@
   and anything else is dropped. Subscriptions, then the outbox, are sent on the welcome
   itself (no longer in `_reconnect`), so they precede any newer write and a first connect
   also sends subscriptions made while it was in flight. `flushPublished` waits, within its
-  timeout, for a connect under way. The broker destroys a subscriber socket holding more
+  timeout, for a connect under way (counted by `connectsInFlight`, around `_doInit` and
+  `_reconnect`), and answers `unreachable` as soon as none is under way: a reconnection
+  only scheduled is not waited for, so a CLI on a port held by another service answers
+  after one welcome timeout, as fast as before the welcome check. Test `[TCFU1]`. The
+  broker destroys a subscriber socket holding more
   than 32 MiB unread (`writableLength`) with a warning. Test-only setters
   `_setWelcomeTimeoutForTests`, `_setSubscriberBacklogLimitForTests`. Tests `[TCWT1]` to
   `[TCWT4]`, `[TCFP]`, `[TCBL1]`.
 - Boiler: the hard-coded defaults are given to nconf as `{ type: 'literal', store }`, so
-  no stray root `type: 'literal'` key; `logs:console:format:align` is the alignment key
-  (`aligned` also read; the never-read `aligned: true` default removed, output unchanged);
+  no stray root `type: 'literal'` key; `logs:console:format:align` is the alignment key,
+  `aligned` is not read (the never-read `aligned: true` default removed, and the README
+  sample now shows `align`; a config that copied `aligned` keeps its output unchanged);
   a rejected `initASync()` (a failing async config source) logs `Config loading failed:
   <message>` and exits with code 1. Tests `[BCTY1]`, `[BCAL1]`, `[BCAF1]`.
 - Log masking: credential pairs are matched with whitespace around the separator and
@@ -62,8 +78,11 @@
   `state`, `blindedValue`, `targetUsername`, `search`) are masked in logged text too (the
   list is kept in step with `utils/src/redactUrl.ts`). Tests `[BLSP1]`, `[BLQK1]`.
 - Previews cache clean-up also removes `.tmp` files left by an interrupted write (after
-  one hour, `Cache.StaleTempFileAge`) and the empty directories below the previews root.
-  Tests `[PVCU1]`, `[PVCU2]`.
+  one hour, `Cache.StaleTempFileAge`) and the empty directories below the previews root
+  not modified for `Cache.RecentDirAge` (300 s; the age is read before the directory's
+  children are handled). `ensurePreviewPath` stamps the event directory's mtime after its
+  mkdir (best-effort; made again if removed meanwhile), so a request between its mkdir and
+  its first write keeps its directory. Tests `[PVCU1]` to `[PVCU4]`.
 - `AGENTS.md`: the config precedence lists the eleven layers as `boiler/src/config.ts`
   applies them (the platform-store scope above `override-config.yml`); the tracing truth
   names its six consumers with their `.ts` files.

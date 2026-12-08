@@ -246,10 +246,24 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
 
   // Anchor bookkeeping: last issuance time + the PAT access id (recorded only:
   // the detach finds the PAT, and its backing session, by its marker).
-  await store.updateAnchorContent(mall, params.bUserId, anchor, {
-    lastTokenIssuedAt: now(),
-    patAccessId: pat.id,
-  });
+  // The relationship may have ended while this issue ran (a cancel or detach
+  // deleted the anchor after the read above and swept before the mint): the
+  // token is then removed here, never answered, so no delegate token outlives
+  // its anchor.
+  try {
+    await store.updateAnchorContent(mall, params.bUserId, anchor, {
+      lastTokenIssuedAt: now(),
+      patAccessId: pat.id,
+    });
+  } catch (err) {
+    if (await store.findAnchorByRelId(mall, params.bUserId, params.relId) != null) throw err;
+    if (deps.destroySession != null) {
+      try { await deps.destroySession(pat.token); } catch (_e) { /* the access delete below is the authoritative kill */ }
+    }
+    await store.deleteAccessById(mall, params.bUserId, pat.id);
+    throw delegationError(DelegationErrorIds.NOT_ACTIVE,
+      'This delegation relationship is not active', 410);
+  }
 
   return { token: pat.token, apiEndpoint: pat.apiEndpoint };
 }

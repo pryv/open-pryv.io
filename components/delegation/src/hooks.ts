@@ -177,14 +177,16 @@ function isDelegationDerivedAccess (access: AccessLike | null | undefined): bool
  * does record lineage (the CMC accept).
  *
  * Also wired on events.update, after the update prerequisites: there it
- * refuses changing an event's type INTO a gated type (the same record as one
- * written by events.create). An update that keeps the stored type passes.
+ * refuses any update of an event whose stored OR new type is gated: changing
+ * an event's type into one is the same record as one written by
+ * events.create, and editing one the owner wrote changes what is granted when
+ * the peer accepts (the stored offer is read again then).
  */
 function createDelegatedGrantGuardHook (deps: Deps, gatedEventTypes: ReadonlySet<string>, options: { exempt?: (access: unknown, type: string) => boolean } = {}): Middleware {
   return function delegationDelegatedGrantGuard (context, _params, _result, next) {
-    const type = context?.newEvent?.type;
-    if (typeof type !== 'string' || !gatedEventTypes.has(type)) return next();
-    if (context?.oldEvent != null && context.oldEvent.type === type) return next();
+    const type = [context?.newEvent?.type, context?.oldEvent?.type]
+      .find((t): t is string => typeof t === 'string' && gatedEventTypes.has(t));
+    if (type == null) return next();
     const access = (context as LineageContext).access;
     if (!isDelegationDerivedAccess(access)) return next();
     // An access the caller declares exempt for this type: a membership of a

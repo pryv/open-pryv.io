@@ -160,7 +160,7 @@ logs: {
       format: {
         color: true,
         time: true,
-        aligned: true
+        align: false // true: a tab before each message
       }
     },
     file: {

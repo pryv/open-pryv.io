@@ -131,7 +131,9 @@ storages:
     filesystem:
       # Event file ATTACHMENTS co-locate with per-user data under the user
       # local directory (storages:engines:sqlite:path) - there is no separate
-      # attachments directory. Only previews have their own directory.
+      # attachments directory. Only previews have their own directory; keep it
+      # dedicated to them: the previews clean-up removes stale `*.tmp` files and
+      # empty directories found below it.
       previewsDirPath: 'REPLACE ME'
     # s3 — S3-compatible attachment storage (diskless alternative to
     # filesystem; select with `storages.file.engine: s3`). Uncomment + fill:

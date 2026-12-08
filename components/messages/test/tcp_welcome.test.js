@@ -176,6 +176,18 @@ describe('[TCWT] TcpPubsub: a connection counts once the broker said welcome', f
     assert.strictEqual(await tcpPubsub.flushPublished(3000), 'routed');
     assert.ok(srv.state.pubs.includes('evt-tcfp'), 'the publication reached the broker before the answer');
   });
+
+  it('[TCFU1] flushPublished on a port that never welcomes answers unreachable once the attempt under way failed, not at its timeout', async () => {
+    tcpPubsub.init(); // the silent server holds this attempt for 300 ms
+    const started = Date.now();
+    assert.strictEqual(await tcpPubsub.flushPublished(6000), 'unreachable');
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 3000, 'answered after ' + elapsed + ' ms');
+    // Called again, with no attempt under way: at once.
+    const again = Date.now();
+    assert.strictEqual(await tcpPubsub.flushPublished(6000), 'unreachable');
+    assert.ok(Date.now() - again < 1000, 'second answer after ' + (Date.now() - again) + ' ms');
+  });
 });
 
 describe('[TCBL] TcpPubsub broker: a subscriber that stops reading', function () {

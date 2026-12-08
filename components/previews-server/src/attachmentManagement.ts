@@ -35,6 +35,16 @@ type UserLike = { id: string };
 async function ensurePreviewPath (user: UserLike, eventId: string, dimension: string | number): Promise<string> {
   const dirPath = getEventPreviewsDir(user, eventId);
   await fsp.mkdir(dirPath, { recursive: true });
+  // Marked as just used: the cache clean-up keeps a recently modified empty
+  // directory, so it is not removed before this request writes into it. Made
+  // again if the clean-up removed it in between. Best-effort otherwise (a
+  // directory owned by another user cannot be stamped, and is still usable).
+  const now = new Date();
+  try {
+    await fsp.utimes(dirPath, now, now);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') await fsp.mkdir(dirPath, { recursive: true });
+  }
   return path.join(dirPath, getPreviewFileName(dimension));
 }
 

@@ -38,7 +38,7 @@ import { DelegationErrorIds } from './errorIds.ts';
 import * as store from './store.ts';
 import type { MallLike, AccessRow } from './store.ts';
 import type { AnchorContent, MirrorContent } from './model.ts';
-import { delegationError } from './attach.ts';
+import { delegationError, sweepRacedGrants } from './attach.ts';
 import type { Identity, TargetResolution, PeerResult, InvitePayload } from './attach.ts';
 
 // ------------------------------------------------------------------ deps shapes
@@ -112,6 +112,7 @@ function isGenuineLoginAccess (access: GateAccessLike): boolean {
  * before this runs). Two cases:
  *
  *   - PENDING INVITE → cancel: sweep the invite capability, delete the anchor,
+ *     remove what an accept and a token issue racing it minted meanwhile,
  *     best-effort tell A to drop its mirror (a system cancel over the invite's
  *     delivery: the notify marker does not exist yet at invite stage).
  *
@@ -210,10 +211,8 @@ async function teardownAnchor (deps: DetachDeps, params: {
     const capability = await store.findMarkerAccess(mall, params.bUserId, relId, C.CLIENTDATA_KIND.INVITE_CAPABILITY);
     if (capability != null) await store.deleteAccessById(mall, params.bUserId, capability.id);
     await store.deleteAnchor(mall, params.bUserId, anchor);
-    // A control access an accept minted since the read above (see cancelInvite).
-    for (const control of await store.findMarkerAccesses(mall, params.bUserId, relId, C.CLIENTDATA_KIND.CONTROL)) {
-      await store.deleteAccessById(mall, params.bUserId, control.id);
-    }
+    // What an accept and a token issue minted since the read above.
+    await sweepRacedGrants(deps, params.bUserId, relId);
     // Best-effort: tell A's core to drop the mirror (system cancel).
     try {
       const target = await deps.resolveTarget(delegateUsername);

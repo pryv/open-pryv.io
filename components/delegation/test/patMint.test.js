@@ -21,6 +21,7 @@ const assert = require('node:assert/strict');
 const C = require('../src/constants.ts');
 const patMint = require('../src/patMint.ts');
 const attach = require('../src/attach.ts');
+const detach = require('../src/detach.ts');
 const store = require('../src/store.ts');
 const { fakeUpdateWithMerge } = require('./_fake-mall.cjs');
 
@@ -557,5 +558,77 @@ describe('delegation PAT wrapper (getToken)', function () {
     const pats = (await mall.accesses.get(USER_B)).filter((a) => a.clientData?.delegation?.kind === C.CLIENTDATA_KIND.DELEGATE_PAT);
     assert.equal(pats.length, 1, 'the getToken round-trip minted exactly one PAT on B');
     assert.equal(pats[0].token, res.token);
+  });
+});
+
+describe('[DCRC] a pending relationship ended while an accept and a token issue run', function () {
+  const relMarkers = async (mall) => (await mall.accesses.get(USER_B)).filter((a) => a.clientData?.delegation?.relId === 'rel-1');
+  const endingDeps = (mall, mintSession) => ({
+    mall,
+    now: nowSeconds,
+    self: { username: NAME_B, host: HOST, hostSlug: HOST_SLUG },
+    resolveTarget: async () => ({ found: false, isSelf: false, hostSlug: HOST_SLUG, host: HOST }),
+    deliverInvite: async () => ({ ok: true, status: 200, body: {} }),
+    notifyDetach: async () => ({ ok: true, status: 200, body: {} }),
+    destroySession: mintSession.destroy,
+  });
+
+  /**
+   * A pending anchor whose first access read (made after the anchor read)
+   * first runs, to completion, what a delegate can do in that window: the
+   * accept (anchor flipped, control access minted), a token issue, and an
+   * access granted with that token.
+   */
+  async function racedMall (mintSession) {
+    const mall = makeFakeMall();
+    await seedActiveAnchor(mall, { status: C.STATUS.INVITE });
+    const get = mall.accesses.get.bind(mall.accesses);
+    const raced = { done: false, token: null };
+    mall.accesses.get = async (userId, params) => {
+      if (!raced.done) {
+        raced.done = true;
+        const anchor = await store.findAnchorByRelId(mall, USER_B, 'rel-1');
+        await store.updateAnchorContent(mall, USER_B, anchor, { status: C.STATUS.ACTIVE });
+        await store.mintMarkerAccess(mall, USER_B, { name: 'control', clientDataDelegation: { kind: C.CLIENTDATA_KIND.CONTROL, relId: 'rel-1' } });
+        raced.token = (await patMint.handleIssueToken(issueDeps(mall, mintSession), { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' })).token;
+        await store.mintMarkerAccess(mall, USER_B, { name: 'child', clientDataDelegation: { kind: C.CLIENTDATA_KIND.DELEGATED_CHILD, relId: 'rel-1' } });
+        assert.equal((await relMarkers(mall)).length, 3, 'premise: control, delegate token and child minted');
+      }
+      return await get(userId, params);
+    };
+    return { mall, raced };
+  }
+
+  for (const [code, label, end] of [
+    ['DCRC3', 'a cancel', (deps) => attach.cancelInvite(deps, { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A })],
+    ['DCRC4', 'the owner\'s detach of a pending invite', (deps) => detach.detachDelegate(deps, { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A })],
+  ]) {
+    it('[' + code + '] ' + label + ' whose anchor read came first leaves no delegate token, granted access or control access', async function () {
+      const mintSession = makeSessionMint();
+      const { mall, raced } = await racedMall(mintSession);
+      await end(endingDeps(mall, mintSession));
+      assert.ok(raced.done && raced.token != null, 'premise: the accept and the token issue ran inside it');
+      assert.equal(await store.findAnchorByRelId(mall, USER_B, 'rel-1'), null, 'anchor removed');
+      assert.deepEqual(await relMarkers(mall), [], 'nothing of the relationship left');
+      assert.ok(mintSession._destroyed.includes(raced.token), 'the delegate token session is ended');
+      assert.equal(await mintSession.alive(raced.token), false);
+    });
+  }
+
+  it('[DCRC5] a token issue whose anchor was deleted while it ran answers 410 and keeps no token', async function () {
+    const mall = makeFakeMall();
+    const mintSession = makeSessionMint();
+    await seedActiveAnchor(mall);
+    // The relationship ends (anchor deleted, nothing yet to sweep) between the
+    // issue's anchor read and its mint.
+    const lateMint = async (username, appId, userId) => {
+      await store.deleteAnchor(mall, USER_B, await store.findAnchorByRelId(mall, USER_B, 'rel-1'));
+      return await mintSession(username, appId, userId);
+    };
+    const deps = { ...issueDeps(mall, mintSession), mintSession: lateMint };
+    await assert.rejects(patMint.handleIssueToken(deps, { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' }),
+      (e) => e.id === 'delegation-not-active' && e.httpStatus === 410);
+    assert.deepEqual(await relMarkers(mall), [], 'no delegate token left');
+    assert.equal(mintSession._destroyed.length, 1, 'its session is ended');
   });
 });

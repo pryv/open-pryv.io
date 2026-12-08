@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### Operator notices: OAuth2, invitation tokens, forced streams, previews, inter-worker messages, config order
+### Operator notices: OAuth2, invitation tokens, forced streams, previews, delegation records, inter-worker messages, config order
 
 Each point is detailed in its section below (the last two in the internal changelog).
 
@@ -32,6 +32,26 @@ Each point is detailed in its section below (the last two in the internal change
   rendered once more on its first request after the upgrade. The files cached under the
   earlier names are no longer served; the nightly clean-up removes them once they are older
   than `eventFiles:previewsCacheMaxAge` (or a change of the event's attachment does).
+  Behaviour change for clients: a preview asked with `w=256` (or `h=256`) is now 256 pixels
+  on its longest side, as documented; it was the 512 one.
+  The clean-up now also removes, below `storages:engines:filesystem:previewsDirPath`, any
+  `*.tmp` file older than one hour and any empty directory not modified for five minutes:
+  that directory must be dedicated to previews (the defaults and the `INSTALL.md` samples
+  are).
+- **Account-delegation records written through `events.update` before this release** (see
+  the security section below) stay in place, and the API can neither change nor delete them.
+  The plugin writes its records as `system`; any token could forge one. To list the
+  others, on PostgreSQL:
+  `SELECT user_id, id, type, created_by FROM events WHERE (type LIKE 'delegation/%' OR
+  stream_ids ?| array[':_delegation:_internal:delegates', ':_delegation:_internal:controlled'])
+  AND head_id IS NULL AND deleted IS NULL AND created_by <> 'system';`
+  On SQLite, in each account's database: `SELECT eventid, type, createdBy FROM events WHERE
+  (type LIKE 'delegation/%' OR streamIds LIKE '%:_delegation:_internal:%') AND headId IS NULL
+  AND deleted IS NULL AND createdBy <> 'system';`
+  A record with no author predates the author stamps (`bin/events-stamp-backfill.js`) and was
+  written by the server. A listed mirror (`delegation/controlled`) names the core its account
+  would ask for a delegate token (`controlApiEndpoint`): review any you find with the account
+  owner before removing it.
 - **Inter-worker messages:** the process holding the broker port now disconnects a
   subscriber that leaves more than 32 MiB unread (its event loop blocked); the subscriber
   reconnects and flushes its caches, as after any reconnection. A warning names it.
@@ -52,9 +72,18 @@ Each point is detailed in its section below (the last two in the internal change
   on `*` included. An update of an event already in that namespace is refused as before
   (`delegation-managed-resource`). Tests `[DEU04]` to `[DEU06]`, `[DUPG1]` to `[DUPG3]`.
 - A token obtained through account delegation can no longer change an event's type into
-  `consent/scope-update-cmc` or `consent/request-cmc` through `events.update`: `400
-  invalid-operation`, `data.id: 'delegation-grant-requires-owner'`, as on `events.create`.
-  An update that keeps the event's type is not affected. Tests `[DDG05]`, `[DUPG4]`.
+  `consent/scope-update-cmc` or `consent/request-cmc` through `events.update`, nor update
+  one the owner wrote (its content, streams or type): `400 invalid-operation`, `data.id:
+  'delegation-grant-requires-owner'`, as on `events.create`. A pending request is read again
+  when its peer accepts: an edited one could widen what the account grants, without the
+  delegation's lineage. A group member's own invites are not affected. Tests `[DDG05]`,
+  `[DUPG4]`, `[DUPG5]`.
+- A pending delegation request cancelled (`delegations.cancelInvite`, or the owner's
+  `detachDelegate`) while the delegate accepted it and obtained a token no longer leaves
+  that owner-level token alive: the delegate token (its session first), the accesses granted
+  with it and the control access are removed with the request. A token issue that finds the
+  relationship ended while it ran answers `410 delegation-not-active` and keeps no token.
+  Tests `[DCRC3]` to `[DCRC5]`.
 
 ### Fixes: account delegation, previews, registration password message
 

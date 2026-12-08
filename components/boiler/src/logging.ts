@@ -104,10 +104,12 @@ let customLoggerInstance: CustomLogger | null = null;
  * Human-readable console format (`logs:console:format`).
  * @param options.color - set to true to have colors
  * @param options.time - set to true for a timestamp
- * @param options.align - set to true to align log items (`aligned`, the name
- *   the hard-coded default once used, is read when `align` is not set)
+ * @param options.align - set to true to align log items (a tab before each
+ *   message). Only `align` is read: `aligned`, the key the default once
+ *   carried, never took effect and is still ignored, so a config that copied
+ *   it keeps its output.
  */
-function generateFormat (options: { color?: boolean; time?: boolean; align?: boolean; aligned?: boolean }) {
+function generateFormat (options: { color?: boolean; time?: boolean; align?: boolean }) {
   const formats: unknown[] = [];
   if (options.color) {
     formats.push(winston.format.colorize());
@@ -115,7 +117,7 @@ function generateFormat (options: { color?: boolean; time?: boolean; align?: boo
   if (options.time) {
     formats.push(winston.format.timestamp());
   }
-  if (options.align ?? options.aligned) {
+  if (options.align) {
     formats.push(winston.format.align());
   }
 

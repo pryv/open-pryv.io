@@ -47,6 +47,13 @@ class Cache {
    * @default 3600
    */
   static StaleTempFileAge = 3600;
+  /** @static
+   * Seconds during which an empty directory just created or used by a
+   * request (see `ensurePreviewPath`) is kept, so a request between its
+   * mkdir and its first write does not lose its directory.
+   * @default 300
+   */
+  static RecentDirAge = 300;
   constructor (settings: CacheSettings) {
     this.settings = settings;
     this.cleanUpInProgress = false;
@@ -114,10 +121,17 @@ class Cache {
 
   // Removes the empty directories below `dir` (and `dir` itself unless it is
   // the root). `rmdir` refuses a directory that is not empty, so one a request
-  // has just written into is kept.
+  // has just written into is kept; one modified in the last `RecentDirAge`
+  // seconds is kept too (a request may be about to write into it). Its age is
+  // read before its children are handled, so removing an empty child here
+  // does not make the parent look recent.
   async removeEmptyDirs (dir: string, isRoot: boolean): Promise<void> {
     let dirents: DirEntLike[];
+    let recent = false;
     try {
+      if (!isRoot) {
+        recent = (await fs.promises.stat(dir)).mtimeMs / 1000 > timestamp.now() - Cache.RecentDirAge;
+      }
       dirents = await readdir(dir, { withFileTypes: true });
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
@@ -131,7 +145,7 @@ class Cache {
       await this.removeEmptyDirs(child, false);
       if (!fs.existsSync(child)) remaining--;
     }
-    if (isRoot || remaining > 0) return;
+    if (isRoot || remaining > 0 || recent) return;
     try {
       await fs.promises.rmdir(dir);
     } catch (err) {

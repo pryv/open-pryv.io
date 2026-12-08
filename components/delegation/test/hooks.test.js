@@ -327,14 +327,17 @@ describe('[DELHOOK] delegation/hooks', () => {
       }
     });
 
-    it('[DDG05] on update: refuses a type changed into a gated one, lets an update keeping the stored type through', async () => {
+    it('[DDG05] on update: refuses a type changed into or out of a gated one, and an edit keeping it; the owner passes', async () => {
       const { factory } = fakeErrors();
       const mw = createDelegatedGrantGuardHook({ errors: factory }, GATED);
-      const retyped = await runMiddleware(mw, { access: pat, oldEvent: { type: 'note/txt' }, newEvent: { type: 'consent/accept-cmc' } }, {}, {});
-      assert.equal(retyped?.details?.id, 'delegation-grant-requires-owner');
-      assert.equal(await runMiddleware(mw, { access: pat, oldEvent: { type: 'consent/accept-cmc' }, newEvent: { type: 'consent/accept-cmc' } }, {}, {}), undefined);
+      for (const [from, to] of [['note/txt', 'consent/accept-cmc'], ['consent/accept-cmc', 'consent/accept-cmc'], ['consent/accept-cmc', 'note/txt']]) {
+        const res = await runMiddleware(mw, { access: pat, oldEvent: { type: from }, newEvent: { type: to } }, {}, {});
+        assert.equal(res?.details?.id, 'delegation-grant-requires-owner', from + ' -> ' + to);
+      }
+      assert.equal(await runMiddleware(mw, { access: pat, oldEvent: { type: 'note/txt' }, newEvent: { type: 'note/html' } }, {}, {}), undefined);
       const owner = { id: 'p', type: 'personal', clientData: null };
       assert.equal(await runMiddleware(mw, { access: owner, oldEvent: { type: 'note/txt' }, newEvent: { type: 'consent/accept-cmc' } }, {}, {}), undefined);
+      assert.equal(await runMiddleware(mw, { access: owner, oldEvent: { type: 'consent/accept-cmc' }, newEvent: { type: 'consent/accept-cmc' } }, {}, {}), undefined);
     });
 
     it('[DDG03] isDelegationDerivedAccess names exactly the delegate token and delegated children', () => {

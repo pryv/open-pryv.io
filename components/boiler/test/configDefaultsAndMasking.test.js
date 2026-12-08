@@ -73,10 +73,10 @@ describe('[BCAL] boiler console format: align', function () {
     return line;
   }
 
-  it('[BCAL1] `align: true` and `aligned: true` both align the messages; neither set leaves them as they are', function () {
+  it('[BCAL1] `align: true` aligns the messages; `aligned: true` (never read) and neither set leave them as they are', function () {
     const plain = { color: false, time: false };
     assert.ok(consoleLine(Object.assign({ align: true }, plain)).includes('[info]: \t[bcal:bcal] bcal-entry'));
-    assert.ok(consoleLine(Object.assign({ aligned: true }, plain)).includes('[info]: \t[bcal:bcal] bcal-entry'));
+    assert.ok(consoleLine(Object.assign({ aligned: true }, plain)).includes('[info]: [bcal:bcal] bcal-entry'));
     assert.ok(consoleLine(plain).includes('[info]: [bcal:bcal] bcal-entry'));
   });
 });

@@ -59,6 +59,9 @@ describe('[DUPG] events.update into the account-delegation namespace (in-process
     const streamRes = await coreRequest.post(bob.streamsPath).set('Authorization', bob.token)
       .send({ id: 'dupg-diary', name: 'DUPG diary' });
     assert.strictEqual(streamRes.status, 201, JSON.stringify(streamRes.body));
+    const otherRes = await coreRequest.post(bob.streamsPath).set('Authorization', bob.token)
+      .send({ id: 'dupg-other', name: 'DUPG other' });
+    assert.strictEqual(otherRes.status, 201, JSON.stringify(otherRes.body));
   });
 
   after(async function () {
@@ -153,5 +156,40 @@ describe('[DUPG] events.update into the account-delegation namespace (in-process
     const ok = await coreRequest.put(bob.eventsPath + '/' + eventId).set('Authorization', patToken)
       .send({ content: 'edited' });
     assert.strictEqual(ok.status, 200, JSON.stringify(ok.body));
+  });
+
+  it('[DUPG5] the delegate token may not edit a consent trigger the owner wrote (its offer is read again when the peer accepts)', async function () {
+    const requestContent = (level) => ({
+      to: null,
+      request: {
+        title: { en: 'DUPG' },
+        description: { en: 'DUPG' },
+        consent: { en: 'I agree.' },
+        permissions: [{ streamId: 'dupg-diary', level }],
+      },
+    });
+    const contents = {
+      'consent/scope-update-cmc': [{ features: { chat: false } }, { features: { chat: true } }],
+      'consent/request-cmc': [requestContent('read'), requestContent('manage')],
+    };
+    for (const [type, [owned, widened]] of Object.entries(contents)) {
+      // The owner's own trigger, as stored (written by the owner, no dispatch on update).
+      const eventId = await newNote(bob.token);
+      const ownRes = await coreRequest.put(bob.eventsPath + '/' + eventId).set('Authorization', bob.token)
+        .send({ type, content: owned });
+      assert.strictEqual(ownRes.status, 200, type + ' (owner): ' + JSON.stringify(ownRes.body));
+      for (const update of [{ content: widened }, { streamIds: ['dupg-diary', 'dupg-other'] }, { type: 'note/txt', content: 'x' }]) {
+        const res = await coreRequest.put(bob.eventsPath + '/' + eventId).set('Authorization', patToken).send(update);
+        assert.strictEqual(res.status, 400, type + ' ' + JSON.stringify(update) + ': ' + JSON.stringify(res.body));
+        assert.strictEqual(res.body?.error?.data?.id, 'delegation-grant-requires-owner', type);
+      }
+      const stored = await coreRequest.get(bob.eventsPath + '/' + eventId).set('Authorization', bob.token);
+      assert.strictEqual(stored.body.event.type, type);
+      assert.deepStrictEqual(stored.body.event.content, owned, 'the offer is unchanged');
+      // The owner still may.
+      const again = await coreRequest.put(bob.eventsPath + '/' + eventId).set('Authorization', bob.token)
+        .send({ content: widened });
+      assert.strictEqual(again.status, 200, JSON.stringify(again.body));
+    }
   });
 });

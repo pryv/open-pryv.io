@@ -57,8 +57,8 @@ const defaults = {
       format: {
         color: true,
         time: true,
-        // `align: true` (or `aligned: true`) adds winston's align(), a tab
-        // before each message: off unless set
+        // `align: true` adds winston's align(), a tab before each message:
+        // off unless set (`aligned` is not read)
         // emit one JSON object per line ({timestamp, level, name, pid,
         // message, context}) instead of human-readable text, for
         // log-based alerting / collectors. Overridable per-run with

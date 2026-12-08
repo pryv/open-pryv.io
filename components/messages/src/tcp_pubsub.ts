@@ -68,6 +68,9 @@ const MAX_RECONNECT_DELAY_MS = 5000;
 let reconnectTimer: NodeJS.Timeout | null = null;
 let reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
 let shuttingDown = false;
+// Connect attempts (the first one or a reconnection) under way: flushPublished
+// waits for these, not for a reconnection that is only scheduled.
+let connectsInFlight = 0;
 
 // Heartbeat. A broker whose event loop is stuck keeps its sockets open, so no
 // `close` tells the clients that invalidations are no longer routed. Each client
@@ -436,19 +439,24 @@ async function _electBrokerAndConnect (port: number): Promise<void> {
 }
 
 async function _doInit () {
-  const port = await getPort();
-  // Keep the same client instance for the process lifetime so localSubs (and thus
-  // re-subscription state) survive broker loss and reconnects.
-  client = new TcpClient(onClientDisconnected);
-  _startHeartbeat();
+  connectsInFlight++;
   try {
-    await _electBrokerAndConnect(port);
-    logger.debug('connected as client, cid=', client.cid);
-  } catch (err: unknown) {
-    // Lost the startup race (broker not yet listening), or the port answered
-    // without a welcome. The socket's close handler
-    // has already scheduled a reconnect; stay non-null so we keep retrying.
-    logger.warn('tcp connect failed, retrying in background', (err as Error).message);
+    const port = await getPort();
+    // Keep the same client instance for the process lifetime so localSubs (and thus
+    // re-subscription state) survive broker loss and reconnects.
+    client = new TcpClient(onClientDisconnected);
+    _startHeartbeat();
+    try {
+      await _electBrokerAndConnect(port);
+      logger.debug('connected as client, cid=', client.cid);
+    } catch (err: unknown) {
+      // Lost the startup race (broker not yet listening), or the port answered
+      // without a welcome. The socket's close handler
+      // has already scheduled a reconnect; stay non-null so we keep retrying.
+      logger.warn('tcp connect failed, retrying in background', (err as Error).message);
+    }
+  } finally {
+    connectsInFlight--;
   }
 }
 
@@ -533,8 +541,9 @@ function _scheduleReconnect () {
 
 async function _reconnect () {
   if (shuttingDown || client == null) return;
-  const port = await getPort();
+  connectsInFlight++;
   try {
+    const port = await getPort();
     // Subscriptions and the outbox went out on the welcome (TcpClient).
     await _electBrokerAndConnect(port);
     logger.info('pubsub reconnected, subscriptions restored');
@@ -542,6 +551,8 @@ async function _reconnect () {
   } catch (err: unknown) {
     logger.warn('pubsub reconnect attempt failed', (err as Error).message);
     _scheduleReconnect(); // failed attempt's close handler usually re-schedules; belt-and-braces
+  } finally {
+    connectsInFlight--;
   }
 }
 
@@ -608,7 +619,9 @@ const FLUSH_POLL_MS = 10;
  * process is connected (nobody to tell). 'unreachable': no broker connection
  * within `timeoutMs`, or no answer in time. A connect under way (the first one
  * or a reconnection) is waited for within `timeoutMs`; publications made while
- * it was in flight go out on its welcome, before the check.
+ * it was in flight go out on its welcome, before the check. Once that attempt
+ * failed (no broker, or a port held by another service) the answer is
+ * 'unreachable' at once: a reconnection that is only scheduled is not waited for.
  */
 async function flushPublished (timeoutMs: number): Promise<FlushOutcome> {
   const deadline = Date.now() + timeoutMs;
@@ -619,6 +632,9 @@ async function flushPublished (timeoutMs: number): Promise<FlushOutcome> {
   while (Date.now() < deadline) {
     const pending = client;
     if (pending == null || pending.cid != null) break;
+    // No attempt under way: the last one failed (a port held by another
+    // service never welcomes) and the next is only scheduled; answer now.
+    if (connectsInFlight === 0) break;
     await new Promise((resolve) => setTimeout(resolve, FLUSH_POLL_MS));
   }
   // Publications whose own init() await is still pending go out first.

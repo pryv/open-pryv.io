@@ -624,6 +624,12 @@ describe('[EP04] previews cache clean-up', function () {
     assert.deepStrictEqual(logger.calls.filter((c) => c.level === 'warn'), []);
   });
 
+  // Dates the directories below `root` (deepest first) as not modified recently.
+  function ageDirs (root, ...relDirs) {
+    const longAgo = (Date.now() / 1000) - Cache.RecentDirAge - 60;
+    for (const rel of relDirs.sort((a, b) => b.length - a.length)) fs.utimesSync(nodePath.join(root, rel), longAgo, longAgo);
+  }
+
   it('[PVCU2] must remove the empty directories below the root, and only those', async function () {
     const root = fs.mkdtempSync(nodePath.join(tmpDir, 'pvcu2-'));
     fs.mkdirSync(nodePath.join(root, 'user-a', 'event-a'), { recursive: true });
@@ -631,12 +637,41 @@ describe('[EP04] previews cache clean-up', function () {
     fs.mkdirSync(nodePath.join(root, 'user-b', 'event-c'), { recursive: true });
     const kept = nodePath.join(root, 'user-b', 'event-b', '256x256.jpg');
     fs.writeFileSync(kept, 'x'); // no last-accessed attribute: kept
+    ageDirs(root, 'user-a', 'user-a/event-a', 'user-b', 'user-b/event-b', 'user-b/event-c');
     const cache = new Cache({ rootPath: root, maxAge: 1, logger: recordingLogger() });
     await cache.cleanUp();
     assert.ok(fs.existsSync(root), 'the root is kept');
     assert.ok(!fs.existsSync(nodePath.join(root, 'user-a')), 'an empty user folder is removed');
     assert.ok(!fs.existsSync(nodePath.join(root, 'user-b', 'event-c')), 'an empty event folder is removed');
     assert.ok(fs.existsSync(kept), 'a folder holding a file is kept');
+  });
+
+  it('[PVCU3] must keep an empty directory modified recently (a request may be about to write into it)', async function () {
+    const root = fs.mkdtempSync(nodePath.join(tmpDir, 'pvcu3-'));
+    fs.mkdirSync(nodePath.join(root, 'user-a', 'event-old'), { recursive: true });
+    ageDirs(root, 'user-a', 'user-a/event-old');
+    fs.mkdirSync(nodePath.join(root, 'user-a', 'event-new')); // just created
+    ageDirs(root, 'user-a'); // the parent's own age is what counts for it
+    const cache = new Cache({ rootPath: root, maxAge: 1, logger: recordingLogger() });
+    await cache.cleanUp();
+    assert.ok(!fs.existsSync(nodePath.join(root, 'user-a', 'event-old')), 'an old empty folder is removed');
+    assert.ok(fs.existsSync(nodePath.join(root, 'user-a', 'event-new')), 'a recent empty folder is kept');
+  });
+
+  it('[PVCU4] a request marks the event folder it uses as recent, so the clean-up keeps it until written', async function () {
+    const user = { id: 'pvcu4-user' };
+    const eventDir = nodePath.dirname(attachmentManagement.getPreviewPath(user, 'pvcu4-event', 0));
+    const previewsRoot = nodePath.dirname(nodePath.dirname(eventDir));
+    try {
+      fs.mkdirSync(eventDir, { recursive: true });
+      ageDirs(previewsRoot, 'pvcu4-user', 'pvcu4-user/pvcu4-event');
+      await attachmentManagement.ensurePreviewPath(user, 'pvcu4-event', 0);
+      const cache = new Cache({ rootPath: previewsRoot, maxAge: 7 * 24 * 3600, logger: recordingLogger() });
+      await cache.cleanUp();
+      assert.ok(fs.existsSync(eventDir), 'the folder a request is about to write into is kept');
+    } finally {
+      fs.rmSync(nodePath.dirname(eventDir), { recursive: true, force: true });
+    }
   });
 });
 

@@ -97,6 +97,14 @@ type CancelDeps = {
   self: Identity;
   resolveTarget: (username: string) => Promise<TargetResolution>;
   deliverInvite: (target: TargetResolution, payload: InvitePayload) => Promise<PeerResult>;
+} & RacedGrantsDeps;
+
+/** What removing the credentials of a relationship ended while pending needs (see sweepRacedGrants). */
+type RacedGrantsDeps = {
+  mall: MallLike;
+  /** End a session by its id (a delegate token IS its session id). Absent → only the access is deleted. */
+  destroySession?: (token: string) => Promise<void>;
+  logger?: { warn?: (msg: string, ctx?: Record<string, unknown>) => void };
 };
 
 type SystemInviteDeps = {
@@ -812,6 +820,39 @@ async function handleRefuseResponse (deps: ControlledSideDeps, params: {
 // ========================================================= B-side: cancel
 
 /**
+ * The credentials of a relationship ended while its anchor was read as
+ * pending (cancel, or the owner's detach of a pending invite). An accept and
+ * a token issue running at the same time may have minted, after that read,
+ * the control access, the delegate token and accesses granted with it: with
+ * the anchor gone nothing would list or end them, and the delegate token is
+ * owner-level. Removed here, the delegate token first (its session ended
+ * before its access, as the active teardown does), then what it granted, then
+ * the control access. Run AFTER the anchor delete: an accept or a token issue
+ * that writes later finds no anchor and removes its own.
+ */
+async function sweepRacedGrants (deps: RacedGrantsDeps, bUserId: string, relId: string): Promise<void> {
+  const { mall } = deps;
+  for (const pat of await store.findMarkerAccesses(mall, bUserId, relId, C.CLIENTDATA_KIND.DELEGATE_PAT)) {
+    if (typeof pat.token === 'string' && pat.token !== '' && deps.destroySession != null) {
+      try {
+        await deps.destroySession(pat.token);
+      } catch (err) {
+        // The session id is the token: never in the log, even quoted by the error.
+        deps.logger?.warn?.('delegation: the delegate token session could not be ended at cancel', {
+          relId, error: String((err as Error)?.message || err).split(pat.token).join('<token>'),
+        });
+      }
+    }
+    await store.deleteAccessById(mall, bUserId, pat.id);
+  }
+  for (const kind of [C.CLIENTDATA_KIND.DELEGATED_CHILD, C.CLIENTDATA_KIND.CONTROL]) {
+    for (const access of await store.findMarkerAccesses(mall, bUserId, relId, kind)) {
+      await store.deleteAccessById(mall, bUserId, access.id);
+    }
+  }
+}
+
+/**
  * cancelInvite: B withdraws its own pending request (the client method is
  * gated on a genuine login; the account-transfer flow also calls it on the
  * owner's behalf). Invite-status only; removing an ACTIVE or stale
@@ -838,14 +879,7 @@ async function cancelInvite (deps: CancelDeps, params: {
   const capability = await store.findMarkerAccess(mall, params.bUserId, content.relId, C.CLIENTDATA_KIND.INVITE_CAPABILITY);
   if (capability != null) await store.deleteAccessById(mall, params.bUserId, capability.id);
   await store.deleteAnchor(mall, params.bUserId, anchor);
-  // An accept running at the same time may have minted the control access
-  // (and flipped the anchor) after the read above: with the anchor gone that
-  // access would be left with nothing to list or end it. Looked up after the
-  // anchor delete, so an accept that mints later finds no anchor to flip and
-  // removes its own.
-  for (const control of await store.findMarkerAccesses(mall, params.bUserId, content.relId, C.CLIENTDATA_KIND.CONTROL)) {
-    await store.deleteAccessById(mall, params.bUserId, control.id);
-  }
+  await sweepRacedGrants(deps, params.bUserId, content.relId);
 
   // Tell A's core to drop the mirror (best-effort).
   try {
@@ -980,6 +1014,7 @@ export {
   refuseAttach,
   handleRefuseResponse,
   cancelInvite,
+  sweepRacedGrants,
   listDelegates,
   listControlled,
   originOf,
