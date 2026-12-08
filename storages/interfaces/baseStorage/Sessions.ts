@@ -19,7 +19,7 @@ import type { SessionData } from '../_shared/domain.ts';
  *  by importAll). `_id`-keyed and Date-typed, the legacy shape kept for
  *  cross-engine migration compatibility. */
 export type SessionExportDoc = { _id: string; data: SessionData; expires: Date };
-export type SessionImportDoc = { _id?: string; id?: string; data: SessionData | string; expires: Date | number };
+export type SessionImportDoc = { _id?: string; id?: string; data: SessionData | string; expires: Date | number | string };
 
 export interface Sessions {
   get (id: string, callback: Callback<SessionData | null>): void;
@@ -56,6 +56,20 @@ function matchableCriteria (data: Record<string, unknown> | null | undefined): b
   return keys.length > 0 && keys.every((k) => data[k] !== undefined);
 }
 
+/**
+ * The `expires` of an import document in milliseconds: a Date, milliseconds,
+ * or a string (all digits: milliseconds, else a date string such as ISO 8601,
+ * the form a Date takes once written as JSON). Throws on a value that reads
+ * as no date.
+ */
+function importedSessionExpiry (expires: Date | number | string): number {
+  const ms = (typeof expires === 'string' && /^\d+$/.test(expires))
+    ? Number(expires)
+    : new Date(expires).getTime();
+  if (!Number.isFinite(ms)) throw new Error(`Invalid session expires: ${String(expires)}`);
+  return ms;
+}
+
 const REQUIRED_METHODS: string[] = [
   'get',
   'getMatching',
@@ -81,4 +95,4 @@ function validateSessions (instance: unknown): Sessions {
   return inst as unknown as Sessions;
 }
 
-export { validateSessions, matchableCriteria, REQUIRED_METHODS };
+export { validateSessions, matchableCriteria, importedSessionExpiry, REQUIRED_METHODS };

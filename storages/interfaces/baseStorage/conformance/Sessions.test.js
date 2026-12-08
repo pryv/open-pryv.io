@@ -191,6 +191,30 @@ export default function conformanceTests (getSessions, cleanupFn) {
         });
       });
 
+      it('[SEIM2] importAll() accepts `expires` as an ISO string and as a digit string', (done) => {
+        const isoExpires = Date.now() + 86400000;
+        const msExpires = Date.now() + 2 * 86400000;
+        const items = [
+          { _id: 'import-sess-iso', data: { username: 'imported-iso' }, expires: new Date(isoExpires).toISOString() },
+          { _id: 'import-sess-digits', data: { username: 'imported-digits' }, expires: String(msExpires) }
+        ];
+        sessions.importAll(items, (err) => {
+          if (err) return done(err);
+          sessions.exportAll((err2, docs) => {
+            if (err2) return done(err2);
+            const iso = docs.find((d) => d._id === 'import-sess-iso');
+            const digits = docs.find((d) => d._id === 'import-sess-digits');
+            assert.ok(iso && digits);
+            assert.strictEqual(new Date(iso.expires).getTime(), isoExpires);
+            assert.strictEqual(new Date(digits.expires).getTime(), msExpires);
+            sessions.importAll([{ _id: 'import-sess-bad', data: {}, expires: 'not a date' }], (err3) => {
+              assert.ok(err3, 'an unreadable expires is refused');
+              sessions.destroy('import-sess-iso', () => sessions.destroy('import-sess-digits', done));
+            });
+          });
+        });
+      });
+
       it('[SE12] importAll() with empty array must be a no-op', (done) => {
         sessions.importAll([], (err) => {
           if (err) return done(err);

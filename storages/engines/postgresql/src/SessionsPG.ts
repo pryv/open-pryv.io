@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 
 // A bearer secret: from node:crypto, not an id library.
 const { secureToken } = require('../../../interfaces/_shared/secureToken.ts');
-const { matchableCriteria } = require('../../../interfaces/baseStorage/Sessions.ts');
+const { matchableCriteria, importedSessionExpiry } = require('../../../interfaces/baseStorage/Sessions.ts');
 type SessionPgRow = { id?: string; data?: SessionData; expires?: Date | string; id_enc?: string | null; [k: string]: unknown };
 type PgQueryResult = { rows: SessionPgRow[]; rowCount?: number };
 type PgDbLike = { query: (sql: string, params?: unknown[]) => Promise<PgQueryResult> };
@@ -191,9 +191,9 @@ class SessionsPG {
       rows = data.map((d: SessionImportDoc) => {
         const id = (d._id || d.id) as string;
         const key = this.key(id);
-        // `data` may come as its JSON text, `expires` as milliseconds.
+        // `data` may come as its JSON text, `expires` as milliseconds or a date string.
         const payload = typeof d.data === 'string' ? d.data : JSON.stringify(d.data || {});
-        return [key, this.tokenProtection.sealSessionId(key, id), payload, new Date(d.expires)];
+        return [key, this.tokenProtection.sealSessionId(key, id), payload, new Date(importedSessionExpiry(d.expires))];
       });
     } catch (err) {
       return callback(err as Error);

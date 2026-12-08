@@ -148,10 +148,12 @@
   also matches no session on both engines (`matchableCriteria`): on PostgreSQL it was dropped from
   the JSON criteria, widening the match to another app's session, or to any session when every
   criterion was `undefined`. Test `[SEGM2]`.
-- Sessions and password reset requests: `importAll` accepts every `expires` form of the contract
-  (milliseconds, ISO string) and JSON-text session data on both engines; the PostgreSQL imports run
-  in one transaction. The `Sessions` and `PasswordResetRequests` conformance suites now run in the
-  storage component. Tests `[SEIM1]`, `[PRIM1]`, `[SECF]`, `[PRCF]`.
+- Sessions and password reset requests: `importAll` reads `expires` through one parser per store,
+  shared by both engines (`importedSessionExpiry`, `importedExpiry`): a Date, milliseconds, a digit
+  string (milliseconds) or a date string such as ISO 8601 (a Date written as JSON); an unreadable
+  value is refused. Session data is accepted as an object or its JSON text. The PostgreSQL imports
+  run in one transaction. The `Sessions` and `PasswordResetRequests` conformance suites now run in
+  the storage component. Tests `[SEIM1]`, `[SEIM2]`, `[PRIM1]`, `[SECF]`, `[PRCF]`.
 - SQLite events: with history kept, updating an event removed meanwhile answers "no update" instead
   of an unexpected error, as on PostgreSQL. Test `[LEVH1]`.
 - Events: with history kept, a compare-and-set update (`onlyIfNotTrashed`) that loses writes no
