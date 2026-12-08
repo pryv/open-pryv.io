@@ -213,324 +213,6 @@ no `:_cmc:apps:*` stream. No event type changes.
   creation, revocation or expiry differ from the index) said that no authoritative access row was
   found; it now says that the index disagrees with the row and the row wins. The JSON report gains
   `access.rowFound`. Test `[BSRD1]`.
-### Platform configuration: the data policy in the platform store
-
-Operators: these settings can be changed once for the whole platform, from the portal or
-`bin/platform-config.js`. Nothing changes until a value is written: the files are read as before.
-
-- **New keys of `/system/admin/platform-config`**, one per setting:
-  - read when the workers start (`appliesAt: restart`, listed in `restartPending` until the core's workers
-    restart): `uploads.maxSizeMb`, `uploads.maxFiles`, `accessTracking.isActive` (fully after the restart;
-    the sign-in recording and the auto-deletion triggers follow the row at once),
-    `account.storageUsed.intervalHours`, `account.autoDeletion.sweepIntervalMs`;
-  - read at use (`live`): `versioning.forceKeepHistory` and `versioning.deletionMode` (the next update or
-    deletion); `webhooks.minIntervalMs`, `maxRetries` (for the webhooks created after the change),
-    `maxPerAccess`, `maxPerUser`, `maxScopes`, `requestTimeoutMs` (a webhooks service run on its own,
-    `webhooks.inProcess: false`, reads the files only);
-    `user-account.delete`; `updates.ignoreProtectedFields`; `auth.usernameChangeLimit`;
-    `account.maxEmails`; the `account.emailVerification.*` settings (lifetimes, cool-downs, code
-    attempts and daily budgets, `requireAtRegistration`); the `account.autoDeletion.*` settings but the
-    sweep interval (`enabled`, `dryRun`, `inactivity.defaultDays`, `minDays`, `maxDays`, `countAppUse`,
-    `userOverride`, `allowUserOptOut`, `date.minLeadDays`, `reminders.leadDays`, `minNoticeDays`,
-    `maxDeletionsPerPass`, `transfer.claimWindowDays`); `managedStorage.onUserDelete` and
-    `managedStorage.retentionDays` (capability `managedStorage`); `accountErasure.ledger.retentionDays`.
-- **Owner only (`config:security`) with a recent second factor:** `versioning.*`, `user-account.delete`,
-  `auth.usernameChangeLimit`, `accessTracking.isActive` (it decides whether account use is recorded),
-  every `account.autoDeletion.*` key, `managedStorage.*`, `accountErasure.ledger.retentionDays`. A recent
-  second factor only: `account.emailVerification.requireAtRegistration`, and the limits of the unauthenticated mail paths
-  (`registrationCodesPerIpPerHour`, `addressesPerAccountPerDay`, `resendCooldownMs`,
-  `registrationCodeResendCooldownMs`). The others: `config:write`.
-- **Bounded values:** each key takes a whole number in a range, a boolean or one of a list (for example
-  `uploads.maxSizeMb` 1 to 1024, `webhooks.minIntervalMs` at least 1000, `account.maxEmails` at most 20,
-  `account.autoDeletion.sweepIntervalMs` at least one minute). `inactivity.defaultDays` and
-  `managedStorage.retentionDays` take a number of days: "no preset" / "kept until purged" is the removal
-  of the row (or null in the files).
-- **A row cannot turn off the limits of the unauthenticated mail paths:** in the store,
-  `registrationCodesPerIpPerHour` and `addressesPerAccountPerDay` take at least 1, the two resend
-  cool-downs at least 10000 ms; 0 is refused at write (400) and a row of 0 put straight into the store is
-  not loaded. The files can still set 0.
-- **Checks of the area at a write and at each load:** reminders not in decreasing order, a preset outside
-  the periods a user may choose, an inactivity preset with access tracking off (either key),
-  `requireAtRegistration: true` on a core that cannot send mail: refused at write (400
-  `platform-config-cross-check`), and a row written elsewhere is not loaded on such a core (`notApplied`).
-- **`accountErasure.ledger.retentionDays` from the store only lengthens the retention:**
-  - a write that lowers the row in force, or deletes it, is refused: 409 `platform-config-lengthen-only`
-    (`data.key`, `data.current`: the row's value), also for a `validateOnly` dry run, and no parameter of
-    the API (nor the portal) lifts it; `bin/platform-config.js` refuses it too (`set`, `unset`, `import`,
-    `revert`), `--force` or not. 0 is forever: from 0 to a number of days is a lowering. Raising it, or 0,
-    is accepted. A seed (take-over) only writes where no row is, so it never replaces the row in force.
-  - to shorten it, from a core's shell (the same trust as editing its files):
-    `node bin/platform-config.js set accountErasure.ledger.retentionDays <days> --shorten-ledger-retention`
-    (or `unset ... --shorten-ledger-retention`). The flag goes with `set` / `unset` of this key only. Each
-    such write is recorded in this core's platform trail (`admin.cli.platformConfig.ledgerRetentionShortened`:
-    the key, the values before and after, `shortening: true`, `subject: { via: 'cli', osUser }`); when that
-    record cannot be written by the process, nothing is done. The next pass of the sweep then purges the
-    erasure records past the shorter retention.
-  - at load, a row applies on a core only when it keeps the records at least as long as that core's own
-    value (its files, or the default 1825 days); 0 applies everywhere, and a core whose files say 0
-    applies only 0. So a row written while none was in force, or put straight into the store, never
-    shortens a core's own retention.
-- **Never in the store:** `audit.*` (the platform trail's retention and `pruneOnlyExported` included,
-  `audit.active`, `audit.onUserDelete`) and `accountErasure.ledger.enabled`, so that an administration
-  session cannot weaken the record of its own acts nor the proof of its erasures;
-  `webhooks.allowedPrivateHosts`, which opens a core's private network (instance metadata included) to the
-  calls the core makes, and differs from core to core; `integrity.*` and `storages.contentIndexes`, read
-  when the storages start, before the platform store answers. A `PUT` of them answers 404
-  `unknown-resource`, and a row put straight into the store is not loaded.
-- **Behaviour change:** the JSON body parser of the API workers is built at their first request instead
-  of when the worker starts, so `uploads.maxSizeMb` from the platform store also bounds JSON bodies after
-  a restart of the workers. The limit itself is unchanged. The local and managed stores read
-  `versioning.*` at each update and deletion instead of once when the worker starts (no change while the
-  value stays in the files).
-- **Operator action:** the `gitops` lockdown profile lists the new keys: copy it again on cores that use
-  it (on a rollback to an earlier release, remove them). A core of an earlier release ignores the new rows.
-
-### Fixes: access updates in `accessIds` scopes, invitations listing audit, another core's address
-
-- Socket.io and webhooks: an `accesses`-kind scope listing `accessIds` was notified when a listed
-  access was deleted but never when it was updated, since an update gives the access a new
-  versioned id (`<id>:<serial>`). A listed id now matches every version of that access, whether it
-  is listed with or without its serial. Tests `[SNAC4]`, `[SNED10]`.
-- `GET /reg/admin/invitations` (admin key) is recorded in the platform trail as
-  `system.reg.invitations.list`, like the creation of invitation tokens: the subject and how many
-  were listed, never a token. Test `[SYAU25]`.
-- Multi-core: when the platform has no usable address for another core (none, or one that resolves
-  to this core's own: no url known for that core, no `dns.domain`), the accept checks and the
-  credential hand-off treat it as missing instead of calling this core back over HTTP, and the
-  wrong-core answers no longer send the client back here, to `null/` or to an empty url: the
-  API's `421 wrong-core`, the adapter ingress's, and the OAuth2 `421 wrong_core` of introspection,
-  revocation, token exchange and an account's host are answered without `coreUrl`. This core's own
-  address is recognised whatever its spelling (letter case, an explicit default port, a final
-  slash), and also as its configured `core.url`. Tests `[UCRS1]`, `[UCRS2]`, `[CUCB6]`, `[OSGL3]`,
-  `[OXI04]`, `[ORVK4]`, `[OTX06]`.
-
-### Fixes: socket.io accesses scopes, adapter routes timeouts and placement, empty API version
-
-- Socket.io: an `accesses`-kind subscription scope kept its filter only until the scopes were
-  resolved again (the periodic re-validation, every 30 s by default, or any stream or access change
-  of the account). It was then resolved as an events scope: `accessIds` was dropped and an
-  all-readable-streams filter added, so the subscriber was notified of changes of other accesses.
-  Scopes are now resolved again the way they were at subscription. Test `[SNAC3]`.
-- Adapter routes: a route whose `idleTimeoutMs` is longer than `http.responseIdleTimeoutMs`
-  (120 s by default) had its client connection cut at the server's idle timeout, with no answer,
-  while the upstream was silent. The client connection's timeout is now raised above the route's
-  for the request, so the upstream's late answer, or the route's own `504`, reaches the client, and
-  set back to the server's when the response is over. Tests `[ADIT1]`, `[ADIT2]`.
-- Adapter routes, per-user addresses: when the platform database did not answer the account
-  placement lookup (a leader change), the answer was `500 unexpected-error`; it is now
-  `503 api-unavailable` with `Retry-After`, as the API and the other ingresses answer it. Any other
-  lookup failure still answers `500`. Test `[ADPU1]`.
-- An empty (or blank) `.api-version` file gave an empty `API-Version` header and version; it now
-  counts as no file (git tag, else `unset`). Test `[AV4E]`.
-
-### Fixes: registry lookups and redirects, administrator calls
-
-- `GET /reg/{email}/username`, `GET /reg/{email}/uid` and `GET|POST /reg/{username}/server` answer
-  `503 api-unavailable` when the platform has no usable address for the account's core, instead of
-  redirecting to this core itself, to `null/` or to a relative path. Test `[MCCU1]`.
-- `GET /reg/admin/servers/{name}/users` lists the accounts of the core `name` names exactly (its id,
-  its url with or without the final slash, or that url's host); a fragment of a core url, such as the
-  platform domain, no longer lists the first matching core's accounts (and the audit record named
-  that core). Test `[MCCU2]`.
-- `POST /system/users/validate` (`uniqueFields`) and `PUT /system/users` (`user`, `fieldsToDelete`)
-  answer `400 invalid-parameters-format` for a value that is null or not an object, instead of `500`.
-  Tests `[GFNM1]`, `[GFNM2]`.
-- Administrator calls served by another core answer `503 api-unavailable` when the platform has no
-  usable address for that core (none, or one that resolves to this core's own, in any spelling),
-  instead of a `307` back to this core itself or to `null/`, or a `400 invalid-operation` whose
-  `data.homeCoreUrl` names this core or is empty: `POST /system/admin/auto-deletion/clear` and
-  `POST /system/admin/ext-id/release` (admin key and administrator session),
-  `GET /system/admin/roles/by-username/{username}`, `POST /system/admin/users/erase`, and the
-  administrator session and role-claim routes that need the account's home core. Tests `[ADCLM3]`,
-  `[ADER22]`, `[ADMRU]`, `[ADMS12]`.
-
-### Fix: an access or event updated while its integrity is off keeps no stale `integrity`
-
-- With `integrity.isActive.accesses` (or `.events`) off, an update of an access (`accesses.update`, and the server's
-  own updates that set `modified`) or of an event kept the `integrity` stored while integrity was on, which no longer
-  matched the item: once integrity was turned on again, `bin/integrity-check.js` reported those items as an
-  `integrity mismatch`, the report of data changed behind the server's back. Such an update now removes the stored
-  value (the response carries no `integrity`); integrity turned on again reports the item as `missing integrity
-  property`, as any item written while integrity was off, and its next update hashes it again. The history row an
-  access update writes while integrity is off holds no value either, and stays reported as `missing integrity
-  property` (history rows are never updated). Deleting an access while access integrity is off likewise removes the
-  stored value of its history rows, whose token is dropped. Values already left stale by an earlier release are not
-  changed: they still read as a mismatch.
-
-
-### Fix: a statement stopped by the database time limit answers 503 in a batch and over socket.io
-
-- A read whose PostgreSQL statement is stopped by `storages.engines.postgresql.statementTimeoutMs` answers
-  `503 api-unavailable` (no `Retry-After`), as described when the time limits were introduced. For a streamed read
-  (`events.get`, the audit and deletion reads) that was only the case over plain HTTP: inside a `callBatch` call, over
-  socket.io and in the core's own in-process calls the same call answered `unexpected-error`. The batch's other calls
-  are served as before. Any other storage failure met while such a read is drained still answers `unexpected-error`.
-
-
-### Security (CMC): an accept retried from the queue could open a second relationship on a single-use link
-
-- An accept received through a single-use invite link that failed retryably before its relationship was made (the
-  accepter's core unreachable during the grant check, a storage error) was retried by the requester's retry loop
-  without the checks a delivered accept passes: the link's state was not judged `consumed`, and the single-use claim
-  was not taken. Retried after another account had taken and consumed the link, it made a second relationship on a
-  link meant for one. A consumed single-use link now records which relationship consumed it (an opaque reference in
-  the capability's `clientData`, which `access-info` returns to the link holder: no access id is put there), and an
-  accept, delivered or retried, passes on a consumed link only for that relationship; any other is refused with
-  `cmc-capability-consumed` before anything is written. An accept whose link another accept consumed while it was
-  being handled is refused the same way when it reaches the consume, before the invite is stamped for it (no inbox
-  copy, no back-channel): it is never paired, and the relationship it made on the requester's account is ended,
-  its accepter told by a revoke (see the next entry). A link consumed by an earlier release is refused the same way.
-  A retried accept takes the link's claim like a delivered one (`cmc-incoming-accept-link-claimed`, retryable, while
-  another accepter's accept is handled), and one that cannot read its link fails retryably
-  (`cmc-incoming-accept-capability-unreadable`) instead of going on.
-
-### Fix (CMC): the requester ends the relationship of an accepter that lost a single-use link, and tells it
-
-- An accept refused as `cmc-capability-consumed` after it had made its relationship on the requester's account (its
-  handling was cut after the relationship was made and another account took the link meanwhile, or the two ran side
-  by side) left that relationship in place: an access holding the losing accepter's grant and a `live`
-  `consent/relationship-cmc` record, while the accepter's grant was never paired and, when its delivery had been
-  answered, kept for good. The requester's core now ends it at the refusal, when the relationship came through this
-  very link and another relationship is positively the link's consumer: the record turns `ended` with
-  `endedBy: 'self'`, the relationship access is deleted, and then the accepter is sent a `consent/revoke-cmc`
-  through its grant (queued for the retry loop when its core is down). The invite, the link and the winning relationship are
-  not touched. The refusal keeps its id; its `failure.detail` says `relationshipEnded` (and the `notice` outcome).
-  A relationship the losing accept had re-pointed to its new grant (the same account accepting a second invite on
-  the same scope) is ended as well, on both sides: the former grant is no longer held, and its invite already reads
-  `revoked`; the requester invites again. On the accepter (a core from 2.0.0-rc.19; an older one receives the revoke
-  but keeps the grant), the revoke deletes the grant (and any older grant of the same relationship) and marks the
-  accept `withdrawal.by: 'peer-revoke'`; a retry still pending there ends
-  `cmc-accept-withdrawn`. No new error id, event type or field.
-
-### Fix (CMC): an accept whose handling is cut on the requester's core is finished after a restart
-
-- The requester's core now records an accept received through an invite link before it handles it, and its retry
-  loop finishes one whose handling was cut (a worker stopped or crashed between two writes): relationship, link
-  consumed, invite stamped, inbox copy and back-channel are completed, each once. Before, an accept cut after the
-  link was consumed never paired, and the accepting side released its grant after its retries. New retryable reason
-  `cmc-incoming-accept-unfinished` (the record's, seen in the retry queue only).
-- Open links: an accepting core whose delivery was cut and whose next attempt is answered
-  `cmc-capability-already-accepted-by-you` keeps its grant and waits for the pairing, as it does for a consumed
-  single-use link, instead of deleting it (the subject then read "already accepted" on every new click while the
-  requester's relationship pointed at a deleted grant).
-- An accept whose handling was cut after its relationship was made, and whose link the requester withdrew before
-  it was finished, is finished all the same (the join was made before the withdrawal); any other accept on a
-  withdrawn link is still refused with `cmc-capability-invalidated`.
-- Needs the retry loop (`cmc.retryLoop.enabled`, on by default). No change on the wire. Not covered: a requester
-  core that stays down longer than the accepting side keeps its grant (about 22 minutes).
-
-### Operator tools: `cmc-scrub-credentials --legacy-collector` reaches every field of a record (security)
-
-- **Only if your platform hosted a legacy collector app.** The rewrite of 2.0.0-rc.100 removed the token from
-  `apiEndpoint`, `accessInfo` and `deactivatedDetail` only; a token stored anywhere else in the same record stayed
-  (reported as `NOT CLEANED`). Now, in each record (head, version row, trashed or kept deleted record), the user part
-  of every URL in any field goes, at any depth, and then every occurrence of each token so found that has a Pryv
-  token's shape (the user part of an http(s) URL without a password, or `accessInfo.token`; 8 characters or more) is
-  cut out of every string of that record: a token in a query (`?auth=`), under another key of `accessInfo`, in `type`
-  or in a field of no known shape. A property whose whole value is such a token is removed, as `accessInfo.token` is.
-  Each place is a `record` entry of the report, its `field` being the field of the content (`other` for a field of no
-  known shape); the output counts apart the strings cut this way. A record where such a token sits inside a longer
-  run of letters and digits is refused (left as it is, listed).
-- **The copies in accesses' `clientData` are rewritten too** (they were only counted). An access whose `clientData`
-  holds, under any key, a copy of a `request/collector-client-v1` event: the copy's `eventData.content` is cleaned as
-  a record is, then the copy as a whole (every URL user part, every occurrence of a token found in the copy or in the
-  account's records). Head and history rows, of live, expired and deleted accesses, PostgreSQL and SQLite. Only
-  `clientData` and the access's integrity change (computed again when the stored one verifies, else kept and counted):
-  not its token, permissions, expiry, `modified` / `modifiedBy`; no history row is added; no access is revoked. An
-  access whose stored token does not open is counted, never rewritten. The dry run counts the access rows it would
-  rewrite (heads, history rows). Report: new `clientDataToken` entries (one per token of a copy and access: the
-  access the token names, never the token) before the first write; the `clientData` entries gain `rewritten` (null
-  before the writes) and, in a rewrite, are written again once the account's access rows are processed or the run
-  stopped.
-- **An app still reading a token from these records, or from the copy in its access's `clientData`, stops working**
-  after the rewrite: check with the app's author first.
-- **Restart the workers of each core after the rewrite** (`POST /system/admin/core/restart-workers`, or the portal),
-  or wait `caching:accessMaxAgeSeconds` (60 s by default): a worker may serve the previous `clientData` of an access
-  it holds in cache, token included.
-- Not reached: a token that a record holds only as plain text (in no URL and not as `accessInfo.token` of that same
-  record), which cannot be told from other text; a token used as a property name; a token equal to or part of an
-  identity value of the record (an id, a username, a host or host label, a URL's first path segment) and the user
-  part of a URL of another scheme or with a password, both removed from their URL only, never as text; a URL written
-  with escaped slashes (`\/`). Fields still holding a found token are listed `NOT CLEANED`: check them by hand. A
-  token that an earlier run already removed from a record's URL can no longer be found, so the plain copies of it
-  elsewhere in that record stay.
-- **Platforms that ran the 2.0.0-rc.100 rewrite already: run it again.** On every core
-  `node bin/cmc-scrub-credentials.js --legacy-collector --dry-run --report <new file>`, then without `--dry-run`
-  (with `--report <another new file>`), then the dry run again until it finds 0 to rewrite, then start a NEW FULL
-  backup (an incremental one does not carry the rewritten rows), and restart the workers.
-
-### Fix: command-line tools print only their output on stdout
-
-With console logs on (as `production-config.yml` has them), `bin/admin.js limits report --json`,
-`bin/admin.js cmc audit-peers --json`, `bin/platform-config.js export` and the other `bin/` tools
-printed log lines on stdout before their output, so `... --json | jq` failed. Every tool except
-`bin/master.js` now sends its console logs to stderr (`logs.console.stderr`, already the case for
-`bin/mail.js`, `bin/breach-scope.js`, `bin/integrity-check.js`, `bin/dns-records.js`,
-`bin/oauth-client.js` and `bin/observability.js`). The logs stay visible in the terminal and in
-`docker exec` output; a script that read them from stdout reads them from stderr now.
-
-### Fixes found while checking the business component's doc comments
-
-- **A batch call (`POST /<username>`) reads a Bearer or Basic `Authorization` header and the `auth` query
-  parameter**, as every other route does. It took the raw header only: `Bearer <token>` was read as the
-  token `Bearer` and answered 403 `invalid-access-token`, and `?auth=` was ignored. A path with a
-  trailing slash (`/<username>/`) was not affected.
-- **Multi-core: a batch call (`POST /<username>`) for an account of another core answers `421 wrong-core` with
-  `coreUrl`**, as every `/<username>/...` route does. Without a trailing slash the routing check did not run and
-  the call was answered `unknown-resource`.
-- **Operator tool `bin/bootstrap.js`: `revoke-token <core> --ip <ip>` removes the core's pre-registration**, as
-  `new-core`'s refusal message says to run before issuing again for that id. The platform engines had no way to
-  delete a core-info row, so it stayed (`available: false`) and `new-core` kept refusing the id without
-  `--replace`, while `revoke-token` printed `coreInfoDeleted=true`. The same applies to the rollback of a failed
-  `new-core`.
-- **Setup checks (admin portal): the embedded DNS without `dns.publicIp` is blocking even when `core.ip` is
-  set.** The check reported it as information, with `core.ip` as the glue address, while the core does not
-  publish `core.<domain>` nor start certificate issuance without `dns.publicIp`.
-- **Operator tool `bin/platform-config.js seed <keys>`: a key outside the schema refuses the whole seed before
-  anything is written.** The keys listed before it were written, without a revision bump nor a history entry,
-  and the command failed.
-- **HF series query with `toDeltaTime=0` (behaviour change)**: answers no point, as the bound is exclusive and a
-  stored deltaTime is never negative. A zero `toDeltaTime` was read as "no bound" and every point was answered.
-  `fromDeltaTime=0` still matches every point.
-- **HF series points: a negative number given as text (`"-3.5"`) is accepted in a number field**, as the
-  number `-3.5` is. It was refused 400 as not a number.
-- **Observability: a cleartext telemetry endpoint at an IPv4-mapped IPv6 address of host-local space**
-  (`http://[::ffff:127.0.0.1]:4318`) is accepted, as its IPv4 address is. The URL parser writes it in hex
-  (`::ffff:7f00:1`), which the check did not read, so it was refused (fail-closed, no leak). Only a real
-  IPv4-mapped address is read so: `[::ffff:fe80:1]` (mapped `254.128.0.1`) and a three-group tail such as
-  `[::ffff:fe80:0:1]` are refused; they were accepted as link-local (not routable, no practical leak).
-- **`accesses.create` by an app access carrying `selfAudit: allowed`: a child asking `selfAudit: forbidden` is
-  accepted**, as it only narrows the child (an app access with no `selfAudit` setting already accepted it). It
-  was refused 403.
-- **`account.update` with `emails.setPrimary`**: the two account email records it changes (`:_emails:`) carry
-  the calling access as `modifiedBy`, as the other email changes do; they carried `system`.
-- **`POST /system/admin/certs/force-renew` waits for a certificate issuance already running** (a renew of the
-  core, or another forced renew), then orders its own; it ran beside it. Behind a slow DNS-01 issuance the route
-  can answer `400` "timed out" (its wait for the master is 180 s) while the master still issues the certificate
-  afterwards: check the certificate before forcing again.
-- **`POST /system/admin/certs/force-renew` with a `hostname` other than the platform's certificate name answers
-  `400` (behaviour change)**; the certificate name itself, or no `hostname`, renews as before. Another name was
-  issued without the platform's other names and with the default challenge, and stored where nothing reads it
-  (a certificate served by no core, and ACME quota spent).
-- **Registration in forced external-id mode (`externalId.mode: "forced"`): an id another account of this core
-  claims between the check and the account write refuses the registration (`409 external-id-already-claimed`)
-  with everything it reserved given back.** The account was created unlinked (`externalIdLinked: false`), which
-  forced mode exists to prevent. The id is now linked before the account is written in that mode. A core that
-  stops between the link and the account write (a crash) leaves the id claimed by an account that does not
-  exist: every forced registration with that id answers `409 external-id-already-claimed` until the operator
-  runs `bin/reconcile-user-cores.js --ext-ids` on that core, which releases it.
-- **Operator tool `bin/backup.js`: a restore stops when the backup holds events and the storage engine cannot
-  import them** (no `events.importAll`), instead of restoring the account without its events and saying
-  nothing. The PostgreSQL and SQLite engines import them.
-- **Operator tool `bin/backup.js`: `--include-ephemeral` is ignored, with a warning**, and left out of the help.
-  It never had an effect (sessions and password-reset requests are not backed up); it will be refused in a
-  later release.
-- **Operator tool `bin/bootstrap.js new-core --replace` with another `--ip`**: the previous IP is removed from
-  `lsc.<domain>` unless another core has it; it stayed listed. The join tokens `--replace` revokes are not given
-  back when issuing fails (stated in the help and in `SINGLE-TO-MULTIPLE.md`).
-- **Username change (documented, unchanged): renaming an account back to one of its former usernames is
-  refused as taken** (`409 item-already-exists`): a former username stays an alias of the account, so the
-  accesses issued under it keep working.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
@@ -633,6 +315,415 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
 - **BREAKING for a custom template of the account transfer notices to the holder** (`started`, `cancelled`,
   `lapsed`, `completed`): `CLAIM_LINK` and `DECLINE_LINK` are now always empty there (they are the
   beneficiary's, and are given to the `claim` and `named` mails only). The shipped templates never printed them.
+- **The claim window in the platform store:** `account.autoDeletion.transfer.claimWindowDays` is a key of
+  `/system/admin/platform-config` (read at use, a whole number of days from 1), owner only (`config:security`
+  with a recent second factor) as every `account.autoDeletion.*` key, and is listed by the `gitops` lockdown
+  profile. Nothing changes until a value is written: the files' value (default 90) applies.
+
+## 2.0.0-rc.101 - 2026-12-08
+
+### Operator notices for this release
+
+Each point is detailed in its section below (or in CHANGELOG-v2-back).
+
+- **Platform configuration: the data policy can be set once for the whole platform** (portal or
+  `bin/platform-config.js`): what updates and deletions keep (`versioning.*`), who may delete an account
+  (`user-account.delete`), uploads, webhook limits, access tracking, account e-mail and verification limits, account
+  auto-deletion, the managed store's fate of an erased account, the retention of the erasure records. Nothing changes
+  until a value is written. Owner-only (`config:security`) with a recent second factor: `versioning.*`,
+  `user-account.delete`, `auth.usernameChangeLimit`, `accessTracking.isActive`, `account.autoDeletion.*`,
+  `managedStorage.*`, `accountErasure.ledger.retentionDays`. A recent second factor: `requireAtRegistration` and the
+  four limits of the unauthenticated mail paths, which the store cannot turn off (at least 1, cool-downs at least
+  10 s). `accountErasure.ledger.retentionDays` can only be lengthened from the store: a write that lowers it or removes
+  the row is refused (`409 platform-config-lengthen-only`); shortening it is done from a core's shell
+  (`bin/platform-config.js ... --shorten-ledger-retention`, recorded in that core's platform trail), and a row applies
+  on a core only when it keeps the records at least as long as that core's own value. Never in the store
+  (`404 unknown-resource`): `audit.*`, `accountErasure.ledger.enabled`, `webhooks.allowedPrivateHosts`, `integrity.*`,
+  `storages.contentIndexes`. Keys read when the workers start are listed in `restartPending` until the workers
+  restart. With the `gitops` lockdown profile, copy it again (it lists the new keys); on a rollback, remove them.
+- **Behaviour change:** the API workers build their JSON body parser at their first request (the limit is unchanged);
+  the event stores read `versioning.*` at each update and deletion.
+- **Operator tools: run the legacy collector rewrite again (security).** Only if your platform hosted a legacy
+  collector app. `node bin/cmc-scrub-credentials.js --legacy-collector` now removes a token found in a record from
+  every field of that record and rewrites the copies of those records held in accesses' `clientData`. On every core:
+  the dry run with `--report <new file>`, then without `--dry-run` (with `--report <another new file>`), then the dry
+  run again until it finds 0 to rewrite; then a new FULL backup, and restart the workers of each core. An app still
+  reading a token from these records, or from the copy in its access's `clientData`, stops working after the rewrite:
+  check with its author first. Fields listed `NOT CLEANED` are checked by hand.
+- **Cross-account messaging (security): accepts on single-use invite links.** An accept retried from the queue passes
+  the same checks as a delivered one and is refused on a link another accept consumed (`cmc-capability-consumed`); the
+  relationship such a losing accept had already made on the requester's account is ended there (record `ended`,
+  access deleted) and its accepter is sent a revoke, which deletes its grant (an accepter core older than
+  2.0.0-rc.19 keeps it). An accept whose handling was cut on the requester's core is finished by the retry loop
+  (`cmc.retryLoop.enabled`, on by default). No change on the wire; new retryable reasons in the retry queue.
+  `@pryv/cmc` 3.29.0 knows the new error ids.
+- **Multi-core:** no answer sends a client back to the core itself, to `null/` or to an empty address any more. When
+  the platform has no usable address for an account's core: the wrong-core answers (the API's `421 wrong-core`, the
+  adapter ingress's, and the OAuth2 `421 wrong_core` of introspection, revocation, token exchange and an account's
+  host) leave out `coreUrl`; registry lookups and redirects, and administrator calls served by another core, answer
+  `503 api-unavailable`. Check that every core has its own address (`core.url`, or `dns.domain`).
+  `GET /reg/admin/servers/{name}/users` needs the core's exact id, its url (with or without the final slash) or that
+  url's host: a fragment such as the platform domain no longer matches a core (check your scripts).
+  `GET /reg/admin/invitations` is recorded in the platform trail.
+- **Notifications:** socket.io `accesses` scopes keep their filter when resolved again; `accessIds` scopes (sockets and
+  webhooks) follow an access across its updates.
+- **Adapter routes:** a route whose `idleTimeoutMs` is longer than `http.responseIdleTimeoutMs` holds its client
+  connection that long (it was cut at the server's timeout): keep a route's timeout to what its upstream needs.
+  An unavailable placement lookup answers `503` with `Retry-After`.
+- **Command-line tools print only their output on stdout** (`--json | jq` works); their console logs go to stderr.
+  A script that read the logs from stdout reads them from stderr.
+- **Behaviour changes found while checking the documentation:** a batch call (`POST /<username>`) reads a Bearer or
+  Basic header and `?auth=`, and answers `421 wrong-core` for an account of another core; an HF series query with
+  `toDeltaTime=0` answers no point; `POST /system/admin/certs/force-renew` refuses another `hostname` (`400`) and waits
+  for an issuance already running; in forced external-id mode a lost race refuses the registration
+  (`409 external-id-already-claimed`; after a crash between the link and the account write, run
+  `bin/reconcile-user-cores.js --ext-ids` on that core); `bin/backup.js` stops a restore whose events the engine cannot
+  import and ignores `--include-ephemeral` with a warning; `bin/bootstrap.js revoke-token --ip` removes the core's
+  pre-registration and `new-core --replace` the previous IP from `lsc`; `bin/platform-config.js seed` checks every key
+  before writing; the embedded DNS without `dns.publicIp` is a blocking setup check; an empty `.api-version` counts as
+  no file.
+- **Integrity:** an access or event updated while its integrity is off no longer keeps the stored `integrity`: once
+  integrity is on again, `bin/integrity-check.js` reports such an item as `missing integrity property` (as any item
+  written while integrity was off) instead of a mismatch. Values left stale by an earlier release still read as a
+  mismatch.
+- **PostgreSQL:** a failed statement keeps its connection, and a parameter the driver cannot serialise no longer
+  breaks another connection's next statement (`pg` 8.22.0). A read stopped by the database time limit
+  (`storages.engines.postgresql.statementTimeoutMs`) answers `503 api-unavailable` inside a batch call and over
+  socket.io too (it answered `unexpected-error` there). Streamed reads declare one cursor name, so
+  `pg_stat_statements` no longer gains entries at each read.
+- **Portal:** the default portal entry serves the published platform portal 0.8.0 (the data policy sections).
+- No storage migration. Dependency update (`pg` 8.22.0): pull the new image, or check out the tag and run
+  `npm install` on a native install.
+
+### Platform configuration: the data policy in the platform store
+
+Operators: these settings can be changed once for the whole platform, from the portal or
+`bin/platform-config.js`. Nothing changes until a value is written: the files are read as before.
+
+- **New keys of `/system/admin/platform-config`**, one per setting:
+  - read when the workers start (`appliesAt: restart`, listed in `restartPending` until the core's workers
+    restart): `uploads.maxSizeMb`, `uploads.maxFiles`, `accessTracking.isActive` (fully after the restart;
+    the sign-in recording and the auto-deletion triggers follow the row at once),
+    `account.storageUsed.intervalHours`, `account.autoDeletion.sweepIntervalMs`;
+  - read at use (`live`): `versioning.forceKeepHistory` and `versioning.deletionMode` (the next update or
+    deletion); `webhooks.minIntervalMs`, `maxRetries` (for the webhooks created after the change),
+    `maxPerAccess`, `maxPerUser`, `maxScopes`, `requestTimeoutMs` (a webhooks service run on its own,
+    `webhooks.inProcess: false`, reads the files only);
+    `user-account.delete`; `updates.ignoreProtectedFields`; `auth.usernameChangeLimit`;
+    `account.maxEmails`; the `account.emailVerification.*` settings (lifetimes, cool-downs, code
+    attempts and daily budgets, `requireAtRegistration`); the `account.autoDeletion.*` settings but the
+    sweep interval (`enabled`, `dryRun`, `inactivity.defaultDays`, `minDays`, `maxDays`, `countAppUse`,
+    `userOverride`, `allowUserOptOut`, `date.minLeadDays`, `reminders.leadDays`, `minNoticeDays`,
+    `maxDeletionsPerPass`); `managedStorage.onUserDelete` and
+    `managedStorage.retentionDays` (capability `managedStorage`); `accountErasure.ledger.retentionDays`.
+- **Owner only (`config:security`) with a recent second factor:** `versioning.*`, `user-account.delete`,
+  `auth.usernameChangeLimit`, `accessTracking.isActive` (it decides whether account use is recorded),
+  every `account.autoDeletion.*` key, `managedStorage.*`, `accountErasure.ledger.retentionDays`. A recent
+  second factor only: `account.emailVerification.requireAtRegistration`, and the limits of the unauthenticated mail paths
+  (`registrationCodesPerIpPerHour`, `addressesPerAccountPerDay`, `resendCooldownMs`,
+  `registrationCodeResendCooldownMs`). The others: `config:write`.
+- **Bounded values:** each key takes a whole number in a range, a boolean or one of a list (for example
+  `uploads.maxSizeMb` 1 to 1024, `webhooks.minIntervalMs` at least 1000, `account.maxEmails` at most 20,
+  `account.autoDeletion.sweepIntervalMs` at least one minute). `inactivity.defaultDays` and
+  `managedStorage.retentionDays` take a number of days: "no preset" / "kept until purged" is the removal
+  of the row (or null in the files).
+- **A row cannot turn off the limits of the unauthenticated mail paths:** in the store,
+  `registrationCodesPerIpPerHour` and `addressesPerAccountPerDay` take at least 1, the two resend
+  cool-downs at least 10000 ms; 0 is refused at write (400) and a row of 0 put straight into the store is
+  not loaded. The files can still set 0.
+- **Checks of the area at a write and at each load:** reminders not in decreasing order, a preset outside
+  the periods a user may choose, an inactivity preset with access tracking off (either key),
+  `requireAtRegistration: true` on a core that cannot send mail: refused at write (400
+  `platform-config-cross-check`), and a row written elsewhere is not loaded on such a core (`notApplied`).
+- **`accountErasure.ledger.retentionDays` from the store only lengthens the retention:**
+  - a write that lowers the row in force, or deletes it, is refused: 409 `platform-config-lengthen-only`
+    (`data.key`, `data.current`: the row's value), also for a `validateOnly` dry run, and no parameter of
+    the API (nor the portal) lifts it; `bin/platform-config.js` refuses it too (`set`, `unset`, `import`,
+    `revert`), `--force` or not. 0 is forever: from 0 to a number of days is a lowering. Raising it, or 0,
+    is accepted. A seed (take-over) only writes where no row is, so it never replaces the row in force.
+  - to shorten it, from a core's shell (the same trust as editing its files):
+    `node bin/platform-config.js set accountErasure.ledger.retentionDays <days> --shorten-ledger-retention`
+    (or `unset ... --shorten-ledger-retention`). The flag goes with `set` / `unset` of this key only. Each
+    such write is recorded in this core's platform trail (`admin.cli.platformConfig.ledgerRetentionShortened`:
+    the key, the values before and after, `shortening: true`, `subject: { via: 'cli', osUser }`); when that
+    record cannot be written by the process, nothing is done. The next pass of the sweep then purges the
+    erasure records past the shorter retention.
+  - at load, a row applies on a core only when it keeps the records at least as long as that core's own
+    value (its files, or the default 1825 days); 0 applies everywhere, and a core whose files say 0
+    applies only 0. So a row written while none was in force, or put straight into the store, never
+    shortens a core's own retention.
+- **Never in the store:** `audit.*` (the platform trail's retention and `pruneOnlyExported` included,
+  `audit.active`, `audit.onUserDelete`) and `accountErasure.ledger.enabled`, so that an administration
+  session cannot weaken the record of its own acts nor the proof of its erasures;
+  `webhooks.allowedPrivateHosts`, which opens a core's private network (instance metadata included) to the
+  calls the core makes, and differs from core to core; `integrity.*` and `storages.contentIndexes`, read
+  when the storages start, before the platform store answers. A `PUT` of them answers 404
+  `unknown-resource`, and a row put straight into the store is not loaded.
+- **Behaviour change:** the JSON body parser of the API workers is built at their first request instead
+  of when the worker starts, so `uploads.maxSizeMb` from the platform store also bounds JSON bodies after
+  a restart of the workers. The limit itself is unchanged. The local and managed stores read
+  `versioning.*` at each update and deletion instead of once when the worker starts (no change while the
+  value stays in the files).
+- **Operator action:** the `gitops` lockdown profile lists the new keys: copy it again on cores that use
+  it (on a rollback to an earlier release, remove them). A core of an earlier release ignores the new rows.
+
+### Security (CMC): an accept retried from the queue could open a second relationship on a single-use link
+
+- An accept received through a single-use invite link that failed retryably before its relationship was made (the
+  accepter's core unreachable during the grant check, a storage error) was retried by the requester's retry loop
+  without the checks a delivered accept passes: the link's state was not judged `consumed`, and the single-use claim
+  was not taken. Retried after another account had taken and consumed the link, it made a second relationship on a
+  link meant for one. A consumed single-use link now records which relationship consumed it (an opaque reference in
+  the capability's `clientData`, which `access-info` returns to the link holder: no access id is put there), and an
+  accept, delivered or retried, passes on a consumed link only for that relationship; any other is refused with
+  `cmc-capability-consumed` before anything is written. An accept whose link another accept consumed while it was
+  being handled is refused the same way when it reaches the consume, before the invite is stamped for it (no inbox
+  copy, no back-channel): it is never paired, and the relationship it made on the requester's account is ended,
+  its accepter told by a revoke (see the next entry). A link consumed by an earlier release is refused the same way.
+  A retried accept takes the link's claim like a delivered one (`cmc-incoming-accept-link-claimed`, retryable, while
+  another accepter's accept is handled), and one that cannot read its link fails retryably
+  (`cmc-incoming-accept-capability-unreadable`) instead of going on.
+
+### Fix (CMC): the requester ends the relationship of an accepter that lost a single-use link, and tells it
+
+- An accept refused as `cmc-capability-consumed` after it had made its relationship on the requester's account (its
+  handling was cut after the relationship was made and another account took the link meanwhile, or the two ran side
+  by side) left that relationship in place: an access holding the losing accepter's grant and a `live`
+  `consent/relationship-cmc` record, while the accepter's grant was never paired and, when its delivery had been
+  answered, kept for good. The requester's core now ends it at the refusal, when the relationship came through this
+  very link and another relationship is positively the link's consumer: the record turns `ended` with
+  `endedBy: 'self'`, the relationship access is deleted, and then the accepter is sent a `consent/revoke-cmc`
+  through its grant (queued for the retry loop when its core is down). The invite, the link and the winning relationship are
+  not touched. The refusal keeps its id; its `failure.detail` says `relationshipEnded` (and the `notice` outcome).
+  A relationship the losing accept had re-pointed to its new grant (the same account accepting a second invite on
+  the same scope) is ended as well, on both sides: the former grant is no longer held, and its invite already reads
+  `revoked`; the requester invites again. On the accepter (a core from 2.0.0-rc.19; an older one receives the revoke
+  but keeps the grant), the revoke deletes the grant (and any older grant of the same relationship) and marks the
+  accept `withdrawal.by: 'peer-revoke'`; a retry still pending there ends
+  `cmc-accept-withdrawn`. No new error id, event type or field.
+
+### Fix (CMC): an accept whose handling is cut on the requester's core is finished after a restart
+
+- The requester's core now records an accept received through an invite link before it handles it, and its retry
+  loop finishes one whose handling was cut (a worker stopped or crashed between two writes): relationship, link
+  consumed, invite stamped, inbox copy and back-channel are completed, each once. Before, an accept cut after the
+  link was consumed never paired, and the accepting side released its grant after its retries. New retryable reason
+  `cmc-incoming-accept-unfinished` (the record's, seen in the retry queue only).
+- Open links: an accepting core whose delivery was cut and whose next attempt is answered
+  `cmc-capability-already-accepted-by-you` keeps its grant and waits for the pairing, as it does for a consumed
+  single-use link, instead of deleting it (the subject then read "already accepted" on every new click while the
+  requester's relationship pointed at a deleted grant).
+- An accept whose handling was cut after its relationship was made, and whose link the requester withdrew before
+  it was finished, is finished all the same (the join was made before the withdrawal); any other accept on a
+  withdrawn link is still refused with `cmc-capability-invalidated`.
+- Needs the retry loop (`cmc.retryLoop.enabled`, on by default). No change on the wire. Not covered: a requester
+  core that stays down longer than the accepting side keeps its grant (about 22 minutes).
+
+### Operator tools: `cmc-scrub-credentials --legacy-collector` reaches every field of a record (security)
+
+- **Only if your platform hosted a legacy collector app.** The rewrite of 2.0.0-rc.100 removed the token from
+  `apiEndpoint`, `accessInfo` and `deactivatedDetail` only; a token stored anywhere else in the same record stayed
+  (reported as `NOT CLEANED`). Now, in each record (head, version row, trashed or kept deleted record), the user part
+  of every URL in any field goes, at any depth, and then every occurrence of each token so found that has a Pryv
+  token's shape (the user part of an http(s) URL without a password, or `accessInfo.token`; 8 characters or more) is
+  cut out of every string of that record: a token in a query (`?auth=`), under another key of `accessInfo`, in `type`
+  or in a field of no known shape. A property whose whole value is such a token is removed, as `accessInfo.token` is.
+  Each place is a `record` entry of the report, its `field` being the field of the content (`other` for a field of no
+  known shape); the output counts apart the strings cut this way. A record where such a token sits inside a longer
+  run of letters and digits is refused (left as it is, listed).
+- **The copies in accesses' `clientData` are rewritten too** (they were only counted). An access whose `clientData`
+  holds, under any key, a copy of a `request/collector-client-v1` event: the copy's `eventData.content` is cleaned as
+  a record is, then the copy as a whole (every URL user part, every occurrence of a token found in the copy or in the
+  account's records). Head and history rows, of live, expired and deleted accesses, PostgreSQL and SQLite. Only
+  `clientData` and the access's integrity change (computed again when the stored one verifies, else kept and counted):
+  not its token, permissions, expiry, `modified` / `modifiedBy`; no history row is added; no access is revoked. An
+  access whose stored token does not open is counted, never rewritten. The dry run counts the access rows it would
+  rewrite (heads, history rows). Report: new `clientDataToken` entries (one per token of a copy and access: the
+  access the token names, never the token) before the first write; the `clientData` entries gain `rewritten` (null
+  before the writes) and, in a rewrite, are written again once the account's access rows are processed or the run
+  stopped.
+- **An app still reading a token from these records, or from the copy in its access's `clientData`, stops working**
+  after the rewrite: check with the app's author first.
+- **Restart the workers of each core after the rewrite** (`POST /system/admin/core/restart-workers`, or the portal),
+  or wait `caching:accessMaxAgeSeconds` (60 s by default): a worker may serve the previous `clientData` of an access
+  it holds in cache, token included.
+- Not reached: a token that a record holds only as plain text (in no URL and not as `accessInfo.token` of that same
+  record), which cannot be told from other text; a token used as a property name; a token equal to or part of an
+  identity value of the record (an id, a username, a host or host label, a URL's first path segment) and the user
+  part of a URL of another scheme or with a password, both removed from their URL only, never as text; a URL written
+  with escaped slashes (`\/`). Fields still holding a found token are listed `NOT CLEANED`: check them by hand. A
+  token that an earlier run already removed from a record's URL can no longer be found, so the plain copies of it
+  elsewhere in that record stay.
+- **Platforms that ran the 2.0.0-rc.100 rewrite already: run it again.** On every core
+  `node bin/cmc-scrub-credentials.js --legacy-collector --dry-run --report <new file>`, then without `--dry-run`
+  (with `--report <another new file>`), then the dry run again until it finds 0 to rewrite, then start a NEW FULL
+  backup (an incremental one does not carry the rewritten rows), and restart the workers.
+
+### Fixes: access updates in `accessIds` scopes, invitations listing audit, another core's address
+
+- Socket.io and webhooks: an `accesses`-kind scope listing `accessIds` was notified when a listed
+  access was deleted but never when it was updated, since an update gives the access a new
+  versioned id (`<id>:<serial>`). A listed id now matches every version of that access, whether it
+  is listed with or without its serial. Tests `[SNAC4]`, `[SNED10]`.
+- `GET /reg/admin/invitations` (admin key) is recorded in the platform trail as
+  `system.reg.invitations.list`, like the creation of invitation tokens: the subject and how many
+  were listed, never a token. Test `[SYAU25]`.
+- Multi-core: when the platform has no usable address for another core (none, or one that resolves
+  to this core's own: no url known for that core, no `dns.domain`), the accept checks and the
+  credential hand-off treat it as missing instead of calling this core back over HTTP, and the
+  wrong-core answers no longer send the client back here, to `null/` or to an empty url: the
+  API's `421 wrong-core`, the adapter ingress's, and the OAuth2 `421 wrong_core` of introspection,
+  revocation, token exchange and an account's host are answered without `coreUrl`. This core's own
+  address is recognised whatever its spelling (letter case, an explicit default port, a final
+  slash), and also as its configured `core.url`. Tests `[UCRS1]`, `[UCRS2]`, `[CUCB6]`, `[OSGL3]`,
+  `[OXI04]`, `[ORVK4]`, `[OTX06]`.
+
+### Fixes: socket.io accesses scopes, adapter routes timeouts and placement, empty API version
+
+- Socket.io: an `accesses`-kind subscription scope kept its filter only until the scopes were
+  resolved again (the periodic re-validation, every 30 s by default, or any stream or access change
+  of the account). It was then resolved as an events scope: `accessIds` was dropped and an
+  all-readable-streams filter added, so the subscriber was notified of changes of other accesses.
+  Scopes are now resolved again the way they were at subscription. Test `[SNAC3]`.
+- Adapter routes: a route whose `idleTimeoutMs` is longer than `http.responseIdleTimeoutMs`
+  (120 s by default) had its client connection cut at the server's idle timeout, with no answer,
+  while the upstream was silent. The client connection's timeout is now raised above the route's
+  for the request, so the upstream's late answer, or the route's own `504`, reaches the client, and
+  set back to the server's when the response is over. Tests `[ADIT1]`, `[ADIT2]`.
+- Adapter routes, per-user addresses: when the platform database did not answer the account
+  placement lookup (a leader change), the answer was `500 unexpected-error`; it is now
+  `503 api-unavailable` with `Retry-After`, as the API and the other ingresses answer it. Any other
+  lookup failure still answers `500`. Test `[ADPU1]`.
+- An empty (or blank) `.api-version` file gave an empty `API-Version` header and version; it now
+  counts as no file (git tag, else `unset`). Test `[AV4E]`.
+
+### Fixes: registry lookups and redirects, administrator calls
+
+- `GET /reg/{email}/username`, `GET /reg/{email}/uid` and `GET|POST /reg/{username}/server` answer
+  `503 api-unavailable` when the platform has no usable address for the account's core, instead of
+  redirecting to this core itself, to `null/` or to a relative path. Test `[MCCU1]`.
+- `GET /reg/admin/servers/{name}/users` lists the accounts of the core `name` names exactly (its id,
+  its url with or without the final slash, or that url's host); a fragment of a core url, such as the
+  platform domain, no longer lists the first matching core's accounts (and the audit record named
+  that core). Test `[MCCU2]`.
+- `POST /system/users/validate` (`uniqueFields`) and `PUT /system/users` (`user`, `fieldsToDelete`)
+  answer `400 invalid-parameters-format` for a value that is null or not an object, instead of `500`.
+  Tests `[GFNM1]`, `[GFNM2]`.
+- Administrator calls served by another core answer `503 api-unavailable` when the platform has no
+  usable address for that core (none, or one that resolves to this core's own, in any spelling),
+  instead of a `307` back to this core itself or to `null/`, or a `400 invalid-operation` whose
+  `data.homeCoreUrl` names this core or is empty: `POST /system/admin/auto-deletion/clear` and
+  `POST /system/admin/ext-id/release` (admin key and administrator session),
+  `GET /system/admin/roles/by-username/{username}`, `POST /system/admin/users/erase`, and the
+  administrator session and role-claim routes that need the account's home core. Tests `[ADCLM3]`,
+  `[ADER22]`, `[ADMRU]`, `[ADMS12]`.
+
+### Fix: an access or event updated while its integrity is off keeps no stale `integrity`
+
+- With `integrity.isActive.accesses` (or `.events`) off, an update of an access (`accesses.update`, and the server's
+  own updates that set `modified`) or of an event kept the `integrity` stored while integrity was on, which no longer
+  matched the item: once integrity was turned on again, `bin/integrity-check.js` reported those items as an
+  `integrity mismatch`, the report of data changed behind the server's back. Such an update now removes the stored
+  value (the response carries no `integrity`); integrity turned on again reports the item as `missing integrity
+  property`, as any item written while integrity was off, and its next update hashes it again. The history row an
+  access update writes while integrity is off holds no value either, and stays reported as `missing integrity
+  property` (history rows are never updated). Deleting an access while access integrity is off likewise removes the
+  stored value of its history rows, whose token is dropped. Values already left stale by an earlier release are not
+  changed: they still read as a mismatch.
+
+### Fix: a statement stopped by the database time limit answers 503 in a batch and over socket.io
+
+- A read whose PostgreSQL statement is stopped by `storages.engines.postgresql.statementTimeoutMs` answers
+  `503 api-unavailable` (no `Retry-After`), as described when the time limits were introduced. For a streamed read
+  (`events.get`, the audit and deletion reads) that was only the case over plain HTTP: inside a `callBatch` call, over
+  socket.io and in the core's own in-process calls the same call answered `unexpected-error`. The batch's other calls
+  are served as before. Any other storage failure met while such a read is drained still answers `unexpected-error`.
+
+### Fixes found while checking the business component's doc comments
+
+- **A batch call (`POST /<username>`) reads a Bearer or Basic `Authorization` header and the `auth` query
+  parameter**, as every other route does. It took the raw header only: `Bearer <token>` was read as the
+  token `Bearer` and answered 403 `invalid-access-token`, and `?auth=` was ignored. A path with a
+  trailing slash (`/<username>/`) was not affected.
+- **Multi-core: a batch call (`POST /<username>`) for an account of another core answers `421 wrong-core` with
+  `coreUrl`**, as every `/<username>/...` route does. Without a trailing slash the routing check did not run and
+  the call was answered `unknown-resource`.
+- **Operator tool `bin/bootstrap.js`: `revoke-token <core> --ip <ip>` removes the core's pre-registration**, as
+  `new-core`'s refusal message says to run before issuing again for that id. The platform engines had no way to
+  delete a core-info row, so it stayed (`available: false`) and `new-core` kept refusing the id without
+  `--replace`, while `revoke-token` printed `coreInfoDeleted=true`. The same applies to the rollback of a failed
+  `new-core`.
+- **Setup checks (admin portal): the embedded DNS without `dns.publicIp` is blocking even when `core.ip` is
+  set.** The check reported it as information, with `core.ip` as the glue address, while the core does not
+  publish `core.<domain>` nor start certificate issuance without `dns.publicIp`.
+- **Operator tool `bin/platform-config.js seed <keys>`: a key outside the schema refuses the whole seed before
+  anything is written.** The keys listed before it were written, without a revision bump nor a history entry,
+  and the command failed.
+- **HF series query with `toDeltaTime=0` (behaviour change)**: answers no point, as the bound is exclusive and a
+  stored deltaTime is never negative. A zero `toDeltaTime` was read as "no bound" and every point was answered.
+  `fromDeltaTime=0` still matches every point.
+- **HF series points: a negative number given as text (`"-3.5"`) is accepted in a number field**, as the
+  number `-3.5` is. It was refused 400 as not a number.
+- **Observability: a cleartext telemetry endpoint at an IPv4-mapped IPv6 address of host-local space**
+  (`http://[::ffff:127.0.0.1]:4318`) is accepted, as its IPv4 address is. The URL parser writes it in hex
+  (`::ffff:7f00:1`), which the check did not read, so it was refused (fail-closed, no leak). Only a real
+  IPv4-mapped address is read so: `[::ffff:fe80:1]` (mapped `254.128.0.1`) and a three-group tail such as
+  `[::ffff:fe80:0:1]` are refused; they were accepted as link-local (not routable, no practical leak).
+- **`accesses.create` by an app access carrying `selfAudit: allowed`: a child asking `selfAudit: forbidden` is
+  accepted**, as it only narrows the child (an app access with no `selfAudit` setting already accepted it). It
+  was refused 403.
+- **`account.update` with `emails.setPrimary`**: the two account email records it changes (`:_emails:`) carry
+  the calling access as `modifiedBy`, as the other email changes do; they carried `system`.
+- **`POST /system/admin/certs/force-renew` waits for a certificate issuance already running** (a renew of the
+  core, or another forced renew), then orders its own; it ran beside it. Behind a slow DNS-01 issuance the route
+  can answer `400` "timed out" (its wait for the master is 180 s) while the master still issues the certificate
+  afterwards: check the certificate before forcing again.
+- **`POST /system/admin/certs/force-renew` with a `hostname` other than the platform's certificate name answers
+  `400` (behaviour change)**; the certificate name itself, or no `hostname`, renews as before. Another name was
+  issued without the platform's other names and with the default challenge, and stored where nothing reads it
+  (a certificate served by no core, and ACME quota spent).
+- **Registration in forced external-id mode (`externalId.mode: "forced"`): an id another account of this core
+  claims between the check and the account write refuses the registration (`409 external-id-already-claimed`)
+  with everything it reserved given back.** The account was created unlinked (`externalIdLinked: false`), which
+  forced mode exists to prevent. The id is now linked before the account is written in that mode. A core that
+  stops between the link and the account write (a crash) leaves the id claimed by an account that does not
+  exist: every forced registration with that id answers `409 external-id-already-claimed` until the operator
+  runs `bin/reconcile-user-cores.js --ext-ids` on that core, which releases it.
+- **Operator tool `bin/backup.js`: a restore stops when the backup holds events and the storage engine cannot
+  import them** (no `events.importAll`), instead of restoring the account without its events and saying
+  nothing. The PostgreSQL and SQLite engines import them.
+- **Operator tool `bin/backup.js`: `--include-ephemeral` is ignored, with a warning**, and left out of the help.
+  It never had an effect (sessions and password-reset requests are not backed up); it will be refused in a
+  later release.
+- **Operator tool `bin/bootstrap.js new-core --replace` with another `--ip`**: the previous IP is removed from
+  `lsc.<domain>` unless another core has it; it stayed listed. The join tokens `--replace` revokes are not given
+  back when issuing fails (stated in the help and in `SINGLE-TO-MULTIPLE.md`).
+- **Username change (documented, unchanged): renaming an account back to one of its former usernames is
+  refused as taken** (`409 item-already-exists`): a former username stays an alias of the account, so the
+  accesses issued under it keep working.
+
+### Fix: command-line tools print only their output on stdout
+
+With console logs on (as `production-config.yml` has them), `bin/admin.js limits report --json`,
+`bin/admin.js cmc audit-peers --json`, `bin/platform-config.js export` and the other `bin/` tools
+printed log lines on stdout before their output, so `... --json | jq` failed. Every tool except
+`bin/master.js` now sends its console logs to stderr (`logs.console.stderr`, already the case for
+`bin/mail.js`, `bin/breach-scope.js`, `bin/integrity-check.js`, `bin/dns-records.js`,
+`bin/oauth-client.js` and `bin/observability.js`). The logs stay visible in the terminal and in
+`docker exec` output; a script that read them from stdout reads them from stderr now.
+
+### Portal: platform portal 0.8.0
+
+- The default portal entry serves the published platform portal 0.8.0
+  (https://pryv.github.io/app-web-platform-portal/0.8.0/): the platform configuration page edits the data policy
+  keys this release adds to the platform store, in the sections "Deletions and history", "Uploads", "Webhooks",
+  "Accounts", "Email verification", "Account auto-deletion" and "After an erasure" (the managed store's keys only
+  where the core offers it); owner-only keys are read-only without `config:security`, the keys that need a recent
+  second factor say so, and the keys read when the workers start feed the restart notice. The retention of the
+  erasure records can only be lengthened there: the core's refusal of a lower value or a removal names the command
+  that shortens it on a core's shell. "Data policy set in the files" shows, from this core's effective
+  configuration, the settings the platform store never holds and why. The platform trail shows the OS user of an act
+  run from a core's shell. Contract 1, unchanged.
 
 ## 2.0.0-rc.100 - 2026-12-04
 
