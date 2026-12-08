@@ -35,8 +35,6 @@ type StorageInfos = { streams: { count: number }, events: { count: number }, fil
  * to per-user-file SQLite. The writes a caller chains in `exec(callback)` run
  * one after the other with no rollback: a failure midway leaves the earlier
  * ones written. The callback must still run, or its side-effects never happen.
- * LocalTransactionSQLite is no drop-in for multi-statement atomicity (see its
- * note).
  */
 class NoopTransactionSQLite {
   transactionSession: unknown = null;

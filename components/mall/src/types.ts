@@ -89,10 +89,10 @@ export interface MallEvents {
   getDeletionsStreamed (storeId: string, userId: string, query: EventQuery, options?: EventOptions): Promise<AsyncIterable<StoredEvent>>;
   getDeletions (storeId: string, userId: string, query: EventQuery, options?: EventOptions): Promise<StoredEvent[]>;
   create (userId: string, eventData: Partial<StoredEvent>, mallTransaction?: MallTransactionLike | null, doNotOverrideIntegrity?: boolean): Promise<StoredEvent>;
-  addAttachment (userId: string, eventId: string, attachmentItem: AttachmentItem, mallTransaction?: MallTransactionLike | null): Promise<StoredEvent>;
+  addAttachment (userId: string, eventId: string, attachmentItem: AttachmentItem): Promise<StoredEvent>;
   getAttachment (userId: string, eventData: StoredEvent, fileId: string): Promise<unknown>;
   deleteAttachment (userId: string, eventId: string, fileId: string, mallTransaction?: MallTransactionLike | null): Promise<StoredEvent>;
-  createWithAttachments (userId: string, eventDataWithoutAttachments: Partial<StoredEvent>, attachmentsItems: AttachmentItem[], mallTransaction?: MallTransactionLike | null): Promise<StoredEvent>;
+  createWithAttachments (userId: string, eventDataWithoutAttachments: Partial<StoredEvent>, attachmentsItems: AttachmentItem[]): Promise<StoredEvent>;
   /** Returns null only when `opts.onlyIfNotTrashed` is set and the CAS lost. */
   update (userId: string, newEventData: Partial<StoredEvent>, mallTransaction?: MallTransactionLike | null, opts?: { onlyIfNotTrashed?: boolean; skipVersioning?: boolean }): Promise<StoredEvent | null>;
   /**

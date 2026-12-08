@@ -254,7 +254,8 @@ class MallUserEvents implements MallEvents {
 
   // ----------------- ATTACHMENTS ----------------- //
 
-  async addAttachment (userId: string, eventId: string, attachmentItem: AttachmentItem, mallTransaction?: Transaction): Promise<EventLike> {
+  /** Not part of a mall transaction: the file is stored, then the event updated. */
+  async addAttachment (userId: string, eventId: string, attachmentItem: AttachmentItem): Promise<EventLike> {
     const [storeId, storeEventId] = storeDataUtils.parseStoreIdAndStoreItemId(eventId);
     refuseManagedAttachments(storeId);
     const eventsStore = this.eventsStores.get(storeId);
@@ -284,7 +285,8 @@ class MallUserEvents implements MallEvents {
     return event;
   }
 
-  async createWithAttachments (userId: string, eventDataWithoutAttachments: Partial<EventLike>, attachmentsItems: AttachmentItem[], mallTransaction?: Transaction): Promise<EventLike> {
+  /** Not part of a mall transaction: the event is created, then each file added. */
+  async createWithAttachments (userId: string, eventDataWithoutAttachments: Partial<EventLike>, attachmentsItems: AttachmentItem[]): Promise<EventLike> {
     // Refused before the event is written, not after (no event left without its files).
     if (attachmentsItems.length > 0) {
       const ref = eventDataWithoutAttachments.id ?? eventDataWithoutAttachments.streamIds?.[0];
