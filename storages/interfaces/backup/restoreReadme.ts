@@ -308,7 +308,8 @@ function main () {
     else {
       const h = headerOfFile(path.join(args.dir, 'manifest.json'));
       if (h != null && h.v === 2 && typeof h.run === 'string' && h.run !== 'full') {
-        alone = { runId: h.run, chainId: typeof h.chain === 'string' ? h.chain : null };
+        // fromHeader: authenticated only once the manifest decrypts under it.
+        alone = { runId: h.run, chainId: typeof h.chain === 'string' ? h.chain : null, fromHeader: true };
         console.log('Decrypting run ' + h.run + ' alone (a run directory without its chain)');
       }
     }
@@ -403,6 +404,9 @@ function main () {
         manifest = JSON.parse(decryptFile(dataKeyOf(runRoot), manifestRaw, expectOf(runRoot, manifestRel)).toString('utf8'));
       } catch (err) {
         damage(manifestRel, err.message);
+        if (alone && alone.fromHeader) {
+          console.error('Notice: run ' + alone.runId + ' is named by the cleartext header of a manifest that does not decrypt: the run identity every file is checked against is not verified');
+        }
       }
     };
     // --signing-pubkey: the run must be signed by that key, over its manifest

@@ -585,6 +585,24 @@ describe('[BENC] backup encryption', () => {
       assert.ok(fs.existsSync(path.join(out, 'manifest.json')), 'the run itself is still read');
     });
 
+    it('[BKCS3C] with --ignore-damaged, a run decrypted alone whose manifest does not decrypt says its identity is not verified', async () => {
+      const { spawnSync } = require('node:child_process');
+      const incId = '20261013T142501Z-0a1b2c3d';
+      const root = path.join(tmp, 'chain');
+      await writeTwoRunChain(root, '78'.repeat(16), incId);
+      const copy = path.join(tmp, 'loose-run-c');
+      fs.cpSync(path.join(root, 'incrementals', incId), copy, { recursive: true });
+      // Header intact (it still names the run), last frame altered.
+      const manifestPath = path.join(copy, 'manifest.json');
+      const raw = fs.readFileSync(manifestPath);
+      raw[raw.length - 1] ^= 0xff;
+      fs.writeFileSync(manifestPath, raw);
+      const r = spawnSync(process.execPath, ['decrypt-backup.mjs', '--passphrase', 'pw', '--ignore-damaged', '--out', path.join(tmp, 'm-c')], { cwd: copy, encoding: 'utf8' });
+      assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stderr, /manifest\.json: authentication failed/);
+      assert.match(r.stderr, new RegExp('Notice: run ' + incId + ' is named by the cleartext header of a manifest that does not decrypt'));
+    });
+
     it('[BKCS4] an incremental run without its encryption.json stops the script, naming the run', async () => {
       const { spawnSync } = require('node:child_process');
       const incId = '20261013T142501Z-1b2c3d4e';

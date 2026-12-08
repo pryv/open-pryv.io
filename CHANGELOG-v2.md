@@ -206,7 +206,9 @@ Operators: these settings can be changed once for the whole platform, from the p
   the run, instead of being left out of the mirror with exit 0. A run directory copied out of its
   chain to any location is decrypted alone (it was refused unless still under an `incrementals/`
   directory), every file still bound to the run and chain named by the run's manifest. Tests
-  `[BKCS3]`, `[BKCS3B]`, `[BKCS4]`.
+  `[BKCS3]`, `[BKCS3B]`, `[BKCS4]`. With `--ignore-damaged`, a run decrypted alone whose
+  manifest does not decrypt is decrypted with a notice that its run identity (read from the
+  manifest's cleartext header) is not verified. Test `[BKCS3C]`.
 
 ### Fixes: access updates in `accessIds` scopes, invitations listing audit, another core's address
 
