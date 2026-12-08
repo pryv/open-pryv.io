@@ -195,8 +195,8 @@ Operators: these settings can be changed once for the whole platform, from the p
   `deltaTime` was refused (500); the last point is now kept, as on SQLite and InfluxDB. Tests
   `[SRDUP]`, `[HBDUP]`.
 - Platform store: prefix scans are exact and case-sensitive on both platform engines. Deleting the
-  mail templates of a type and language (the system mail-template route without a part,
-  `bin/mail.js templates delete <type> <lang>`) no longer treats `_` or `%` in the type or language
+  mail templates of a type and language (`bin/mail.js templates delete <type> <lang>`) no longer
+  treats `_` or `%` in the type or language
   as wildcards, and rqlite no longer matches keys that differ in letter case from the prefix. Tests
   `[KPFX1]` to `[KPFX4]`.
 - Filesystem file engine: deleting an attachment whose file is missing on disk now succeeds and
