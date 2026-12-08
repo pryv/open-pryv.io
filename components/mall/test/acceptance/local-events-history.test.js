@@ -93,6 +93,18 @@ describe('[LEVH] local events store: history of updates, bulk removal', function
     assert.deepStrictEqual((await store.getHistory(userId, stored.id)).map((e) => e.content).sort(), ['first', 'second']);
   });
 
+  it('[LEVH6] update answers a boolean on every engine: true when applied, false when the event is gone or the compare-and-set loses', async function () {
+    const stored = await newEvent();
+    assert.strictEqual(await store.update(userId, sealed({ ...stored, content: 'second' }), null), true);
+    assert.strictEqual(await store.update(userId, sealed({ ...stored, content: 'third' }), null, { skipVersioning: true }), true);
+    assert.strictEqual(await store.update(userId, sealed({ ...stored, trashed: true }), null, { onlyIfNotTrashed: true }), true);
+    assert.strictEqual(await store.update(userId, sealed({ ...stored, trashed: true }), null, { onlyIfNotTrashed: true }), false);
+    assert.strictEqual(await store.update(userId, sealed({ ...stored, trashed: true }), null, { onlyIfNotTrashed: true, skipVersioning: true }), false);
+    const goneId = cuid();
+    assert.strictEqual(await store.update(userId, { id: goneId, type: 'note/txt', streamIds: [streamId], time: 1, content: 'x' }, null), false);
+    assert.strictEqual(await store.update(userId, { id: goneId, type: 'note/txt', streamIds: [streamId], time: 1, content: 'x' }, null, { skipVersioning: true }), false);
+  });
+
   it('[LEVH4] removing the non-account events leaves no junction row of a removed event, even with a link written meanwhile', async function () {
     if (storages.pluginLoader.getEngineFor('baseStorage') !== 'postgresql') this.skip(); // the junction table is PostgreSQL's
     const stored = await newEvent();

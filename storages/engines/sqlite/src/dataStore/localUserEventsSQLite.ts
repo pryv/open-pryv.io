@@ -209,10 +209,11 @@ const USER_EVENTS_IMPL = {
 
   /**
    * @param opts.onlyIfNotTrashed compare-and-set, see UserDatabase.updateEvent.
-   * @returns the updated event, or null when no row matched (a compare-and-set
-   *   miss, or the event is gone); the PostgreSQL engine answers true / false.
+   * @returns true when the event was updated, false when no row matched (a
+   *   compare-and-set miss, or the event is gone), as the `@pryv/datastore`
+   *   contract and the PostgreSQL engine answer.
    */
-  async update (this: Store, userId: string, eventData: EventLike, transaction: unknown, opts?: UpdateOpts): Promise<EventLike | null> {
+  async update (this: Store, userId: string, eventData: EventLike, transaction: unknown, opts?: UpdateOpts): Promise<boolean> {
     const db = await this.storage.forUser(userId);
     const casWithHistory = opts?.onlyIfNotTrashed && keepsHistory(this.settings?.versioning) && !opts?.skipVersioning;
     if (!opts?.skipVersioning && !casWithHistory) await this._generateVersionIfNeeded(db, eventData.id, null, transaction);
@@ -228,11 +229,11 @@ const USER_EVENTS_IMPL = {
           versionItem.id = cuid();
           return { next: eventData, versionItem };
         });
-        return written || null;
+        return written != null && written !== false;
       }
       // await so a rejected update (e.g. a duplicate-id violation) is caught
       // below rather than escaping this try/catch.
-      return await db.updateEvent(eventData.id, eventData, opts?.onlyIfNotTrashed);
+      return (await db.updateEvent(eventData.id, eventData, opts?.onlyIfNotTrashed)) != null;
     } catch (err: unknown) {
       const e = err as { code?: string, message?: string };
       if (e.code === 'SQLITE_CONSTRAINT_UNIQUE' && e.message?.includes('events.eventid') === true) {
