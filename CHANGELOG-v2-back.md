@@ -163,8 +163,8 @@
   links, so a link written concurrently cannot be left orphaned. Test `[LEVH4]`. Without account
   streams, only the links of the events removed are deleted, so an event created during the
   removal keeps its links. Test `[LEVH5]`.
-- PostgreSQL audit engine: a stream query item holding both `any` and `not` denies (reads nothing)
-  instead of ignoring `not`; the SQLite engine already refused it. Test `[PGASX]`.
+- PostgreSQL audit engine: a stream query item holding both `any` and `not` is refused with an
+  error, as on SQLite, instead of ignoring `not`. Tests `[PGASX]`, `[AUDP5]`.
 - SQLite engine: two concurrent creations of the same webhook (same access and url) could both be
   written; the uniqueness check and the insert run in one transaction, as PostgreSQL's unique index
   enforces. Test `[WHUQ1]`.
@@ -179,6 +179,57 @@
   applies it with the manifest's `config.engine` (`_importUser` / `_writeUserData` take the source
   engine). A caller of `_importAll` holding an earlier SQLite export must convert it the same way.
   Tests `[UAKV1]` to `[UAKV3]`, `[BKKV1]` to `[BKKV3]`.
+- Interface versions: `baseStorage` 4, `seriesStorage` 2, `fileStorage` 2, `auditStorage` 2 (every
+  in-tree engine updated; an engine maintained elsewhere must declare them to load). What each
+  carries is below and in `storages/interfaces/README.md`.
+- `compareAndSetJson`: on SQLite, a 2-segment path on an item whose top-level field is absent or
+  null counts that field as an empty object and writes, as PostgreSQL did (SQLite answered false,
+  so the login and MFA attempt counters on a profile without `data` kept answering busy). Contract
+  text in `interfaces/_shared/jsonPath.ts`; conformance `[USCS1]` to `[USCS3]`, run on both engines.
+- Series `renameDatabase` (username change): on InfluxDB a point both namespaces hold keeps the
+  target's values, as on PostgreSQL and SQLite (the source's overwrote it); a source that is absent
+  or holds no point creates no target on InfluxDB and SQLite (an empty source is dropped). Shared
+  series conformance `storages/interfaces/seriesStorage/conformance` (`[SCRN1]` to `[SCRN3]`), run by
+  the PostgreSQL, SQLite and InfluxDB engines (`[PGSC]`, `[SQSC]`, `[ICSC]`).
+- Restore imports: a restore targets an empty account. On both engines a row already stored or
+  repeated in the batch is an error, and nothing of the batch is written: `importAll` /
+  `insertMany` of the user collections (SQLite skipped the row with `INSERT OR IGNORE`, PostgreSQL
+  failed part-way with no transaction), the accesses (each live access checked for its token and
+  its name, type and device name, as `insertOne` does; SQLite skipped the checks), the events and
+  managed-store events (PostgreSQL skipped the row), the account data `_importAll` (PostgreSQL
+  skipped a password or field version at the same time and replaced a store key; SQLite failed on a
+  repeated password and wrote a field version 1 ms later) and the users index `importAll`. The
+  duplicate error carries `isDuplicate`. Tests `[USIM1]`, `[USIM2]`, `[ASIM1]` to `[ASIM3]`,
+  `[EVIM1]`, `[EVIM2]`, `[SQIM3]`, `[MGEP15]`, `[MGES15]`, `[UAIM1]`, `[ULUQ2]`. `[ASC11]` writes
+  its legacy duplicate pair through `updateOne`.
+- SQLite users index: one username per user id, as on PostgreSQL (`users_index.user_id UNIQUE`): a
+  unique index on `id4name.userId`, created at the first start that finds no user id under two
+  usernames. A file holding such a pair refuses the start with a message naming each user id and
+  its usernames, nothing changed (keep one username per id; the others can be added back as
+  aliases). Tests `[SQUI1]`, `[SQUI2]`, `[ULUQ1]`.
+- Account store: a field cleared to null has no event in `get`, as in `getOne` (it was listed with
+  `content: null`). Test `[DS2K]`.
+- File engines: one erased-account check before a file is stored, run by the filesystem, s3 and
+  PostgreSQL engines (`userLocalDirectory.refuseErasedAccount`, given to every file engine as the
+  `userLocalDirectory` internal): refused when the account's kept directory carries the erased
+  marker, or when this process holds the erasure mark of an id the users index no longer holds (a
+  restore indexes it again). An upload in flight during an erasure no longer leaves objects (s3) or
+  rows (PostgreSQL) behind the purge once the account is marked. Tests `[ERAF1]` to `[ERAF3]`,
+  `[S3ER1]`, `[PGEF3]`.
+- PostgreSQL content-query indexes: the reconciliation runs on a connection of its own under an
+  advisory lock (one run at a time across processes, polled) with no statement time limit, and
+  leaves alone an invalid index another session is still building (it was dropped, cancelling that
+  build). The summary lists such indexes as `building`. Tests `[IX15]`, `[IX16]`.
+- Audit storage contract (`UserAuditDatabase.ts`), the same on both engines: `countEvents` counts
+  every row of the trail (PostgreSQL counted live heads only), `getOneEvent` answers the head row
+  only (PostgreSQL answered a history version by its id), `updateEvent` answers null when no row has
+  the id (PostgreSQL answered the input), `deleteEvents` answers `{ changes }` on every path (SQLite
+  answered null when the query read the full-text index). `getEventDeletionsStreamed` leaves the
+  audit contract and the PostgreSQL audit engine (no caller; the SQLite events store keeps its own).
+  Conformance `[AUDP1]` to `[AUDP5]`.
+- Removed: `LocalTransactionSQLite` (unused), and the transaction parameter mall
+  `createWithAttachments` and `addAttachment` accepted and ignored (attachments are not part of a
+  mall transaction). Test `[MATX1]`.
 
 ### Fixes: access-scope matching by base id, one usable-core-url check
 

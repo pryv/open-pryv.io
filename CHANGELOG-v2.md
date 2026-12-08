@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### Operator notices: OAuth2, invitation tokens, forced streams
+### Operator notices: OAuth2, invitation tokens, forced streams, SQLite users index, restore
 
 Each point is detailed in its section below.
 
@@ -28,6 +28,30 @@ Each point is detailed in its section below.
 - **Behind a reverse proxy:** `X-Forwarded-Host` and `X-Forwarded-Proto` (from a host listed in
   `http.trustedProxies`) are read from the right: the last entry, the one the proxy next to the core
   wrote. A proxy that overwrites these headers is unaffected; one that appends to them is now safe.
+- **SQLite base storage, users index:** a user id is now under one username, as on PostgreSQL. A
+  core whose `user-index.db` lists a user id under two usernames (possible only through an
+  earlier restore or tool) refuses to start, naming each such id and its usernames: keep one
+  username per id (the others can be added back as aliases), then start again.
+- **Restore (`bin/backup.js --restore`) and storage engines maintained outside this repository:**
+  see "Fixes: restore onto existing data, cleared account fields, uploads during an erasure" below.
+
+### Fixes: restore onto existing data, cleared account fields, uploads during an erasure
+
+- Restore: an account is restored into an empty account (`--overwrite` empties it first). A row
+  of the backup that the account already holds (or a row repeated in the backup) now fails the
+  account's restore, which is then cleared, on both storage engines; SQLite kept the stored row
+  silently and PostgreSQL failed part-way. Accesses restored are checked for a live token, name,
+  type and device name already in use on SQLite too.
+- `events.get`: an account field cleared to null is no longer listed as an event with
+  `content: null`; it answers as `events.getOne` does (no event).
+- An attachment upload still in flight while its account is erased is refused once the erasure has
+  marked the account, on every file engine (s3 and PostgreSQL file storage included), instead of
+  leaving a file behind the purge.
+- Username change with InfluxDB series: a point both the former and the new namespace hold keeps
+  the new namespace's value, as on PostgreSQL and SQLite.
+- Storage engine interface versions: `baseStorage` 4, `seriesStorage` 2, `fileStorage` 2,
+  `auditStorage` 2. The engines of this repository declare them; an engine maintained elsewhere
+  must be updated to load.
 
 ### Fixes: forced streams handed down to child accesses
 
