@@ -45,6 +45,7 @@ class DBIndex {
     await concurrentSafeWrite.execute(() => {
       this.db.prepare('CREATE INDEX IF NOT EXISTS id4name_id ON id4name(userId);').run();
     });
+    await this.ensureUniqueUserIds();
     // Alias index (many aliases : one userId), kept apart from id4name so the
     // 1:1 username<->userId mapping stays canonical.
     await concurrentSafeWrite.execute(() => {
@@ -68,6 +69,31 @@ class DBIndex {
     this.queryDeleteAlias = this.db.prepare('DELETE FROM alias4id WHERE alias = @alias AND userId = @userId');
     this.queryDeleteAliasesById = this.db.prepare('DELETE FROM alias4id WHERE userId = @userId');
     this.queryDeleteAllAliases = this.db.prepare('DELETE FROM alias4id');
+  }
+
+  /**
+   * The username map is 1:1, as on PostgreSQL (`users_index.user_id UNIQUE`):
+   * a user id is under one username. A file written before this index existed
+   * may list a user id under several usernames: the index is then not
+   * created, and the start is refused with the rows to fix by hand (keep the
+   * canonical username of each id; the others can become aliases).
+   */
+  async ensureUniqueUserIds (): Promise<void> {
+    await concurrentSafeWrite.execute(() => {
+      this.db.transaction(() => {
+        const exists = this.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'id4name_userId_unique\'').get();
+        if (exists != null) return;
+        const duplicates = this.db.prepare('SELECT userId, group_concat(username, \', \') AS usernames FROM id4name GROUP BY userId HAVING COUNT(*) > 1')
+          .all() as Array<{ userId: string, usernames: string }>;
+        if (duplicates.length > 0) {
+          throw new Error('Users index (user-index.db): ' + duplicates.length + ' user id(s) listed under several usernames, ' +
+            'which the index refuses from this release on: ' +
+            duplicates.map((d) => `user id "${d.userId}" under ${d.usernames}`).join('; ') +
+            '. Keep one username per user id (the others can be added back as aliases), then start again.');
+        }
+        this.db.prepare('CREATE UNIQUE INDEX id4name_userId_unique ON id4name(userId)').run();
+      }).immediate();
+    });
   }
 
   async getIdForName (username: string): Promise<string | undefined> {
@@ -163,10 +189,16 @@ class DBIndex {
     return await this.getAllByUsername();
   }
 
+  /** One transaction: a username or user id already indexed (or repeated)
+   *  refuses the whole import, nothing written (as on PostgreSQL). */
   async importAll (data: Record<string, string>): Promise<void> {
-    for (const [username, userId] of Object.entries(data)) {
-      await this.addUser(username, userId);
-    }
+    const entries = Object.entries(data ?? {});
+    if (entries.length === 0) return;
+    await concurrentSafeWrite.execute(() => {
+      this.db.transaction(() => {
+        for (const [username, userId] of entries) this.queryInsert.run({ username, userId });
+      }).immediate();
+    });
   }
 
   async clearAll (): Promise<void> {

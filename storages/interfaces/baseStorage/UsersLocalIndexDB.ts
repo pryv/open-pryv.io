@@ -7,6 +7,8 @@
 
 export interface UsersLocalIndexDB {
   init (): Promise<void>;
+  // The username map is 1:1: a username already indexed, or a user id
+  // already indexed under another username, is refused.
   // Result is engine-specific (e.g. a SQLite RunResult) and ignored by consumers.
   addUser (username: string, userId: string): Promise<unknown>;
   // Rename the canonical (primary) username for a user. Leaves the alias
@@ -20,6 +22,8 @@ export interface UsersLocalIndexDB {
   deleteAll (): Promise<void>;
   deleteById (userId: string): Promise<void>;
   exportAll (): Promise<Record<string, string>>;
+  // One transaction: a username or user id already indexed refuses the whole
+  // import, nothing written.
   importAll (data: Record<string, string>): Promise<void>;
   clearAll (): Promise<void>;
 
