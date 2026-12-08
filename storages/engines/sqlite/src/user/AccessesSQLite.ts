@@ -971,6 +971,13 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     }).immediate());
   }
 
+  /**
+   * In-place update (no history version). Unlike `updateVersioned`, it does
+   * not check `name` / `type` / `deviceName` against the other live accesses
+   * (PostgreSQL's unique index would refuse a duplicate): renames go through
+   * `updateVersioned` (`accesses.update`); no caller of this method changes
+   * these fields.
+   */
   updateOne (userOrUserId: UserOrId, query: Record<string, unknown>, update: AccessUpdate, callback: Callback<AccessItem | null>): void {
     if (update.modified == null) return this.findOneAndUpdate(userOrUserId, query, update, callback);
     if (!this.integrityAccesses.isActive) return this.findOneAndUpdate(userOrUserId, query, clearingIntegrity(update), callback);
