@@ -528,7 +528,7 @@ describe('[BENC] backup encryption', () => {
       await inc.writeManifest({ coreVersion: 'test', config: {}, backupType: 'incremental', snapshotBefore: 200, backupTimestamp: 2, userManifests: [await iu.close()] });
     }
 
-    it('[BKCS3] a run directory copied anywhere out of its chain is decrypted alone, and still refuses a file of another run', async () => {
+    it('[BKCS3] a run directory copied anywhere out of its chain is decrypted alone, and its file table still refuses a file of another run', async () => {
       const { execFileSync, spawnSync } = require('node:child_process');
       const incId = '20261013T142501Z-9a8b7c6d';
       const root = path.join(tmp, 'chain');
@@ -539,12 +539,50 @@ describe('[BENC] backup encryption', () => {
       assert.match(out, new RegExp('Decrypting run ' + incId + ' alone'));
       const got = fs.readFileSync(path.join(copy + '-decrypted', 'users', userId, 'streams.jsonl'), 'utf8');
       assert.deepStrictEqual(got.trim().split('\n').map((l) => JSON.parse(l)), [{ id: 's1', name: 'Diary renamed' }]);
-      // The same file of the full run put in its place: another run's identity.
+      // The same file of the full run put in its place: the run's file table refuses it first.
       fs.copyFileSync(path.join(root, 'users', userId, 'streams.jsonl'), path.join(copy, 'users', userId, 'streams.jsonl'));
       const swapped = spawnSync(process.execPath, ['decrypt-backup.mjs', '--passphrase', 'pw', '--ignore-damaged', '--out', path.join(tmp, 'm-swapped')], { cwd: copy, encoding: 'utf8' });
       assert.strictEqual(swapped.status, 1, swapped.stdout + swapped.stderr);
       assert.match(swapped.stderr, /users\/u-0001\/streams\.jsonl: /);
       assert.ok(!fs.existsSync(path.join(tmp, 'm-swapped', 'users', userId, 'streams.jsonl')), 'the swapped file is not written');
+    });
+
+    it('[BKCS3B] a run decrypted alone binds every file to the run named by its manifest, with no file table to catch a swap first', async () => {
+      const { spawnSync } = require('node:child_process');
+      const chainId = '56'.repeat(16);
+      const incId = '20261013T142501Z-7f6e5d4c';
+      const root = path.join(tmp, 'chain');
+      // Both runs under one data key (one encryptor, bound to each run in turn), so a
+      // file of the full run authenticates under the incremental run's key: only its
+      // header identity can refuse it.
+      const enc = createBackupEncryptor({ passphrase: 'pw' });
+      const full = createFilesystemBackupWriter(root, { compress: false, encryptor: enc, run: { runId: 'full', path: '.', parentRunId: null, chainId } });
+      const fu = await full.openUser(userId, username);
+      await fu.writeStreams(streams);
+      await full.writeManifest({ coreVersion: 'test', config: {}, backupType: 'full', snapshotBefore: 100, backupTimestamp: 1, userManifests: [await fu.close()] });
+      const inc = createFilesystemBackupWriter(root, { compress: false, encryptor: enc, run: { runId: incId, path: 'incrementals/' + incId, parentRunId: 'full', chainId } });
+      const iu = await inc.openUser(userId, username);
+      await iu.writeStreams([{ id: 's1', name: 'Diary renamed' }]);
+      await inc.writeManifest({ coreVersion: 'test', config: {}, backupType: 'incremental', snapshotBefore: 200, backupTimestamp: 2, userManifests: [await iu.close()] });
+
+      const copy = path.join(tmp, 'loose-run-b');
+      fs.cpSync(path.join(root, 'incrementals', incId), copy, { recursive: true });
+      // The run's manifest as an earlier release wrote it: no file table.
+      const incRun = { runId: incId, chainId };
+      const dec = createBackupDecryptor(JSON.parse(fs.readFileSync(path.join(copy, 'encryption.json'), 'utf8')), { passphrase: 'pw' }, incRun);
+      const manifest = JSON.parse(dec.decryptBuffer(fs.readFileSync(path.join(copy, 'manifest.json')), { path: 'manifest.json' }).toString('utf8'));
+      delete manifest.integrity;
+      fs.writeFileSync(path.join(copy, 'manifest.json'), enc.forRun(incRun).encryptBuffer(Buffer.from(JSON.stringify(manifest)), 'manifest.json'));
+      // The full run's file of the same path, under the same key, in its place.
+      fs.copyFileSync(path.join(root, 'users', userId, 'streams.jsonl'), path.join(copy, 'users', userId, 'streams.jsonl'));
+
+      const out = path.join(tmp, 'm-bound');
+      const r = spawnSync(process.execPath, ['decrypt-backup.mjs', '--passphrase', 'pw', '--ignore-damaged', '--out', out], { cwd: copy, encoding: 'utf8' });
+      assert.match(r.stdout, new RegExp('Decrypting run ' + incId + ' alone'));
+      assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stderr, /users\/u-0001\/streams\.jsonl: carries the identity of users\/u-0001\/streams\.jsonl \(run full\): refused/);
+      assert.ok(!fs.existsSync(path.join(out, 'users', userId, 'streams.jsonl')), 'the file of the other run is not written');
+      assert.ok(fs.existsSync(path.join(out, 'manifest.json')), 'the run itself is still read');
     });
 
     it('[BKCS4] an incremental run without its encryption.json stops the script, naming the run', async () => {
