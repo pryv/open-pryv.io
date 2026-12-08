@@ -490,6 +490,72 @@ describe('[CMCIR] cmc/handleIncomingRevoke', () => {
     assert.equal(isRetryableReason(res.reason, res.detail), true);
   });
 
+  it('[ZRVM1] an account read that fails on a re-run keeps what the previous attempt left over; the next run still deletes it', async () => {
+    const SCOPE = ':_cmc:apps:my-app:study-a';
+    const pairing = { acceptEventId: null, peerAcceptEventId: 'peer-acc-1', peerAcceptReceivedAt: 100 };
+    const retryContext = { attempts: 1, lastFailureReason: 'cmc-revoke-delete-failed', lastFailureDetail: { failedAccessIds: ['grant-left'], failedPairings: { 'grant-left': pairing }, deletedAccessIds: ['grant-gone'] } };
+    const event = { id: 'arrival-m1', type: 'consent/revoke-cmc', createdBy: 'grant-gone', content: {} };
+    const down = fakeMall();
+    down.accesses.get = async () => { throw new Error('storage down'); };
+    const res = await handleIncomingRevoke({ userId: 'u1', event, deps: { mall: down, retryContext } });
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'cmc-revoke-delete-failed');
+    assert.deepEqual(res.detail.failedAccessIds, ['grant-left']);
+    assert.deepEqual(res.detail.failedPairings, { 'grant-left': pairing });
+
+    // The record the retry loop keeps is this failure's: the next run reads it.
+    const mall = fakeMall();
+    seedBackChannel(mall, 'grant-left', { counterparty: SUBJECT, scopeStreamId: SCOPE, peerAcceptEventId: 'peer-acc-1', peerAcceptReceivedAt: 100 });
+    const next = await handleIncomingRevoke({ userId: 'u1', event, deps: { mall, retryContext: { attempts: 2, lastFailureReason: res.reason, lastFailureDetail: res.detail } } });
+    assert.equal(next.ok, true, JSON.stringify(next));
+    assert.deepEqual(next.deletedAccessIds, ['grant-left']);
+    assert.equal(mall.accessesById.has('grant-left'), false);
+  });
+
+  it('[ZRVS1] a left-over access paired again since its delete failed (a re-accept healed it in place) is kept; one still paired as recorded is deleted', async () => {
+    const SCOPE = ':_cmc:apps:my-app:study-a';
+    const failing = fakeMall();
+    seedBackChannel(failing, 'bc-arrival', { counterparty: SUBJECT, scopeStreamId: SCOPE, peerAcceptEventId: 'peer-acc-1', peerAcceptReceivedAt: 100 });
+    seedBackChannel(failing, 'bc-sibling', { counterparty: SUBJECT, scopeStreamId: SCOPE, peerAcceptEventId: 'peer-acc-0', peerAcceptReceivedAt: 50 });
+    const del = failing.accesses.delete;
+    failing.accesses.delete = async (userId, params) => {
+      if (params.id === 'bc-sibling') throw new Error('storage down');
+      return del.call(failing.accesses, userId, params);
+    };
+    const event = { id: 'arrival-s1', type: 'consent/revoke-cmc', createdBy: 'bc-arrival', content: { acceptEventId: 'peer-acc-1' } };
+    const first = await handleIncomingRevoke({ userId: 'u1', event, deps: { mall: failing } });
+    assert.equal(first.ok, false);
+    assert.deepEqual(first.detail.failedAccessIds, ['bc-sibling']);
+    assert.deepEqual(first.detail.failedPairings, { 'bc-sibling': { acceptEventId: null, peerAcceptEventId: 'peer-acc-0', peerAcceptReceivedAt: 50 } });
+    const retryContext = { attempts: 1, lastFailureReason: first.reason, lastFailureDetail: first.detail };
+
+    // A new accept of the same peer on the same scope healed the sibling in place.
+    const healed = fakeMall();
+    seedBackChannel(healed, 'bc-sibling', { counterparty: SUBJECT, scopeStreamId: SCOPE, peerAcceptEventId: 'peer-acc-2', peerAcceptReceivedAt: 300 });
+    const kept = await handleIncomingRevoke({ userId: 'u1', event, deps: { mall: healed, retryContext } });
+    assert.equal(kept.ok, true, JSON.stringify(kept));
+    assert.equal(kept.reason, 'relationship-re-established');
+    assert.deepEqual(healed.calls.accessesDeleted, []);
+    assert.equal(healed.accessesById.has('bc-sibling'), true);
+
+    // Unchanged since: deleted (it pairs with an earlier accept of the same
+    // relationship, which the recorded pairing says it already did).
+    const unchanged = fakeMall();
+    seedBackChannel(unchanged, 'bc-sibling', { counterparty: SUBJECT, scopeStreamId: SCOPE, peerAcceptEventId: 'peer-acc-0', peerAcceptReceivedAt: 50 });
+    const done = await handleIncomingRevoke({ userId: 'u1', event, deps: { mall: unchanged, retryContext } });
+    assert.equal(done.ok, true, JSON.stringify(done));
+    assert.deepEqual(done.deletedAccessIds, ['bc-sibling']);
+
+    // A record without pairings: the notice naming another accept than the one
+    // the access pairs with keeps it.
+    const legacy = fakeMall();
+    seedBackChannel(legacy, 'bc-sibling', { counterparty: SUBJECT, scopeStreamId: SCOPE, peerAcceptEventId: 'peer-acc-2' });
+    const noPairings = { attempts: 1, lastFailureReason: 'cmc-revoke-delete-failed', lastFailureDetail: { failedAccessIds: ['bc-sibling'] } };
+    const legacyRun = await handleIncomingRevoke({ userId: 'u1', event, deps: { mall: legacy, retryContext: noPairings } });
+    assert.equal(legacyRun.ok, true);
+    assert.deepEqual(legacy.calls.accessesDeleted, []);
+  });
+
   it('[CIR14] a mall without accesses.delete cannot enforce, and says so', async () => {
     // Guards against a wiring site handing the handler a mall that silently
     // skips the teardown while the result still looks successful.

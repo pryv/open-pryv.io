@@ -344,6 +344,22 @@ describe('delegation PAT mint (issueToken)', function () {
       assert.equal(pats(mall).length, 1);
       assert.deepEqual(mintSession._destroyed, ['sess-1'], 'this issue\'s own session is ended');
     });
+
+    it('[ZRVPM1] the delegate token access deleted while its marker is refreshed (update refused with unknown-resource): 502 delegation-creation-failed; another error is thrown as it is', async function () {
+      for (const [error, check] of [
+        [Object.assign(new Error('no access to update'), { id: 'unknown-resource', name: 'AccessGoneError' }), (e) => e.id === 'delegation-creation-failed' && e.httpStatus === 502],
+        [new Error('storage down'), (e) => e.message === 'storage down'],
+      ]) {
+        const mall = makeFakeMall();
+        const mintSession = makeSessionMint();
+        await seedActiveAnchor(mall);
+        await patMint.handleIssueToken(issueDeps(mall, mintSession), { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' });
+        mall.accesses.update = async function () { throw error; };
+        await assert.rejects(
+          patMint.handleIssueToken(issueDeps(mall, mintSession), { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' }),
+          check);
+      }
+    });
   });
 
   it('rejects when the anchor is not active', async function () {

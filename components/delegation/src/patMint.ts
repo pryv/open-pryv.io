@@ -36,12 +36,30 @@
 import * as C from './constants.ts';
 import { DelegationErrorIds } from './errorIds.ts';
 import * as store from './store.ts';
-import type { MallLike } from './store.ts';
+import type { MallLike, AccessRow } from './store.ts';
 import type { AnchorContent, MirrorContent } from './model.ts';
 import { DelegationError } from './attach.ts';
 
 function delegationError (id: string, message: string, httpStatus: number, data?: Record<string, unknown>): DelegationError {
   return new DelegationError(id, message, httpStatus, data);
+}
+
+/**
+ * Refresh the delegate token marker of the access. An access deleted
+ * meanwhile (a detach racing this issue: the update is refused with
+ * `unknown-resource`) answers `delegation-creation-failed` (502), what an
+ * issue that could not provision the token answers.
+ */
+async function refreshMarker (mall: MallLike, userId: string, accessId: string, delegation: Record<string, unknown>): Promise<AccessRow> {
+  try {
+    return await store.updateAccessFields(mall, userId, accessId, { clientData: { delegation } });
+  } catch (err) {
+    if ((err as { id?: unknown } | null)?.id === 'unknown-resource') {
+      throw delegationError(DelegationErrorIds.CREATION_FAILED,
+        'Could not provision the delegate token endpoint', 502);
+    }
+    throw err;
+  }
 }
 
 // ------------------------------------------------------------------ deps shapes
@@ -187,9 +205,7 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
       if (pat == null) throw err;
       assertDelegatePat(pat);
       // The concurrent issue's token is the live one: keep it, refresh the marker.
-      pat = await store.updateAccessFields(mall, params.bUserId, pat.id, {
-        clientData: { delegation: clientDataDelegation },
-      });
+      pat = await refreshMarker(mall, params.bUserId, pat.id, clientDataDelegation);
     }
   } else {
     // Existing PAT whose token is not the session this issue resolved. The
@@ -210,9 +226,7 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
       const storedAlive = deps.sessionAlive != null && await deps.sessionAlive(pat.token);
       if (!storedAlive) pat = await store.rotateDelegatePatToken(mall, params.bUserId, pat.id, pat.token, token);
     }
-    pat = await store.updateAccessFields(mall, params.bUserId, pat.id, {
-      clientData: { delegation: clientDataDelegation },
-    });
+    pat = await refreshMarker(mall, params.bUserId, pat.id, clientDataDelegation);
   }
 
   // What is answered is what the stored access holds: the endpoint and the

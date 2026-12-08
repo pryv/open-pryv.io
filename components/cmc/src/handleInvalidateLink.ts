@@ -143,12 +143,23 @@ async function handleInvalidateLink (params: {
     return { ok: true, eventType: triggerEvent.type, capabilityId, alreadyConsumed: true };
   }
 
-  const flip = await capabilityMod.markCapabilityInvalidated({
-    userId, capabilityId, accessId: acc.id, deps: { mall },
-  });
+  let flip: Awaited<ReturnType<typeof capabilityMod.markCapabilityInvalidated>>;
+  try {
+    flip = await capabilityMod.markCapabilityInvalidated({
+      userId, capabilityId, accessId: acc.id, deps: { mall },
+    });
+  } catch (err: unknown) {
+    // The access was deleted between the flip's read and its write (the
+    // accesses adapter refuses the update with `unknown-resource`): the link
+    // is gone, as when the read finds nothing. Any other error is the
+    // dispatch's (`cmc-dispatch-handler-threw`, retried).
+    if ((err as { id?: unknown } | null)?.id !== 'unknown-resource') throw err;
+    flip = { ok: false, reason: 'capability-access-not-found' };
+  }
   if (!flip.ok) {
-    // Deleted since the read above; anything else is reported under this
-    // handler's own id (the helper's reasons are not catalogued ids).
+    // Deleted since the read above (before or during the flip); anything else
+    // is reported under this handler's own id (the helper's reasons are not
+    // catalogued ids).
     const gone = flip.reason === 'capability-access-not-found';
     return {
       ok: false,

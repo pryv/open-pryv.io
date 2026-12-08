@@ -209,8 +209,11 @@ async function handleIncomingAccept (params: {
   // The scope stream-id under which to anchor the chat/collectors streams,
   // and its appCode. Priority order (most authoritative first):
   //   1. On a responses stream, this side's offer copy for that capability
-  //      (its `originStreamId`, stamped at mint): server-controlled.
-  //   2. acceptEvent.content.requesterOriginStreamId, then requesterAppCode:
+  //      (its `originStreamId`, stamped at mint): server-controlled. Without
+  //      one, `unknown` (see below); the steps that follow are then never
+  //      reached.
+  //   2. Otherwise (no copy found on a responses stream),
+  //      acceptEvent.content.requesterOriginStreamId, then requesterAppCode:
   //      set by the accepter's handleAccept from the offer it read.
   //   3. resolveRequestScope: the request event the accept names by id,
   //      in this side's own store.
@@ -223,14 +226,22 @@ async function handleIncomingAccept (params: {
   // below and the features resolution.
   const offerCopy = await findOfferCopy({ userId, acceptEvent, mall });
   // An accept on a responses stream answers the offer this side minted for
-  // that capability: its copy decides the scope, and the accepter's content
-  // (which could name any other scope of this account) is only a fallback
-  // when the copy carries none. An honest accepter echoes the same value.
+  // that capability: its copy alone decides the scope. The accepter's content
+  // (which could name any other scope of this account, and is written by
+  // whoever holds the capability URL) is never read then. A copy without an
+  // origin stream (a request written on no `:_cmc:apps:*` stream, so no app
+  // scope was ever chosen by a write permission) anchors under `unknown`,
+  // like any accept whose scope cannot be resolved: neither the accepter
+  // nor the self-declared `requesterMeta.appId` may pick an app scope of
+  // this account.
   if (offerCopy.via === 'responses-stream') {
     const fromCopy = await resolveRequestScope({ userId, acceptEvent, mall, requestEvent: offerCopy.event });
     if (fromCopy.scopeStreamId != null && fromCopy.appCode != null) {
       scopeStreamId = fromCopy.scopeStreamId;
       appCode = fromCopy.appCode;
+    } else {
+      appCode = 'unknown';
+      scopeStreamId = C.NS_APPS + ':' + appCode;
     }
   }
   const fromAcceptContent = acceptEvent.content?.requesterAppCode;

@@ -126,13 +126,15 @@ async function handleIncomingRevoke (params: {
       error: String((err as Error)?.message || err),
     });
     // Nothing was torn down and the peer's access is presumably still live:
-    // a failure the retry loop runs again.
+    // a failure the retry loop runs again. On a re-run, what the previous
+    // attempt left in place is carried forward: this failure's record
+    // replaces that attempt's, and the next run must still find it.
     return {
       ok: false,
       inviteRevoked: false,
       deletedAccessIds: [],
       reason: CmcErrorIds.REVOKE_DELETE_FAILED,
-      detail: { cause: 'access-lookup-failed', failedAccessIds: [], deletedAccessIds: [] },
+      detail: { cause: 'access-lookup-failed', ...carriedLeftOver(deps.retryContext), deletedAccessIds: [] },
     };
   }
   if (createdByAccess == null) {
@@ -269,7 +271,7 @@ async function handleIncomingRevoke (params: {
     return {
       ok: false,
       reason: CmcErrorIds.REVOKE_DELETE_FAILED,
-      detail: { failedAccessIds: teardown.failed, deletedAccessIds },
+      detail: { failedAccessIds: teardown.failed, failedPairings: pairingsOf(teardown.failed, accessList), deletedAccessIds },
       inviteRevoked,
       deletedAccessIds,
       enriched,
@@ -606,13 +608,78 @@ async function stampWithdrawals (params: { userId: string; deleted: CmcAccessLik
 }
 
 /**
- * The ids a previous attempt of this revoke could not delete, from the retry
- * loop's record of its failure (written by this server, never by the peer).
+ * How a relationship access is paired at a given time: the accept events it
+ * was minted or last healed from, and when the peer's accept was received. A
+ * re-accept that heals the access in place changes it.
  */
+type Pairing = { acceptEventId: string | null; peerAcceptEventId: string | null; peerAcceptReceivedAt: number | null };
+
+function pairingOf (access: CmcAccessLike): Pairing {
+  const cmc = (access.clientData?.cmc ?? {}) as { acceptEventId?: unknown; peerAcceptEventId?: unknown; peerAcceptReceivedAt?: unknown };
+  return {
+    acceptEventId: typeof cmc.acceptEventId === 'string' ? cmc.acceptEventId : null,
+    peerAcceptEventId: typeof cmc.peerAcceptEventId === 'string' ? cmc.peerAcceptEventId : null,
+    peerAcceptReceivedAt: typeof cmc.peerAcceptReceivedAt === 'number' ? cmc.peerAcceptReceivedAt : null,
+  };
+}
+
+/** The pairing of each access of `ids`, by id (recorded with a failed delete). */
+function pairingsOf (ids: string[], accessList: CmcAccessLike[]): Record<string, Pairing> {
+  const out: Record<string, Pairing> = {};
+  for (const access of accessesOf(ids, accessList)) out[access.id as string] = pairingOf(access);
+  return out;
+}
+
+function samePairing (a: Pairing, b: Pairing): boolean {
+  return a.acceptEventId === b.acceptEventId && a.peerAcceptEventId === b.peerAcceptEventId &&
+    a.peerAcceptReceivedAt === b.peerAcceptReceivedAt;
+}
+
+/**
+ * The record of the previous attempt, from the retry loop (written by this
+ * server, never by the peer). Read when that attempt failed a delete, or when
+ * dispatch marked its failure as an incoming revoke's (a throw, or a record
+ * carried forward), so a failure of another kind in between does not lose it.
+ */
+function previousDetail (retryContext: RetryContext | undefined): { failedAccessIds?: unknown; failedPairings?: unknown } | null {
+  if (retryContext == null) return null;
+  const detail = retryContext.lastFailureDetail as { failedAccessIds?: unknown; failedPairings?: unknown; incomingRevoke?: unknown } | null | undefined;
+  if (retryContext.lastFailureReason !== CmcErrorIds.REVOKE_DELETE_FAILED && detail?.incomingRevoke !== true) return null;
+  return detail ?? null;
+}
+
+/** The ids a previous attempt of this revoke could not delete. */
 function leftOverAccessIds (retryContext: RetryContext | undefined): string[] {
-  if (retryContext?.lastFailureReason !== CmcErrorIds.REVOKE_DELETE_FAILED) return [];
-  const ids = (retryContext.lastFailureDetail as { failedAccessIds?: unknown } | null | undefined)?.failedAccessIds;
+  const ids = previousDetail(retryContext)?.failedAccessIds;
   return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string' && id.length > 0) : [];
+}
+
+/** The pairing each left-over access had when its delete failed, by id (absent for a record written without it). */
+function leftOverPairings (retryContext: RetryContext | undefined): Record<string, Pairing> {
+  const recorded = previousDetail(retryContext)?.failedPairings;
+  if (recorded == null || typeof recorded !== 'object' || Array.isArray(recorded)) return {};
+  const out: Record<string, Pairing> = {};
+  for (const [id, p] of Object.entries(recorded as Record<string, unknown>)) {
+    if (p == null || typeof p !== 'object') continue;
+    const v = p as Record<string, unknown>;
+    out[id] = {
+      acceptEventId: typeof v.acceptEventId === 'string' ? v.acceptEventId : null,
+      peerAcceptEventId: typeof v.peerAcceptEventId === 'string' ? v.peerAcceptEventId : null,
+      peerAcceptReceivedAt: typeof v.peerAcceptReceivedAt === 'number' ? v.peerAcceptReceivedAt : null,
+    };
+  }
+  return out;
+}
+
+/**
+ * What a failure of this attempt must carry so the next one still deletes
+ * what the previous one left in place: its ids and their recorded pairings.
+ * Empty when there is nothing left over.
+ */
+function carriedLeftOver (retryContext: RetryContext | undefined): { failedAccessIds: string[]; failedPairings?: Record<string, Pairing> } {
+  const failedAccessIds = leftOverAccessIds(retryContext);
+  const pairings = leftOverPairings(retryContext);
+  return Object.keys(pairings).length > 0 ? { failedAccessIds, failedPairings: pairings } : { failedAccessIds };
 }
 
 /**
@@ -621,6 +688,13 @@ function leftOverAccessIds (retryContext: RetryContext | undefined): string[] {
  * then settle what ends with them as the first attempt did. The invite was
  * already stamped by the first attempt. Still failing: reported again, so the
  * retry loop runs it again.
+ *
+ * The first attempt's "relationship re-established" guard applies again: a
+ * re-accept between two attempts heals the requester's access in place, and
+ * that access then serves a new relationship. A left-over is kept when its
+ * pairing is no longer the one recorded when its delete failed (or, for a
+ * record without pairings, when the notice names another accept than the one
+ * it pairs with).
  */
 async function finishLeftOver (params: {
   userId: string;
@@ -630,10 +704,29 @@ async function finishLeftOver (params: {
   deps: Deps;
 }): Promise<{ ok: boolean; inviteRevoked: boolean; deletedAccessIds: string[]; reason?: string; detail?: Record<string, unknown> }> {
   const { userId, event, accessList, leftOver, deps } = params;
-  const targets = accessList.filter((a) => a != null && typeof a.id === 'string' && leftOver.includes(a.id) &&
+  const recorded = leftOverPairings(deps.retryContext);
+  const candidates = accessList.filter((a) => a != null && typeof a.id === 'string' && leftOver.includes(a.id) &&
     C.RELATIONSHIP_ROLES.includes(a.clientData?.cmc?.role as string));
+  const targets: CmcAccessLike[] = [];
+  for (const access of candidates) {
+    // The recorded pairing decides; a record without one falls back to the
+    // notice's own accept id (a sibling legitimately paired with an earlier
+    // accept of the same relationship is then kept, the cautious side).
+    const was = recorded[access.id as string];
+    const pairedAgain = was != null
+      ? !samePairing(was, pairingOf(access))
+      : namesEarlierAccept(event.content, access.clientData?.cmc as { peerAcceptEventId?: unknown });
+    if (pairedAgain) {
+      deps.logger?.warn?.('cmc/handleIncomingRevoke: a left-over access was paired again since its delete failed; the relationship it now serves is kept', {
+        accessId: access.id, recordedPairing: was ?? null, pairing: pairingOf(access),
+      });
+      continue;
+    }
+    targets.push(access);
+  }
   if (targets.length === 0 || deps.mall.accesses?.delete == null) {
-    return { ok: true, inviteRevoked: false, deletedAccessIds: [], reason: 'created-by-access-gone' };
+    const reEstablished = candidates.length > 0 && targets.length === 0;
+    return { ok: true, inviteRevoked: false, deletedAccessIds: [], reason: reEstablished ? 'relationship-re-established' : 'created-by-access-gone' };
   }
   const { deleted, failed } = await deleteEach({ userId, targets, mall: deps.mall, logger: deps.logger });
   const deletedAccesses = accessesOf(deleted, accessList);
@@ -650,10 +743,17 @@ async function finishLeftOver (params: {
       inviteRevoked: false,
       deletedAccessIds: deleted,
       reason: CmcErrorIds.REVOKE_DELETE_FAILED,
-      detail: { failedAccessIds: failed, deletedAccessIds: deleted },
+      // The pairing recorded at the first failure stays the reference.
+      detail: { failedAccessIds: failed, failedPairings: { ...pairingsOf(failed, accessList), ...pick(recorded, failed) }, deletedAccessIds: deleted },
     };
   }
   return { ok: true, inviteRevoked: false, deletedAccessIds: deleted, reason: 'left-over-deleted' };
 }
 
-export { handleIncomingRevoke };
+function pick<T> (map: Record<string, T>, keys: string[]): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const k of keys) if (Object.prototype.hasOwnProperty.call(map, k)) out[k] = map[k];
+  return out;
+}
+
+export { handleIncomingRevoke, carriedLeftOver };

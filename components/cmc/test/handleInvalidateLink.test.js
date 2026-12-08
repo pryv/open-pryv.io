@@ -186,6 +186,33 @@ describe('[CMCIL] cmc/handleInvalidateLink', () => {
     }
   });
 
+  it('[ZRVIL1] a capability access deleted during the flip (the update refused with unknown-resource): cmc-capability-access-not-found; another update error is thrown to the dispatch', async () => {
+    const { CmcErrorIds } = require('../src/errorIds.ts');
+    for (const [error, expected] of [[Object.assign(new Error('no access to update'), { id: 'unknown-resource', name: 'AccessGoneError' }), 'not-found'], [new Error('storage down'), 'throws']]) {
+      const mall = fakeMall();
+      await mintCapability({
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
+        userId: 'u1',
+        triggerEvent: OPEN_LINK_TRIGGER,
+        deps: { mall, idGen: () => 'cap-zrv', now: () => 1000 },
+      });
+      mall.accesses.update = async () => { throw error; };
+      const run = () => handleInvalidateLink({
+        userId: 'u1',
+        triggerEvent: { id: 'evt-zrv', type: 'consent/invalidate-link-cmc', streamIds: [APP_STREAM], content: { capabilityId: 'cap-zrv' } },
+        deps: { mall },
+      });
+      if (expected === 'throws') {
+        await assert.rejects(run, /storage down/);
+        continue;
+      }
+      const result = await run();
+      assert.equal(result.ok, false);
+      assert.equal(result.reason, CmcErrorIds.CAPABILITY_ACCESS_NOT_FOUND, JSON.stringify(result));
+      assert.deepEqual(result.detail, { capabilityId: 'cap-zrv' });
+    }
+  });
+
   it('[CMCIL-C] an open single-use capability is withdrawn: state=invalidated, the invite marked invalidated, the access kept', async () => {
     const mall = fakeMall();
     const invite = { ...SINGLE_USE_TRIGGER, streamIds: [APP_STREAM + ':study-1'], content: { ...SINGLE_USE_TRIGGER.content, status: 'delivered' } };

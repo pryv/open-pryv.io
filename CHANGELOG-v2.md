@@ -65,6 +65,13 @@ Each point is detailed in its section below.
   content when the request was on no `:_cmc:apps:*` stream, and the requester's core takes that
   value as the invite's scope. The server now always sets it from the request's `:_cmc:apps:*`
   stream, and leaves it out when there is none. Tests `[COSI1]`, `[COSI2]`.
+- The requester's core, receiving an accept through an invite link whose offer has no origin stream,
+  took the relationship's scope from the accept's `requesterOriginStreamId` / `requesterAppCode`,
+  which whoever holds the link writes: the accepter could anchor the relationship (and the
+  back-channel's permissions) under any `:_cmc:apps:*` scope of the requester's account. The scope of
+  such an accept now comes from the offer alone: its origin stream, else `:_cmc:apps:unknown`. A
+  request written on its app's `:_cmc:apps:*` stream, the documented way, is unchanged. Test
+  `[ZRVS3]`.
 - An accept or a scope update run again by the retry loop (after a retryable failure) is now
   checked against the access that wrote it, as it is now, and an accept that chose its permissions
   also against the offer under the stream tree (`cmc-granted-permissions-not-subset`), as on the
@@ -79,7 +86,11 @@ relationship access posts an accept on `:_cmc:inbox` (was `cmc-event-type-not-al
 `cmc-event-type-not-allowed` for a refuse a relationship access writes outside the inbox;
 `cmc-insufficient-permissions` on an accept or scope update whose writer was deleted or expired
 before a retry ran; `cmc-back-channel-create-failed` and `cmc-capability-access-not-found` as
-below. No event type or field changes.
+below; `cmc-dispatch-handler-threw` on a received revoke whose handling threw (it read
+`delivered`); `failure.detail.failedPairings` and `failure.detail.incomingRevoke` beside
+`failedAccessIds` on a received revoke that failed; a relationship anchored under
+`:_cmc:apps:unknown` for an invite link whose request was written on no `:_cmc:apps:*` stream. No
+event type changes.
 
 ### Fixes (CMC): forced streams on scope updates, incoming revokes retried, error ids, group accounts
 
@@ -91,7 +102,11 @@ below. No event type or field changes.
   (a storage error, or the accesses could not be read) now marks the arrival `failed`
   (`cmc-revoke-delete-failed`, `failure.detail.failedAccessIds`) and is retried until the accesses
   are gone. Before, the failure was only logged and the peer's token stayed valid. Tests `[ZKIR1]`
-  to `[ZKIR3]`.
+  to `[ZKIR3]`. The retry keeps what is left to delete through a further failure (an account read
+  that fails again, or a handler error, now `cmc-dispatch-handler-threw` on the arrival instead of
+  `delivered`), keeps a left-over access that a new accept of the same peer re-paired in the
+  meantime (that relationship is new, not withdrawn), and also runs for a revoke the peer's access
+  wrote outside the inbox. Tests `[ZRVM1]`, `[ZRVM2]`, `[ZRVS1]`, `[ZRVS2]`.
 - The requester's core, receiving an accept for a relationship whose access with the same name it
   cannot update to the new grant, fails the accept (retryable,
   `cmc-incoming-accept-back-channel-update-failed`) instead of completing on the stale access.
@@ -100,10 +115,14 @@ below. No event type or field changes.
   documented `cmc-back-channel-create-failed` (was `cmc-incoming-accept-back-channel-create-failed`).
   `consent/invalidate-link-cmc` naming a capability the account does not hold, and a refuse
   delivered through an invite link naming one, fail with `cmc-capability-access-not-found` (was
-  `capability-access-not-found`), not retried; a link that could not be closed fails with
+  `capability-access-not-found`), not retried, as does an invalidate-link whose capability access
+  is deleted while the link is closed; a link that could not be closed fails with
   `cmc-invalidate-link-failed` (`failure.detail.cause`). `CmcErrorIds` (and the IMPLEMENTERS-GUIDE
   catalogue) lists every id the plugin records on a trigger or answers at write. Tests `[IA07]`,
-  `[CMCIL-B]`, `[ZKIL1]`, `[IR04]`, `[ZFNR1]`.
+  `[CMCIL-B]`, `[ZKIL1]`, `[ZRVIL1]`, `[IR04]`, `[ZFNR1]`.
+- Account delegation: a delegate token issued while its access is deleted (a detach racing the
+  issue) answers `502 delegation-creation-failed`, as an issue that could not provision the token
+  always has, instead of an unexpected error. Test `[ZRVPM1]`.
 - Group accounts: a member-revoke record whose only leftover accesses are ones no call can delete
   (`grant-replaced`, `grant-unknown`, bounded by their expiry) ends `completed` with them listed in
   `residuals`, instead of being retried six times and ending `failed`. Tests `[CSA10]`, `[CSA11]`,

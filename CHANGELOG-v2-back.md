@@ -19,6 +19,9 @@
   role (counterparty, member) outside `:_cmc:inbox` is refused with `EVENT_TYPE_NOT_ALLOWED`.
   `GATED_EVENT_TYPES` is unchanged.
 - `capability.mintCapability` drops any `originStreamId` from the offer copy before stamping it.
+- `handleIncomingAccept`: an accept on a responses stream whose offer copy was found takes its scope
+  from that copy only (`originStreamId`, else `:_cmc:apps:unknown`); the accept content's
+  `requesterOriginStreamId` / `requesterAppCode` are read only when no copy was found.
 - `handleAccept`: the tree-aware guard (`assertGrantedWithinOffer`, injectable) runs whenever
   `grantedPermissions` is sent; on a retry without `triggerAccess` the writer is rebuilt from the
   stored trigger's `createdBy` (`replayWriterOf`, `deps.accessLogicFor` injectable), failing closed
@@ -40,6 +43,14 @@
   `delivered`. `handleIncomingRevoke`, on a re-run whose arrival access is gone, deletes the
   record's `failedAccessIds` that still carry a relationship role (`finishLeftOver`); delete,
   settle and withdrawal steps are factored out (`deleteEach`, `settleEnded`, `stampWithdrawals`).
+  Every failure of the incoming route carries `incomingRevoke: true` in its detail, a throw included
+  (`DISPATCH_HANDLER_THREW`, it used to be logged and read as done); a replay whose last record
+  carries it stays on the incoming route (`wasIncomingRevoke`), whatever stream the revoke was
+  written on. The left-over ids (and `failedPairings`, each access's `acceptEventId` /
+  `peerAcceptEventId` / `peerAcceptReceivedAt` when its delete failed) are carried forward by a
+  failed account read and by a throw (`carriedLeftOver`); `finishLeftOver` keeps an access whose
+  pairing changed since (a record without pairings: whose `peerAcceptEventId` differs from the
+  notice's `acceptEventId`).
 - `handleIncomingAccept`: a failed heal of a same-name relationship access returns
   `cmc-incoming-accept-back-channel-update-failed` (retryable) before anything is consumed.
 - `CmcErrorIds` lists every id recorded on a trigger or answered at write (dispatch, incoming
@@ -52,7 +63,9 @@
   request that outlived the stale limit no longer frees a newer request's lock on the same pair.
 - `mallAccessesAdapter.update` throws `AccessGoneError` (`unknown-resource`) when the re-read finds
   no row (the access was deleted meanwhile) instead of answering a made-up row; delegation
-  `detach` skips a kept consent grant deleted during the teardown.
+  `detach` skips a kept consent grant deleted during the teardown, `handleInvalidateLink` maps it
+  to `CAPABILITY_ACCESS_NOT_FOUND`, and the delegation PAT mint's marker refresh to
+  `CREATION_FAILED` (502).
 - `handleMemberRevoke` completes when every residual is `grant-replaced` or `grant-unknown`.
 - `relationshipKey.selectRelationshipAccess` and the member's own-chat-stream check compare user
   names lower-cased.

@@ -383,8 +383,14 @@ async function dispatch (params: {
     // re-processing) would otherwise fall through to `handleRevoke` with the
     // peer's foreign `content.accessId` and mark the withdrawal 'failed',
     // which an app reads as "the revocation did not work".
+    // A peer revoke may also be written by its relationship access on another
+    // stream than the inbox (its own channel leaf). Once the first run deleted
+    // that access, `createdBy` no longer resolves: the retry loop's record of
+    // that run, which dispatch marked as an incoming revoke's (server-written,
+    // in the internal retries stream), keeps the replay on the incoming route.
     const incoming = peerDelivered ||
-      (event.type === C.ET_REVOKE && (event.streamIds ?? []).includes(C.NS_INBOX));
+      (event.type === C.ET_REVOKE && (event.streamIds ?? []).includes(C.NS_INBOX)) ||
+      (event.type === C.ET_REVOKE && wasIncomingRevoke(deps.retryContext));
     if (incoming) {
       // An incoming revoke is where the revocation is ENFORCED on this side:
       // the handler deletes the relationship access the peer holds here, then
@@ -394,10 +400,12 @@ async function dispatch (params: {
       // unaffected. A teardown that left an access in place
       // (`cmc-revoke-delete-failed`) fails the arrival and is queued for a
       // retry, which deletes what is left: the withdrawing peer must not keep
-      // a working token here. A throw is logged and does not change the
-      // result.
+      // a working token here. A throw fails the arrival the same way
+      // (`cmc-dispatch-handler-threw`, retried), carrying forward what a
+      // previous attempt left in place. Every failure is marked as an
+      // incoming revoke's, so its replay is routed here again.
       if (event.type === C.ET_REVOKE) {
-        let incoming: { ok: boolean; reason?: string; detail?: unknown } | null = null;
+        let incoming: { ok: boolean; reason?: string; detail?: unknown };
         try {
           incoming = await handleIncomingRevokeMod.handleIncomingRevoke({
             userId,
@@ -411,12 +419,17 @@ async function dispatch (params: {
             },
           });
         } catch (err: unknown) {
-          deps.logger?.warn?.('cmc/dispatch: handleIncomingRevoke failed (non-fatal)', {
-            error: String((err as Error)?.message ?? err),
+          const message = String((err as Error)?.message ?? err);
+          deps.logger?.warn?.('cmc/dispatch: handleIncomingRevoke threw', { error: message });
+          return await markFailed(deps, userId, event, CmcErrorIds.DISPATCH_HANDLER_THREW, {
+            message,
+            ...handleIncomingRevokeMod.carriedLeftOver(deps.retryContext),
+            incomingRevoke: true,
           });
         }
-        if (incoming != null && !incoming.ok) {
-          return await markFailed(deps, userId, event, incoming.reason ?? CmcErrorIds.REVOKE_DELETE_FAILED, incoming.detail);
+        if (!incoming.ok) {
+          const detail = incoming.detail != null && typeof incoming.detail === 'object' ? incoming.detail : {};
+          return await markFailed(deps, userId, event, incoming.reason ?? CmcErrorIds.REVOKE_DELETE_FAILED, { ...detail, incomingRevoke: true });
         }
       }
       // Reported 'skipped' (handled, no outbound needed) and not stamped
@@ -898,6 +911,16 @@ const OUTBOUND_LOOPABLE_TYPES = new Set<string>([
  * events (personal / app / shared accesses), for events with no `createdBy`
  * (defensive), and when the access lookup can't run.
  */
+/**
+ * Whether the previous attempt of a re-dispatched revoke ran on the incoming
+ * route: dispatch marks every failure of that route (`incomingRevoke`) in the
+ * detail the retry loop records.
+ */
+function wasIncomingRevoke (retryContext: RetryContext | undefined): boolean {
+  const detail = retryContext?.lastFailureDetail as { incomingRevoke?: unknown } | null | undefined;
+  return detail?.incomingRevoke === true;
+}
+
 async function isPeerDeliveredEvent (
   userId: string,
   createdBy: string | undefined,

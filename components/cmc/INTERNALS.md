@@ -593,7 +593,17 @@ through is gone, it deletes the `failedAccessIds` of the retry record (written
 by this server, never taken from the peer's content) that still carry a
 relationship role, and settles them as a first run does (member sweep,
 relationship record, withdrawal on the accept). A re-run that succeeds stamps
-the arrival back to `delivered`.
+the arrival back to `delivered`. The record also holds each left-over's
+pairing when its delete failed (`failedPairings`: `acceptEventId`,
+`peerAcceptEventId`, `peerAcceptReceivedAt`): a left-over re-paired since (a
+new accept of the same peer and scope heals the requester's access in place)
+serves a new relationship and is kept. A failure of the re-run itself (an
+account read that fails again, or a throw, `cmc-dispatch-handler-threw`) carries
+the left-over ids forward, so the next run still finds them. Dispatch marks
+every failure of this route `incomingRevoke: true` in its detail, and a replay
+whose record carries it stays on this route: a revoke the peer's relationship
+access wrote outside the inbox (its own channel leaf) no longer falls through to
+`handleRevoke` once that access is deleted.
 
 **Correlation ids on the arrival.** `content.accessId` is the SENDER's access id
 and means nothing on the receiving account, so the receiver adds the ids its own

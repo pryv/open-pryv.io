@@ -1025,6 +1025,21 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
         JSON.stringify(mall.calls.streamsCreated.map((s) => s.id)));
     });
 
+    it('[ZRVS3] an offer copy without an origin stream: an accept naming a scope cannot move the relationship there, it anchors under unknown', async () => {
+      const OTHER = ':_cmc:apps:other-app:study-9';
+      const copy = { ...offerCopy({ chat: true }), content: { request: { features: { chat: true } }, requesterMeta: { appId: 'other-app' } } };
+      for (const extraContent of [{ requesterOriginStreamId: OTHER, requesterAppCode: 'other-app' }, { requesterAppCode: 'other-app' }]) {
+        const { r, mall } = await incoming({ requestEvent: copy, features: { chat: true, systemMessaging: true }, extraContent });
+        assert.equal(r.ok, true, JSON.stringify(r));
+        assert.equal(r.appCode, 'unknown', JSON.stringify(extraContent));
+        const acc = mall.calls.accessesCreated[0];
+        assert.equal(acc.clientData.cmc.scopeStreamId, ':_cmc:apps:unknown');
+        assert.ok(acc.permissions.every((p) => !p.streamId.startsWith(':_cmc:apps:other-app')), JSON.stringify(acc.permissions));
+        assert.ok(mall.calls.streamsCreated.every((s) => !s.id.startsWith(':_cmc:apps:other-app')),
+          JSON.stringify(mall.calls.streamsCreated.map((s) => s.id)));
+      }
+    });
+
     it('[IA22] an accept posted on the inbox can only narrow the relationship this side holds, never widen it', async () => {
       const existing = (features) => [{
         id: 'acc-existing',
