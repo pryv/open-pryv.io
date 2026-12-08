@@ -1,6 +1,6 @@
 # Changelog - Internal (no API impact)
 
-## 2.0.0-rc.101 - 2026-12-07
+## 2.0.0-rc.101 - 2026-12-08
 
 ### Platform configuration: data policy keys
 
