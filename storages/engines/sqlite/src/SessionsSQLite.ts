@@ -15,6 +15,7 @@ const require = createRequire(import.meta.url);
 
 // A bearer secret: from node:crypto, not an id library.
 const { secureToken } = require('../../../interfaces/_shared/secureToken.ts');
+const { matchableCriteria } = require('../../../interfaces/baseStorage/Sessions.ts');
 
 const concurrentSafeWrite = require('./concurrentSafeWrite.ts');
 // `sessions` table row (queries select subsets of these columns)
@@ -79,8 +80,9 @@ class SessionsSQLite {
 
   getMatching (data: Record<string, unknown>, callback: (err: Error | null, id?: string | null) => void): void {
     try {
-      const keys = Object.keys(data || {});
-      if (keys.length === 0) return callback(null, null);
+      // No criteria, or an `undefined` one, match no session (as on PostgreSQL).
+      if (!matchableCriteria(data)) return callback(null, null);
+      const keys = Object.keys(data);
       const where = keys.map((k) => `json_extract(data, '$.${k}') = ?`).join(' AND ');
       const values = keys.map((k) => data[k]);
       const row = this.db.prepare<SessionRow>(`SELECT id, id_enc, expires FROM sessions WHERE ${where} ORDER BY expires DESC, id LIMIT 1`).get(...values);

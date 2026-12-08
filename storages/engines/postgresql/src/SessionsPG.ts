@@ -15,6 +15,7 @@ const require = createRequire(import.meta.url);
 
 // A bearer secret: from node:crypto, not an id library.
 const { secureToken } = require('../../../interfaces/_shared/secureToken.ts');
+const { matchableCriteria } = require('../../../interfaces/baseStorage/Sessions.ts');
 type SessionPgRow = { id?: string; data?: SessionData; expires?: Date | string; id_enc?: string | null; [k: string]: unknown };
 type PgQueryResult = { rows: SessionPgRow[]; rowCount?: number };
 type PgDbLike = { query: (sql: string, params?: unknown[]) => Promise<PgQueryResult> };
@@ -71,8 +72,9 @@ class SessionsPG {
   }
 
   getMatching (data: Record<string, unknown>, callback: (err: Error | null, id?: string | null) => void): void {
-    // No criteria match no session (`@> '{}'` would match every account's).
-    if (data == null || Object.keys(data).length === 0) return callback(null, null);
+    // No criteria, or an `undefined` one, match no session: JSON drops
+    // `undefined` values, and `@> '{}'` would match every account's.
+    if (!matchableCriteria(data)) return callback(null, null);
     this.db.query('SELECT id, id_enc, expires FROM sessions WHERE data @> $1 ORDER BY expires DESC, id LIMIT 1', [JSON.stringify(data)])
       .then((res: PgQueryResult) => {
         if (res.rows.length === 0) return callback(null, null);

@@ -144,7 +144,10 @@
 - PostgreSQL user storage: a query with an empty `$in` list matches nothing (was a SQL syntax
   error), as on SQLite. Test `[USIN1]`.
 - PostgreSQL sessions: `getMatching` with no criteria returns no session (it returned the latest
-  live session of any account), as on SQLite. Test `[SEGM1]`.
+  live session of any account), as on SQLite. Test `[SEGM1]`. A criterion valued `undefined`
+  also matches no session on both engines (`matchableCriteria`): on PostgreSQL it was dropped from
+  the JSON criteria, widening the match to another app's session, or to any session when every
+  criterion was `undefined`. Test `[SEGM2]`.
 - Sessions and password reset requests: `importAll` accepts every `expires` form of the contract
   (milliseconds, ISO string) and JSON-text session data on both engines; the PostgreSQL imports run
   in one transaction. The `Sessions` and `PasswordResetRequests` conformance suites now run in the

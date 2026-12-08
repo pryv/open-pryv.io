@@ -101,6 +101,25 @@ export default function conformanceTests (getSessions, cleanupFn) {
       });
     });
 
+    it('[SEGM2] getMatching() with a criterion valued undefined must return null, not a wider match', (done) => {
+      sessions.generate({ username: 'match-undef', appId: 'app-a' }, null, (err, ownId) => {
+        if (err) return done(err);
+        sessions.getMatching({ username: undefined, appId: undefined }, (err2, idAll) => {
+          if (err2) return done(err2);
+          assert.strictEqual(idAll, null, 'all criteria undefined');
+          sessions.getMatching({ username: 'match-undef', appId: undefined }, (err3, idPart) => {
+            if (err3) return done(err3);
+            assert.strictEqual(idPart, null, 'one criterion undefined');
+            sessions.getMatching({ username: 'match-undef', appId: 'app-a' }, (err4, idFull) => {
+              if (err4) return done(err4);
+              assert.strictEqual(idFull, ownId, 'full criteria still match');
+              sessions.destroy(ownId, done);
+            });
+          });
+        });
+      });
+    });
+
     it('[SE08] destroy() must remove the session', (done) => {
       sessions.destroy(sessionId, (err) => {
         if (err) return done(err);

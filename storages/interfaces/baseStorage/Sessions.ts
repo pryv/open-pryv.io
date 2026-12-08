@@ -23,6 +23,9 @@ export type SessionImportDoc = { _id?: string; id?: string; data: SessionData | 
 
 export interface Sessions {
   get (id: string, callback: Callback<SessionData | null>): void;
+  /** Id of the live session whose data holds every criterion, or null. No
+   *  criteria, or a criterion valued `undefined`, match no session (see
+   *  {@link matchableCriteria}). */
   getMatching (data: SessionData, callback: Callback<string | null>): void;
   generate (data: SessionData, options: Record<string, unknown> | null, callback: Callback<string>): void;
   // touch/destroy/clearAll/expireNow/remove payloads are engine-specific
@@ -39,6 +42,18 @@ export interface Sessions {
   // Migration methods
   exportAll (callback: Callback<SessionExportDoc[]>): void;
   importAll (data: SessionImportDoc[], callback: Callback<unknown>): void;
+}
+
+/**
+ * Whether `getMatching` criteria can match a session: at least one key, and
+ * no key valued `undefined`. An `undefined` criterion is refused rather than
+ * dropped: dropping it would widen the match to the sessions of another app
+ * (or, all keys dropped, of any account).
+ */
+function matchableCriteria (data: Record<string, unknown> | null | undefined): boolean {
+  if (data == null) return false;
+  const keys = Object.keys(data);
+  return keys.length > 0 && keys.every((k) => data[k] !== undefined);
 }
 
 const REQUIRED_METHODS: string[] = [
@@ -66,4 +81,4 @@ function validateSessions (instance: unknown): Sessions {
   return inst as unknown as Sessions;
 }
 
-export { validateSessions, REQUIRED_METHODS };
+export { validateSessions, matchableCriteria, REQUIRED_METHODS };
