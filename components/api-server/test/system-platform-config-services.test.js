@@ -20,7 +20,7 @@ const roles = require('business/src/admin/roles.ts');
 const sessions = require('business/src/admin/sessions.ts');
 const platformConfig = require('business/src/platformConfig/index.ts');
 const { memberAccessOptionsFromConfig } = require('cmc/src/handleMemberAccess.ts');
-const { injectTestConfigSnapshot } = require('test-helpers');
+const { injectTestConfigSnapshot, uniqueName } = require('test-helpers');
 
 /* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
 
@@ -168,7 +168,7 @@ describe('[PCSX] services settings in the platform store', function () {
   });
 
   async function session (role, mfaAt = Date.now()) {
-    const userId = 'pcsx' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16);
+    const userId = uniqueName('pcsx', 20);
     roleUsers.push(userId);
     await roles.grantRole(db, userId, { role, scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() - 1000 });
     const { token } = await sessions.createAdminSession(db, { userId, homeCore: coreId, mfaAt, now: Date.now(), ttlMs: 60 * MIN });
