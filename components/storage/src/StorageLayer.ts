@@ -58,8 +58,11 @@ class StorageLayer {
 
     this.engine = pluginLoader.getEngineFor('baseStorage');
 
-    const passwordResetRequestMaxAge = config.get('auth:passwordResetRequestMaxAge');
-    const sessionMaxAge = config.get('auth:sessionMaxAge');
+    // Read at each use, not now: the storages start before the platform
+    // configuration is loaded, and a value held in the platform store
+    // applies at once (a non-number reads as the engine's default).
+    const passwordResetRequestMaxAge = () => config.get('auth:passwordResetRequestMaxAge');
+    const sessionMaxAge = () => config.get('auth:sessionMaxAge');
 
     const engineModule = pluginLoader.getEngineModule(this.engine);
     await engineModule.initStorageLayer(this, connection, {

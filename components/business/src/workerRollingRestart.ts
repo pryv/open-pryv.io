@@ -50,7 +50,11 @@ export const RESTART_REPLY = 'core:restart-workers:reply';
 const DEFAULT_LISTEN_TIMEOUT_MS = 120_000;
 const DEFAULT_DRAIN_MS = 10_000;
 const DEFAULT_KILL_MS = 5_000;
-/** The kinds of workers replaced (the previews worker loads no platform configuration). */
+/**
+ * The kinds of workers replaced. The previews worker is not: the only
+ * platform store value it reads (`auth.sessionMaxAge`) is read at use, and it
+ * checks the store every platform.configPollSeconds.
+ */
 export const RESTARTED_KINDS: readonly string[] = Object.freeze(['api', 'hfs']);
 
 export interface WorkerLike {

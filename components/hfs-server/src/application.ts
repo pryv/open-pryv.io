@@ -60,9 +60,11 @@ class NoopTracer {
 async function createContext (config: ConfigLike) {
   const storages = require('storages');
   await storages.init(config);
-  // Platform-wide values held in the platform store, before any is read.
-  // Read at boot only here (`service.eventTypes`): no periodic check.
-  await require('business/src/platformConfig/boot.ts').runPlatformConfigBoot({ config, logger: getLogger('platform-config'), poll: false });
+  // Platform-wide values held in the platform store, before any is read, then
+  // checked every platform.configPollSeconds: `service.eventTypes` is read at
+  // boot only, but the session lifetime (`auth.sessionMaxAge`) is read at
+  // each use of a personal token here too.
+  await require('business/src/platformConfig/boot.ts').runPlatformConfigBoot({ config, logger: getLogger('platform-config') });
   const influx = storages.seriesConnection;
   if (!influx) {
     throw new Error('Series storage not available.');

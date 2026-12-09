@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 import type { Logger } from '@pryv/boiler';
 import type { SeriesConnection } from '../../../interfaces/seriesStorage/SeriesConnection.ts';
 import type { UserOrId } from '../../../interfaces/_shared/types.ts';
+import type { MaxAgeOption } from '../../../interfaces/_shared/maxAge.ts';
 const require = createRequire(import.meta.url);
 
 const { _internals } = require('./_internals.ts');
@@ -63,8 +64,9 @@ type AccountStoreOrphanCounts = {
   newestFieldTime: number | null;
 };
 type InitOptions = {
-  passwordResetRequestMaxAge?: number;
-  sessionMaxAge?: number;
+  /** Lifetimes (ms): a number, or a function read at each use. */
+  passwordResetRequestMaxAge?: MaxAgeOption;
+  sessionMaxAge?: MaxAgeOption;
   integrityAccesses?: unknown;
   tokenProtection?: unknown;
   [k: string]: unknown;

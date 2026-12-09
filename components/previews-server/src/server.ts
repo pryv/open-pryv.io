@@ -58,6 +58,10 @@ async function start () {
   const customAuthStepExt = loadCustomAuthStepFn(config.get('customExtensions'));
   const logger = getLogger('server');
   const storageLayer = await storage.getStorageLayer();
+  // Platform-wide values held in the platform store (the session lifetime,
+  // read at each use of a personal token), loaded before it serves and
+  // checked every platform.configPollSeconds.
+  await require('business/src/platformConfig/boot.ts').runPlatformConfigBoot({ config, logger: getLogger('platform-config') });
   const initContextMiddleware = middleware.initContext(storageLayer, customAuthStepExt && customAuthStepExt.fn);
   const loadAccessMiddleware = middleware.loadAccess(storageLayer);
   const { expressApp, routesDefined } = require('./expressApp.ts').default(await middleware.commonHeaders(), require('./middleware/errors.ts').default(logger), middleware.requestTrace(null, logger));
