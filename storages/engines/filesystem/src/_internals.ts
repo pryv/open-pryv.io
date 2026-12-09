@@ -16,6 +16,8 @@ import type { Logger, ConfigLike } from '@pryv/boiler';
 type UserLocalDirectoryLike = {
   ensureUserDirectory: (userId: string) => Promise<string>;
   ensureUserFile: (userId: string, fileName: string) => Promise<string>;
+  /** The erased-account check shared by every file engine (rejects `ErasedUserError`). */
+  refuseErasedAccount: (userId: string) => Promise<void>;
 };
 
 const registry: Record<string, unknown> = {};

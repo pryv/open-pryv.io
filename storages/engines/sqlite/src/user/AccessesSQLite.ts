@@ -69,8 +69,8 @@ const VERSIONED_ROWS_WHERE = 'head_id IS NOT NULL' +
 
 /** Written in the users base directory once the recompute below completed. */
 const INTEGRITY_WIRE_FORM_MARKER = 'accesses-integrity-wire-form.done';
-/** Storage item for this collection — the canonical stored shape (the
- *  previous local type was misnamed AccessItem; rows are the base's DbRow). */
+/** Storage item for this collection: the canonical stored shape (rows are
+ *  the base's DbRow). */
 type AccessItem = StoredAccess;
 type AccessUpdate = UpdateData & { modified?: number; integrity?: string | null };
 
@@ -78,10 +78,9 @@ type AccessUpdate = UpdateData & { modified?: number; integrity?: string | null 
  * Fail loudly, at the write site, if integrity is active but the access
  * about to be persisted carries no `integrity` value. Without this the
  * gap only surfaces one operation later, when a full-store integrity scan
- * reports "access has no integrity property" — far from the write that
- * produced it. With the integrity ref now a required constructor arg, the
- * remaining root cause this guards is a business-side `set()` that failed
- * to stamp.
+ * reports "access has no integrity property", far from the write that
+ * produced it. The integrity ref being a required constructor argument, the
+ * cause this guards is a business-side `set()` that failed to stamp.
  */
 function assertIntegritySet (access: AccessItem): void {
   if (access.integrity != null) return;
@@ -963,7 +962,7 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     // Batch-unset (statement 1) and the per-row recompute pass (statement 2)
     // run inside ONE better-sqlite3 transaction so a concurrent integrity scan
     // never sees a soft-deleted row while its hash is transiently absent.
-    // The tx body must be synchronous — hence the *Sync cores.
+    // The tx body must be synchronous, hence the *Sync cores.
     this._userDbAndWrite(userOrUserId, callback, (udb) => udb.db.transaction(() => {
       const res = this._updateManySync(udb, query, updateData);
       const res2 = this._findAndUpdateIfNeededSync(udb, { integrityBatchCode }, {}, updateIfNeeded);
@@ -972,6 +971,13 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     }).immediate());
   }
 
+  /**
+   * In-place update (no history version). Unlike `updateVersioned`, it does
+   * not check `name` / `type` / `deviceName` against the other live accesses
+   * (PostgreSQL's unique index would refuse a duplicate): renames go through
+   * `updateVersioned` (`accesses.update`); no caller of this method changes
+   * these fields.
+   */
   updateOne (userOrUserId: UserOrId, query: Record<string, unknown>, update: AccessUpdate, callback: Callback<AccessItem | null>): void {
     if (update.modified == null) return this.findOneAndUpdate(userOrUserId, query, update, callback);
     if (!this.integrityAccesses.isActive) return this.findOneAndUpdate(userOrUserId, query, clearingIntegrity(update), callback);
@@ -1004,19 +1010,56 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
    * modification stamps), both or none, only while it is at `serial` (null:
    * never updated). Answers the updated row, or null with nothing written:
    * the access is gone, or at another serial. One BEGIN IMMEDIATE
-   * transaction: the write lock is held from the read on.
+   * transaction: the write lock is held from the read on. An update that
+   * gives the access the name, type and device name of another live access
+   * is refused with the duplicate error of `insertOne`, nothing written. An
+   * update that leaves these three as they are is not checked: an access
+   * already sharing them with another (written before this check) can still
+   * be updated.
    */
   updateVersioned (userOrUserId: UserOrId, target: { id: string, serial: number | null }, update: AccessUpdate, callback: Callback<AccessItem | null>): void {
+    const nameKeyChanged = (before: AccessItem, after: AccessItem): boolean => (['name', 'type', 'deviceName'] as const)
+      .some((key) => (before[key] ?? null) !== (after[key] ?? null));
     this._userDbAndWrite(userOrUserId, callback, (udb) => udb.db.transaction(() => {
       const { sql: where, params } = this.buildWhere({ id: target.id, serial: target.serial, deleted: null, headId: null }, udb.userId);
       const row = udb.db.prepare<DbRow>(`SELECT * FROM ${this.tableName} ${where}`.trim()).get(...params);
       const head = row == null ? null : this.rowToItem(row, udb.userId);
       if (head == null) return null;
       this._insertOneSync(udb, historyRowOf(head, target.id));
-      return this.integrityAccesses.isActive
+      const updated = this.integrityAccesses.isActive
         ? this._updateWithIntegritySync(udb, { id: target.id }, update)
         : this._findOneAndUpdateSync(udb, { id: target.id }, clearingIntegrity(update));
+      // Thrown inside the transaction: the history row and the update roll back.
+      if (updated != null && nameKeyChanged(head, updated)) this._refuseDuplicateLiveSync(udb, updated, null);
+      return updated;
     }).immediate());
+  }
+
+  /**
+   * Throws the duplicate error PG's unique indexes would give when another
+   * live head access (not `item.id`) has the token (keyed hash `tokenHash`,
+   * when given) or the name, type and device name of `item`. Inside the
+   * caller's write transaction.
+   */
+  protected _refuseDuplicateLiveSync (udb: { db: SqliteDb, userId?: string | null }, item: Partial<AccessItem>, tokenHash: string | null): void {
+    const { sql: where, params } = this.buildWhere({ deleted: null, headId: null }, udb.userId);
+    const rows = udb.db.prepare<DbRow>(`SELECT * FROM ${this.tableName} ${where}`.trim()).all(...params);
+    for (const row of rows) {
+      const ex = Object.assign(JSON.parse(row.data || '{}'), { id: row.id }) as AccessItem & { tokenHash?: string };
+      if (ex.id === item.id) continue; // the row itself
+      const sameToken = ex.token != null ? ex.token === item.token : (ex.tokenHash != null && ex.tokenHash === tokenHash);
+      if (tokenHash != null && sameToken) {
+        throw duplicateIndexError(['token'], { token: '(hidden)' });
+      }
+      if (ex.name != null && ex.type != null &&
+          ex.name === item.name &&
+          ex.type === item.type &&
+          (ex.deviceName ?? null) === (item.deviceName ?? null)) {
+        throw duplicateIndexError(['name', 'type', 'deviceName'], {
+          name: item.name, type: item.type, deviceName: item.deviceName ?? null
+        });
+      }
+    }
   }
 
   async findHistory (userOrUserId: UserOrId, baseId: string): Promise<AccessItem[]> {
@@ -1114,6 +1157,55 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
   }
 
   /**
+   * Each live head row is checked as `insertOne` checks it (token, then name,
+   * type and device name), against what is stored and the rows imported
+   * before it, as PostgreSQL's unique indexes do for its batch insert. The
+   * stored live rows are read once, into maps of their unique keys, which
+   * each imported row then joins: linear in the rows (not a read of every
+   * stored row per imported one), and the insert statement prepared once.
+   */
+  protected _importAllSync (udb: UserDbHandle, items: Array<Partial<AccessItem>>): void {
+    // Unique key -> id of the live head row holding it.
+    const tokens = new Map<string, string>();
+    const tokenHashes = new Map<string, string>();
+    const names = new Map<string, string>();
+    const nameKey = (a: Partial<AccessItem>): string | null =>
+      a.name != null && a.type != null ? JSON.stringify([a.name, a.type, a.deviceName ?? null]) : null;
+    const { sql: where, params } = this.buildWhere({ deleted: null, headId: null }, udb.userId);
+    for (const row of udb.db.prepare<DbRow>(`SELECT id, data FROM ${this.tableName} ${where}`.trim()).all(...params)) {
+      const ex = JSON.parse(row.data || '{}') as AccessItem & { tokenHash?: string };
+      // As `_refuseDuplicateLiveSync`: the clear token when stored, else its keyed hash.
+      if (ex.token != null) tokens.set(ex.token, row.id);
+      else if (ex.tokenHash != null) tokenHashes.set(ex.tokenHash, row.id);
+      const key = nameKey(ex);
+      if (key != null) names.set(key, row.id);
+    }
+    for (const item of items) {
+      const prepared = this.applyDefaults(item);
+      if (prepared.headId != null || prepared.deleted != null) continue;
+      const id = prepared.id as string;
+      if (prepared.token != null) {
+        const hash = this.tokenProtection.hashAccessToken(udb.userId as string, prepared.token);
+        const holder = tokens.get(prepared.token) ?? tokenHashes.get(hash);
+        if (holder != null && holder !== id) throw duplicateIndexError(['token'], { token: '(hidden)' });
+        tokens.set(prepared.token, id);
+        tokenHashes.set(hash, id);
+      }
+      const key = nameKey(prepared);
+      if (key != null) {
+        const holder = names.get(key);
+        if (holder != null && holder !== id) {
+          throw duplicateIndexError(['name', 'type', 'deviceName'], {
+            name: prepared.name, type: prepared.type, deviceName: prepared.deviceName ?? null
+          });
+        }
+        names.set(key, id);
+      }
+    }
+    super._importAllSync(udb, items);
+  }
+
+  /**
    * A restore: a backup taken before deleted accesses dropped their token
    * still carries it on deletion records and their history rows; it goes
    * after the import, as at deletion.
@@ -1130,8 +1222,8 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
 
   /**
    * Override `insertOne` to enforce the same uniqueness invariants the PG
-   * engine gets from UNIQUE INDEX `idx_access_token` + `idx_access_name_type_deviceName`
-   * (both `WHERE deleted IS NULL`). SQLite stores access fields inside a
+   * engine gets from UNIQUE INDEX `idx_access_token_hash` + `idx_access_name_type_deviceName`
+   * (both `WHERE deleted IS NULL AND head_id IS NULL`). SQLite stores access fields inside a
    * JSON `data` TEXT column, so we can't lean on a SQLite-side UNIQUE
    * constraint; check at the JS layer before INSERT and throw an error
    * shaped like PG's so api-server's `err.isDuplicateIndex('token')` /
@@ -1140,8 +1232,8 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
   insertOne (userOrUserId: UserOrId, item: Partial<AccessItem>, callback: Callback<AccessItem | null>): void {
     const userId = this.getUserIdFromUserOrUserId(userOrUserId);
     const prepared = this.applyDefaults(Object.assign({ deleted: null }, item));
-    // Versioned snapshots (headId != null) bypass the uniqueness check —
-    // PG's `idx_access_token` predicate is `WHERE deleted IS NULL AND
+    // Versioned snapshots (headId != null) bypass the uniqueness check:
+    // PG's unique indexes have the predicate `WHERE deleted IS NULL AND
     // head_id IS NULL`, so multiple snapshots sharing token/name with a
     // live head are allowed there too.
     if (prepared.headId != null) {
@@ -1157,24 +1249,7 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     // Compared on the stored form: the keyed hash of the token, no envelope opened.
     const preparedHash = prepared.token != null ? this.tokenProtection.hashAccessToken(userId, prepared.token) : null;
     this._userDbAndWrite(userId, duplicateAwareCallback, (udb) => udb.db.transaction(() => {
-      const { sql: where, params } = this.buildWhere({ deleted: null, headId: null }, userId);
-      const rows = udb.db.prepare<DbRow>(`SELECT * FROM ${this.tableName} ${where}`.trim()).all(...params);
-      for (const row of rows) {
-        const ex = Object.assign(JSON.parse(row.data || '{}'), { id: row.id }) as AccessItem & { tokenHash?: string };
-        if (ex.id === prepared.id) continue; // same row (should not happen, defensive)
-        const sameToken = ex.token != null ? ex.token === prepared.token : (ex.tokenHash != null && ex.tokenHash === preparedHash);
-        if (preparedHash != null && sameToken) {
-          throw duplicateIndexError(['token'], { token: '(hidden)' });
-        }
-        if (ex.name != null && ex.type != null &&
-            ex.name === prepared.name &&
-            ex.type === prepared.type &&
-            (ex.deviceName ?? null) === (prepared.deviceName ?? null)) {
-          throw duplicateIndexError(['name', 'type', 'deviceName'], {
-            name: prepared.name, type: prepared.type, deviceName: prepared.deviceName ?? null
-          });
-        }
-      }
+      this._refuseDuplicateLiveSync(udb, prepared, preparedHash);
       return this._insertOneSync(udb, prepared);
     }).immediate());
   }
@@ -1390,7 +1465,7 @@ function removeTokenMarker (): void {
  * protected, deleted accesses and the history rows of deleted accesses drop
  * their token. Refused when the marker or a database is under another key. A
  * database the walk misses is converted at its first use (`onUserDbReady`),
- * tokens and `integrity` only: the token of a deleted access is left until
+ * tokens, `integrity` and peer endpoints only: the token of a deleted access is left until
  * the next walk (`bin/hfs-author-scrub.js`, run before the first start, still
  * maps it). Returns null when skipped (marker of this walk for this key).
  */

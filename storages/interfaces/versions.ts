@@ -15,12 +15,12 @@
  */
 
 const INTERFACE_VERSIONS: Readonly<Record<string, number>> = Object.freeze({
-  baseStorage: 3,
+  baseStorage: 4,
   dataStore: 1,
   platformStorage: 3,
-  seriesStorage: 1,
-  fileStorage: 1,
-  auditStorage: 1,
+  seriesStorage: 2,
+  fileStorage: 2,
+  auditStorage: 2,
   managedStorage: 1
 });
 

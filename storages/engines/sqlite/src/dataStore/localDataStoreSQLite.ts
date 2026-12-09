@@ -29,13 +29,12 @@ interface DataStoreInstance { settings: unknown }
 type StorageInfos = { streams: { count: number }, events: { count: number }, files: { sizeKb: number } };
 
 /**
- * Pass-through transaction. SQLite per-user files serialize their own writes
- * via concurrentSafeWrite; the per-call transaction primitive PG uses
- * (LocalTransactionPG) doesn't translate cleanly to per-user-file SQLite.
- * A caller of `exec(callback)` chains a few writes within a single dataStore
- * call; per-call SQLite concurrent-safety subsumes that. The callback must
- * still run, or its side-effects never happen. If true ACID-multi-statement
- * is needed later, LocalTransactionSQLite can be hooked in here.
+ * Pass-through transaction. Each write of a per-user file is atomic on its
+ * own (a busy file is retried by concurrentSafeWrite); the per-call
+ * transaction primitive PG uses (LocalTransactionPG) doesn't translate cleanly
+ * to per-user-file SQLite. The writes a caller chains in `exec(callback)` run
+ * one after the other with no rollback: a failure midway leaves the earlier
+ * ones written. The callback must still run, or its side-effects never happen.
  */
 class NoopTransactionSQLite {
   transactionSession: unknown = null;

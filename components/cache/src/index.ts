@@ -36,7 +36,7 @@ const NOT_FOLLOWED = -1;
 // long a worker that missed an invalidation message can serve stale data.
 let maxAgeMs = DEFAULT_MAX_AGE_SECONDS * 1000;
 // Invariant: isSynchroActive === true implies synchro != null (both set
-// together in loadConfiguration) — the `synchro!` uses below rely on it.
+// together in loadConfiguration): the `synchro!` uses below rely on it.
 let synchro: SynchroModule | null = null;
 let isActive = false;
 let isSynchroActive = false;
@@ -175,9 +175,9 @@ function isCanonicalUsername (username: string): boolean {
   return (userIdForUsername.get(username) as UserNameEntry | undefined)?.primary === true;
 }
 /**
- * Busts a name (username or alias). The message is always sent, with the
- * userId when this process knows it, so processes holding only the other
- * half of the mapping still clear it.
+ * Busts a name (username or alias). When notifying, the message is sent even
+ * when this process does not know the name, with the userId when it does, so
+ * processes holding only the other half of the mapping still clear it.
  */
 function unsetUser (username: string, notifyOtherProcesses = true) {
   if (!isActive) { return; }
@@ -224,7 +224,7 @@ function dropUserLocal (userId: string) {
 }
 // --------------- Streams ---------------//
 // Per-(user, store) "streams unset epoch": the same set-after-unset fence as the
-// access-logic epoch above, for the streams cache. A producer captures the epoch
+// access-logic epoch below, for the streams cache. A producer captures the epoch
 // on a cache miss before its storage read and passes it back to setStreams, which
 // skips re-inserting a now-stale stream tree if an invalidation (local unset or a
 // cross-process synchro bust) moved it meanwhile. Monotonic counter, same ABA-safe
@@ -364,7 +364,7 @@ function unsetAccessLogic (userId: string, accessLogic: { id: string; token?: st
   // semantic and must fence an in-flight read even when nothing is cached here
   // (entry evicted, or never cached in this worker).
   _bumpAccessLogicEpoch(userId);
-  // notify others to unsed
+  // notify others to unset
   if (notifyOtherProcesses && isSynchroActive) { synchro!.unsetAccessLogic(userId, accessLogic); }
   // perform unset
   const accessLogics = getAccessLogicsOfUser(userId);
@@ -431,25 +431,25 @@ const cache = {
   unsetAccessLogic,
   setAccessLogic,
   loadConfiguration,
-  isActive,
+  /** Whether caching is on, as last read by `loadConfiguration` (false until it ran). */
+  get isActive (): boolean { return isActive; },
   NS
 };
 /**
  * Awaits boiler's full config then activates the cache + wires the
  * cluster-wide synchro. Runs as a fire-and-forget at module-bottom so
  * every consumer of `require('cache')` sees the same eventually-active
- * instance — and crucially, sees the SAME view across the api-server
- * forked-child + mocha-parent processes (they both await the full config
- * before flipping `isActive`, instead of capturing a partial snapshot at
- * module-load like the legacy `getConfigUnsafe(true)` pattern did).
+ * instance, and sees the SAME view across the api-server forked-child and
+ * mocha-parent processes (they both await the full config before flipping
+ * `isActive`, instead of capturing a partial snapshot at module load).
  *
  * Cache ops short-circuit on `!isActive`, so the brief async window
- * between module-load and `loadConfiguration` resolving is safe — it
- * just no-ops, matching what partial-config used to do.
+ * between module load and `loadConfiguration` resolving is safe: they
+ * just no-op.
  *
- * Consumers that want to reload after mutating config (test helpers
- * calling `cache.clear()`) get the reload async too; the returned
- * promise can be awaited if a test needs the post-reload state.
+ * `cache.clear()` (used by test helpers after mutating config) also reloads
+ * asynchronously but does not return the promise: a test that needs the
+ * post-reload state awaits `cache.loadConfiguration()` itself.
  */
 async function loadConfiguration () {
   const config = await getConfig();

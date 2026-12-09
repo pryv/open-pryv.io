@@ -10,6 +10,19 @@ const require = createRequire(import.meta.url);
 const helpers = require('../../../test/helpers');
 const { DatabasePG } = require('../src/DatabasePG.ts');
 const { PGSeriesConnection } = require('../src/pg_connection.ts');
+const seriesConformanceTests = require('storages/interfaces/seriesStorage/conformance/SeriesConnection.test.js').default;
+
+describe('[PGSC] SeriesConnection conformance (PostgreSQL)', function () {
+  let conn;
+  before(async function () {
+    if (process.env.STORAGE_ENGINE !== 'postgresql') return this.skip();
+    await helpers.dependencies.init();
+    const db = new DatabasePG(helpers.state.config);
+    await db.waitForConnection();
+    conn = new PGSeriesConnection(db);
+  });
+  seriesConformanceTests(() => conn, (prefix) => prefix + Date.now() + Math.random().toString(36).slice(2, 8));
+});
 
 describe('[PGSR] PostgreSQL series', function () {
   let conn;
@@ -69,6 +82,20 @@ describe('[PGSR] PostgreSQL series', function () {
     assert.strictEqual(result.rows.length, 1);
     const fields = result.rows[0].fields;
     assert.strictEqual(fields.value, 999); // updated, not duplicated
+  });
+
+  it('[SRDUP] writePoints with a repeated measurement and time keeps the last point', async function () {
+    const points = [
+      { measurement: eventId, fields: { value: 1 }, timestamp: 1000005 },
+      { measurement: eventId, fields: { value: 2 }, timestamp: 1000006 },
+      { measurement: eventId, fields: { value: 3 }, timestamp: 1000005 }
+    ];
+    await conn.writePoints(points, { database: userId });
+
+    const result = await conn.db.query(
+      `SELECT point_time, fields FROM series_data WHERE user_id = '${userId}' AND event_id = '${eventId}' AND point_time IN (1000005, 1000006) ORDER BY point_time`
+    );
+    assert.deepStrictEqual(result.rows.map((r) => [Number(r.point_time), r.fields.value]), [[1000005, 3], [1000006, 2]]);
   });
 
   it('[SR04] should read back via InfluxQL-like query', async function () {

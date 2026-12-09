@@ -58,3 +58,64 @@ describe('[S3KS] S3 attachment keys from ids', function () {
     assert.strictEqual(sent[1].input.Prefix, 'prefix/user1/evt1/');
   });
 });
+
+// The erased-account check every file engine runs, here with a stub: a save
+// for an account it refuses sends nothing to the store.
+describe('[S3ER] S3 attachments of an erased account', function () {
+  const { _internals } = require('../src/_internals.ts');
+  let files, sent, previous;
+
+  beforeEach(function () {
+    const { EventS3Files } = require('../src/EventS3Files.ts');
+    files = new EventS3Files();
+    files.bucket = 'test-bucket';
+    files.keyPrefix = 'prefix/';
+    sent = [];
+    files.client = {
+      config: {},
+      async send (command) {
+        sent.push(command);
+        return {};
+      }
+    };
+    previous = _internals.userLocalDirectory;
+    _internals.set('userLocalDirectory', {
+      async refuseErasedAccount (userId) {
+        if (userId === 'erased-user') throw Object.assign(new Error('user directory erased: ' + userId), { name: 'ErasedUserError', code: 'USER_ERASED' });
+      }
+    });
+  });
+
+  afterEach(function () {
+    _internals.set('userLocalDirectory', previous);
+  });
+
+  it('[S3ER1] a save for an erased account is refused before any request', async function () {
+    await assert.rejects(() => files.saveAttachmentFromStream(Readable.from(['x']), 'erased-user', 'evt1', 'file1'),
+      (err) => err.code === 'USER_ERASED');
+    assert.deepStrictEqual(sent, []);
+  });
+
+  it('[S3ER2] a save whose account is erased while it uploads is refused once stored, and its object deleted', async function () {
+    let calls = 0;
+    _internals.set('userLocalDirectory', {
+      async refuseErasedAccount (userId) {
+        calls++;
+        if (calls > 1) throw Object.assign(new Error('user directory erased: ' + userId), { name: 'ErasedUserError', code: 'USER_ERASED' });
+      }
+    });
+    // The upload itself, as the store would take it.
+    files.putObject = async (key, body) => {
+      for await (const piece of body) assert.ok(piece != null);
+      sent.push({ constructor: { name: 'Upload' }, input: { Key: key } });
+    };
+    await assert.rejects(() => files.saveAttachmentFromStream(Readable.from([Buffer.from('late upload')]), 'user1', 'evt1', 'file1'),
+      (err) => err.code === 'USER_ERASED');
+    assert.strictEqual(calls, 2, 'checked before and after the upload');
+    const names = sent.map((c) => c.constructor.name);
+    assert.deepStrictEqual(names, ['Upload', 'DeleteObjectCommand']);
+    const last = sent[sent.length - 1];
+    assert.strictEqual(last.constructor.name, 'DeleteObjectCommand', 'then deleted: ' + names.join(', '));
+    assert.strictEqual(last.input.Key, 'prefix/user1/evt1/file1');
+  });
+});

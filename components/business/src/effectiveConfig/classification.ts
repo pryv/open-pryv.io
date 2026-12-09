@@ -79,6 +79,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['storages.engines.rqlite.readWaitMs', P, c],
   ['storages.engines.rqlite.localReadFreshnessMs', P, c],
   ['storages.engines.rqlite.logFile', P, c],
+  ['storages.engines.rqlite.bootstrapCluster', P, c],
   ['storages.engines.rqlite.tls.**', P, c],
   // The same credentials on every core; `enforce` differs between cores during a rollout.
   ['storages.engines.rqlite.auth.password', S, p],
@@ -406,6 +407,7 @@ const NAME_EXCEPTION_TABLE: string[] = [
   'oauth.signingKeys.*.privateKeyFile',
   'storages.engines.rqlite.auth.username',
   'storages.engines.rqlite.auth.enforce',
+  'storages.engines.rqlite.bootstrapCluster',
   'cluster.tokens.path',
   'webhooks.allowedPrivateHosts',
   'cmc.allowedPrivateHosts',

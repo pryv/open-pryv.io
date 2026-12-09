@@ -49,7 +49,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // Synthetic rows of the route and tool tests: erased "in 2096", after any
 // row a real erasure of the test run writes.
 const FUTURE = 4e12;
-const STEPS_BEFORE_LEDGER = ['runTeardownSteps', 'recordAccountDeleted', 'deleteUserFiles', 'deleteHFData', 'deleteAttachments', 'deleteAuditDataStorage', 'deleteUser', 'deleteAuditDataStorageAgain', 'deleteAuditData', 'retainManagedData', 'dropHFDataAgain'];
+const STEPS_BEFORE_LEDGER = ['runTeardownSteps', 'recordAccountDeleted', 'deleteUserFiles', 'deleteHFData', 'deleteAttachments', 'deleteAuditDataStorage', 'deleteUser', 'deleteAuditDataStorageAgain', 'deleteAuditData', 'deleteAttachmentsAgain', 'retainManagedData', 'dropHFDataAgain'];
 
 function runCli (cli, args) {
   const env = { ...process.env, ...childStorageEngineEnv() };
@@ -114,8 +114,9 @@ describe('[ERLG] erasure ledger', function () {
     for (const f of fixtures) await f.clean();
   });
 
+  /** A username never used before: the prefix and the end of a cuid (its start is a timestamp and a slow counter, which repeat within a millisecond). */
   function freshName (prefix) {
-    return (prefix + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 22);
+    return prefix + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-(22 - prefix.length));
   }
 
   /** An account with one stream holding one event. */

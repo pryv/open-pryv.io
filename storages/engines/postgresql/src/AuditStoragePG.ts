@@ -40,8 +40,9 @@ class AuditStoragePG {
   userDBsCache: UserDbsLRU;
   db: DbLike;
   /**
-   * Pool for STREAMED reads only, which hold a connection for the whole
-   * response. Separate from `db` so a slow reader can never queue an audit
+   * Pool for the long reads only: STREAMED reads, which hold a connection for
+   * the whole response, and the summary's grouped counts. Separate from `db`
+   * so a slow reader can never queue an audit
    * write behind it. Falls back to `db` when a caller builds this storage with
    * one pool (tests, and any embedder that predates the split).
    */

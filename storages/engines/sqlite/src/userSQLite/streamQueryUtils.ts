@@ -132,11 +132,12 @@ function _setSetFrom (n: number): number {
   return previous;
 }
 
-/**
- * Get stream queries for SQLite.
- */
 type StreamAndItem = { any?: string[]; not?: string[] };
 type AndBlock = string | StreamAndItem[];
+/**
+ * The full-text (FTS5 `MATCH`) expression of a stream query: each id a
+ * quoted phrase. Null when the query matches every event.
+ */
 function toSQLiteQuery (streamQuery: AndBlock[] | null): string | null {
   if (streamQuery == null) return null;
 
@@ -183,8 +184,7 @@ function toSQLiteQuery (streamQuery: AndBlock[] | null): string | null {
     }
 
     const res = anys.join(' AND ') + nots.join('');
-    // Every event carries the tag: no filter. (This compared against the
-    // unquoted tag and never matched, so `*` was a full-text match on every row.)
+    // Every event carries the tag: no filter.
     if (res === '"' + ALL_EVENTS_TAG + '"') return null;
     return res;
   }

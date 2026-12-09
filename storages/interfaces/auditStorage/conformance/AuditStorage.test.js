@@ -706,6 +706,56 @@ export default function conformanceTests (getStorage, getUserId, cleanupFn, engi
         });
       });
 
+      // The answers the contract pins (UserAuditDatabase.ts): the same on
+      // every engine.
+      describe('[AUDP] answers pinned by the contract', () => {
+        let pinUserId, pinDb;
+        const rec = (id, extra = {}) => ({ id, streamIds: ['access-p', 'action-p'], type: 'test/test', time: 1000, created: 1000, createdBy: 'test', modified: 1000, modifiedBy: 'test', ...extra });
+
+        before(async () => {
+          pinUserId = getUserId() + '-pin';
+          pinDb = await storage.forUser(pinUserId);
+          await pinDb.createEvent(rec('audp-head'));
+          await pinDb.createEvent(rec('audp-version', { headId: 'audp-head', modified: 999 }));
+          await pinDb.createEvent(rec('audp-gone', { deleted: 1500 }));
+        });
+
+        after(async () => {
+          if (cleanupFn) await cleanupFn(pinUserId);
+        });
+
+        it('[AUDP1] countEvents() counts every row: history versions and deleted rows included', async () => {
+          assert.strictEqual(await pinDb.countEvents(), 3);
+        });
+
+        it('[AUDP2] getOneEvent() answers the head row, never a history version', async () => {
+          assert.strictEqual((await pinDb.getOneEvent('audp-head')).id, 'audp-head');
+          assert.strictEqual(await pinDb.getOneEvent('audp-version'), null);
+          assert.strictEqual(await pinDb.getOneEvent('audp-none'), null);
+        });
+
+        it('[AUDP3] updateEvent() of an id no row has: null, nothing written', async () => {
+          assert.strictEqual(await pinDb.updateEvent('audp-none', rec('audp-none', { type: 'test/other' })), null);
+          assert.strictEqual(await pinDb.countEvents(), 3);
+          const updated = await pinDb.updateEvent('audp-head', rec('audp-head', { type: 'test/other' }));
+          assert.strictEqual(updated.type, 'test/other');
+        });
+
+        it('[AUDP4] deleteEvents() answers how many rows went, `{ changes }`, a stream query included', async () => {
+          await pinDb.createEvent(rec('audp-del-1', { streamIds: ['access-d', 'action-p'] }));
+          await pinDb.createEvent(rec('audp-del-2', { streamIds: ['access-d', 'action-p'] }));
+          const byStream = await pinDb.deleteEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['access-d'] }]] }] });
+          assert.deepStrictEqual(byStream, { changes: 2 });
+          const none = await pinDb.deleteEvents({ query: [{ type: 'equal', content: { field: 'id', value: 'audp-none' } }] });
+          assert.deepStrictEqual(none, { changes: 0 });
+        });
+
+        it('[AUDP5] a stream query item holding both `any` and `not` is refused with an error', async () => {
+          const query = [{ type: 'streamsQuery', content: [[{ any: ['access-p'], not: ['action-p'] }]] }];
+          await assert.rejects(async () => await pinDb.getEvents({ query }), /exactly one non-empty any or not/);
+        });
+      });
+
       it('[SQ16] deleteUser() must remove the user database', async () => {
         const deleteUserId = getUserId() + '-del';
         const delDb = await storage.forUser(deleteUserId);

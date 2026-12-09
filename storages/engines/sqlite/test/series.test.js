@@ -14,6 +14,17 @@ const cuid = require('cuid');
 const helpers = require('../../../test/helpers');
 const { SeriesConnectionSQLite } = require('../src/seriesStorage/SeriesConnectionSQLite.ts');
 const { validateSeriesConnection } = require('storages/interfaces/seriesStorage/SeriesConnection.ts');
+const seriesConformanceTests = require('storages/interfaces/seriesStorage/conformance/SeriesConnection.test.js').default;
+
+describe('[SQSC] SeriesConnection conformance (SQLite)', function () {
+  let conn;
+  before(async function () {
+    if (process.env.STORAGE_ENGINE !== 'sqlite') return this.skip();
+    await helpers.dependencies.init();
+    conn = new SeriesConnectionSQLite();
+  });
+  seriesConformanceTests(() => conn, (prefix) => prefix + cuid.slug());
+});
 
 describe('[SQSR] SQLite series', function () {
   let conn;

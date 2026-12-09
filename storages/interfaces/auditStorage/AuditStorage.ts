@@ -6,13 +6,11 @@
  */
 
 /**
- * AuditStorage interface — contract for the LRU-cached audit storage manager.
- * Manages per-user audit databases.
+ * AuditStorage interface: contract for the audit storage manager, which
+ * hands out per-user audit databases (kept in an LRU cache by the engines).
  *
- * Type definitions for AuditStorage live alongside the runtime contract; both
- * are erased at runtime by Node 24's strip-types. CJS module.exports is kept
- * verbatim so consumers (`const { validateAuditStorage } = require(...)`)
- * work unchanged.
+ * The type definitions sit next to the runtime contract (`REQUIRED_METHODS`,
+ * `validateAuditStorage`); consumers load this module with `require(...)`.
  */
 
 import type { UserAuditDatabase } from './UserAuditDatabase.js';

@@ -80,10 +80,10 @@ type DerivedField = {
  *   - event.type = stream's configured type
  *
  * Platform coordination for indexed/unique fields is handled by callers
- * (account.js updateDataOnPlatform, repository.insertOne, etc.).
+ * (account.ts updateDataOnPlatform, repository.insertOne, etc.).
  *
  * @param fieldStreamMap - fieldName → stream config
- *   (only leaf streams that represent actual fields, not parent containers)
+ *   (only streams that represent actual fields, not parent containers)
  * @param getStorage - returns userAccountStorage (async)
  * @param derivedFields - derived field name → definition. Derived events are
  *   returned by `get` only when the query sets `includeDerived` (internal
@@ -169,6 +169,8 @@ function create (fieldStreamMap: Map<string, StreamConfig>, getStorage: () => Pr
       for (const [fieldName, field] of Object.entries(fields)) {
         const streamConfig = fieldStreamMap.get(fieldName);
         if (!streamConfig) continue;
+        // A cleared field (its value set to null) has no event, as for `getOne`.
+        if (field.value == null) continue;
         events.push(fieldToEvent(fieldName, field.value, streamConfig, field.time, field.createdBy, field.firstTime));
       }
       if (query?.includeDerived === true) {
@@ -198,7 +200,7 @@ function create (fieldStreamMap: Map<string, StreamConfig>, getStorage: () => Pr
       const streamConfig = fieldStreamMap.get(fieldName);
       if (!streamConfig) return []; // (a derived event has no history)
       const history = await storage.getAccountFieldHistory(userId, fieldName);
-      // Skip the first entry (current value) — history should only contain previous versions
+      // Skip the first entry (current value; the history is newest first): history only holds previous versions
       const previousVersions = history.slice(1);
       return previousVersions.map((entry) => ({
         id: fieldName,
@@ -223,7 +225,7 @@ function create (fieldStreamMap: Map<string, StreamConfig>, getStorage: () => Pr
       if (!streamConfig) {
         throw ds.errors.invalidRequestStructure(`Unknown account field: ${fieldName}`);
       }
-      // Editability is enforced at the API layer (events.js, account.js).
+      // Editability is enforced at the API layer (events.ts, account.ts).
       // Internal system operations need to create non-editable field events.
       const storage = await getStorage();
       const time = eventData.time || timestamp.now();
@@ -237,7 +239,7 @@ function create (fieldStreamMap: Map<string, StreamConfig>, getStorage: () => Pr
       refuseDerived(fieldName);
       const streamConfig = fieldStreamMap.get(fieldName);
       if (!streamConfig) return false;
-      // Editability is enforced at the API layer (events.js, account.js).
+      // Editability is enforced at the API layer (events.ts, account.ts).
       // Internal system operations (e.g. storageUsed computation) need to
       // update non-editable fields, so no guard here.
       const storage = await getStorage();
@@ -248,8 +250,9 @@ function create (fieldStreamMap: Map<string, StreamConfig>, getStorage: () => Pr
     },
 
     async delete (_userId: string, eventId: string): Promise<never> {
-      // Account events represent current field values — deletion is blocked.
-      // To clear a field, use update with content = null.
+      // Account events represent current field values: deletion is blocked.
+      // To clear a field, use update with content = null (the field then has
+      // no event in `get` nor `getOne`; its history keeps the earlier values).
       throw ds.errors.unsupportedOperation(
         'Account events cannot be deleted. Use update to change the value.',
         { eventId }
@@ -309,7 +312,8 @@ function typeRequested (type: string, requested: string[]): boolean {
 }
 
 /**
- * Filter events by query (streams, types, state).
+ * Filter events by query (state, streams, types, running, time bounds,
+ * modifiedSince, content conditions).
  *
  * Handles the normalized stream query format from Mall:
  *   query.streams = [ group1, group2, ... ]
@@ -320,7 +324,7 @@ function typeRequested (type: string, requested: string[]): boolean {
 function filterByQuery (events: EventLike[], query: EventQuery | null | undefined): EventLike[] {
   if (!query) return events;
 
-  // Account events are never trashed — return empty for 'trashed' state
+  // Account events are never trashed: return empty for 'trashed' state
   if (query.state === 'trashed') {
     return [];
   }
@@ -355,7 +359,7 @@ function filterByQuery (events: EventLike[], query: EventQuery | null | undefine
 
   if (query.content != null || query.clientData != null) {
     const conditions = [...(query.content ?? []), ...(query.clientData ?? [])];
-    // Account events carry no clientData — the matcher treats it as absent.
+    // Account events carry no clientData: the matcher treats it as absent.
     events = events.filter((e) => matchesConditions({ content: e.content }, conditions));
   }
 

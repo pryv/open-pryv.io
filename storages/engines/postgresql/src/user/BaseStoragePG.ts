@@ -12,7 +12,7 @@ import type { JsonGuard, JsonSet } from '../../../../interfaces/_shared/jsonPath
 const require = createRequire(import.meta.url);
 
 const { DatabasePG } = require('../DatabasePG.ts');
-const { splitUpdatePath } = require('../../../../interfaces/_shared/updatePath.ts');
+const { splitUpdatePath, assertKnownUpdateOperators } = require('../../../../interfaces/_shared/updatePath.ts');
 const { assertCompareAndSet } = require('../../../../interfaces/_shared/jsonPath.ts');
 const { checkedColumn } = require('../columnNames.ts');
 
@@ -60,9 +60,9 @@ const DEFAULT_COLUMN_MAP: Record<string, string> = {
 };
 
 /**
- * Columns where null is meaningful and should be preserved in the API response.
- * In MongoDB, unset fields are absent from documents. In PG, all columns exist
- * with null defaults. We only preserve null for these API-facing nullable fields.
+ * Columns where null is meaningful and kept on the item (API-facing nullable
+ * fields). Every PG column exists with a null default, so on any other column
+ * null means "not set" and the property is left out of the item.
  */
 const NULLABLE_COLUMNS = new Set([
   'trashed', 'parent_id', 'description', 'end_time',
@@ -78,9 +78,9 @@ const DEFAULT_JSONB_COLUMNS = new Set([
 ]);
 
 /**
- * Base class for PostgreSQL user-scoped storage.
- * Provides the same callback-based API as BaseStorage (MongoDB) so that
- * StorageLayer consumers see a uniform interface.
+ * Base class for PostgreSQL user-scoped storage: the callback-based
+ * `UserStorage` contract (interfaces/baseStorage/UserStorage.ts), the same one
+ * the SQLite engine implements, so StorageLayer consumers see one interface.
  *
  * Generic over the stored item shape `T`, mirroring the
  * `UserStorage<T>` contract: collection subclasses bind `T` (e.g.
@@ -90,19 +90,19 @@ const DEFAULT_JSONB_COLUMNS = new Set([
  * results genuinely are `T`.
  *
  * Subclasses must set:
- *   this.tableName      — PG table name
- *   this.columnMap      — (optional) additional camelCase→snake_case overrides
- *   this.jsonbColumns   — (optional) additional Set of snake_case JSONB column names
- *   this.idField        — (optional) if the public 'id' maps to a different column (e.g. 'stream_id')
- *   this.defaultSort    — (optional) default ORDER BY clause
- *   this.hasDeletedCol  — (optional, default true) whether table has a `deleted` column
- *   this.hasHeadIdCol   — (optional, default false) whether table has a `head_id` column
+ *   this.tableName:     PG table name
+ *   this.columnMap:     (optional) additional camelCase→snake_case overrides
+ *   this.jsonbColumns:  (optional) additional Set of snake_case JSONB column names
+ *   this.idField:       (optional) if the public 'id' maps to a different column (e.g. 'stream_id')
+ *   this.defaultSort:   (optional) default ORDER BY clause
+ *   this.hasDeletedCol: (optional, default true) whether table has a `deleted` column
+ *   this.hasHeadIdCol:  (optional, default false) whether table has a `head_id` column
  *
  * Transaction support: the write/read helpers used inside a transaction come in
  * `_<method>On(queryable, …)` variants that take the query-executor explicitly.
  * The public method delegates with `this.db` (the pool); a subclass running a
  * multi-statement operation inside `DatabasePG.withTransaction` MUST call the
- * `_<method>On` variants with the transaction client instead — a statement
+ * `_<method>On` variants with the transaction client instead: a statement
  * issued via `this.db` (the pool) inside a transaction runs on a different
  * connection, escaping the transaction AND self-deadlocking on its row lock.
  */
@@ -221,7 +221,7 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
       if (val === null) {
         conditions.push(`${col} IS NULL`);
       } else if (typeof val === 'object' && val !== null && !Array.isArray(val)) {
-        // MongoDB-style operators
+        // Operator conditions ($eq, $gt, $gte, $lt, $lte, $ne, $in, $type)
         const op = val as QueryOp;
         if (op.$eq !== undefined) {
           if (op.$eq === null) {
@@ -261,7 +261,10 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
             idx++;
           }
         }
-        if (op.$in !== undefined) {
+        if (op.$in !== undefined && op.$in.length === 0) {
+          // `IN ()` is a syntax error here: an empty list matches nothing.
+          conditions.push('FALSE');
+        } else if (op.$in !== undefined) {
           const placeholders = op.$in.map(() => `$${idx++}`);
           conditions.push(`${col} IN (${placeholders.join(', ')})`);
           params.push(...op.$in);
@@ -589,6 +592,7 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
   }
 
   _buildUpdateClauses (updatedData: UpdateData, startIdx: number): { setClauses: string[], unsetClauses: string[], incClauses: string[], params: unknown[], nextIdx: number } {
+    assertKnownUpdateOperators(updatedData);
     const input: UpdateData = Object.assign({}, updatedData);
     const setClauses: string[] = [];
     const unsetClauses: string[] = [];
@@ -596,7 +600,7 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
     const params: unknown[] = [];
     let idx = startIdx;
 
-    // Extract MongoDB operators
+    // Extract the update operators
     const $set: Record<string, unknown> = input.$set || {};
     delete input.$set;
     const $unset: Record<string, unknown> = input.$unset || {};
@@ -607,7 +611,6 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
     delete input.$min;
     const $max: Record<string, unknown> = input.$max || {};
     delete input.$max;
-    delete input.$pull; // Not supported in PG — handle in subclass if needed
 
     // Remaining plain properties are treated as $set
     for (const [k, v] of Object.entries(input)) {
@@ -704,7 +707,7 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
       unsetClauses.push(`${col} = NULL`);
     }
 
-    // $inc — group dotted-path entries by topKey so multiple JSONB-path
+    // $inc: group dotted-path entries by topKey so multiple JSONB-path
     // increments on the same column produce ONE nested jsonb_set clause.
     // Postgres rejects `SET col = …, col = …` ("multiple assignments to same
     // column"), which is exactly what batched API calls produce when
@@ -724,7 +727,7 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
       const snakeCol = this.toCol(topKey);
       // Nest jsonb_set: each call wraps the previous expression. Each one reads
       // (snakeCol->>$key) from the ORIGINAL column (not the partially-built
-      // expression) — preserves Mongo $inc disjoint-paths semantics.
+      // expression): every entry increments its own stored value.
       let expr = `COALESCE(${snakeCol}, '{}'::jsonb)`;
       for (const [jsonbKey, v] of entries) {
         expr =
@@ -742,7 +745,7 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
       idx++;
     }
 
-    // $min / $max — same grammar as $inc: a one-level entry is grouped per
+    // $min / $max, same grammar as $inc: a one-level entry is grouped per
     // column so the column is assigned once, a bare key acts on the column.
     // A missing entry stores the operand, which LEAST/GREATEST over NULL gives.
     for (const [, source, sqlFn] of [
@@ -852,7 +855,7 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
     }
   }
 
-  // ---- Test helpers ----
+  // ---- Whole-collection helpers (test fixtures, restore) ----
 
   findAll (userOrUserId: UserOrId, options: Options, callback: Callback<Array<T | null>>): void {
     const userId = this.getUserIdFromUserOrUserId(userOrUserId);
@@ -885,12 +888,25 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
 
         statements.push({ sql: `INSERT INTO ${this.tableName} (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`, vals });
       }
-      for (const { sql, vals } of statements) {
-        await this.db.query(sql, vals);
+      // One transaction: a restore targets an empty account, so a row already
+      // stored (or a repeated id) refuses the whole batch, nothing written.
+      const run = async (q: PgDbLike): Promise<void> => {
+        for (const { sql, vals } of statements) {
+          await q.query(sql, vals);
+        }
+      };
+      const withTx = (this.db as PgDbLike & { withTransaction?: <R>(fn: (client: PgDbLike) => Promise<R>) => Promise<R> }).withTransaction;
+      if (withTx != null && statements.length > 1) {
+        await withTx.call(this.db, run);
+      } else {
+        await run(this.db);
       }
     };
 
-    doInserts().then(() => callback(null)).catch(callback);
+    doInserts().then(() => callback(null)).catch((err: Error) => {
+      DatabasePG.handleDuplicateError(err);
+      callback(err);
+    });
   }
 
   dropCollection (userOrUserId: UserOrId, callback: Callback<number>): void {
@@ -905,7 +921,7 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
     callback(null, []);
   }
 
-  /** `updateIfNeededCallback` only ever receives non-null items — null rows
+  /** `updateIfNeededCallback` only ever receives non-null items: null rows
    *  are skipped before it is invoked. */
   findAndUpdateIfNeeded (userOrUserId: UserOrId, query: Query, options: Options, updateIfNeededCallback: (item: T) => UpdateData | null, callback: Callback<{ count: number }>): void {
     this._findAndUpdateIfNeededOn(this.db, userOrUserId, query, options, updateIfNeededCallback, callback);

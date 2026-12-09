@@ -64,7 +64,7 @@ type MethodContext = {
   managedData?: ManagedDataOutcome;
 };
 type StepFn = (context: MethodContext, params: unknown, result: ResultBag, next: Next) => unknown;
-type StepName = 'runTeardownSteps' | 'recordAccountDeleted' | 'deleteUserFiles' | 'deleteHFData' | 'deleteAttachments' | 'deleteAuditDataStorage' | 'deleteUser' | 'deleteAuditDataStorageAgain' | 'deleteAuditData' | 'retainManagedData' | 'dropHFDataAgain' | 'writeErasureLedger';
+type StepName = 'runTeardownSteps' | 'recordAccountDeleted' | 'deleteUserFiles' | 'deleteHFData' | 'deleteAttachments' | 'deleteAuditDataStorage' | 'deleteUser' | 'deleteAuditDataStorageAgain' | 'deleteAuditData' | 'deleteAttachmentsAgain' | 'retainManagedData' | 'dropHFDataAgain' | 'writeErasureLedger';
 
 /** The managed store of this core, when mounted (`managedStorage.active` at boot). */
 function managedStore (): ManagedRetentionStore | null {
@@ -447,6 +447,16 @@ class Deletion {
     }
   }
 
+  // Files whose save completed after the purges above (deleteAttachments and
+  // the one deleteUser runs once the index entry is gone): a save that started
+  // while the account was indexed. The file engines check the account again
+  // once a file is stored and remove it themselves; this purge, once the
+  // account is no longer indexed, removes what a check that failed to run
+  // (a crash, a lost connection) left.
+  async deleteAttachmentsAgain (context: MethodContext, params: unknown, result: ResultBag, next: Next) {
+    await this.deleteAttachments(context, params, result, next);
+  }
+
   // Wipes the user directory. Under `audit:onUserDelete: keep` with a
   // file-backed audit storage (SQLite), the per-user audit database lives in
   // that directory: its files (with the WAL companions) stay at their path,
@@ -471,6 +481,8 @@ class Deletion {
       // Let go of this process's account-file handle before the file goes.
       require('storages').userAccountStorage?.closeUser?.(context.user.id);
       await userLocalDirectory.deleteUserDirectory(context.user.id, keep, { erased: true });
+      // The erased mark too (the directory is never created again).
+      await this.#announceErasureMarks(context);
     } catch (err: unknown) {
       this.logger.error(err, err);
       return next(errors.unexpectedError(err));
@@ -552,6 +564,8 @@ class Deletion {
       'deleteUser',
       'deleteAuditDataStorageAgain',
       'deleteAuditData',
+      // Once the account is no longer indexed: files saved after the purges above.
+      'deleteAttachmentsAgain',
       // Once no access of the account is left (deleteUser).
       'retainManagedData',
       // Last: points written while the steps above ran, through a series
@@ -703,14 +717,37 @@ class Deletion {
         }
       }
       context.erasure = record;
+      // Before any step: from the removal of the index entry (deleteUser) on,
+      // the file engines refuse the account's uploads, though its directory
+      // is wiped (and the erased mark set) only later, by deleteAuditData. On
+      // every attempt, a resumed one in another process included.
+      const userLocalDirectory = require('storage').userLocalDirectory;
+      userLocalDirectory.markErasing(context.user.id);
+      // Told to the core's workers before the first step, also when this
+      // process is not one of them (an operator tool such as bin/erasures.js):
+      // the mark is per process, the workers learn it from the broker.
+      await this.#announceErasureMarks(context);
       this.#startHeartbeat(context);
     } catch (err: unknown) {
-      // Nothing is erased without its record: an erasure that fails half-way
-      // must be found again.
+      // Nothing is erased without its record (nor its mark): an erasure that
+      // fails half-way must be found again.
       this.logger.error(err, err);
       return next(errors.unexpectedError(err));
     }
     next();
+  }
+
+  /**
+   * Waits until the pub/sub broker routed the erasure marks this process
+   * published (bounded): logged when no broker answered, the other processes
+   * of the core, if any, then hold no mark of this erasure.
+   */
+  async #announceErasureMarks (context: MethodContext): Promise<void> {
+    const outcome = await require('storage').userLocalDirectory.announceErasureMarks();
+    if (outcome === 'unreachable') {
+      this.logger.warn(`erasure of account ${context.user.id}: the core's pub/sub broker did not answer, its other processes may not know ` +
+        'that the account is being erased (an upload they take for it during the erasure is removed by its last purge)');
+    }
   }
 
   /** Names among `names` that another account holds now (a resumed erasure freed them earlier). */

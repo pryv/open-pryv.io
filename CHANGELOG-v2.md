@@ -3,8 +3,9 @@
 ## Unreleased
 
 ### Operator notices: OAuth2, invitation tokens, forced streams, previews, delegation records, inter-worker messages, config order, command-line tools
+### Operator notices: OAuth2, invitation tokens, forced streams, previews, delegation records, inter-worker messages, config order, SQLite users index, rqlite, restore
 
-Each point is detailed in its section below (the last two in the internal changelog).
+Each point is detailed in its section below (inter-worker messages and config order in the internal changelog).
 
 - **Forced streams:** the fix applies to accesses created or updated from this release on. Run
   `node bin/access-scope-audit.js` (read only): its new "lacking forced streams" section lists the
@@ -195,6 +196,108 @@ Each point is detailed in its section below (the last two in the internal change
   its value); `promote-core` points at the leader's `GET /nodes?nonvoters` to check the
   promotion; the output (the `new-core` passphrase included) is fully written before the
   process exits. Test `[BQBS1]`.
+- **SQLite base storage, users index:** a user id is now under one username, as on PostgreSQL. A
+  core whose `user-index.db` lists a user id under two usernames (possible only through an
+  earlier restore or tool) refuses to start, naming each such id and its usernames, with the
+  `sqlite3` command that keeps one username and makes the others aliases (still routed to the
+  account): with the core stopped, run the one for the username the account answers to, then
+  start again. Every tool opening the users index (`bin/backup.js`, `bin/admin.js`, ...) refuses
+  the same way until then.
+- **Multi-core with rqlite (`cluster.discoveryEnabled`):** a voting core whose Raft data dir is
+  empty now joins the platform's cluster (`-join`, through the other cores that `lsc.<domain>` lists)
+  and never bootstraps a cluster of its own: it does not start while none of them is reachable,
+  and says so. Running cores, non-voters and cores holding Raft state (every restart) are not
+  affected. Only for the first start of a NEW multi-core platform's first core, set
+  `storages.engines.rqlite.bootstrapCluster: true` on that core, then remove it (see
+  SINGLE-TO-MULTIPLE.md, "Changing a core's role"). Before, such a core bootstrapped a separate
+  one-node cluster whenever the platform's cluster was unreachable at that moment.
+- **PostgreSQL base storage:** a migration drops two unused stream path columns (`streams.path`,
+  `event_streams.stream_path`, and their managed-store twins). The master runs it at start; with
+  `migrations.autoRunOnStart: false`, run `node bin/migrate.js up` before starting this release (it
+  no longer writes these columns).
+- **Restore (`bin/backup.js --restore`):** a backup holding what the import refuses is now refused
+  before anything is cleared or written, naming each account and the ids (`--overwrite` included:
+  the account on the core stays as it was). The likely case is an account backed up from SQLite
+  with two live accesses sharing one name, type and device name (an earlier release could store
+  such a pair through `accesses.update`): on the core the backup comes from, rename or delete one
+  access of the pair, back the account up again, and restore that backup. A row repeated in a
+  backup means the backup is damaged: restore another one. See "Fixes: restore onto existing data,
+  cleared account fields, uploads during an erasure" below, which also concerns storage engines
+  maintained outside this repository.
+
+### Fixes: restore onto existing data, cleared account fields, uploads during an erasure
+
+- Restore: an account is restored into an empty account (`--overwrite` empties it first). A row
+  of the backup that the account already holds (or a row repeated in the backup) now fails the
+  account's restore, which is then cleared, on both storage engines; SQLite kept the stored row
+  silently and PostgreSQL failed part-way. Accesses restored are checked for a live token, name,
+  type and device name already in use on SQLite too.
+- Restore: before the first account is cleared (`--overwrite`) or written, every account to restore
+  is read from the backup and checked for what the import refuses: an id repeated in a collection
+  (streams, accesses, profile, webhooks, events, managed streams and events), two live accesses
+  with one token or with one name, type and device name, an account-data entry repeated (a password
+  or a field version at one time, a store key) and, without `--overwrite`, a row the core already
+  stores under one of the backup's ids. One such account refuses the whole restore, naming each
+  account and the ids, with nothing cleared or written. Before, the import itself refused it once
+  the account had been cleared: `--overwrite` then left the account on the core empty, and a
+  platform restore stopped at that account, keeping the ones restored before it. A failure while
+  the account is written (a database error, a full disk) still clears what was written: an
+  account restored with `--overwrite` is then left empty, to restore again once the cause is
+  fixed. Tests `[RSPC1]` to `[RSPC4]`.
+- `events.get`: an account field cleared to null is no longer listed as an event with
+  `content: null`; it answers as `events.getOne` does (no event).
+- An attachment upload landing while its account is erased leaves no file behind the purge, on
+  every file engine (s3 and PostgreSQL file storage included): a save that starts once the account
+  is removed is refused (the erasure marks the account before its first step, a resumed erasure
+  included); a save that started before and ends after the removal is checked again once its file
+  is stored, refused, and its file removed; and the erasure purges the account's files once more
+  after its other steps.
+- Attachment download, PostgreSQL file storage (`storages.file.engine: postgresql`): an attachment
+  removed while it is downloaded now fails the download with an error instead of ending it early
+  as if it were complete.
+- Password reset, PostgreSQL: concurrent reset requests for one account leave one valid reset
+  token, the newest; two requests at the same moment could each leave a valid token.
+- Username change with InfluxDB series: a point both the former and the new namespace hold keeps
+  the new namespace's value, as on PostgreSQL and SQLite.
+- Storage engine interface versions: `baseStorage` 4, `seriesStorage` 2, `fileStorage` 2,
+  `auditStorage` 2. The engines of this repository declare them; an engine maintained elsewhere
+  must be updated to load.
+
+### Fixes: access rename conflicts, series batch on PostgreSQL, platform prefix scans, attachments, backup decryption
+
+- `accesses.update`: renaming an access (`name` or `deviceName`) onto another live access of the
+  same type now answers `item-already-exists` (409), as `accesses.create` does; it answered an
+  unexpected error on PostgreSQL and wrote a duplicate on SQLite. Test `[ACRN1]`. On SQLite, an
+  update that leaves `name`, `type` and `deviceName` as they are is not refused, so an access that
+  already shares them with another live access (written before this release) can still be
+  updated. Tests `[ASC10]`, `[ASC11]`.
+- PostgreSQL series engine: a series batch holding two elements for the same event with a shared
+  `deltaTime` was refused (500); the last point is now kept, as on SQLite and InfluxDB. Tests
+  `[SRDUP]`, `[HBDUP]`.
+- Platform store: prefix scans are exact and case-sensitive on both platform engines. Deleting the
+  mail templates of a type and language (`bin/mail.js templates delete <type> <lang>`) no longer
+  treats `_` or `%` in the type or language as wildcards, and rqlite no longer matches keys that
+  differ in letter case from the prefix, in the scans of a caller's prefix as in the listings of a
+  fixed namespace (user cores, core infos, invitations, DNS records, certificates, observability
+  values, mail templates, an account's field rows, and the counter and access-state sweeps). Tests
+  `[KPFX1]` to `[KPFX5]`.
+- Backup and restore across storage engines: the key-values data stores keep per account are
+  restored as they were. A SQLite backup restored on PostgreSQL turned an object value into a
+  string, and a PostgreSQL backup restored on SQLite left values that could not be read. The
+  account data of a backup now holds each value as itself on both engines (marked
+  `storeKeyValuesFormat: 2` in the account file); backups written before are still read right
+  (their engine is the manifest's `config.engine`). Tests `[UAKV1]` to `[UAKV3]`, `[BKKV1]` to
+  `[BKKV3]`.
+- Filesystem file engine: deleting an attachment whose file is missing on disk now succeeds and
+  removes it from the event, as on the s3 and PostgreSQL file engines. Test `[EFRM1]`.
+- `decrypt-backup.mjs` (shipped in encrypted backups): an incremental run whose `encryption.json` is
+  missing (or a run listed by `chain.json` whose directory is gone) is reported as damaged, naming
+  the run, instead of being left out of the mirror with exit 0. A run directory copied out of its
+  chain to any location is decrypted alone (it was refused unless still under an `incrementals/`
+  directory), every file still bound to the run and chain named by the run's manifest. Tests
+  `[BKCS3]`, `[BKCS3B]`, `[BKCS4]`. With `--ignore-damaged`, a run decrypted alone whose
+  manifest does not decrypt is decrypted with a notice that its run identity (read from the
+  manifest's cleartext header) is not verified. Test `[BKCS3C]`.
 
 ### Security (delegation): an event updated into the delegation namespace
 

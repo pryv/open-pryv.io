@@ -8,12 +8,14 @@
 import { createRequire } from 'node:module';
 
 import type { SessionData } from '../../../interfaces/_shared/domain.ts';
+import type { SessionImportDoc } from '../../../interfaces/baseStorage/Sessions.ts';
 import type { TokenProtection } from '../../../interfaces/_shared/tokenProtection.ts';
 import { keyIdPrefixLength, keyIdPrefixesForeign } from '../../../interfaces/_shared/tokenProtection.ts';
 const require = createRequire(import.meta.url);
 
 // A bearer secret: from node:crypto, not an id library.
 const { secureToken } = require('../../../interfaces/_shared/secureToken.ts');
+const { matchableCriteria, criteriaProblem, importedSessionExpiry } = require('../../../interfaces/baseStorage/Sessions.ts');
 type SessionPgRow = { id?: string; data?: SessionData; expires?: Date | string; id_enc?: string | null; [k: string]: unknown };
 type PgQueryResult = { rows: SessionPgRow[]; rowCount?: number };
 type PgDbLike = { query: (sql: string, params?: unknown[]) => Promise<PgQueryResult> };
@@ -29,7 +31,7 @@ const DEFAULT_MAX_AGE = 14 * 24 * 60 * 60 * 1000; // 14 days
  * pass and receive the clear id.
  */
 class SessionsPG {
-  db: PgDbLike; // DatabasePG — query slice modelled here
+  db: PgDbLike; // DatabasePG: the query slice modelled here
   options: { maxAge: number };
   tokenProtection: TokenProtection;
 
@@ -70,6 +72,13 @@ class SessionsPG {
   }
 
   getMatching (data: Record<string, unknown>, callback: (err: Error | null, id?: string | null) => void): void {
+    // No criteria, or an `undefined` or `null` one, match no session: JSON
+    // drops `undefined` values, `@> '{}'` would match every account's, and
+    // `@> '{"k":null}'` would match where SQLite does not. A criterion that is
+    // not a string or a number is an error, as on SQLite.
+    const problem = criteriaProblem(data);
+    if (problem != null) return callback(new Error(problem));
+    if (!matchableCriteria(data)) return callback(null, null);
     this.db.query('SELECT id, id_enc, expires FROM sessions WHERE data @> $1 ORDER BY expires DESC, id LIMIT 1', [JSON.stringify(data)])
       .then((res: PgQueryResult) => {
         if (res.rows.length === 0) return callback(null, null);
@@ -179,22 +188,28 @@ class SessionsPG {
       .catch(callback);
   }
 
-  importAll (data: Array<{ _id?: string; id?: string; data: SessionData; expires: Date }>, callback: (err: Error | null) => void): void {
+  importAll (data: SessionImportDoc[], callback: (err: Error | null) => void): void {
     if (!data || data.length === 0) return callback(null);
-    let inserts: Array<Promise<unknown>>;
+    let rows: unknown[][];
     try {
-      inserts = data.map((d: { _id?: string; id?: string; data: SessionData; expires: Date }) => {
+      rows = data.map((d: SessionImportDoc) => {
         const id = (d._id || d.id) as string;
         const key = this.key(id);
-        return this.db.query(
-          'INSERT INTO sessions (id, id_enc, data, expires) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING',
-          [key, this.tokenProtection.sealSessionId(key, id), JSON.stringify(d.data), d.expires]
-        );
+        // `data` may come as its JSON text, `expires` as milliseconds or a date string.
+        const payload = typeof d.data === 'string' ? d.data : JSON.stringify(d.data || {});
+        return [key, this.tokenProtection.sealSessionId(key, id), payload, new Date(importedSessionExpiry(d.expires))];
       });
     } catch (err) {
       return callback(err as Error);
     }
-    Promise.all(inserts)
+    const insertAll = async (db: PgDbLike): Promise<void> => {
+      for (const row of rows) {
+        await db.query('INSERT INTO sessions (id, id_enc, data, expires) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING', row);
+      }
+    };
+    // All or nothing, as on SQLite, when the connection offers transactions.
+    const withTx = (this.db as PgDbLike & { withTransaction?: <T>(fn: (client: PgDbLike) => Promise<T>) => Promise<T> }).withTransaction;
+    (withTx != null ? withTx.call(this.db, insertAll) : insertAll(this.db))
       .then(() => callback(null))
       .catch(callback);
   }

@@ -9,6 +9,7 @@
  * SQLite storage for per-user data such as:
  * - Password and password history
  * - Per-store key-value data
+ * - Account fields, with their history
  * The DB file is located in the root of each user account folder.
  */
 
@@ -23,6 +24,7 @@ const timestamp = require('unix-timestamp');
 const { _internals } = require('./_internals.ts');
 const concurrentSafeWrite = require('./concurrentSafeWrite.ts');
 const encryption = require('utils').encryption;
+const { STORE_KEY_VALUES_FORMAT } = require('../../../interfaces/baseStorage/UserAccountStorage.ts');
 
 /** Same-instant writes of one account field placed after each other, at most. */
 const MAX_SAME_TIME_RETRIES = 10;
@@ -32,7 +34,7 @@ const logger = _internals.lazyLogger('sqlite-account-storage');
 const VERSION = '1.0.0';
 const DB_OPTIONS = {};
 
-type SQLite3Instance = { prepare: (sql: string) => { run: (...args: unknown[]) => unknown; all: (...args: unknown[]) => unknown[]; get: (...args: unknown[]) => Record<string, unknown> | undefined; iterate: (...args: unknown[]) => Iterable<Record<string, unknown>> }; pragma: (s: string) => unknown; unsafeMode: (b: boolean) => unknown; close: () => void };
+type SQLite3Instance = { prepare: (sql: string) => { run: (...args: unknown[]) => unknown; all: (...args: unknown[]) => unknown[]; get: (...args: unknown[]) => Record<string, unknown> | undefined; iterate: (...args: unknown[]) => Iterable<Record<string, unknown>> }; pragma: (s: string) => unknown; unsafeMode: (b: boolean) => unknown; close: () => void; transaction: (fn: () => void) => { (): void; immediate: () => void } };
 
 /** A cached connection and the identity of the file it was opened on. */
 interface CachedAccountDb { db: SQLite3Instance; dbPath: string; fileId: string | null }
@@ -172,8 +174,9 @@ async function getAccountField (userId: string, field: string): Promise<unknown 
 async function setAccountField (userId: string, field: string, value: unknown, createdBy: string, time: number = timestamp.now()): Promise<{ field: string, value: unknown, time: number, createdBy: string }> {
   const db = await getUserDB(userId);
   const item = { field, value: JSON.stringify(value), time, createdBy };
-  // Versions are keyed by their time (milliseconds): a write landing on the
-  // same instant as another version of the field goes just after it.
+  // Versions are keyed by their time (seconds, to the millisecond): a write
+  // landing on the same instant as another version of the field goes one
+  // millisecond after it.
   for (let attempt = 0; ; attempt++) {
     try {
       await concurrentSafeWrite.execute(() => {
@@ -304,7 +307,7 @@ class StoreKeyValueData {
 // COMMON FUNCTIONS
 
 /**
- * For tests
+ * Delete the user's password history (tests, and `_clearAll`).
  */
 async function clearHistory (userId: string): Promise<void> {
   const db = await getUserDB(userId);
@@ -315,16 +318,27 @@ async function clearHistory (userId: string): Promise<void> {
 
 // MIGRATION METHODS
 
-async function _exportAll (userId: string): Promise<{ passwords: Array<{ hash: string; time: number; createdBy: string }>, storeKeyValues: Array<{ storeId: string; key: string; value: string }>, accountFields: Array<{ field: string; value: unknown; time: number; createdBy: string }> }> {
+/**
+ * Store key-values are exported as values (format `STORE_KEY_VALUES_FORMAT`,
+ * as on PostgreSQL), not as their stored JSON text. A stored text that does
+ * not parse (written raw by an earlier import; `get` cannot read it either)
+ * is exported as that string.
+ */
+async function _exportAll (userId: string): Promise<{ storeKeyValuesFormat: number, passwords: Array<{ hash: string; time: number; createdBy: string }>, storeKeyValues: Array<{ storeId: string; key: string; value: unknown }>, accountFields: Array<{ field: string; value: unknown; time: number; createdBy: string }> }> {
   const passwords = await _getPasswordHistory(userId);
-  const storeKeyValues = await _getAllStoreData(userId);
+  const storeKeyValues = (await _getAllStoreData(userId)).map((kv) => {
+    let value: unknown = kv.value;
+    try { value = JSON.parse(kv.value); } catch { /* kept as stored */ }
+    return { storeId: kv.storeId, key: kv.key, value };
+  });
   const db = await getUserDB(userId);
   const accountFieldRows = db.prepare('SELECT field, value, time, createdBy FROM account_fields ORDER BY field, time DESC').all() as Array<{ field: string; value: string; time: number; createdBy: string }>;
   const accountFields = accountFieldRows.map(r => ({ field: r.field, value: JSON.parse(r.value), time: r.time, createdBy: r.createdBy }));
-  return { passwords, storeKeyValues, accountFields };
+  return { storeKeyValuesFormat: STORE_KEY_VALUES_FORMAT, passwords, storeKeyValues, accountFields };
 }
 
-// `created_by` is the PostgreSQL export spelling. Either may be absent: older
+// `created_by` (the PostgreSQL column spelling) is accepted as well as
+// `createdBy`. Either may be absent: older
 // SQLite exports omitted `createdBy` from the password history, and the
 // PostgreSQL column is nullable.
 type ImportData = {
@@ -341,30 +355,34 @@ function importedCreatedBy (item: { createdBy?: string | null; created_by?: stri
   return item.createdBy ?? item.created_by ?? '';
 }
 
+/**
+ * A restore, in one write transaction. It targets an empty account: an entry
+ * already stored (password or field version at the same time, a key of a
+ * store) refuses the whole import, nothing written (as on PostgreSQL). Field
+ * versions keep their time: no same-instant shift as in `setAccountField`.
+ */
 async function _importAll (userId: string, data: ImportData): Promise<void> {
-  if (data.passwords) {
-    for (const p of data.passwords) {
-      await addPasswordHash(userId, p.hash, importedCreatedBy(p), p.time);
-    }
-  }
-  if (data.storeKeyValues) {
-    const db = await getUserDB(userId);
-    for (const kv of data.storeKeyValues) {
-      const valueStr = typeof kv.value === 'string' ? kv.value : JSON.stringify(kv.value);
-      await concurrentSafeWrite.execute(() => {
-        db.prepare('REPLACE INTO storeKeyValueData (storeId, key, value) VALUES (@storeId, @key, @value)').run({
-          storeId: kv.storeId,
-          key: kv.key,
-          value: valueStr
-        });
-      });
-    }
-  }
-  if (data.accountFields) {
-    for (const af of data.accountFields) {
-      await setAccountField(userId, af.field, af.value, importedCreatedBy(af), af.time);
-    }
-  }
+  const db = await getUserDB(userId);
+  await concurrentSafeWrite.execute(() => {
+    db.transaction(() => {
+      const password = db.prepare('INSERT INTO passwords (time, hash, createdBy) VALUES (?, ?, ?)');
+      for (const p of data.passwords ?? []) {
+        password.run(p.time, p.hash, importedCreatedBy(p));
+      }
+      // Store key-values: each value as itself, stored as its JSON text
+      // (`storeKeyValuesAsValues` turns an earlier SQLite export's text into
+      // values first). A null value is no entry, as with `set`.
+      const keyValue = db.prepare('INSERT INTO storeKeyValueData (storeId, key, value) VALUES (?, ?, ?)');
+      for (const kv of data.storeKeyValues ?? []) {
+        if (kv.value == null) continue;
+        keyValue.run(kv.storeId, kv.key, JSON.stringify(kv.value));
+      }
+      const field = db.prepare('INSERT INTO account_fields (field, value, time, createdBy) VALUES (?, ?, ?, ?)');
+      for (const af of data.accountFields ?? []) {
+        field.run(af.field, JSON.stringify(af.value), af.time, importedCreatedBy(af));
+      }
+    }).immediate();
+  });
 }
 
 async function _clearAll (userId: string): Promise<void> {

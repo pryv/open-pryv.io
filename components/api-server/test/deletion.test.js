@@ -326,17 +326,18 @@ describe('[PGTD] DELETE /users/:username', () => {
           // active. With caching disabled (parallel mode via initCore
           // injecting `caching:isActive:false`), `cache.unsetUser`
           // early-returns, no `synchro.unsetUser` notify fires, and
-          // `delivered` stays empty — correct because there's no cache
-          // state to invalidate. Re-read the live config since the
-          // default-exported `cache.isActive` is the by-value snapshot
-          // at module-load (still `false`), not the live mutated value.
+          // `delivered` stays empty, correct because there's no cache
+          // state to invalidate.
           const config = await getConfig();
           if (config.get('caching:isActive') && pubsub.isTransportEnabled()) {
             // (the webhooks scope carries the stop of the account's webhooks)
             // the erasure is announced on the cache scope too, with the user id
             const erasures = delivered.filter((d) => d.scopeName.startsWith('cache') && d.eventName === 'user-erased');
             assert.ok(erasures.some((d) => d.payload.userId === userToDelete.attrs.id), 'erasure announced');
-            const cacheMessages = delivered.filter((d) => d.scopeName.startsWith('cache') && d.eventName !== 'user-erased');
+            // and its start, before the first step (the file engines' upload check)
+            const started = delivered.filter((d) => d.scopeName.startsWith('cache') && d.eventName === 'user-erasing');
+            assert.ok(started.some((d) => d.payload.userId === userToDelete.attrs.id), 'erasure start announced');
+            const cacheMessages = delivered.filter((d) => d.scopeName.startsWith('cache') && d.eventName !== 'user-erased' && d.eventName !== 'user-erasing');
             const busts = delivered.filter((d) => d.scopeName === 'cache.' + MESSAGES.UNSET_USER);
             assert.strictEqual(busts.length, cacheMessages.length, 'only name/user busts are sent');
             for (const b of busts) assert.strictEqual(b.eventName, MESSAGES.UNSET_USER);

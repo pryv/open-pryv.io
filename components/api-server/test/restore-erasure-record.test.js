@@ -46,7 +46,7 @@ const { createFilesystemBackupReader } = require('storages/interfaces/backup/ind
 const CLI = path.resolve(__dirname, '../../../bin/backup.js');
 const REPO_ROOT = path.resolve(__dirname, '../../../');
 const STALE_MS = 16 * 60 * 1000;
-const ALL_STEPS = ['runTeardownSteps', 'recordAccountDeleted', 'deleteUserFiles', 'deleteHFData', 'deleteAttachments', 'deleteAuditDataStorage', 'deleteUser', 'deleteAuditDataStorageAgain', 'deleteAuditData', 'retainManagedData', 'dropHFDataAgain'];
+const ALL_STEPS = ['runTeardownSteps', 'recordAccountDeleted', 'deleteUserFiles', 'deleteHFData', 'deleteAttachments', 'deleteAuditDataStorage', 'deleteUser', 'deleteAuditDataStorageAgain', 'deleteAuditData', 'deleteAttachmentsAgain', 'retainManagedData', 'dropHFDataAgain'];
 
 function runCli (args) {
   const env = { ...process.env, ...childStorageEngineEnv() };
@@ -256,15 +256,20 @@ describe('[RSER] restore of an account with an erasure record', function () {
     return { o, lines };
   }
 
-  /** The backups of `users` as one (platform rows aside); `failOn`'s data cannot be read. */
+  /**
+   * The backups of `users` as one (platform rows aside); `failOn`'s data
+   * cannot be read by the restore itself (its check before anything is
+   * written, the first read of each account, passes).
+   */
   async function combinedReader (users, failOn = null) {
     const readers = users.map((u) => createFilesystemBackupReader(u.dir));
     const manifests = [];
     for (const r of readers) manifests.push(await r.readManifest());
+    let failOnOpens = 0;
     return {
       async readManifest () { return { ...manifests[0], users: manifests.flatMap((m) => m.users) }; },
       async openUser (userId) {
-        if (failOn != null && userId === failOn.id) throw new Error('injected backup read error');
+        if (failOn != null && userId === failOn.id && ++failOnOpens > 1) throw new Error('injected backup read error');
         return readers[users.findIndex((u) => u.id === userId)].openUser(userId);
       },
       async * readPlatformData () {},
@@ -391,11 +396,23 @@ describe('[RSER] restore of an account with an erasure record', function () {
     try {
       await stoppedErasure(u);
       const before = await recordOf(u);
-      breakBackupEvents(u, () => 'not a backup line\n');
-
-      const res = restore(u);
-      assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+      // A failure once the erasure is withdrawn (the account's own read in
+      // the restore): put back.
+      const { o } = await orchestrator();
+      const reader = await combinedReader([u], u);
+      try {
+        await assert.rejects(o.restoreUser(u.id, reader, { overwrite: true, skipPlatform: true, restoreErased: true }), /injected backup read error/);
+      } finally {
+        await reader.close();
+      }
       assertPutBack(await recordOf(u), before);
+
+      // A backup that cannot be read is refused before the erasure is
+      // withdrawn: its record stays as it is.
+      const putBack = await recordOf(u);
+      breakBackupEvents(u, () => 'not a backup line\n');
+      assert.strictEqual(restore(u).status, 1);
+      assert.deepEqual(await recordOf(u), putBack, 'refused before the erasure is withdrawn');
 
       const { result, lines } = await completionPass([u]);
       assert.equal(result.completed, 1, JSON.stringify(lines));

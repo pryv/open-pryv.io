@@ -34,7 +34,7 @@ interface EventStoreLike {
   deleteAttachment?: (userId: string, eventId: string, fileId: string, transaction: unknown) => Promise<EventWithAttachments>;
   getOne: (userId: string, eventId: string) => Promise<EventWithAttachments>;
   update: (userId: string, event: EventWithAttachments, transaction: unknown) => Promise<unknown>;
-  // Read-merge-write of one event (the local stores): the merged event, or false when it does not exist.
+  // Read-merge-write of one event (the local stores): the written event, null when `merge` returned null, false when it does not exist.
   updateWithMerge: (userId: string, eventId: string, merge: (stored: EventWithAttachments) => EventWithAttachments | null, transaction: unknown) => Promise<EventWithAttachments | null | false>;
   [k: string]: unknown;
 }
@@ -51,7 +51,7 @@ type S3ObjectSummary = { Key?: string, Size?: number };
 /**
  * Manages event attachment storage on an S3-compatible object store
  * (AWS S3, MinIO, Ceph RGW, …). Object layout:
- * `<keyPrefix><userId>/<eventId>/<fileId>` — one object per attachment,
+ * `<keyPrefix><userId>/<eventId>/<fileId>`, one object per attachment,
  * mirroring the filesystem engine's directory layout.
  */
 class EventS3Files {
@@ -93,16 +93,36 @@ class EventS3Files {
 
   async saveAttachmentFromStream (readableStream: Readable, userId: string, eventId: string, fileId?: string): Promise<string> {
     fileId = fileId || cuid();
+    const key = this.#attachmentKey(userId, eventId, fileId as string);
+    // The erased-account check every file engine runs, before the first byte
+    // and again once the object is stored (below).
+    await _internals.userLocalDirectory.refuseErasedAccount(userId);
+    await this.putObject(key, readableStream);
+    // A save that passed the first check while its account was still indexed
+    // and completes after the erasure's purge removes its object here. An
+    // object seen stored by a check that still finds the account indexed was
+    // put before the removal of the index entry, so the purge that follows
+    // that removal lists and deletes it.
+    try {
+      await _internals.userLocalDirectory.refuseErasedAccount(userId);
+    } catch (err) {
+      await this.removeAttachment(userId, eventId, fileId as string);
+      throw err;
+    }
+    return fileId as string;
+  }
+
+  /** Store `body` under `key` (a multipart upload for a large body). */
+  async putObject (key: string, body: Readable): Promise<void> {
     const upload = new Upload({
       client: this.client,
       params: {
         Bucket: this.bucket,
-        Key: this.#attachmentKey(userId, eventId, fileId as string),
-        Body: readableStream
+        Key: key,
+        Body: body
       }
     });
     await upload.done();
-    return fileId as string;
   }
 
   async getAttachmentStream (userId: string, eventId: string, fileId: string): Promise<Readable> {

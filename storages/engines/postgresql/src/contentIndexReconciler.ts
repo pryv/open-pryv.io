@@ -10,29 +10,42 @@
  *
  * Operators declare paths in `storages.contentIndexes` (platform-wide
  * config); this module makes the `events` table's `pryv_cq_*` indexes
- * match the declaration: missing ones are created (CONCURRENTLY — no
- * production lock), undeclared or invalid ones are dropped.
+ * match the declaration: missing ones are created (CONCURRENTLY, so writes
+ * to `events` go on during the build), undeclared or invalid ones are dropped
+ * (CONCURRENTLY too), except an index another session is still building. It
+ * runs on a connection of its own, under an advisory lock.
  *
- * Indexes are pure acceleration — content queries are correct without
+ * Indexes are pure acceleration: content queries are correct without
  * them (sequential scan). Two partial indexes per declared path:
- * - `_jb`: B-tree on the jsonb value — serves eq / in / range conditions
+ * - `_jb`: B-tree on the jsonb value, serves eq / in / range conditions
  *   (they compare in the jsonb domain).
- * - `_tx`: B-tree (text_pattern_ops) on the text value — serves prefix.
+ * - `_tx`: B-tree (text_pattern_ops) on the text value, serves prefix.
  */
 
 import { createRequire } from 'node:module';
 import type { Logger } from '@pryv/boiler';
+import { acquireAdvisoryLock, releaseAdvisoryLock } from './advisoryLock.ts';
 const require = createRequire(import.meta.url);
 
 const crypto = require('node:crypto');
 const { parseJsonPath } = require('../../../shared/contentQueryConditions.ts');
 
 type QueryResult = { rows: Array<Record<string, unknown>> };
-type DbLike = { query: (sql: string, params?: unknown[]) => Promise<QueryResult> };
+type ClientLike = { query: (sql: string, params?: unknown[]) => Promise<QueryResult> };
+/** The part of DatabasePG used here: a connection outside its pools. */
+type DbLike = { connectDedicated: (applicationName: string) => Promise<ClientLike & { end: () => Promise<void> }> };
 type IndexDeclaration = { field?: 'content' | 'clientData'; path: string; types?: string[] };
-type ReconcileSummary = { created: string[]; dropped: string[]; kept: string[] };
+/** `building`: invalid indexes another session is still building, left as they are. */
+type ReconcileSummary = { created: string[]; dropped: string[]; kept: string[]; building: string[] };
 
 const INDEX_PREFIX = 'pryv_cq_';
+
+// Advisory-lock key of the reconciliation ('prcq' in hex), apart from the
+// schema and time-index keys: two runs at once (a booting core and an
+// operator CLI calling `storages.init`) would otherwise drop each other's
+// CONCURRENTLY build, which reads as an invalid index while it runs.
+const CONTENT_INDEXES_LOCK_KEY = 0x70726371;
+const LOCK_LABEL = 'content-query indexes';
 const TYPE_REGEXP = /^[a-zA-Z0-9*/:_-]+$/;
 
 export { reconcileContentIndexes, buildIndexStatements };
@@ -50,7 +63,7 @@ function quoteIdentifier (name: string): string {
 
 /**
  * Build the two CREATE INDEX statements (and their names) for one declaration.
- * Throws on invalid declarations — config errors should fail loudly at boot.
+ * Throws on invalid declarations: config errors should fail loudly at boot.
  */
 function buildIndexStatements (declaration: IndexDeclaration): Array<{ name: string; sql: string }> {
   if (declaration == null || typeof declaration !== 'object') {
@@ -92,15 +105,17 @@ function buildIndexStatements (declaration: IndexDeclaration): Array<{ name: str
 }
 
 /**
- * Make the events table's `pryv_cq_*` indexes match the declarations.
+ * Make the events table's `pryv_cq_*` indexes match the declarations. Runs
+ * on a connection of its own outside the pools, holding an advisory lock (one
+ * run at a time across processes, polled: see `advisoryLock.ts`), with no
+ * statement or lock time limit; the connection is ended afterwards, which
+ * releases the lock whatever happened. The declarations are checked first.
  */
 async function reconcileContentIndexes (db: DbLike, declarations: unknown, logger: Logger): Promise<ReconcileSummary> {
-  const summary: ReconcileSummary = { created: [], dropped: [], kept: [] };
   const declared = (declarations ?? []) as IndexDeclaration[];
   if (!Array.isArray(declared)) {
     throw new Error('Invalid storages.contentIndexes: expected an array.');
   }
-
   const desired = new Map<string, string>(); // name → CREATE statement
   for (const declaration of declared) {
     for (const { name, sql } of buildIndexStatements(declaration)) {
@@ -108,10 +123,36 @@ async function reconcileContentIndexes (db: DbLike, declarations: unknown, logge
     }
   }
 
+  const client = await db.connectDedicated('open-pryv.io content-query indexes');
+  try {
+    await client.query('SET statement_timeout = 0');
+    await client.query('SET lock_timeout = 0');
+    await acquireAdvisoryLock(client, CONTENT_INDEXES_LOCK_KEY, logger, { label: LOCK_LABEL, holderDoing: 'reconciling them' });
+    let failed = false;
+    try {
+      return await reconcileLocked(client, desired, logger);
+    } catch (err) {
+      failed = true;
+      throw err;
+    } finally {
+      // After a failed statement the connection may be gone: ending it
+      // releases the lock.
+      if (!failed) await releaseAdvisoryLock(client, CONTENT_INDEXES_LOCK_KEY, logger, LOCK_LABEL);
+    }
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+async function reconcileLocked (db: ClientLike, desired: Map<string, string>, logger: Logger): Promise<ReconcileSummary> {
+  const summary: ReconcileSummary = { created: [], dropped: [], kept: [], building: [] };
+
   // Existing pryv_cq_* indexes + validity (a failed CONCURRENTLY build
-  // leaves an INVALID index behind that IF NOT EXISTS would keep).
+  // leaves an INVALID index behind that IF NOT EXISTS would keep), and
+  // whether another session is building one (it reads as invalid meanwhile).
   const existingRes = await db.query(`
-    SELECT c.relname AS name, i.indisvalid AS valid
+    SELECT c.relname AS name, i.indisvalid AS valid,
+      EXISTS (SELECT 1 FROM pg_stat_progress_create_index p WHERE p.index_relid = i.indexrelid) AS building
     FROM pg_index i
     JOIN pg_class c ON c.oid = i.indexrelid
     JOIN pg_class t ON t.oid = i.indrelid
@@ -119,6 +160,16 @@ async function reconcileContentIndexes (db: DbLike, declarations: unknown, logge
   const existing = new Map<string, boolean>(
     existingRes.rows.map((r) => [r.name as string, r.valid === true])
   );
+  const building = new Set<string>(existingRes.rows.filter((r) => r.valid !== true && r.building === true).map((r) => r.name as string));
+
+  // An index another session is still building: left alone (dropping it
+  // would cancel that build), neither dropped nor created here.
+  for (const name of building) {
+    logger.warn(`content-query index ${name} is being built by another session: left as it is, reconciled at the next start`);
+    summary.building.push(name);
+    existing.delete(name);
+    desired.delete(name);
+  }
 
   // Drop: undeclared, or declared-but-invalid (will be recreated below)
   for (const [name, valid] of existing) {
@@ -139,7 +190,7 @@ async function reconcileContentIndexes (db: DbLike, declarations: unknown, logge
     summary.created.push(name);
   }
 
-  // Refresh planner statistics after index changes — without this the
+  // Refresh planner statistics after index changes: without this the
   // planner can pick poor plans (e.g. for `= ANY(jsonb[])`) until the
   // next autovacuum ANALYZE.
   if (summary.created.length > 0 || summary.dropped.length > 0) {

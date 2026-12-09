@@ -120,6 +120,64 @@ describe('[CQIX] Content-query index reconciler (PostgreSQL)', function () {
       await reconcileContentIndexes(db, [], noopLogger);
     });
 
+    const LOCK_KEY = 0x70726371;
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    it('[IX15] one reconciliation at a time across processes: a run waits for the advisory lock another session holds', async function () {
+      this.timeout(20000);
+      const holder = await db.connectDedicated('ix15 holder');
+      let run;
+      try {
+        await holder.query('SELECT pg_advisory_lock($1)', [LOCK_KEY]);
+        let settled = false;
+        run = reconcileContentIndexes(db, [], noopLogger).finally(() => { settled = true; });
+        await sleep(1500);
+        assert.strictEqual(settled, false, 'the run waits while the lock is held');
+        await holder.query('SELECT pg_advisory_unlock($1)', [LOCK_KEY]);
+        await run;
+      } finally {
+        await holder.end();
+        await run?.catch(() => {});
+      }
+    });
+
+    it('[IX16] an index another session is still building is left alone, neither dropped nor waited for', async function () {
+      this.timeout(30000);
+      const name = 'pryv_cq_ix16build';
+      const blocker = await db.connectDedicated('ix16 blocker');
+      const builder = await db.connectDedicated('ix16 builder');
+      let build;
+      let outcome;
+      try {
+        // A snapshot older than the build keeps it in its last phase, the
+        // index invalid meanwhile.
+        await blocker.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+        await blocker.query('SELECT count(*) FROM events');
+        build = builder.query(`CREATE INDEX CONCURRENTLY ${name} ON events (type)`);
+        build.catch(() => {});
+        for (let i = 0; i < 100; i++) {
+          const res = await db.query('SELECT 1 FROM pg_stat_progress_create_index p JOIN pg_class c ON c.oid = p.index_relid WHERE c.relname = $1', [name]);
+          if (res.rows.length > 0) break;
+          await sleep(100);
+        }
+        outcome = await Promise.race([
+          reconcileContentIndexes(db, [], noopLogger).then((summary) => ({ summary })),
+          sleep(8000).then(() => ({ timedOut: true }))
+        ]);
+        const still = await db.query('SELECT 1 FROM pg_class WHERE relname = $1', [name]);
+        assert.ok(!outcome.timedOut, 'the reconciliation waited on the build in progress');
+        assert.deepStrictEqual(outcome.summary.building, [name]);
+        assert.ok(!outcome.summary.dropped.includes(name));
+        assert.strictEqual(still.rows.length, 1, 'the index being built is still there');
+      } finally {
+        await blocker.query('COMMIT').catch(() => {});
+        await build?.catch(() => {});
+        await blocker.end();
+        await builder.end();
+        await db.query(`DROP INDEX IF EXISTS ${name}`);
+      }
+    });
+
     it('[IX12] rejects a non-array declaration', async () => {
       await assert.rejects(() => reconcileContentIndexes(db, { path: 'a' }, noopLogger), /expected an array/);
     });

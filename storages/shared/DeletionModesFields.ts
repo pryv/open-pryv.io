@@ -5,7 +5,8 @@
  * Refer to LICENSE file
  */
 /**
- * For versioning: what fields to keep for each of the possible deletion modes.
+ * For versioning (`versioning.deletionMode`): the fields REMOVED from a deleted
+ * event in each deletion mode (`attachments` listed: its files are removed too).
  */
 const DeletionModesFields: Record<string, string[]> = {
   'keep-everything': [

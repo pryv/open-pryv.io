@@ -6,7 +6,7 @@
  */
 
 /**
- * UserStorage — common contract for all user-scoped BaseStorage subclasses
+ * UserStorage: common contract for all user-scoped BaseStorage subclasses
  * (Accesses, Profile, Streams, Webhooks).
  *
  * These are constructor/prototype-based classes, so we use the **validate**
@@ -32,7 +32,7 @@ export interface UserStorage<T extends StoredItem = StoredItem> {
 
   find (userOrUserId: UserOrId, query: Query, options: FindOptions, callback: Callback<Array<T | null>>): void;
   findOne (userOrUserId: UserOrId, query: Query, options: FindOptions, callback: Callback<T | null>): void;
-  /** Inserts accept partial items — applyDefaults mints missing id/defaults. */
+  /** Inserts accept partial items: applyDefaults mints missing id/defaults. */
   insertOne (userOrUserId: UserOrId, item: Partial<T>, callback: Callback<T | null>): void;
   findOneAndUpdate (userOrUserId: UserOrId, query: Query, updatedData: UpdateData, callback: Callback<T | null>): void;
   updateOne (userOrUserId: UserOrId, query: Query, updatedData: UpdateData, callback: Callback<T | null>): void;
@@ -68,8 +68,12 @@ export interface UserStorage<T extends StoredItem = StoredItem> {
   // Cross-user iteration (per-user DBs on SQLite, shared tables on PG)
   iterateAll (): AsyncGenerator<T | null>;
 
-  // Migration methods — operate directly on the database, bypassing converters
+  // Migration methods (backup, restore, engine migration): one user's whole
+  // collection, deletion records and history versions included
   exportAll (userOrUserId: UserOrId, callback: Callback<Array<T | null>>): void;
+  /** A restore targets an empty collection: an id already stored or repeated
+   *  (and, for accesses, a live token or name already in use) refuses the
+   *  whole batch with a duplicate error (`isDuplicate`), nothing written. */
   importAll (userOrUserId: UserOrId, data: T[], callback: Callback<void>): void;
   clearAll (userOrUserId: UserOrId, callback: Callback<number>): void;
 }

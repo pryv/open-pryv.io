@@ -7,7 +7,8 @@
 
 /**
  * SeriesConnection interface.
- * Both InfluxConnection and PGSeriesConnection must implement these methods.
+ * InfluxConnection, PGSeriesConnection and SeriesConnectionSQLite implement
+ * these methods.
  */
 
 export type SeriesPoint = {
@@ -18,19 +19,28 @@ export type SeriesPoint = {
   [k: string]: unknown;
 };
 
+/** The namespace (one per user, the "database") a call targets. */
+export type SeriesNamespaceOptions = { database: string };
+
 export interface SeriesConnection {
   createDatabase (name: string): Promise<void> | void;
   dropDatabase (name: string): Promise<void> | void;
   /**
    * Move every point of namespace `from` into namespace `to` (created if
-   * needed, merged with what it holds), then remove `from`. No-op when
-   * `from` holds nothing, and creates nothing then.
+   * needed, merged with what it holds), then remove `from`. A point both
+   * hold (same measurement and time) keeps the target's values. No-op when
+   * `from` holds nothing, and creates nothing then. Shared conformance case:
+   * `conformance/SeriesConnection.test.js`.
    */
   renameDatabase (from: string, to: string): Promise<void> | void;
-  writeMeasurement (measurement: string, points: SeriesPoint[]): Promise<void> | void;
-  dropMeasurement (measurement: string): Promise<void> | void;
-  writePoints (points: SeriesPoint[]): Promise<void> | void;
-  query (q: string | object): Promise<unknown> | unknown;
+  /** Write `points` of one measurement into the namespace `options.database`. */
+  writeMeasurement (measurement: string, points: SeriesPoint[], options: SeriesNamespaceOptions): Promise<void> | void;
+  /** Remove one measurement of the namespace `dbName`. */
+  dropMeasurement (measurement: string, dbName: string): Promise<void> | void;
+  /** Write points, each naming its measurement, into the namespace `options.database`. */
+  writePoints (points: SeriesPoint[], options: SeriesNamespaceOptions): Promise<void> | void;
+  /** Run an InfluxQL statement (the subset every engine reads) against the namespace `options.database`. */
+  query (q: string, options: SeriesNamespaceOptions): Promise<unknown> | unknown;
   getDatabases (): Promise<string[]> | string[];
 }
 

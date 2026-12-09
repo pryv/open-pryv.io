@@ -18,7 +18,8 @@ type FieldsObj = Record<string, unknown>;
 type SeriesPoint = Record<string, unknown> & { time?: number };
 
 /**
- * PostgreSQL implementation of the InfluxConnection interface.
+ * PostgreSQL implementation of the series connection (`SeriesConnection`,
+ * modelled on the InfluxDB engine's `InfluxConnection`), on `series_data`.
  */
 class PGSeriesConnection {
   db: PgDb;
@@ -227,7 +228,7 @@ function parseInfluxSelect (query: string): { measurement: string, conditions: A
     let match;
     while ((match = timeRegex.exec(whereStr)) !== null) {
       // `series.ts:timestampToDateString` emits InfluxQL-style time literals
-      // like '1970-01-01 00:00:01.000000000' (no TZ marker — InfluxDB treats
+      // like '1970-01-01 00:00:01.000000000' (no TZ marker: InfluxDB treats
       // these as UTC). `new Date()` without a TZ suffix parses as LOCAL time,
       // which yields a wrong nanos range on non-UTC machines and silently
       // returns 0 rows. Append 'Z' so JS parses as UTC, matching InfluxDB's
@@ -243,7 +244,18 @@ function parseInfluxSelect (query: string): { measurement: string, conditions: A
 
 const BATCH_SIZE = 5000;
 
-async function batchUpsert (db: PgDb, rows: unknown[][]): Promise<void> {
+/**
+ * Upsert `[user_id, event_id, point_time, delta_time, fields]` rows, the last
+ * one winning for a repeated key (as the SQLite and InfluxDB engines do). The
+ * repeats are collapsed first: PostgreSQL refuses an `ON CONFLICT DO UPDATE`
+ * statement that would update the same row twice.
+ */
+async function batchUpsert (db: PgDb, allRows: unknown[][]): Promise<void> {
+  const byKey = new Map<string, unknown[]>();
+  for (const row of allRows) {
+    byKey.set(`${row[0]}\0${row[1]}\0${row[2]}`, row);
+  }
+  const rows = [...byKey.values()];
   for (let i = 0; i < rows.length; i += BATCH_SIZE) {
     const chunk = rows.slice(i, i + BATCH_SIZE);
     const params: unknown[] = [];

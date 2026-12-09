@@ -6,14 +6,14 @@
  */
 
 /**
- * Stored domain shapes — what flows through the storage interfaces and the
+ * Stored domain shapes: what flows through the storage interfaces and the
  * mall (post wire-normalization, pre engine-row conversion).
  *
  * These deliberately differ from the API wire types in
  * `components/business/src/types/public.ts` (`Event`, `Access`, `Stream`):
  * stored shapes carry storage-only fields (`headId`, `deleted`, `endTime`,
  * versioning serials, integrity batch codes) and keep most fields optional
- * because partial records are first-class here — deletion records carry only
+ * because partial records are first-class here: deletion records carry only
  * `{ id, deleted }`, and update paths flow `Partial<StoredXxx>`.
  *
  * Engine row shapes (`XxxRow`, snake_case columns / data-JSON packing) stay
@@ -124,7 +124,7 @@ export type StoredAccess = {
 
 // ───────────────────────────── Webhooks ─────────────────────────────
 
-/** Storage-side run record (mirror of the wire `WebhookRun` — storage
+/** Storage-side run record (mirror of the wire `WebhookRun`: storage
  *  contracts stay independent of business types). */
 export type StoredWebhookRun = {
   status: number;
@@ -164,6 +164,6 @@ export type StoredWebhook = {
 /** Session payload as written by login (`{ username, appId }`); kept open
  *  because the Sessions contract is content-agnostic. The full
  *  session/reset-request document shapes are interface wire formats
- *  (mongo-era `_id` docs) and live with their contracts in
+ *  (legacy `_id`-keyed docs) and live with their contracts in
  *  `baseStorage/Sessions.ts` / `baseStorage/PasswordResetRequests.ts`. */
 export type SessionData = { username?: string; appId?: string } & Record<string, unknown>;

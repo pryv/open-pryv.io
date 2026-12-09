@@ -20,12 +20,12 @@ const require = createRequire(import.meta.url);
 const { _internals } = require('./_internals.ts');
 const { checkedColumn } = require('./columnNames.ts');
 
-/**
- * Receive host internals from the barrel.
- */
-type PgConnection = {
+type PgQueryable = {
   query (sql: string, params?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>;
+};
+type PgConnection = PgQueryable & {
   queryIterable (sql: string, params?: unknown[], batchSize?: number): AsyncGenerator<Record<string, unknown>>;
+  withTransaction<T> (fn: (client: PgQueryable) => Promise<T>): Promise<T>;
 };
 type StorageLayer = {
   connection?: unknown;
@@ -71,6 +71,9 @@ type InitOptions = {
 };
 type EventRow = { id: string; streamIds?: string[]; [k: string]: unknown };
 
+/**
+ * Receive host internals from the barrel.
+ */
 function init (config: Record<string, unknown>, getLogger: (name: string) => Logger, internals: Record<string, unknown>): void {
   _internals.set('config', config);
   _internals.set('getLogger', getLogger);
@@ -102,9 +105,9 @@ function initStorageLayer (storageLayer: StorageLayer, connection: PgConnection,
   storageLayer.webhooks = new WebhooksPG(connection, options.tokenProtection);
 
   // Events export/import/clear for backup + restore (not used in normal
-  // operation — normal event CRUD goes through the DataStore/Mall layer).
-  // exportAll returns canonical (camelCase) event objects — the exact shape
-  // importAll consumes — so backup archives round-trip across engines.
+  // operation: normal event CRUD goes through the DataStore/Mall layer).
+  // exportAll returns canonical (camelCase) event objects, the exact shape
+  // importAll consumes, so backup archives round-trip across engines.
   storageLayer.events = {
     exportAll (userOrUserId: UserOrId, callback: (err: Error | null, items?: EventRow[]) => void) {
       const userId = typeof userOrUserId === 'string' ? userOrUserId : userOrUserId.id;
@@ -170,36 +173,40 @@ function initStorageLayer (storageLayer: StorageLayer, connection: PgConnection,
             placeholders.push(`$${idx}`);
             idx++;
           }
+          // A restore targets an empty account: an event id already stored (or
+          // repeated) refuses the whole import, nothing written.
           statements.push({
             event,
-            sql: `INSERT INTO events (${cols.join(', ')}) VALUES (${placeholders.join(', ')}) ON CONFLICT DO NOTHING`,
+            sql: `INSERT INTO events (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`,
             vals
           });
         }
 
-        for (const { event, sql, vals } of statements) {
-          await connection.query(sql, vals);
+        await connection.withTransaction(async (client) => {
+          for (const { event, sql, vals } of statements) {
+            await client.query(sql, vals);
 
-          // Populate event_streams junction table
-          if (event.streamIds && event.streamIds.length > 0) {
-            for (const streamId of event.streamIds) {
-              const pathRes = await connection.query(
-                'SELECT path FROM streams WHERE user_id = $1 AND id = $2',
-                [userId, streamId]
-              );
-              const streamPath = pathRes.rows.length > 0 ? pathRes.rows[0].path : streamId + '/';
-              // Only while its event row exists, held (as in localUserEventsPG).
-              await connection.query(
-                'INSERT INTO event_streams (user_id, event_id, stream_id, stream_path) ' +
-                'SELECT $1::text, $2::text, $3::text, $4::text ' +
-                'WHERE EXISTS (SELECT 1 FROM events WHERE user_id = $1::text AND id = $2::text FOR KEY SHARE) ' +
-                'ON CONFLICT DO NOTHING',
-                [userId, event.id, streamId, streamPath]
-              );
+            // Populate event_streams junction table (a stream an event lists
+            // twice is linked once)
+            if (event.streamIds && event.streamIds.length > 0) {
+              for (const streamId of event.streamIds) {
+                // Only while its event row exists, held (as in localUserEventsPG).
+                await client.query(
+                  'INSERT INTO event_streams (user_id, event_id, stream_id) ' +
+                  'SELECT $1::text, $2::text, $3::text ' +
+                  'WHERE EXISTS (SELECT 1 FROM events WHERE user_id = $1::text AND id = $2::text FOR KEY SHARE) ' +
+                  'ON CONFLICT DO NOTHING',
+                  [userId, event.id, streamId]
+                );
+              }
             }
           }
-        }
-      })().then(() => callback(null)).catch(callback);
+        });
+      })().then(() => callback(null)).catch((err: Error) => {
+        const { DatabasePG } = require('./DatabasePG.ts');
+        DatabasePG.handleDuplicateError(err);
+        callback(err);
+      });
     },
 
     clearAll (userOrUserId: UserOrId, callback: (err: Error | null) => void) {
@@ -374,7 +381,8 @@ function createAuditStorage (): unknown {
     idleInTransactionTimeoutMs: pgConfig.idleInTransactionTimeoutMs
   };
   const auditDb = new DatabasePG({ ...connection, max: pgConfig.auditPoolSize || 5 });
-  // ⚑ A SECOND pool, for streamed audit reads only.
+  // ⚑ A SECOND pool, for the long audit reads only (streamed reads, and the
+  // summary's grouped counts).
   //
   // A streamed read holds its connection for as long as the HTTP client takes
   // to drain the response, and there is no server-side response timeout, so a
@@ -400,7 +408,7 @@ async function createFileStorage (): Promise<unknown> {
 
 /**
  * Reconcile content-query acceleration indexes against the platform-wide
- * `storages.contentIndexes` declaration. Optional engine capability —
+ * `storages.contentIndexes` declaration. Optional engine capability:
  * engines without it (e.g. SQLite, scan-only) are simply skipped.
  */
 async function reconcileContentIndexes (declarations: unknown): Promise<unknown> {

@@ -18,7 +18,6 @@ const { treeUtils } = require('utils');
 const { UserBaseStorageDb } = require('../userBaseStorage/UserBaseStorageDb.ts');
 const concurrentSafeWrite = require('../concurrentSafeWrite.ts');
 const { _internals } = require('../_internals.ts');
-/** Datastore-level stream — the canonical stored shape. */
 type StreamGetOptions = { includeTrashed?: boolean; childrenDepth?: number };
 type DeletionsQuery = { deletedSince: number };
 type DeletionsOptions = Record<string, unknown> | null;

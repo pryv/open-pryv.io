@@ -7,7 +7,7 @@
     "fields": {
       "url":      { "type": "string",  "default": "http://localhost:4001",           "description": "rqlite HTTP API URL" },
       "raftPort": { "type": "number",  "default": 4002,                              "description": "Raft consensus port" },
-      "httpBindAddr": { "type": "string", "default": null, "description": "Address the spawned rqlited's HTTP API listens on; null = loopback only (single- and multi-core). Any other address logs a boot warning" },
+      "httpBindAddr": { "type": "string", "default": null, "description": "Address the spawned rqlited's HTTP API listens on; null = loopback only (single- and multi-core). An address that is not loopback logs a boot warning" },
       "dataDir":  { "type": "string",  "default": "var-pryv/rqlite-data",            "description": "rqlite data directory" },
       "binPath":  { "type": "string",  "default": "bin-ext/rqlited",                 "description": "rqlited binary path" },
       "external":  { "type": "boolean", "default": false,                          "description": "When true, rqlited is already running at `url` and is not spawned or owned by this process; the master only waits for it to answer /readyz" },

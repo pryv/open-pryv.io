@@ -30,6 +30,9 @@
  * and `$set` it back, or give it its own entry. A single update must not target
  * the same JSON field with both `$set`/`$unset` and one of `$inc`/`$min`/`$max`.
  *
+ * Any other top-level `$` operator (`$pull`, `$push`, ...) is refused with an
+ * error on every engine (`assertKnownUpdateOperators`).
+ *
  * Why one level: these JSON fields are application-chosen key/value maps whose
  * keys may legitimately contain dots (they reach the store through the public
  * profile and clientData surfaces). Treating a second dot as a separator would
@@ -39,6 +42,22 @@
  * BaseStorageSQLite.applyUpdateToItem; conformance suite:
  * baseStorage/conformance/UserStorage.test.js [USUP].
  */
+
+/** The update operators every engine implements. */
+export const UPDATE_OPERATORS: ReadonlySet<string> = new Set(['$set', '$unset', '$inc', '$min', '$max']);
+
+/**
+ * Throw on a top-level `$` key that is not one of `UPDATE_OPERATORS` (for
+ * example `$pull` or `$push`): an engine must refuse an update it cannot
+ * apply rather than drop part of it and report success.
+ */
+export function assertKnownUpdateOperators (updatedData: Record<string, unknown>): void {
+  for (const key of Object.keys(updatedData)) {
+    if (key.startsWith('$') && !UPDATE_OPERATORS.has(key)) {
+      throw new Error(`Unsupported update operator "${key}": only ${[...UPDATE_OPERATORS].join(', ')} are implemented.`);
+    }
+  }
+}
 
 /**
  * Split an update key into the field it addresses and, when present, the single

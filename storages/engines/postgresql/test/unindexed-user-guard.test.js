@@ -25,7 +25,7 @@ import { userEvents } from '../src/dataStore/localUserEventsPG.ts';
 /** One minimal row per guarded table: [sql, params(userId, n)]. */
 const GUARDED_ROWS = {
   events: ['INSERT INTO events (user_id, id) VALUES ($1, $2)', (u, n) => [u, 'pgug-e' + n]],
-  streams: ['INSERT INTO streams (user_id, id, path) VALUES ($1, $2, $2)', (u, n) => [u, 'pgug-s' + n]],
+  streams: ['INSERT INTO streams (user_id, id) VALUES ($1, $2)', (u, n) => [u, 'pgug-s' + n]],
   accesses: ['INSERT INTO accesses (user_id, id) VALUES ($1, $2)', (u, n) => [u, 'pgug-a' + n]],
   profile: ['INSERT INTO profile (user_id, id) VALUES ($1, $2)', (u, n) => [u, 'pgug-p' + n]],
   webhooks: ['INSERT INTO webhooks (user_id, id) VALUES ($1, $2)', (u, n) => [u, 'pgug-w' + n]],
@@ -36,7 +36,7 @@ const GUARDED_ROWS = {
 
 /** Tables left unguarded on purpose, with one minimal row each. */
 const UNGUARDED_ROWS = {
-  event_streams: ['INSERT INTO event_streams (user_id, event_id, stream_id, stream_path) VALUES ($1, $2, \'s\', \'s\')', (u, n) => [u, 'pgug-e' + n]],
+  event_streams: ['INSERT INTO event_streams (user_id, event_id, stream_id) VALUES ($1, $2, \'s\')', (u, n) => [u, 'pgug-e' + n]],
   audit_events: ['INSERT INTO audit_events (user_id, eventid) VALUES ($1, $2)', (u, n) => [u, 'pgug-ae' + n]],
   series_data: ['INSERT INTO series_data (user_id, event_id, point_time, delta_time, fields) VALUES ($1, $2, 1, 1, \'{}\')', (u, n) => [u, 'pgug-e' + n]],
   attachment_files: ['INSERT INTO attachment_files (user_id, event_id, file_id, seq, data) VALUES ($1, $2, \'f\', 0, \'\\x00\')', (u, n) => [u, 'pgug-e' + n]],

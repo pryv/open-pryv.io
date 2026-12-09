@@ -7,7 +7,7 @@
 
 /**
  * PostgreSQL implementation of UsersLocalIndexDB.
- * Uses the shared `users_index` table.
+ * Uses the shared `users_index` and `alias_index` tables.
  */
 
 import { createRequire } from 'node:module';
@@ -18,6 +18,7 @@ type AliasIndexRow = { alias: string; user_id: string };
 type PgDbLike = {
   ensureConnect: () => Promise<void>;
   query: (sql: string, params?: unknown[]) => Promise<{ rows: (UsersIndexRow & AliasIndexRow)[]; rowCount?: number | null }>;
+  withTransaction: <T>(fn: (client: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) => Promise<T>) => Promise<T>;
 };
 
 class UsersLocalIndexPG {
@@ -85,14 +86,15 @@ class UsersLocalIndexPG {
     return await this.getAllByUsername();
   }
 
+  /** One transaction: a username or user id already indexed (or repeated)
+   *  refuses the whole import, nothing written (as on SQLite). */
   async importAll (data: Record<string, string>): Promise<void> {
     if (!data || Object.keys(data).length === 0) return;
-    for (const [username, userId] of Object.entries(data)) {
-      await this.db.query(
-        'INSERT INTO users_index (username, user_id) VALUES ($1, $2) ON CONFLICT (username) DO NOTHING',
-        [username, userId]
-      );
-    }
+    await this.db.withTransaction(async (client) => {
+      for (const [username, userId] of Object.entries(data)) {
+        await client.query('INSERT INTO users_index (username, user_id) VALUES ($1, $2)', [username, userId]);
+      }
+    });
   }
 
   async clearAll (): Promise<void> {

@@ -7,7 +7,7 @@
 
 import type { Readable } from 'stream';
 
-/** The slice of a datastore events store that attachment handling wraps —
+/** The slice of a datastore events store that attachment handling wraps:
  *  implementations monkey-patch getAttachment/addAttachment/deleteAttachment
  *  onto it (hence the open tail). */
 export type AttachableEventsStore = {

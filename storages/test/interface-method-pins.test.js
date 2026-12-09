@@ -34,7 +34,7 @@ import { validateManagedStorage } from '../interfaces/managedStorage/ManagedStor
 
 const PINS = {
   baseStorage: {
-    version: 3,
+    version: 4,
     exports: ['getTokensAtRest', 'getUserAccountStorage', 'getUsersLocalIndex', 'initStorageLayer'],
     interfaces: {
       AccessesStorage: [
@@ -254,7 +254,7 @@ const PINS = {
     }
   },
   seriesStorage: {
-    version: 1,
+    version: 2,
     exports: ['createSeriesConnection'],
     interfaces: {
       SeriesConnection: [
@@ -270,7 +270,7 @@ const PINS = {
     }
   },
   fileStorage: {
-    version: 1,
+    version: 2,
     exports: ['createFileStorage'],
     interfaces: {
       EventFiles: [
@@ -286,7 +286,7 @@ const PINS = {
     }
   },
   auditStorage: {
-    version: 1,
+    version: 2,
     exports: ['createAuditStorage'],
     interfaces: {
       AuditStorage: [
@@ -307,7 +307,6 @@ const PINS = {
         'exportAllEvents',
         'getAllAccesses',
         'getAllActions',
-        'getEventDeletionsStreamed',
         'getEventHistory',
         'getEvents',
         'getEventsStreamed',

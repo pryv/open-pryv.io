@@ -47,7 +47,7 @@ function cleanStreamTree (streams: StreamLike[]): void {
     for (const key of Object.keys(s)) {
       if (!STREAM_PROPERTIES.has(key)) delete s[key];
     }
-    // Root streams from config have parentId: "*" — normalize to null
+    // Root streams from config have parentId: "*": normalize to null
     if (s.parentId === '*') s.parentId = null;
     if (s.children && s.children.length > 0) cleanStreamTree(s.children);
   }

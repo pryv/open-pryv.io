@@ -40,7 +40,7 @@ class SchemaMigrationsPG {
   }
 
   async _ensureTable (): Promise<void> {
-    // Idempotent — always re-issue CREATE TABLE IF NOT EXISTS instead of
+    // Idempotent: always re-issue CREATE TABLE IF NOT EXISTS instead of
     // caching on `this._ensured`. The cache used to cause test crashes when
     // `afterEach` dropped the table via a fresh SchemaMigrationsPG instance
     // while a long-lived capability-closure instance still had `_ensured=true`

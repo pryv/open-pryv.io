@@ -38,6 +38,7 @@ describe('[S3EF] S3 EventFiles conformance', () => {
     const { _internals } = require('../src/_internals.ts');
     _internals.set('config', S3_TEST);
     _internals.set('getLogger', () => noopLogger);
+    _internals.set('userLocalDirectory', { refuseErasedAccount: async () => {} }); // no erased account here
 
     // Ensure the test bucket exists.
     const { S3Client, CreateBucketCommand } = require('@aws-sdk/client-s3');
