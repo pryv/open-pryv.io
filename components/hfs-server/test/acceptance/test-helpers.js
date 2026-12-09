@@ -84,9 +84,9 @@ logger.debug('creating new test-server context');
 const { TestServerContext } = testHelpers;
 const spawnContext = new TestServerContext('test/support/child_process', 'hfsPort');
 
-after(() => {
+after(async () => {
   logger.debug('shutting down test-server context');
-  spawnContext.shutdown();
+  await spawnContext.shutdown();
 });
 
 export { spawnContext };

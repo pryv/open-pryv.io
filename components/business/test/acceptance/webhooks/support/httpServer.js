@@ -133,7 +133,7 @@ class HttpServer extends EventEmitter {
    */
   async close () {
     if (this.server == null) { return; }
-    await this.server.close();
+    await new Promise((resolve) => this.server.close(() => resolve()));
   }
 }
 export default HttpServer;

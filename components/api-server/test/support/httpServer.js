@@ -67,7 +67,7 @@ class HttpServer extends EventEmitter {
    * @returns {Promise<void>}
    */
   async close () {
-    await this.server.close();
+    await new Promise((resolve) => this.server.close(() => resolve()));
   }
 
   /**

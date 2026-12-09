@@ -91,7 +91,7 @@ export const check = function (response, expected, done) {
     try {
       assert.deepStrictEqual(response.body, expected.body);
     } catch (e) {
-      if (e.messgae) e.message = e.message.substr(0, 3000);
+      if (e.message) e.message = e.message.substring(0, 3000);
       throw (e);
     }
   }
@@ -104,7 +104,7 @@ export const check = function (response, expected, done) {
 
 function checkEventDeletionIntegrity (e) {
   // deletion integrity can be null
-  if (e.intergity != null) checkEventIntegrity(e);
+  if (e.integrity != null) checkEventIntegrity(e);
 }
 
 function checkEventIntegrity (e) {
@@ -514,7 +514,7 @@ export const validateAccountEvents = function (actualAccountEvents) {
       if (event.streamIds.includes(streamId)) {
         foundEvent = true;
         // validate type
-        assert.strictEqual(event.type, expectedAccountStreams[streamId].type, `type mismatch between ${event} and ${expectedAccountStreams[streamId]}`);
+        assert.strictEqual(event.type, expectedAccountStreams[streamId].type, `type mismatch between ${JSON.stringify(event)} and ${JSON.stringify(expectedAccountStreams[streamId])}`);
       }
     });
     assert.strictEqual(foundEvent, true, `account event ${streamId} not found.`);

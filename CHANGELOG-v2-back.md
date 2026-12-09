@@ -13,6 +13,16 @@
   characters); every test that cut a cuid from its start uses it (api-server, hfs-server, platform
   conformance, SQLite engine tests).
 
+### Tests: doc comments of the test support files, and what reading them found
+
+- Doc comments of `components/tracing` and of the test support files (helpers, hooks, fake servers,
+  cluster workers, shims) read against the code and fixed; comments only.
+- The response validator now checks the integrity of event deletions (a misspelt property name
+  skipped it), truncates long body-mismatch messages as intended, and prints both objects on an
+  account event type mismatch.
+- The hfs-server test context waits for its spawned servers to stop; the two test HTTP servers'
+  `close()` resolves once the server has closed.
+
 ### Command-line tools: shared helpers, exports for tests, help texts
 
 - `config/plugins/config-validation.js` exports `checkWebhooks`, `checkIncompleteFields`
