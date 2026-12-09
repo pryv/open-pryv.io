@@ -269,6 +269,13 @@
   purges the account's files once more after the directory wipe (step `deleteAttachmentsAgain`,
   after `deleteAuditData`). Tests `[PGEF4]`, `[S3ER2]`, `[FSEF2]`, `[ERUR3]` (PostgreSQL: a save
   committed after the whole erasure leaves no row), `[ERUR4]`.
+- Restore pre-check (`RestoreOrchestrator._precheckImports`): `restoreUser` and `restoreAllUsers`
+  read each account to restore from the backup once before the first clear or write, and refuse
+  the whole restore when one holds what the strict import refuses (repeated ids per collection,
+  live access token or name clashes in the backup, repeated account-data entries; without
+  `overwrite`, rows already stored under the backup's ids, read only where reading creates no file:
+  not an erased account's kept directory, and on SQLite an existing user directory). The import's
+  own refusal stays as the backstop. Tests `[RSPC1]` to `[RSPC4]`, both engines.
 
 ### Fixes: access-scope matching by base id, one usable-core-url check
 

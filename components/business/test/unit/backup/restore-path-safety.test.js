@@ -583,6 +583,23 @@ function stoppedErasure () {
   return { userId: CUID2_ID, username: 'validname', trigger: 'date', startedAt, updatedAt: startedAt + 1000, doneSteps: ['runTeardownSteps', 'deleteUserFiles'], seriesNamespaces: null, attempts: 1, lastError: 'deleteHFData: unreachable' };
 }
 
+/**
+ * `reader`, whose account reads go to `failing(userId)` from the second open
+ * of an account on: the restore's check before anything is written (the
+ * first open) reads the backup as it is.
+ */
+function failingAfterCheck (reader, failing) {
+  const opens = new Map();
+  return {
+    ...reader,
+    async openUser (userId) {
+      const n = (opens.get(userId) ?? 0) + 1;
+      opens.set(userId, n);
+      return n > 1 ? await failing(userId) : await reader.openUser(userId);
+    }
+  };
+}
+
 /** A users index that holds what the restore adds. */
 function statefulIndex (o) {
   const byName = new Map();
@@ -666,7 +683,7 @@ describe('[RXCR] restore on a multi-core platform: accounts routed to another co
     late.coreRouting = fakeCoreRouting(lateWrites);
     late.erasures = fakeErasures([stopped]);
     late.staleErasureMs = 60000;
-    const failing = { ...makeReader(users), async openUser () { throw new Error('backup unreadable'); } };
+    const failing = failingAfterCheck(makeReader(users), async () => { throw new Error('backup unreadable'); });
     await assert.rejects(() => late.restoreUser(CUID2_ID, failing, { overwrite: true }), /backup unreadable/);
     const rearmed = late.erasures.store.get(CUID2_ID);
     assert.deepStrictEqual(rearmed.doneSteps, []);
@@ -686,7 +703,7 @@ describe('[RXCR] restore on a multi-core platform: accounts routed to another co
     statefulIndex(indexed.o);
     // the account's data fails after it is indexed: the account is cleared and
     // its index entry released, so the row this restore wrote goes too
-    const failing = { ...makeReader(users), async openUser () { return { readStreams () { throw new Error('backup unreadable'); } }; } };
+    const failing = failingAfterCheck(makeReader(users), async () => ({ readStreams () { throw new Error('backup unreadable'); } }));
     await assert.rejects(() => indexed.o.restoreUser(CUID2_ID, failing), /backup unreadable/);
     assert.strictEqual(await indexed.o.usersLocalIndex.getUserId('validname'), null, 'the index entry is released');
     assert.strictEqual(indexed.o.coreRouting.rows.validname, undefined, 'the row this restore wrote is removed');
@@ -695,7 +712,7 @@ describe('[RXCR] restore on a multi-core platform: accounts routed to another co
     const refused = makeOrchestrator();
     refused.o.coreRouting = fakeCoreRouting(refused.writes);
     statefulIndex(refused.o);
-    const refusing = { ...makeReader(users), async openUser () { throw new Error('backup refused'); } };
+    const refusing = failingAfterCheck(makeReader(users), async () => { throw new Error('backup refused'); });
     await assert.rejects(() => refused.o.restoreUser(CUID2_ID, refusing), /backup refused/);
     assert.ok(!refused.writes.includes('usersIndex.addUser'), 'not indexed');
     assert.strictEqual(refused.o.coreRouting.rows.validname, undefined, 'the row this restore wrote is removed');

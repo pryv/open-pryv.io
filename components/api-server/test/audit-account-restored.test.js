@@ -496,11 +496,13 @@ describe('[AARS] audit record of an account restore', function () {
     const readers = [a, b].map((u) => createFilesystemBackupReader(u.dir));
     const manifests = [];
     for (const r of readers) manifests.push(await r.readManifest());
+    let bOpens = 0;
     const combined = {
       async readManifest () { return { ...manifests[0], users: manifests.flatMap((m) => m.users) }; },
       async openUser (userId) {
-        if (userId === b.id) throw new Error('injected backup read error');
-        return readers[0].openUser(userId);
+        // The check before anything is written reads it once; the restore's own read fails.
+        if (userId === b.id && ++bOpens > 1) throw new Error('injected backup read error');
+        return readers[userId === b.id ? 1 : 0].openUser(userId);
       },
       async * readPlatformData () {},
       async * readServerMappings () {},

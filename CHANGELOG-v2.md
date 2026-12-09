@@ -32,8 +32,15 @@ Each point is detailed in its section below.
   core whose `user-index.db` lists a user id under two usernames (possible only through an
   earlier restore or tool) refuses to start, naming each such id and its usernames: keep one
   username per id (the others can be added back as aliases), then start again.
-- **Restore (`bin/backup.js --restore`) and storage engines maintained outside this repository:**
-  see "Fixes: restore onto existing data, cleared account fields, uploads during an erasure" below.
+- **Restore (`bin/backup.js --restore`):** a backup holding what the import refuses is now refused
+  before anything is cleared or written, naming each account and the ids (`--overwrite` included:
+  the account on the core stays as it was). The likely case is an account backed up from SQLite
+  with two live accesses sharing one name, type and device name (an earlier release could store
+  such a pair through `accesses.update`): on the core the backup comes from, rename or delete one
+  access of the pair, back the account up again, and restore that backup. A row repeated in a
+  backup means the backup is damaged: restore another one. See "Fixes: restore onto existing data,
+  cleared account fields, uploads during an erasure" below, which also concerns storage engines
+  maintained outside this repository.
 
 ### Fixes: restore onto existing data, cleared account fields, uploads during an erasure
 
@@ -42,6 +49,16 @@ Each point is detailed in its section below.
   account's restore, which is then cleared, on both storage engines; SQLite kept the stored row
   silently and PostgreSQL failed part-way. Accesses restored are checked for a live token, name,
   type and device name already in use on SQLite too.
+- Restore: before the first account is cleared (`--overwrite`) or written, every account to restore
+  is read from the backup and checked for what the import refuses: an id repeated in a collection
+  (streams, accesses, profile, webhooks, events, managed streams and events), two live accesses
+  with one token or with one name, type and device name, an account-data entry repeated (a password
+  or a field version at one time, a store key) and, without `--overwrite`, a row the core already
+  stores under one of the backup's ids. One such account refuses the whole restore, naming each
+  account and the ids, with nothing cleared or written. Before, the import itself refused it once
+  the account had been cleared: `--overwrite` then left the account on the core empty, and a
+  platform restore stopped at that account, keeping the ones restored before it. Tests `[RSPC1]` to
+  `[RSPC4]`.
 - `events.get`: an account field cleared to null is no longer listed as an event with
   `content: null`; it answers as `events.getOne` does (no event).
 - An attachment upload landing while its account is erased leaves no file behind the purge, on

@@ -225,6 +225,10 @@ class RestoreOrchestrator {
 
     const conflictUserIds = new Set(conflicts.map(c => c.userId));
     await this._assertNoRunningErasure(users.filter((u: UserManifest) => !conflictUserIds.has(u.userId)));
+    // Every account to restore read once before the first is cleared or
+    // written: one the import would refuse stops the restore here.
+    await this._precheckImports(reader, users.filter((u: UserManifest) => !conflictUserIds.has(u.userId))
+      .map((u: UserManifest) => ({ userId: u.userId, username: u.username, targetUserId: u.userId })), opts, sourceEngineOf(manifest));
 
     try {
       for (const userManifest of users) {
@@ -340,6 +344,10 @@ class RestoreOrchestrator {
         'Pass --restore-erased to restore it anyway (its erasure record is kept, marked restored). No account data was restored ' +
         '(the backup\'s erasure records, if any, were merged into the ledger).');
     }
+
+    // Before the account is cleared (--overwrite) or written: the import
+    // would refuse it.
+    await this._precheckImports(reader, [{ userId, username, targetUserId }], opts, sourceEngineOf(manifest));
 
     const erasuresWithdrawn: AccountErasureRow[] = [];
     const imported = await this._restoreSingleUser(reader, userId, username, opts, targetUserId, erasuresWithdrawn,
@@ -1173,6 +1181,114 @@ class RestoreOrchestrator {
   }
 
   /**
+   * Refuses the restore before anything is cleared or written when an
+   * account of `accounts` holds, in the backup, what the import refuses: an
+   * id repeated in a collection (streams, accesses, profile, webhooks,
+   * events, managed streams and events), two live accesses with one token or
+   * with one name, type and device name (a pair an earlier release could
+   * store on SQLite), an account-data entry repeated (a password or a field
+   * version at one time, a store key); and, without `overwrite`, a row this
+   * core already stores for the account under one of the backup's ids (or a
+   * live access the backup's would clash with). The error names each such
+   * account and the ids. Each account is read from the backup once more by
+   * the restore itself.
+   */
+  async _precheckImports (reader: BackupReaderLike, accounts: Array<{ userId: string; username: string; targetUserId: string }>, opts: RestoreOptions, sourceEngine: string | null): Promise<void> {
+    const refused: string[] = [];
+    for (const account of accounts) {
+      const problems = await this._importProblems(reader, account, opts.overwrite === true, sourceEngine);
+      if (problems.length > 0) refused.push(`user ${account.username} (${account.userId}): ${problems.join('; ')}`);
+    }
+    if (refused.length === 0) return;
+    throw new Error(`Restore aborted before anything was cleared or written: the backup holds data this core's import refuses, for ${refused.length} account(s): ` +
+      refused.join(' | ') + '. ' + PRECHECK_ADVICE);
+  }
+
+  /** What the import would refuse in one account of the backup (see `_precheckImports`). */
+  async _importProblems (reader: BackupReaderLike, account: { userId: string; targetUserId: string }, overwrite: boolean, sourceEngine: string | null): Promise<string[]> {
+    const userReader = await reader.openUser(account.userId);
+    const user = { id: account.targetUserId };
+    const problems: string[] = [];
+    // Without --overwrite, the rows this core already stores under the
+    // backup's ids; read only where reading creates nothing. An account this
+    // core indexes is refused without --overwrite by its restore, before
+    // anything is written, with its own message.
+    const checkStored = !overwrite && !(await this._isIndexed(account.targetUserId)) && await this._mayStoreRows(account.targetUserId);
+    const collections: Array<[string, (() => AsyncIterable<unknown>) | undefined]> = [
+      ['streams', userReader.readStreams],
+      ['accesses', userReader.readAccesses],
+      ['profile', userReader.readProfile],
+      ['webhooks', userReader.readWebhooks],
+      ['events', userReader.readEvents]
+    ];
+    for (const [name, read] of collections) {
+      if (typeof read !== 'function') continue;
+      const items: Array<Record<string, unknown>> = [];
+      for await (const item of read.call(userReader)) {
+        // Only what the checks need: events are kept as their id.
+        if (item != null && typeof item === 'object') items.push(name === 'events' ? { id: (item as { id?: unknown }).id } : item as Record<string, unknown>);
+      }
+      const repeated = repeatedIds(items);
+      if (repeated.length > 0) problems.push(`${name}: id(s) repeated in the backup: ${listIds(repeated)}`);
+      if (name === 'accesses') problems.push(...liveAccessClashes(items, []));
+      if (checkStored && items.length > 0) {
+        const stored = await this._storedRows(name, user);
+        const storedIds = new Set(stored.map((s) => s.id));
+        const already = [...new Set(items.map((i) => i.id).filter((id): id is string => typeof id === 'string' && storedIds.has(id)))];
+        if (already.length > 0) problems.push(`${name}: id(s) already stored on this core for this account: ${listIds(already)} (restore with --overwrite to replace them)`);
+        if (name === 'accesses' && stored.length > 0) problems.push(...liveAccessClashes(items, stored).map((p) => p + ' (the first one stored on this core)'));
+      }
+    }
+    for (const [name, read] of [['managed streams', userReader.readManagedStreams], ['managed events', userReader.readManagedEvents]] as const) {
+      if (typeof read !== 'function') continue;
+      const ids: Array<{ id?: unknown }> = [];
+      for await (const item of read.call(userReader)) {
+        if (item != null && typeof item === 'object') ids.push({ id: (item as { id?: unknown }).id });
+      }
+      const repeated = repeatedIds(ids);
+      if (repeated.length > 0) problems.push(`${name}: id(s) repeated in the backup: ${listIds(repeated)}`);
+    }
+    const readAccount = typeof userReader.readAccountData === 'function' ? await userReader.readAccountData() : null;
+    if (readAccount != null) {
+      let accountData: AccountDataLike;
+      try {
+        accountData = storeKeyValuesAsValues(readAccount, sourceEngine) as AccountDataLike;
+      } catch (err: unknown) {
+        problems.push('account data: ' + errorMessage(err));
+        return problems;
+      }
+      const stored = !checkStored || typeof this.userAccountStorage._exportAll !== 'function'
+        ? null
+        : await this.userAccountStorage._exportAll(account.targetUserId) as AccountDataLike;
+      problems.push(...accountDataClashes(accountData, stored));
+    }
+    return problems;
+  }
+
+  /**
+   * Whether this core may store rows for `userId` that reading them would not
+   * create: not an erased account's kept directory (its rows are gone, and
+   * its files are not opened again), and, on SQLite (per-user files), a user
+   * directory that exists.
+   */
+  async _mayStoreRows (userId: string): Promise<boolean> {
+    const userLocalDirectory = require('storage').userLocalDirectory;
+    if (await userLocalDirectory.hasErasedMarker(userId)) return false;
+    const { getConfig } = require('@pryv/boiler');
+    const engine = (await getConfig()).get('storages:base:engine');
+    if (engine !== 'sqlite') return true;
+    return require('node:fs').existsSync(userLocalDirectory.getPathForUser(userId));
+  }
+
+  /** The rows this core stores for `user` in a collection (deletion records and versions included). */
+  async _storedRows (collection: string, user: UserRef): Promise<Array<Record<string, unknown>>> {
+    const store = this.storageLayer[collection] as (CollectionStore & { exportAll?: (u: UserRef, cb: NodeCallback) => void }) | undefined;
+    if (store == null || typeof store.exportAll !== 'function') return [];
+    const rows = await fromCallback((cb: NodeCallback) => store.exportAll!(user, cb)) as unknown[];
+    return (rows ?? []).filter((r): r is Record<string, unknown> => r != null && typeof r === 'object');
+  }
+
+  /**
    * Refuses the restore (nothing written) when the backup holds managed-store
    * data this core cannot take (its managed store is not active), unless
    * `skipManaged`: the data would be lost unnoticed. An account holds managed
@@ -1772,6 +1888,98 @@ const OTHER_CORE_ADVICE = 'Restore it on that core; or, to bring it here, back i
   'which frees the name, then restore that backup here. If that core is gone for good, restore on a replacement core that takes its core id, ' +
   'or first move every account of that core to this one (admin route /reg/admin/servers/<that core>/rename/<this core>, which re-points all its routing rows).';
 
+/** What to do with a backup the restore refuses before writing anything (see `_precheckImports`). */
+const PRECHECK_ADVICE = 'Nothing was cleared or restored. Two live accesses with one name, type and device name (an earlier release could store such a pair on SQLite): ' +
+  'on the core the backup was taken from, rename or delete one access of the pair, then back the account up again and restore that backup. ' +
+  'A row repeated in the backup: the backup is damaged, restore another one. A row already stored without --overwrite: restore with --overwrite to replace the account\'s data.';
+
+/** Ids listed in an error: at most 10, then a count. */
+function listIds (ids: string[]): string {
+  return ids.slice(0, 10).join(', ') + (ids.length > 10 ? ` and ${ids.length - 10} more` : '');
+}
+
+/** The ids `items` hold more than once. */
+function repeatedIds (items: Array<{ id?: unknown }>): string[] {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const { id } of items) {
+    if (typeof id !== 'string') continue;
+    if (seen.has(id)) repeated.add(id);
+    seen.add(id);
+  }
+  return [...repeated];
+}
+
+/**
+ * Live head accesses of `items` that clash with another of `items`, or with
+ * one of `stored`: the same token (or token hash), or the same name, type and
+ * device name (the unique keys the import enforces on both engines). One line
+ * per clash, naming both access ids.
+ */
+function liveAccessClashes (items: Array<Record<string, unknown>>, stored: Array<Record<string, unknown>>): string[] {
+  const isLive = (a: Record<string, unknown>) => a.headId == null && a.deleted == null;
+  const keysOf = (a: Record<string, unknown>): Array<[string, string]> => {
+    const keys: Array<[string, string]> = [];
+    if (typeof a.token === 'string') keys.push(['token:' + a.token, 'one token']);
+    if (typeof a.tokenHash === 'string') keys.push(['hash:' + a.tokenHash, 'one token']);
+    if (a.name != null && a.type != null) {
+      keys.push(['name:' + JSON.stringify([a.name, a.type, a.deviceName ?? null]),
+        `name ${JSON.stringify(a.name)}, type ${JSON.stringify(a.type)}, device name ${JSON.stringify(a.deviceName ?? null)}`]);
+    }
+    return keys;
+  };
+  const holders = new Map<string, string>();
+  for (const a of stored) {
+    if (!isLive(a) || typeof a.id !== 'string') continue;
+    for (const [key] of keysOf(a)) holders.set(key, a.id);
+  }
+  const clashes: string[] = [];
+  for (const a of items) {
+    if (!isLive(a) || typeof a.id !== 'string') continue;
+    for (const [key, what] of keysOf(a)) {
+      const other = holders.get(key);
+      if (other != null && other !== a.id) {
+        clashes.push(`accesses ${other} and ${a.id}: both live with ${what}`);
+      } else if (stored.length === 0) {
+        holders.set(key, a.id);
+      }
+    }
+  }
+  return [...new Set(clashes)];
+}
+
+/** Account data as the import reads it. */
+type AccountDataLike = {
+  passwords?: Array<{ time?: unknown }>;
+  storeKeyValues?: Array<{ storeId?: unknown; store_id?: unknown; key?: unknown; value?: unknown }>;
+  accountFields?: Array<{ field?: unknown; time?: unknown }>;
+};
+
+/**
+ * Account-data entries the import refuses: repeated in `data` (a password or
+ * a field version at one time, a store key), or, `stored` given (no
+ * `--overwrite`), already stored.
+ */
+function accountDataClashes (data: AccountDataLike, stored: AccountDataLike | null): string[] {
+  const kinds: Array<[string, (d: AccountDataLike) => string[]]> = [
+    ['password(s) at one time', (d) => (d.passwords ?? []).map((p) => String(p.time))],
+    ['account field version(s) at one time', (d) => (d.accountFields ?? []).map((f) => JSON.stringify([f.field, f.time]))],
+    ['store key(s)', (d) => (d.storeKeyValues ?? []).filter((kv) => kv.value != null).map((kv) => JSON.stringify([kv.storeId ?? kv.store_id, kv.key]))]
+  ];
+  const problems: string[] = [];
+  for (const [what, keysOf] of kinds) {
+    const keys = keysOf(data);
+    const repeated = repeatedIds(keys.map((id) => ({ id })));
+    if (repeated.length > 0) problems.push(`account data: ${what} repeated in the backup: ${listIds(repeated)}`);
+    if (stored != null) {
+      const storedKeys = new Set(keysOf(stored));
+      const already = [...new Set(keys.filter((k) => storedKeys.has(k)))];
+      if (already.length > 0) problems.push(`account data: ${what} already stored on this core for this account: ${listIds(already)} (restore with --overwrite to replace them)`);
+    }
+  }
+  return problems;
+}
+
 function otherCoreReason (username: string, coreId: string, thisCoreId: string): string {
   return `username "${username}" is routed to core "${coreId}" (this core is "${thisCoreId}")`;
 }
@@ -1916,6 +2124,7 @@ type UsersLocalIndexLike = {
 };
 type UserAccountStorageLike = {
   _importAll (userId: string, data: unknown): Promise<unknown>;
+  _exportAll? (userId: string): Promise<unknown>;
   setAccountField (userId: string, field: string, value: unknown, source: string, time: number): Promise<unknown>;
   _clearAll (userId: string): Promise<unknown>;
   getAccountFields (userId: string): Promise<Record<string, unknown>>;
