@@ -78,6 +78,7 @@ const { MANAGED_STORE_ID } = require('business/src/accesses/managedStorePolicy.t
 
 const { validateAndNormalizeConditions } = require('storages/shared/contentQueryConditions.ts');
 
+// `mergeSortedStreams` is exported for its unit tests only.
 export { init, applyDefaultsForRetrieval, coerceStreamsParam, coerceAndValidateContentQueryParams, validateContentQueryStores, validateStreamsQueriesAndSetStore, transformArrayOfStringsToStreamsQuery, streamQueryCheckPermissionsAndReplaceStars, streamQueryAddForcedAndForbiddenStreams, streamQueryExpandStreams, streamQueryAddHiddenStreams, refuseSharedSecretContentConditions, findEventsFromStore, mergeSortedStreams };
 
 /**
@@ -828,6 +829,7 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
     const sortDir: 1 | -1 = params.sortAscending ? 1 : -1;
     for (const storeParams of Object.values(paramsByStoreId)) {
       storeParams.skip = 0;
+      // null (no limit): the whole time range, streamed
       storeParams.limit = storeLimit;
     }
     const sources: ReadableStream[] = [];
@@ -855,6 +857,8 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
             sources.push(decorate(storeSettings, extra == null ? stream : mergeSortedInto(stream, extra, sortDir, 0, storeLimit)));
           });
       } else if (accountEvents != null) {
+        // The account store already returns them sorted; sorted again here
+        // in the requested direction as a cheap guard (a few events).
         const sorted = accountEvents.slice().sort((a, b) => sortDir * (a.time - b.time));
         sources.push(Readable.from(sorted.map(forReader)));
       }
@@ -916,6 +920,14 @@ function mergeSortedStreams (sources: ReadableStream[], sortDir: 1 | -1, skip: n
   });
 
   sources.forEach((source, i) => {
+    if (source.destroyed && !source.readableEnded) {
+      // Failed or closed before the merge was built: its 'error' / 'close'
+      // will not come again. Next tick, so the caller can attach its own
+      // listeners first; destroying the merged stream stops the other sources.
+      const err = source.errored ?? errors.unexpectedError(new Error('An events source closed before its end'));
+      process.nextTick(() => { if (!done) merged.destroy(err); });
+      return;
+    }
     source.on('readable', progress);
     source.on('end', () => {
       ended[i] = true;
@@ -956,8 +968,11 @@ function mergeSortedStreams (sources: ReadableStream[], sortDir: 1 | -1, skip: n
 
   function step () {
     for (;;) {
-      if (done || !demand) return;
+      if (done) return;
+      // Limit first: the sources are released as soon as it is reached, even
+      // when the consumer is not reading (pushing the end needs no demand).
       if (toPass <= 0) return finish();
+      if (!demand) return;
       let waiting = false;
       for (let i = 0; i < sources.length; i++) {
         if (ended[i] || heads[i] != null) continue;

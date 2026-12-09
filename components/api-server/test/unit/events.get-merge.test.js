@@ -23,15 +23,29 @@ function source (label, times) {
 }
 
 // A source that never ends by itself (descending times from `start`).
+// `taken` counts the events read out of it (by the merge).
 function endlessSource (label, start) {
   let i = 0;
-  return new Readable({
+  const s = new Readable({
     objectMode: true,
     read () {
       this.push({ id: label + i, time: start - i });
       i++;
     }
   });
+  s.taken = 0;
+  const read = s.read;
+  s.read = function (...args) {
+    const event = read.apply(this, args);
+    if (event !== null) s.taken++;
+    return event;
+  };
+  return s;
+}
+
+// A source that holds no event and never ends by itself.
+function idleSource () {
+  return new Readable({ objectMode: true, read () {} });
 }
 
 async function collect (stream) {
@@ -43,6 +57,22 @@ async function collect (stream) {
 function ids (events) {
   return events.map((e) => e.id);
 }
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+// Fails instead of hanging: a merged stream that neither ends nor fails is
+// the bug some of these tests lock.
+function withTimeout (promise, ms = 500) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('timed out after ' + ms + ' ms: the merged stream neither ended nor failed')), ms);
+    })
+  ]).finally(() => clearTimeout(timer));
+}
+
+const isUnexpected = (err) => err?.id === 'unexpected-error';
 
 describe('[XSMQ] events.get merge of several stores', () => {
   it('[XS01] merges descending sources into one descending sequence', async () => {
@@ -124,13 +154,120 @@ describe('[XSMQ] events.get merge of several stores', () => {
   });
 
   it('[XS07] handles empty sources, a single source and no limit', async () => {
-    assert.deepStrictEqual(await collect(mergeSortedStreams([source('a', []), source('b', [])], -1, 0, 5)), []);
-    assert.deepStrictEqual(await collect(mergeSortedStreams([], -1, 0, null)), []);
-    assert.deepStrictEqual(ids(await collect(mergeSortedStreams([source('a', [3, 2, 1])], -1, 1, null))), ['a1', 'a2']);
-    assert.deepStrictEqual(ids(await collect(mergeSortedStreams([source('a', []), source('b', [9, 8]), source('c', [])], -1, 0, null))), ['b0', 'b1']);
+    assert.deepStrictEqual(await collect(mergeSortedStreams([source('a', []), source('b', [])], -1, 0, 5)), [], 'only empty sources');
+    assert.deepStrictEqual(await collect(mergeSortedStreams([], -1, 0, null)), [], 'no source');
+    assert.deepStrictEqual(ids(await collect(mergeSortedStreams([source('a', [3, 2, 1])], -1, 1, null))), ['a1', 'a2'], 'a single source with skip');
+    assert.deepStrictEqual(ids(await collect(mergeSortedStreams([source('a', []), source('b', [9, 8]), source('c', [])], -1, 0, null))), ['b0', 'b1'], 'one source among empty ones');
     const many = [];
     for (let i = 0; i < 100; i++) many.push(1000 - i);
     const merged = await collect(mergeSortedStreams([source('a', many), source('b', many.map((t) => t - 0.5))], -1, 0, null));
     assert.strictEqual(merged.length, 200, 'no limit: every event, past the stream buffers');
+  });
+
+  it('[XS13] releases the sources as soon as the limit is reached, even when the consumer is not reading', async () => {
+    const endless1 = endlessSource('x', 100);
+    const endless2 = endlessSource('y', 99.5);
+    // 16 = the object-mode buffer size: the last push fills the buffer
+    const merged = mergeSortedStreams([endless1, endless2], -1, 0, 16);
+    merged.read(0); // one pull, then the consumer stays idle
+    await tick();
+    assert.strictEqual(merged.readableLength, 16, 'the 16 events are buffered, none read yet');
+    assert.strictEqual(endless1.destroyed, true, 'first source released without a further pull');
+    assert.strictEqual(endless2.destroyed, true, 'second source released without a further pull');
+    const events = await withTimeout(collect(merged));
+    assert.strictEqual(events.length, 16);
+  });
+
+  it('[XS14] reads the sources only as the merged stream is pulled', async () => {
+    const idle1 = endlessSource('x', 100);
+    const idle2 = endlessSource('y', 99.5);
+    const idleMerged = mergeSortedStreams([idle1, idle2], -1, 0, null);
+    await tick();
+    await tick();
+    assert.strictEqual(idle1.taken + idle2.taken, 0, 'nothing read while nobody pulls');
+    idleMerged.destroy();
+
+    const x = endlessSource('x', 100);
+    const y = endlessSource('y', 99.5);
+    const events = await withTimeout(collect(mergeSortedStreams([x, y], -1, 2, 3)));
+    assert.strictEqual(events.length, 3);
+    // skip + limit events passed over or on, plus at most one head per other source
+    assert.ok(x.taken + y.taken <= 2 + 3 + 1, 'read ' + (x.taken + y.taken) + ' events for skip 2 + limit 3');
+
+    const a = endlessSource('a', 100);
+    const b = endlessSource('b', 99.5);
+    const unlimited = mergeSortedStreams([a, b], -1, 0, null);
+    unlimited.read(0);
+    await tick();
+    // one buffer of the merged stream (16), plus one head per source
+    assert.ok(a.taken + b.taken <= 16 + 2, 'no limit, one pull: read ' + (a.taken + b.taken));
+    unlimited.destroy();
+  });
+
+  it('[XS15] a source that failed before the merge was built fails the merged stream with its error and destroys the others', async () => {
+    const boom = new Error('store failed early');
+    const failed = idleSource();
+    failed.on('error', () => {}); // as the store pipeline does
+    failed.destroy(boom);
+    await tick();
+    const healthy = endlessSource('x', 100);
+    const merged = mergeSortedStreams([failed, healthy], -1, 0, null);
+    await assert.rejects(withTimeout(collect(merged)), (err) => err === boom);
+    assert.strictEqual(healthy.destroyed, true, 'the other source destroyed');
+  });
+
+  it('[XS16] a source closed (no error) before the merge was built fails the merged stream and destroys the others', async () => {
+    const closed = idleSource();
+    closed.destroy();
+    await tick();
+    const healthy = endlessSource('x', 100);
+    const merged = mergeSortedStreams([healthy, closed], -1, 0, null);
+    await assert.rejects(withTimeout(collect(merged)), isUnexpected);
+    assert.strictEqual(healthy.destroyed, true, 'the other source destroyed');
+  });
+
+  it('[XS17] a source closing before its end without an error fails the merged stream and destroys the others', async () => {
+    let sent = 0;
+    const closing = new Readable({
+      objectMode: true,
+      read () {
+        if (sent < 2) {
+          this.push({ id: 'c' + sent, time: 100 - sent * 10 });
+          sent++;
+        } else {
+          this.destroy();
+        }
+      }
+    });
+    const other = endlessSource('x', 200);
+    const merged = mergeSortedStreams([other, closing], -1, 0, null);
+    await assert.rejects(withTimeout(collect(merged)), isUnexpected);
+    assert.strictEqual(other.destroyed, true, 'the other source destroyed');
+  });
+
+  it('[XS18] an event without a numeric time fails the merged stream and destroys the others', async () => {
+    for (const bad of [{ id: 'n0' }, { id: 'n0', time: '12' }, { id: 'n0', time: NaN }]) {
+      const other = source('x', [300, 200, 100]);
+      const merged = mergeSortedStreams([other, Readable.from([bad])], -1, 0, null);
+      await assert.rejects(withTimeout(collect(merged)), isUnexpected, 'time: ' + String(bad.time));
+      assert.strictEqual(other.destroyed, true, 'the other source destroyed, time: ' + String(bad.time));
+    }
+  });
+
+  it('[XS19] two sources failing give exactly one error, the first', async () => {
+    const first = new Error('first');
+    const second = new Error('second');
+    const a = idleSource();
+    const b = idleSource();
+    const merged = mergeSortedStreams([a, b], -1, 0, null);
+    const seen = [];
+    merged.on('error', (err) => seen.push(err));
+    merged.read(0);
+    await tick();
+    a.destroy(first);
+    b.destroy(second);
+    await tick();
+    await tick();
+    assert.deepStrictEqual(seen, [first]);
   });
 });

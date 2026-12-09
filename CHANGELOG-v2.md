@@ -418,10 +418,22 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   with `skip` and `limit` applied to that list. Before, each store's events came as a separate block
   and each store applied `skip` and `limit` on its own, so a call with `limit=20` over two stores
   could return 40 events. On equal times the local (and account) events come first, then the other
-  stores in the order the query first names them. A client paging with `skip += limit` keeps
-  working; a client paging with `skip += events.length` over the old blocks now skips further than
-  before. Reads of one store are unchanged. `eventDeletions` (`includeDeletions`) still lists the
-  local store's deletions only. Tests `[XS01]` to `[XS11]`, `[ZUTR]`.
+  stores in the order the query first names them. Reads of one store are unchanged.
+  `eventDeletions` (`includeDeletions`) still lists the local store's deletions only.
+  Tests `[XS01]` to `[XS11]`, `[XS13]` to `[XS20]`, `[ZUTR]`. What to check in a client reading several stores:
+  - `limit` is the size of the whole answer: a call that counted on up to `limit` events of EACH
+    store (the 20 latest local events and the 20 latest audit records) now gets `limit` events in
+    total, possibly all from one store. Use one call per store for that.
+  - Paging with `skip += limit` or `skip += events.length` is exact (before, a client adding
+    `events.length` skipped too far in every store and lost events). A walk over several stores
+    takes more pages for the same data; "stop when `events.length < limit`" still holds.
+  - The default query of an app access holding permissions in another store: its first page
+    (default `limit` 20) may hold fewer local events than before, the other store's events taking
+    their place by time.
+  - A read with a time range and no `limit` returns the same events as before, in one time order.
+  - The audit record of such a call: `content.recordCount` is the number of events delivered.
+  - Descending pages over `:_audit:` streams shift between calls (every call adds a record): pin
+    `toTime`, or page ascending.
 - The error for a stream query item naming streams of two stores now reads "queries must be grouped
   by store" (it said "must me"); the error id (`invalid-request-structure`) is unchanged. Test `[I7GF]`.
 

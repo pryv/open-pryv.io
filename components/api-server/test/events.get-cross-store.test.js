@@ -19,7 +19,7 @@ const { pollUntil } = require('test-helpers');
  */
 describe('[XSAC] events.get across stores (Pattern C)', function () {
   const AUDIT_STREAM = ':_audit:action-streams.get';
-  let fixtures, username, token, localStreamId, emptyStreamId;
+  let fixtures, username, token, localStreamId, emptyStreamId, personalAccessId, appToken;
   let auditTimes; // ascending
   const localIds = [];
   let tieLocalId;
@@ -40,8 +40,11 @@ describe('[XSAC] events.get across stores (Pattern C)', function () {
     await user.stream({ id: localStreamId, name: 'cross-store' });
     await user.stream({ id: emptyStreamId, name: 'cross-store empty' });
     token = cuid();
-    await user.access({ type: 'personal', token });
+    const personal = await user.access({ type: 'personal', token });
+    personalAccessId = personal.attrs.id;
     await user.session(token);
+    appToken = cuid();
+    await user.access({ type: 'app', name: 'xs app ' + cuid(), token: appToken, permissions: [{ streamId: localStreamId, level: 'read' }] });
 
     // Three audit records of a method this file calls nowhere else.
     for (let i = 0; i < 3; i++) {
@@ -181,5 +184,18 @@ describe('[XSAC] events.get across stores (Pattern C)', function () {
     assert.deepStrictEqual(withDeletions.body.eventDeletions.map((d) => d.id), [trashedId]);
     assert.deepStrictEqual(withDeletions.body.events.map((e) => e.id), await expectedIds({ modifiedSince: t2 }, -1));
     assert.ok(withDeletions.body.events.some((e) => e.id.startsWith(':_audit:')), 'audit records still merged in');
+  });
+
+  it('[XS20] an app access asking for its stream and the audit stream of another access is forbidden, no event of either store', async function () {
+    const streams = [{ any: [localStreamId] }, { any: [':_audit:access-' + personalAccessId] }];
+    const res = await coreRequest.get(`/${username}/events`).set('Authorization', appToken)
+      .query({ streams: JSON.stringify(streams) });
+    assert.strictEqual(res.status, 403, JSON.stringify(res.body));
+    assert.strictEqual(res.body.error?.id, 'forbidden');
+    assert.strictEqual(res.body.events, undefined, 'no event');
+    // control: its own stream alone is readable
+    const own = await coreRequest.get(`/${username}/events`).set('Authorization', appToken)
+      .query({ streams: JSON.stringify([localStreamId]) });
+    assert.strictEqual(own.status, 200, JSON.stringify(own.body));
   });
 });
