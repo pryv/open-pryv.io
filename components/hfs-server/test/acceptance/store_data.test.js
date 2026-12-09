@@ -16,7 +16,7 @@ const awaiting = require('awaiting');
 const timestamp = require('unix-timestamp');
 
 const { spawnContext, produceStorageConnection, produceSeriesConnection, getTimeDelta } = require('./test-helpers');
-const { databaseFixture } = require('test-helpers');
+const { databaseFixture, pollUntil } = require('test-helpers');
 const apiServerContext = require('api-server/test/test-helpers').context;
 const { getLogger } = require('@pryv/boiler');
 const logger = getLogger('store_data.test');
@@ -364,8 +364,15 @@ describe('[SDHF] Storing data in a HF series', function () {
         .delete('/' + result.user.username + '/events/' + result.event.id)
         .set('authorization', accessToken);
       assert.strictEqual(delete2.status, 200);
-      await awaiting.delay(100);
-      const rows2 = await seriesConn.query(query, opts);
+      // The API server answers once the event is deleted; the series points are
+      // dropped afterwards by the HF worker, on the deletion notice it receives
+      // through the message broker (another process). Wait for that drop rather
+      // than a fixed delay, which a slow runner can outlast.
+      const rows2 = await pollUntil(
+        () => seriesConn.query(query, opts),
+        (rows) => rows.length === 0,
+        { timeoutMs: 10_000, intervalMs: 100 }
+      );
       assert.strictEqual(rows2.length, 0);
     });
   });

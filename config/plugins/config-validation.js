@@ -979,8 +979,13 @@ function checkAudienceBoundSessions (config, problems) {
  * or unresolved `${VAR}` env placeholder. Stops recursing on `active:false`
  * or `enabled:false` blocks.
  *
+ * Each problem's payload names the layer (scope) that sets the placeholder
+ * itself, and carries that one value, never its block (which can hold real
+ * secrets next to it, and can come from another layer).
+ *
  * @param {*} obj The object to inspect
- * @param {Array<string>|false} finalPath is !== false the path to access the value (set when passing thru first Array)
+ * @param {Array<string>|false} finalPath is !== false the path of the first array on the way: a layer sets an
+ *   array as a whole, so the array's own layer is the layer of each of its items
  * @param {Array<string>} parentPath path to display in case of error. If in array the index of the array is happened to the path
  * @param {string|null} key the key to construct the path
  * @param {Array<object>} problems accumulator for all problems found
@@ -991,21 +996,17 @@ function checkIncompleteFields (obj, finalPath, parentPath, key, problems, confi
   if (typeof obj === 'undefined' || obj === null) return;
   if (typeof obj === 'string') {
     if (obj.includes('REPLACE')) {
-      const queryPath = finalPath || parentPath;
-      const res = config.getScopeAndValue(queryPath.join(':'));
-      problems.push({ message: 'field content should be replaced', path, payload: res });
+      problems.push({ message: 'field content should be replaced', path, payload: placeholderPayload(obj, finalPath || path, config) });
     }
     // Unresolved env-var placeholder (`${FOO}`): nothing in the stack expands
     // these, so the literal string reaches consumers and (for paths) creates
     // a literal `${FOO}` directory on disk. Report it.
     const envMatch = obj.match(/\$\{([A-Z_][A-Z0-9_]*)\}/);
     if (envMatch) {
-      const queryPath = finalPath || parentPath;
-      const res = config.getScopeAndValue(queryPath.join(':'));
       problems.push({
         message: `unresolved env placeholder \${${envMatch[1]}} — export ${envMatch[1]} or replace the literal in config`,
         path,
-        payload: { ...res, envVar: envMatch[1] }
+        payload: { ...placeholderPayload(obj, finalPath || path, config), envVar: envMatch[1] }
       });
     }
   }
@@ -1018,7 +1019,7 @@ function checkIncompleteFields (obj, finalPath, parentPath, key, problems, confi
     if (obj.enabled === false) return;
     if (Array.isArray(obj)) {
       for (let i = 0; i < obj.length; i++) {
-        checkIncompleteFields(obj[i], finalPath || parentPath, path, i, problems, config);
+        checkIncompleteFields(obj[i], finalPath || path, path, i, problems, config);
       }
     } else {
       for (const k of Object.keys(obj)) {
@@ -1026,6 +1027,16 @@ function checkIncompleteFields (obj, finalPath, parentPath, key, problems, confi
       }
     }
   }
+}
+
+/**
+ * Payload of a placeholder problem: the placeholder value and the layer that
+ * sets it, looked up at `scopePath` (the value's own path, or the array that
+ * holds it); no scope when no layer is found.
+ */
+function placeholderPayload (value, scopePath, config) {
+  const found = config.getScopeAndValue(scopePath.join(':'));
+  return { value, scope: found?.scope ?? null, info: found?.info ?? '' };
 }
 
 function formatProblem (p) {

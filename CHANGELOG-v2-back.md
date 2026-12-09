@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Config placeholders: the layer that sets them; series deletion test
+
+- A `REPLACE` or `${VAR}` placeholder left in the configuration is reported with the layer that sets
+  that value (an array item: the layer of its array), no longer the layer holding its parent block,
+  and the problem's payload carries the placeholder value only, not the whole block (whose other
+  keys can be secrets set elsewhere). Affects the boot log and `check-config`'s "(set in the ... layer)".
+- hfs-server test `[ZTG6]`: the HF worker drops a deleted event's points after the API answers (on a
+  broker notice); the test now waits for the drop instead of a fixed 100 ms (a CI flake).
+
 ### HFS server start and the spawned test servers
 
 - The HFS server's `start()` rejects when it cannot listen (e.g. `EADDRINUSE`); the failure was an

@@ -632,6 +632,53 @@ describe('[CVSE] config-validation reportProblems stderr mirror', () => {
   });
 });
 
+describe('[CVPH] config-validation placeholders: the layer that sets the value', () => {
+  let checkIncompleteFields;
+
+  before(async function () {
+    this.timeout(30000);
+    await initTests();
+    await initCore();
+    ({ checkIncompleteFields } = require('../../../config/plugins/config-validation.js'));
+  });
+
+  it('[CVPH1] a placeholder is reported with its own layer and value, not those of its block, which a higher layer also sets', async () => {
+    const { getConfig } = require('@pryv/boiler');
+    const config = await getConfig();
+    const memory = config.store.stores.memory;
+    assert.strictEqual(memory.get('cvph'), undefined);
+    const restore = injectTestConfigSnapshot({
+      cvph: { secret: 'REPLACE ME', url: 'https://$' + '{CVPH_UNSET}/x', list: ['REPLACE ME'] }
+    });
+    try {
+      // A sibling in a higher scope (the memory store only, not config.set, which writes every writable store).
+      memory.set('cvph:sibling', 'a-real-value');
+      assert.strictEqual(config.getScopeAndValue('cvph').scope, 'memory', 'the block itself resolves in memory first');
+      const problems = [];
+      checkIncompleteFields({ cvph: config.get('cvph') }, false, [], null, problems, config);
+      const found = Object.fromEntries(problems.map((p) => [p.path.join(':'), p]));
+      assert.deepStrictEqual(Object.keys(found).sort(), ['cvph:list:0', 'cvph:secret', 'cvph:url'], JSON.stringify(problems));
+      assert.strictEqual(found['cvph:secret'].payload.scope, 'test');
+      assert.strictEqual(found['cvph:secret'].payload.value, 'REPLACE ME');
+      assert.strictEqual(found['cvph:url'].payload.scope, 'test');
+      assert.strictEqual(found['cvph:url'].payload.value, 'https://$' + '{CVPH_UNSET}/x');
+      assert.strictEqual(found['cvph:url'].payload.envVar, 'CVPH_UNSET');
+      assert.strictEqual(found['cvph:list:0'].payload.scope, 'test', 'an array item: the layer of its array');
+      assert.strictEqual(found['cvph:list:0'].payload.value, 'REPLACE ME');
+      for (const p of problems) assert.ok(!JSON.stringify(p.payload).includes('a-real-value'), 'no sibling value in ' + JSON.stringify(p));
+    } finally {
+      memory.clear('cvph');
+      restore();
+    }
+  });
+
+  it('[CVPH2] no layer found: the payload still carries the value, with no scope', () => {
+    const problems = [];
+    checkIncompleteFields({ a: { b: 'REPLACE ME' } }, false, [], null, problems, { getScopeAndValue: () => null });
+    assert.deepStrictEqual(problems.map((p) => [p.path.join(':'), p.payload]), [['a:b', { value: 'REPLACE ME', scope: null, info: '' }]]);
+  });
+});
+
 describe('[CV-AOUD] config-validation audit.onUserDelete', () => {
   let checkAuditOnUserDeleteMode, AUDIT_ON_USER_DELETE_MODES;
 
