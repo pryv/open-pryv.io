@@ -103,9 +103,10 @@ class EventPGFiles {
 
   async saveAttachmentFromStream (readableStream: ReadableT, userId: string, eventId: string, fileId?: string): Promise<string> {
     fileId = fileId || cuid();
-    // The erased-account check every file engine runs: an upload in flight
-    // during an erasure leaves no row behind the purge.
-    await (_internals.userLocalDirectory as { refuseErasedAccount: (userId: string) => Promise<void> }).refuseErasedAccount(userId);
+    const refuseErasedAccount = (_internals.userLocalDirectory as { refuseErasedAccount: (userId: string) => Promise<void> }).refuseErasedAccount;
+    // The erased-account check every file engine runs, before the first byte
+    // and again once the file is stored (below).
+    await refuseErasedAccount(userId);
     await this.db.withTransaction(async (client) => {
       let seq = 0;
       let pending: Buffer = Buffer.alloc(0);
@@ -124,6 +125,18 @@ class EventPGFiles {
       // remainder; also writes the empty seq-0 row marking a 0-byte file
       if (pending.length > 0 || seq === 0) await writeChunk(pending);
     });
+    // Checked again once the rows are committed: a save that passed the first
+    // check while its account was still indexed and commits after the
+    // erasure's purge (whose DELETE cannot see uncommitted rows) removes its
+    // rows here. A commit seen by a check that still finds the account
+    // indexed came before the removal of the index entry, so the purge that
+    // follows that removal sees and deletes it.
+    try {
+      await refuseErasedAccount(userId);
+    } catch (err) {
+      await this.removeAttachment(userId, eventId, fileId as string);
+      throw err;
+    }
     return fileId as string;
   }
 

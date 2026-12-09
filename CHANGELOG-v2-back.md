@@ -213,9 +213,8 @@
   PostgreSQL engines (`userLocalDirectory.refuseErasedAccount`, given to every file engine as the
   `userLocalDirectory` internal): refused when the account's kept directory carries the erased
   marker, or when this process holds the erasure mark of an id the users index no longer holds (a
-  restore indexes it again). An upload in flight during an erasure no longer leaves objects (s3) or
-  rows (PostgreSQL) behind the purge once the account is marked. Tests `[ERAF1]` to `[ERAF3]`,
-  `[S3ER1]`, `[PGEF3]`.
+  restore indexes it again). A save that starts once the account is marked and no longer indexed is
+  refused before any byte is stored. Tests `[ERAF1]` to `[ERAF3]`, `[S3ER1]`, `[PGEF3]`.
 - PostgreSQL content-query indexes: the reconciliation runs on a connection of its own under an
   advisory lock (one run at a time across processes, polled) with no statement time limit, and
   leaves alone an invalid index another session is still building (it was dropped, cancelling that
@@ -260,6 +259,16 @@
   other workers) when it holds its record, before any step and on every attempt; the check refuses
   a marked id that the users index no longer holds. The mark never stops a directory from being
   created, and an id indexed again (a restore) passes. Tests `[ERAF4]`, `[ERUR1]`, `[ERUR2]`.
+- Erasure and file engines, a save that started before the removal of the account and ends after
+  it: the check above passed, and on s3 the object is put when the body ends and on PostgreSQL the
+  rows are committed after the purge (whose `DELETE` cannot see uncommitted rows), so the file
+  stayed. Each file engine (filesystem, s3, PostgreSQL) now runs the check again once the file is
+  stored (after the commit on PostgreSQL, after the upload on s3) and removes the file when it is
+  refused: a stored file seen by a check that still finds the account indexed was stored before the
+  removal of the index entry, so the purge that follows that removal deletes it. The erasure also
+  purges the account's files once more after the directory wipe (step `deleteAttachmentsAgain`,
+  after `deleteAuditData`). Tests `[PGEF4]`, `[S3ER2]`, `[FSEF2]`, `[ERUR3]` (PostgreSQL: a save
+  committed after the whole erasure leaves no row), `[ERUR4]`.
 
 ### Fixes: access-scope matching by base id, one usable-core-url check
 

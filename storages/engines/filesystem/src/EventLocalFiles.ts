@@ -102,6 +102,15 @@ EventFiles.prototype.saveAttachmentFromStream = async function (readableStream: 
   await fs.promises.mkdir(dirPath, { recursive: true });
   const writeStream = fs.createWriteStream(filePath);
   await pipeline(readableStream, writeStream);
+  // Checked again once the file is written, as the other file engines do: a
+  // save that passed the first check while its account was still indexed and
+  // ends after the erasure's purge removes its file here.
+  try {
+    await _internals.userLocalDirectory.refuseErasedAccount(userId);
+  } catch (err) {
+    await this.removeAttachment(userId, eventId, fileId as string);
+    throw err;
+  }
   return fileId as string;
 };
 

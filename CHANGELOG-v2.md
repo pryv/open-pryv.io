@@ -44,10 +44,12 @@ Each point is detailed in its section below.
   type and device name already in use on SQLite too.
 - `events.get`: an account field cleared to null is no longer listed as an event with
   `content: null`; it answers as `events.getOne` does (no event).
-- An attachment upload still in flight while its account is erased is refused from the removal of
-  the account on (the erasure marks the account before its first step, a resumed erasure
-  included), on every file engine (s3 and PostgreSQL file storage included), instead of leaving a
-  file behind the purge.
+- An attachment upload landing while its account is erased leaves no file behind the purge, on
+  every file engine (s3 and PostgreSQL file storage included): a save that starts once the account
+  is removed is refused (the erasure marks the account before its first step, a resumed erasure
+  included); a save that started before and ends after the removal is checked again once its file
+  is stored, refused, and its file removed; and the erasure purges the account's files once more
+  after its other steps.
 - Username change with InfluxDB series: a point both the former and the new namespace hold keeps
   the new namespace's value, as on PostgreSQL and SQLite.
 - Storage engine interface versions: `baseStorage` 4, `seriesStorage` 2, `fileStorage` 2,

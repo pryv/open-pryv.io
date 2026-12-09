@@ -95,4 +95,27 @@ describe('[S3ER] S3 attachments of an erased account', function () {
       (err) => err.code === 'USER_ERASED');
     assert.deepStrictEqual(sent, []);
   });
+
+  it('[S3ER2] a save whose account is erased while it uploads is refused once stored, and its object deleted', async function () {
+    let calls = 0;
+    _internals.set('userLocalDirectory', {
+      async refuseErasedAccount (userId) {
+        calls++;
+        if (calls > 1) throw Object.assign(new Error('user directory erased: ' + userId), { name: 'ErasedUserError', code: 'USER_ERASED' });
+      }
+    });
+    // The upload itself, as the store would take it.
+    files.putObject = async (key, body) => {
+      for await (const piece of body) assert.ok(piece != null);
+      sent.push({ constructor: { name: 'Upload' }, input: { Key: key } });
+    };
+    await assert.rejects(() => files.saveAttachmentFromStream(Readable.from([Buffer.from('late upload')]), 'user1', 'evt1', 'file1'),
+      (err) => err.code === 'USER_ERASED');
+    assert.strictEqual(calls, 2, 'checked before and after the upload');
+    const names = sent.map((c) => c.constructor.name);
+    assert.deepStrictEqual(names, ['Upload', 'DeleteObjectCommand']);
+    const last = sent[sent.length - 1];
+    assert.strictEqual(last.constructor.name, 'DeleteObjectCommand', 'then deleted: ' + names.join(', '));
+    assert.strictEqual(last.input.Key, 'prefix/user1/evt1/file1');
+  });
 });

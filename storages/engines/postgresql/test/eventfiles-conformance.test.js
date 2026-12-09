@@ -43,6 +43,7 @@ describe('[PGEF] PostgreSQL EventFiles conformance', function () {
     const { createId: cuid } = require('@paralleldrive/cuid2');
     const { Readable } = require('stream');
     const userId = 'pgef-chunk-' + cuid();
+    const CHUNK = 1024 * 1024;
 
     after(async () => {
       if (ef) {
@@ -100,6 +101,30 @@ describe('[PGEF] PostgreSQL EventFiles conformance', function () {
         _internals.set('userLocalDirectory', previous);
       }
       const rows = await ef.db.query('SELECT 1 FROM attachment_files WHERE user_id = $1 AND event_id = $2', [userId, 'pgef-erased']);
+      assert.strictEqual(rows.rows.length, 0);
+    });
+
+    // A save that passed the check while the account was indexed and whose
+    // account is erased before it commits: the check runs again once the rows
+    // are committed, refuses, and the rows go.
+    it('[PGEF4] must remove the rows of a save whose account is erased while it is written, and refuse it', async () => {
+      const previous = _internals.userLocalDirectory;
+      let calls = 0;
+      _internals.set('userLocalDirectory', {
+        async refuseErasedAccount (id) {
+          calls++;
+          if (id === userId && calls > 1) throw Object.assign(new Error('user directory erased: ' + id), { name: 'ErasedUserError', code: 'USER_ERASED' });
+        }
+      });
+      try {
+        const content = Buffer.alloc(CHUNK + 10, 7);
+        await assert.rejects(ef.saveAttachmentFromStream(Readable.from([content]), userId, 'pgef-erased-late'),
+          (err) => err.code === 'USER_ERASED');
+      } finally {
+        _internals.set('userLocalDirectory', previous);
+      }
+      assert.strictEqual(calls, 2, 'checked before and after the write');
+      const rows = await ef.db.query('SELECT 1 FROM attachment_files WHERE user_id = $1 AND event_id = $2', [userId, 'pgef-erased-late']);
       assert.strictEqual(rows.rows.length, 0);
     });
   });

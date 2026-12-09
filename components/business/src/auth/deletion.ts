@@ -64,7 +64,7 @@ type MethodContext = {
   managedData?: ManagedDataOutcome;
 };
 type StepFn = (context: MethodContext, params: unknown, result: ResultBag, next: Next) => unknown;
-type StepName = 'runTeardownSteps' | 'recordAccountDeleted' | 'deleteUserFiles' | 'deleteHFData' | 'deleteAttachments' | 'deleteAuditDataStorage' | 'deleteUser' | 'deleteAuditDataStorageAgain' | 'deleteAuditData' | 'retainManagedData' | 'dropHFDataAgain' | 'writeErasureLedger';
+type StepName = 'runTeardownSteps' | 'recordAccountDeleted' | 'deleteUserFiles' | 'deleteHFData' | 'deleteAttachments' | 'deleteAuditDataStorage' | 'deleteUser' | 'deleteAuditDataStorageAgain' | 'deleteAuditData' | 'deleteAttachmentsAgain' | 'retainManagedData' | 'dropHFDataAgain' | 'writeErasureLedger';
 
 /** The managed store of this core, when mounted (`managedStorage.active` at boot). */
 function managedStore (): ManagedRetentionStore | null {
@@ -447,6 +447,16 @@ class Deletion {
     }
   }
 
+  // Files whose save completed after the purges above (deleteAttachments and
+  // the one deleteUser runs once the index entry is gone): a save that started
+  // while the account was indexed. The file engines check the account again
+  // once a file is stored and remove it themselves; this purge, once the
+  // account is no longer indexed, removes what a check that failed to run
+  // (a crash, a lost connection) left.
+  async deleteAttachmentsAgain (context: MethodContext, params: unknown, result: ResultBag, next: Next) {
+    await this.deleteAttachments(context, params, result, next);
+  }
+
   // Wipes the user directory. Under `audit:onUserDelete: keep` with a
   // file-backed audit storage (SQLite), the per-user audit database lives in
   // that directory: its files (with the WAL companions) stay at their path,
@@ -552,6 +562,8 @@ class Deletion {
       'deleteUser',
       'deleteAuditDataStorageAgain',
       'deleteAuditData',
+      // Once the account is no longer indexed: files saved after the purges above.
+      'deleteAttachmentsAgain',
       // Once no access of the account is left (deleteUser).
       'retainManagedData',
       // Last: points written while the steps above ran, through a series

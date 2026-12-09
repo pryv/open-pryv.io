@@ -105,4 +105,47 @@ describe('[ERUR] a late file upload racing an account erasure', function () {
     assert.strictEqual(await erasures.get(u.id), null, 'the erasure completed');
     assert.strictEqual(await eventFiles.getFileStorageInfos(u.id), 0);
   });
+
+  // PostgreSQL file storage: a save that started while the account was
+  // indexed and commits after the whole erasure (whose purges could not see
+  // its uncommitted rows) is refused once committed, its rows removed.
+  it('[ERUR3] PostgreSQL file storage: a save started before the erasure and committed after it leaves no row', async function () {
+    if (process.env.STORAGE_ENGINE !== 'postgresql') return this.skip();
+    const { EventPGFiles } = require('storages/engines/postgresql/src/EventPGFiles.ts');
+    const pgFiles = new EventPGFiles();
+    await pgFiles.init();
+    const u = await newAccount();
+    let release, firstChunkTaken;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const taken = new Promise((resolve) => { firstChunkTaken = resolve; });
+    const body = Readable.from((async function * () {
+      yield Buffer.alloc(1024 * 1024 + 10, 1);
+      firstChunkTaken();
+      await gate;
+      yield Buffer.from('end of the upload');
+    })());
+    const saving = pgFiles.saveAttachmentFromStream(body, u.id, 'erur-pg-event');
+    saving.catch(() => {});
+    await taken; // past the first check, one chunk written in its open transaction
+    assert.strictEqual(await new Deletion(null, storageLayer, config).eraseAccount(u, { teardown: false }), true);
+    release();
+    await assert.rejects(saving, (err) => err.code === 'USER_ERASED');
+    const rows = await pgFiles.db.query('SELECT 1 FROM attachment_files WHERE user_id = $1', [u.id]);
+    assert.strictEqual(rows.rows.length, 0, 'no row of the erased account');
+  });
+
+  it('[ERUR4] the erasure purges the account\'s files once more after its directory is wiped', async function () {
+    const u = await newAccount();
+    let wiped = false;
+    const wipe = sinon.stub(Deletion.prototype, 'deleteAuditData').callsFake(async function (context, params, result, next) {
+      return wipe.wrappedMethod.call(this, context, params, result, (err) => { wiped = true; next(err); });
+    });
+    const calls = [];
+    const purge = sinon.stub(eventFiles, 'removeAllForUser').callsFake(async function (userId) {
+      calls.push({ userId, wiped });
+      return purge.wrappedMethod.call(this, userId);
+    });
+    assert.strictEqual(await new Deletion(null, storageLayer, config).eraseAccount(u, { teardown: false }), true);
+    assert.ok(calls.some((c) => c.userId === u.id && c.wiped), 'a purge after the wipe: ' + JSON.stringify(calls));
+  });
 });
