@@ -20,6 +20,8 @@
 //   node bin/admin.js roles grant <userId | username> --role <r> --scope <s> [--expires 30d] [--force]
 //   node bin/admin.js roles revoke <userId | username> [--role <r>] [--scope <s>] [--force]
 //   node bin/admin.js sessions revoke <userId | username>
+//   node bin/admin.js accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run]
+//                                                # one access deleted as accesses.delete does, without the owner's token
 //   node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since 1h] [--limit 50]
 //   node bin/admin.js audit export --out <file> [--since <when>] [--until <when>]
 //   node bin/admin.js audit prune --before <when> --dry-run | --yes
@@ -119,6 +121,7 @@ require('@pryv/boiler').init({
       case 'claim-code': status = await claimCodeCommand(ctx, args); break;
       case 'roles': status = await rolesCommand(ctx, args); break;
       case 'sessions': status = await sessionsCommand(ctx, args); break;
+      case 'accesses': status = await accessesRevokeCommand(ctx, args); break;
       case 'audit': status = args.sub === 'export' ? await auditExportCommand(ctx, args) : args.sub === 'prune' ? await auditPruneCommand(ctx, args) : await auditTailCommand(ctx, args); break;
       case 'cmc': status = await auditPeersCommand(ctx, args); break;
       case 'managed-storage': status = await managedStorageCommand(ctx, args); break;
@@ -666,6 +669,199 @@ async function sessionsCommand (ctx, a) {
 }
 
 /**
+ * `accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run]`:
+ * one access of an account of this core deleted without the owner's token,
+ * as `accesses.delete` deletes it (methods/helpers/operatorAccessRevoke.ts):
+ * the accesses it created go with it, recorded in the account's audit trail
+ * (`accesses.deleted`, source `operator-cli`, cause `operator-revoked`) and in
+ * the platform trail (`admin.cli.access.revoked`: account id, access ids and
+ * type, never a token nor a name). Personal, platform, account-delegation and
+ * consent relationship accesses are refused. `--unused-since`: refused when
+ * the access, or one that would go with it, was used after <when> or was
+ * never used and created after it, and when this platform does not record
+ * the use of accesses (`accessTracking.isActive`).
+ * `--dry-run`: what would be revoked, nothing written.
+ */
+async function accessesRevokeCommand ({ config, db }, a) {
+  const unusedSince = a.unusedSince != null ? parseSince(a.unusedSince, Date.now(), '--unused-since') / 1000 : null;
+  const { localAccount } = require('../components/api-server/src/methods/helpers/managedStorageAccounts.ts');
+  const { planRevoke, revokeAccess, accessUseRecorded } = require('../components/api-server/src/methods/helpers/operatorAccessRevoke.ts');
+  const { kindOf } = require('../components/api-server/src/methods/helpers/accessWriteAudit.ts');
+  const account = await localAccount(a.target);
+  if (account == null) {
+    console.error('admin: not an account of this core: ' + a.target + ' (run this on the account\'s core).');
+    return 1;
+  }
+  // Without access tracking no `lastUsed` is written: "never used" would pass every access.
+  if (unusedSince != null && !await accessUseRecorded(config, db)) {
+    console.error('admin: refused, nothing done: --unused-since cannot be checked: accessTracking.isActive is not true on this platform, ' +
+      'so the use of an access is not recorded.');
+    return 1;
+  }
+  const plan = await planRevoke(account, a.accessId, unusedSince);
+  const typeOf = (x) => (x.type ?? '?') + (kindOf(x).kind != null ? ' (' + kindOf(x).kind + ')' : '');
+  const line = (x) => x.id + '  ' + typeOf(x) + '  ' + JSON.stringify(x.name ?? '') +
+    '  created ' + (typeof x.created === 'number' ? iso(x.created * 1000) : '?') +
+    '  last used ' + (typeof x.lastUsed === 'number' ? iso(x.lastUsed * 1000) : 'never') +
+    (typeof x.expires === 'number' && x.expires * 1000 < Date.now() ? '  expired ' + iso(x.expires * 1000) : '');
+  switch (plan.refused) {
+    case null: break;
+    case 'unknown-access':
+      console.error('admin: ' + account.username + ' holds no access ' + plan.accessId + '.');
+      return 1;
+    case 'already-deleted':
+      console.error('admin: the access ' + plan.accessId + ' of ' + account.username + ' is already deleted' +
+        (typeof plan.deleted === 'number' ? ' (at ' + iso(plan.deleted * 1000) + ')' : '') + '.');
+      return 1;
+    case 'stale-serial':
+      console.error('admin: refused, nothing done: ' + a.accessId + ' is not the current version of the access ' + plan.access.id +
+        ' (' + (plan.current == null ? 'never updated: give its id alone' : 'now ' + plan.access.id + ':' + plan.current) + ').');
+      return 1;
+    case 'personal':
+      console.error('admin: refused, nothing done: ' + plan.access.id + ' is a personal access, a sign-in session of the account: ' +
+        'it ends when its holder signs out or changes the password (its deletion would leave no record in the account\'s audit trail).');
+      return 1;
+    case 'platform':
+      console.error('admin: refused, nothing done: ' + plan.access.id + ' is a platform access of the managed store: ' +
+        'its root goes, with every access it created, with `managed-storage root delete ' + account.username + '`.');
+      return 1;
+    case 'delegation':
+      console.error('admin: refused, nothing done: ' + (plan.holder.id === plan.access.id ? 'this access' : 'the access ' + plan.holder.id + ', which would go with it,') +
+        ' is managed by the account-delegation plugin (accesses.delete refuses it too): it ends with the delegation.');
+      return 1;
+    case 'consent':
+      console.error('admin: refused, nothing done: ' + (plan.holder.id === plan.access.id ? 'this access' : 'the access ' + plan.holder.id + ', which would go with it,') +
+        ' is a consent relationship access: accesses.delete tells the counterparty, which this tool cannot do; withdraw it through the consent.');
+      return 1;
+    case 'used-since':
+      console.error('admin: refused, nothing done: not unused since ' + iso(plan.since * 1000) + ' (--unused-since):');
+      for (const x of plan.usedAfter) console.error('  used after it:              ' + line(x));
+      for (const x of plan.createdAfter) console.error('  created after it, unused:   ' + line(x));
+      return 1;
+    default:
+      throw new Error('unexpected plan');
+  }
+  const { access, cascade } = plan;
+  // Checked before anything is written, by the dry run too: the platform
+  // trail (`refusedUnrecorded`) and the account's audit trail, which takes
+  // the record of the deletion (as the route's call row).
+  let trailProblem = null;
+  try {
+    trailProblem = trailRecordPlan(config, 'access.revoked')?.problem ?? null;
+  } catch (err) {
+    trailProblem = (err && err.message) || String(err);
+  }
+  let accountTrail = 'audit-inactive';
+  let auditError = null;
+  if (config.get('audit:active') === true) {
+    try {
+      const audit = require('audit').default;
+      await audit.init();
+      const destinations = audit.filter.isAudited('accesses.deleted');
+      accountTrail = destinations && destinations.storage === true ? 'kept' : 'not-audited';
+    } catch (err) {
+      auditError = (err && err.message) || String(err);
+    }
+  }
+  const accountTrailNote = {
+    kept: 'recorded in the account\'s audit trail (accesses.deleted, cause operator-revoked)',
+    'audit-inactive': 'NOT recorded in the account\'s audit trail: audit.active is not true on this core',
+    'not-audited': 'NOT recorded in the account\'s audit trail: audit.storage.filter does not keep accesses.deleted'
+  };
+  if (a.dryRun) {
+    console.log('Dry run: nothing revoked, nothing recorded.');
+    console.log('  account   ' + account.id + ' (' + account.username + ')');
+    console.log('  access    ' + line(access));
+    console.log('  with it   ' + (cascade.length === 0 ? 'none (it created no live access)' : cascade.length + ' access(es) it created:'));
+    for (const x of cascade) console.log('    ' + line(x));
+    if (trailProblem == null && auditError == null) {
+      console.log('  record    ' + accountTrailNote[accountTrail]);
+      return 0;
+    }
+    console.error('admin: the revocation would be refused: ' + (trailProblem != null
+      ? 'its record goes to the platform trail of this core and this process cannot write it: ' + trailProblem
+      : 'the audit cannot be opened: ' + auditError));
+    return 1;
+  }
+  if (refusedUnrecorded(config, 'access.revoked')) return 1;
+  if (auditError != null) {
+    console.error('admin: refused, nothing done: the audit cannot be opened, the revocation would leave no record in the account\'s audit trail: ' + auditError);
+    return 1;
+  }
+  const outcome = await revokeAccess(account, plan);
+  switch (outcome.status) {
+    case 'gone':
+      console.error('admin: the access ' + access.id + ' of ' + account.username + ' was deleted meanwhile: nothing done.');
+      return 1;
+    case 'not-deleted':
+      console.error('admin: nothing deleted, the access ' + access.id + ' of ' + account.username + ' is still live: ' + outcome.error);
+      return 1;
+    case 'unknown':
+      console.error('admin: the revocation failed, and whether the access ' + access.id + ' is deleted could not be read: ' + outcome.error +
+        '. Run it again with --dry-run to see.');
+      return 1;
+    default: break;
+  }
+  const unfinished = outcome.status === 'unfinished';
+  const recorded = await recordAct(config, 'access.revoked', {
+    target: account.id,
+    accessId: access.id,
+    accessType: access.type ?? null,
+    cascaded: String(outcome.related.length),
+    unusedSince: unusedSince != null ? iso(unusedSince * 1000) : null,
+    partial: unfinished ? 'true' : null,
+    accountTrail: outcome.record === 'written' || outcome.record == null ? null : outcome.record
+  }, outcome.related.length > 0
+    ? { related: outcome.related, ...(outcome.unplanned.length > 0 ? { unplanned: outcome.unplanned } : {}) }
+    : undefined);
+  const told = await runningCoreTold(config);
+  if (unfinished) {
+    console.error('admin: the access ' + access.id + ' of ' + account.username + ' IS deleted' +
+      (outcome.related.length > 0 ? ', with ' + outcome.related.join(', ') : '') +
+      ', but the deletion did not finish: ' + outcome.error + '. What comes after the deletion (an access created meanwhile, ' +
+      'OAuth refresh chains, the release of its alias, the change notifications) may be left undone: check the account\'s accesses and aliases.');
+  } else {
+    console.log('Revoked: the access ' + access.id + ' (' + typeOf(access) + ') of ' + account.username +
+      (outcome.related.length > 0 ? ' and ' + outcome.related.length + ' access(es) it created: ' + outcome.related.join(', ') : '') + '.');
+  }
+  if (outcome.unplanned.length > 0) {
+    console.log('Also deleted, not in the plan (created or come into the chain since it was read): ' + outcome.unplanned.join(', ') + '.');
+  }
+  const recordOk = outcome.record !== 'failed';
+  if (outcome.record === 'failed') {
+    console.error('admin: the access is deleted, but its record in the account\'s audit trail was NOT written (see the log above).');
+  } else {
+    console.log('Record: ' + (outcome.record === 'written' ? accountTrailNote.kept : accountTrailNote[outcome.record ?? accountTrail]) + '.');
+  }
+  console.log(told);
+  for (const f of outcome.indexFailures) console.error('admin: the access ' + f.id + ' is deleted, but its breach-scope index row was not marked deleted: ' + f.error);
+  return !unfinished && recorded && recordOk && outcome.indexFailures.length === 0 ? 0 : 1;
+}
+
+/**
+ * After a revocation: waits until the pub/sub broker routed what this
+ * process published (the access cache bust, the webhooks stop, the change
+ * notifications) and says what a running core of this host got.
+ */
+async function runningCoreTold (config) {
+  let outcome;
+  try {
+    outcome = await require('messages').pubsub.flushPublished(5000);
+  } catch (_err) {
+    outcome = 'unreachable';
+  }
+  if (outcome === 'routed') return 'Running core: told (its workers drop the access from their cache and stop its webhooks): the token is refused from now on.';
+  const port = config.has('tcpBroker:port') ? config.get('tcpBroker:port') : 4222;
+  const why = outcome === 'alone' ? 'no running core found on the pub/sub broker (port ' + port + ')' : 'the pub/sub broker (port ' + port + ') did not answer';
+  const maxAge = Math.min(Number(config.get('caching:accessMaxAgeSeconds') ?? 60) || 60, 300);
+  const cached = config.get('caching:isActive')
+    ? ' it may accept the deleted token for up to ' + maxAge + ' s (caching.accessMaxAgeSeconds), and'
+    : '';
+  return 'Running core: not told (' + why + '). If this core\'s API is running,' + cached +
+    ' it keeps the access\'s webhooks running until it restarts: restart it to apply the revocation at once.';
+}
+
+/**
  * `managed-storage status <username>`, `managed-storage root create|delete <username>`:
  * an account's managed store (platform-controlled streams and events), as the
  * `/system/admin/managed-storage/accounts/*` routes do it. Accounts of this
@@ -934,6 +1130,7 @@ const ACT_METHOD_IDS = Object.freeze({
   'managed-storage.root.deleted': 'admin.cli.managedStorage.rootDeleted',
   'trail.exported': 'admin.cli.trail.exported',
   'cmc.peers-audited': 'admin.cli.cmc.peersAudited',
+  'access.revoked': 'admin.cli.access.revoked',
   // The same id as the daily pass's removals (`trigger: 'cli'` in its result).
   'trail.pruned': 'admin.platformTrail.pruned'
 });
@@ -1047,7 +1244,7 @@ async function storeAct (config, act, fields, result) {
 }
 
 function parseArgs (list) {
-  const out = { command: null, sub: null, action: null, target: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, until: null, before: null, dryRun: false, yes: false, out: null, limit: null, username: null, account: null, offline: false, json: false, maxHosts: null, config: null, assume: [] };
+  const out = { command: null, sub: null, action: null, target: null, accessId: null, unusedSince: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, until: null, before: null, dryRun: false, yes: false, out: null, limit: null, username: null, account: null, offline: false, json: false, maxHosts: null, config: null, assume: [] };
   const rest = [];
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
@@ -1078,6 +1275,7 @@ function parseArgs (list) {
     else if (a === '--max-hosts') out.maxHosts = maxHostsOf(value());
     else if (a === '--config') out.config = value();
     else if (a === '--assume') out.assume.push(value());
+    else if (a === '--unused-since') out.unusedSince = value();
     else if (a.startsWith('--')) throw new Error('unknown option ' + a);
     else rest.push(a);
   }
@@ -1085,7 +1283,17 @@ function parseArgs (list) {
   if (out.command !== 'limits' && out.assume.length > 0) throw new Error('--assume is an option of limits report');
   if (out.command !== 'cmc' && (out.offline || out.maxHosts != null)) throw new Error('--offline and --max-hosts are options of cmc audit-peers');
   if (out.json && out.command !== 'limits' && out.command !== 'cmc') throw new Error('--json is an option of limits report and cmc audit-peers');
+  if (out.command !== 'accesses' && out.unusedSince != null) throw new Error('--unused-since is an option of accesses revoke');
   switch (out.command) {
+    case 'accesses': {
+      out.sub = rest.shift() ?? null;
+      // Options of other commands are refused, not ignored (a stray `--since 90d` meant as `--unused-since`).
+      const stray = { '--new': out.new, '--hash': out.hash, '--force': out.force, '--yes': out.yes, '--role': out.role, '--scope': out.scope, '--ttl': out.ttl, '--expires': out.expires, '--method': out.method, '--since': out.since, '--until': out.until, '--before': out.before, '--out': out.out, '--limit': out.limit, '--username': out.username, '--account': out.account };
+      const given = Object.keys(stray).filter((k) => stray[k] != null && stray[k] !== false);
+      if (given.length > 0) throw new Error(given.join(', ') + ': not an option of accesses revoke (accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run])');
+      if (out.sub === 'revoke' && rest.length === 2) { [out.target, out.accessId] = rest; break; }
+      throw new Error('accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run]');
+    }
     case 'limits':
       out.sub = rest.shift() ?? null;
       if (out.sub === 'report' && rest.length === 0) break;
@@ -1171,6 +1379,20 @@ function printUsage (stream) {
     '                                                remove grants; the last owner grant needs --force',
     '  node bin/admin.js sessions revoke <userId|username>',
     '                                                refuse every administrator session opened until now',
+    '  node bin/admin.js accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run]',
+    '                                                delete one access of an account of this core without its',
+    '                                                owner\'s token, as accesses.delete does: the accesses it',
+    '                                                created go with it (listed); recorded in the account\'s',
+    '                                                audit trail and the platform trail; personal, platform,',
+    '                                                account-delegation and consent relationship accesses are',
+    '                                                refused; --unused-since: refused when it, or one going with',
+    '                                                it, was used after <when> (as for audit tail) or was never',
+    '                                                used and created after it, and refused on a platform where',
+    '                                                accessTracking.isActive is not true; last use counts API',
+    '                                                calls made while access tracking is on: high-frequency',
+    '                                                series reads and writes and image previews are not counted;',
+    '                                                --dry-run: what would be revoked and whether it would be',
+    '                                                recorded, nothing written',
     '  node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>]',
     '                                                the last records of this core\'s platform trail (default',
     '                                                20, at most 1000); <when> (here, for audit export and',
@@ -1239,7 +1461,7 @@ function printUsage (stream) {
     '  --config <file>   a host-config file layered on top (multi-core joiner), as for bin/master.js',
     '',
     'A username is looked up on this core. roles revoke and sessions revoke also take the user id of an account',
-    'of another core; roles grant and limits report --account take an account of this core only.',
+    'of another core; roles grant, accesses revoke and limits report --account take an account of this core only.',
     ''
   ].join('\n'));
 }

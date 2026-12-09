@@ -29,7 +29,7 @@ bin/              Entry points and admin CLIs
   mail.js           Mail template admin (in-process email)
   oauth-client.js   OAuth2 client registry admin (app-account and registry clients, status, purge)
   observability.js  Optional APM admin (enable / disable / set-license-key)
-  admin.js          Platform setup and administrators (setup code, claim codes, roles, sessions; managed-store root access; consent counterparties audit)
+  admin.js          Platform setup and administrators (setup code, claim codes, roles, sessions; one access of an account revoked; managed-store root access; consent counterparties audit)
 
 components/       Source code split by domain
   api-server/       HTTP REST API (Express), in-process dispatchers (hosted sites, HFS)
