@@ -36,8 +36,8 @@ const DAY = 24 * 60 * MIN;
 const BASE = '/system/admin/platform-config';
 const PASSWORD = 'sypf-password-123';
 const TRUSTED_ORIGIN = 'http://test.pryv.local';
-// One of this core's own origins (dnsLess.publicUrl of the test configuration): accepted on /system.
-const OWN_ORIGIN = 'http://127.0.0.1:3000';
+// A portal outside the platform, accepted on /system once listed in portal.cors.allowedOrigins ([SYPF10]).
+const OWN_ORIGIN = 'https://admin.example.com';
 
 describe('[SYPF] sign-in policy in the platform store', function () {
   this.timeout(60000);
@@ -65,7 +65,10 @@ describe('[SYPF] sign-in policy in the platform store', function () {
     await platformConfig.loadScope(config, db, coreId);
   }
 
+  let restoreAfter = null;
   afterEach(async () => {
+    if (restoreAfter != null) restoreAfter();
+    restoreAfter = null;
     await reset();
     await _resetMFASingletons();
   });
@@ -316,6 +319,7 @@ describe('[SYPF] sign-in policy in the platform store', function () {
   });
 
   it('[SYPF10] the trusted applications: replaced whole, the lockout guard of the calling portal, warnings, an any-origin entry refused, a core that pins its own', async () => {
+    restoreAfter = injectTestConfigSnapshot({ portal: { cors: { allowedOrigins: [OWN_ORIGIN] } } });
     const owner = await session('owner');
     // Without an entry for the portal calling from this origin: refused.
     const locked = await put('auth.trustedApps', 'pryv-test@' + TRUSTED_ORIGIN, owner.auth, OWN_ORIGIN);
