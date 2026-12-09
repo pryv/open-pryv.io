@@ -1159,17 +1159,50 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
   /**
    * Each live head row is checked as `insertOne` checks it (token, then name,
    * type and device name), against what is stored and the rows imported
-   * before it, as PostgreSQL's unique indexes do for its batch insert.
+   * before it, as PostgreSQL's unique indexes do for its batch insert. The
+   * stored live rows are read once, into maps of their unique keys, which
+   * each imported row then joins: linear in the rows (not a read of every
+   * stored row per imported one), and the insert statement prepared once.
    */
   protected _importAllSync (udb: UserDbHandle, items: Array<Partial<AccessItem>>): void {
+    // Unique key -> id of the live head row holding it.
+    const tokens = new Map<string, string>();
+    const tokenHashes = new Map<string, string>();
+    const names = new Map<string, string>();
+    const nameKey = (a: Partial<AccessItem>): string | null =>
+      a.name != null && a.type != null ? JSON.stringify([a.name, a.type, a.deviceName ?? null]) : null;
+    const { sql: where, params } = this.buildWhere({ deleted: null, headId: null }, udb.userId);
+    for (const row of udb.db.prepare<DbRow>(`SELECT id, data FROM ${this.tableName} ${where}`.trim()).all(...params)) {
+      const ex = JSON.parse(row.data || '{}') as AccessItem & { tokenHash?: string };
+      // As `_refuseDuplicateLiveSync`: the clear token when stored, else its keyed hash.
+      if (ex.token != null) tokens.set(ex.token, row.id);
+      else if (ex.tokenHash != null) tokenHashes.set(ex.tokenHash, row.id);
+      const key = nameKey(ex);
+      if (key != null) names.set(key, row.id);
+    }
     for (const item of items) {
       const prepared = this.applyDefaults(item);
-      if (prepared.headId == null && prepared.deleted == null) {
-        const hash = prepared.token != null ? this.tokenProtection.hashAccessToken(udb.userId as string, prepared.token) : null;
-        this._refuseDuplicateLiveSync(udb, prepared, hash);
+      if (prepared.headId != null || prepared.deleted != null) continue;
+      const id = prepared.id as string;
+      if (prepared.token != null) {
+        const hash = this.tokenProtection.hashAccessToken(udb.userId as string, prepared.token);
+        const holder = tokens.get(prepared.token) ?? tokenHashes.get(hash);
+        if (holder != null && holder !== id) throw duplicateIndexError(['token'], { token: '(hidden)' });
+        tokens.set(prepared.token, id);
+        tokenHashes.set(hash, id);
       }
-      super._importAllSync(udb, [item]);
+      const key = nameKey(prepared);
+      if (key != null) {
+        const holder = names.get(key);
+        if (holder != null && holder !== id) {
+          throw duplicateIndexError(['name', 'type', 'deviceName'], {
+            name: prepared.name, type: prepared.type, deviceName: prepared.deviceName ?? null
+          });
+        }
+        names.set(key, id);
+      }
     }
+    super._importAllSync(udb, items);
   }
 
   /**
