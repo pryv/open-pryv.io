@@ -590,7 +590,9 @@ describe('[SYER] system (ex-register)', function () {
             return callback(err);
           }
           assert.strictEqual(data.indexOf(newUserDataExpected.passwordHash), -1);
-          if (/passwordHash/.test(data)) { assert.ok(data.indexOf('(hidden password)') >= 0); }
+          // A logged object shows `(hidden password)`, a body logged as text
+          // `passwordHash=(hidden)` (boiler's two masking paths).
+          if (/passwordHash/.test(data)) { assert.ok(/\(hidden( password)?\)/.test(data), 'passwordHash logged without a mask'); }
           callback();
         });
       }
