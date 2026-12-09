@@ -147,12 +147,13 @@ function parseArgs (argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--dry-run') args.dryRun = true;
-    else if (a === '--user') { i++; args.user = argv[i]; } else if (a === '--config') { i++; /* consumed by boiler at init */ } else {
+    else if (a === '--user') { i++; args.user = argv[i] ?? ''; } else if (a === '--config') { i++; /* consumed by boiler at init */ } else {
       console.error('Unknown option: ' + a);
       process.exit(1);
     }
   }
-  if (args.user != null && args.user.length === 0) {
+  // A missing value (`--user` last) must not widen the run to every account.
+  if (args.user != null && (args.user === '' || args.user.startsWith('-'))) {
     console.error('--user needs a username');
     process.exit(1);
   }

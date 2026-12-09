@@ -174,6 +174,56 @@ describe('[APPLYBUNDLE] applyBundle', function () {
     assert.deepEqual(fs.readdirSync(tlsDir).sort(), ['ca.crt', 'node.crt', 'node.key']);
   });
 
+  // The Docker image: the configuration directory stays root-owned, the
+  // server runs as `node`, the entrypoint prepares bootstrap-config.yml.
+  it('[APBF1] a config directory this user cannot write: staged elsewhere (0700), the prepared file written in place', async function () {
+    if (typeof process.getuid === 'function' && process.getuid() === 0) this.skip(); // root writes anywhere
+    const armored = makeArmoredBundle(path.join(tmp, 'issuer-ca-ro'));
+    const configDir = path.join(tmp, 'config-ro');
+    const tlsDir = path.join(tmp, 'tls-ro');
+    const configPath = path.join(configDir, 'bootstrap-config.yml');
+    fs.mkdirSync(configDir);
+    fs.writeFileSync(configPath, 'former: content\n'.repeat(200), { mode: 0o644 });
+    const inode = fs.statSync(configPath).ino;
+    fs.chmodSync(configDir, 0o555);
+    try {
+      const staged = await applyBundleMod.stageBundle({ armoredBundle: armored, passphrase: PASSPHRASE, configDir, tlsDir });
+      assert.ok(!staged.stagingDir.startsWith(configDir + path.sep), staged.stagingDir);
+      assert.equal(fs.statSync(staged.stagingDir).mode & 0o777, 0o700);
+      staged.commit();
+      assert.equal(fs.existsSync(staged.stagingDir), false);
+      assert.equal(fs.statSync(configPath).ino, inode, 'written in place, not replaced');
+      assert.equal(fs.statSync(configPath).mode & 0o777, 0o600);
+      const parsed = yaml.load(fs.readFileSync(configPath, 'utf8'));
+      assert.equal(parsed.core.id, 'core-b');
+      assert.equal(parsed.former, undefined);
+      assert.deepEqual(fs.readdirSync(configDir), ['bootstrap-config.yml']);
+      assert.ok(fs.readFileSync(path.join(tlsDir, 'node.key'), 'utf8').includes('PRIVATE KEY'));
+    } finally {
+      fs.chmodSync(configDir, 0o755);
+    }
+  });
+
+  it('[APBF2] a config directory this user cannot write and no prepared file: refused before anything is staged', async function () {
+    if (typeof process.getuid === 'function' && process.getuid() === 0) this.skip();
+    const armored = makeArmoredBundle(path.join(tmp, 'issuer-ca-ro2'));
+    const configDir = path.join(tmp, 'config-ro2');
+    const tlsDir = path.join(tmp, 'tls-ro2');
+    fs.mkdirSync(configDir);
+    fs.chmodSync(configDir, 0o555);
+    const stagingInTmp = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith(applyBundleMod.STAGING_PREFIX)).sort();
+    const before = stagingInTmp();
+    try {
+      await assert.rejects(applyBundleMod.stageBundle({ armoredBundle: armored, passphrase: PASSPHRASE, configDir, tlsDir }),
+        (err) => /cannot write .*bootstrap-config\.yml/.test(err.message) && /the join token is unused/.test(err.message));
+      assert.deepEqual(fs.readdirSync(configDir), []);
+      assert.equal(fs.existsSync(tlsDir), false);
+      assert.deepEqual(stagingInTmp(), before);
+    } finally {
+      fs.chmodSync(configDir, 0o755);
+    }
+  });
+
   it('writes core.nonVoter: true by default (safe-by-default join)', async () => {
     const armored = makeArmoredBundle(path.join(tmp, 'issuer-ca-nv'));
     const result = await applyBundleMod.applyBundle({

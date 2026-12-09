@@ -17,6 +17,11 @@
 //                      [--bootstrap-ack-trust-system-ca] [--bootstrap-as-voter]
 //                      [--bootstrap-clock-skew-seconds <n>] [--bootstrap-force]
 //
+// --bootstrap-config-dir: the server's configuration directory (`config/`,
+//   `/app/config` in the image), the default. The server reads
+//   bootstrap-config.yml and override-config.yml there only, so another
+//   directory is refused before the bundle is read (join token unused).
+//
 // --bootstrap-clock-skew-seconds: before the ack, compare this host's clock
 //   with the issuing core's and refuse the join (exit 1, join token not used)
 //   when they differ by more than <n> seconds. Default 30; 0 disables.
@@ -28,22 +33,24 @@
 //
 // Join role: a joining core defaults to a NON-VOTER (safe by default). It
 //   replicates the platform DB and forwards writes to the leader, but never
-//   counts toward Raft quorum — so it cannot stall the cluster if it becomes
+//   counts toward Raft quorum, so it cannot stall the cluster if it becomes
 //   unreachable. Pass --bootstrap-as-voter to join as a voter instead; only do
 //   this when building a >=3-voter HA cluster (two voters give a fragile 2-of-2
-//   quorum where either core dying is an outage).
+//   quorum where either core dying is an outage). --bootstrap-as-non-voter is
+//   accepted and names the default; --bootstrap-as-voter wins when both are given.
 //
 // In --bootstrap mode the master decrypts the bundle, stages
 // `bootstrap-config.yml` + TLS files, posts an ack to the issuing core, moves
 // the staged files into place once the ack is accepted (removes them on any
-// failure), then falls through into normal startup — picking up the
-// freshly-written config via @pryv/boiler's highest-precedence override-file slot.
+// failure), then falls through into normal startup, which reads the
+// freshly-written `bootstrap-config.yml` through @pryv/boiler's bootstrap-file
+// slot (just below `override-config.yml`, which keeps winning).
 //
 // Config keys:
-//   cluster.apiWorkers      — number of API workers (default: 2)
-//   cluster.hfsWorkers      — number of HFS workers (default: 1, 0 = disabled)
-//   cluster.previewsWorker  — enable previews worker (default: true)
-//   migrations.autoRunOnStart — run pending DB migrations before forking workers (default: true)
+//   cluster.apiWorkers      : number of API workers (default: 2; unset: the CPU count, at most 4)
+//   cluster.hfsWorkers      : number of HFS workers (default: 1, 0 = disabled)
+//   cluster.previewsWorker  : enable previews worker (default: true)
+//   migrations.autoRunOnStart : run pending DB migrations before forking workers (default: true)
 
 const cluster = require('node:cluster');
 const path = require('node:path');
@@ -55,21 +62,20 @@ if (cluster.isPrimary) {
   const os = require('node:os');
 
   (async () => {
-    // BOOTSTRAP MODE — runs before @pryv/boiler.init so the
+    // BOOTSTRAP MODE: runs before @pryv/boiler.init so the
     // bootstrap-config.yml it writes is picked up (below the operator's
     // override-config.yml) by the init below. Workers (cluster.fork()) skip this block entirely.
-    const bootstrapArgs = parseBootstrapArgs(process.argv.slice(2));
-    if (bootstrapArgs.enabled) {
-      try {
-        await runBootstrap(bootstrapArgs);
-      } catch (err) {
-        console.error('[bootstrap] FAILED: ' + err.message);
-        if (process.env.DEBUG) console.error(err.stack);
-        process.exit(1);
-      }
+    let bootstrapArgs;
+    try {
+      bootstrapArgs = parseBootstrapArgs(process.argv.slice(2));
+      if (bootstrapArgs.enabled) await runBootstrap(bootstrapArgs);
+    } catch (err) {
+      console.error('[bootstrap] FAILED: ' + err.message);
+      if (process.env.DEBUG) console.error(err.stack);
+      process.exit(1);
     }
 
-    // Minimal boiler init — just enough to read config (now including any
+    // Minimal boiler init: just enough to read config (now including any
     // bootstrap-config.yml the bootstrap step wrote above).
     require('@pryv/boiler').init({
       appName: 'master',
@@ -82,7 +88,7 @@ if (cluster.isPrimary) {
       }, {
         // `service.*` comes from `serviceInfoUrl` on any deployment that does
         // not spell it out in YAML. Master validates those fields below, so it
-        // has to fetch them the same way the api-server does — otherwise it
+        // has to fetch them the same way the api-server does, otherwise it
         // reports the whole block missing and refuses to start.
         scope: 'serviceInfo',
         key: 'service',
@@ -105,7 +111,7 @@ if (cluster.isPrimary) {
         // defaults, so a sync validator judges a half-built config and reports
         // keys as missing that the defaults would have supplied. Async ones
         // drain afterwards, in registration order, so this sees the complete
-        // config — defaults, serviceInfo and all. The api-server carries the
+        // config: defaults, serviceInfo and all. The api-server carries the
         // same note at its own registration site.
         pluginAsync: require('../config/plugins/config-validation')
       }]
@@ -132,11 +138,11 @@ if (cluster.isPrimary) {
         '(security fixes of 2026-11-10): upgrade Node and run `npm rebuild`, see INSTALL.md "Node major bumps".');
     }
 
-    // Start rqlited when rqlite is the platform engine — master.js owns the lifecycle.
+    // Start rqlited when rqlite is the platform engine: master.js owns the lifecycle.
     // When `storages.engines.rqlite.external` is true, skip spawning and connect to an
     // already-running instance (useful for multi-core deployments sharing one rqlited).
     // With `storages.platform.engine: postgresql` (single-core diskless shape)
-    // no rqlited runs at all — platform data lives in PostgreSQL.
+    // no rqlited runs at all: platform data lives in PostgreSQL.
     const platformEngine = config.get('storages:platform:engine') || 'rqlite';
     const rqliteConfig = config.get('storages:engines:rqlite') || {};
     const rqliteAuthModule = require('../storages/engines/rqlite/src/auth.ts');
@@ -180,7 +186,7 @@ if (cluster.isPrimary) {
           // hasn't started yet (it's started further down in this same file).
           discoveryEnabled: config.get('cluster:discoveryEnabled') === true,
           // A non-voter core replicates the platform DB and forwards writes
-          // to the leader but never counts toward quorum — so it cannot stall
+          // to the leader but never counts toward quorum, so it cannot stall
           // the cluster if it goes unreachable. Recommended for the extra
           // cores of a 2-core deployment (keeps the first core a 1-of-1
           // quorum). Promote to voter only at >=3 cores.
@@ -272,7 +278,7 @@ if (cluster.isPrimary) {
     // in that engine's schema_migrations tracking row/table.
     //
     // When `migrations.autoRunOnStart` is false the runner is still consulted
-    // via `status()` so a loud WARNING surfaces any pending migrations — the
+    // via `status()` so a loud WARNING surfaces any pending migrations: the
     // silent-skip footgun took down a demo deploy on 2026-05-13.
     const autoRunMigrations = config.get('migrations:autoRunOnStart') ?? true;
     const { createMigrationRunner, applyOrAnnounce } = require('../storages/interfaces/migrations/index.ts');
@@ -414,7 +420,7 @@ if (cluster.isPrimary) {
     // --- Mail template seed ---
     // First-boot bootstrap: when `services.email.method === 'in-process'`,
     // populate PlatformDB from a Pug directory if it holds no templates yet.
-    // Idempotent — subsequent boots are a no-op (the admin CLI / admin API
+    // Idempotent: subsequent boots are a no-op (the admin CLI / admin API
     // own the edit path).
     if (config.get('services:email:method') === 'in-process') {
       try {
@@ -513,7 +519,7 @@ if (cluster.isPrimary) {
     // core-local in cluster_kv, which expires its own entries). Expiry is
     // otherwise LAZY (delete-on-read), so a code or token that is minted and
     // then never presented again would linger as a permanent cluster
-    // keyValue row — unbounded growth over the life of the cluster. This
+    // keyValue row: unbounded growth over the life of the cluster. This
     // runs in the master only (once per cluster), is idempotent, and is
     // best-effort (a failed sweep just retries next interval).
     const sweepIntervalMs = config.get('accessState:sweepIntervalMs') || 15 * 60 * 1000;
@@ -566,7 +572,7 @@ if (cluster.isPrimary) {
       // revoked sets from growing over the cluster's life.
       // NB: uses the CURRENT absolute cap. If an operator ever DECREASES
       // oauth.refreshTokenAbsoluteTTL, a tombstone could be pruned while a chain
-      // issued under the old (larger) cap is still alive — the prune floor should
+      // issued under the old (larger) cap is still alive; the prune floor should
       // really be the max cap ever configured. Bounded-edge; documented not fixed.
       const maxTokenTtlMs = (Number(config.get('oauth:refreshTokenAbsoluteTTL')) || 90 * 24 * 3600) * 1000;
       const oauthStorage = require('../components/oauth2/src/storage.ts');
@@ -583,7 +589,9 @@ if (cluster.isPrimary) {
         .then((pruned) => { if (pruned > 0) log(`[dpop-key-inventory-prune] removed ${pruned} stale row(s)`); })
         .catch((err) => log(`[dpop-key-inventory-prune] failed: ${err.message}`));
       // Metadata-document client rows unused for the absolute refresh
-      // lifetime plus 7 days (their sessions are all dead by then).
+      // lifetime plus 7 days (their sessions are all dead by then), and
+      // provisional ones (never consented to) past
+      // oauth.clientMetadataDocuments.unconsentedRowSeconds.
       require('../components/oauth2/src/clientMetadata.ts').pruneMetadataClients(platformDB, config)
         .then(({ pruned, provisional }) => {
           if (pruned > 0) log(`[metadata-client-prune] removed ${pruned} client row(s), ${provisional} of them never consented to`);
@@ -631,7 +639,7 @@ if (cluster.isPrimary) {
     await tcpPubsub.init();
     log('TCP pub/sub broker started');
 
-    // Cluster-wide ephemeral kv — master-held Map + request/response
+    // Cluster-wide ephemeral kv: master-held Map + request/response
     // IPC with workers. Used for state that must be shared across
     // workers but doesn't need persistence (single-core scope;
     // cross-core state belongs in PlatformDB instead).
@@ -790,7 +798,7 @@ if (cluster.isPrimary) {
     // merges PlatformDB rows + local YAML + derives hostname. Resolving it
     // once here keeps every worker on the same posture without each one
     // querying PlatformDB at boot. `buildObservabilityEnv` returns an empty
-    // object when disabled or without an endpoint — workers then stay silent.
+    // object when disabled or without an endpoint: workers then stay silent.
     let observabilityEnv = {};
     try {
       const { getPlatform } = require('../components/platform/src/index.ts');
@@ -905,7 +913,7 @@ if (cluster.isPrimary) {
     // --- IPC from workers (DNS record updates) ---
     // The worker already persisted the record to PlatformDB before
     // sending this IPC. Master refreshes from PlatformDB to pick it
-    // up atomically (instead of trusting the IPC payload) — any other
+    // up atomically (instead of trusting the IPC payload); any other
     // core in the deployment will do the same via its next periodic
     // refresh.
     if (dnsServer) {
@@ -1157,6 +1165,14 @@ function parseBootstrapArgs (argv) {
     if (!out.passphraseFile) throw new Error('--bootstrap requires --bootstrap-passphrase-file');
     out.tlsDir = out.tlsDir || DEFAULT_TLS_DIR;
     out.configDir = out.configDir || BASE_CONFIG_DIR;
+    // The master and its workers read bootstrap-config.yml (and the
+    // override-config.yml the join checks for conflicts) from the base config
+    // directory only: a join written elsewhere would spend the join token and
+    // start without the bundle's settings. Refused before anything is read.
+    if (!sameDirectory(out.configDir, BASE_CONFIG_DIR)) {
+      throw new Error('--bootstrap-config-dir must be the server\'s configuration directory (' + BASE_CONFIG_DIR + '): ' +
+        'the server reads bootstrap-config.yml and override-config.yml there only. Nothing done, the join token is unused.');
+    }
     if (out.clockSkewSeconds != null) {
       const seconds = Number(out.clockSkewSeconds);
       if (out.clockSkewSeconds === '' || !Number.isFinite(seconds) || seconds < 0) {
@@ -1166,6 +1182,19 @@ function parseBootstrapArgs (argv) {
     }
   }
   return out;
+}
+
+/** Whether two paths name the same directory (symbolic links followed where the path exists). */
+function sameDirectory (a, b) {
+  const fs = require('node:fs');
+  const real = (p) => {
+    try {
+      return fs.realpathSync(path.resolve(p));
+    } catch (_e) {
+      return path.resolve(p);
+    }
+  };
+  return real(a) === real(b);
 }
 
 async function runBootstrap (args) {

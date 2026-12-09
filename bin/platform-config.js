@@ -44,6 +44,9 @@ const fs = require('fs');
 const SHORTEN_KEY = 'accountErasure.ledger.retentionDays';
 const ACT_SHORTENED = 'admin.cli.platformConfig.ledgerRetentionShortened';
 const SHORTEN_HINT = '\n(--force does not lift it; --shorten-ledger-retention does, recorded in this core\'s platform trail.)';
+// import and revert check the rule before their first write; only set / unset of the key take the option.
+const SHORTEN_ELSEWHERE_HINT = '\n(--force does not lift it; `set` or `unset` of ' + SHORTEN_KEY +
+  ' with --shorten-ledger-retention does, recorded in this core\'s platform trail.)';
 // Exit status when the write was done but its platform-trail record could not be written.
 const EXIT_RECORD_MISSING = 3;
 let recordsMissing = 0;
@@ -219,6 +222,19 @@ async function crossCheck (config, pc, key, value) {
   return await pc.crossCheckProblems(config, key, value);
 }
 
+/**
+ * Why writing `next` (undefined: removing the row) over the row `current`
+ * (null: none) of a key that only lengthens is refused, as `key: reason`, or
+ * null. Checked before the first write of a command that writes several keys,
+ * so the refusal comes before any key is written (the store checks it again
+ * at the write).
+ */
+function lengthenOnlyProblem (pc, key, current, next) {
+  if (current == null) return null;
+  const why = pc.lengthenOnlyRefusal(key, current.value, next);
+  return why == null ? null : key + ': ' + why;
+}
+
 /** Refuses (1) when the boot checks find problems, unless --force; prints them either way. */
 function crossCheckRefused (problems, force) {
   if (problems.length === 0) return false;
@@ -311,13 +327,16 @@ async function importCommand ({ config, db, pc }, file, force) {
   if (doc.otherKeys != null) console.log('Not imported (keys this release does not know): ' + Object.keys(doc.otherKeys).join(', '));
   const problems = [];
   const checks = [];
+  let shortens = false;
   for (const [key, value] of Object.entries(entries)) {
     if (!pc.isValidKeyName(key) || pc.keyDef(key) == null) { problems.push(key + ': not a key of this release (a row of an older or newer release)'); continue; }
     if (pc.valueErrors(key, value) != null) { problems.push(key + ': value refused by the schema'); continue; }
+    const shortening = lengthenOnlyProblem(pc, key, await pc.getEntry(db, key), value);
+    if (shortening != null) { problems.push(shortening); shortens = true; continue; }
     for (const p of await crossCheck(config, pc, key, value)) checks.push(key + ': ' + p);
   }
   if (problems.length > 0) {
-    console.error('platform-config: nothing imported:\n  ' + problems.join('\n  '));
+    console.error('platform-config: nothing imported:\n  ' + problems.join('\n  ') + (shortens ? SHORTEN_ELSEWHERE_HINT : ''));
     return 1;
   }
   if (crossCheckRefused(checks, force)) {
@@ -364,8 +383,8 @@ async function historyCommand ({ db, pc }) {
  * Writes back the values the change of revision `rev` replaced (removes the
  * row where there was none), once every change of it is checked: none is
  * reverted when one cannot be (a sensitive value, a key of another release,
- * a row changed since, a value the boot checks of its area refuse unless
- * --force). Each write is made only while the revision is the one the check
+ * a row changed since, the lowering or removal of the row of a key that only
+ * lengthens, a value the boot checks of its area refuse unless --force). Each write is made only while the revision is the one the check
  * (or the previous write) saw: a change landing meanwhile stops the revert,
  * and the keys reverted so far and those not are printed.
  */
@@ -379,13 +398,18 @@ async function revertCommand ({ config, db, pc }, rawRev, force) {
   let last = await pc.currentRev(db);
   const problems = [];
   const checks = [];
+  let shortens = false;
   for (const c of entry.changes) {
-    const why = pc.revertProblem(c, await pc.getEntry(db, c.key));
+    const current = await pc.getEntry(db, c.key);
+    const why = pc.revertProblem(c, current);
     if (why != null) { problems.push(c.key + ': ' + why); continue; }
+    // Reverting a change that lengthened (or created) the row of a key that only lengthens shortens it (or removes it).
+    const shortening = lengthenOnlyProblem(pc, c.key, current, c.before == null ? undefined : c.before.value);
+    if (shortening != null) { problems.push(shortening); shortens = true; continue; }
     if (c.before != null) for (const p of await crossCheck(config, pc, c.key, c.before.value)) checks.push(c.key + ': ' + p);
   }
   if (problems.length > 0) {
-    console.error('platform-config: nothing reverted:\n  ' + problems.join('\n  '));
+    console.error('platform-config: nothing reverted:\n  ' + problems.join('\n  ') + (shortens ? SHORTEN_ELSEWHERE_HINT : ''));
     return 1;
   }
   if (crossCheckRefused(checks, force)) {
@@ -544,7 +568,8 @@ function printUsage (stream) {
     '                                                lists are printed)',
     '  node bin/platform-config.js history             the last changes (100 kept), newest first',
     '  node bin/platform-config.js revert <rev>        write back the values the change of <rev> replaced (refused',
-    '                                                when a row changed since, or for a sensitive value)',
+    '                                                when a row changed since, for a sensitive value, or when it',
+    '                                                would lower or remove the erasure ledger\'s retention)',
     '  node bin/platform-config.js files-report        each key set in this core\'s files, environment or command',
     '                                                line: removable (equal to the default or to the store row',
     '                                                applied here), movable (the store can hold it), or floor',

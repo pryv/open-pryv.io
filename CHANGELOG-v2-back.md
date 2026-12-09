@@ -44,6 +44,303 @@
   acme-client against two mock ACME servers: an account refused by the other directory, issuance on both, the contact
   update); `[PLCS10]`, `[PLCS11]`, `[AREV2]` adjusted.
 
+### Command-line tools: shared helpers, exports for tests, help texts
+
+- `config/plugins/config-validation.js` exports `checkWebhooks`, `checkIncompleteFields`
+  and `OPTIONAL_SECRET_PATHS` (no logic changed): `bin/check-config.js` calls the boot's
+  checks instead of copies.
+- New `business/src/backup/restoreCleanup.ts` (`restoreSourceKeptReason(report, {
+  verifyIncomplete })`): the reason a restore's source backup is kept, null only on a fully
+  successful restore (it also reads the per-value summaries of the restored accounts: unique
+  values lost, aliases refused, external ids, DNS records, retained managed data). Tests
+  `[RSCL1]` to `[RSCL5]`.
+- New `platform/src/piiRotation.ts` (`rotateAccountRows`, `accountRowsFound`): walks every row
+  an account owns under the old pepper, writes no name -> core row for an account with none
+  under either pepper (counted `userCoreMissing`); `accessIndex.ts` `rotateAccessIndexOwners` (compare-and-set per
+  row); `Platform.releaseUniqueValueOfStoredOwner` (compare-and-delete, for
+  `sso-link unlink-stale`) and `Platform.getStoredObservabilityHeaders`. The pepper-rotation
+  logic tests `[PROT-01]` to `[PROT-03]` call the module instead of a replica of the former
+  loop.
+- `accessWriteAudit.ts`: new cause `credential-exposed` (source `operator-cli`), written by
+  `bin/hfs-author-scrub.js --revoke` through `deleteAccessChainRecorded`; the tool opens the
+  audit when revoking. Test `[HASR2]`.
+- `bin/breach-scope.js` help: `--json` applies only without `--output`. `bin/master.js`
+  header documents `--bootstrap-as-non-voter` (the default, accepted).
+  `bin/oauth-client.js` exports `runRevokeKey`, `runUnrevokeKey` and `printUsage` for its
+  tests. `scripts/docker-entrypoint.sh` prepares `bootstrap-config.yml` whatever
+  `--bootstrap-config-dir` says (it can only name the same directory).
+- `business/src/bootstrap/applyBundle.ts`: when the configuration directory is not writable
+  by the server user, the bundle is staged in a private directory (0700) of the system
+  temporary directory and `bootstrap-config.yml` is written in place (0600, truncated,
+  flushed with `fsync`) instead of renamed; the targets are checked before the ack. Stale
+  staging directories are removed only when they belong to the current user.
+  `consumer.ts` logs the path of the file written (it logged `undefined`). Tests `[APBF1]`,
+  `[APBF2]`.
+- `bin/observability.js show` compares the stored headers with this core's local ones
+  (values never printed). Test `[OC14]`.
+
+### Storage engines, storage, mall and cache: doc comments read against the code, engine parity fixes
+
+- Doc comments and prose comments of `storages/` (interfaces, engines, backup, shared helpers,
+  account datastore, plugin loader) and of `components/{storage,mall,cache}/src` corrected against
+  the code: wrong or stale statements, blocks on the wrong declaration, dead references (MongoDB,
+  removed files and helpers). Comments only (each changed file prints identically with comments
+  removed); `storages/README.md` and the migrations README corrected the same way.
+- `storage`: the attachments store is handed out only once initialised; a caller arriving during its
+  initialisation waits for it, and a failed initialisation is retried at the next call instead of
+  staying cached. Test `[GEFI]`.
+- `cache`: `cache.isActive` follows the loaded configuration (it was a copy taken at module load,
+  always false). Test `[CISA]`.
+- SQLite engine: only the audit storage migrates legacy v0 `audit.sqlite` files; the storage of the
+  users' own events no longer takes them over when it starts first (SQLite base storage with a
+  PostgreSQL audit, or a process opening the events storage first). Test `[SQAM1]`.
+- SQLite engine (test helpers): `clearCollection` empties the shared `sessions` and
+  `password_resets` tables, as on PostgreSQL. Test `[SCLC]`.
+- PostgreSQL user storage: a query with an empty `$in` list matches nothing (was a SQL syntax
+  error), as on SQLite. Test `[USIN1]`.
+- PostgreSQL sessions: `getMatching` with no criteria returns no session (it returned the latest
+  live session of any account), as on SQLite. Test `[SEGM1]`. A criterion valued `undefined`
+  also matches no session on both engines (`matchableCriteria`): on PostgreSQL it was dropped from
+  the JSON criteria, widening the match to another app's session, or to any session when every
+  criterion was `undefined`. Test `[SEGM2]`.
+- Sessions and password reset requests: `importAll` reads `expires` through one parser per store,
+  shared by both engines (`importedSessionExpiry`, `importedExpiry`): a Date, milliseconds, a digit
+  string (milliseconds) or a date string such as ISO 8601 (a Date written as JSON); an unreadable
+  value is refused. Session data is accepted as an object or its JSON text. The PostgreSQL imports
+  run in one transaction. The `Sessions` and `PasswordResetRequests` conformance suites now run in
+  the storage component. Tests `[SEIM1]`, `[SEIM2]`, `[PRIM1]`, `[SECF]`, `[PRCF]`.
+- SQLite events: with history kept, updating an event removed meanwhile answers "no update" instead
+  of an unexpected error, as on PostgreSQL. Test `[LEVH1]`.
+- Events: with history kept, a compare-and-set update (`onlyIfNotTrashed`) that loses writes no
+  history version; the check, the version and the update run in one transaction on both engines
+  (no caller combines the two today). Tests `[LEVH2]`, `[LEVH3]`.
+- PostgreSQL events: removing a user's non-account events deletes the events before their stream
+  links, so a link written concurrently cannot be left orphaned. Test `[LEVH4]`. Without account
+  streams, only the links of the events removed are deleted, so an event created during the
+  removal keeps its links. Test `[LEVH5]`.
+- PostgreSQL audit engine: a stream query item holding both `any` and `not` is refused with an
+  error, as on SQLite, instead of ignoring `not`. Tests `[PGASX]`, `[AUDP5]`.
+- SQLite engine: two concurrent creations of the same webhook (same access and url) could both be
+  written; the uniqueness check and the insert run in one transaction, as PostgreSQL's unique index
+  enforces. Test `[WHUQ1]`.
+- Backup writer: a user id or attachment id that is not one path segment is refused instead of being
+  joined to its directory (hardening; ids come from the core's own storage). Test `[BKWP1]`.
+- Account storage, store key-values: `_exportAll` gives each value as itself on both engines
+  (SQLite gave its stored JSON text) with `storeKeyValuesFormat: 2` (`STORE_KEY_VALUES_FORMAT`);
+  `_importAll` takes values on both engines and stores their JSON (SQLite stored a string as
+  is), a null value being no entry. `storeKeyValuesAsValues(data, sourceEngine)`
+  (`interfaces/baseStorage/UserAccountStorage.ts`) turns an export without the marker into that
+  form: from any source but PostgreSQL its string values are JSON text, parsed. The restore
+  applies it with the manifest's `config.engine` (`_importUser` / `_writeUserData` take the source
+  engine). A caller of `_importAll` holding an earlier SQLite export must convert it the same way.
+  Tests `[UAKV1]` to `[UAKV3]`, `[BKKV1]` to `[BKKV3]`.
+- Interface versions: `baseStorage` 4, `seriesStorage` 2, `fileStorage` 2, `auditStorage` 2 (every
+  in-tree engine updated; an engine maintained elsewhere must declare them to load). What each
+  carries is below and in `storages/interfaces/README.md`.
+- `compareAndSetJson`: on SQLite, a 2-segment path on an item whose top-level field is absent or
+  null counts that field as an empty object and writes, as PostgreSQL did (SQLite answered false,
+  so the login and MFA attempt counters on a profile without `data` kept answering busy). Contract
+  text in `interfaces/_shared/jsonPath.ts`; conformance `[USCS1]` to `[USCS3]`, run on both engines.
+- Series `renameDatabase` (username change): on InfluxDB a point both namespaces hold keeps the
+  target's values, as on PostgreSQL and SQLite (the source's overwrote it); a source that is absent
+  or holds no point creates no target on InfluxDB and SQLite (an empty source is dropped). Shared
+  series conformance `storages/interfaces/seriesStorage/conformance` (`[SCRN1]` to `[SCRN3]`), run by
+  the PostgreSQL, SQLite and InfluxDB engines (`[PGSC]`, `[SQSC]`, `[ICSC]`).
+- Restore imports: a restore targets an empty account. On both engines a row already stored or
+  repeated in the batch is an error, and nothing of the batch is written: `importAll` /
+  `insertMany` of the user collections (SQLite skipped the row with `INSERT OR IGNORE`, PostgreSQL
+  failed part-way with no transaction), the accesses (each live access checked for its token and
+  its name, type and device name, as `insertOne` does; SQLite skipped the checks), the events and
+  managed-store events (PostgreSQL skipped the row), the account data `_importAll` (PostgreSQL
+  skipped a password or field version at the same time and replaced a store key; SQLite failed on a
+  repeated password and wrote a field version 1 ms later) and the users index `importAll`. The
+  duplicate error carries `isDuplicate`. Tests `[USIM1]`, `[USIM2]`, `[ASIM1]` to `[ASIM3]`,
+  `[EVIM1]`, `[EVIM2]`, `[SQIM3]`, `[MGEP15]`, `[MGES15]`, `[UAIM1]`, `[ULUQ2]`. `[ASC11]` writes
+  its legacy duplicate pair through `updateOne`.
+- SQLite users index: one username per user id, as on PostgreSQL (`users_index.user_id UNIQUE`): a
+  unique index on `id4name.userId`, created at the first start that finds no user id under two
+  usernames. A file holding such a pair refuses the start with a message naming each user id and
+  its usernames, nothing changed (keep one username per id; the others can be added back as
+  aliases). Tests `[SQUI1]`, `[SQUI2]`, `[ULUQ1]`.
+- Account store: a field cleared to null has no event in `get`, as in `getOne` (it was listed with
+  `content: null`). Test `[DS2K]`.
+- File engines: one erased-account check before a file is stored, run by the filesystem, s3 and
+  PostgreSQL engines (`userLocalDirectory.refuseErasedAccount`, given to every file engine as the
+  `userLocalDirectory` internal): refused when the account's kept directory carries the erased
+  marker, or when this process holds the erasure mark of an id the users index no longer holds (a
+  restore indexes it again). A save that starts once the account is marked and no longer indexed is
+  refused before any byte is stored. Tests `[ERAF1]` to `[ERAF3]`, `[S3ER1]`, `[PGEF3]`.
+- PostgreSQL content-query indexes: the reconciliation runs on a connection of its own under an
+  advisory lock (one run at a time across processes, polled) with no statement time limit, and
+  leaves alone an invalid index another session is still building (it was dropped, cancelling that
+  build). The summary lists such indexes as `building`. A start that finds another process
+  reconciling (a second core building a large index) waits for its lock with no upper bound,
+  logging at `info` who holds it, then every minute. Tests `[IX15]`, `[IX16]`.
+- Audit storage contract (`UserAuditDatabase.ts`), the same on both engines: `countEvents` counts
+  every row of the trail (PostgreSQL counted live heads only), `getOneEvent` answers the head row
+  only (PostgreSQL answered a history version by its id), `updateEvent` answers null when no row has
+  the id (PostgreSQL answered the input), `deleteEvents` answers `{ changes }` on every path (SQLite
+  answered null when the query read the full-text index). `getEventDeletionsStreamed` leaves the
+  audit contract and the PostgreSQL audit engine (no caller; the SQLite events store keeps its own).
+  Conformance `[AUDP1]` to `[AUDP5]`.
+- Removed: `LocalTransactionSQLite` (unused), and the transaction parameter mall
+  `createWithAttachments` and `addAttachment` accepted and ignored (attachments are not part of a
+  mall transaction). Test `[MATX1]`.
+- PostgreSQL password reset requests: two concurrent `generate` calls for one account left both
+  requests live; the delete of the previous request and the insert now run in one transaction under
+  a per-username advisory lock, so one request per account stays live, the newer one (SQLite already
+  serialised them). Conformance `[PRGC1]`, run on both engines.
+- PostgreSQL file storage: an attachment removed while being read made the stream end early as if
+  complete; the stream now reads the chunk count first and fails with an `unknown-resource` error
+  when a chunk is gone. It reads one chunk ahead at most (it read up to 16 MiB ahead). Conformance
+  `[EFRD1]` (whole content or an error), run on the PostgreSQL and filesystem engines.
+- SQLite events store: `update` answers `true` / `false`, as the `@pryv/datastore` contract and the
+  PostgreSQL engine do (it answered the event or null). Test `[LEVH6]`, both engines.
+- User storage updates: an update operator neither engine implements (`$pull`, `$push`, ...) is
+  refused with an error (`assertKnownUpdateOperators`, `interfaces/_shared/updatePath.ts`); both
+  engines dropped it and applied the rest. `$pull` leaves the `UpdateData` type. Conformance `[USU4]`.
+- Sessions `getMatching`: a criterion valued `null` matches no session on both engines
+  (`matchableCriteria`); PostgreSQL matched a session storing that null, SQLite never did. No caller
+  passes one. Conformance `[SEGM3]`.
+- SQLite events `deleteEvents` with a stream query: one `DELETE` statement (the full-text condition
+  is a rowid set SQLite builds first), so all the matching rows go or none; it deleted row by row
+  over a statement iterator left open across awaits. Tests `[SQDF1]`, `[SQDF2]`.
+- Doc and type corrections: the series connection interface declares the namespace argument every
+  engine takes (`options.database`, `dbName`); the streams `path` (and `event_streams.stream_path`)
+  is documented as set at insert, not recomputed on a move, and read by nothing but a new child's
+  path; the rqlite `-bootstrap-expect 1` comment says a later voting core joins only while the
+  cluster is reachable through the DNS record, and otherwise bootstraps a separate one-node cluster.
+- Erasure and file engines: the erased-account check refused an upload only once `deleteAuditData`
+  had set the erased mark, so one landing after `deleteUser` (index entry and files removed) stayed.
+  The erasure now marks the account as being erased (`userLocalDirectory.markErasing`, told to the
+  other workers) when it holds its record, before any step and on every attempt; the check refuses
+  a marked id that the users index no longer holds. The mark never stops a directory from being
+  created, and an id indexed again (a restore) passes. Tests `[ERAF4]`, `[ERUR1]`, `[ERUR2]`.
+- Erasure and file engines, a save that started before the removal of the account and ends after
+  it: the check above passed, and on s3 the object is put when the body ends and on PostgreSQL the
+  rows are committed after the purge (whose `DELETE` cannot see uncommitted rows), so the file
+  stayed. Each file engine (filesystem, s3, PostgreSQL) now runs the check again once the file is
+  stored (after the commit on PostgreSQL, after the upload on s3) and removes the file when it is
+  refused: a stored file seen by a check that still finds the account indexed was stored before the
+  removal of the index entry, so the purge that follows that removal deletes it. The erasure also
+  purges the account's files once more after the directory wipe (step `deleteAttachmentsAgain`,
+  after `deleteAuditData`). Tests `[PGEF4]`, `[S3ER2]`, `[FSEF2]`, `[ERUR3]` (PostgreSQL: a save
+  committed after the whole erasure leaves no row), `[ERUR4]`.
+- Tests pinning what their titles claim: `[PGEF5]` (PostgreSQL file storage: an attachment removed
+  after its first chunk fails the read with `unknown-resource`, one chunk read ahead at most),
+  `[ERAF5]` (an erasure withdrawn before the account's removal: the account stays indexed and its
+  uploads pass), `[ERAF6]` (the erasing mark holds among the latest marks and is lost past the
+  bound of 10 000 kept); `[PRGC1]` says that an engine whose writes run one at a time (SQLite)
+  passes it by construction.
+- Account erasure run by a process that is not a worker of the core (`bin/erasures.js --replay
+  --apply`): its erasing mark is per process and reaches the workers over the pub/sub broker,
+  which nothing waited for. Once the mark is set, and again once the account's directory is wiped
+  (the erased mark), the erasure now waits (3 s at most) until the broker routed them
+  (`userLocalDirectory.announceErasureMarks`, the `flushPublished` `bin/backup.js` uses): every
+  worker holds the mark before the first step. A broker that does not answer is logged (the last
+  attachment purge still removes what a worker stored meanwhile). Test `[ERUR5]`.
+- `storeKeyValuesAsValues` refuses a `storeKeyValuesFormat` other than absent (an earlier release)
+  or the current one (a later release's export, or a damaged one): its values would have been
+  stored as the current format, silently. The restore pre-check reports it for the account,
+  nothing written. Its doc says that an earlier SQLite text such as `"42"`, `"true"` or `"null"`
+  becomes that number, boolean or no entry (what `get` answered on the source engine). Test
+  `[BKKV4]`.
+- SQLite users index refusal at start: the message gives, for each user id under several usernames
+  and each username that may be kept, the `sqlite3 -bail` command (one transaction) that keeps it
+  and makes the others aliases; the error is `bootFatal`: the master opens the index (storages
+  barrel init) before it forks any worker, so it logs one `FATAL:` line and exits once, no worker
+  respawn loop. The `alias4id` table is created before the check (the command writes into it), and
+  the non-unique `id4name_id` index is dropped once the unique one exists. Tests `[SQUI1]`,
+  `[SQUI3]` (the command given fixes the file, the next start passes).
+- InfluxDB `renameDatabase`: a `<target>.rename-keep.<ms>` copy of the target's points that an
+  interrupted rename left (the process died before the `finally`) held points under a name no
+  erasure drops; it is now dropped by the next rename into that target and by `dropDatabase` of the
+  target (what the erasure calls for each namespace). A failed drop of the copy is logged instead of
+  replacing the copy's own error. The comment says that a point written into the target during the
+  rename at a time the saved copy holds is overwritten by the saved value. Tests `[IFRK1]` to
+  `[IFRK3]` (storages, on a fake driver: no influxd needed).
+- SQLite accesses import (`_importAllSync`, a restore and the fixtures' `insertMany`): the stored
+  live rows are read once into maps of their token and name keys, each imported row checked
+  against them and added, one insert statement prepared. It read and parsed every stored live row
+  for each imported one (an account with 50 000 accesses: over a billion row parses, the event loop
+  blocked). Same refusals. Tests `[SQAI1]`, `[SQAI2]`.
+- PostgreSQL password reset generation: the delete of the expired requests of every account
+  leaves the per-username transaction; it runs after the commit with `FOR UPDATE SKIP LOCKED`, so
+  two generations for different usernames never wait on each other's rows (taken in opposite
+  orders, a deadlock, which PostgreSQL ends by failing one call). Tests `[PGPR1]` (a generation
+  does not wait on an expired row another transaction holds), `[PGPR2]`.
+- Sessions `getMatching`: one rule for the criteria on both engines (`criteriaProblem`,
+  `interfaces/baseStorage/Sessions.ts`): a string or a finite number under a plain key (letters,
+  digits, `_`); a boolean, object or array criterion, or another key, is an error (PostgreSQL
+  containment matched a boolean or an object, SQLite could not bind them, and SQLite wrote the key
+  into its JSON path). `undefined` and `null` still match no session. No caller passes another
+  kind (login and delegation pass three strings). Conformance `[SEGM4]`.
+- rqlite process start (`rqliteProcess.start`): the start mode is decided by `raftStartMode`
+  (pure): `standalone` without DNS discovery; the discovery flags (`-disco-mode dns`, with
+  `-bootstrap-expect 1` for a voter) for a non-voter, a node holding Raft state (`raft.db` in its
+  data dir, rqlite's own test) or a core allowed to bootstrap the cluster
+  (`storages.engines.rqlite.bootstrapCluster`, default false, read from the configuration when the
+  caller does not pass it, so `bin/master.js` is unchanged); otherwise `join`: `lsc.<domain>` is
+  resolved, this core's `core.ip` left out, and rqlited gets `-join <ip>:<raftPort>,...` and no
+  discovery flag, so it exits when the join fails instead of bootstrapping a separate cluster. No
+  other core listed, or the name not resolved: the start is refused before rqlited is spawned,
+  with a message naming the setting. Tests `[RQJN1]` to `[RQJN5]`.
+- Streams: the stored path is dropped on both engines. PostgreSQL: `streams.path`,
+  `event_streams.stream_path` and their managed-store twins, with `idx_stream_path`, `idx_es_path`,
+  `idx_mstream_path`, `idx_mes_path`, are gone from the schema and dropped from existing databases
+  by the migration `20261209_120000_drop_stream_paths` (a column drop, no table rewrite); an event
+  write no longer reads each stream's path to copy it into its links. SQLite: the `path` kept in
+  each stream row's data is no longer written, and is removed from the rows of a user's database at
+  its first use (`StreamsSQLite.onUserDbReady`, once per opened database). The path was set at
+  insert, never recomputed on a move, and read by nothing but a new child's path. The backup format
+  does not change (exports never carried it; a `path` an import item still carries is dropped).
+  Tests `[PGSP1]`, `[PGSP2]` (migration on an earlier release's tables, rows kept), `[SQSP1]`.
+- Restore pre-check (`RestoreOrchestrator._precheckImports`): `restoreUser` and `restoreAllUsers`
+  read each account to restore from the backup once before the first clear or write, and refuse
+  the whole restore when one holds what the strict import refuses (repeated ids per collection,
+  live access token or name clashes in the backup, repeated account-data entries; without
+  `overwrite`, rows already stored under the backup's ids, read only where reading creates no file:
+  not an erased account's kept directory, and on SQLite an existing user directory). The import's
+  own refusal stays as the backstop. Tests `[RSPC1]` to `[RSPC4]`, both engines.
+
+### Password reset and notices: auto-deletion notices, transfer claim mails
+
+- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
+  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
+- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
+
+### Account transfer: the sweep, the record, the links
+
+- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
+  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
+  completes the transfer once the claimant controls the account, cancels it on account use before a
+  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
+  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
+  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
+  schedule never loses it; a closed record is kept as the record.
+- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
+  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
+  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
+  link is the same and a database dump holds none. Rotating the source key invalidates the links in
+  flight.
+- The delegation methods register the owner's side of the handshake for the transfer
+  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
+  delegation on the core, transfers are not offered.
+- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
+  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
+  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
+  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
+  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
+- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
+- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
+  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
+- Platform configuration: `account.autoDeletion.transfer.claimWindowDays` is a data policy key
+  (`business/src/platformConfig/schema.ts`, owner only, live), so the schema holds 46 data policy keys;
+  `config/lockdown-profiles/gitops.yml` lists it. Tests `[PCD]` and `[PDX1]` list it.
+
+## 2.0.0-rc.102 - 2026-12-09
+
 ### Security (delegation): events.update judged on the updated event
 
 - `createEventsUpdateGuardHook` also judges `context.newEvent` (the stored event merged
@@ -276,266 +573,6 @@
 - Mail: `effectiveTemplates` keeps the `replacedBy` of a refused row already replaced in its own
   language (status only, sends unchanged). Test `[MTS8]`. `templateExists` is typed
   `(view: string) => boolean | Promise<boolean>` in `TemplateRepository.ts` and `index.ts`.
-
-### Password reset and notices: auto-deletion notices, transfer claim mails
-
-- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
-  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
-- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
-
-### Account transfer: the sweep, the record, the links
-
-- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
-  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
-  completes the transfer once the claimant controls the account, cancels it on account use before a
-  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
-  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
-  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
-  schedule never loses it; a closed record is kept as the record.
-- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
-  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
-  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
-  link is the same and a database dump holds none. Rotating the source key invalidates the links in
-  flight.
-- The delegation methods register the owner's side of the handshake for the transfer
-  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
-  delegation on the core, transfers are not offered.
-- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
-  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
-- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
-  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
-  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
-  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
-- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
-- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
-  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
-- Platform configuration: `account.autoDeletion.transfer.claimWindowDays` is a data policy key
-  (`business/src/platformConfig/schema.ts`, owner only, live), so the schema holds 46 data policy keys;
-  `config/lockdown-profiles/gitops.yml` lists it. Tests `[PCD]` and `[PDX1]` list it.
-
-### Storage engines, storage, mall and cache: doc comments read against the code, engine parity fixes
-
-- Doc comments and prose comments of `storages/` (interfaces, engines, backup, shared helpers,
-  account datastore, plugin loader) and of `components/{storage,mall,cache}/src` corrected against
-  the code: wrong or stale statements, blocks on the wrong declaration, dead references (MongoDB,
-  removed files and helpers). Comments only (each changed file prints identically with comments
-  removed); `storages/README.md` and the migrations README corrected the same way.
-- `storage`: the attachments store is handed out only once initialised; a caller arriving during its
-  initialisation waits for it, and a failed initialisation is retried at the next call instead of
-  staying cached. Test `[GEFI]`.
-- `cache`: `cache.isActive` follows the loaded configuration (it was a copy taken at module load,
-  always false). Test `[CISA]`.
-- SQLite engine: only the audit storage migrates legacy v0 `audit.sqlite` files; the storage of the
-  users' own events no longer takes them over when it starts first (SQLite base storage with a
-  PostgreSQL audit, or a process opening the events storage first). Test `[SQAM1]`.
-- SQLite engine (test helpers): `clearCollection` empties the shared `sessions` and
-  `password_resets` tables, as on PostgreSQL. Test `[SCLC]`.
-- PostgreSQL user storage: a query with an empty `$in` list matches nothing (was a SQL syntax
-  error), as on SQLite. Test `[USIN1]`.
-- PostgreSQL sessions: `getMatching` with no criteria returns no session (it returned the latest
-  live session of any account), as on SQLite. Test `[SEGM1]`. A criterion valued `undefined`
-  also matches no session on both engines (`matchableCriteria`): on PostgreSQL it was dropped from
-  the JSON criteria, widening the match to another app's session, or to any session when every
-  criterion was `undefined`. Test `[SEGM2]`.
-- Sessions and password reset requests: `importAll` reads `expires` through one parser per store,
-  shared by both engines (`importedSessionExpiry`, `importedExpiry`): a Date, milliseconds, a digit
-  string (milliseconds) or a date string such as ISO 8601 (a Date written as JSON); an unreadable
-  value is refused. Session data is accepted as an object or its JSON text. The PostgreSQL imports
-  run in one transaction. The `Sessions` and `PasswordResetRequests` conformance suites now run in
-  the storage component. Tests `[SEIM1]`, `[SEIM2]`, `[PRIM1]`, `[SECF]`, `[PRCF]`.
-- SQLite events: with history kept, updating an event removed meanwhile answers "no update" instead
-  of an unexpected error, as on PostgreSQL. Test `[LEVH1]`.
-- Events: with history kept, a compare-and-set update (`onlyIfNotTrashed`) that loses writes no
-  history version; the check, the version and the update run in one transaction on both engines
-  (no caller combines the two today). Tests `[LEVH2]`, `[LEVH3]`.
-- PostgreSQL events: removing a user's non-account events deletes the events before their stream
-  links, so a link written concurrently cannot be left orphaned. Test `[LEVH4]`. Without account
-  streams, only the links of the events removed are deleted, so an event created during the
-  removal keeps its links. Test `[LEVH5]`.
-- PostgreSQL audit engine: a stream query item holding both `any` and `not` is refused with an
-  error, as on SQLite, instead of ignoring `not`. Tests `[PGASX]`, `[AUDP5]`.
-- SQLite engine: two concurrent creations of the same webhook (same access and url) could both be
-  written; the uniqueness check and the insert run in one transaction, as PostgreSQL's unique index
-  enforces. Test `[WHUQ1]`.
-- Backup writer: a user id or attachment id that is not one path segment is refused instead of being
-  joined to its directory (hardening; ids come from the core's own storage). Test `[BKWP1]`.
-- Account storage, store key-values: `_exportAll` gives each value as itself on both engines
-  (SQLite gave its stored JSON text) with `storeKeyValuesFormat: 2` (`STORE_KEY_VALUES_FORMAT`);
-  `_importAll` takes values on both engines and stores their JSON (SQLite stored a string as
-  is), a null value being no entry. `storeKeyValuesAsValues(data, sourceEngine)`
-  (`interfaces/baseStorage/UserAccountStorage.ts`) turns an export without the marker into that
-  form: from any source but PostgreSQL its string values are JSON text, parsed. The restore
-  applies it with the manifest's `config.engine` (`_importUser` / `_writeUserData` take the source
-  engine). A caller of `_importAll` holding an earlier SQLite export must convert it the same way.
-  Tests `[UAKV1]` to `[UAKV3]`, `[BKKV1]` to `[BKKV3]`.
-- Interface versions: `baseStorage` 4, `seriesStorage` 2, `fileStorage` 2, `auditStorage` 2 (every
-  in-tree engine updated; an engine maintained elsewhere must declare them to load). What each
-  carries is below and in `storages/interfaces/README.md`.
-- `compareAndSetJson`: on SQLite, a 2-segment path on an item whose top-level field is absent or
-  null counts that field as an empty object and writes, as PostgreSQL did (SQLite answered false,
-  so the login and MFA attempt counters on a profile without `data` kept answering busy). Contract
-  text in `interfaces/_shared/jsonPath.ts`; conformance `[USCS1]` to `[USCS3]`, run on both engines.
-- Series `renameDatabase` (username change): on InfluxDB a point both namespaces hold keeps the
-  target's values, as on PostgreSQL and SQLite (the source's overwrote it); a source that is absent
-  or holds no point creates no target on InfluxDB and SQLite (an empty source is dropped). Shared
-  series conformance `storages/interfaces/seriesStorage/conformance` (`[SCRN1]` to `[SCRN3]`), run by
-  the PostgreSQL, SQLite and InfluxDB engines (`[PGSC]`, `[SQSC]`, `[ICSC]`).
-- Restore imports: a restore targets an empty account. On both engines a row already stored or
-  repeated in the batch is an error, and nothing of the batch is written: `importAll` /
-  `insertMany` of the user collections (SQLite skipped the row with `INSERT OR IGNORE`, PostgreSQL
-  failed part-way with no transaction), the accesses (each live access checked for its token and
-  its name, type and device name, as `insertOne` does; SQLite skipped the checks), the events and
-  managed-store events (PostgreSQL skipped the row), the account data `_importAll` (PostgreSQL
-  skipped a password or field version at the same time and replaced a store key; SQLite failed on a
-  repeated password and wrote a field version 1 ms later) and the users index `importAll`. The
-  duplicate error carries `isDuplicate`. Tests `[USIM1]`, `[USIM2]`, `[ASIM1]` to `[ASIM3]`,
-  `[EVIM1]`, `[EVIM2]`, `[SQIM3]`, `[MGEP15]`, `[MGES15]`, `[UAIM1]`, `[ULUQ2]`. `[ASC11]` writes
-  its legacy duplicate pair through `updateOne`.
-- SQLite users index: one username per user id, as on PostgreSQL (`users_index.user_id UNIQUE`): a
-  unique index on `id4name.userId`, created at the first start that finds no user id under two
-  usernames. A file holding such a pair refuses the start with a message naming each user id and
-  its usernames, nothing changed (keep one username per id; the others can be added back as
-  aliases). Tests `[SQUI1]`, `[SQUI2]`, `[ULUQ1]`.
-- Account store: a field cleared to null has no event in `get`, as in `getOne` (it was listed with
-  `content: null`). Test `[DS2K]`.
-- File engines: one erased-account check before a file is stored, run by the filesystem, s3 and
-  PostgreSQL engines (`userLocalDirectory.refuseErasedAccount`, given to every file engine as the
-  `userLocalDirectory` internal): refused when the account's kept directory carries the erased
-  marker, or when this process holds the erasure mark of an id the users index no longer holds (a
-  restore indexes it again). A save that starts once the account is marked and no longer indexed is
-  refused before any byte is stored. Tests `[ERAF1]` to `[ERAF3]`, `[S3ER1]`, `[PGEF3]`.
-- PostgreSQL content-query indexes: the reconciliation runs on a connection of its own under an
-  advisory lock (one run at a time across processes, polled) with no statement time limit, and
-  leaves alone an invalid index another session is still building (it was dropped, cancelling that
-  build). The summary lists such indexes as `building`. A start that finds another process
-  reconciling (a second core building a large index) waits for its lock with no upper bound,
-  logging at `info` who holds it, then every minute. Tests `[IX15]`, `[IX16]`.
-- Audit storage contract (`UserAuditDatabase.ts`), the same on both engines: `countEvents` counts
-  every row of the trail (PostgreSQL counted live heads only), `getOneEvent` answers the head row
-  only (PostgreSQL answered a history version by its id), `updateEvent` answers null when no row has
-  the id (PostgreSQL answered the input), `deleteEvents` answers `{ changes }` on every path (SQLite
-  answered null when the query read the full-text index). `getEventDeletionsStreamed` leaves the
-  audit contract and the PostgreSQL audit engine (no caller; the SQLite events store keeps its own).
-  Conformance `[AUDP1]` to `[AUDP5]`.
-- Removed: `LocalTransactionSQLite` (unused), and the transaction parameter mall
-  `createWithAttachments` and `addAttachment` accepted and ignored (attachments are not part of a
-  mall transaction). Test `[MATX1]`.
-- PostgreSQL password reset requests: two concurrent `generate` calls for one account left both
-  requests live; the delete of the previous request and the insert now run in one transaction under
-  a per-username advisory lock, so one request per account stays live, the newer one (SQLite already
-  serialised them). Conformance `[PRGC1]`, run on both engines.
-- PostgreSQL file storage: an attachment removed while being read made the stream end early as if
-  complete; the stream now reads the chunk count first and fails with an `unknown-resource` error
-  when a chunk is gone. It reads one chunk ahead at most (it read up to 16 MiB ahead). Conformance
-  `[EFRD1]` (whole content or an error), run on the PostgreSQL and filesystem engines.
-- SQLite events store: `update` answers `true` / `false`, as the `@pryv/datastore` contract and the
-  PostgreSQL engine do (it answered the event or null). Test `[LEVH6]`, both engines.
-- User storage updates: an update operator neither engine implements (`$pull`, `$push`, ...) is
-  refused with an error (`assertKnownUpdateOperators`, `interfaces/_shared/updatePath.ts`); both
-  engines dropped it and applied the rest. `$pull` leaves the `UpdateData` type. Conformance `[USU4]`.
-- Sessions `getMatching`: a criterion valued `null` matches no session on both engines
-  (`matchableCriteria`); PostgreSQL matched a session storing that null, SQLite never did. No caller
-  passes one. Conformance `[SEGM3]`.
-- SQLite events `deleteEvents` with a stream query: one `DELETE` statement (the full-text condition
-  is a rowid set SQLite builds first), so all the matching rows go or none; it deleted row by row
-  over a statement iterator left open across awaits. Tests `[SQDF1]`, `[SQDF2]`.
-- Doc and type corrections: the series connection interface declares the namespace argument every
-  engine takes (`options.database`, `dbName`); the streams `path` (and `event_streams.stream_path`)
-  is documented as set at insert, not recomputed on a move, and read by nothing but a new child's
-  path; the rqlite `-bootstrap-expect 1` comment says a later voting core joins only while the
-  cluster is reachable through the DNS record, and otherwise bootstraps a separate one-node cluster.
-- Erasure and file engines: the erased-account check refused an upload only once `deleteAuditData`
-  had set the erased mark, so one landing after `deleteUser` (index entry and files removed) stayed.
-  The erasure now marks the account as being erased (`userLocalDirectory.markErasing`, told to the
-  other workers) when it holds its record, before any step and on every attempt; the check refuses
-  a marked id that the users index no longer holds. The mark never stops a directory from being
-  created, and an id indexed again (a restore) passes. Tests `[ERAF4]`, `[ERUR1]`, `[ERUR2]`.
-- Erasure and file engines, a save that started before the removal of the account and ends after
-  it: the check above passed, and on s3 the object is put when the body ends and on PostgreSQL the
-  rows are committed after the purge (whose `DELETE` cannot see uncommitted rows), so the file
-  stayed. Each file engine (filesystem, s3, PostgreSQL) now runs the check again once the file is
-  stored (after the commit on PostgreSQL, after the upload on s3) and removes the file when it is
-  refused: a stored file seen by a check that still finds the account indexed was stored before the
-  removal of the index entry, so the purge that follows that removal deletes it. The erasure also
-  purges the account's files once more after the directory wipe (step `deleteAttachmentsAgain`,
-  after `deleteAuditData`). Tests `[PGEF4]`, `[S3ER2]`, `[FSEF2]`, `[ERUR3]` (PostgreSQL: a save
-  committed after the whole erasure leaves no row), `[ERUR4]`.
-- Tests pinning what their titles claim: `[PGEF5]` (PostgreSQL file storage: an attachment removed
-  after its first chunk fails the read with `unknown-resource`, one chunk read ahead at most),
-  `[ERAF5]` (an erasure withdrawn before the account's removal: the account stays indexed and its
-  uploads pass), `[ERAF6]` (the erasing mark holds among the latest marks and is lost past the
-  bound of 10 000 kept); `[PRGC1]` says that an engine whose writes run one at a time (SQLite)
-  passes it by construction.
-- Account erasure run by a process that is not a worker of the core (`bin/erasures.js --replay
-  --apply`): its erasing mark is per process and reaches the workers over the pub/sub broker,
-  which nothing waited for. Once the mark is set, and again once the account's directory is wiped
-  (the erased mark), the erasure now waits (3 s at most) until the broker routed them
-  (`userLocalDirectory.announceErasureMarks`, the `flushPublished` `bin/backup.js` uses): every
-  worker holds the mark before the first step. A broker that does not answer is logged (the last
-  attachment purge still removes what a worker stored meanwhile). Test `[ERUR5]`.
-- `storeKeyValuesAsValues` refuses a `storeKeyValuesFormat` other than absent (an earlier release)
-  or the current one (a later release's export, or a damaged one): its values would have been
-  stored as the current format, silently. The restore pre-check reports it for the account,
-  nothing written. Its doc says that an earlier SQLite text such as `"42"`, `"true"` or `"null"`
-  becomes that number, boolean or no entry (what `get` answered on the source engine). Test
-  `[BKKV4]`.
-- SQLite users index refusal at start: the message gives, for each user id under several usernames
-  and each username that may be kept, the `sqlite3 -bail` command (one transaction) that keeps it
-  and makes the others aliases; the error is `bootFatal`: the master opens the index (storages
-  barrel init) before it forks any worker, so it logs one `FATAL:` line and exits once, no worker
-  respawn loop. The `alias4id` table is created before the check (the command writes into it), and
-  the non-unique `id4name_id` index is dropped once the unique one exists. Tests `[SQUI1]`,
-  `[SQUI3]` (the command given fixes the file, the next start passes).
-- InfluxDB `renameDatabase`: a `<target>.rename-keep.<ms>` copy of the target's points that an
-  interrupted rename left (the process died before the `finally`) held points under a name no
-  erasure drops; it is now dropped by the next rename into that target and by `dropDatabase` of the
-  target (what the erasure calls for each namespace). A failed drop of the copy is logged instead of
-  replacing the copy's own error. The comment says that a point written into the target during the
-  rename at a time the saved copy holds is overwritten by the saved value. Tests `[IFRK1]` to
-  `[IFRK3]` (storages, on a fake driver: no influxd needed).
-- SQLite accesses import (`_importAllSync`, a restore and the fixtures' `insertMany`): the stored
-  live rows are read once into maps of their token and name keys, each imported row checked
-  against them and added, one insert statement prepared. It read and parsed every stored live row
-  for each imported one (an account with 50 000 accesses: over a billion row parses, the event loop
-  blocked). Same refusals. Tests `[SQAI1]`, `[SQAI2]`.
-- PostgreSQL password reset generation: the delete of the expired requests of every account
-  leaves the per-username transaction; it runs after the commit with `FOR UPDATE SKIP LOCKED`, so
-  two generations for different usernames never wait on each other's rows (taken in opposite
-  orders, a deadlock, which PostgreSQL ends by failing one call). Tests `[PGPR1]` (a generation
-  does not wait on an expired row another transaction holds), `[PGPR2]`.
-- Sessions `getMatching`: one rule for the criteria on both engines (`criteriaProblem`,
-  `interfaces/baseStorage/Sessions.ts`): a string or a finite number under a plain key (letters,
-  digits, `_`); a boolean, object or array criterion, or another key, is an error (PostgreSQL
-  containment matched a boolean or an object, SQLite could not bind them, and SQLite wrote the key
-  into its JSON path). `undefined` and `null` still match no session. No caller passes another
-  kind (login and delegation pass three strings). Conformance `[SEGM4]`.
-- rqlite process start (`rqliteProcess.start`): the start mode is decided by `raftStartMode`
-  (pure): `standalone` without DNS discovery; the discovery flags (`-disco-mode dns`, with
-  `-bootstrap-expect 1` for a voter) for a non-voter, a node holding Raft state (`raft.db` in its
-  data dir, rqlite's own test) or a core allowed to bootstrap the cluster
-  (`storages.engines.rqlite.bootstrapCluster`, default false, read from the configuration when the
-  caller does not pass it, so `bin/master.js` is unchanged); otherwise `join`: `lsc.<domain>` is
-  resolved, this core's `core.ip` left out, and rqlited gets `-join <ip>:<raftPort>,...` and no
-  discovery flag, so it exits when the join fails instead of bootstrapping a separate cluster. No
-  other core listed, or the name not resolved: the start is refused before rqlited is spawned,
-  with a message naming the setting. Tests `[RQJN1]` to `[RQJN5]`.
-- Streams: the stored path is dropped on both engines. PostgreSQL: `streams.path`,
-  `event_streams.stream_path` and their managed-store twins, with `idx_stream_path`, `idx_es_path`,
-  `idx_mstream_path`, `idx_mes_path`, are gone from the schema and dropped from existing databases
-  by the migration `20261209_120000_drop_stream_paths` (a column drop, no table rewrite); an event
-  write no longer reads each stream's path to copy it into its links. SQLite: the `path` kept in
-  each stream row's data is no longer written, and is removed from the rows of a user's database at
-  its first use (`StreamsSQLite.onUserDbReady`, once per opened database). The path was set at
-  insert, never recomputed on a move, and read by nothing but a new child's path. The backup format
-  does not change (exports never carried it; a `path` an import item still carries is dropped).
-  Tests `[PGSP1]`, `[PGSP2]` (migration on an earlier release's tables, rows kept), `[SQSP1]`.
-- Restore pre-check (`RestoreOrchestrator._precheckImports`): `restoreUser` and `restoreAllUsers`
-  read each account to restore from the backup once before the first clear or write, and refuse
-  the whole restore when one holds what the strict import refuses (repeated ids per collection,
-  live access token or name clashes in the backup, repeated account-data entries; without
-  `overwrite`, rows already stored under the backup's ids, read only where reading creates no file:
-  not an erased account's kept directory, and on SQLite an existing user directory). The import's
-  own refusal stays as the backstop. Tests `[RSPC1]` to `[RSPC4]`, both engines.
 
 ## 2.0.0-rc.101 - 2026-12-08
 

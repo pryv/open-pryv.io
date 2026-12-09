@@ -878,6 +878,44 @@ describe('[OCLI] operator CLI: registry clients', () => {
       assert.match(lines.join('\n'), /purge-grants Cli\.rev --yes/);
     });
 
+    it('[BQOC1] revoke, revoke-key and unrevoke-key refuse "--yes false"; revoke of an unknown client is refused; the help lists --launch-type as vetted', async () => {
+      const platform = fakePlatform();
+      await run(cli.runCreateRegistry, platform, createArgs('Cli.bq', ['--subject-type', 'public']));
+      const removed = [];
+      const exec = async (fn, argv, op) => {
+        const lines = [];
+        const log = console.log;
+        console.log = (...a) => { lines.push(a.join(' ')); };
+        try { await fn(platform, cli.parseArgs(argv), op); return { out: lines.join('\n'), error: null }; } catch (error) { return { out: lines.join('\n'), error }; } finally { console.log = log; }
+      };
+      const remove = async (p, id) => { removed.push(id); };
+      const jkt = 'A'.repeat(43);
+      for (const no of [[], ['--yes', 'false'], ['--yes', 'no']]) {
+        let r = await exec(cli.runRevoke, ['revoke', 'Cli.bq', ...no], remove);
+        assert.match(r.error?.message ?? '', /refuses to run without --yes \(operator-revoke is a footgun\)$/, no.join(' '));
+        r = await exec(cli.runRevokeKey, ['revoke-key', jkt, ...no], remove);
+        assert.match(r.error?.message ?? '', /refuses to run without --yes/, no.join(' '));
+        r = await exec(cli.runUnrevokeKey, ['unrevoke-key', jkt, ...no], remove);
+        assert.match(r.error?.message ?? '', /refuses to run without --yes/, no.join(' '));
+      }
+      assert.deepEqual(removed, [], 'nothing revoked');
+      assert.notEqual(await getClient(platform, 'Cli.bq'), null);
+      // A mistyped id: refused, nothing written.
+      let r = await exec(cli.runRevoke, ['revoke', 'Cli.bqq', '--yes'], remove);
+      assert.match(r.error?.message ?? '', /revoke: no client "Cli\.bqq"/);
+      assert.doesNotMatch(r.out, /OK/);
+      assert.deepEqual(removed, []);
+      r = await exec(cli.runRevoke, ['revoke', 'Cli.bq', '--yes', 'true'], remove);
+      assert.equal(r.error, null, r.error?.message);
+      assert.deepEqual(removed, ['Cli.bq']);
+      r = await exec(cli.runRevokeKey, ['revoke-key', jkt, '--yes'], remove);
+      assert.equal(r.error, null, r.error?.message);
+      assert.deepEqual(removed, ['Cli.bq', jkt]);
+      let help = '';
+      cli.printUsage({ write: (s) => { help += s; } });
+      assert.match(help.replace(/\n/g, ' '), /vetted fields \(--redirect-uri[^)]*--launch-type/);
+    });
+
     it('[OPUC2] --audience takes a per-user entry on create-registry and update; other placements are refused with the accepted form; template-from prints it and says it is valid on every core', async () => {
       const platform = fakePlatform();
       const perUser = 'https://{username}.example.com/adapter/calendar/api';

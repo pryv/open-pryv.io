@@ -386,6 +386,30 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.ok(out.includes(cliOps.REVOKE_WARNING), out);
       assert.match(out, /If a bundle may have been exposed/);
     });
+
+    it('[BQBS1] bin/bootstrap.js refuses a flag the command does not take, a value flag without its value, and a stray argument', function () {
+      this.timeout(60_000);
+      const { spawnSync } = require('node:child_process');
+      const repoRoot = path.resolve(import.meta.dirname, '../../../..');
+      const tokensPath = path.join(tmp, 'bqbs1-tokens.json');
+      const cli = (...args) => spawnSync(process.execPath, [path.join(repoRoot, 'bin/bootstrap.js'), ...args], { cwd: repoRoot, encoding: 'utf8' });
+      for (const [args, message] of [
+        [['list-tokens', '--force', '--tokens-path', tokensPath], /--force: not an option of list-tokens/],
+        [['revoke-token', 'core-x', '--replace', '--tokens-path', tokensPath], /--replace: not an option of revoke-token/],
+        [['promote-core', 'core-x', '--tokens-path', tokensPath], /--tokens-path: not an option of promote-core/],
+        [['new-core', '--id'], /--id needs a value/],
+        [['revoke-token', 'core-x', 'core-y', '--tokens-path', tokensPath], /unexpected argument "core-y"/]
+      ]) {
+        const res = cli(...args);
+        assert.equal(res.status, 1, args.join(' ') + ': ' + res.stdout + res.stderr);
+        assert.match(res.stderr, message, args.join(' '));
+        assert.doesNotMatch(res.stdout, /Revoked/, args.join(' '));
+      }
+      // A flag and its value before the core id: still read as such.
+      const ok = cli('revoke-token', '--tokens-path', tokensPath, 'core-x');
+      assert.equal(ok.status, 0, ok.stderr);
+      assert.match(ok.stdout, /Revoked 0 active token\(s\) for core-x/);
+    });
   });
 
   describe('promoteCore()', function () {

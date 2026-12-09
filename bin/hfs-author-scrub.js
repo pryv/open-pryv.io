@@ -27,13 +27,18 @@
 // integrity.
 //
 // With `--revoke`, every still-live access found that way is deleted the way
-// `accesses.delete` deletes it (webhooks of the access, the access, its alias
-// reservation, its breach-scope index row marked deleted) and its session
-// destroyed: its token must be treated as disclosed to every access that could
-// read those events. Accesses an app or shared access created are kept (their
-// own tokens were not stored) and listed. Running cores keep accesses in an
-// in-process cache: restart them after a revoke (the documented upgrade order
-// runs this tool between the code update and the restart).
+// `accesses.delete` deletes it (methods/helpers/accessDeletion.ts: webhooks,
+// the access, credential URLs of its deletion record, an OAuth session's
+// refresh chain, the sessions of a grant and the derived sessions of a
+// session, its alias reservation, its breach-scope index row marked deleted),
+// recorded in the account's audit trail (`accesses.deleted`, source
+// `operator-cli`, cause `credential-exposed`) when the audit is active,
+// and its session destroyed: its token must be treated as disclosed to every
+// access that could read those events. Accesses an app or shared access
+// created are kept (their own tokens were not stored) and listed. Running
+// cores keep accesses in an in-process cache: restart them after a revoke
+// (the documented upgrade order runs this tool between the code update and
+// the restart).
 //
 // Version rows: REPORTED, NOT REWRITTEN. A core with history off, the default,
 // has none.
@@ -81,6 +86,10 @@ require('@pryv/boiler').init({
   }, {
     pluginAsync: require('../config/plugins/systemStreams')
   }, {
+    // the audit's syslog sink path, needed to open the audit for --revoke
+    scope: 'default-audit-path',
+    file: path.resolve(__dirname, '../config/plugins/default-path.js')
+  }, {
     plugin: require('../config/plugins/core-identity')
   }, ...(configFileArg != null
     ? [{ scope: 'host-config', file: path.resolve(process.cwd(), configFileArg) }]
@@ -100,8 +109,7 @@ require('@pryv/boiler').init({
     const { fromCallback } = require('utils');
     const { authorFor, pagedRows } = require('hfs-server/src/author_scrub.ts');
     const { isManagedBy } = require('business/src/accesses/refs.ts');
-    const WebhooksRepository = require('business').webhooks.Repository;
-    const { getUsersRepository } = require('business/src/users/index.ts');
+    const { deleteAccessChainRecorded } = require('../components/api-server/src/methods/helpers/accessWriteAudit.ts');
     const { getPlatform } = require('platform');
     const { markAccessDeletedInIndex } = require('platform/src/accessIndex.ts');
     const timestamp = require('unix-timestamp');
@@ -116,25 +124,36 @@ require('@pryv/boiler').init({
     }
     const usersIndex = await getUsersLocalIndex();
     const storageLayer = await getStorageLayer();
-    const webhooksRepository = new WebhooksRepository(storageLayer.webhooks, storageLayer.events, storageLayer.accesses);
     const failures = [];
 
-    // Same steps and order as `accesses.delete` (methods/accesses.ts), minus the
-    // cascade to accesses this one created and the cache bust (restart instead).
-    async function revokeAccess (user, accessId, token) {
-      const row = await fromCallback((cb) => storageLayer.accesses.findOne(user, { id: accessId }, null, cb));
-      if (row == null) return false;
-      await webhooksRepository.deleteByAccess(user, accessId);
-      await fromCallback((cb) => storageLayer.accesses.delete(user, { id: accessId }, cb));
-      await fromCallback((cb) => storageLayer.sessions.destroy(token, cb));
-      // Its alias, once no live access of the account still carries it (an
-      // alias may have several holders: a grant and its sessions).
-      if (typeof row.alias === 'string') {
-        const live = await fromCallback((cb) => storageLayer.accesses.find(user, {}, null, cb));
-        if (!(live ?? []).some((a) => a.alias === row.alias)) await (await getUsersRepository()).releaseAlias(row.alias, user.id);
-      }
+    // Each access revoked leaves its record in the account's audit trail. The
+    // revocation is done also when the audit cannot be opened: it is said, not refused.
+    if (args.revoke && !args.dryRun) {
       try {
-        await markAccessDeletedInIndex(await getPlatform(), user.username, row, timestamp.now());
+        if (config.get('audit:active')) await require('audit').default.init();
+      } catch (err) {
+        console.error('Warning: the audit could not be opened, the revocations are not recorded in the accounts\' audit trails: ' + err.message);
+      }
+    }
+
+    // Deleted as `accesses.delete` deletes it (methods/helpers/accessDeletion.ts):
+    // its webhooks (running copies told to stop), the row, the cache bust, the
+    // credential URLs of the deletion record scrubbed, an OAuth session's
+    // refresh chain ended, the sessions of a grant and the derived sessions of
+    // a session, the alias once no live access carries it, the index row
+    // marked deleted. Without the cascade to the accesses this one created
+    // (`relatedAccessesToDelete: []`): their own tokens were not stored, they
+    // are kept and listed. Recorded in the account's audit trail (source
+    // `operator-cli`, cause `credential-exposed`). Added here: the destruction
+    // of the session the token names, and the index row marked again so a
+    // failure is reported.
+    async function revokeAccess (user, accessId, token) {
+      const outcome = await deleteAccessChainRecorded(user, { id: accessId, relatedAccessesToDelete: [] },
+        { source: 'operator-cli', cause: 'credential-exposed' });
+      if (!outcome.deleted) return false;
+      await fromCallback((cb) => storageLayer.sessions.destroy(token, cb));
+      try {
+        await markAccessDeletedInIndex(await getPlatform(), user.username, outcome.accessToDelete, timestamp.now());
       } catch (err) {
         failures.push(user.username + ' access ' + accessId + ': index row not marked deleted (' + err.message + ')');
       }
@@ -250,7 +269,7 @@ function parseArgs (argv) {
     const a = argv[i];
     if (a === '--dry-run') args.dryRun = true;
     else if (a === '--revoke') args.revoke = true;
-    else if (a === '--user') { i++; args.user = argv[i]; } else if (a === '--page-size') {
+    else if (a === '--user') { i++; args.user = argv[i] ?? ''; } else if (a === '--page-size') {
       i++;
       args.pageSize = /^[1-9][0-9]*$/.test(argv[i] ?? '') ? Number(argv[i]) : NaN;
       if (!Number.isSafeInteger(args.pageSize)) {
@@ -262,7 +281,8 @@ function parseArgs (argv) {
       process.exit(1);
     }
   }
-  if (args.user != null && args.user.length === 0) {
+  // A missing value (`--user` last) must not widen the run to every account.
+  if (args.user != null && (args.user === '' || args.user.startsWith('-'))) {
     console.error('--user needs a username');
     process.exit(1);
   }

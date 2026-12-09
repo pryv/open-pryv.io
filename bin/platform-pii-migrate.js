@@ -46,12 +46,13 @@
 //     with `bin/reconcile-user-cores.js --ext-ids` after the switch.
 //   - Alternatively/additionally, `bin/backfill-access-index.js --resync` on
 //     every core rewrites all access-index rows from authoritative storage in
-//     the CURRENT mode — a complete repair if this migration is ever skipped.
+//     the CURRENT mode: a complete repair if this migration is ever skipped.
 //
 // Usage:
 //   node bin/platform-pii-migrate.js status    # report what would change
 //   node bin/platform-pii-migrate.js up         # apply
 //   node bin/platform-pii-migrate.js up --dry-run
+//   ... --config config/host-config.yml   # a core that layers a host-config file
 
 const path = require('path');
 const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
@@ -59,6 +60,20 @@ const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts'
 if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   printUsage(process.stdout);
   process.exit(0);
+}
+
+// A core that layers a host-config file (storage, PlatformDB settings) on top,
+// as `bin/master.js --config` does: load it here too. Boiler silently skips a
+// missing file: refuse instead of acting on the wrong store.
+const configFileArg = (() => {
+  const i = process.argv.indexOf('--config');
+  return i !== -1 && process.argv[i + 1] != null ? process.argv[i + 1] : null;
+})();
+if (process.argv.includes('--config') &&
+    (configFileArg == null || configFileArg.startsWith('-') ||
+     !require('fs').existsSync(path.resolve(process.cwd(), configFileArg)))) {
+  console.error(`--config: file not found: ${configFileArg ?? '(missing <file>)'}`);
+  process.exit(1);
 }
 
 require('@pryv/boiler').init({
@@ -76,7 +91,9 @@ require('@pryv/boiler').init({
     pluginAsync: require('../config/plugins/systemStreams')
   }, {
     plugin: require('../config/plugins/core-identity')
-  }]
+  }, ...(configFileArg != null
+    ? [{ scope: 'host-config', file: path.resolve(process.cwd(), configFileArg) }]
+    : [])]
 });
 
 const HEX_64 = /^[0-9a-f]{64}$/;
@@ -160,7 +177,7 @@ async function buildPlan ({ platformDB }) {
     userCore: [],         // [{ username, coreId }]
     userUnique: [],       // [{ field, value, ownerUsername }]
     userIndexed: [],      // [{ username, field, value }]
-    accessIndex: [],      // [{ key, entry }] — breach-scope reverse-index rows
+    accessIndex: [],      // [{ key, entry }]: breach-scope reverse-index rows
     alreadyHashed: { userCore: 0, userUnique: 0, userIndexed: 0, accessIndex: 0 }
   };
 
@@ -171,7 +188,7 @@ async function buildPlan ({ platformDB }) {
     plan.userCore.push({ username, coreId });
   }
 
-  // --- user-unique + user-indexed (engine merges both under getAllWithPrefix('user')) ---
+  // --- user-unique + user-indexed (engine merges both under getAllWithPrefix('user-')) ---
   // getAllWithPrefix returns parsed entries with field + username + value + isUnique.
   // The cleartext-vs-hashed distinction is on the in-key portion: for
   // user-unique that's `value`, for user-indexed that's `username`.
@@ -192,7 +209,7 @@ async function buildPlan ({ platformDB }) {
   // stores `usernameToken` instead. Without migrating these, pre-flip rows keep
   // a plaintext username cluster-wide AND Art.17 erasure (which matches by
   // hashFor token after the flip) silently misses them. Rows already carrying a
-  // token (or tombstoned, carrying neither) are skipped — idempotent.
+  // token (or tombstoned, carrying neither) are skipped: idempotent.
   // One read for the whole prefix (a read per row is a leader round trip each on a follower).
   for (const { key, value } of await platformDB.listPlatformKvEntries('access-index/')) {
     let entry;
@@ -205,7 +222,7 @@ async function buildPlan ({ platformDB }) {
   // --- invitation/ (consumedBy: the account that registered with the token) ---
   plan.invitations = await planInvitationConsumerRehash(platformDB);
 
-  // DNS-record subdomains are operator infrastructure names, not user PII —
+  // DNS-record subdomains are operator infrastructure names, not user PII:
   // stored cleartext in all modes, so they are intentionally NOT migrated.
 
   return plan;
@@ -218,7 +235,7 @@ function invitationRowCount (invitations) {
 }
 
 /** Apply the plan: write hashed row, delete cleartext row. Row-level
- *  atomicity — a crash mid-loop leaves rows half-migrated which the next
+ *  atomicity: a crash mid-loop leaves rows half-migrated which the next
  *  run completes. */
 async function applyPlan ({ platformDB, hasher, plan }) {
   const counts = { userCore: 0, userUnique: 0, userIndexed: 0, accessIndex: 0 };
@@ -235,7 +252,7 @@ async function applyPlan ({ platformDB, hasher, plan }) {
     const usernameToken = hasher.hashFor(USERNAME_FIELD, ownerUsername);
     await platformDB.setUserUniqueField(usernameToken, field, valueToken);
     // Only delete the cleartext row if its in-key value isn't ALSO the
-    // hashed value (collision with HMAC of itself — astronomically unlikely
+    // hashed value (collision with HMAC of itself: astronomically unlikely,
     // but the check is free).
     if (valueToken !== value) {
       await platformDB.deleteUserUniqueField(field, value);
@@ -268,8 +285,10 @@ async function applyPlan ({ platformDB, hasher, plan }) {
 
 function parseArgs (argv) {
   const args = { command: null, dryRun: false };
-  for (const a of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
     if (a === '--dry-run') args.dryRun = true;
+    else if (a === '--config') i++; // file consumed by boiler at init
     else if (a.startsWith('--')) {
       console.error('Unknown option: ' + a);
       process.exit(1);
@@ -292,6 +311,9 @@ function printUsage (stream) {
     '  - platform.piiHmacKey: base64 of 32 random bytes (same value on every core)',
     '  - Cluster offline or writers paused',
     '  - Recent backup (bin/backup.js)',
+    '',
+    'On a core that layers a host-config file (storage, PlatformDB settings),',
+    'add --config <file>.',
     ''
   ].join('\n'));
 }

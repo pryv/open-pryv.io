@@ -17,7 +17,7 @@
 // subject in the window, read from this core's platform trail (`platformTrail`).
 //
 // Read-only and in-process, like the other operator tools here: it needs no
-// API credential — possession of core-local config + storage IS the operator
+// API credential: possession of core-local config + storage IS the operator
 // authorization. It reads THIS core's local storage, so it must run on the
 // subject's home core; when run elsewhere it resolves and prints where to run.
 //
@@ -26,8 +26,9 @@
 //        [--until <iso8601>] [--output report.json] [--output report.md] \
 //        [--json] [--verbose] [--with-admin-ids]
 //
-// Default output is Markdown to stdout; --json switches stdout to JSON; each
-// --output writes a file whose format is chosen by extension (.json / .md).
+// Without --output the report goes to stdout, as Markdown, or as JSON with
+// --json; each --output writes a file whose format is chosen by extension
+// (.json / .md), and then nothing goes to stdout.
 //
 // Exit codes: 0 report produced; 1 unexpected error; 2 usage/argument error;
 // 3 accessId not in the reverse-index; 4 not the subject's home core (the
@@ -94,7 +95,7 @@ require('@pryv/boiler').init({
 
     // 1. normalize the accessId (audit streams carry composite <base>:<serial>)
     let baseId = args.access;
-    try { baseId = parseAccessRef(args.access).base; } catch (_e) { /* not composite — use as-is */ }
+    try { baseId = parseAccessRef(args.access).base; } catch (_e) { /* not composite: use as-is */ }
     trace('base accessId = ' + baseId);
 
     // 2. resolve accessId -> owner via the cluster-replicated reverse-index
@@ -126,7 +127,7 @@ require('@pryv/boiler').init({
       }
       if (username != null) userId = await usersIndex.getUserId(username);
     } else if (typeof entry.username === 'string') {
-      // cleartext row read while running hashed (mixed migration) — best effort
+      // cleartext row read while running hashed (mixed migration): best effort
       username = entry.username;
       userId = await usersIndex.getUserId(username);
     }
@@ -189,7 +190,7 @@ require('@pryv/boiler').init({
     };
     const report = buildReport(auditRows || [], accessRow, entry, meta);
 
-    // 5b. The administration acts on this account in the window, from this
+    // 6a. The administration acts on this account in the window, from this
     // core's platform trail (where an administrator's read of it is recorded).
     report.platformTrail = await platformTrailOf(config, auditStorage, { userId, username, sinceTs, untilTs, withAdminIds: args.withAdminIds }, trace);
 
@@ -388,8 +389,9 @@ function printUsage (stream) {
     '',
     'Scope a suspected breach from one compromised accessId over a time window.',
     'Read-only; run on the subject\'s home core (it prints where to run otherwise).',
-    'Default output is Markdown to stdout; --json emits JSON to stdout; each',
-    '--output writes a file (.json or .md by extension).',
+    'Without --output: Markdown to stdout, or JSON with --json. Each --output',
+    'writes a file (.json or .md by extension), and then nothing goes to stdout',
+    '(--json included).',
     'The administration acts on the account (platform trail) name who acted by',
     'role and scope; --with-admin-ids adds the administrators\' account ids (for',
     'an internal report: they identify the staff).',

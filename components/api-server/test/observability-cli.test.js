@@ -19,10 +19,10 @@ const cuid = require('cuid');
 
 const CLI = path.resolve(__dirname, '../../../bin/observability.js');
 
-function runCli (args) {
+function runCli (args, extraEnv = {}) {
   const res = spawnSync('node', [CLI, ...args], {
     cwd: path.resolve(__dirname, '../../../'),
-    env: { ...process.env, ...childStorageEngineEnv() },
+    env: { ...process.env, ...childStorageEngineEnv(), ...extraEnv },
     encoding: 'utf8',
     timeout: 30000
   });
@@ -140,6 +140,61 @@ describe('[OBCLI] bin/observability.js CLI', () => {
     assert.strictEqual(clearRes.status, 0, clearRes.stderr);
     const show = runCli(['show']);
     assert.match(show.stdout, /otlp headers set: none/);
+  });
+
+  it('[OC11] a write that this core\'s local value overrides succeeds and says so', () => {
+    // A local endpoint (here from the environment, a configuration source like the files) wins.
+    const local = { observability__otlp__endpoint: 'https://local-otlp.example.test' };
+    const res = runCli(['set-endpoint', 'https://otlp.example.test'], local);
+    assert.strictEqual(res.status, 0, res.stderr);
+    assert.match(res.stderr, /observability\.otlp\.endpoint, which wins/);
+    assert.match(res.stderr, /keeps its local value/);
+    // without a local value: no warning
+    const plain = runCli(['set-endpoint', 'https://otlp.example.test']);
+    assert.strictEqual(plain.status, 0, plain.stderr);
+    assert.doesNotMatch(plain.stderr, /which wins/);
+    // a local `enabled: false` always wins
+    const enable = runCli(['enable'], { observability__enabled: 'false' });
+    assert.strictEqual(enable.status, 0, enable.stderr);
+    assert.match(enable.stderr, /observability\.enabled: false, which wins/);
+  });
+
+  it('[OC12] set-header never copies this core\'s local headers into the store', () => {
+    const localValue = 'local-secret-' + cuid();
+    const res = runCli(['set-header', 'api-key', 'stored-value-0123456789'],
+      { observability__otlp__headers: JSON.stringify({ 'x-local': localValue }) });
+    assert.strictEqual(res.status, 0, res.stderr);
+    assert.match(res.stderr, /observability\.otlp\.headers, which wins/);
+    // read without the local value: only the stored header
+    const show = runCli(['show']);
+    assert.match(show.stdout, /otlp headers set: api-key \(values hidden\)/);
+    assert.doesNotMatch(show.stdout, /x-local/);
+  });
+
+  it('[OC14] show flags a stored header equal to this core\'s local one (as an earlier set-header copied it), value never printed', () => {
+    const value = 'copied-secret-' + cuid();
+    // stored as the earlier release did: the local value written to the store
+    assert.strictEqual(runCli(['set-header', 'x-local', value]).status, 0);
+    const local = { observability__otlp__headers: JSON.stringify({ 'x-local': value }) };
+    const flagged = runCli(['show'], local);
+    assert.strictEqual(flagged.status, 0, flagged.stderr);
+    assert.match(flagged.stdout, /stored headers equal to this core's local value: x-local/);
+    assert.match(flagged.stdout, /clear-headers/);
+    assert.doesNotMatch(flagged.stdout + flagged.stderr, new RegExp(value));
+    // another local value, or none: no flag
+    const other = runCli(['show'], { observability__otlp__headers: JSON.stringify({ 'x-local': 'another-value' }) });
+    assert.doesNotMatch(other.stdout, /stored headers equal/);
+    assert.doesNotMatch(runCli(['show']).stdout, /stored headers equal/);
+  });
+
+  it('[OC13] --config: a missing file is refused, and the file is not taken as the command', () => {
+    const missing = runCli(['--config', 'config/no-such-file-oc13.yml', 'show']);
+    assert.strictEqual(missing.status, 1);
+    assert.match(missing.stderr, /--config: file not found/);
+    // the file the tests run with (a --config file replaces the NODE_ENV one)
+    const res = runCli(['--config', 'config/test-config.yml', 'show']);
+    assert.strictEqual(res.status, 0, res.stderr);
+    assert.match(res.stdout, /enabled:/);
   });
 
   it('[OC08] disable clears the flag', async () => {

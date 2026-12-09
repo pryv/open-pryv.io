@@ -8,7 +8,7 @@
  */
 
 // CLI for managing persistent DNS records directly in PlatformDB (rqlite).
-// Works whether the master process is running or not — the running DnsServer
+// Works whether the master process is running or not: the running DnsServer
 // picks up changes on its next periodic refresh (default 30 s). Each write or
 // removal leaves a record in this core's platform trail (`admin.cli.dnsRecords.*`);
 // run it as the server's OS user, or a write is refused before it is done.
@@ -16,7 +16,7 @@
 // Usage:
 //   node bin/dns-records.js list
 //   node bin/dns-records.js load records.yaml [--dry-run] [--replace [--replace-apex]] [--force]
-//   node bin/dns-records.js delete <subdomain>
+//   node bin/dns-records.js delete <subdomain> [--dry-run]
 //   node bin/dns-records.js export [file]
 //
 // YAML file format:
@@ -350,6 +350,18 @@ async function runDelete (platform, args) {
     console.error(`No record for subdomain '${args.subdomain}'`);
     await exitOnceWritten(2);
   }
+  if (args.dryRun) {
+    if (args.subdomain === APEX) console.log(apexLine('delete', existing, null, true));
+    else console.log(`Would delete '${args.subdomain}': ${JSON.stringify(existing)}`);
+    // The real run would be refused: said here as a warning.
+    try {
+      refuseUnrecorded([ACT_DELETE]);
+    } catch (err) {
+      console.error('Warning: the real run would be ' + err.message);
+    }
+    console.log('(dry-run: no changes written)');
+    return;
+  }
   refuseUnrecorded([ACT_DELETE]);
   await platform.deleteDnsRecord(args.subdomain);
   await recordAct(ACT_DELETE, args.subdomain, args.subdomain === APEX ? { before: existing, after: null } : null);
@@ -397,6 +409,13 @@ function parseArgs (argv) {
       out.subdomain = positional[1] || null;
       break;
   }
+  // A flag the command does not use is refused, never ignored (a "--dry-run" that wrote would be the worst case).
+  const used = { load: ['dryRun', 'replace', 'replaceApex', 'force'], delete: ['dryRun'] }[out.command] ?? [];
+  const flagNames = { dryRun: '--dry-run', replace: '--replace', replaceApex: '--replace-apex', force: '--force' };
+  const unused = Object.keys(flagNames).filter((k) => out[k] && !used.includes(k)).map((k) => flagNames[k]);
+  if (out.command != null && unused.length > 0) {
+    throw new Error(`${unused.join(', ')} does not go with '${out.command}' (see --help)`);
+  }
   return out;
 }
 
@@ -405,11 +424,11 @@ function printUsage (stream = process.stderr) {
 `Usage:
   node bin/dns-records.js list
   node bin/dns-records.js load <file> [--dry-run] [--replace [--replace-apex]] [--force]
-  node bin/dns-records.js delete <subdomain>
+  node bin/dns-records.js delete <subdomain> [--dry-run]
   node bin/dns-records.js export [file]
 
 Flags:
-  --dry-run       (load) show what would change, don't write
+  --dry-run       (load, delete) show what would change, don't write
   --replace       (load) delete persisted records not present in the file,
                   except the bare domain's row "@" (kept when the file has
                   none: a file exported before it existed must not remove it)
@@ -419,6 +438,7 @@ Flags:
                   earlier release drops them; a core that never started on
                   this release or no longer exists also has no release)
   -h, --help      print this help
+  A flag given to a command that does not use it is refused.
 
 The bare domain:
   The subdomain "@" holds the bare domain's records: a, aaaa, txt, mx, caa,

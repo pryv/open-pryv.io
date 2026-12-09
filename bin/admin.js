@@ -33,9 +33,11 @@
 // A multi-core joiner that layers a host-config file passes it with
 // `--config <file>`, as for bin/master.js. A code is printed once and never
 // stored (only its SHA-256 is): keep the output out of shared logs. Each act
-// leaves one line (never a code) in the audit syslog channel when it is on,
-// and one record in this core's platform trail (ids `admin.cli.*`); an act
-// whose record this process cannot write there is refused before it is done.
+// leaves one line (never a code) in the tool's log and, when it is on, the
+// audit syslog channel; and, when the audit filters keep it, one record in
+// this core's platform trail (ids `admin.cli.*`; `audit prune` writes
+// `admin.platformTrail.pruned`, as the daily pass does). An act whose record
+// this process cannot write there is refused before it is done.
 
 const path = require('path');
 const fs = require('fs');
@@ -876,19 +878,22 @@ async function knownCoreIds ({ config, db }) {
   return [...ids];
 }
 
-/** `30d`, `12h`, `90m` from now, or an ISO 8601 date-time: milliseconds since the epoch, in the future. */
+/**
+ * `30d`, `12h`, `90m` from now, a date (00:00 UTC) or an ISO 8601 date-time
+ * with its zone: milliseconds since the epoch, in the future. A date-time
+ * without a zone is refused, as for `--since` (it would be read in this
+ * host's time zone).
+ */
 function parseExpiry (raw, now) {
   const s = String(raw).trim();
   const m = /^(\d+)\s*([mhd])$/i.exec(s);
-  let at;
-  if (m != null) {
-    at = now + Number(m[1]) * { m: 60000, h: 3600000, d: 86400000 }[m[2].toLowerCase()];
-  } else if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
-    at = Date.parse(s);
-  } else {
-    at = NaN;
+  const at = m != null
+    ? now + Number(m[1]) * { m: 60000, h: 3600000, d: 86400000 }[m[2].toLowerCase()]
+    : parseIsoInstant(s);
+  if (!Number.isFinite(at)) {
+    throw new Error('--expires must be a duration (90m, 12h, 30d), a date (2027-01-01, read as 00:00 UTC) or an ISO 8601 date-time ' +
+      'with its zone (2027-01-01T00:00:00Z, 2027-01-01T01:00:00+01:00)');
   }
-  if (!Number.isFinite(at)) throw new Error('--expires must be a duration (90m, 12h, 30d) or an ISO 8601 date-time');
   if (at <= now) throw new Error('--expires must be in the future');
   return at;
 }
@@ -917,7 +922,7 @@ function removeSetupCodeFile () {
   }
 }
 
-/** The audit method id of each act of this tool (declared in audit/src/apiMethods/adminRoles.ts, managedStorage.ts and adminAudit.ts). */
+/** The audit method id of each act of this tool (declared in audit/src/apiMethods/adminRoles.ts, managedStorage.ts, adminAudit.ts and adminOps.ts). */
 const ACT_METHOD_IDS = Object.freeze({
   'setup-code.replaced': 'admin.cli.setupCode.replaced',
   'setup.finished': 'admin.cli.setup.finished',
@@ -977,8 +982,9 @@ async function announceAct (config, act, fields, result) {
 
 /**
  * Where the record of `act` goes: `{ storage, methodId }` when audit is on,
- * the audit storage keeps the trail and `audit.platformTrail.filter` selects
- * the act's id (`admin-acts` does); `{ problem }` when it should go there but
+ * the audit storage keeps the trail and both `audit.storage.filter` and
+ * `audit.platformTrail.filter` keep the act's id (`admin-acts` selects it in
+ * the latter); `{ problem }` when it should go there but
  * this process cannot write it (never create the trail's file, nor its
  * journal, as another user than the server's); null when no record is kept.
  */
@@ -1156,8 +1162,11 @@ function printUsage (stream) {
     '  node bin/admin.js roles list                  every administrator and its grants',
     '  node bin/admin.js roles grant <userId|username> --role <r> --scope <s> [--expires <when>] [--force]',
     '                                                give a role at a scope (or replace that grant); <when>:',
-    '                                                90m, 12h, 30d or an ISO 8601 date-time; replacing the',
-    '                                                last lasting owner grant by an expiring one needs --force',
+    '                                                90m, 12h, 30d from now, a date (read as 00:00 UTC) or an',
+    '                                                ISO 8601 date-time with its zone; replacing the last',
+    '                                                lasting owner grant by an expiring one needs --force;',
+    '                                                an account of this core (an account of another core is',
+    '                                                granted on its home core)',
     '  node bin/admin.js roles revoke <userId|username> [--role <r>] [--scope <s>] [--force]',
     '                                                remove grants; the last owner grant needs --force',
     '  node bin/admin.js sessions revoke <userId|username>',
@@ -1229,7 +1238,8 @@ function printUsage (stream) {
     'Options:',
     '  --config <file>   a host-config file layered on top (multi-core joiner), as for bin/master.js',
     '',
-    'A username is looked up on this core; give the user id for an account of another core.',
+    'A username is looked up on this core. roles revoke and sessions revoke also take the user id of an account',
+    'of another core; roles grant and limits report --account take an account of this core only.',
     ''
   ].join('\n'));
 }

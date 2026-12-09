@@ -32,6 +32,7 @@
 // Usage:
 //   node bin/migrate-platform.js --from rqlite --to postgresql [--dry-run] [--force]
 //   node bin/migrate-platform.js --from postgresql --to rqlite [--dry-run] [--force]
+//   ... --config config/host-config.yml   # a core that layers a host-config file
 
 const path = require('path');
 
@@ -41,6 +42,20 @@ function main () {
   if (process.argv.slice(2).some(a => a === '--help' || a === '-h')) {
     printUsage(process.stdout);
     process.exit(0);
+  }
+
+  // A core that layers a host-config file (PlatformDB and storage settings)
+  // on top, as `bin/master.js --config` does: load it here too. Boiler
+  // silently skips a missing file: refuse instead of copying the wrong store.
+  const configFileArg = (() => {
+    const i = process.argv.indexOf('--config');
+    return i !== -1 && process.argv[i + 1] != null ? process.argv[i + 1] : null;
+  })();
+  if (process.argv.includes('--config') &&
+      (configFileArg == null || configFileArg.startsWith('-') ||
+       !require('fs').existsSync(path.resolve(process.cwd(), configFileArg)))) {
+    console.error(`--config: file not found: ${configFileArg ?? '(missing <file>)'}`);
+    process.exit(1);
   }
 
   require('@pryv/boiler').init({
@@ -58,7 +73,9 @@ function main () {
       pluginAsync: require('../config/plugins/systemStreams')
     }, {
       plugin: require('../config/plugins/core-identity')
-    }]
+    }, ...(configFileArg != null
+      ? [{ scope: 'host-config', file: path.resolve(process.cwd(), configFileArg) }]
+      : [])]
   });
 
   (async () => {
@@ -271,7 +288,7 @@ function parseArgs (argv) {
 
 function printUsage (stream) {
   stream.write(
-    'Usage: node bin/migrate-platform.js --from <engine> --to <engine> [--dry-run] [--force]\n' +
+    'Usage: node bin/migrate-platform.js --from <engine> --to <engine> [--dry-run] [--force] [--config <file>]\n' +
     '\n' +
     'Engines: rqlite | postgresql\n' +
     '\n' +
@@ -286,6 +303,8 @@ function printUsage (stream) {
     '`storages.platform.engine`, then flip + restart.\n' +
     '\n' +
     '  --dry-run   count records per group, write nothing\n' +
-    '  --force     overwrite records in a non-empty target\n'
+    '  --force     overwrite records in a non-empty target\n' +
+    '  --config <file>  a host-config file the core layers on top (as\n' +
+    '              bin/master.js --config); a missing file is refused\n'
   );
 }

@@ -254,6 +254,36 @@ export async function renameAccessIndexOwnerNonFatal (platform: PlatformIndexHan
   }
 }
 
+/**
+ * Pepper rotation (`piiMode: hashed`): the rows naming an account by its
+ * username token under the outgoing pepper get its token under the new pepper.
+ * `rekeys` maps each old token to the new one (the accounts the rotating core
+ * hosts). One prefix read, then one compare-and-set per row (a row changed
+ * meanwhile is left alone); none with `dryRun` (counts only). Rows already
+ * holding a new token, tombstones and cleartext rows match no old token, so a
+ * second run writes nothing. Keeps `lastModified` (a re-key, not an access change).
+ */
+export async function rotateAccessIndexOwners (
+  db: { listPlatformKvEntries (prefix: string): Promise<Array<{ key: string, value: string }>>, replacePlatformKvIfValue (key: string, expected: string, next: string | null): Promise<boolean> },
+  rekeys: Map<string, string>,
+  dryRun: boolean
+): Promise<{ rows: number, accounts: number }> {
+  let rows = 0;
+  const accounts = new Set<string>();
+  for (const { key, value } of await db.listPlatformKvEntries(PREFIX)) {
+    let entry: AccessIndexEntry;
+    try { entry = JSON.parse(value) as AccessIndexEntry; } catch { continue; }
+    if (entry == null || typeof entry !== 'object' || typeof entry.usernameToken !== 'string') continue;
+    const to = rekeys.get(entry.usernameToken);
+    if (to == null || to === entry.usernameToken) continue;
+    const from = entry.usernameToken;
+    if (!dryRun && !await db.replacePlatformKvIfValue(key, value, JSON.stringify({ ...entry, usernameToken: to }))) continue;
+    rows++;
+    accounts.add(from);
+  }
+  return { rows, accounts: accounts.size };
+}
+
 /** Where an indexed access is held, for a name of one of this core's accounts. */
 export type LocalAccessHolder = 'owned' | 'other-account' | 'missing';
 

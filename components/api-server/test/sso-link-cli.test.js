@@ -118,4 +118,53 @@ describe('[SSOCLI] bin/sso-link.js CLI', function () {
 
     await platform.releaseUserUniqueValue(owner, field, sub);
   });
+
+  it('[SLC05] a binding no account holds is STALE, and unlink-stale removes it (with --yes only)', async function () {
+    const ghost = 'slcghost' + cuid().toLowerCase().slice(1, 10); // never an account
+    const sub = 'sub-' + cuid();
+    assert.strictEqual(await platform.reserveUserUniqueValue(ghost, field, sub), true);
+
+    let res = runCli(['show', PROVIDER, sub]);
+    assert.strictEqual(res.status, 0, res.stderr);
+    assert.match(res.stdout, /STALE/);
+    assert.match(res.stdout, new RegExp('unlink-stale ' + PROVIDER + ' ' + sub + ' --yes'));
+
+    res = runCli(['unlink-stale', PROVIDER, sub]);
+    assert.notStrictEqual(res.status, 0);
+    assert.match(res.stderr, /--yes/);
+    assert.notStrictEqual(await platform.getUsersUniqueField(field, sub), null);
+
+    res = runCli(['unlink-stale', PROVIDER, sub, '--yes']);
+    assert.strictEqual(res.status, 0, res.stderr + res.stdout);
+    assert.match(res.stdout, /removed the stale "testidp" binding/);
+    assert.strictEqual(await platform.getUsersUniqueField(field, sub), null);
+  });
+
+  it('[SLC06] a binding of an account another core hosts is BOUND to that core, and unlink-stale refuses it', async function () {
+    const remote = 'slcremote' + cuid().toLowerCase().slice(1, 10);
+    const sub = 'sub-' + cuid();
+    await platform.setUserCore(remote, 'core-slc06');
+    try {
+      assert.strictEqual(await platform.reserveUserUniqueValue(remote, field, sub), true);
+      let res = runCli(['show', PROVIDER, sub]);
+      assert.strictEqual(res.status, 0, res.stderr);
+      // hashed mode names the core; cleartext mode the account
+      assert.match(res.stdout, new RegExp('BOUND: .*(core "core-slc06"|' + remote + ')'));
+      assert.doesNotMatch(res.stdout, /STALE/);
+
+      res = runCli(['unlink-stale', PROVIDER, sub, '--yes']);
+      assert.notStrictEqual(res.status, 0);
+      assert.match(res.stderr, /held by a live account/);
+      assert.notStrictEqual(await platform.getUsersUniqueField(field, sub), null);
+    } finally {
+      await platform.releaseUserUniqueValue(remote, field, sub);
+      await platform.deleteUserCore(remote);
+    }
+  });
+
+  it('[SLC07] refuses a --config file that does not exist', function () {
+    const res = runCli(['show', PROVIDER, 'x', '--config', 'config/no-such-file-slc07.yml']);
+    assert.strictEqual(res.status, 1);
+    assert.match(res.stderr, /--config: file not found/);
+  });
 });

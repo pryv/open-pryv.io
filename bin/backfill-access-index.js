@@ -9,12 +9,12 @@
 
 // Operator tool: populate the access reverse-index for accesses that predate
 // it, AND repair divergence (a non-fatal index write that failed live, or a
-// platform partition). Run per core — it reads THIS core's local per-user
+// platform partition). Run per core: it reads THIS core's local per-user
 // access storage and writes the cluster-wide index.
 //
 // Behaviour:
 //   - Walks every local user, enumerates each user's base accesses INCLUDING
-//     deleted heads (version snapshots are skipped — the index keys by base id).
+//     deleted heads (version snapshots are skipped: the index keys by base id).
 //   - default (write-if-absent): only writes an index row that is ABSENT, so a
 //     live mutation landing between this scan and its write is never clobbered
 //     with stale data.
@@ -57,6 +57,14 @@ const configFileArg = (() => {
   const i = process.argv.indexOf('--config');
   return i !== -1 && process.argv[i + 1] != null ? process.argv[i + 1] : null;
 })();
+// Boiler silently skips a missing file: refuse instead of reading and writing
+// with the default configuration (the wrong storage, possibly the wrong platform).
+if (process.argv.includes('--config') &&
+    (configFileArg == null || configFileArg.startsWith('-') ||
+     !require('fs').existsSync(path.resolve(process.cwd(), configFileArg)))) {
+  console.error(`--config: file not found: ${configFileArg ?? '(missing <file>)'}`);
+  process.exit(1);
+}
 
 require('@pryv/boiler').init({
   appName: 'backfill-access-index',

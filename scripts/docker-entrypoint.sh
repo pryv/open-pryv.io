@@ -55,17 +55,13 @@ run_server () {
     done
     # `--bootstrap` (joining a cluster) writes bootstrap-config.yml into the
     # image's config directory, which stays root-owned: prepare that one file.
+    # (`--bootstrap-config-dir` can only name that same directory.)
     case " $* " in
       *" --bootstrap "*)
-        case " $* " in
-          *" --bootstrap-config-dir "*) ;;
-          *)
-            # 0600: it will carry the cluster secrets.
-            touch /app/config/bootstrap-config.yml
-            chmod 600 /app/config/bootstrap-config.yml
-            chown node:node /app/config/bootstrap-config.yml
-            ;;
-        esac
+        # 0600: it will carry the cluster secrets.
+        touch /app/config/bootstrap-config.yml
+        chmod 600 /app/config/bootstrap-config.yml
+        chown node:node /app/config/bootstrap-config.yml
         ;;
     esac
     # Keep the port-binding capability only when the container has it

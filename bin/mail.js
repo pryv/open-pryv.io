@@ -36,6 +36,20 @@ if (process.argv.slice(2).some(a => a === '--help' || a === '-h')) {
   process.exit(0);
 }
 
+// A core that layers a host-config file (storage, PlatformDB settings) on top,
+// as `bin/master.js --config` does: load it here too. Boiler silently skips a
+// missing file: refuse instead of reading the wrong store.
+const configFileArg = (() => {
+  const i = process.argv.indexOf('--config');
+  return i !== -1 && process.argv[i + 1] != null ? process.argv[i + 1] : null;
+})();
+if (process.argv.includes('--config') &&
+    (configFileArg == null || configFileArg.startsWith('-') ||
+     !require('node:fs').existsSync(path.resolve(process.cwd(), configFileArg)))) {
+  console.error(`--config: file not found: ${configFileArg ?? '(missing <file>)'}`);
+  process.exit(1);
+}
+
 require('@pryv/boiler').init({
   appName: 'mail-cli',
   baseFilesDir: path.resolve(__dirname, '../'),
@@ -51,7 +65,9 @@ require('@pryv/boiler').init({
     // stdout carries the command's output (`templates get > file`): logs go to stderr.
     scope: 'mail-cli-logs',
     data: { logs: { console: { stderr: true } } }
-  }]
+  }, ...(configFileArg != null
+    ? [{ scope: 'host-config', file: path.resolve(process.cwd(), configFileArg) }]
+    : [])]
 });
 
 (async () => {
@@ -234,7 +250,7 @@ async function runSeed (platformDB, args) {
     count++;
   }
   console.log(`seeded ${count} row(s) from ${root}`);
-  console.log('NOTE: this subcommand overwrites existing rows — for empty-only seeding, use the master-boot auto-seed instead.');
+  console.log('NOTE: this subcommand overwrites existing rows. The master start seeds only a PlatformDB holding no template row (services.email.method: in-process).');
 }
 
 async function runSendTest (platformDB, args) {
@@ -276,6 +292,7 @@ function parseArgs (argv) {
     const a = argv[i];
     if (a === '--file') { args.file = argv[++i]; continue; }
     if (a === '--from') { args.from = argv[++i]; continue; }
+    if (a === '--config') { i++; continue; } // file consumed by boiler at init
     positional.push(a);
   }
   args.command = positional[0];
@@ -310,6 +327,10 @@ function printUsage (stream) {
   stream.write('  node bin/mail.js send-test <type> <lang> <recipient-email>\n');
   stream.write('\n');
   stream.write('<part> is "html" or "subject" (without the .pug suffix).\n');
-  stream.write('The seed subcommand OVERWRITES existing rows; for empty-only seeding,\n');
-  stream.write('leave services.email.templatesRootDir empty and restart master.\n');
+  stream.write('The seed subcommand OVERWRITES existing rows. For empty-only seeding, rely on\n');
+  stream.write('the master start: with services.email.method: in-process, it seeds from\n');
+  stream.write('services.email.templatesRootDir (unset: the bundled set) only when PlatformDB\n');
+  stream.write('holds no mail-template row at all.\n');
+  stream.write('\n');
+  stream.write('On a core that layers a host-config file, add --config <file>.\n');
 }

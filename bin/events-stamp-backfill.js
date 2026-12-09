@@ -172,7 +172,7 @@ function parseArgs (argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--dry-run') args.dryRun = true;
-    else if (a === '--user') { i++; args.user = argv[i]; } else if (a === '--page-size') {
+    else if (a === '--user') { i++; args.user = argv[i] ?? ''; } else if (a === '--page-size') {
       i++;
       args.pageSize = /^[1-9][0-9]*$/.test(argv[i] ?? '') ? Number(argv[i]) : NaN;
       if (!Number.isSafeInteger(args.pageSize)) {
@@ -184,7 +184,8 @@ function parseArgs (argv) {
       process.exit(1);
     }
   }
-  if (args.user != null && args.user.length === 0) {
+  // A missing value (`--user` last) must not widen the run to every account.
+  if (args.user != null && (args.user === '' || args.user.startsWith('-'))) {
     console.error('--user needs a username');
     process.exit(1);
   }

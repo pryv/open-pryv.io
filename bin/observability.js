@@ -8,7 +8,7 @@
  */
 
 // CLI for managing observability configuration directly in PlatformDB.
-// Works whether the master process is running or not — a rolling restart
+// Works whether the master process is running or not: a rolling restart
 // of cores is required for changes to take effect (workers receive the
 // resolved posture from master at fork time).
 //
@@ -36,6 +36,20 @@ if (process.argv.slice(2).some(a => a === '--help' || a === '-h')) {
   process.exit(0);
 }
 
+// A core that layers a host-config file (storage, PlatformDB settings) on top,
+// as `bin/master.js --config` does: load it here too. Boiler silently skips a
+// missing file: refuse instead of reading the wrong store.
+const configFileArg = (() => {
+  const i = process.argv.indexOf('--config');
+  return i !== -1 && process.argv[i + 1] != null ? process.argv[i + 1] : null;
+})();
+if (process.argv.includes('--config') &&
+    (configFileArg == null || configFileArg.startsWith('-') ||
+     !require('fs').existsSync(path.resolve(process.cwd(), configFileArg)))) {
+  console.error(`--config: file not found: ${configFileArg ?? '(missing <file>)'}`);
+  process.exit(1);
+}
+
 require('@pryv/boiler').init({
   appName: 'observability-cli',
   baseFilesDir: path.resolve(__dirname, '../'),
@@ -51,7 +65,9 @@ require('@pryv/boiler').init({
     pluginAsync: require('../config/plugins/systemStreams')
   }, {
     plugin: require('../config/plugins/core-identity')
-  }]
+  }, ...(configFileArg != null
+    ? [{ scope: 'host-config', file: path.resolve(process.cwd(), configFileArg) }]
+    : [])]
 });
 
 (async () => {
@@ -131,7 +147,7 @@ async function initPlatform () {
 
 // Wait until rqlited's HTTP API answers. The CLI is typically run with
 // `dokku enter web` right after a restart, when rqlited is still coming up
-// — without this, the first PlatformDB call surfaces an opaque `fetch failed`.
+// (without this, the first PlatformDB call surfaces an opaque `fetch failed`).
 // The credentials of storages.engines.rqlite.auth, when set: `/readyz` is open
 // on the rqlited the master spawns, an external one may require them.
 function rqliteAuthHeader (config) {
@@ -148,7 +164,7 @@ async function waitForRqlite (url, authHeader = null, timeoutMs = 30000) {
     try {
       const res = await fetch(readyzUrl, { headers: authHeader != null ? { Authorization: authHeader } : {} });
       if (res.ok) return;
-    } catch (_) { /* not ready — fall through to retry */ }
+    } catch (_) { /* not ready: fall through to retry */ }
     if (!notified) {
       console.error(`Waiting for PlatformDB (rqlited) at ${url} …`);
       notified = true;
@@ -178,6 +194,7 @@ async function runShow (platform) {
   console.log('report interval:  ' + (obs.otlp.flushIntervalSeconds != null
     ? obs.otlp.flushIntervalSeconds + 's'
     : '300s (default)'));
+  await flagStoredLocalHeaders(platform);
   console.log('');
   // What leaves the deployment, restated here so an operator can answer
   // "what does the backend see?" without reading source.
@@ -205,6 +222,28 @@ async function runShow (platform) {
   console.log('Note: configuration changes require a rolling restart of all cores.');
 }
 
+/**
+ * A `set-header` of an earlier release on a core whose configuration files set
+ * observability.otlp.headers copied those local values into the cluster-wide
+ * store. Flag the stored headers whose value equals this core's local one
+ * (names only, values never printed).
+ */
+async function flagStoredLocalHeaders (platform) {
+  const { getConfig } = require('@pryv/boiler');
+  let local = (await getConfig()).get('observability:otlp:headers');
+  if (typeof local === 'string') {
+    try { local = JSON.parse(local); } catch { local = null; }
+  }
+  if (local == null || typeof local !== 'object') return;
+  const stored = await platform.getStoredObservabilityHeaders();
+  const same = Object.keys(stored).filter((name) => local[name] != null && String(local[name]) === String(stored[name]));
+  if (same.length === 0) return;
+  console.log('! stored headers equal to this core\'s local value: ' + same.join(', '));
+  console.log('  (likely copied into the cluster-wide store by `set-header` of an earlier release; every core');
+  console.log('  can read them. If they are not meant to be shared: `clear-headers`, then `set-header` again');
+  console.log('  for what is, and rotate that credential at the backend if other cores should not have had it)');
+}
+
 async function runEnable (platform) {
   const current = await platform.getObservabilityConfig();
   if (!current.otlp.endpoint) {
@@ -214,6 +253,21 @@ async function runEnable (platform) {
   await platform.setObservabilityValue('enabled', true);
   console.log('observability enabled');
   console.log('Rolling restart cores to pick up the change.');
+  await warnIfLocalWins(platform, 'enabled', 'observability.enabled: false');
+}
+
+/**
+ * The stored value is not the one this core uses when its configuration
+ * files set the same setting and the resolution rule lets them win (the OTLP
+ * endpoint, headers and interval; a local `enabled: false` always): say so,
+ * the write itself succeeded. Other cores are not read from here.
+ */
+async function warnIfLocalWins (platform, origin, setting) {
+  const { origins } = await platform.getObservabilityResolution();
+  if (origins[origin] !== 'local') return;
+  console.error('Warning: this core\'s configuration files set ' + setting + ', which wins over the');
+  console.error('         value stored in PlatformDB: this core keeps its local value after a restart.');
+  console.error('         Cores whose configuration does not set it use the stored value.');
 }
 
 async function runDisable (platform) {
@@ -233,17 +287,19 @@ async function runSetEndpoint (platform, args) {
   console.log('observability OTLP endpoint set to "' + args.endpoint + '"');
   console.log('The standard OTLP/HTTP paths /v1/metrics and /v1/logs are appended to it.');
   console.log('Rolling restart cores to pick up the change.');
+  await warnIfLocalWins(platform, 'endpoint', 'observability.otlp.endpoint');
 }
 
 async function runSetHeader (platform, args) {
   if (!args.headerName) throw new Error('set-header: name argument is required');
   if (!args.headerValue) throw new Error('set-header: value argument is required');
-  const current = await platform.getObservabilityConfig();
-  const headers = Object.assign({}, current.otlp.headers || {});
+  // From the stored headers: a local value of this core is never copied into the store.
+  const headers = await platform.getStoredObservabilityHeaders();
   headers[args.headerName] = args.headerValue;
   await platform.setObservabilityValue('otlp-headers', JSON.stringify(headers));
   console.log('observability OTLP header "' + args.headerName + '" stored (AES-256-GCM encrypted at rest)');
   console.log('Rolling restart cores to pick up the change.');
+  await warnIfLocalWins(platform, 'headers', 'observability.otlp.headers');
 }
 
 async function runSetInterval (platform, args) {
@@ -261,12 +317,14 @@ async function runSetInterval (platform, args) {
   console.log('low-traffic instance correlates to a single user. Shorter means faster');
   console.log('alerting. Default 300s.');
   console.log('Rolling restart cores to pick up the change.');
+  await warnIfLocalWins(platform, 'flushIntervalSeconds', 'observability.otlp.flushIntervalSeconds');
 }
 
 async function runClearHeaders (platform) {
   await platform.setObservabilityValue('otlp-headers', JSON.stringify({}));
   console.log('observability OTLP headers cleared');
   console.log('Rolling restart cores to pick up the change.');
+  await warnIfLocalWins(platform, 'headers', 'observability.otlp.headers');
 }
 
 async function runSetAppName (platform, args) {
@@ -282,7 +340,8 @@ async function runSetAppName (platform, args) {
 
 function parseArgs (argv) {
   const args = { command: null };
-  const positional = argv.filter(a => !a.startsWith('--'));
+  // `--config <file>` is read by boiler at init: its file is not a positional.
+  const positional = argv.filter((a, i) => !a.startsWith('--') && argv[i - 1] !== '--config');
   args.command = positional[0];
 
   switch (args.command) {
@@ -319,4 +378,16 @@ function printUsage (stream) {
   stream.write('(e.g. "api-key" for New Relic, "Authorization" elsewhere).\n');
   stream.write('Headers are stored AES-256-GCM encrypted in PlatformDB and are\n');
   stream.write('never echoed back. Changes require a rolling restart of all cores.\n');
+  stream.write('\n');
+  stream.write('A core whose configuration files set observability.otlp.endpoint, .headers\n');
+  stream.write('or .flushIntervalSeconds keeps that local value over the stored one, and a\n');
+  stream.write('local observability.enabled: false always wins; the commands warn when this\n');
+  stream.write('core is in that case.\n');
+  stream.write('\n');
+  stream.write('Before this release, set-header on such a core copied its local headers into\n');
+  stream.write('the store, readable by every core: `show` flags a stored header whose value\n');
+  stream.write('equals this core\'s local one. Remove them with clear-headers, set-header again\n');
+  stream.write('what is meant to be shared, and rotate a credential other cores should not hold.\n');
+  stream.write('\n');
+  stream.write('On a core that layers a host-config file, add --config <file>.\n');
 }

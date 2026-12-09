@@ -18,7 +18,8 @@ jobs:
   # alternative. CI runs the PG matrix sequentially.
   test-postgres:
     runs-on: ubuntu-22.04
-    timeout-minutes: 40
+    # The sequential matrix takes close to 40 minutes on a hosted runner.
+    timeout-minutes: 60
     # The lib-js conformance suite proxies lib-js over HTTPS on l.backloop.dev,
     # and `scripts/backloop-ca-warm` provisions the certificate the proxy serves
     # so Node's fetch will trust it. backloop.dev is no longer an open service,

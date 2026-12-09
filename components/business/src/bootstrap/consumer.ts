@@ -169,7 +169,7 @@ async function consume (opts: ConsumeOpts): Promise<ConsumeResult> {
     }
     throw err;
   }
-  log(`Wrote ${applied.overridePath}`);
+  log(`Wrote ${applied.configPath}`);
   log(`Wrote TLS files in ${tlsDir}`);
 
   let bundleDeleted = false;

@@ -52,7 +52,9 @@ if (process.argv.slice(2).some((arg) => arg === '--help' || arg === '-h')) {
   process.exit(0);
 }
 
-// Initialize boiler (same config plugins as api-server, minus express/routes)
+// Initialize boiler with the api-server's config plugins, except serviceInfo,
+// public-url and config-validation: the configuration is not checked as the
+// boot checks it.
 require('@pryv/boiler').init({
   appName: 'backup',
   baseFilesDir: path.resolve(__dirname, '../'),
@@ -78,6 +80,12 @@ require('@pryv/boiler').init({
   try {
     const args = parseArgs(process.argv.slice(2));
 
+    // A mistyped option does nothing and must not read as a success (a cron
+    // job would record a backup that was never written).
+    if (args.unknown) {
+      printUsage(console.error);
+      await exitOnceWritten(1);
+    }
     if (args.help) {
       printUsage();
       await exitOnceWritten(0);
@@ -148,8 +156,8 @@ async function runBackup (args) {
   const BackupOrchestrator = require('business/src/backup/BackupOrchestrator.ts').default;
 
   // What this run writes, and every refusal (backup already there, damaged
-  // directory, another key model, wrong passphrase, other recipient key),
-  // decided before anything is written.
+  // directory, another key model, wrong passphrase, other recipient key,
+  // another signing key), decided before anything is written.
   const passphrase = args.encryptPassphrase || process.env.PRYV_BACKUP_PASSPHRASE || null;
   const signingKey = buildSigningKey(args);
   const plan = planBackupRun(args.output, {
@@ -306,8 +314,9 @@ async function runRestore (args) {
 
   await reader.close();
 
-  // Exit code from the verification step (0 = ok / not requested, 1 = a failure was
-  // rolled back, 2 = restored but could not be verified). Returned to the caller.
+  // Exit code from the verification step (0 = ok / not requested, 1 = an integrity
+  // failure, rolled back or not, 2 = restored but could not be verified). Returned
+  // to the caller.
   let verifyExitCode = 0;
 
   // Post-restore integrity verification
@@ -421,22 +430,24 @@ async function runRestore (args) {
   // The record of the restore in each kept account's trail (never fails the restore).
   await orchestrator.recordRestored(report.restored);
 
-  // Post-restore cleanup — when integrity verification was requested, only clean up
-  // the backup source on a fully green result (nothing failed AND nothing unverified);
-  // otherwise keep it, since for rolled-back or unverified users the backup may be the
-  // only remaining copy. Without --verify-integrity, behaviour is unchanged.
+  // Post-restore cleanup, on a fully successful restore only (restoreSourceKeptReason):
+  // otherwise the source is kept, since for an account not restored, rolled
+  // back or unverified, or a value a restored account did not get back, the
+  // backup may be the only remaining copy, and a rerun (exit 4) needs it.
   const verifyIncomplete = args.verifyIntegrity && verifyExitCode !== 0;
-  if (report.restored.length > 0 && !verifyIncomplete) {
-    if (args.deleteOnSuccess) {
+  if (args.deleteOnSuccess || args.moveOnSuccess) {
+    const { restoreSourceKeptReason } = require('business/src/backup/restoreCleanup.ts');
+    const keptBecause = restoreSourceKeptReason(report, { verifyIncomplete });
+    if (keptBecause != null) {
+      console.log(`Backup kept: ${keptBecause}.`);
+    } else if (args.deleteOnSuccess) {
       fs.rmSync(args.restore, { recursive: true, force: true });
       console.log(`Backup deleted: ${args.restore}`);
-    } else if (args.moveOnSuccess) {
+    } else {
       fs.mkdirSync(path.dirname(args.moveOnSuccess), { recursive: true });
       fs.renameSync(args.restore, args.moveOnSuccess);
       console.log(`Backup moved to: ${args.moveOnSuccess}`);
     }
-  } else if (verifyIncomplete && (args.deleteOnSuccess || args.moveOnSuccess)) {
-    console.log('Backup kept: integrity verification incomplete or failed.');
   }
 
   // The running core's workers cache streams and accesses; they must drop what
@@ -549,7 +560,8 @@ async function runRestore (args) {
   if (verifyExitCode !== 0) return verifyExitCode;
   // Restored, but a record not marked restored: a replay would erase it.
   if (report.restoredStampFailed.length > 0) return 4;
-  // Nothing restored because every account was erased after the backup.
+  // Nothing restored, and at least one account was not restored because it was
+  // erased after the backup.
   if (report.restored.length === 0 && report.erasedSince && report.erasedSince.length > 0) return 3;
   return 0;
 }
@@ -707,7 +719,8 @@ function parseArgs (argv) {
     signingPubkey: null,
     restoreErased: false,
     skipManaged: false,
-    help: false
+    help: false,
+    unknown: false
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -723,7 +736,13 @@ function parseArgs (argv) {
         break;
       case '--user':
       case '-u':
-        args.user = argv[++i];
+        // Without a value (given last, or followed by another option) the run
+        // would cover every account: refused, nothing done.
+        args.user = argv[++i] ?? '';
+        if (args.user === '' || args.user.startsWith('-')) {
+          console.error('Error: --user needs a user id');
+          process.exit(1);
+        }
         break;
       case '--no-compress':
         args.compress = false;
@@ -812,7 +831,7 @@ function parseArgs (argv) {
         break;
       default:
         console.error(`Unknown argument: ${arg}`);
-        args.help = true;
+        args.unknown = true;
     }
   }
 
@@ -874,8 +893,8 @@ function parseArgs (argv) {
   return args;
 }
 
-function printUsage () {
-  console.log(`
+function printUsage (out = console.log) {
+  out(`
 Usage: node bin/backup.js [options]
 
 Backup:
@@ -946,8 +965,14 @@ Restore:
                             so: restart the API then
   --skip-conflicts          Skip users with username/email conflicts, and users
                             the platform routes to another core (multi-core)
-  --delete-on-success       Delete backup data after successful restore
-  --move-on-success <path>  Move backup data after successful restore
+  --delete-on-success       Delete backup data after a fully successful restore:
+                            every account of it in scope restored with all its
+                            unique values, aliases and external ids, every DNS
+                            record and retained managed data of it restored,
+                            verified when --verify-integrity is given, exit 0;
+                            otherwise the backup is kept (and the output says why)
+  --move-on-success <path>  Move backup data after a fully successful restore
+                            (same rule)
   --verify-integrity        Verify integrity hashes after restore. On failure roll
                             back and exit 1: an account the restore created is
                             removed (data, index entry, platform rows, routing);
@@ -1017,14 +1042,16 @@ General:
   --help, -h                Show this help
 
 Restore exit codes:
-  0   restored (with --verify-integrity: all restored users verified clean,
-      or nothing to verify)
-  1   an error; with --verify-integrity also: an integrity failure was found
-      and rolled back
+  0   no error (with --verify-integrity: all restored users verified clean,
+      or nothing to verify); the report lists any account not restored
+      (skipped, in conflict, deleted along the chain)
+  1   an error (an unknown option included: nothing done); with
+      --verify-integrity also: an integrity failure was found and rolled
+      back
   2   with --verify-integrity: restored, but one or more users could not be
       verified
-  3   nothing restored: every account of the backup was erased after it
-      (see --restore-erased)
+  3   nothing restored, and at least one account of the backup was not
+      restored because it was erased after it (see --restore-erased)
   4   restored with --restore-erased, but an erasure record could not be
       marked restored (listed): bin/erasures.js --replay would erase the
       account; run the restore again once the ledger is reachable

@@ -351,6 +351,28 @@ describe('[DNSCLI] bin/dns-records.js CLI', () => {
     }
   });
 
+  it('[BQDR1] delete --dry-run names the row and removes nothing; a load-only flag is refused with delete', async () => {
+    const sub = '_dnscli-dry-' + cuid();
+    await platform.setDnsRecord(sub, { txt: ['bqdr1'] });
+    try {
+      let res = runCli(['delete', sub, '--dry-run']);
+      assert.strictEqual(res.status, 0, res.stderr);
+      assert.match(res.stdout, /Would delete/);
+      assert.match(res.stdout, /dry-run: no changes written/);
+      assert.deepStrictEqual(await platform.getDnsRecord(sub), { txt: ['bqdr1'] }, 'still there');
+      for (const flag of ['--force', '--replace', '--replace-apex']) {
+        res = runCli(['delete', sub, flag]);
+        assert.strictEqual(res.status, 1, flag + ': ' + res.stdout);
+        assert.match(res.stderr, /does not go with 'delete'/);
+      }
+      res = runCli(['list', '--dry-run']);
+      assert.strictEqual(res.status, 1, res.stdout);
+      assert.deepStrictEqual(await platform.getDnsRecord(sub), { txt: ['bqdr1'] }, 'still there');
+    } finally {
+      await cleanupSubdomains([sub]);
+    }
+  });
+
   it('[DC05] load rejects malformed file', () => {
     const yamlPath = path.join(tmpDir, 'dc05.yaml');
     fs.writeFileSync(yamlPath, 'not: a valid records list\n');

@@ -1462,6 +1462,16 @@ class Platform {
   }
 
   /**
+   * {@link releaseUserUniqueValue} for a caller that holds the owner in
+   * storage form only (the HMAC token in hashed mode, as
+   * {@link getUsersUniqueField} gives it), such as the row of an account that
+   * no longer exists. `value` is plaintext; hashed internally.
+   */
+  async releaseUniqueValueOfStoredOwner (storedOwner: string, field: string, value: string): Promise<boolean> {
+    return await this.#deleteUniqueValueIfOwner(field, this.hashFor(field, value), storedOwner);
+  }
+
+  /**
    * Delete the unique-value row (storage form) only while `usernameToken`
    * holds it, in one compare-and-delete statement: a row released and claimed
    * by another account between a read and the delete is never removed. True
@@ -2240,6 +2250,16 @@ class Platform {
 
   async deleteObservabilityValue (key: string) {
     await this.#db.deleteObservabilityValue(key);
+  }
+
+  /**
+   * The OTLP headers stored in PlatformDB (decrypted), whatever this core's
+   * configuration files set: what a header change starts from, so a local
+   * value (which wins on this core only) is never copied into the store.
+   */
+  async getStoredObservabilityHeaders (): Promise<Record<string, string>> {
+    const row = (await this.#db.getAllObservabilityValues()).find((r) => r.key === 'otlp-headers');
+    return parseHeaders(await this.#decryptObservabilitySecret('otlp-headers', row?.value ?? null));
   }
 
   /**

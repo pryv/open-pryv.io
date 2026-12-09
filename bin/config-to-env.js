@@ -7,16 +7,16 @@
  */
 
 // Converts a YAML config file into an env file ("dot-env" format, written
-// WITHOUT a leading dot — e.g. pryv-config.env) so a deployment can run
+// WITHOUT a leading dot, e.g. pryv-config.env) so a deployment can run
 // with no config file at all: the server reads every key from environment
 // variables. Pairs with the diskless deployment shape.
 //
 // Key mapping: nested YAML paths join with '__' (double underscore), the
 // separator the server's config loader uses for environment variables.
-// Values survive round-trip typing: scalars are emitted bare; strings
-// that would otherwise re-parse as a number/boolean (e.g. a serial like
-// '20260611') are emitted JSON-quoted; arrays/objects used as leaf values
-// are emitted as JSON.
+// Values survive round-trip typing: plain strings are emitted bare, numbers,
+// booleans and null as JSON; strings that would otherwise re-parse as JSON
+// (e.g. a serial like '20260611') and arrays/objects used as leaf values are
+// JSON-encoded twice (see encodeValue).
 //
 // The output targets `docker run --env-file` (raw KEY=VALUE lines, no
 // shell quoting). For `source`-style shell use, quote values yourself.
@@ -98,7 +98,7 @@ function flatten (value, keyPath) {
 // - numbers / booleans / null → single JSON (parse 1 restores the value,
 //   parse 2 round-trips it unchanged)
 // - arrays / objects → DOUBLE JSON (parse 1 yields the JSON text, parse 2
-//   the value — single encoding would let parse 2 mangle e.g. [1] via
+//   the value; single encoding would let parse 2 mangle e.g. [1] via
 //   string coercion)
 // - strings that WOULD parse as something else ('20260611', 'true') →
 //   DOUBLE JSON so they come out as strings, not numbers/booleans
@@ -107,7 +107,7 @@ function encodeValue (value) {
     try {
       JSON.parse(value);
     } catch (e) {
-      return value; // not JSON — raw survives both parses
+      return value; // not JSON: raw survives both parses
     }
     return JSON.stringify(JSON.stringify(value));
   }
