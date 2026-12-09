@@ -54,4 +54,25 @@ describe('[BKUA] bin/backup.js command line', function () {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('[BKUA2] --user without a value is refused (exit 1, nothing written), backup and restore', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'backup-cli-args-'));
+    try {
+      const out = path.join(dir, 'backup');
+      for (const args of [
+        ['--output', out, '--user'],
+        ['--output', out, '--user', '--no-compress'],
+        ['--restore', out, '-u'],
+        ['--restore', out, '--user', '--overwrite']
+      ]) {
+        const res = runCli(args);
+        assert.strictEqual(res.status, 1, args.join(' ') + ': ' + res.stdout + res.stderr);
+        assert.match(res.stderr, /--user needs a user id/, args.join(' '));
+        assert.doesNotMatch(res.stdout, /Backing up|Restoring/, args.join(' '));
+        assert.strictEqual(fs.existsSync(out), false, 'nothing written');
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -96,4 +96,16 @@ describe('[HASR] hfs-author-scrub --revoke: OAuth session', function () {
       'a replay of it is refused as ended, not taken for theft');
     assert.strictEqual(await oauthStorage.getSessionIndex(platformDB, sessionToken), null, 'the session index row is gone');
   });
+
+  it('[HASR2] the revocation is recorded in the account\'s audit trail', async function () {
+    const db = await require('storages').auditStorage.forUser(userId);
+    const records = (await db.getEvents({ query: [] }))
+      .filter((e) => e.content?.action === 'accesses.deleted')
+      .map((e) => ({ source: e.content.source.name, ...e.content.record }));
+    const mine = records.filter((r) => r.accessId === sessionId);
+    assert.strictEqual(mine.length, 1, JSON.stringify(records));
+    assert.strictEqual(mine[0].source, 'operator-cli');
+    assert.strictEqual(mine[0].cause, 'credential-exposed');
+    assert.strictEqual(mine[0].kind, 'oauth-session');
+  });
 });

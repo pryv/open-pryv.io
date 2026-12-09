@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### Operator notices: OAuth2, invitation tokens, forced streams, previews, delegation records, inter-worker messages, config order
+### Operator notices: OAuth2, invitation tokens, forced streams, previews, delegation records, inter-worker messages, config order, command-line tools
 
 Each point is detailed in its section below (the last two in the internal changelog).
 
@@ -60,6 +60,118 @@ Each point is detailed in its section below (the last two in the internal change
 - **Config order:** `AGENTS.md` now lists the layers as `components/boiler/src/config.ts`
   applies them. A platform-wide value set in the platform store wins over
   `override-config.yml`; only run-time values set in memory win over it.
+- **Command-line tools: usage errors exit 1.** An unknown option of `bin/backup.js`, a `--user`
+  without its value, a flag the command does not take (`bin/dns-records.js`, `bin/bootstrap.js`,
+  `bin/reconcile-user-cores.js`) now stop the tool with exit 1 before it does anything. Some of
+  these exited 0 or were ignored: a script or cron job that passes such an argument now fails;
+  fix the arguments.
+- **Pepper rotation** (`bin/platform-pii-rotate.js up`) now re-keys every platform row an
+  account owns, and DELETES its third-party sign-in (SSO) bindings, which cannot be re-derived
+  under the new pepper: their users link again at their next sign-in. `status` (or
+  `up --dry-run`) counts each kind of row first.
+- **`bin/check-config.js`** is stricter where the boot refuses (`audit.onUserDelete`,
+  `webhooks`, `managedStorage`, `auth.accessTokensKey`, a `REPLACE` or `${VAR}` placeholder
+  left in a block that is switched on): a configuration it passed may now fail, as the boot
+  would. It only warns where the boot only warns (the Node version, the `oauth.issuer` host):
+  those exited 1 and now exit 0 with a warning.
+- **`bin/master.js --bootstrap-config-dir`** must resolve to the server's configuration
+  directory (`config/`, `/app/config` in the image); another directory is refused before the
+  bundle is read, and the join token stays unused.
+- **`bin/backup.js --restore` with `--delete-on-success` / `--move-on-success`** keeps the
+  backup unless the restore fully succeeded (every account of the run restored, erasure records
+  marked, verification green when asked); the output says why it was kept.
+
+### Security (command-line tools): secrets on a scripted install, observability headers, `--user` without a value
+
+- Install wizard (`init`): a scripted run without `--non-interactive` (`--config-from` or
+  `--profile` with its output piped, as in CI) printed the generated secrets' values
+  (administrator key, files token secret, PII and at-rest keys, rqlite password, ...) into
+  the job log. They are now printed only on an interactive terminal; otherwise only their
+  names and the configuration file holding them are printed. Rotate the secrets of an
+  installation set up that way if its log is kept. Test `[INWR1]`.
+- `bin/observability.js set-header` started from the headers in force on the core it ran
+  on: on a core whose configuration files set `observability.otlp.headers` (a backend
+  credential, typically), it copied them into the cluster-wide platform store, readable by
+  every core. It now starts from the stored headers only. If it was run on such a core,
+  check with `bin/observability.js show` and use `clear-headers` then `set-header` to store
+  only what is meant to be shared. Test `[OC12]`.
+- `--user` given without its value (last, or followed by another option) ran the tool on
+  every account of the core instead of one: `hfs-author-scrub` (with `--revoke`, it revoked
+  accesses on every account), `cmc-scrub-credentials`, `events-stamp-backfill`,
+  `gather-former-series`, `hfs-duration-repair`, `access-scope-audit`, `integrity-check`
+  and `bin/backup.js` (a backup or a restore of every account). These tools now refuse it,
+  exit 1, before opening any storage. Tests `[CUAR1]` to `[CUAR3]`, `[BKUA2]`.
+
+### Fixes: command-line tools (install wizard, backup, check-config, pepper rotation, bootstrap, migrations, operator tools)
+
+- Install wizard: with subdomains (Let's Encrypt DNS-01) `run-pryv.sh` no longer publishes
+  port 80 and `--diagnose` no longer reports a taken port 80: both apply to dnsLess
+  (HTTP-01) only, the only case where the core binds 80. The generated `run-pryv.sh` names
+  `pryv-config.yml`, and `check-config.sh` describes check-config's exit codes as they are.
+  Tests `[INWR6]`, `[INWR7]`.
+- Install wizard configuration appendix: the previews cache key is
+  `eventFiles.previewsCacheMaxAge` (it showed a key nothing reads); the
+  `custom.systemStreams` example keeps the default `email` field (the list replaces the
+  default one, platform-wide); the observability block describes the local kill switch as
+  it works; a block whose top-level key the file already holds says to merge it (a repeated
+  key stops the core at boot); the `core:` example is shown in dnsLess only. Tests
+  `[INWR2]` to `[INWR5]`.
+- `bin/backup.js`: an unknown option exits 1 with the usage on stderr, nothing done (it
+  exited 0, so a mistyped option in a cron job read as a successful backup). The usage
+  describes exit 0 and 3 as the tool decides them. Tests `[BKUA1]`, `[RSCL1]` to `[RSCL4]`.
+- `bin/check-config.js` runs the boot checks it lacked (`audit.onUserDelete`, `webhooks`,
+  `managedStorage.onUserDelete` / `retentionDays`, `auth.accessTokensKey`, the rqlite
+  password with any platform engine, the scan for a `REPLACE` or `${VAR}` placeholder) and
+  warns where the boot only warns (see the operator notices). Its Docker example mounts the
+  file, not a directory over `/app/config` (which hides the image's own configuration
+  files). Tests `[CKBV1]` to `[CKBV5]`, `[CKOI4]`.
+- `bin/admin.js roles grant --expires` refuses a date-time without its time zone (it was
+  read in the host's time zone), as `--since` does; the usage says which commands take an
+  account of another core. Test `[ADEXP]`.
+- `bin/platform-pii-rotate.js` re-keys every platform row of each account: aliases and
+  their routing rows, every address of the emails container, the breach-scope index rows
+  and the account's own name reservation, besides the account fields. These rows stayed on
+  the retired pepper: an erasure missed the index rows, and a former name or a second
+  address could be taken by another account. Its help no longer says to re-add DNS
+  records (they are left as they are). Tests `[PRKY1]` to `[PRKY5]`, `[PRCL1]` to
+  `[PRCL3]`.
+- `bin/hfs-author-scrub.js --revoke` deletes an access as `accesses.delete` does (an OAuth
+  session's refresh token is ended, webhook copies stopped, the credential URLs of the
+  deletion record removed), and records each revocation in the account's audit trail
+  (`accesses.deleted`, source `operator-cli`, cause `credential-exposed`). Tests
+  `[HASR1]`, `[HASR2]`.
+- `--config <file>` is taken by `platform-pii-rotate`, `platform-pii-migrate`,
+  `observability`, `mail`, `sso-link`, `migrate` and `migrate-platform` as by their
+  siblings (before: refused, read as a command argument, or ignored), and a missing file is
+  refused, exit 1 (`backfill-access-index` too). Tests `[MGCF1]` to `[MGCF3]`.
+- `bin/sso-link.js show` names the core of an account another core hosts instead of
+  calling the binding stale; `unlink-stale <provider> <subject> --yes` removes a binding no
+  account holds. Tests `[SLC05]` to `[SLC07]`.
+- `bin/observability.js` warns when this core's configuration files set the value it
+  writes (that local value keeps winning). Tests `[OC11]`, `[OC13]`.
+- `bin/mail.js` help and `seed` output state when the master start seeds the templates.
+- `bin/dns-records.js delete --dry-run` deleted the row: it now prints what would be
+  removed and writes nothing. Test `[BQDR1]`.
+- `bin/platform-config.js import` and `revert` check that
+  `accountErasure.ledger.retentionDays` is only lengthened before their first write: a file
+  or revision that would shorten it is refused whole ("nothing imported" / "nothing
+  reverted"); it stopped part way, after earlier keys were written. Test `[BQPC1]`.
+- `bin/master.js --bootstrap-config-dir` naming another directory than the server's
+  configuration directory is refused before the bundle is read: the server reads
+  `bootstrap-config.yml` there only, so such a join spent the token and started without the
+  bundle's settings. The Docker entrypoint prepares `/app/config/bootstrap-config.yml` for
+  every `--bootstrap` start. Test `[BQMA1]`.
+- `bin/oauth-client.js`: `revoke`, `revoke-key` and `unrevoke-key` refuse `--yes false`;
+  `revoke` of an unknown client id is refused (it wrote a tombstone and printed OK); the
+  help lists `--launch-type` among the vetted fields. Test `[BQOC1]`.
+- `bin/reconcile-user-cores.js` refuses `--settle`, `--old-pepper` and
+  `--force-empty-local` with a pass that does not read them (they were ignored). Test
+  `[BQRC1]`.
+- `bin/bootstrap.js`: a flag the command does not take, a value flag without its value, or a
+  stray argument is refused (a flag such as `--force` placed before the core id took it as
+  its value); `promote-core` points at the leader's `GET /nodes?nonvoters` to check the
+  promotion; the output (the `new-core` passphrase included) is fully written before the
+  process exits. Test `[BQBS1]`.
 
 ### Security (delegation): an event updated into the delegation namespace
 

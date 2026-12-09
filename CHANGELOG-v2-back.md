@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Command-line tools: shared helpers, exports for tests, help texts
+
+- `config/plugins/config-validation.js` exports `checkWebhooks`, `checkIncompleteFields`
+  and `OPTIONAL_SECRET_PATHS` (no logic changed): `bin/check-config.js` calls the boot's
+  checks instead of copies.
+- New `business/src/backup/restoreCleanup.ts` (`restoreSourceKeptReason(report, {
+  verifyIncomplete })`): the reason a restore's source backup is kept, null only on a fully
+  successful restore. Tests `[RSCL1]` to `[RSCL4]`.
+- New `platform/src/piiRotation.ts` (`rotateAccountRows`): walks every row an account owns
+  under the old pepper; `accessIndex.ts` `rotateAccessIndexOwners` (compare-and-set per
+  row); `Platform.releaseUniqueValueOfStoredOwner` (compare-and-delete, for
+  `sso-link unlink-stale`) and `Platform.getStoredObservabilityHeaders`. The pepper-rotation
+  logic tests `[PROT-01]` to `[PROT-03]` call the module instead of a replica of the former
+  loop.
+- `accessWriteAudit.ts`: new cause `credential-exposed` (source `operator-cli`), written by
+  `bin/hfs-author-scrub.js --revoke` through `deleteAccessChainRecorded`; the tool opens the
+  audit when revoking. Test `[HASR2]`.
+- `bin/breach-scope.js` help: `--json` applies only without `--output`. `bin/master.js`
+  header documents `--bootstrap-as-non-voter` (the default, accepted).
+  `bin/oauth-client.js` exports `runRevokeKey`, `runUnrevokeKey` and `printUsage` for its
+  tests. `scripts/docker-entrypoint.sh` prepares `bootstrap-config.yml` whatever
+  `--bootstrap-config-dir` says (it can only name the same directory).
+
 ### Security (delegation): events.update judged on the updated event
 
 - `createEventsUpdateGuardHook` also judges `context.newEvent` (the stored event merged

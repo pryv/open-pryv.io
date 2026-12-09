@@ -39,6 +39,8 @@ export type AccessWriteCause =
   // OAuth sessions
   'refresh-token-reuse' | 'client-revocation' | 'derived-session-replaced' | 'subject-session-gone' | 'grant-changed' |
   'client-purged' | 'address-alias-deleted' |
+  // an operator tool revoked it: its token was found stored where other accesses could read it
+  'credential-exposed' |
   // a write of the CMC or delegation plugin: `kind` says what the access is for
   'plugin';
 

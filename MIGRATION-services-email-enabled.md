@@ -129,7 +129,7 @@ node bin/check-config.js /path/to/host-config.yml
 With the Docker image:
 
 ```bash
-docker run --rm -v /host/config:/app/config pryvio/open-pryv.io check-config /app/config/override-config.yml
+docker run --rm -v /host/override-config.yml:/app/config/override-config.yml:ro pryvio/open-pryv.io check-config /app/config/override-config.yml
 ```
 
 It exits non-zero and prints the same message as the boot when a former key is still there.

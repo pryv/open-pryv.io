@@ -29,8 +29,10 @@
 //     Both files in boot order: the second one wins, as config/override-config.yml
 //     wins over the --config file; bootstrap-config.yml next to it is read too.
 //
-//   docker run --rm -v /host/config:/app/config \
+//   docker run --rm -v /host/override-config.yml:/app/config/override-config.yml:ro \
 //     pryvio/open-pryv.io check-config /app/config/override-config.yml
+//     (mount the file, never a directory over /app/config: that would mask
+//     the image's default-config.yml and config plugins this tool reads)
 //   node bin/check-config.js config/host-config.yml
 //
 // Exit 0 = no problem (warnings may be printed).  Exit 1 = at least one problem (printed).

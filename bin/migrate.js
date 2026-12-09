@@ -15,6 +15,7 @@
 //   node bin/migrate.js up
 //   node bin/migrate.js up --dry-run
 //   node bin/migrate.js up --target 3
+//   ... --config config/host-config.yml   # a core that layers a host-config file
 //
 // See storages/interfaces/migrations/README.md for the model (timestamp
 // filenames, integer version counter +1 per migration, forward-only).
@@ -25,6 +26,20 @@ const yaml = require('js-yaml');
 if (process.argv.slice(2).some(a => a === '--help' || a === '-h')) {
   printUsage(process.stdout);
   process.exit(0);
+}
+
+// A core that layers a host-config file (storage settings) on top, as
+// `bin/master.js --config` does: load it here too. Boiler silently skips a
+// missing file: refuse instead of migrating the wrong storage.
+const configFileArg = (() => {
+  const i = process.argv.indexOf('--config');
+  return i !== -1 && process.argv[i + 1] != null ? process.argv[i + 1] : null;
+})();
+if (process.argv.includes('--config') &&
+    (configFileArg == null || configFileArg.startsWith('-') ||
+     !require('fs').existsSync(path.resolve(process.cwd(), configFileArg)))) {
+  console.error(`--config: file not found: ${configFileArg ?? '(missing <file>)'}`);
+  process.exit(1);
 }
 
 require('@pryv/boiler').init({
@@ -42,7 +57,9 @@ require('@pryv/boiler').init({
     pluginAsync: require('../config/plugins/systemStreams')
   }, {
     plugin: require('../config/plugins/core-identity')
-  }]
+  }, ...(configFileArg != null
+    ? [{ scope: 'host-config', file: path.resolve(process.cwd(), configFileArg) }]
+    : [])]
 });
 
 (async () => {
@@ -141,6 +158,7 @@ function parseArgs (argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--dry-run') out.dryRun = true;
+    else if (a === '--config') i++; // file consumed by boiler at init
     else if (a === '--target') {
       const next = argv[++i];
       if (next == null || !/^\d+$/.test(next)) {
@@ -171,6 +189,8 @@ Commands:
 Flags:
   --target N   (up) stop per-engine when version reaches N
   --dry-run    (up) compute plan without executing
+  --config <file>  a host-config file the core layers on top (as
+               bin/master.js --config); a missing file is refused
   -h, --help   print this help
 
 See storages/interfaces/migrations/README.md for conventions.

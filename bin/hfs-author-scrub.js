@@ -30,7 +30,9 @@
 // `accesses.delete` deletes it (methods/helpers/accessDeletion.ts: webhooks,
 // the access, credential URLs of its deletion record, an OAuth session's
 // refresh chain, the sessions of a grant and the derived sessions of a
-// session, its alias reservation, its breach-scope index row marked deleted)
+// session, its alias reservation, its breach-scope index row marked deleted),
+// recorded in the account's audit trail (`accesses.deleted`, source
+// `operator-cli`, cause `credential-exposed`) when the audit is active,
 // and its session destroyed: its token must be treated as disclosed to every
 // access that could read those events. Accesses an app or shared access
 // created are kept (their own tokens were not stored) and listed. Running
@@ -84,6 +86,10 @@ require('@pryv/boiler').init({
   }, {
     pluginAsync: require('../config/plugins/systemStreams')
   }, {
+    // the audit's syslog sink path, needed to open the audit for --revoke
+    scope: 'default-audit-path',
+    file: path.resolve(__dirname, '../config/plugins/default-path.js')
+  }, {
     plugin: require('../config/plugins/core-identity')
   }, ...(configFileArg != null
     ? [{ scope: 'host-config', file: path.resolve(process.cwd(), configFileArg) }]
@@ -103,7 +109,7 @@ require('@pryv/boiler').init({
     const { fromCallback } = require('utils');
     const { authorFor, pagedRows } = require('hfs-server/src/author_scrub.ts');
     const { isManagedBy } = require('business/src/accesses/refs.ts');
-    const { deleteAccessChain } = require('../components/api-server/src/methods/helpers/accessDeletion.ts');
+    const { deleteAccessChainRecorded } = require('../components/api-server/src/methods/helpers/accessWriteAudit.ts');
     const { getPlatform } = require('platform');
     const { markAccessDeletedInIndex } = require('platform/src/accessIndex.ts');
     const timestamp = require('unix-timestamp');
@@ -120,6 +126,16 @@ require('@pryv/boiler').init({
     const storageLayer = await getStorageLayer();
     const failures = [];
 
+    // Each access revoked leaves its record in the account's audit trail. The
+    // revocation is done also when the audit cannot be opened: it is said, not refused.
+    if (args.revoke && !args.dryRun) {
+      try {
+        if (config.get('audit:active')) await require('audit').default.init();
+      } catch (err) {
+        console.error('Warning: the audit could not be opened, the revocations are not recorded in the accounts\' audit trails: ' + err.message);
+      }
+    }
+
     // Deleted as `accesses.delete` deletes it (methods/helpers/accessDeletion.ts):
     // its webhooks (running copies told to stop), the row, the cache bust, the
     // credential URLs of the deletion record scrubbed, an OAuth session's
@@ -127,10 +143,13 @@ require('@pryv/boiler').init({
     // a session, the alias once no live access carries it, the index row
     // marked deleted. Without the cascade to the accesses this one created
     // (`relatedAccessesToDelete: []`): their own tokens were not stored, they
-    // are kept and listed. Added here: the destruction of the session the
-    // token names, and the index row marked again so a failure is reported.
+    // are kept and listed. Recorded in the account's audit trail (source
+    // `operator-cli`, cause `credential-exposed`). Added here: the destruction
+    // of the session the token names, and the index row marked again so a
+    // failure is reported.
     async function revokeAccess (user, accessId, token) {
-      const outcome = await deleteAccessChain(user, { id: accessId, relatedAccessesToDelete: [] });
+      const outcome = await deleteAccessChainRecorded(user, { id: accessId, relatedAccessesToDelete: [] },
+        { source: 'operator-cli', cause: 'credential-exposed' });
       if (!outcome.deleted) return false;
       await fromCallback((cb) => storageLayer.sessions.destroy(token, cb));
       try {

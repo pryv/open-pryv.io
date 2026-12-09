@@ -736,7 +736,13 @@ function parseArgs (argv) {
         break;
       case '--user':
       case '-u':
-        args.user = argv[++i];
+        // Without a value (given last, or followed by another option) the run
+        // would cover every account: refused, nothing done.
+        args.user = argv[++i] ?? '';
+        if (args.user === '' || args.user.startsWith('-')) {
+          console.error('Error: --user needs a user id');
+          process.exit(1);
+        }
         break;
       case '--no-compress':
         args.compress = false;
