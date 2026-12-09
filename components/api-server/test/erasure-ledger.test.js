@@ -114,8 +114,9 @@ describe('[ERLG] erasure ledger', function () {
     for (const f of fixtures) await f.clean();
   });
 
+  /** A username never used before: the prefix and the end of a cuid (its start is a timestamp and a slow counter, which repeat within a millisecond). */
   function freshName (prefix) {
-    return (prefix + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 22);
+    return prefix + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-(22 - prefix.length));
   }
 
   /** An account with one stream holding one event. */
