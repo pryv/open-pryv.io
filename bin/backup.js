@@ -52,7 +52,9 @@ if (process.argv.slice(2).some((arg) => arg === '--help' || arg === '-h')) {
   process.exit(0);
 }
 
-// Initialize boiler (same config plugins as api-server, minus express/routes)
+// Initialize boiler with the api-server's config plugins, except serviceInfo,
+// public-url and config-validation: the configuration is not checked as the
+// boot checks it.
 require('@pryv/boiler').init({
   appName: 'backup',
   baseFilesDir: path.resolve(__dirname, '../'),
@@ -148,8 +150,8 @@ async function runBackup (args) {
   const BackupOrchestrator = require('business/src/backup/BackupOrchestrator.ts').default;
 
   // What this run writes, and every refusal (backup already there, damaged
-  // directory, another key model, wrong passphrase, other recipient key),
-  // decided before anything is written.
+  // directory, another key model, wrong passphrase, other recipient key,
+  // another signing key), decided before anything is written.
   const passphrase = args.encryptPassphrase || process.env.PRYV_BACKUP_PASSPHRASE || null;
   const signingKey = buildSigningKey(args);
   const plan = planBackupRun(args.output, {
@@ -306,8 +308,9 @@ async function runRestore (args) {
 
   await reader.close();
 
-  // Exit code from the verification step (0 = ok / not requested, 1 = a failure was
-  // rolled back, 2 = restored but could not be verified). Returned to the caller.
+  // Exit code from the verification step (0 = ok / not requested, 1 = an integrity
+  // failure, rolled back or not, 2 = restored but could not be verified). Returned
+  // to the caller.
   let verifyExitCode = 0;
 
   // Post-restore integrity verification
@@ -421,10 +424,10 @@ async function runRestore (args) {
   // The record of the restore in each kept account's trail (never fails the restore).
   await orchestrator.recordRestored(report.restored);
 
-  // Post-restore cleanup — when integrity verification was requested, only clean up
-  // the backup source on a fully green result (nothing failed AND nothing unverified);
-  // otherwise keep it, since for rolled-back or unverified users the backup may be the
-  // only remaining copy. Without --verify-integrity, behaviour is unchanged.
+  // Post-restore cleanup, once at least one account was restored. When integrity
+  // verification was requested, only on a fully green result (nothing failed AND
+  // nothing unverified); otherwise the source is kept, since for rolled-back or
+  // unverified users the backup may be the only remaining copy.
   const verifyIncomplete = args.verifyIntegrity && verifyExitCode !== 0;
   if (report.restored.length > 0 && !verifyIncomplete) {
     if (args.deleteOnSuccess) {
@@ -549,7 +552,8 @@ async function runRestore (args) {
   if (verifyExitCode !== 0) return verifyExitCode;
   // Restored, but a record not marked restored: a replay would erase it.
   if (report.restoredStampFailed.length > 0) return 4;
-  // Nothing restored because every account was erased after the backup.
+  // Nothing restored, and at least one account was not restored because it was
+  // erased after the backup.
   if (report.restored.length === 0 && report.erasedSince && report.erasedSince.length > 0) return 3;
   return 0;
 }

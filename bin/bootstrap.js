@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// NOTE: run `new-core` as the SAME user that runs bin/master.js — not as
+// NOTE: run `new-core` as the SAME user that runs bin/master.js, not as
 // root. The token store defaults to `/var/lib/pryv/bootstrap-tokens.json`
 // and the CA dir to `/etc/pryv/ca`; if those are created under sudo, the
 // master process fails to consume the token at ack time with an EACCES
@@ -34,7 +34,7 @@
 //                                               [--force]
 //   node bin/bootstrap.js applied-index
 //
-// All orchestration lives in business/src/bootstrap/cliOps.js — this file
+// All orchestration lives in business/src/bootstrap/cliOps.ts: this file
 // only handles argv parsing, config loading and operator-facing output.
 
 const path = require('node:path');

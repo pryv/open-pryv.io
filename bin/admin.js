@@ -33,9 +33,11 @@
 // A multi-core joiner that layers a host-config file passes it with
 // `--config <file>`, as for bin/master.js. A code is printed once and never
 // stored (only its SHA-256 is): keep the output out of shared logs. Each act
-// leaves one line (never a code) in the audit syslog channel when it is on,
-// and one record in this core's platform trail (ids `admin.cli.*`); an act
-// whose record this process cannot write there is refused before it is done.
+// leaves one line (never a code) in the tool's log and, when it is on, the
+// audit syslog channel; and, when the audit filters keep it, one record in
+// this core's platform trail (ids `admin.cli.*`; `audit prune` writes
+// `admin.platformTrail.pruned`, as the daily pass does). An act whose record
+// this process cannot write there is refused before it is done.
 
 const path = require('path');
 const fs = require('fs');
@@ -917,7 +919,7 @@ function removeSetupCodeFile () {
   }
 }
 
-/** The audit method id of each act of this tool (declared in audit/src/apiMethods/adminRoles.ts, managedStorage.ts and adminAudit.ts). */
+/** The audit method id of each act of this tool (declared in audit/src/apiMethods/adminRoles.ts, managedStorage.ts, adminAudit.ts and adminOps.ts). */
 const ACT_METHOD_IDS = Object.freeze({
   'setup-code.replaced': 'admin.cli.setupCode.replaced',
   'setup.finished': 'admin.cli.setup.finished',
@@ -977,8 +979,9 @@ async function announceAct (config, act, fields, result) {
 
 /**
  * Where the record of `act` goes: `{ storage, methodId }` when audit is on,
- * the audit storage keeps the trail and `audit.platformTrail.filter` selects
- * the act's id (`admin-acts` does); `{ problem }` when it should go there but
+ * the audit storage keeps the trail and both `audit.storage.filter` and
+ * `audit.platformTrail.filter` keep the act's id (`admin-acts` selects it in
+ * the latter); `{ problem }` when it should go there but
  * this process cannot write it (never create the trail's file, nor its
  * journal, as another user than the server's); null when no record is kept.
  */

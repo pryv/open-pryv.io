@@ -29,7 +29,7 @@
 //   - In `platform.piiMode: hashed`, stored subjects are one-way HMAC
 //     tokens: `list` cannot show the cleartext subject, but `unlink`
 //     still works when the operator supplies the ORIGINAL cleartext
-//     subject (from the IdP / support context) — it is hashed internally
+//     subject (from the IdP / support context): it is hashed internally
 //     to match, exactly like every other unique-field write.
 //   - `unlink` requires --yes (operator footgun protection).
 
@@ -144,8 +144,11 @@ async function runShow (platform, args) {
   }
   const username = await platform.resolveLocalUsernameFromToken(tokenOrName);
   if (username == null) {
-    // The row exists but resolves to no local username: a stale binding of a
-    // deleted account (hashed mode leaves the token without a live index row).
+    // The row exists but resolves to no username of this core: a stale binding
+    // of a deleted account, or the binding of an account another core hosts
+    // (the reverse map holds this core's names only). Hashed mode only: in
+    // cleartext mode the stored value is the name itself and is always
+    // printed as BOUND.
     console.log('STALE: provider "' + provider + '" subject "' + subject +
       '" is bound, but resolves to no live local account (delete-sweep residue).');
     console.log('       Remove it with: unlink <username> ' + provider + ' ' + subject + ' --yes');

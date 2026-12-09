@@ -15,7 +15,7 @@
 // No argument. The wizard hardcodes `/app/pryv` as the in-container
 // config directory and discovers the host path from
 // /proc/self/mountinfo, so the generated `run-pryv.sh` carries the
-// operator's REAL on-disk host path — no env-var override needed for
+// operator's REAL on-disk host path: no env-var override needed for
 // the common case.
 //
 // `/app/pryv` is deliberate: mounting over /app/config would mask the
@@ -25,12 +25,13 @@
 //
 // The wizard writes `pryv-config.yml` inside it, plus a sibling
 // `run-pryv.sh` launcher. The user-data folder is auto-derived to
-// `<host-dir>/data` — both ride a single host -v mount.
+// `<host-dir>/data`: both ride a single host -v mount.
 //
 // Or locally during development (no docker):
 //   PRYV_CONFIG_DIR=/tmp/test1 node bin/init.js
 //
-// Refuses to overwrite an existing pryv-config.yml.
+// Refuses to overwrite an existing pryv-config.yml unless --force is given
+// (--dry-run previews over it and writes nothing).
 
 'use strict';
 
@@ -50,14 +51,14 @@ try {
 }
 
 // `readline.Interface#question` callback-style API misbehaves under piped
-// stdin (callbacks after the first one never fire — observed on Node 22+).
+// stdin (callbacks after the first one never fire, observed on Node 22+).
 // The async-iterator pattern is robust to both TTY and pipe inputs, so we
 // drive prompts manually: write the prompt, await the next line.
 const rl = readline.createInterface({ input: process.stdin, terminal: false });
 const lineIter = rl[Symbol.asyncIterator]();
 
 // Ctrl+C must abort the wizard. Inside `docker run` node is PID 1, where the
-// kernel applies no default signal dispositions — without an explicit handler
+// kernel applies no default signal dispositions: without an explicit handler
 // SIGINT is dropped and only Ctrl+D (EOF) ends the wizard. 130 = 128 + SIGINT.
 process.on('SIGINT', () => {
   process.stdout.write('\n✗ Aborted (Ctrl+C).\n');
@@ -65,7 +66,7 @@ process.on('SIGINT', () => {
 });
 
 // Runtime options parsed from argv. Interactive flow is the default (no
-// flags). `dryRun` runs the full wizard but writes nothing — it previews
+// flags). `dryRun` runs the full wizard but writes nothing: it previews
 // every file it would produce. `force` overwrites an existing config +
 // launcher scripts without prompting.
 const OPTS = { dryRun: false, force: false, nonInteractive: false, configFrom: null, profile: null, diagnose: false, insidePaas: false, setupCodeHash: null, lockdownProfile: null };
@@ -236,7 +237,7 @@ function usageError (message) {
 }
 
 /**
- * Write a file, or — under --dry-run — print a preview line instead of
+ * Write a file, or (under --dry-run) print a preview line instead of
  * touching disk. Returns true if a file was actually written. Callers own
  * their own success/next-step logging so the messaging stays contextual.
  */
@@ -322,7 +323,8 @@ function invalidAnswer (key, raw, expected) {
 /**
  * `setup.codeHash`: the SHA-256 (64 hex characters) of a setup code the
  * deployer generated, from --setup-code-hash or the answer key; null when
- * neither is given (the first boot mints the code). Never prompted.
+ * neither is given (the first boot mints the code). Never prompted. Throws
+ * a usage error on a value that is not 64 hex characters.
  */
 function resolveSetupCodeHash () {
   const raw = OPTS.setupCodeHash != null ? OPTS.setupCodeHash : autoAnswer('setup.codehash');
@@ -338,7 +340,9 @@ function resolveSetupCodeHash () {
  * The lockdown profile to copy into the config, from --lockdown-profile or
  * the answer key `lockdown.profile` (never prompted). --inside-paas implies
  * `dokku`; `none` (or no answer otherwise) gives null. Returns the profile's
- * name, its `admin.lockdown` block and the comment lines that explain it.
+ * name, whether --inside-paas implied it (`implied`), its `admin.lockdown`
+ * block and the comment lines that explain it. Throws a usage error on an
+ * unknown name or a file without that block.
  */
 function resolveLockdownProfile () {
   const supplied = OPTS.lockdownProfile != null ? OPTS.lockdownProfile : autoAnswer('lockdown.profile');
@@ -427,7 +431,7 @@ async function ask (question, defaultValue, key, opts = {}) {
   process.stdout.write(prompt);
   const next = await lineIter.next();
   if (next.done) {
-    // Stdin closed mid-wizard. Don't loop silently — surface a clean error
+    // Stdin closed mid-wizard. Don't loop silently: surface a clean error
     // so piped tests with too-few answers fail fast instead of OOM-ing
     // inside an askNonEmpty retry loop. Most common cause in practice:
     // `docker run` invoked without `-it` (no TTY → stdin closes on the
@@ -497,7 +501,7 @@ function genSecret (bytes = 32) {
  * Best-effort detection of the host's public IPv4 via checkip.amazonaws.com.
  * Returns the trimmed string on success, null on timeout/error. Tight 2.5s
  * AbortSignal so a wizard run on a machine without public egress doesn't
- * hang — the operator can always type the IP in manually.
+ * hang; the operator can always type the IP in manually.
  */
 async function detectPublicIp () {
   try {
@@ -526,7 +530,7 @@ function dirWritable (dir) {
 //
 // We query a PUBLIC recursor (not the system resolver) so the checks reflect
 // what Let's Encrypt's distributed validators will see, and shell nothing out
-// to `dig` (not guaranteed present in the slim image) — Node's dns module is
+// to `dig` (not guaranteed present in the slim image): Node's dns module is
 // enough. Every probe is time-boxed so a wizard run never hangs on them.
 
 function publicResolver () {
@@ -539,7 +543,7 @@ function publicResolver () {
 /**
  * Send one NS query for <domain> straight to <serverIp> (no recursion) and
  * return the parsed packet. dns2's UDP client has no timeout of its own, so
- * race it against one — a silent server must not hang the wizard.
+ * race it against one: a silent server must not hang the wizard.
  */
 function queryNsAt (serverIp, domain, timeoutMs = 3000) {
   const DNS = require('dns2');
@@ -557,13 +561,13 @@ function queryNsAt (serverIp, domain, timeoutMs = 3000) {
  * Delegation lookup that works BEFORE the embedded DNS server is up.
  *
  * A recursive NS query for <domain> needs the zone's own authoritative
- * server to answer — at wizard time that server is the not-yet-booted
+ * server to answer; at wizard time that server is the not-yet-booted
  * embedded DNS, so recursion can only fail and would false-warn on every
  * correct first boot. Instead, read the delegation where it actually
  * lives: walk up the label chain to the nearest ancestor zone the public
  * recursor CAN resolve NS for, then ask one of that zone's nameservers
  * directly for `NS <domain>`. Parents answer delegation (referral)
- * queries from their own zone data — the child being down is irrelevant.
+ * queries from their own zone data: the child being down is irrelevant.
  * The referral returned is the closest-enclosing delegation, which is
  * exactly the chain a resolver (or an ACME validator) will follow.
  *
@@ -581,7 +585,7 @@ async function lookupDelegationAtParent (domain) {
     try {
       parentNsHosts = await resolver.resolveNs(ancestor);
     } catch (_) {
-      continue; // ancestor zone not resolvable (may itself sit behind this host) — walk up
+      continue; // ancestor zone not resolvable (may itself sit behind this host): walk up
     }
     if (!Array.isArray(parentNsHosts) || parentNsHosts.length === 0) continue;
     for (const host of parentNsHosts) {
@@ -592,9 +596,9 @@ async function lookupDelegationAtParent (domain) {
         const nsRecords = [...(response.answers || []), ...(response.authorities || [])]
           .filter(r => r.type === 2 && r.ns); // 2 = NS
         if (nsRecords.length > 0) return { ns: nsRecords.map(r => r.ns) };
-        return null; // parent answered and serves no delegation — genuinely missing
+        return null; // parent answered and serves no delegation: genuinely missing
       } catch (_) {
-        // this parent NS didn't answer — try its siblings
+        // this parent NS didn't answer: try its siblings
       }
     }
     return undefined; // parent zone found but none of its NS answered
@@ -614,8 +618,8 @@ async function lookupA (hostname) {
 
 /**
  * Send a minimal DNS SOA query over UDP/53 to <ip> and resolve true if ANY
- * datagram comes back within timeoutMs — the content is irrelevant, even a
- * SERVFAIL/REFUSED proves a listener is reachable at that address. Resolves
+ * datagram comes back within timeoutMs (the content is irrelevant: even a
+ * SERVFAIL/REFUSED proves a listener is reachable at that address). Resolves
  * false on timeout or socket error.
  */
 function probeUdp53 (ip, domain, timeoutMs = 3000) {
@@ -718,7 +722,7 @@ function defaultCoreId () {
  * run-pryv.sh + check-config.sh launchers. The Dockerfile bakes
  * `PRYV_IMAGE_TAG` from a build arg (CI sets it to the git ref name on
  * tag pushes) so a wizard run from inside the container always emits a
- * default that matches the running image — operators don't get pinned
+ * default that matches the running image: operators don't get pinned
  * to a stale literal across RC bumps. Local `docker build .` without
  * `--build-arg IMAGE_TAG=...` falls back to `dev`.
  */
@@ -733,7 +737,7 @@ function defaultImageRef () {
  * the file scans well in a text editor.
  *
  * Generated output:
- *   ── Section title ─────────────────────────────────
+ *   # ── Section title ─────────────────────────────────
  *   # one or more docstring lines
  *   key: value
  *   ...
@@ -763,8 +767,9 @@ function section (yaml, title, doc, obj) {
  * (`components/api-server/test/init-wizard-cli.test.js`).
  */
 function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite', fileEngine = 'filesystem', authUiUrl = 'https://account.example.com', hasHostedSites = false, hasLockdown = false }) {
-  // Diskless platform storage — only meaningful for single-core dnsLess in
-  // full PG mode; omitted entirely when the wizard already enabled it.
+  // Diskless platform storage: only meaningful for single-core dnsLess in
+  // full PG mode; shown on every dnsLess install whose platform data stays
+  // in rqlite, omitted when the wizard already enabled it.
   const PLATFORM_DISKLESS_BLOCK = (dnsLess && platformEngine === 'rqlite')
     ? `
 # # storages.platform — single-core dnsLess deployments in full PG mode can
@@ -781,7 +786,7 @@ function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite'
 `
     : '';
 
-  // Off-disk attachment storage — shown when the wizard left attachments on
+  // Off-disk attachment storage: shown when the wizard left attachments on
   // the local filesystem.
   const ATTACHMENTS_BLOCK = fileEngine !== 'filesystem'
     ? ''
@@ -1891,7 +1896,7 @@ async function main () {
   // Resolved before any prompt: an unknown profile name fails at once.
   const lockdownProfile = resolveLockdownProfile();
 
-  // Refuse to run without an interactive TTY — UNLESS answers are being fed
+  // Refuse to run without an interactive TTY, UNLESS answers are being fed
   // programmatically (piped/scripted). Without `-it` on docker run, stdin is
   // closed and the very first prompt EOFs; surface that with the actual fix
   // (`docker run -it …`) rather than a stack trace. --dry-run (and the
@@ -1933,11 +1938,11 @@ async function main () {
   // hostConfigDir is informational. The generated run-pryv.sh always
   // self-locates via `cd "$(dirname "$0")" && pwd`, so even if we can't
   // discover the host path here (unusual filesystem, non-docker run, etc.)
-  // the launcher still works — operators just run it from its own dir.
+  // the launcher still works: operators just run it from its own dir.
   const absConfigPath = path.join(absConfigDir, CONFIG_FILENAME);
   if (fs.existsSync(absConfigPath)) {
     // --dry-run previews over an existing install (writes nothing anyway);
-    // --force overwrites deliberately. Otherwise refuse — init never
+    // --force overwrites deliberately. Otherwise refuse: init never
     // clobbers a config silently.
     if (!OPTS.force && !OPTS.dryRun) {
       console.error(`init: ${absConfigPath} already exists.`);
@@ -1978,7 +1983,7 @@ async function main () {
   }
   console.log();
 
-  // 1. dnsLess mode — default OFF (matches canonical Pryv URL shape +
+  // 1. dnsLess mode, default OFF (matches canonical Pryv URL shape +
   // multi-core deployments). dnsLess ON is the lighter single-host mode.
   console.log('▸ DNS topology');
   let dnsLess;
@@ -2053,7 +2058,7 @@ async function main () {
   }
   console.log();
 
-  // 3. DB engine — SQLite default: lighter footprint, no extra service to
+  // 3. DB engine, SQLite default: lighter footprint, no extra service to
   // run, cleaner GDPR Art.17 erasure semantics (per-user file unlink).
   // PostgreSQL is the choice when you want a single DB to back up + one
   // schema to manage across many users.
@@ -2095,7 +2100,7 @@ async function main () {
     console.log();
   }
 
-  // 3b. Diskless options — single-core dnsLess deployments in full PG mode
+  // 3b. Diskless options: single-core dnsLess deployments in full PG mode
   // can keep ALL durable state off the local filesystem: event attachments
   // on an S3-compatible object store (or, for low volumes, inside
   // PostgreSQL itself) + platform data in PostgreSQL (no rqlite process,
@@ -2154,7 +2159,7 @@ async function main () {
   const serviceName = await askNonEmpty('  Service display name', 'My Pryv Instance', 'service.name');
   console.log();
 
-  // (data folder is no longer prompted — derived above as sibling to the
+  // (data folder is no longer prompted: derived above as sibling to the
   // config file. Both ride a single -v mount in run-pryv.sh.)
 
   // 6. Secrets
@@ -2187,8 +2192,8 @@ async function main () {
   // (`app-web-auth3` is the deprecated predecessor.)
   //
   // The reset-password page URL is derived from this base
-  // (auth.passwordResetPageURL = `${authUiUrl}/reset-password`), so
-  // there is no separate prompt for it.
+  // (auth.passwordResetPageURL = `${authUiUrl}/reset-password`): it is the
+  // default of its own confirmation prompt below.
   console.log('▸ app-web-user-account (auth UI) deployment');
   console.log('  open-pryv.io does not embed the auth UI — it is a separate React app');
   console.log('  (consent / sign-in / register / password-reset pages). The default below is');
@@ -2261,8 +2266,8 @@ async function main () {
   const consentUrl = await ask('  oauth.consentUrl (derived from auth UI)', defaultConsentUrl, 'oauth.consenturl');
 
   // trustedApps: must whitelist BOTH the operator's own publicUrl AND the
-  // auth UI origin (otherwise the /reg/access flow loaded from the auth app
-  // — whichever app-web-user-account host is configured — returns 403 because
+  // auth UI origin (otherwise the /reg/access flow loaded from the auth app,
+  // whichever app-web-user-account host is configured, returns 403 because
   // its origin isn't trusted). Compose exact `*@<origin>` entries, deduplicated
   // (origins are matched on scheme, host and port; paths never matter).
   function originOf (u) {
@@ -2445,7 +2450,7 @@ async function main () {
     // Catches the three most common reasons LE DNS-01 issuance fails on first
     // boot: (1) parent zone never delegated the domain, (2) the delegation
     // points at an IP other than this host, (3) UDP/53 isn't reachable. All
-    // results are warnings/notes only — the wizard always continues.
+    // results are warnings/notes only: the wizard always continues.
     console.log();
     console.log('  Checking dns-active DNS chain (best-effort, a few seconds)…');
 
@@ -2472,7 +2477,7 @@ async function main () {
     // UDP/53 reachability is informational, not a warning: at init time
     // master.js isn't running yet, so "no answer" is the expected/normal
     // case pre-boot. An answer here means a DNS listener is already bound at
-    // that address (your embedded server on a re-run, or — worth knowing — a
+    // that address (your embedded server on a re-run, or, worth knowing, a
     // host systemd-resolved that would conflict with the container's :53).
     if (await probeUdp53(dnsPublicIp, dnsDomain)) {
       console.log(`    ✓ A DNS listener already answers on ${dnsPublicIp}:53/udp.`);
@@ -2506,7 +2511,7 @@ async function main () {
   // operator MUST free port 53 on the host before `-p 53:53/udp -p 53:53/tcp`
   // can bind.
   // Ubuntu 24+ / Fedora / most modern Linux distros ship systemd-resolved
-  // listening on 127.0.0.53:53 by default — it doesn't conflict with
+  // listening on 127.0.0.53:53 by default: it doesn't conflict with
   // Docker's 0.0.0.0:53 directly but breaks recursive resolution on the
   // host once Docker takes 53. Same fix on every modern distro.
   if (!dnsLess) {
@@ -2528,7 +2533,7 @@ async function main () {
 
   // We surface problems but never refuse to write. An operator who hand-
   // edits the generated YAML afterwards can re-validate it with
-  // `check-config <path>` — that's exactly what that subcommand is for.
+  // `check-config <path>`: that's exactly what that subcommand is for.
   // Refusing the write would force the operator to restart the wizard
   // from scratch just to fix a typo in a single field.
   if (problems.length > 0) {
@@ -2539,7 +2544,7 @@ async function main () {
     console.log(`      pryvio/open-pryv.io check-config ${absConfigPath}`);
   }
 
-  // No "write the config?" prompt — that's the wizard's whole purpose.
+  // No "write the config?" prompt: that's the wizard's whole purpose.
   // Problems above are surfaced; operator can hand-edit afterwards or
   // re-run with the config moved aside.
 
@@ -2659,10 +2664,10 @@ async function main () {
     config.core = { id: SUBDOMAIN_CORE_ID };
   }
 
-  // platform.piiMode hashed (default since 2.0.0-rc.3) — every install gets
+  // platform.piiMode hashed (default since 2.0.0-rc.3): every install gets
   // a fresh cluster pepper. Multi-core operators sync it via the bootstrap
   // bundle (v3). Operators opting out for legacy single-region deployments
-  // can hand-edit override-config.yml after the wizard.
+  // can hand-edit the generated pryv-config.yml after the wizard.
   config.platform = {
     piiMode: 'hashed',
     piiHmacKey: genSecrets ? genSecret(32) : await askNonEmpty('  platform.piiHmacKey (base64 of 32 random bytes — pepper for HMAC pseudonymisation of PlatformDB rows; identical on every core)', undefined, 'platform.piihmackey'),
@@ -2743,9 +2748,9 @@ async function main () {
   // Emit YAML in logical sections with header dividers + per-section
   // docstrings instead of a flat alphabetised dump. The order below is
   // tuned for a top-down read: identity → topology → network/TLS →
-  // secrets → auth-UI integration → cluster → storage → (optional
-  // services). The same `config` object also serves as the structural
-  // truth for `check-config`; we're only reshaping the serialisation.
+  // secrets → auth-UI integration → cluster → storage → logs → (optional
+  // services, portal, setup, lockdown) → commented appendix. Only the
+  // serialisation is reshaped: the YAML holds the `config` object above.
   let yamlBody = '# Pryv.io configuration — generated by `pryvio/open-pryv.io init`\n';
   yamlBody += '# ' + new Date().toISOString().slice(0, 10) + '\n';
   yamlBody += '#\n# Edit freely. Re-validate any time with `./check-config.sh`.\n';
@@ -2962,9 +2967,10 @@ async function main () {
   // to a sibling `data` dir but is overridable via $PRYV_DATA_DIR.
   // Image tag is overridable via $PRYV_IMAGE.
   // Public-port surface: clients only hit the api port (HFS + previews are
-  // dispatched in-process per INSTALL.md Option C). Publish 80 only when
-  // ACME needs HTTP-01. Publish 53 (UDP and TCP: RFC 7766 makes TCP
-  // mandatory) only when the embedded DNS is on.
+  // dispatched in-process per INSTALL.md Option C). Publish 80 whenever
+  // Let's Encrypt is on (HTTP-01 needs it; it is published in the DNS-01
+  // topology too). Publish 53 (UDP and TCP: RFC 7766 makes TCP mandatory)
+  // only when the embedded DNS is on.
   const dockerPorts = [];
   if (tlsStrategy === 'letsEncrypt' || tlsStrategy === 'custom') {
     dockerPorts.push('-p 443:443');
@@ -2981,7 +2987,7 @@ async function main () {
   console.log();
   let shouldWriteRunScript = true;
   if (fs.existsSync(runScriptPath)) {
-    // run-pryv.sh exists — only ASK in this case; default no so the
+    // run-pryv.sh exists: only ASK in this case; default no so the
     // operator can keep their customised launcher. The fresh-install
     // path (no existing launcher) is unconditional. --force / --dry-run
     // skip the prompt (overwrite deliberately / preview only).
@@ -2999,7 +3005,7 @@ async function main () {
     // config/plugins/systemStreams etc.) so mounting the operator's
     // config dir to /app/config would mask it and master.js dies with
     // "Cannot find module '../config/plugins/systemStreams'". Mount to
-    // the in-container path the operator picked at init time instead;
+    // the wizard's own config directory (/app/pryv, or $PRYV_CONFIG_DIR) instead;
     // master.js's `--config` is absolute so anywhere outside /app/config
     // is fine.
     const containerConfigDir = configDir; // === absConfigDir
@@ -3177,8 +3183,8 @@ async function main () {
     for (const [name, value] of generated) console.log(`  ${name.padEnd(width)} = ${value}`);
     console.log();
   }
-  // The hint paths below quote the launcher RELATIVELY (./foo.sh) — the
-  // operator runs the wizard from inside the install dir (the same dir
+  // The hint paths below quote the launcher RELATIVELY (./foo.sh): they
+  // assume the operator runs the wizard from inside the install dir (the same dir
   // they bind-mounted to /app/pryv), so `./` resolves on their host the
   // same way `<configDir>/` resolves in-container.
   console.log('Verify the config with check-config:');

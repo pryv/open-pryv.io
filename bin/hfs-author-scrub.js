@@ -119,8 +119,12 @@ require('@pryv/boiler').init({
     const webhooksRepository = new WebhooksRepository(storageLayer.webhooks, storageLayer.events, storageLayer.accesses);
     const failures = [];
 
-    // Same steps and order as `accesses.delete` (methods/accesses.ts), minus the
-    // cascade to accesses this one created and the cache bust (restart instead).
+    // Part of what `accesses.delete` does (methods/helpers/accessDeletion.ts),
+    // in its order: the access's webhooks, the row, the alias, the index row.
+    // Not done here: the cascade to accesses this one created, the cache bust
+    // and the stop of running webhook copies (restart instead), the scrub of
+    // credential URLs, the end of an OAuth session's refresh chain. Added
+    // here: the destruction of the session the token names.
     async function revokeAccess (user, accessId, token) {
       const row = await fromCallback((cb) => storageLayer.accesses.findOne(user, { id: accessId }, null, cb));
       if (row == null) return false;

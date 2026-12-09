@@ -12,7 +12,7 @@
 // Background: PlatformDB rows in `platform.piiMode: hashed` deployments key
 // off HMAC-SHA-256(pepper, field || NUL || value). Rotating the pepper
 // changes every HMAC, so existing rows must be re-derived from cleartext
-// + rewritten under the new HMAC. The cleartext is NOT in PlatformDB —
+// + rewritten under the new HMAC. The cleartext is NOT in PlatformDB:
 // it's on each home core's per-user account storage (system-stream
 // events). The tool therefore walks the local usersRepository and
 // rebuilds the rows for users this core hosts.
@@ -23,7 +23,7 @@
 //   1. Distribute the new pepper to every core (bundle reissue or
 //      operator-sync of override-config.yml).
 //   2. Set platform.piiHmacKey to the new value on every core but do NOT
-//      restart yet — the tool needs to read the old rows.
+//      restart yet: the tool needs to read the old rows.
 //   3. Run `node bin/platform-pii-rotate.js up --old-pepper <BASE64>`
 //      on each core. The --old-pepper is the OUTGOING pepper; the new
 //      one is read from config.
@@ -162,7 +162,7 @@ const USERNAME_FIELD = 'username';
       const oldUserToken = oldHasher.hashFor(USERNAME_FIELD, user.username);
       const newUserToken = newHasher.hashFor(USERNAME_FIELD, user.username);
 
-      // user-core/* — replace the home-core mapping if the user is on
+      // user-core/*: replace the home-core mapping if the user is on
       // this core. (For users not on this core, the mapping was filtered
       // out above; in single-core mode every mapping lands here.)
       if (oldUserToken !== newUserToken) {
@@ -175,11 +175,10 @@ const USERNAME_FIELD = 'username';
       // Rotation re-hashes each value under the new pepper, so it needs the
       // CLEARTEXT source: HMAC tokens in PlatformDB cannot be re-hashed
       // (one-way). The cleartext comes from the account object, one value per
-      // field here. When a field can hold several values for one user (for
-      // instance additional verified emails held outside the primary account
-      // field), every such cleartext value must be enumerated and rotated the
-      // same way; extend this loop to walk those values when that source
-      // exists.
+      // field here. Other unique rows of the account are not walked: the
+      // additional addresses of its emails container, its aliases and its
+      // third-party sign-in bindings (`sso-<provider>`) keep their old-pepper
+      // rows.
       for (const field of uniqueFields) {
         if (field === 'username') continue;
         const value = user[field];
@@ -192,12 +191,12 @@ const USERNAME_FIELD = 'username';
         uniqueCount++;
       }
 
-      // indexed (non-unique) fields — username key changes, value stays cleartext
+      // indexed (non-unique) fields: username key changes, value stays cleartext
       for (const field of indexedFields) {
         if (uniqueFields.includes(field)) continue; // already handled above
         const value = user[field];
         if (value == null) continue;
-        if (oldUserToken === newUserToken) continue; // pepper-only-mode-changes scenario
+        if (oldUserToken === newUserToken) continue; // same token: the row stays where it is
         await platformDB.setUserIndexedField(newUserToken, field, String(value));
         await platformDB.deleteUserIndexedField(oldUserToken, field);
         indexedCount++;

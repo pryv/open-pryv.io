@@ -44,8 +44,9 @@
 //     trigger's content keeps its token there by design: `processRetryEvent`
 //     re-dispatches from that snapshot, never from the stored trigger.
 //
-// Every write passes `skipVersioning`, so the scrub does not archive the very
-// content it is removing.
+// Every update of a live record passes `skipVersioning`, and the rows below are
+// rewritten in place, so the scrub does not archive the very content it is
+// removing.
 //
 // Version rows: rewritten too. On a core running with
 // `versioning.forceKeepHistory`, a history row holds the content as it was

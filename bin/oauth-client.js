@@ -7,8 +7,9 @@
  * Refer to LICENSE file
  */
 
-// OAuth2 client CLI (curated registration mode): app-account promotion and
-// registry clients.
+// OAuth2 client CLI (curated registration mode): app-account promotion,
+// registry clients, and the operator's review of developer and
+// metadata-document clients.
 //
 // This is the only operator-CLI path for OAuth client
 // registration. The HTTP POST /oauth2/register endpoint (RFC 7591
@@ -18,12 +19,12 @@
 // (created via the regular /reg/users flow). The CLI exits 1 with a
 // clear error if the username doesn't resolve.
 //
-// Usage:
+// Usage (main commands; `--help` prints them all with their flags):
 //   node bin/oauth-client.js create <username> [--client-id <opaque-id>] [--redirect-uri <uri>]... [--scope <s>] [--name <s>] [--logo-uri <s>] [--client-uri <s>] [--application-type web|native]
 //   node bin/oauth-client.js list
 //   node bin/oauth-client.js show <clientId>
 //   node bin/oauth-client.js update <clientId> [--redirect-uri <uri>]... [--scope <s>] ...
-//   node bin/oauth-client.js revoke <clientId>
+//   node bin/oauth-client.js revoke <clientId> --yes
 //   node bin/oauth-client.js revoke-key <jkt> --yes
 //   node bin/oauth-client.js unrevoke-key <jkt> --yes
 //   node bin/oauth-client.js list-revoked-keys
@@ -216,8 +217,8 @@ async function runCreate (platform, args, persistClient, getClient) {
     if (await getClient(platform, clientId) != null) {
       throw new Error('create: client "' + clientId + '" already exists; pick another --client-id or revoke it first');
     }
-    // An id that is also a username would be re-pointed at that account the
-    // day someone runs `create <that-user>`, silently moving the client to it.
+    // An id that is also a username is that account's default client_id: the
+    // client would block `create <that-user>`, or be taken for that account's.
     if (clientId !== username && (await localUserId(clientId) != null || await hostingCoreOf(clientId) != null)) {
       throw new Error(
         'create: "' + clientId + '" is an account name on this platform; a client_id must not be one.\n' +
@@ -467,9 +468,10 @@ function printPurgeHint (clientId) {
 }
 
 /**
- * A registry row written before the https rule may carry a logo the write
- * rules now refuse (and the consent screen never shows): it is removed so
- * the row stays writable. Returns the removed URI, or null.
+ * A registry row written before the logo rules (https, no user information
+ * nor fragment) may carry a logo they now refuse (and the consent screen
+ * never shows): it is removed so the row stays writable. Returns the removed
+ * URI, or null.
  */
 function dropUnservableLogo (row) {
   if (row.kind !== 'registry' || row.logoUri == null) return null;
@@ -522,7 +524,7 @@ async function runShow (platform, args, getClient, computeThumbprint) {
     console.error('NOT FOUND: ' + clientId);
     await exitOnceWritten(2);
   }
-  // Never print full key material for the inline JWK Set — replace it with a
+  // Never print full key material for the inline JWK Set: replace it with a
   // per-key RFC 7638 thumbprint summary (kid, if any). The public coordinates
   // are not secret, but an operator wants a stable fingerprint to compare
   // against, not raw curve points.
@@ -736,10 +738,12 @@ function safeThumbprint (computeThumbprint, jwk) {
   }
 }
 
-// One line per client: `<clientId>  <kind>  <status>  <subjectType|->`, so
-// `list | grep public` is the audit of the public registry clients. A
-// metadata-document client adds `metadata-document <url>`. `--origin
-// metadata-document` lists those only, `--host <h>` those of one host.
+// One line per client: `<clientId>  <kind>  <status>  <subjectType|->
+// <origin>  <validation level>`, so `list | grep public` is the audit of the
+// public registry clients. A developer's client adds `owner:<userId>` to its
+// origin; a metadata-document client shows `[provisional ]metadata-document
+// <url>` in its place. `--origin metadata-document` lists those only,
+// `--host <h>` those of one host.
 async function runList (platform, getClient, args = { flags: {}, flagsScalar: {}, positional: [] }) {
   const origin = args.flagsScalar?.origin;
   const host = args.flagsScalar?.host;
@@ -1491,7 +1495,7 @@ async function runRevoke (platform, args, removeClient) {
 // --- Operator revoke-by-DPoP-key (RFC 9449 sender-constrained tokens) --- //
 //
 // Revokes a specific key thumbprint (jkt), not a whole client: use it to kill a
-// single leaked device/session key. Presence (blocklist) semantics — every
+// single leaked device/session key. Presence (blocklist) semantics: every
 // token bound to the key dies regardless of when it was minted, and the key can
 // neither mint nor rotate new tokens.
 
@@ -1629,8 +1633,8 @@ async function initPlatform () {
   const config = await getConfig();
   const storages = require('storages');
   await storages.init(config);
-  // Use the raw PlatformDB directly (same pattern as /reg/access); the
-  // Platform.ts wrapper exposes only a curated subset of methods.
+  // Use the raw PlatformDB directly: the Platform.ts wrapper exposes only a
+  // curated subset of methods.
   return storages.platformDB;
 }
 
@@ -1787,8 +1791,8 @@ async function hostingCoreOf (username) {
 }
 
 function parseArgs (argv) {
-  // Declared here, not at module level: parseArgs runs from the async block
-  // at the top of the file, before module-level constants are initialized.
+  // The repeatable flags: each value is appended to `flags[name]`; any other
+  // flag with a value goes to `flagsScalar`, and a bare flag is `true` there.
   const MULTI_FLAGS = ['redirect-uri', 'scope', 'grant-type', 'cmc-offer', 'audience', 'contact', 'extra', 'launch-type', 'allow-feature', 'signing-alg',
     'region', 'localized-name', 'localized-description'];
   const result = { command: null, positional: [], flags: {}, flagsScalar: {} };
@@ -1802,7 +1806,6 @@ function parseArgs (argv) {
       if (val === true) {
         result.flagsScalar[key] = true;
       } else {
-        // Multi-valued flags: --redirect-uri, --scope, --grant-type, --cmc-offer
         if (MULTI_FLAGS.includes(key)) {
           if (!result.flags[key]) result.flags[key] = [];
           result.flags[key].push(val);

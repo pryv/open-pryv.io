@@ -16,7 +16,7 @@
 // the account.
 //
 // What it does. For each local account, for each former username it holds
-// (the `r-` aliases of accesses never hold series), it checks whether that
+// (minted aliases, `r-` or `a-` plus 8 characters, never hold series), it checks whether that
 // namespace holds series and moves them into the namespace of the current
 // username, merged (on a clash, the point already under the current username
 // is kept; with InfluxDB, the moved one), then removes the former namespace:

@@ -8,7 +8,7 @@
  */
 
 // CLI for managing persistent DNS records directly in PlatformDB (rqlite).
-// Works whether the master process is running or not — the running DnsServer
+// Works whether the master process is running or not: the running DnsServer
 // picks up changes on its next periodic refresh (default 30 s). Each write or
 // removal leaves a record in this core's platform trail (`admin.cli.dnsRecords.*`);
 // run it as the server's OS user, or a write is refused before it is done.

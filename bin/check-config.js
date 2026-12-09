@@ -6,8 +6,9 @@
  * Refer to LICENSE file
  */
 
-// Validates a configuration against the same REQUIRED / REQUIRED_WHEN rules
-// master.js enforces at boot, without actually booting, reading the files boot
+// Validates a configuration against most of the rules the boot validation
+// (config/plugins/config-validation.js, run by master.js) enforces, and a few
+// stricter ones of its own, without actually booting, reading the files boot
 // reads in the order boot reads them.
 //
 // Usage:
@@ -204,7 +205,9 @@ function isMissingOrSentinel (v) {
 const problems = [];
 const warnings = [];
 
-// Node runtime floor (engines.node is advisory only; master.js warns at boot).
+// Node runtime floor (engines.node is advisory only; master.js only warns at
+// boot, this script reports a problem). The Node checked is the one running
+// this script.
 const [nodeMajor, nodeMinor, nodePatch] = process.versions.node.split('.').map(Number);
 if (nodeMajor < 24 || (nodeMajor === 24 && (nodeMinor < 22 || (nodeMinor === 22 && nodePatch < 3)))) {
   problems.push(`Node.js ${process.version} is below 24.22.3 (security fixes of 2026-11-10): upgrade Node and run \`npm rebuild\`, see INSTALL.md "Node major bumps"`);
@@ -265,7 +268,7 @@ checkStateKey('cluster.peerKey', false, '');
   for (const p of peerAuthConfigProblems((k) => get(k.replace(/:/g, '.')))) problems.push(p.message);
 }
 
-// auth.trustedApps — required at boot, every entry must parse (same parser as
+// auth.trustedApps: required at boot, every entry must parse (same parser as
 // the server).
 {
   const { parseTrustedApps } = require('../components/business/src/auth/trustedApps.ts');
@@ -277,7 +280,7 @@ checkStateKey('cluster.peerKey', false, '');
   }
 }
 
-// access.returnOrigins — optional; when set, a string whose every entry parses
+// access.returnOrigins: optional; when set, a string whose every entry parses
 // (same parser and rule as the server's boot check).
 {
   const { parseTrustedApps } = require('../components/business/src/auth/trustedApps.ts');
@@ -394,7 +397,7 @@ if (get('account.emailVerification.requireAtRegistration') === true) {
   }
 }
 
-// letsEncrypt.atRestKey — required when letsEncrypt.enabled is true
+// letsEncrypt.atRestKey: required when letsEncrypt.enabled is true
 // (letsEncrypt.email is optional: the ACME account then has no contact)
 if (get('letsEncrypt.enabled') === true) {
   const key = get('letsEncrypt.atRestKey');
@@ -412,7 +415,7 @@ if (get('letsEncrypt.enabled') === true && typeof leEmail === 'string' && leEmai
   problems.push('letsEncrypt.email holds a placeholder: set a real address or remove the key');
 }
 
-// sso.* — third-party sign-in (OIDC relying party). Mirrors checkSsoConfig +
+// sso.*: third-party sign-in (OIDC relying party). Mirrors checkSsoConfig +
 // the sso.landingPageURL REQUIRED_WHEN in config/plugins/config-validation.js.
 if (get('sso.enabled') === true) {
   if (get('dns.active') === true) {
@@ -532,7 +535,7 @@ try {
   }
 }
 
-// storages.platform.engine — rqlite (default, multi-core capable) or
+// storages.platform.engine: rqlite (default, multi-core capable) or
 // postgresql (single-core dnsLess diskless shape; mirrors
 // checkPlatformEngineTopology in config/plugins/config-validation.js)
 {
@@ -610,9 +613,6 @@ try {
   const report = describeAdminConfig(configReader);
   for (const p of report.problems) problems.push(p.message);
   for (const w of report.warnings) warnings.push(w);
-  // dnsLess: every hosted site is served on the API's origin, the portal's
-  // too, so a script of another site can read the administrator session the
-  // portal keeps in that origin's sessionStorage.
   // A clear-text portal origin is accepted for administrator sessions:
   // fine on a loopback address (development), worth a word anywhere else.
   const isLoopback = (h) => h === 'localhost' || h.endsWith('.localhost') || h === '[::1]' || /^127\./.test(h);
@@ -622,6 +622,9 @@ try {
   for (const u of clearText) {
     warnings.push(`the portal origin ${new URL(u).origin} (portal.url or portal.cors.allowedOrigins) uses http: administrator sessions opened from it travel in clear. Serve that portal over https.`);
   }
+  // dnsLess: every hosted site is served on the API's origin, the portal's
+  // too, so a script of another site can read the administrator session the
+  // portal keeps in that origin's sessionStorage.
   const portalSite = report.value.portal.site;
   if (portalSite != null && configReader.get('dnsLess:isActive') === true) {
     const { hostedSiteNames } = require('../components/business/src/hostedSites.ts');
@@ -670,7 +673,7 @@ try {
   warnings.push(`adapterRoutes could not be checked here (${err.message}); master.js still checks it at boot.`);
 }
 
-// access.defaultAuthUrl — not required at boot (master.js starts fine
+// access.defaultAuthUrl: not required at boot (master.js starts fine
 // without it) but the /reg/access flow silently returns `authUrl: null`,
 // which leaves every SDK unable to open the auth popup. Surface as a
 // warning so hand-written configs that forgot this key are caught here
@@ -679,7 +682,7 @@ if (isMissingOrSentinel(get('access.defaultAuthUrl'))) {
   warnings.push('access.defaultAuthUrl missing or unset — /reg/access responses will carry authUrl=null, breaking SDK sign-in flows. Set this to the URL of your app-web-user-account deployment (e.g. https://account.pryv.me/auth).');
 }
 
-// service.account — the account app root, served in service info. Without it
+// service.account: the account app root, served in service info. Without it
 // the sign-in button's "Manage my account" link has to guess the address from
 // the auth page URL.
 if (!isMissingOrSentinel(get('access.defaultAuthUrl')) && isMissingOrSentinel(get('service.account'))) {
@@ -703,7 +706,8 @@ if (!isMissingOrSentinel(get('access.defaultAuthUrl')) && isMissingOrSentinel(ge
 
 // oauth.issuer host: on a platform with the embedded DNS, a name this core
 // answers and holds a certificate for. Same function as the boot warning; an
-// issuer that can never work (not a URL, a label routed elsewhere) is a problem.
+// issuer that can never work (not a URL, a label routed elsewhere) is a problem
+// here, though the boot only warns about it.
 {
   const { issuerHostReport } = require('../components/oauth2/src/issuerHostCheck.ts');
   const report = issuerHostReport(configReader);
