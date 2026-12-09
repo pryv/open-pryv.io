@@ -15,11 +15,25 @@ on:
 
 jobs:
   # PostgreSQL is the default baseStorage engine; SQLite is the
-  # alternative. CI runs the PG matrix sequentially.
+  # alternative. CI runs the PG matrix sequentially, split over parallel
+  # jobs (shards): run in one job, it took close to 40 minutes, three
+  # quarters of it in api-server. scripts/ci-test-shard holds the shard
+  # plan: shard 1 runs every component but api-server plus the extra
+  # audit / SQLite suites below, shards 2 to 4 each run a third of
+  # api-server's test files (about 10 minutes of tests per shard). Each
+  # shard checks first that the shards together run every component
+  # `just test all` runs and every api-server test file exactly once, and
+  # fails when the number of jobs below differs from the plan. `needs:
+  # test-postgres` waits for every shard to pass.
   test-postgres:
     runs-on: ubuntu-22.04
-    # The sequential matrix takes close to 40 minutes on a hosted runner.
-    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    # About 10 minutes of tests per shard plus 2 of setup; the margin
+    # absorbs slow runners.
+    timeout-minutes: 30
     # The lib-js conformance suite proxies lib-js over HTTPS on l.backloop.dev,
     # and `scripts/backloop-ca-warm` provisions the certificate the proxy serves
     # so Node's fetch will trust it. backloop.dev is no longer an open service,
@@ -53,7 +67,7 @@ jobs:
         with:
           fetch-depth: 0
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         # Node is pinned in every job to the version of the Docker base image
         # (node:24-trixie-slim digest in the Dockerfile). Node 24.19.0 to 24.21.x abort
         # the process when better-sqlite3 statements are garbage-collected
@@ -100,8 +114,14 @@ jobs:
         # are three real coverage gaps; sequential exercises them.
         # Parallel mode is a local-dev productivity tool
         # (`just test-parallel all`), not the matrix-of-record.
-        run: just clean-test-data && just test all
+        # Sharding keeps each job sequential: every shard runs `just test`
+        # on its own runner, PostgreSQL service and rqlited.
+        # The shard comes from the job's index (0-based) in the matrix, so
+        # every shard of the plan runs exactly once whatever the labels say.
+        run: just clean-test-data && just test-ci-shard "$((JOB_INDEX + 1))/$JOB_TOTAL"
         env:
+          JOB_INDEX: ${{ strategy.job-index }}
+          JOB_TOTAL: ${{ strategy.job-total }}
           # PGPASSWORD lets the `dropdb` calls inside `just clean-test-data`
           # authenticate cleanly. Without it, dropdb's stdin-password fallback
           # has been observed to silently block the whole step on CI runners
@@ -113,6 +133,9 @@ jobs:
           storages__engines__postgresql__password: pryv
           storages__engines__postgresql__database: pryv-node-test
       - name: Run the audit suite on the PostgreSQL AUDIT engine
+        # This step and the next two run on shard 1 only (the shard without
+        # api-server, see scripts/ci-test-shard).
+        if: strategy.job-index == 0
         # storages.audit.engine defaults to sqlite INDEPENDENTLY of the
         # baseStorage engine, so the step above — PostgreSQL in every other
         # respect — still exercises the SQLite audit code. Nothing ran the
@@ -131,6 +154,7 @@ jobs:
       - name: Run the audit suite on a SQLite base with the PostgreSQL AUDIT engine
         # The one pairing where the audit records are in PostgreSQL and the
         # users index is not.
+        if: strategy.job-index == 0
         run: just clean-test-data && just test-sqlite-pg-audit audit
         env:
           PGPASSWORD: pryv
@@ -140,6 +164,7 @@ jobs:
           storages__engines__postgresql__password: pryv
           storages__engines__postgresql__database: pryv-node-test
       - name: Run the SQLite engine suite
+        if: strategy.job-index == 0
         # The step above runs with STORAGE_ENGINE=postgresql, and the component
         # runner skips a primary storage engine that does not match it, so
         # nothing in this workflow was executing storages/engines/sqlite/test at
@@ -164,7 +189,7 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.22.3'
           package-manager-cache: false
@@ -212,7 +237,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.22.3'
           package-manager-cache: false
@@ -236,7 +261,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.22.3'
           package-manager-cache: false
@@ -255,7 +280,7 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.22.3'
           package-manager-cache: false
@@ -275,14 +300,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Generate CycloneDX SBOM (source)
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: .
           format: cyclonedx-json
           output-file: sbom.cyclonedx.json
           artifact-name: sbom-source.cyclonedx.json
       - name: Scan SBOM with Grype (fail on critical)
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           sbom: sbom.cyclonedx.json
           fail-build: true
@@ -386,7 +411,7 @@ jobs:
       # The report step's warning annotation ("level 'high' or higher") is
       # expected: the base carries unfixed highs, and only the gate decides.
       - name: Image scan report (full table)
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           image: open-pryv-verify:candidate
           fail-build: false
@@ -394,7 +419,7 @@ jobs:
           output-format: table
           output-file: grype-image.txt
       - name: Image scan gate (fail on a fixable critical)
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           image: open-pryv-verify:candidate
           config: .grype-image.yaml
@@ -463,7 +488,7 @@ jobs:
       # Same image scan as the release build, so a base or rqlite bump can be
       # checked before a tag (the report's warning annotation is expected).
       - name: Image scan report (full table)
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           image: open-pryv-check:candidate
           fail-build: false
@@ -471,7 +496,7 @@ jobs:
           output-format: table
           output-file: grype-image.txt
       - name: Image scan gate (fail on a fixable critical)
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           image: open-pryv-check:candidate
           config: .grype-image.yaml
@@ -612,7 +637,7 @@ jobs:
       # the manifest list for the runner's architecture (amd64); the npm tree
       # is the same on both.
       - name: Generate image SBOM (CycloneDX)
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: pryvio/open-pryv.io@${{ steps.manifest.outputs.digest }}
           format: cyclonedx-json

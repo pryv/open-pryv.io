@@ -1,0 +1,162 @@
+#!/usr/bin/env node
+
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+
+/**
+ * One shard of the sequential PostgreSQL test matrix, as the CI `test-postgres`
+ * job runs it (one matrix job per shard). Before running, it checks that the
+ * shards together run every component `just test all` runs, and every test
+ * file of a split component exactly once, so a new component or test file
+ * cannot be left out of CI.
+ *
+ * Usage:
+ *   scripts/ci-test-shard <k>/<n>   run shard k of n (1-based); n must be the
+ *                                   number of shards of the plan below
+ *   scripts/ci-test-shard --check   only check the plan, print it, run nothing
+ *
+ * The plan: shard 1 runs every component except the split ones (and the
+ * workflow runs its extra audit / SQLite suites on that shard only); each next
+ * shard runs one slice of a split component's test files (MOCHA_SHARD, see
+ * .mocharc.js). Change SPLIT to rebalance, then set the workflow matrix to the
+ * new number of shards.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const childProcess = require('child_process');
+
+// Components whose test files are spread over several shards: name -> slices.
+const SPLIT = { 'api-server': 3 };
+
+const root = path.resolve(__dirname, '..');
+const splitNames = Object.keys(SPLIT);
+
+const shards = [
+  {
+    label: `every component except ${splitNames.join(', ')}`,
+    component: 'all',
+    env: { COMPONENT_EXCLUDE: splitNames.join(',') }
+  }
+];
+for (const [component, total] of Object.entries(SPLIT)) {
+  for (let k = 1; k <= total; k++) {
+    shards.push({
+      label: `${component}, test files ${k}/${total}`,
+      component,
+      env: { MOCHA_SHARD: `${k}/${total}` }
+    });
+  }
+}
+
+const arg = process.argv[2];
+if (arg == null) fail('usage: scripts/ci-test-shard <k>/<n> | --check');
+
+check();
+
+if (arg === '--check') {
+  shards.forEach((s, i) => console.log(`shard ${i + 1}/${shards.length}: ${s.label}`));
+  process.exit(0);
+}
+
+const m = /^(\d+)\/(\d+)$/.exec(arg);
+if (m == null) fail(`expected <k>/<n>, got "${arg}"`);
+const index = parseInt(m[1], 10);
+const total = parseInt(m[2], 10);
+if (total !== shards.length) {
+  fail(`the CI matrix has ${total} shard jobs but the shard plan has ${shards.length}: ` +
+    'set the test-postgres matrix in .github/workflows/ci.yml to the plan (or SPLIT here to the matrix)');
+}
+if (index < 1 || index > total) fail(`shard ${index} is not in 1..${total}`);
+
+const shard = shards[index - 1];
+console.log(`shard ${index}/${total}: ${shard.label}`);
+const res = childProcess.spawnSync('just', ['test', shard.component], {
+  cwd: root,
+  stdio: 'inherit',
+  // Clear both variables, then set the ones this shard uses.
+  env: { ...process.env, COMPONENT_EXCLUDE: '', MOCHA_SHARD: '', ...shard.env }
+});
+if (res.error) fail(res.error.message);
+process.exit(res.status == null ? 1 : res.status);
+
+/**
+ * Every component of a full PostgreSQL run is in exactly one shard, and the
+ * slices of each split component cover its test files exactly once.
+ */
+function check () {
+  const listed = childProcess.spawnSync(path.join(root, 'scripts/components-run'), ['--list'], {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...process.env, STORAGE_ENGINE: 'postgresql' }
+  });
+  if (listed.status !== 0) fail(`components-run --list failed: ${listed.stderr}`);
+  const components = listed.stdout.split('\n').filter((s) => s !== '');
+  if (components.length === 0) fail('components-run --list returned no component');
+
+  for (const name of splitNames) {
+    if (!components.includes(name)) fail(`split component "${name}" is not run by \`just test all\``);
+    const dir = componentDir(name);
+    const all = specFiles(dir, '');
+    if (all.length === 0) fail(`no test files found for split component "${name}"`);
+    const seen = new Map();
+    for (let k = 1; k <= SPLIT[name]; k++) {
+      const slice = specFiles(dir, `${k}/${SPLIT[name]}`);
+      if (slice.length === 0) fail(`slice ${k}/${SPLIT[name]} of "${name}" has no test file`);
+      for (const file of slice) seen.set(file, (seen.get(file) || 0) + 1);
+    }
+    const missing = all.filter((f) => !seen.has(f));
+    const twice = [...seen].filter(([, n]) => n > 1).map(([f]) => f);
+    const extra = [...seen.keys()].filter((f) => !all.includes(f));
+    if (missing.length + twice.length + extra.length > 0) {
+      fail(`the slices of "${name}" do not cover its ${all.length} test files exactly once ` +
+        `(missing: ${missing.join(', ') || 'none'}; more than once: ${twice.join(', ') || 'none'}; ` +
+        `unknown: ${extra.join(', ') || 'none'})`);
+    }
+  }
+  // Every other component is run by shard 1 (COMPONENT=all minus the split
+  // ones), so each component of the list is in exactly one shard.
+}
+
+/**
+ * Directory of a component as named by components-run.
+ * @param {string} name
+ * @returns {string}
+ */
+function componentDir (name) {
+  if (name === 'storages') return path.join(root, 'storages');
+  if (name.startsWith('storages:')) return path.join(root, 'storages/engines', name.slice('storages:'.length));
+  return path.join(root, 'components', name);
+}
+
+/**
+ * The test files mocha runs in a component directory for a MOCHA_SHARD value
+ * ('' for all of them), read from the component's own mocha config.
+ * @param {string} dir
+ * @param {string} shardValue
+ * @returns {string[]}
+ */
+function specFiles (dir, shardValue) {
+  const rc = ['.mocharc.cjs', '.mocharc.js'].map((f) => path.join(dir, f)).find((f) => fs.existsSync(f));
+  if (rc == null) fail(`no .mocharc.cjs or .mocharc.js in ${dir}`);
+  const script = 'const glob = require("glob");' +
+    `const spec = [].concat(require(${JSON.stringify(rc)}).spec);` +
+    'const files = [...new Set(spec.flatMap((p) => glob.sync(p)))].sort();' +
+    'process.stdout.write(JSON.stringify(files));';
+  const res = childProcess.spawnSync(process.execPath, ['-e', script], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { ...process.env, MOCHA_SHARD: shardValue, MOCHA_PARALLEL: '', MOCHA_NON_PARALLEL: '' }
+  });
+  if (res.status !== 0) fail(`reading the mocha config of ${dir} failed: ${res.stderr}`);
+  return JSON.parse(res.stdout);
+}
+
+function fail (message) {
+  console.error(`ci-test-shard: ${message}`);
+  process.exit(1);
+}
