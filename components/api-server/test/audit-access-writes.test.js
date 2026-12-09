@@ -229,6 +229,19 @@ describe('[ASDW] audit records of the accesses the server writes', function () {
     assertRecord(found[0], 'accesses.deleted', session.id, { source: 'oauth2', accessType: 'app', kind: 'oauth-session', cause: 'client-revocation' });
   });
 
+  it('[ASDWR] a recorded deletion is recorded whether or not its caller asks what became of the record', async function () {
+    const { deleteAccessChainRecorded } = require('api-server/src/methods/helpers/accessWriteAudit.ts');
+    const write = { source: 'oauth2', cause: 'client-revocation' };
+    const bare = await appAccess();
+    let found = await added(() => deleteAccessChainRecorded(who(), { id: bare.id }, write));
+    assert.deepStrictEqual(found.map((e) => e.content.record.accessId), [bare.id], 'without onRecorded');
+    const told = await appAccess();
+    const statuses = [];
+    found = await added(() => deleteAccessChainRecorded(who(), { id: told.id }, write, (status) => statuses.push(status)));
+    assert.deepStrictEqual(found.map((e) => e.content.record.accessId), [told.id], 'with onRecorded');
+    assert.deepStrictEqual(statuses, ['written']);
+  });
+
   it('[ASDW9] signing in and out, and the owner\'s own calls, add no server record', async function () {
     const found = await added(async () => {
       const created = await coreRequest.post('/' + username + '/accesses').set('Authorization', personalToken)

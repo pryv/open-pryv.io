@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Operator command: revoke one access of an account
+
+- **`node bin/admin.js accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run]`** deletes one
+  access of an account of this core without the owner's token, as `accesses.delete` deletes it: the accesses it
+  created go with it (listed), its webhooks, its alias and its breach-scope index row follow, and it is recorded in
+  the account's audit trail (`accesses.deleted`, source `operator-cli`, cause `operator-revoked`) and in the core's
+  platform trail (`admin.cli.access.revoked`: account id, access ids and type, never a token nor a name). Personal
+  accesses (sign-in sessions), platform accesses of the managed store (`managed-storage root delete`),
+  account-delegation accesses and consent relationship accesses (whose counterparty `accesses.delete` tells) are
+  refused, and so is a composite id `<id>:<serial>` that is not the current version. `--unused-since` refuses when
+  the access, or one going with it, was used after `<when>` or was never used and created after it (a date, an ISO
+  8601 date-time with its zone, or `30d` ago; a date-time without a zone is refused); it is refused where
+  `accessTracking.isActive` is not true. Last use counts the API calls made while access tracking is on:
+  high-frequency series reads and writes and image previews are not counted. `--dry-run` prints what would be
+  revoked, what each access is for (consent role, delegation kind, OAuth grant or session) and whether it would be
+  recorded, and writes nothing. The output says whether the account's audit trail holds the record (a record that
+  could not be written exits 1) and whether a running core on this host was told; when none was, it may accept the
+  deleted token until its access cache expires (`caching.accessMaxAgeSeconds`, 60 s by default, at most 300). A
+  deletion that fails after the access is gone is still recorded in the platform trail (`partial: 'true'`) and exits
+  1; an access deleted that was not in the plan is printed and recorded (`unplanned`). Options of other commands are
+  refused (exit 2). Tests `[ADAR1]` to `[ADAR10]`.
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:
