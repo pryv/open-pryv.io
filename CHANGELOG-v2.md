@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Custom datastores: `getStreamed` optional when `get` exists
+
+- A custom datastore implementing `events.get` but not `events.getStreamed` can now be read by `events.get` (it
+  answered `unsupported-operation` before, as `events.get` reads stores through `getStreamed`): the core calls the
+  store's `get` with the same query and options (`skip`, `limit`, `sortAscending`) and streams its events, sorted
+  by `time` in the requested direction (events of equal time keep the order `get` gave), so they merge by time
+  with the events of the other stores of the call. Implement `getStreamed` for large result sets, which `get`
+  holds in memory. Likewise a store implementing only `getStreamed` is read whole where the core needs an array
+  (for example the check of `streams.delete` for events in the deleted streams). Tests `[GSFB1]` to `[GSFB6]`, `[GSFE1]` to `[GSFE4]`.
+
 ### events.get across several stores: one list sorted by time
 
 - **Behaviour change for reads over several stores.** `events.get` over several stores (for example

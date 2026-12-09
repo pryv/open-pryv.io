@@ -20,9 +20,15 @@ const eventsUtils = require('./helpers/eventsUtils.ts');
 const eventsQueryUtils = require('./helpers/eventsQueryUtils.ts');
 
 const errorFactory = require('errors').factory;
+const { ErrorIds } = require('errors');
 const { getConditionsSupportError } = require('../../../storages/shared/contentQueryConditions.ts');
 const integrity = require('business/src/integrity/index.ts').default;
-const { SystemAccessId } = require('@pryv/datastore').defaults;
+const datastoreSDK = require('@pryv/datastore');
+const { SystemAccessId } = datastoreSDK.defaults;
+// The SDK's base events object: a store method still equal to its method is
+// one the store does not implement (the SDK default answers
+// `unsupported-operation`).
+const sdkUserEventsBase = Object.getPrototypeOf(datastoreSDK.createUserEvents({}));
 
 const { Readable } = require('stream');
 
@@ -158,7 +164,7 @@ class MallUserEvents implements MallEvents {
       try {
         const query = eventsQueryUtils.getStoreQueryFromParams(params);
         const options = eventsQueryUtils.getStoreOptionsFromParams(params);
-        const events = await eventsStore.get(userId, query, options);
+        const events = await readStoreEvents(eventsStore, userId, query, options);
         for (const event of events) {
           res.push(eventsUtils.convertEventFromStore(storeId, event));
         }
@@ -185,7 +191,7 @@ class MallUserEvents implements MallEvents {
       const query = eventsQueryUtils.getStoreQueryFromParams(params);
       const options = eventsQueryUtils.getStoreOptionsFromParams(params);
 
-      const eventsStreamFromDB = await eventsStore.getStreamed(userId, query, options);
+      const eventsStreamFromDB = await readStoreEventsStreamed(eventsStore, userId, query, options);
       // pipeThrough, not pipe: the store's stream may own a pooled DB client, and
       // an aborted response has to reach it through every wrap on the way out.
       return pipeThrough(eventsStreamFromDB, new eventsUtils.ConvertEventFromStoreStream(storeId));
@@ -575,6 +581,85 @@ function toStoreEvent (storeId: string, newEventData: Partial<EventLike>): Event
     storeEvent.streamIds = storeStreamIds;
   }
   return storeEvent;
+}
+
+type StoreReadOptions = { sortAscending?: boolean };
+type StoreReadMethod = 'get' | 'getStreamed';
+
+/**
+ * The store's events for `query`, as `get` returns them. A store that does not
+ * implement `get` but implements `getStreamed` is read with `getStreamed`.
+ */
+async function readStoreEvents (eventsStore: EventsStore, userId: string, query: unknown, options: StoreReadOptions): Promise<unknown[]> {
+  return await readWithFallback(eventsStore, 'get', 'getStreamed',
+    async () => await eventsStore.get(userId, query, options),
+    async () => await collect(await eventsStore.getStreamed(userId, query, options)));
+}
+
+/**
+ * The store's events for `query` as a stream, as `getStreamed` returns them.
+ * A store that does not implement `getStreamed` but implements `get` is read
+ * with `get`, its events then sorted by time in the requested direction (as
+ * `getStreamed` must return them: `events.get` merges the streams of several
+ * stores by time). The sort is stable: events of equal time keep the order
+ * `get` gave. `skip` and `limit` reach `get` as they reach `getStreamed`.
+ */
+async function readStoreEventsStreamed (eventsStore: EventsStore, userId: string, query: unknown, options: StoreReadOptions): Promise<ReadableType> {
+  return await readWithFallback(eventsStore, 'getStreamed', 'get',
+    async () => await eventsStore.getStreamed(userId, query, options),
+    async () => {
+      const events = await collect(await eventsStore.get(userId, query, options));
+      return Readable.from(sortByTime(events, options?.sortAscending ? 1 : -1));
+    });
+}
+
+/**
+ * Reads with `primary`, or with `fallback` when the store does not implement
+ * `primary` and implements `fallback`. Not implemented means: the method is the
+ * SDK default of the core's copy of `@pryv/datastore` (checked without calling
+ * it), or, for a store built with another copy (whose defaults are other
+ * functions), it answered `unsupported-operation`. When the fallback answers
+ * `unsupported-operation` too, the primary's error is the one thrown.
+ */
+async function readWithFallback<T> (eventsStore: EventsStore, primary: StoreReadMethod, fallback: StoreReadMethod, readPrimary: () => Promise<T>, readFallback: () => Promise<T>): Promise<T> {
+  const fallbackImplemented = !isSdkDefault(eventsStore, fallback);
+  if (isSdkDefault(eventsStore, primary) && fallbackImplemented) return await readFallback();
+  try {
+    return await readPrimary();
+  } catch (err) {
+    if (!fallbackImplemented || !isUnsupportedOperation(err)) throw err;
+    try {
+      return await readFallback();
+    } catch (fallbackErr) {
+      throw isUnsupportedOperation(fallbackErr) ? err : fallbackErr;
+    }
+  }
+}
+
+function isSdkDefault (eventsStore: EventsStore, method: StoreReadMethod): boolean {
+  return typeof eventsStore?.[method] !== 'function' || eventsStore[method] === sdkUserEventsBase[method];
+}
+
+function isUnsupportedOperation (err: unknown): boolean {
+  return err != null && (err as { id?: unknown }).id === ErrorIds.UnsupportedOperation;
+}
+
+/** An array of the items of an array, an iterable or an async iterable (a stream). */
+async function collect (items: Iterable<unknown> | AsyncIterable<unknown>): Promise<unknown[]> {
+  if (Array.isArray(items)) return items.slice();
+  const res: unknown[] = [];
+  for await (const item of items) res.push(item);
+  return res;
+}
+
+/** Sorts `events` in place by numeric `time`, `sortDir` 1 ascending, -1 descending (stable). */
+function sortByTime (events: unknown[], sortDir: 1 | -1): unknown[] {
+  const time = (event: unknown) => Number((event as { time?: unknown })?.time);
+  return events.sort((a, b) => {
+    const diff = time(a) - time(b);
+    // A missing or non-numeric time is left in place (the merge refuses it).
+    return Number.isNaN(diff) ? 0 : sortDir * diff;
+  });
 }
 
 export default MallUserEvents;

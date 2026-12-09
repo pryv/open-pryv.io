@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### mall: a store read with the method it implements
+
+- `MallUserEvents.getStreamedWithParamsByStore` (used by `events.get`, `generateStreamsWithParamsByStore`,
+  `updateStreamedMany` and `streams.delete`) reads a store through the new `readStoreEventsStreamed`: the store's
+  `getStreamed`, or, when the store does not implement it, `Readable.from` the events of its `get` (same query and
+  options, so `skip` and `limit` reach the store as before) sorted by numeric `time` in the requested direction with
+  a stable sort (`mergeSortedStreams` needs each source sorted). `getWithParamsByStore` does the reverse through
+  `readStoreEvents` (a `getStreamed`-only store, such as the audit store, collected into an array). "Not
+  implemented" is decided by `readWithFallback`: the method is the base method of the core's copy of
+  `@pryv/datastore` (`Object.getPrototypeOf(createUserEvents({}))`, checked without calling it), or, for a store
+  built with another copy (other base functions), its call answers `unsupported-operation`, then the other method is
+  tried; when that one answers `unsupported-operation` too, the first error is the one thrown. Other errors are never
+  replaced. Tests `[GSFB1]` to `[GSFB6]` (`components/mall/test/store-read-fallback.test.js`), `[GSFE1]` to `[GSFE4]`
+  (`components/api-server/test/events.get-store-get-only.test.js`, the `dummy` test store with `getStreamed` removed).
+  `AGENTS.md` updated.
+
 ### events.get: merge of several stores
 
 - `eventsGetUtils.findEventsFromStore`: when a call reads several stores (the account and local
