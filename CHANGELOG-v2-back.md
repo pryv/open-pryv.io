@@ -18,6 +18,16 @@
   (`components/api-server/test/events.get-store-get-only.test.js`, the `dummy` test store with `getStreamed` removed).
   `AGENTS.md` updated.
 
+### HFS server start and the spawned test servers
+
+- The HFS server's `start()` rejects when it cannot listen (e.g. `EADDRINUSE`); the failure was an
+  unhandled `'error'` event that ended the process without reaching the caller.
+- Test servers spawned by `test-helpers` (`TestServerContext`): a port probed free can be taken
+  before the child binds it, so a spawn that fails with `EADDRINUSE` is retried once on another
+  port; a call to a child that exits is rejected instead of waiting for the test timeout; the
+  hfs-server tests wait for `server.stop()` before spawning the next server (a CI flake in
+  `[SD34]` / `[GU3M]`).
+
 ### events.get: merge of several stores
 
 - `eventsGetUtils.findEventsFromStore`: when a call reads several stores (the account and local
@@ -73,6 +83,16 @@
   characters); every test that cut a cuid from its start uses it (api-server, hfs-server, platform
   conformance, SQLite engine tests).
 
+### Tests: doc comments of the test support files, and what reading them found
+
+- Doc comments of `components/tracing` and of the test support files (helpers, hooks, fake servers,
+  cluster workers, shims) read against the code and fixed; comments only.
+- The response validator now checks the integrity of event deletions (a misspelt property name
+  skipped it), truncates long body-mismatch messages as intended, and prints both objects on an
+  account event type mismatch.
+- The hfs-server test context waits for its spawned servers to stop; the two test HTTP servers'
+  `close()` resolves once the server has closed.
+
 ### Tests: unique codes for the platform configuration services tests
 
 - The business tests of the platform configuration services settings are now `[PSV1]` to `[PSV12]` (2.0.0-rc.103
@@ -118,6 +138,13 @@
   `accountTransfer*Template` keys (`MAIL_TEMPLATE_KEYS`) are store keys, so `platformConfig/schema.ts` holds 90 keys
   (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
   `system-platform-config-services.test.js` samples them.
+
+### check-config: default-config.yml as an argument, placeholder attribution
+
+- `bin/check-config.js` drops an argument that is the shipped `config/default-config.yml` (same real path or
+  byte-identical content) with a note, and names a placeholder's layer from the value's own key over every boot layer
+  (`bootLayers`, default paths included) instead of the boot scan's payload, which resolves the parent block. Tests
+  `[CKDA1]` to `[CKDA3]`, `[CKAT1]`; `[CKBV5]` asserts the new layer names.
 
 ## 2.0.0-rc.103 - 2026-12-09
 

@@ -93,7 +93,7 @@ describe('[AUTHP] auth (parallel)', function () {
       await fixtures.context.cleanEverything();
     }
     if (server) {
-      server.stop();
+      await server.stop();
     }
   });
 

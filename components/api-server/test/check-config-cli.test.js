@@ -1324,14 +1324,83 @@ describe('[CKBV] bin/check-config.js refuses what the boot validation refuses', 
   it('[CKBV5] a REPLACE or unexpanded env-variable placeholder left in a block that is not switched off is a problem, reported once; a block switched off, and an environment variable that is no key, are not scanned', () => {
     const smtp = runCheck(BASE + '\nservices:\n  email:\n    enabled: true\n    smtp:\n      host: REPLACE_ME\n');
     assert.strictEqual(smtp.status, 1, smtp.stdout + smtp.stderr);
-    assert.match(smtp.stderr, /services\.email\.smtp\.host: field content should be replaced \(set in the override-file layer\)/);
+    assert.match(smtp.stderr, /services\.email\.smtp\.host: field content should be replaced \(set in the override file \S*override-config\.yml\)/);
     const env = runCheck(BASE, null, { ckbv__value: '$' + '{CKBV_UNSET}' });
     assert.strictEqual(env.status, 1, env.stdout + env.stderr);
-    assert.match(env.stderr, /ckbv\.value: unresolved env placeholder \$\{CKBV_UNSET\}.*\(set in the env layer\)/);
+    assert.match(env.stderr, /ckbv\.value: unresolved env placeholder \$\{CKBV_UNSET\}.*\(set in the environment\)/);
     const admin = runCheck(BASE.replace('adminAccessKey: an-admin-key', 'adminAccessKey: REPLACE_ME'));
     assert.strictEqual(admin.status, 1, admin.stdout + admin.stderr);
     assert.strictEqual(admin.stderr.split('\n').filter((l) => l.startsWith('    - ') && /auth\.adminAccessKey/.test(l)).length, 1, admin.stderr);
     const off = runCheck(BASE + '\nservices:\n  email:\n    enabled: false\n    smtp:\n      host: REPLACE_ME\n', null, { CKBV_NOT_A_KEY: 'REPLACE ME' });
     assert.strictEqual(off.status, 0, off.stdout + off.stderr);
+  });
+});
+
+describe('[CKDA] bin/check-config.js given config/default-config.yml as an argument', function () {
+  this.timeout(0);
+
+  // An override that sets one key of a block whose other key the defaults
+  // ship as a 'REPLACE ME' path (replaced at boot by the default paths).
+  const OVERRIDE = BASE + 'customExtensions:\n  oauthExtension: ./ckda-oauth-extension.js\n';
+  const SHIPPED = path.join(REPO_ROOT, 'config', 'default-config.yml');
+  const NOTE = /Not checked as a --config file: \S*default-config\.yml is the shipped config\/default-config\.yml/;
+  const withoutNote = (out) => out.split('\n').filter((l) => !NOTE.test(l)).join('\n');
+  let dir;
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'check-config-da-')); });
+  afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+  const write = (name, body) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, body);
+    return file;
+  };
+
+  it('[CKDA1] `check-config config/default-config.yml <override>` checks as `check-config <override>`, with a note: no defaultFolder placeholder', () => {
+    const override = write('override-config.yml', OVERRIDE);
+    const res = runCli(['config/default-config.yml', override]);
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    assert.doesNotMatch(res.stdout + res.stderr, /customExtensions\.defaultFolder/);
+    assert.match(res.stdout, NOTE);
+    assert.match(res.stdout, /Boot reads default-config\.yml below the default paths/);
+    assert.ok(res.stdout.includes(`Files read, lowest precedence first: config/default-config.yml, ${override}.`), res.stdout);
+    const single = runCli([override]);
+    assert.strictEqual(single.status, 0, single.stdout + single.stderr);
+    assert.strictEqual(withoutNote(res.stdout), single.stdout);
+  });
+
+  it('[CKDA2] a byte-identical copy of default-config.yml is left out too; a modified one is checked as the --config file; defaults alone are refused', () => {
+    const override = write('override-config.yml', OVERRIDE);
+    const copy = write('default-config.yml', fs.readFileSync(SHIPPED, 'utf8'));
+    const res = runCli([copy, override]);
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout, NOTE);
+    const edited = write('edited-default-config.yml', fs.readFileSync(SHIPPED, 'utf8') + '\n# edited\n');
+    const asBase = runCli([edited, override]);
+    assert.strictEqual(asBase.status, 1, asBase.stdout + asBase.stderr);
+    assert.doesNotMatch(asBase.stderr, NOTE);
+    assert.match(asBase.stderr, /Checked as the --config file/);
+    assert.match(asBase.stderr, /customExtensions\.defaultFolder: field content should be replaced/);
+    const alone = runCli(['config/default-config.yml']);
+    assert.strictEqual(alone.status, 1, alone.stdout + alone.stderr);
+    assert.match(alone.stderr, /is the shipped config\/default-config\.yml, which boot always reads below your files/);
+  });
+
+  it('[CKDA3] the single-argument form is unchanged: no note', () => {
+    const override = write('override-config.yml', OVERRIDE);
+    const res = runCli([override]);
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    assert.doesNotMatch(res.stdout, NOTE);
+    assert.ok(res.stdout.includes(`Files read, lowest precedence first: config/default-config.yml, ${override}.`), res.stdout);
+    assert.match(res.stdout, /Base layer: none/);
+  });
+
+  it('[CKAT1] a placeholder is attributed to the layer it comes from (the --config file), not to an override setting another key of its block', () => {
+    const host = write('host-config.yml', BASE + "customExtensions:\n  defaultFolder: 'REPLACE ME'\n");
+    const override = write('secrets.yml', 'customExtensions:\n  oauthExtension: ./ckat-oauth-extension.js\n');
+    const res = runCli([host, override]);
+    assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+    const line = res.stderr.split('\n').find((l) => l.includes('customExtensions.defaultFolder'));
+    assert.ok(line != null, res.stderr);
+    assert.ok(line.endsWith(`field content should be replaced (set in the --config file ${host})`), line);
+    assert.ok(res.stderr.includes(`Files read, lowest precedence first: config/default-config.yml, ${host}, ${override}.`), res.stderr);
   });
 });

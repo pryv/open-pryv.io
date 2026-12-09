@@ -12,9 +12,10 @@ const inherits = require('util').inherits;
 export default Source;
 
 /**
- * Readable stream outputing the objects of the array passed in parameters
+ * Readable object-mode stream emitting the items of the given array, one by
+ * one (from a deep copy: the array itself is left as is).
  *
- * @param array
+ * @param {Array} array
  * @constructor
  */
 function Source (array) {

@@ -6,7 +6,7 @@
  */
 
 /**
- * Boots a service-core API server in a child process for integration testing.
+ * Boots an API server core in a child process for integration testing.
  *
  * Env vars consumed:
  *   CORE_PORT:      HTTP port to listen on
@@ -27,6 +27,7 @@
  *                     test configuration's database and directory.
  *   RQLITE_URL:     rqlite HTTP endpoint (e.g. 'http://localhost:14001')
  *   ADMIN_KEY:      auth:adminAccessKey
+ *   PII_HMAC_KEY:   optional `platform:piiHmacKey` (default: the fixed test pepper)
  *   storages__<kind>__engine: the test run's storage engines; pass
  *                     `childStorageEngineEnv()` (test-helpers) so the core uses
  *                     the same engines as the test process.
@@ -50,6 +51,14 @@
  *                     the api-server's boot check and per-user address reading.
  *   AUDIT_ACTIVE:   optional '1': audit on (off by default), so the core keeps
  *                     its platform trail.
+ *   CMC_RETRY_INTERVAL_MS, CMC_DELIVERY_BACKOFF_BASE_MS: optional CMC retry
+ *                     loop interval and delivery backoff base.
+ *   CMC_PEERS_VIA_PLATFORM: optional '1' (with DNS_DOMAIN): calls to a peer
+ *                     account are answered by the core hosting it.
+ *   CLIENT_METADATA_HOST, CLIENT_METADATA_STUB, CLIENT_METADATA_CONFIG_JSON:
+ *                     optional OAuth client metadata document host, the stub
+ *                     URL answering for it, and the
+ *                     `oauth.clientMetadataDocuments` block (JSON).
  *
  * Sends IPC 'ready' message when server is listening.
  */
@@ -81,7 +90,7 @@ if (process.env.DNS_DOMAIN) {
   process.env.dns__domain = process.env.DNS_DOMAIN;
 }
 
-// Boiler init — must happen before any other require
+// Boiler init: must happen before any other Pryv module is required
 require('@pryv/boiler').init({
   appName: 'core-' + (process.env.CORE_ID || 'test'),
   baseFilesDir: path.resolve(__dirname, '../../../../'),
@@ -121,7 +130,7 @@ const http = require('node:http');
   config.set('auth:adminAccessKey', adminKey);
   // platform.piiMode defaults to "hashed" since 2.0.0-rc.3; multi-core child
   // cores must share the same pepper as the parent. Same fixed test pepper as
-  // components/test-helpers/src/helpers-c.ts so HMAC tokens collide.
+  // components/test-helpers/src/helpers-base.ts so HMAC tokens collide.
   config.set('platform:piiHmacKey', process.env.PII_HMAC_KEY || 'WLthDQK7GoYZINg7uIeWN9eANnj2BSh4zEZmRPyR5y0=');
   config.set('storages:platform:engine', 'rqlite');
   config.set('storages:engines:rqlite:url', rqliteUrl);
@@ -134,7 +143,7 @@ const http = require('node:http');
     config.set('storages:engines:sqlite:path', path.resolve(__dirname, '../../../../var-pryv/users-' + dataName));
   }
   config.set('dnsLess:publicUrl', `http://127.0.0.1:${port}`);
-  // service:api format needed by api-endpoint.js for building apiEndpoints
+  // service:api format needed by utils/src/api-endpoint.ts for building apiEndpoints
   if (domain) {
     config.set('service:api', `http://{username}.${domain}/`);
   } else {
@@ -152,11 +161,6 @@ const http = require('node:http');
   if (process.env.CMC_DELIVERY_BACKOFF_BASE_MS) {
     require('cmc/src/retryQueue.ts').setDeliveryBackoffBaseMsForTests(Number(process.env.CMC_DELIVERY_BACKOFF_BASE_MS));
   }
-  // Calls to a peer account (CMC) go to `http://{username}.<domain>/`, which
-  // only the suite's own DNS server resolves: with CMC_PEERS_VIA_PLATFORM,
-  // answer them from the core that hosts the account (the platform says
-  // which), at its listening URL. This replaces the guarded peer client
-  // (its URL checks still run).
   // Client metadata documents: the document host of the suite
   // (CLIENT_METADATA_HOST) answered by its stub (CLIENT_METADATA_STUB, the
   // path prefixed with the host), with an allow-list and a template.
@@ -176,6 +180,11 @@ const http = require('node:http');
     const { setPeerTransportForTests } = require('business/src/outbound/peerFetch.ts');
     setPeerTransportForTests(async (rawUrl, init) => (await viaMetadataStub(rawUrl, init)) ?? await fetch(rawUrl, init));
   }
+  // Calls to a peer account (CMC) go to `http://{username}.<domain>/`, which
+  // only the suite's own DNS server resolves: with CMC_PEERS_VIA_PLATFORM,
+  // answer them from the core that hosts the account (the platform says
+  // which), at its listening URL. This replaces the guarded peer client
+  // (its URL checks still run).
   if (domain && process.env.CMC_PEERS_VIA_PLATFORM === '1') {
     const { setPeerTransportForTests } = require('business/src/outbound/peerFetch.ts');
     const { getPlatform } = require('platform');

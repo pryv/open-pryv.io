@@ -172,6 +172,17 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   "Platform configuration: mail, certificates, OAuth, messaging, delegation, shared secrets, setup" in
   2.0.0-rc.103), and are listed by the `gitops` lockdown profile.
 
+### Fixes
+
+- **`bin/check-config.js`:** `config/default-config.yml` given as an argument
+  (`check-config config/default-config.yml config/override-config.yml`) was read as the base (`--config`) layer, above
+  the default paths, which brought its placeholders back (e.g. `customExtensions.defaultFolder: field content should be
+  replaced`) for a configuration that boots. It is now left out with a note (the shipped file or a byte-identical
+  copy; boot always reads it below your files), as if it had not been given. The "(set in ...)" attribution of a
+  placeholder named the layer of its block (e.g. an override setting another key of the block) instead of the layer
+  holding the value; it now names that layer as the result's notes name it (the override file, the `--config` file, the
+  environment, ...).
+
 ## 2.0.0-rc.103 - 2026-12-09
 
 ### Operator notices for this release

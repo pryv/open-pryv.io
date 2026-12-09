@@ -6,10 +6,10 @@
  */
 
 /**
- * Test helper — fetch shim routing in-process api-server URLs through
- * a supertest agent. Used by the CMC handshake + OAuth2 e2e suites so
- * outbound HTTP from the dispatch loop / offer resolution lands on the
- * server under test. External fetches (data-types flat.json etc.) pass
+ * Test helper: fetch shim routing in-process api-server URLs through
+ * supertest. Used by the CMC, OAuth2 and delegation suites so outbound
+ * HTTP from the dispatch loop / offer resolution lands on the server
+ * under test. External fetches (data-types flat.json etc.) pass
  * through to the native fetch.
  *
  * `service.api` may be either path-based
@@ -40,7 +40,7 @@ function resolveSupertestPath (u) {
 }
 
 /**
- * `target` should be the ALREADY-LISTENING test server, not a bare express
+ * `app` should be the ALREADY-LISTENING test server, not a bare express
  * app. Handed an app that is not listening, supertest binds a fresh ephemeral
  * port for every call and tears it down again; the dispatch loop makes many
  * such calls, and the resulting port churn is a source of cross-talk that

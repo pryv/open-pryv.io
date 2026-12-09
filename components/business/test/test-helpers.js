@@ -19,12 +19,14 @@ require('test-helpers/src/api-server-tests-config.ts');
 // each worker's own, and `[WHBK] Webhook`
 // storage writes go to the default DB.
 //
-// ALSO chain `helpers.dependencies.init()` into beforeAll — the
-// existing `test/global.test.js` `before` only runs in workers that
-// get `global.test.js` dispatched; other workers see the unresolved
-// MongoDB placeholder on `dependencies.storage.user.webhooks` and
-// `Repository.insertOne` hangs forever. See the comment in
-// `test/global.test.js` itself for the historical context.
+// ALSO chain `helpers.dependencies.init()` into beforeAll: the
+// `test/global.test.js` `before` only runs in workers that get
+// `global.test.js` dispatched; in the other workers the storage proxies
+// of `dependencies.storage.user.*` (e.g. `webhooks`) still point to the
+// pre-init placeholder, whose every method throws. `init()` runs once per
+// process, so calling it from both places is safe.
+//
+// `getMochaHooks(true)` also leaves out the per-test integrity hooks.
 const base = require('test-helpers/src/helpers-base.ts');
 const helpers = require('test-helpers');
 base.init({});

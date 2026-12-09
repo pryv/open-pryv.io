@@ -91,8 +91,8 @@ describe('[HFSQ] Querying data from a HF series', function () {
   before(async () => {
     server = await spawnContext.spawn();
   });
-  after(() => {
-    server.stop();
+  after(async () => {
+    await server.stop();
   });
   it('[Q1X1] should should accept a query with authentication token header', function () {
     return server

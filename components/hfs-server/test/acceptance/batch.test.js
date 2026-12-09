@@ -24,8 +24,8 @@ describe('[HFBT] Storing BATCH data in a HF series', function () {
     before(async () => {
       server = await spawnContext.spawn();
     });
-    after(() => {
-      server.stop();
+    after(async () => {
+      await server.stop();
     });
     let pryv;
     before(function () {
@@ -133,8 +133,8 @@ describe('[HFBT] Storing BATCH data in a HF series', function () {
     before(async () => {
       server = await spawnContext.spawn();
     });
-    after(() => {
-      server.stop();
+    after(async () => {
+      await server.stop();
     });
     let pryv;
     before(function () {
@@ -229,8 +229,8 @@ describe('[HFBT] Storing BATCH data in a HF series', function () {
         server = await spawnContext.spawn();
         await server.process.sendToChild('mockAuthentication', false);
       });
-      after(() => {
-        server.stop();
+      after(async () => {
+        await server.stop();
       });
       it('[R57L] fails', async () => {
         const response = await storeData(server.request(), {
@@ -245,8 +245,8 @@ describe('[HFBT] Storing BATCH data in a HF series', function () {
       before(async () => {
         server = await spawnContext.spawn();
       });
-      after(() => {
-        server.stop();
+      after(async () => {
+        await server.stop();
       });
       let pryv;
       before(function () {
@@ -306,7 +306,7 @@ describe('[HFBT] Storing BATCH data in a HF series', function () {
         await server.process.sendToChild('mockMetadataUpdater');
       });
       afterEach(async () => {
-        server.stop();
+        await server.stop();
         server = await spawnContext.spawn();
       });
       it('[OO01] should schedule a metadata update on every store', async () => {
