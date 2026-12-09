@@ -338,10 +338,26 @@ Each point is detailed in its section below (inter-worker messages and config or
   control credential is refused. Test `[DGTS1]`.
 - `delegations.createAccount`: when the new account was created but the delegate's record
   of it could not be written, the write is tried once more, then answered `502
-  delegation-creation-failed` without the storage detail. When the account is on the
-  delegate's own core it is then removed (its name is free again, an invitation token it
-  used is given back) and the answer says it was not kept; an account on another core stays,
-  with its relationship. Tests `[DCMW1]` to `[DCMW5]`, `[DUCA1]`.
+  delegation-creation-failed` without the storage detail. The account is then removed, on
+  the delegate's own core or on another one (through the new route below), while it is
+  untouched: its name is free again, an invitation token it used is given back, and the
+  answer says it was not kept. An account that could not be removed stays with its
+  relationship (the answer says it could not be recorded, a warning on the delegate's core
+  names it) and keeps its count against `delegation.accountCreation.maxPerDay`. Tests
+  `[DCMW1]` to `[DCMW6]`, `[DUCA1]`, `[DUCX1]` to `[DUCX3]`.
+- New controlled-side route `POST /<username>/delegations/controlled-side/undo-creation`
+  (`delegations.undoCreation`), authenticated by a delegation control access only, used
+  core to core: removes the account a delegate created, as a failed creation is rolled back,
+  only while its relationship is active and made by that creation with that very control
+  access, at most 10 minutes old, the account's only one, and nobody used the account (no
+  delegate token taken, no other access ever, password and proved addresses as the
+  creation left them). Otherwise `403 forbidden` (one message whatever the reason), `410
+  delegation-not-active`, or `403 delegation-delegate-mismatch`; `200 { undone: true }` when
+  removed. Body: optional `relId` (must be the control access's) and `invitationToken` (given
+  back). Tests `[DUCB1]` to `[DUCB4]`, `[DUCC1]` to `[DUCC6]`.
+- `delegations.createAccount`: a creation rolled back on the target core whose erasure could
+  not start keeps its invitation token consumed (the account stands); it was given back.
+  Test `[DUCR1]`.
 - `delegations.cancelInvite` on a stale relationship (its delegate account is gone) no
   longer says the relationship is active. Test `[DSTM1]`.
 - The core-to-core status call of a controlled account answers only while its relationship
