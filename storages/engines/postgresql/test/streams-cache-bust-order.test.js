@@ -21,7 +21,7 @@ const assert = require('node:assert');
 const { StreamsPG } = require('../src/user/StreamsPG.ts');
 const { _internals } = require('../src/_internals.ts');
 
-// Fake db: records 'read' for SELECT (the _computePath lookup) and 'write' for
+// Fake db: records 'read' for SELECT and 'write' for
 // INSERT/UPDATE, and resolves so super.* invokes the callback.
 function makeFakeDb (log, opts = {}) {
   return {
@@ -59,16 +59,16 @@ describe('[SBUS] StreamsPG busts the cache after the write', function () {
     _internals.set('cache', savedCache);
   });
 
-  it('[SB01] insertOne (path preset) busts after the INSERT', async function () {
+  it('[SB01] insertOne (a path given, dropped) busts after the INSERT', async function () {
     const s = new StreamsPG(makeFakeDb(log));
     await callAsync((cb) => s.insertOne('u1', { id: 'a', name: 'n', path: 'a/' }, cb));
     assert.ok(log.indexOf('bust:unsetUserData') > log.indexOf('write'), `order: ${log}`);
   });
 
-  it('[SB02] insertOne (computePath branch) busts after the INSERT, not the SELECT', async function () {
+  it('[SB02] insertOne of a child stream reads nothing (no stored path to compute) and busts after the INSERT', async function () {
     const s = new StreamsPG(makeFakeDb(log));
     await callAsync((cb) => s.insertOne('u1', { id: 'a', name: 'n', parentId: 'root' }, cb));
-    assert.ok(log.includes('read'), `expected a computePath SELECT: ${log}`);
+    assert.ok(!log.includes('read'), `no lookup of the parent: ${log}`);
     assert.ok(log.indexOf('bust:unsetUserData') > log.lastIndexOf('write'), `bust must follow the INSERT: ${log}`);
   });
 
@@ -105,7 +105,7 @@ describe('[SBUS] StreamsPG busts the cache after the write', function () {
     const { userStreams } = require('../src/dataStore/localUserStreamsPG.ts');
     const writes = {
       insertOne: (s, cb) => s.insertOne('u1', { id: 'a', name: 'n', path: 'a/' }, cb),
-      insertOneComputedPath: (s, cb) => s.insertOne('u1', { id: 'a', name: 'n', parentId: 'root' }, cb),
+      insertOneChild: (s, cb) => s.insertOne('u1', { id: 'a', name: 'n', parentId: 'root' }, cb),
       updateOneParent: (s, cb) => s.updateOne('u1', { id: 'a' }, { parentId: 'root' }, cb),
       updateOne: (s, cb) => s.updateOne('u1', { id: 'a' }, { name: 'renamed' }, cb),
       delete: (s, cb) => s.delete('u1', { id: 'a' }, cb),

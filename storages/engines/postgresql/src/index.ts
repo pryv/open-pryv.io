@@ -190,18 +190,13 @@ function initStorageLayer (storageLayer: StorageLayer, connection: PgConnection,
             // twice is linked once)
             if (event.streamIds && event.streamIds.length > 0) {
               for (const streamId of event.streamIds) {
-                const pathRes = await client.query(
-                  'SELECT path FROM streams WHERE user_id = $1 AND id = $2',
-                  [userId, streamId]
-                );
-                const streamPath = pathRes.rows.length > 0 ? pathRes.rows[0].path : streamId + '/';
                 // Only while its event row exists, held (as in localUserEventsPG).
                 await client.query(
-                  'INSERT INTO event_streams (user_id, event_id, stream_id, stream_path) ' +
-                  'SELECT $1::text, $2::text, $3::text, $4::text ' +
+                  'INSERT INTO event_streams (user_id, event_id, stream_id) ' +
+                  'SELECT $1::text, $2::text, $3::text ' +
                   'WHERE EXISTS (SELECT 1 FROM events WHERE user_id = $1::text AND id = $2::text FOR KEY SHARE) ' +
                   'ON CONFLICT DO NOTHING',
-                  [userId, event.id, streamId, streamPath]
+                  [userId, event.id, streamId]
                 );
               }
             }

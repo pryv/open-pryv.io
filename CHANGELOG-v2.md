@@ -32,6 +32,10 @@ Each point is detailed in its section below.
   core whose `user-index.db` lists a user id under two usernames (possible only through an
   earlier restore or tool) refuses to start, naming each such id and its usernames: keep one
   username per id (the others can be added back as aliases), then start again.
+- **PostgreSQL base storage:** a migration drops two unused stream path columns (`streams.path`,
+  `event_streams.stream_path`, and their managed-store twins). The master runs it at start; with
+  `migrations.autoRunOnStart: false`, run `node bin/migrate.js up` before starting this release (it
+  no longer writes these columns).
 - **Restore (`bin/backup.js --restore`):** a backup holding what the import refuses is now refused
   before anything is cleared or written, naming each account and the ids (`--overwrite` included:
   the account on the core stays as it was). The likely case is an account backed up from SQLite

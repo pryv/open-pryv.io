@@ -131,9 +131,9 @@ const USER_STREAMS_IMPL = {
         );
       } else {
         await db.query(
-          `INSERT INTO ${this.table} (user_id, id, name, path, deleted)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [userId, streamData.id, streamData.name || null, streamData.id + '/', streamData.deleted]
+          `INSERT INTO ${this.table} (user_id, id, name, deleted)
+           VALUES ($1, $2, $3, $4)`,
+          [userId, streamData.id, streamData.name || null, streamData.deleted]
         );
       }
     } finally {

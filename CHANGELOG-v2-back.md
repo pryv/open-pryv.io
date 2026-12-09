@@ -269,6 +269,16 @@
   purges the account's files once more after the directory wipe (step `deleteAttachmentsAgain`,
   after `deleteAuditData`). Tests `[PGEF4]`, `[S3ER2]`, `[FSEF2]`, `[ERUR3]` (PostgreSQL: a save
   committed after the whole erasure leaves no row), `[ERUR4]`.
+- Streams: the stored path is dropped on both engines. PostgreSQL: `streams.path`,
+  `event_streams.stream_path` and their managed-store twins, with `idx_stream_path`, `idx_es_path`,
+  `idx_mstream_path`, `idx_mes_path`, are gone from the schema and dropped from existing databases
+  by the migration `20261209_120000_drop_stream_paths` (a column drop, no table rewrite); an event
+  write no longer reads each stream's path to copy it into its links. SQLite: the `path` kept in
+  each stream row's data is no longer written, and is removed from the rows of a user's database at
+  its first use (`StreamsSQLite.onUserDbReady`, once per opened database). The path was set at
+  insert, never recomputed on a move, and read by nothing but a new child's path. The backup format
+  does not change (exports never carried it; a `path` an import item still carries is dropped).
+  Tests `[PGSP1]`, `[PGSP2]` (migration on an earlier release's tables, rows kept), `[SQSP1]`.
 - Restore pre-check (`RestoreOrchestrator._precheckImports`): `restoreUser` and `restoreAllUsers`
   read each account to restore from the backup once before the first clear or write, and refuse
   the whole restore when one holds what the strict import refuses (repeated ids per collection,

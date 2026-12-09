@@ -754,7 +754,6 @@ CREATE TABLE IF NOT EXISTS streams (
   id TEXT NOT NULL,
   name TEXT,
   parent_id TEXT,
-  path TEXT NOT NULL,
   client_data JSONB,
   single_activity BOOLEAN DEFAULT FALSE,
   trashed BOOLEAN DEFAULT FALSE,
@@ -765,8 +764,6 @@ CREATE TABLE IF NOT EXISTS streams (
   deleted DOUBLE PRECISION,
   PRIMARY KEY (user_id, id)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_stream_path
-  ON streams(user_id, path);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stream_sibling
   ON streams(user_id, name, parent_id) WHERE deleted IS NULL;
 CREATE INDEX IF NOT EXISTS idx_stream_parent
@@ -817,11 +814,8 @@ CREATE TABLE IF NOT EXISTS event_streams (
   user_id TEXT NOT NULL,
   event_id TEXT NOT NULL,
   stream_id TEXT NOT NULL,
-  stream_path TEXT NOT NULL,
   PRIMARY KEY (user_id, event_id, stream_id)
 );
-CREATE INDEX IF NOT EXISTS idx_es_path
-  ON event_streams(user_id, stream_path text_pattern_ops);
 CREATE INDEX IF NOT EXISTS idx_es_stream
   ON event_streams(user_id, stream_id, event_id);
 

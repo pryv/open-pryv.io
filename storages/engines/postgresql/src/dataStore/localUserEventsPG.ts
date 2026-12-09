@@ -567,23 +567,17 @@ const USER_EVENTS_IMPL = {
     // Insert new entries
     if (!streamIds || streamIds.length === 0) return;
     for (const streamId of streamIds) {
-      // Look up stream path (or use streamId as fallback)
-      const pathRes = await queryFn(
-        `SELECT path FROM ${this.t.streams} WHERE user_id = $1 AND id = $2`,
-        [userId, streamId]
-      );
-      const streamPath = pathRes.rows.length > 0 ? pathRes.rows[0].path : streamId + '/';
       // Only while the event row exists, and holding it: an account erasure
       // deletes `events` before `event_streams` (`_deleteUser`), so its event
       // delete waits for this insert, and its junction delete then sees the
       // row; a link written after the event is gone stores nothing. (Same
       // lock argument as the users-index guard of the events table.)
       await queryFn(
-        `INSERT INTO ${this.t.eventStreams} (user_id, event_id, stream_id, stream_path) ` +
-        'SELECT $1::text, $2::text, $3::text, $4::text ' +
+        `INSERT INTO ${this.t.eventStreams} (user_id, event_id, stream_id) ` +
+        'SELECT $1::text, $2::text, $3::text ' +
         `WHERE EXISTS (SELECT 1 FROM ${this.t.events} WHERE user_id = $1::text AND id = $2::text FOR KEY SHARE) ` +
         'ON CONFLICT DO NOTHING',
-        [userId, eventId, streamId, streamPath]
+        [userId, eventId, streamId]
       );
     }
   },

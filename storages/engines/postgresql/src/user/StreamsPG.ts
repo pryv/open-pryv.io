@@ -13,15 +13,10 @@ import type { PgDbLike } from './BaseStoragePG.ts';
 const require = createRequire(import.meta.url);
 
 /** Storage item for this collection: the canonical stored shape plus the
- *  `path` column (ancestor ids, stripped on read) and the legacy
- *  `singleActivity` flag this engine still round-trips.
- *
- *  `path` (and `event_streams.stream_path`, copied from it at event write) is
- *  set when a stream is inserted and NOT recomputed when a stream moves
- *  (`parentId` update): after a move it holds the old ancestry, and so does a
- *  new child's. No query reads either value (the only read is a new child's
- *  `_computePath`), so nothing depends on it today; do not build a path-based
- *  query on it without maintaining it on moves first. */
+ *  legacy `singleActivity` flag this engine still round-trips. `path` (the
+ *  ancestor ids an earlier release stored and never kept up to date on a
+ *  move) is no column any more: one an item still carries (a backup of an
+ *  early release) is dropped on insert. */
 type StreamLike = StoredStream & { path?: string; singleActivity?: boolean };
 type StreamRow = Record<string, unknown>;
 type Update = UpdateData;
@@ -94,26 +89,7 @@ class StreamsPG extends BaseStoragePG<StreamLike> {
       writeOver();
       callback(err, res);
     };
-    if (!stream.path) {
-      this._computePath(userId, stream)
-        .then(() => super.insertOne(userOrUserId, stream, cb))
-        .catch(cb);
-      return;
-    }
-    super.insertOne(userOrUserId, stream, cb);
-  }
-
-  async _computePath (userId: string, stream: StreamLike): Promise<void> {
-    if (stream.parentId) {
-      const res = await this.db.query(
-        `SELECT path FROM ${this.tableName} WHERE user_id = $1 AND id = $2`,
-        [userId, stream.parentId]
-      );
-      const parentPath = res.rows.length > 0 ? res.rows[0].path : '';
-      stream.path = parentPath + stream.id + '/';
-    } else {
-      stream.path = stream.id + '/';
-    }
+    super.insertOne(userOrUserId, withoutPath(stream), cb);
   }
 
   updateOne (userOrUserId: UserOrId, query: Query, updatedData: Update & { parentId?: unknown }, callback: Callback<StreamLike | null>): void {
@@ -155,25 +131,22 @@ class StreamsPG extends BaseStoragePG<StreamLike> {
   }
 
   insertMany (userOrUserId: UserOrId, items: StreamLike[], callback: Callback<void>): void {
-    let flatItems: StreamLike[] = treeUtils.flattenTree(items);
-    const pathMap: Record<string, string> = {};
-    flatItems = flatItems.map((s: StreamLike) => {
-      const copy = Object.assign({}, s);
+    const flatItems: StreamLike[] = treeUtils.flattenTree(items).map((s: StreamLike) => {
+      const copy = withoutPath(s);
       if (copy.deleted) {
         delete copy.parentId;
       }
-      if (!copy.path) {
-        if (copy.parentId && pathMap[copy.parentId]) {
-          copy.path = pathMap[copy.parentId] + copy.id + '/';
-        } else {
-          copy.path = copy.id + '/';
-        }
-      }
-      pathMap[copy.id] = copy.path;
       return copy;
     });
     super.insertMany(userOrUserId, flatItems, callback);
   }
+}
+
+/** A copy of `stream` without the `path` an early release stored. */
+function withoutPath (stream: StreamLike): StreamLike {
+  const copy = Object.assign({}, stream);
+  delete copy.path;
+  return copy;
 }
 
 export { StreamsPG };

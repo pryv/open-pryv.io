@@ -50,8 +50,8 @@ describe('[RCCR] CMC retry rows of erased accounts', function () {
       'INSERT INTO events (user_id, id, stream_ids, time, type, content, created, created_by, modified, modified_by) ' +
       'VALUES ($1, $2, $3, $4, $5, $6, $4, $7, $4, $7)',
       [userId, id, JSON.stringify([streamId]), now, type, JSON.stringify({ capabilityUrl: 'https://peer.example/invite?token=secret' }), 'system']);
-    await connection.query('INSERT INTO event_streams (user_id, event_id, stream_id, stream_path) VALUES ($1, $2, $3, $4)',
-      [userId, id, streamId, streamId + '/']);
+    await connection.query('INSERT INTO event_streams (user_id, event_id, stream_id) VALUES ($1, $2, $3)',
+      [userId, id, streamId]);
     // The integrity a server write would store (the suite checks every event's).
     const { integrity } = require('business');
     if (integrity.events.isActive) {
