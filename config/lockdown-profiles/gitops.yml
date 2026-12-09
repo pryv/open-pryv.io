@@ -72,9 +72,51 @@ admin:
         - auth.emailVerificationPageURL
         - auth.passwordResetPageURL
         - auth.usernameChangeLimit
+        - cmc.allowedPeerHosts
+        - cmc.memberAccess.allowNameOnly
+        - cmc.memberAccess.askBurst
+        - cmc.memberAccess.askRatePerMinute
+        - cmc.memberAccess.chatBurst
+        - cmc.memberAccess.chatRatePerMinute
+        - cmc.memberAccess.defaultTtl
+        - cmc.memberAccess.maxTtl
+        - cmc.memberAccess.minTtl
+        - cmc.memberAccess.mintBurst
+        - cmc.memberAccess.ratePerMinute
+        - cmc.trustedPeers
+        - delegation.accountCreation.followRegistrationPolicy
+        - delegation.accountCreation.maxPerDay
+        - delegation.maxPendingInvitesReceived
+        - delegation.maxPendingInvitesSent
+        - letsEncrypt.email
+        - letsEncrypt.enabled
+        - letsEncrypt.renewBeforeDays
+        - letsEncrypt.staging
         - managedStorage.onUserDelete
         - managedStorage.retentionDays
         - managedStorage.userAccess.permissions
+        - oauth.accessTokenTTL
+        - oauth.clientMetadataDocuments.allowedHosts
+        - oauth.clientMetadataDocuments.authMethods
+        - oauth.clientMetadataDocuments.cacheSeconds
+        - oauth.clientMetadataDocuments.client.accessTokenTTL
+        - oauth.clientMetadataDocuments.client.launchTypes
+        - oauth.clientMetadataDocuments.client.maxEntries
+        - oauth.clientMetadataDocuments.client.offlineAccessAllowed
+        - oauth.clientMetadataDocuments.client.refreshTokenAbsoluteTTL
+        - oauth.clientMetadataDocuments.client.refreshTokenTTL
+        - oauth.clientMetadataDocuments.client.regions
+        - oauth.clientMetadataDocuments.client.subjectType
+        - oauth.clientMetadataDocuments.deniedHosts
+        - oauth.clientMetadataDocuments.fetchTimeoutMs
+        - oauth.clientMetadataDocuments.fetchesPerMinute
+        - oauth.clientMetadataDocuments.maxDocumentBytes
+        - oauth.clientMetadataDocuments.mode
+        - oauth.clientMetadataDocuments.negativeCacheSeconds
+        - oauth.clientMetadataDocuments.newClientsPerMinute
+        - oauth.clientMetadataDocuments.staleGraceSeconds
+        - oauth.clientMetadataDocuments.unconsentedRowSeconds
+        - oauth.clientRegistration.audiences
         - oauth.clientRegistration.levels.appValidated.consent
         - oauth.clientRegistration.levels.appValidated.maxGrants
         - oauth.clientRegistration.levels.appValidated.scopeTemplate
@@ -84,10 +126,17 @@ admin:
         - oauth.clientRegistration.levels.publisherValidated.consent
         - oauth.clientRegistration.levels.publisherValidated.maxGrants
         - oauth.clientRegistration.levels.publisherValidated.scopeTemplate
+        - oauth.clientRegistration.limits.appsPerAccount
+        - oauth.clientRegistration.limits.creationsPerDay
         - oauth.clientRegistration.mode
         - oauth.clientRegistration.whoMayRegister
         - oauth.consentUrl
+        - oauth.developerTerms
+        - oauth.idTokenTTL
         - oauth.logoHosts
+        - oauth.refreshRetireGraceSeconds
+        - oauth.refreshReuseGraceSeconds
+        - oauth.refreshTokenTTL
         - portal.cors.allowedOrigins
         - portal.customCapabilities
         - portal.modules.disabled
@@ -102,6 +151,47 @@ admin:
         - service.name
         - service.support
         - service.terms
+        - services.email.accountDeletionBlockedTemplate
+        - services.email.accountDeletionReminderTemplate
+        - services.email.accountDeletionScheduledTemplate
+        - services.email.accountTransferCancelledTemplate
+        - services.email.accountTransferClaimTemplate
+        - services.email.accountTransferCompletedTemplate
+        - services.email.accountTransferLapsedTemplate
+        - services.email.accountTransferNamedTemplate
+        - services.email.accountTransferStartedTemplate
+        - services.email.emailChallengeTemplate
+        - services.email.enabled
+        - services.email.externalIdReleasedTemplate
+        - services.email.from.address
+        - services.email.from.name
+        - services.email.maxPerHour
+        - services.email.mfaChangeTemplate
+        - services.email.oauthReviewDecisionTemplate
+        - services.email.resetPasswordTemplate
+        - services.email.sendAccountDeletionBlocked
+        - services.email.sendAccountDeletionReminder
+        - services.email.sendAccountDeletionScheduled
+        - services.email.sendAccountTransferCancelled
+        - services.email.sendAccountTransferClaim
+        - services.email.sendAccountTransferCompleted
+        - services.email.sendAccountTransferLapsed
+        - services.email.sendAccountTransferNamed
+        - services.email.sendAccountTransferStarted
+        - services.email.sendExternalIdReleased
+        - services.email.sendMfaChange
+        - services.email.sendOauthReviewDecision
+        - services.email.sendResetPassword
+        - services.email.sendVerifyEmail
+        - services.email.sendWelcome
+        - services.email.templateLinkHosts
+        - services.email.verifyEmailTemplate
+        - services.email.welcomeTemplate
+        - setup.codeTtlHours
+        - setup.registrationWhilePending
+        - sharedSecrets.enabled
+        - sharedSecrets.maxSizeBytes
+        - sharedSecrets.maxTtl
         - updates.ignoreProtectedFields
         - uploads.maxFiles
         - uploads.maxSizeMb

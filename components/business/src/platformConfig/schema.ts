@@ -225,7 +225,7 @@ const SIGN_IN_KEYS: Record<string, KeyDef> = {
  * are the ones `describeClientRegistrationConfig` accepts (a unit test
  * checks it), so a row never makes the policy fail closed.
  *
- * Limits (`oauth.clientRegistration.limits`) stay in the files.
+ * The limits and audiences of the developer space: `OAUTH_REMAINDER_KEYS`.
  */
 export const CLIENT_REGISTRATION_LEVELS: readonly string[] = Object.freeze(['nonValidated', 'publisherValidated', 'appValidated']);
 /** Highest `maxGrants` (oauth2 clientValidation.ts MAX_GRANTS_LIMIT, checked by a unit test). */
@@ -544,7 +544,367 @@ const DATA_POLICY_KEYS: Record<string, KeyDef> = {
   'account.autoDeletion.transfer.claimWindowDays': AUTO_DELETION(INT(1, MAX_DAYS))
 };
 
-export const SCHEMA: SchemaMap = Object.freeze({ ...SERVICE_KEYS, ...SIGN_IN_KEYS, ...OAUTH_KEYS, ...PORTAL_KEYS, ...MANAGED_STORAGE_KEYS, ...DATA_POLICY_KEYS });
+/**
+ * The mail switches (`services.email.enabled` and one `send<Kind>` per mail
+ * class of `emails/mailCapability.ts` MAIL_KINDS, checked by a unit test),
+ * the hourly breaker, the template names and the hosts a template printing a
+ * secret may link to. Read at each send (the senders read `services.email`
+ * per call): a change applies at once. The sender (`from`) is given to the
+ * in-process mail component when a worker sends its first mail: it applies
+ * after a restart of the workers.
+ *
+ * Left in the files (see `NOT_IN_STORE`): the transport and its settings
+ * (`method`, `url`, `key`, `smtp.*`, `mergeLanguage`), per core or secret;
+ * `templatesRootDir` (a local folder); `defaultLang` (also captured by the
+ * mail component and read by the master's boot check).
+ *
+ * Who writes a template name, the sender or the hosts decides where the
+ * one-time secrets the mails carry are sent: owner-only, with a recent second
+ * factor. A switch turns a class of mails off (password reset included) or
+ * on (which needs the page it links to): a recent second factor, and the
+ * boot checks of the mail area at write and at load.
+ */
+export const MAIL_SWITCH_KINDS: readonly string[] = Object.freeze([
+  'welcome', 'resetPassword', 'verifyEmail', 'mfaChange', 'externalIdReleased', 'accountDeletionScheduled',
+  'accountDeletionReminder', 'accountDeletionBlocked', 'accountTransferNamed', 'accountTransferClaim',
+  'accountTransferStarted', 'accountTransferCancelled', 'accountTransferLapsed', 'accountTransferCompleted',
+  'oauthReviewDecision'
+]);
+export const MAIL_TEMPLATE_KEYS: readonly string[] = Object.freeze([
+  'welcomeTemplate', 'resetPasswordTemplate', 'verifyEmailTemplate', 'emailChallengeTemplate', 'mfaChangeTemplate',
+  'externalIdReleasedTemplate', 'accountDeletionScheduledTemplate', 'accountDeletionReminderTemplate',
+  'accountDeletionBlockedTemplate', 'accountTransferNamedTemplate', 'accountTransferClaimTemplate',
+  'accountTransferStartedTemplate', 'accountTransferCancelledTemplate', 'accountTransferLapsedTemplate',
+  'accountTransferCompletedTemplate', 'oauthReviewDecisionTemplate'
+]);
+
+/**
+ * The boot checks the mail switches feed: the page a switched-on mail links
+ * to (config-validation REQUIRED_WHEN), the registration gate and
+ * auto-deletion, which need mail.
+ */
+async function mailSwitchProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  const { isMailKindSwitchedOnInConfig, isMissingOrSentinel } = await import('../emails/mailCapability.ts');
+  const problems: string[] = [];
+  if (isMailKindSwitchedOnInConfig(config, 'resetPassword') && isMissingOrSentinel(config.get('auth:passwordResetPageURL'))) {
+    problems.push('the password-reset mail needs auth.passwordResetPageURL, which this core does not have');
+  }
+  // Whatever the switch's source (the boot asks the page only of a switch the
+  // operator set): the configuration before the write and the candidate are
+  // read alike, and only the problems a write adds are refused.
+  if (isMailKindSwitchedOnInConfig(config, 'verifyEmail') && isMissingOrSentinel(config.get('auth:emailVerificationPageURL'))) {
+    problems.push('the email-verification mail needs auth.emailVerificationPageURL, which this core does not have');
+  }
+  return [...problems, ...await registrationGateProblems(config), ...await autoDeletionProblems(config)];
+}
+
+/** The problems of `services.email.templateLinkHosts` (the boot check), its module loaded at use. */
+async function templateLinkHostsCheck (config: { get: (key: string) => unknown }): Promise<string[]> {
+  const { templateLinkHostsProblems } = await import('../emails/sensitiveTemplates.ts');
+  return templateLinkHostsProblems(config);
+}
+
+const MAIL = (schema: Record<string, unknown>, extra: Partial<KeyDef> = {}): KeyDef =>
+  ({ schema, appliesAt: 'live', sensitive: false, capability: 'config', ...extra });
+const MAIL_SWITCH = MAIL(BOOL, { stepUp: true, crossCheck: mailSwitchProblems });
+// A template name: no `.` (it is a path segment of the mail-service URL) nor `/`.
+const TEMPLATE_NAME_VALUE = Object.freeze({ type: 'string', minLength: 1, maxLength: 100, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]*$' });
+
+const MAIL_KEYS: Record<string, KeyDef> = {
+  'services.email.enabled': MAIL_SWITCH,
+  ...Object.fromEntries(MAIL_SWITCH_KINDS.map((kind) => ['services.email.send' + kind.charAt(0).toUpperCase() + kind.slice(1), MAIL_SWITCH])),
+  // A breaker a row cannot turn off (0 is the files' "off").
+  'services.email.maxPerHour': MAIL(INT(1, 100000), { stepUp: true }),
+  ...Object.fromEntries(MAIL_TEMPLATE_KEYS.map((key) => ['services.email.' + key, MAIL(TEMPLATE_NAME_VALUE, GUARDED)])),
+  'services.email.templateLinkHosts': MAIL({
+    type: 'array',
+    maxItems: 100,
+    uniqueItems: true,
+    items: { type: 'string', maxLength: 255, pattern: '^[^\\s' + CONTROL + '/@:]+$' }
+  }, { ...GUARDED, crossCheck: templateLinkHostsCheck }),
+  'services.email.from.name': MAIL({ type: 'string', maxLength: 200, pattern: '^[^' + CONTROL + '<>"]*$' }, { ...GUARDED, appliesAt: 'restart' }),
+  'services.email.from.address': MAIL({ type: 'string', maxLength: 254, pattern: '^[^\\s' + CONTROL + '<>"@]+@[^\\s' + CONTROL + '<>"@]+$' }, { ...GUARDED, appliesAt: 'restart' })
+};
+
+/**
+ * Let's Encrypt: whether certificates are obtained and renewed, the ACME
+ * account contact, when to renew and whether the staging CA is used. The
+ * master builds its certificate orchestrator from them and builds it again
+ * when one changes (`acme/acmeSwitch.ts`, on each load of the scope): a
+ * change applies on every core at its next check. The other readers (the
+ * `certs` capability, the CAA guard of the DNS records, the generated SOA)
+ * read at use.
+ *
+ * The CA account is kept per ACME directory (staging and production each
+ * have their own): flipping `staging` uses, or creates, the account of the
+ * other directory. A change of `email` updates the contact of the account at
+ * the CA when the orchestrator is rebuilt on the core that renews
+ * (`letsEncrypt.certRenewer: true`). Nothing is issued unless one core's
+ * files set `certRenewer: true`; the other cores only write to disk the
+ * certificate it stores.
+ *
+ * Left in the files: `atRestKey` (secret), `certRenewer`, `tlsDir`,
+ * `onRotateScript`, `directoryUrl` (per core).
+ *
+ * `enabled` and `staging` (a staging certificate is not trusted by browsers)
+ * are owner-only with a recent second factor. The files are a floor for
+ * `enabled`: `true` does not apply on a core whose files hold no usable
+ * `letsEncrypt.atRestKey`, and `false` does not apply on a core whose files
+ * say `true` (that core keeps its certificates renewed).
+ */
+function enabledCheck (config: LocalReader, value: unknown): string | null {
+  const read = typeof config.getLocal === 'function' ? config.getLocal.bind(config) : config.get.bind(config);
+  if (value === false) {
+    return read('letsEncrypt:enabled') === true
+      ? 'letsEncrypt.enabled is true in the files of this core: a row may turn certificates on, not off, where the files turn them on (this core keeps renewing them)'
+      : null;
+  }
+  if (value !== true) return null;
+  const key = read('letsEncrypt:atRestKey');
+  if (typeof key !== 'string' || key === '' || key === 'REPLACE ME' || Buffer.from(key, 'base64').length !== 32) {
+    return 'letsEncrypt.atRestKey (base64 of 32 bytes) is not set in the files of this core: certificates cannot be stored here';
+  }
+  return null;
+}
+
+const CERTS = (schema: Record<string, unknown>, extra: Partial<KeyDef> = {}): KeyDef =>
+  ({ schema, appliesAt: 'live', sensitive: false, stepUp: true, capability: 'config', ...extra });
+const LETS_ENCRYPT_KEYS: Record<string, KeyDef> = {
+  'letsEncrypt.enabled': CERTS(BOOL, { ownerOnly: true, localCheck: enabledCheck }),
+  'letsEncrypt.email': CERTS({ type: 'string', maxLength: 254, pattern: '^[^\\s' + CONTROL + '<>"@]+@[^\\s' + CONTROL + '<>"@]+$' }),
+  // Let's Encrypt certificates last 90 days; a week at least leaves time for failed attempts (the files may set less).
+  'letsEncrypt.renewBeforeDays': CERTS(INT(7, 60)),
+  'letsEncrypt.staging': CERTS(BOOL, { ownerOnly: true })
+};
+
+/**
+ * OAuth: the platform's token lifetimes and refresh graces, the developer
+ * space policy (terms, limits, audiences) and the client metadata documents
+ * (`oauth.clientMetadataDocuments`, one key per leaf). Read at use: a change
+ * applies at once (a lifetime to the tokens issued after it; a metadata
+ * client's template to the rows fetched after it).
+ *
+ * Owner-only with a recent second factor: the lifetimes (how long a token
+ * works), the audiences a developer's application may name, and the
+ * metadata documents (what the core fetches, which clients reach the consent
+ * screen and what they may be granted). The other keys: a recent second factor.
+ *
+ * Left in the files (see `NOT_IN_STORE`): `issuer` and `perUserIssuer` (a
+ * change ends refresh chains, and the discovery document keeps the files'
+ * issuer), `refreshTokenAbsoluteTTL` (it also bounds how long revocations
+ * are kept), `dpop.*` and `clientRevokeCheckSeconds` (read once by the HFS
+ * worker and the socket server), `extensionHookTimeoutMs` (read when the
+ * routes mount, before the store), `audienceBoundSessions` (per core),
+ * `grantTypesSupported` (advertised only), the metadata client's `scope`
+ * (checked against the OAuth extension's grammar when the routes mount only)
+ * and `allowedAudiences` (may name each core's own address).
+ */
+async function developerProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  const { describeDeveloperConfig } = await import('oauth2/src/developer/config.ts');
+  return describeDeveloperConfig(config).problems.map((p) => p.message);
+}
+
+async function clientMetadataProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  const { describeClientMetadataConfig } = await import('oauth2/src/clientMetadataConfig.ts');
+  return describeClientMetadataConfig(config.get('oauth:clientMetadataDocuments')).problems;
+}
+
+const OAUTH_GUARDED = (schema: Record<string, unknown>, extra: Partial<KeyDef> = {}): KeyDef => OAUTH(schema, { ownerOnly: true, ...extra });
+// `host` or `host:port`, lower case, `*.` for one more label (clientMetadataConfig.ts hostEntryProblem).
+const METADATA_HOSTS_VALUE = Object.freeze({
+  type: 'array',
+  maxItems: 100,
+  uniqueItems: true,
+  items: { type: 'string', maxLength: 260, pattern: '^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$' }
+});
+const SHORT_LIST = (max: number, items: Record<string, unknown>) => Object.freeze({ type: 'array', maxItems: max, uniqueItems: true, items });
+const METADATA = (schema: Record<string, unknown>) => OAUTH_GUARDED(schema, { crossCheck: clientMetadataProblems });
+const METADATA_KEYS: Record<string, KeyDef> = {
+  'oauth.clientMetadataDocuments.mode': METADATA({ enum: ['off', 'allowList', 'any'] }),
+  'oauth.clientMetadataDocuments.allowedHosts': METADATA(METADATA_HOSTS_VALUE),
+  'oauth.clientMetadataDocuments.deniedHosts': METADATA(METADATA_HOSTS_VALUE),
+  // clientMetadataConfig.ts NUMBER_BOUNDS (checked by a unit test).
+  'oauth.clientMetadataDocuments.cacheSeconds': METADATA(INT(1, 30 * 24 * 3600)),
+  'oauth.clientMetadataDocuments.staleGraceSeconds': METADATA(INT(0, 30 * 24 * 3600)),
+  'oauth.clientMetadataDocuments.negativeCacheSeconds': METADATA(INT(0, 24 * 3600)),
+  'oauth.clientMetadataDocuments.fetchTimeoutMs': METADATA(INT(1, 60000)),
+  'oauth.clientMetadataDocuments.maxDocumentBytes': METADATA(INT(256, 1024 * 1024)),
+  'oauth.clientMetadataDocuments.fetchesPerMinute': METADATA(INT(1, 100000)),
+  'oauth.clientMetadataDocuments.newClientsPerMinute': METADATA(INT(1, 100000)),
+  'oauth.clientMetadataDocuments.unconsentedRowSeconds': METADATA(INT(600, 30 * 24 * 3600)),
+  'oauth.clientMetadataDocuments.authMethods': METADATA(SHORT_LIST(2, { enum: ['none', 'private_key_jwt'] })),
+  'oauth.clientMetadataDocuments.client.launchTypes': METADATA(SHORT_LIST(20, { type: 'string', maxLength: 100, pattern: '^[A-Za-z0-9._-]+$' })),
+  'oauth.clientMetadataDocuments.client.subjectType': METADATA({ enum: ['pairwise', 'public'] }),
+  'oauth.clientMetadataDocuments.client.maxEntries': METADATA(INT(1, 1000)),
+  'oauth.clientMetadataDocuments.client.offlineAccessAllowed': METADATA(BOOL),
+  'oauth.clientMetadataDocuments.client.accessTokenTTL': METADATA(INT(60, 86400)),
+  'oauth.clientMetadataDocuments.client.refreshTokenTTL': METADATA(INT(3600, 365 * 24 * 3600)),
+  'oauth.clientMetadataDocuments.client.refreshTokenAbsoluteTTL': METADATA(INT(3600, 365 * 24 * 3600)),
+  'oauth.clientMetadataDocuments.client.regions': METADATA(SHORT_LIST(100, { type: 'string', maxLength: 100, pattern: '^[A-Za-z0-9._-]+$' }))
+};
+
+const OAUTH_REMAINDER_KEYS: Record<string, KeyDef> = {
+  'oauth.accessTokenTTL': OAUTH_GUARDED(INT(60, 86400)),
+  'oauth.refreshTokenTTL': OAUTH_GUARDED(INT(3600, 365 * 24 * 3600)),
+  'oauth.refreshReuseGraceSeconds': OAUTH(INT(0, 60)),
+  'oauth.refreshRetireGraceSeconds': OAUTH(INT(0, 3600)),
+  // responseHooks.ts MAX_ID_TOKEN_TTL.
+  'oauth.idTokenTTL': OAUTH(INT(60, 3600)),
+  // One row for both (they go together); "no terms" is the removal of the row.
+  'oauth.developerTerms': OAUTH({
+    type: 'object',
+    additionalProperties: false,
+    required: ['url', 'version'],
+    properties: {
+      url: HTTPS_URL_VALUE,
+      version: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[^\\s' + CONTROL + ']+$' }
+    }
+  }, { crossCheck: developerProblems }),
+  // developer/config.ts MAX_LIMIT.
+  'oauth.clientRegistration.limits.appsPerAccount': OAUTH(INT(1, 1000), { crossCheck: developerProblems }),
+  'oauth.clientRegistration.limits.creationsPerDay': OAUTH(INT(1, 1000), { crossCheck: developerProblems }),
+  'oauth.clientRegistration.audiences': OAUTH_GUARDED({ type: 'array', maxItems: 100, uniqueItems: true, items: HTTPS_URL_VALUE }, { crossCheck: developerProblems }),
+  ...METADATA_KEYS
+};
+
+/**
+ * Cross-account messaging (`cmc`): the peers whose identity is pinned
+ * (`trustedPeers`) and the platforms exchanges are limited to
+ * (`allowedPeerHosts`; "no restriction" is the removal of the row), read at
+ * each call, owner-only with a recent second factor (they decide whose
+ * identity is trusted and which platforms are reached). The budgets of a
+ * group's member accesses, read at each call. The member accesses' lifetimes
+ * and name-only fallback, read when the API methods are registered (after a
+ * restart of the workers); `minTtl`, `maxTtl` and `allowNameOnly` with a
+ * recent second factor, and `minTtl` may not exceed `maxTtl` (checked at a
+ * write and at each load).
+ *
+ * Left in the files: `allowedPrivateHosts` (opens a core's private network,
+ * as for webhooks), `retryLoop.*` (the retry loop's process scheduling),
+ * `memberAccess.maxInFlightPerMembership` and `memberAccess.sweepIntervalMs`
+ * (per worker, the loop worker's scheduling).
+ */
+async function cmcProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  const { describeCmcConfig } = await import('../outbound/peerFetch.ts');
+  return describeCmcConfig(config.get('cmc'), config.get('cluster:allowInsecurePeerUrl') === true).problems.map((p) => p.message);
+}
+
+/**
+ * The member access lifetimes: the shortest may not exceed the longest (the
+ * reader would raise the longest to it, `handleMemberAccess.ts`).
+ */
+async function memberAccessTtlProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  const min = config.get('cmc:memberAccess:minTtl');
+  const max = config.get('cmc:memberAccess:maxTtl');
+  return typeof min === 'number' && typeof max === 'number' && min > max
+    ? [`cmc.memberAccess.minTtl (${min}) exceeds cmc.memberAccess.maxTtl (${max}): the longest lifetime of a member access would be raised to it`]
+    : [];
+}
+
+const CMC = (schema: Record<string, unknown>, extra: Partial<KeyDef> = {}): KeyDef =>
+  ({ schema, appliesAt: 'live', sensitive: false, capability: 'config', ...extra });
+const CMC_KEYS: Record<string, KeyDef> = {
+  'cmc.trustedPeers': CMC({
+    type: 'array',
+    maxItems: 100,
+    items: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['host', 'api'],
+      properties: {
+        host: { type: 'string', minLength: 1, maxLength: 260, pattern: '^[^\\s' + CONTROL + '/@]+$' },
+        api: { type: 'string', maxLength: 2048, pattern: '^https?://' + URL_TAIL }
+      }
+    }
+  }, { ...GUARDED, crossCheck: cmcProblems }),
+  'cmc.allowedPeerHosts': CMC({ type: 'array', maxItems: 1000, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 260, pattern: '^[^\\s' + CONTROL + '/@]+$' } },
+    { ...GUARDED, crossCheck: cmcProblems }),
+  'cmc.memberAccess.ratePerMinute': CMC(INT(1, 100000)),
+  'cmc.memberAccess.mintBurst': CMC(INT(1, 100000)),
+  'cmc.memberAccess.askRatePerMinute': CMC(INT(1, 100000)),
+  'cmc.memberAccess.askBurst': CMC(INT(1, 100000)),
+  'cmc.memberAccess.chatRatePerMinute': CMC(INT(1, 100000)),
+  'cmc.memberAccess.chatBurst': CMC(INT(1, 100000)),
+  'cmc.memberAccess.defaultTtl': CMC(INT(60, 30 * DAY_MS / 1000), { appliesAt: 'restart' }),
+  // The reader raises the longest lifetime to the shortest: a shortest above the longest would widen it.
+  'cmc.memberAccess.minTtl': CMC(INT(1, DAY_MS / 1000), { appliesAt: 'restart', stepUp: true, crossCheck: memberAccessTtlProblems }),
+  // How long a member access on a patient's account may live.
+  'cmc.memberAccess.maxTtl': CMC(INT(60, 30 * DAY_MS / 1000), { appliesAt: 'restart', stepUp: true, crossCheck: memberAccessTtlProblems }),
+  // A member access that names the member only (weaker attribution).
+  'cmc.memberAccess.allowNameOnly': CMC(BOOL, { appliesAt: 'restart', stepUp: true })
+};
+
+/**
+ * Account delegation: the pending-invite limits and the policy of the
+ * accounts a delegation creates, read at each call (and checked again when
+ * the workers start). `accountCreation.followRegistrationPolicy: false` lets
+ * any account create accounts whatever the registration policy: owner-only
+ * with a recent second factor; the daily creation limit: a recent second
+ * factor. `delegation.active` stays in the files: it wires the guards of the
+ * delegation namespace when the workers start (false opens it).
+ */
+async function delegationProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  const { describeDelegationLimits } = await import('api-server/src/methods/helpers/delegationInvites.ts');
+  return describeDelegationLimits({ get: (key: string) => config.get(key), has: (key: string) => config.get(key) !== undefined }).problems;
+}
+
+const DELEGATION = (schema: Record<string, unknown>, extra: Partial<KeyDef> = {}): KeyDef =>
+  ({ schema, appliesAt: 'live', sensitive: false, capability: 'config', crossCheck: delegationProblems, ...extra });
+const DELEGATION_KEYS: Record<string, KeyDef> = {
+  // delegationInvites.ts MAX_INVITE_CAP.
+  'delegation.maxPendingInvitesReceived': DELEGATION(INT(1, 500)),
+  'delegation.maxPendingInvitesSent': DELEGATION(INT(1, 500)),
+  'delegation.accountCreation.followRegistrationPolicy': DELEGATION(BOOL, GUARDED),
+  'delegation.accountCreation.maxPerDay': DELEGATION(INT(1, 1000), { stepUp: true })
+};
+
+/**
+ * Shared secrets (one-time hand-off of a secret), read at each call. Off,
+ * the access-request hand-off gives the token in the answer instead and SSO
+ * sign-ins fail: owner-only with a recent second factor, refused while SSO
+ * is on. The longest lifetime: a recent second factor.
+ */
+async function sharedSecretsProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  return config.get('sso:enabled') === true && config.get('sharedSecrets:enabled') === false
+    ? ['sharedSecrets.enabled false while sso.enabled is true on this core: the SSO callback hands the session token through a shared secret only']
+    : [];
+}
+const SHARED_SECRETS_KEYS: Record<string, KeyDef> = {
+  'sharedSecrets.enabled': DATA(BOOL, { ...GUARDED, crossCheck: sharedSecretsProblems }),
+  'sharedSecrets.maxSizeBytes': DATA(INT(256, 65536)),
+  'sharedSecrets.maxTtl': DATA(INT(60, 365 * 24 * 3600), { stepUp: true })
+};
+
+/**
+ * The platform's setup (before its first administrator): the lifetime of a
+ * setup code and whether accounts may register while the setup is pending,
+ * read at use (`setup.registrationWhilePending` at each registration, the
+ * lifetime when a code is issued). Owner-only with a recent second factor:
+ * they decide who may claim the platform. The administration configuration
+ * check runs at write and at load (a row it refuses would shut
+ * administration on a core).
+ */
+const SETUP_KEYS: Record<string, KeyDef> = {
+  // admin/config.ts LIMITS.codeTtlHours.
+  'setup.codeTtlHours': DATA(INT(1, 720), { ...GUARDED, crossCheck: adminConfigProblems }),
+  'setup.registrationWhilePending': DATA({ enum: ['closed', 'open'] }, { ...GUARDED, crossCheck: adminConfigProblems })
+};
+
+export const SCHEMA: SchemaMap = Object.freeze({
+  ...SERVICE_KEYS,
+  ...SIGN_IN_KEYS,
+  ...OAUTH_KEYS,
+  ...PORTAL_KEYS,
+  ...MANAGED_STORAGE_KEYS,
+  ...DATA_POLICY_KEYS,
+  ...MAIL_KEYS,
+  ...LETS_ENCRYPT_KEYS,
+  ...OAUTH_REMAINDER_KEYS,
+  ...CMC_KEYS,
+  ...DELEGATION_KEYS,
+  ...SHARED_SECRETS_KEYS,
+  ...SETUP_KEYS
+});
 
 /**
  * The keys a boot check of this release requires a local value for
@@ -574,14 +934,24 @@ export function isValidKeyName (key: unknown): key is string {
 
 const SECRET = 'secret: stays in the configuration files (no credential in the platform store)';
 const SERVICE_OTHERS = 'not scheduled: the other service.* values (derived at boot, per core, or not editable yet)';
-const BATCH_2 = 'later batch 2 (account policy): needs a per-core floor rule first';
+const ACCOUNT_POLICY = 'not in the store yet: the account policy needs a per-core floor rule first';
 const LEAF_KEYS = 'held by its leaf keys in the schema (an object row would merge with the local value); its other leaves stay in the files';
-const BATCH_3 = 'later batch 3 (bulk policy)';
-const BATCH_4 = 'later batch 4 (dns): decided with its batch';
-const BATCH_5 = 'later batch 5 (custom.systemStreams): own decision';
-const HOSTINGS = 'later: hostings, once the role scopes computed on it are released';
-const UNSCHEDULED = 'not scheduled: no batch decided yet';
-const DEVELOPER = 'not scheduled: developer space policy (terms, registration limits, audiences), in the configuration files for now';
+const DNS_SETTINGS = 'not in the store yet: the DNS settings are decided with the DNS records';
+const SYSTEM_STREAMS = 'not in the store yet: custom system streams need their own decision';
+const HOSTINGS = 'not in the store yet: hostings, once the role scopes computed on it are released';
+const NOT_DECIDED = 'not in the store yet: not decided';
+const YAML_MAIL_TRANSPORT = 'YAML-only by decision: selects or tunes the mail transport, whose address and credentials are set per core';
+const MAIL_LANGUAGE = 'not in the store: captured by the mail component at the first send of each worker and read by the master\'s boot check (not yet)';
+const YAML_ISSUER = 'YAML-only by decision: the OAuth issuer; a change ends refresh chains and the discovery document keeps the value read when the routes mount';
+const REVOCATION_HORIZON = 'not in the store: also how long client and key revocations are kept (lowering it could make a revoked client work again); needs a lengthen-only rule first';
+const READ_ONCE_ELSEWHERE = 'not in the store: read at each request by the API workers but once by the HFS worker and the socket server (not yet)';
+const BEFORE_STORE_ROUTES = 'not in the store: read when the OAuth routes mount, before the platform store answers';
+const NOT_READ = 'not in the store: no longer read (a boot warning only)';
+const ADVERTISED = 'not in the store: advertised in the discovery document only, no check of the grants a core serves';
+const METADATA_TEMPLATE = 'not in the store: the scope is checked against the OAuth extension\'s grammar only when the routes mount, and the audiences may name each core\'s own address';
+const YAML_GUARDS = 'YAML-only by decision: wires the guards of the delegation namespace when the workers start (false opens the namespace)';
+const OBJECT_KEY = 'held by the object key in the schema (oauth.developerTerms): url and version are written together';
+const YAML_LOOP = 'YAML-only by decision: the scheduling of the CMC retry loop and of each worker (per core)';
 const YAML_TOPOLOGY = 'YAML-only by decision: topology, read at boot before the platform store';
 const YAML_PII = 'YAML-only by decision: read before the storages, a change needs a data migration';
 const YAML_OWN_ROWS = 'YAML-only by decision: has its own platform-store rows (bin/observability.js)';
@@ -595,7 +965,7 @@ const YAML_MOUNT = 'YAML-only by decision: mounts the managed store at boot, on 
 const YAML_EVIDENCE = 'YAML-only by decision: governs the record of the administrators\' own acts or the proof of erasures; a row written by an administration session could weaken it on every core';
 const YAML_PRIVATE_NETWORK = 'YAML-only by decision: opens a core\'s private network (instance metadata included) to the calls the core makes; each core\'s network differs, and a row written by an administration session would open it on every core';
 const YAML_REHASH = 'YAML-only by decision: changes how every stored checksum is computed (needs a migration), set on every core alike';
-const BEFORE_STORE = 'not in the store: read when the storages start, before the platform store answers (needs the boot cache, later)';
+const BEFORE_STORE = 'not in the store: read when the storages start, before the platform store answers (needs the boot cache, not yet)';
 const LIST_ITEMS = 'held by the list key in the schema: its items are written with it, never one by one';
 
 const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
@@ -609,29 +979,36 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [SECRET, ['storages.engines.rqlite.auth.password']],
   [YAML_STORE_ACCESS, ['storages.engines.rqlite.auth.username']],
   [SERVICE_OTHERS, ['service.**']],
-  [BATCH_2, [
+  [ACCOUNT_POLICY, [
     'auth.passwordComplexityMinCharCategories', 'auth.passwordComplexityMinLength', 'auth.passwordAgeMaxDays',
     'auth.passwordAgeMinDays', 'auth.passwordPreventReuseHistoryLength', 'auth.passwordAttempts.**',
     'auth.sessionMaxAge', 'services.mfa.mode'
   ]],
   [LEAF_KEYS, [
     'oauth.clientRegistration.**', 'versioning.**', 'uploads.**', 'webhooks.**', 'accessTracking.**', 'user-account.**',
-    'updates.**', 'account.**'
+    'updates.**', 'account.**', 'services.email.*', 'services.email.from.**', 'cmc.**', 'delegation.**', 'sharedSecrets.**'
   ]],
   [YAML_EVIDENCE, ['audit.active', 'audit.onUserDelete', 'accountErasure.ledger.enabled']],
-  [YAML_PRIVATE_NETWORK, ['webhooks.allowedPrivateHosts']],
+  [YAML_PRIVATE_NETWORK, ['webhooks.allowedPrivateHosts', 'cmc.allowedPrivateHosts']],
   [YAML_REHASH, ['integrity.algorithm']],
   [BEFORE_STORE, ['integrity.**', 'storages.contentIndexes.**']],
-  [BATCH_3, [
-    // When moved: `method`, `url`, `key`, `smtp.*`, `from.*`, every `*Template`,
-    // `templatesRootDir` and `templateLinkHosts` must be ownerOnly with a
-    // step-up, as the mail templates that carry a secret are: whoever writes
-    // them decides where one-time secrets are sent.
-    'services.email.*', 'services.email.from.**',
-    'letsEncrypt.enabled', 'letsEncrypt.email', 'letsEncrypt.renewBeforeDays', 'letsEncrypt.staging'
+  [YAML_MAIL_TRANSPORT, ['services.email.method', 'services.email.mergeLanguage']],
+  [MAIL_LANGUAGE, ['services.email.defaultLang']],
+  [YAML_ISSUER, ['oauth.issuer', 'oauth.perUserIssuer']],
+  [REVOCATION_HORIZON, ['oauth.refreshTokenAbsoluteTTL']],
+  [READ_ONCE_ELSEWHERE, ['oauth.dpop.clockSkewSeconds', 'oauth.dpop.keyRevokeCheckSeconds', 'oauth.clientRevokeCheckSeconds']],
+  [BEFORE_STORE_ROUTES, ['oauth.extensionHookTimeoutMs']],
+  [NOT_READ, ['oauth.audAllowList', 'oauth.requireAppAccountMfa']],
+  [ADVERTISED, ['oauth.grantTypesSupported']],
+  [METADATA_TEMPLATE, ['oauth.clientMetadataDocuments.client.scope', 'oauth.clientMetadataDocuments.client.allowedAudiences']],
+  [YAML_GUARDS, ['delegation.active']],
+  [OBJECT_KEY, ['oauth.developerTerms.url', 'oauth.developerTerms.version']],
+  [YAML_LOOP, [
+    'cmc.retryLoop.enabled', 'cmc.retryLoop.startScheduler', 'cmc.retryLoop.intervalMs', 'cmc.retryLoop.perUserLimit',
+    'cmc.memberAccess.maxInFlightPerMembership', 'cmc.memberAccess.sweepIntervalMs'
   ]],
-  [BATCH_4, ['dns.domain', 'dns.staticEntries.**']],
-  [BATCH_5, ['custom.systemStreams.**']],
+  [DNS_SETTINGS, ['dns.domain', 'dns.staticEntries.**']],
+  [SYSTEM_STREAMS, ['custom.systemStreams.**']],
   [HOSTINGS, ['hostings.**']],
   [YAML_TOPOLOGY, ['dnsLess.**']],
   [YAML_PII, ['platform.piiMode', 'platform.piiAlgorithm']],
@@ -649,8 +1026,7 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [YAML_SOURCE, ['serviceInfoUrl']],
   [YAML_MOUNT, ['managedStorage.active']],
   [LIST_ITEMS, ['managedStorage.userAccess.permissions.**']],
-  [DEVELOPER, ['oauth.developerTerms.**', 'oauth.clientRegistration.limits.**', 'oauth.clientRegistration.audiences']],
-  [UNSCHEDULED, [
+  [NOT_DECIDED, [
     'reporting.**',
     'auth.trustedApps', 'auth.passwordResetRequestMaxAge',
     'services.mfa.active', 'services.mfa.defaultMethod', 'services.mfa.methods.totp.active', 'services.mfa.methods.totp.issuer',
@@ -658,9 +1034,7 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
     'services.mfa.methods.sms.active', 'services.mfa.methods.sms.mode', 'services.mfa.methods.sms.contentKeys',
     'services.mfa.methods.sms.codeLength', 'services.mfa.methods.sms.codeTtlSeconds', 'services.mfa.methods.sms.sendLimits.**',
     'services.mfa.sessions.**', 'services.mfa.attempts.**', 'services.mfa.allowLoginWhenMethodInactive',
-    'setup.codeTtlHours', 'setup.registrationWhilePending',
     'admin.session.ttlMinutes', 'admin.session.stepUpMinutes', 'admin.session.requireMfa',
-    'oauth.**', 'sharedSecrets.**', 'delegation.**', 'cmc.**',
     'limits.account.**', 'limits.fields.**', 'limits.accesses.**', 'limits.events.maxAttachments', 'limits.events.maxContentBytes'
   ]]
 ];
