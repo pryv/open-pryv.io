@@ -112,6 +112,11 @@ test component *params:
     if [ -n "$CA" ]; then export NODE_EXTRA_CA_CERTS="$CA"; fi
     STORAGE_ENGINE=postgresql NODE_ENV=test COMPONENT={{component}} scripts/components-run npx mocha "$@"
 
+# One shard of the PostgreSQL matrix as CI runs it (`k/n`, e.g. `just test-ci-shard 2/4`;
+# `--check` prints the shard plan). The shards together run what `test all` runs.
+test-ci-shard shard:
+    scripts/ci-test-shard {{shard}}
+
 # Same as `test` but with the PostgreSQL AUDIT engine.
 #
 # ⚑ `storages.audit.engine` defaults to sqlite independently of the baseStorage

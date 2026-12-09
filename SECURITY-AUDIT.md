@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 38 (2026-12-08), covering releases 2.0.0-rc.40 to 2.0.0-rc.101.
+**Report revision:** 40 (2026-12-09), covering releases 2.0.0-rc.40 to 2.0.0-rc.103.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -73,7 +73,11 @@ creation, made in December 2026, added the seven fixed in 2.0.0-rc.99, and a rev
 platform configuration keys that hold the sign-in pages and the portal's address, and a review of
 how consent and delegation methods name an access once it has been updated, and a check of the
 methods' documentation against the code and the review of its fixes, made in December 2026,
-added the six fixed in 2.0.0-rc.100; they were
+added the six fixed in 2.0.0-rc.100, and a check of the documentation of the account delegation,
+consent, OAuth2, platform and other components against the code, with the reviews of its fixes,
+made in December 2026, added the four fixed in 2.0.0-rc.102, and a check of the documentation of the
+command-line tools against the code, with the review of its fixes, made in December 2026, added the
+two fixed in 2.0.0-rc.103; they were
 fixed under the same rules (tests that fail without the fix, independent
 review before merge).
 
@@ -85,17 +89,17 @@ tests on both storage engines and an independent review before every merge.
 observations triaged at the end (section 4.2). Every finding has a released fix, and every fix is
 deployed on the platforms the maintainers operate.
 
-The review and its follow-ups recorded 97 findings, each rated and described individually in
+The review and its follow-ups recorded 103 findings, each rated and described individually in
 section 4 and counted below; the further lower-severity fixes listed under each release, and the
 items reported through the public issue tracker or privately, are described but not counted:
 
 | Severity | Fixed | Open | Accepted |
 |---|---|---|---|
 | Critical | 6 | 0 | 0 |
-| High | 29 | 0 | 0 |
-| Medium | 49 | 0 | 0 |
-| Low | 13 | 0 | 0 |
-| **Total** | **97** | **0** | **0** |
+| High | 30 | 0 | 0 |
+| Medium | 53 | 0 | 0 |
+| Low | 14 | 0 | 0 |
+| **Total** | **103** | **0** | **0** |
 
 Six of the fixed findings have a second, longer-term step planned for a later major version
 (section 5); the second step of a seventh, the 2.0.0-rc.51 backup finding, shipped in
@@ -172,6 +176,8 @@ its applicability is stated with it.
 | 2.0.0-rc.99 | 2026-12-04 | 1 High (a consent counterparty's identity was not bound to the host it was reached at), 4 Medium (pending delegation invites could hide an account's delegations; controlled-account creation bypassed the invitation-token rule of registration; counterparties whose identities collide after slugging shared streams; controlled-account creation stored an unproved e-mail address), 2 Low (a consent counterparty could edit a group member's chat reply on the group's copy; an account language reached the mail-service URL path); new administration surface, reviewed before release (rolling worker restart, configuration history and revert, `config:security`, secret fingerprints); new: per-group chat attribution (`memberAttribution`), an opt-in retention and an export of the platform trail, a short e-mail verification code; lower-severity fix: whole-core backups now carry the runtime DNS records; operator action: pin in `cmc.trustedPeers` any peer platform whose service information is not at `/reg/service/info` or `reg.<host>`; issue again consent invites minted by an earlier release that are refused at accept; on a platform where registration needs an invitation token, give one to integrations that create controlled accounts or set `delegation.accountCreation.followRegistrationPolicy: false`; with Let's Encrypt on, check `letsEncrypt.atRestKey` against the secret rule; set the verification mail templates again to print the code; pull the new image, or check out the tag on a native install (no dependency change) | yes (2026-12-04) |
 | 2.0.0-rc.100 | 2026-12-04 | 2 High (mail templates could send a one-time secret to another host, rated Medium-High; a consent could not be withdrawn with the access id the API returns after an update), 3 Medium (accesses made through a consent grant kept the reach a scope update withdrew; an external-id lookup could run outside its per-address budget; notification scopes could match records of the plugin-internal streams, rated Low-Medium), 1 Low (an access's history returned URL credentials stamped by another account); new administration surface, reviewed before release (the sign-in pages, allow-lists and the portal's address in the platform store, owner-only, with a lockout guard); new: size limits on stored fields, on by default, and optional account quotas, a closed list of consent counterparty platforms (`cmc.allowedPeerHosts`), `bin/admin.js limits report` and `cmc audit-peers`, operator tools that remove credentials left in stored records; lower-severity fixes (a failed account creation gave its invitation token back, one change of an account's primary e-mail at a time, usernames on their own host, route names reserved); operator action: before upgrading, run `node bin/admin.js limits report` of this release on each core and raise a limit where stored items are larger; list the hosts your mail templates link to in `services.email.templateLinkHosts`, then run `node bin/mail.js templates validate`; upgrade every core; tell apps to send again the consent withdrawals that failed with `cmc-revoke-counterparty-access-not-found`; update or revoke group memberships narrowed with an earlier release; custom storage engines implement the new interface versions; pull the new image, or check out the tag on a native install (no dependency change) | yes (2026-12-04) |
 | 2.0.0-rc.101 | 2026-12-08 | no counted finding; lower-severity fixes (an accept retried by the consent retry loop could open a second relationship on a single-use invite link; a socket.io subscription to access changes was told of the account's other accesses once its scopes were resolved again; multi-core answers and redirects could point back to the core itself or to an empty address; a registration in forced external-id mode could create an unlinked account); new administration surface, reviewed before release (the data policy settings in the platform store, owner-only); the operator tool for legacy collector records reaches every field of a record and the copies that accesses hold in their client data; operator action: platforms that ran the legacy collector rewrite of 2.0.0-rc.100 run it again, then take a new full backup and restart the workers; with the `gitops` lockdown profile, copy it again; pull the new image, or check out the tag and run `npm install` on a native install (dependency update: `pg` 8.22.0) | yes (2026-12-08) |
+| 2.0.0-rc.102 | 2026-12-09 | 1 High (delegation records could be forged through `events.update`), 3 Medium (relationship accesses could write consent decisions, and an invite's app scope could be chosen by its writer or its accepter; OAuth2 `client_credentials` access tokens could not be revoked; child accesses of an access holding forced streams could read outside those streams); lower-severity fixes (consent steps run again by the retry loop checked against their writer; a DPoP-bound refresh token presented without its key no longer spent; invitation rows replicated to every core without the plain username in hashed mode; more credential forms masked in logs; a cancelled delegation request no longer leaves the delegate's token); hardening: forwarding headers from a trusted proxy read from their last entry; operator action: list the delegation records written before this release with the query of its notes and review them with the account owners; run `bin/access-scope-audit.js` on each core and recreate or update the children it lists; in hashed mode, once every core runs this release, run `bin/platform-pii-migrate.js up` once; behind a chain of proxies that append to `X-Forwarded-Host` / `X-Forwarded-Proto`, have the edge proxy overwrite them (see that release below); pull the new image, or check out the tag on a native install (no dependency change) | yes (2026-12-09) |
+| 2.0.0-rc.103 | 2026-12-09 | 1 Medium (`bin/observability.js set-header` copied a core's local telemetry headers into the cluster-wide store), 1 Low (the install wizard printed the secrets it generated in a scripted run); lower-severity fixes (a `--user` given without its value no longer runs a command-line tool on every account; the pepper rotation re-keys every platform row of an account; an upload landing during an account erasure leaves no file; a restore checks every account before writing; a run of an encrypted backup decrypted alone stays bound to its run; exact case-sensitive platform store prefix scans; an empty voting rqlite core no longer bootstraps a cluster of its own); new administration surface reviewed before release (mail, Let's Encrypt, OAuth, cross-account messaging, delegation, shared secrets and setup settings in the platform store, owner-only where they decide where secrets go or who is trusted); operator action: on each core whose files set telemetry headers, run `bin/observability.js show` and clear and rotate a flagged header not meant to be shared; rotate the secrets of an installation set up by a scripted wizard run whose log is kept; one PostgreSQL migration at the first start (with `migrations.autoRunOnStart: false`, run `node bin/migrate.js up` before starting this release); pull the new image, or check out the tag on a native install (no dependency change) | yes (2026-12-09) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -4127,6 +4133,180 @@ tool that removes the tokens left in legacy collector records.
   8.22.0). A read stopped by the statement time limit answers `503 api-unavailable` inside a batch call and over
   socket.io as it does over HTTP (it answered `unexpected-error` there).
 
+### Fixed in 2.0.0-rc.102 (deployed)
+
+2.0.0-rc.102 fixes four counted findings (one High, three Medium). They were found by a check of the documentation of
+the account delegation, consent (CMC), OAuth2, platform, audit, webhooks and mail components and of the shared server
+libraries against the code, and by the reviews of its fixes, all made in December 2026. The release also ships
+lower-severity fixes and hardening found by the same check.
+
+#### Delegation records could be forged through `events.update`
+
+- **Severity:** High (counted). Integrity of account delegation; precondition: any token of the account able to
+  update one of its events.
+- **What could happen:** through `events.update`, any token able to write events, an app token with `manage` on all
+  streams included, could move an event into the delegation plugin's reserved streams or give it a delegation type,
+  forging relationship records. The plugin read such an event as one of its own records: a forged record of a
+  controlled account could name another endpoint, which the account's core then called when the owner asked for a
+  token of that account, handing the owner's client what that endpoint answered; a forged record of a delegate could
+  outlive a detach, and the address it named was called when the owner detached that delegate. A delegate token could also create or edit consent
+  triggers written by the owner (an event's type changed into a consent request or scope update, or such an event of
+  the owner edited in place), outside the rules that keep a delegate's grants within the delegation.
+- **Affected:** releases up to 2.0.0-rc.101 with account delegation on (`delegation.active`, the default).
+- **What changed:** refused from 2.0.0-rc.102. `events.update` refuses, for every token, the account's personal token
+  included, an update that would move an event into a `:_delegation:*` stream or give it a `delegation/*` type
+  (`400 invalid-operation`, `delegation-reserved-stream`), as `events.create` already did; a token obtained through
+  delegation can neither change an event's type into a gated consent type nor update one the owner wrote
+  (`delegation-grant-requires-owner`).
+- **Operator action:** records forged before this release stay in place, and the API can neither change nor delete
+  them. The operator notices of this release (`CHANGELOG-v2.md`) give the query that lists them, for PostgreSQL and
+  for SQLite; review each one found with the account owner, first a record of a controlled account
+  (`delegation/controlled`), which names the core its account would call.
+
+#### Relationship accesses could write consent decisions, and an invite's app scope could be chosen by its writer or its accepter
+
+- **Severity:** Medium (counted). Consent integrity inside one account.
+- **What could happen:** a relationship access (the counterparty or back-channel token held on an account) could
+  write consent decisions on the account it was granted on: an accept, where it held `contribute`, handled as an
+  accept by that account, and a refuse on a channel stream, delivered as a refusal in the account's name. The app
+  scope of an invite written outside the apps streams was taken from the request content, chosen by its writer; and
+  the requester's core took the scope of an accept from the accept itself, written by whoever held the invite link,
+  so the accepter could anchor the relationship, and its back-channel permissions, under any app scope of the
+  requester's account.
+- **Affected:** releases up to 2.0.0-rc.101 with consent (CMC).
+- **What changed:** refused or server-set from 2.0.0-rc.102. The plugin's own accesses may write only the one type
+  each delivers, and a refuse by a relationship access outside the inbox is refused at write. The server sets the
+  offer's scope: an invite outside `:_cmc:apps:*` is taken only from the account's personal token, under
+  `:_cmc:apps:<requesterMeta.appId>` (any other token: `400 invalid-operation`,
+  `cmc-capability-request-app-scope-required`); the scope of an accept comes from the offer alone.
+- **Operator action:** none for the fix. Integrators: an app or shared token that writes an invite outside
+  `:_cmc:apps:*` is now answered `400`; a relationship accepted through an invite link minted earlier on no apps
+  stream is anchored under `:_cmc:apps:unknown` on the requester's side.
+
+#### OAuth2 `client_credentials` access tokens could not be revoked
+
+- **Severity:** Medium (counted). Revocation.
+- **What could happen:** `/oauth2/revoke` answered `200` for a `client_credentials` access token, and the token kept
+  working until its expiry; introspection answered `active: false` for a token still in use.
+- **Affected:** releases up to 2.0.0-rc.101 with the OAuth2 `client_credentials` grant.
+- **What changed:** revocable and introspectable from 2.0.0-rc.102 for tokens issued from then on: the grant records
+  its session, so revocation, introspection and access deletion find its tokens.
+- **Operator action:** none for the fix; tokens issued before the upgrade stay unrevocable until they expire (1 hour
+  by default).
+
+#### Child accesses of an access holding forced streams could read outside those streams
+
+- **Severity:** Medium (counted). A bounded disclosure inside one account; precondition: an access holding forced
+  streams (accesses migrated from v1 tag permissions).
+- **What could happen:** an access whose event reads are limited to events also in its forced streams did not hand
+  them down: a shared access it created, or updated, read events outside those streams.
+- **Affected:** releases up to 2.0.0-rc.101 holding accesses migrated from v1.
+- **What changed:** inherited from 2.0.0-rc.102: a child access gets its creator's forced streams on
+  `accesses.create` and `accesses.update`, and the entry is server-owned on update (kept when left out, refused when
+  changed).
+- **Operator action:** run `node bin/access-scope-audit.js` (read only) on each core: it lists the older children
+  lacking their creator's forced streams; recreate them, or update them with the access that created them.
+
+#### Lower-severity fixes and hardening in this release (not counted)
+
+- **Consent re-runs:** an accept or a scope update run again by the retry loop is checked against the access that
+  wrote it, and an accept that chose its permissions against the offer, as on its first run; a received revoke whose
+  teardown could not delete a relationship access is retried until the access is gone.
+- **Delegation:** a pending request cancelled while its delegate accepted it no longer leaves the delegate's
+  owner-level token alive; a token issued for a relationship that ended meanwhile is removed.
+- **OAuth2:** a DPoP-bound refresh token presented without its key is refused before it is spent, so it can no longer
+  make the client's next refresh read as a reuse and end the grant; a failed refresh or code exchange gives back what
+  it consumed; a client authenticates only by its registered method, and an inline key set is accepted only on a
+  `private_key_jwt` client; an unreadable client revoke record fails closed; the revoke of a token of another core
+  answers `421 wrong_core`.
+- **Behind a reverse proxy:** `X-Forwarded-Host` and `X-Forwarded-Proto` from a trusted proxy are read from their
+  last entry, the one the proxy next to the core wrote, so a client can no longer choose, behind a proxy that
+  appends, the host and scheme a DPoP proof is checked against (breaking for a chain of proxies that each append:
+  the edge proxy must overwrite both headers).
+- **Platform store:** in hashed mode (the default) the invitation rows replicated to every core name the account that
+  consumed a token by its username token, not the plain username (`bin/platform-pii-migrate.js up` rewrites the rows
+  written before; `bin/platform-pii-rotate.js` re-keys them).
+- **Logs:** more credential forms are masked in logged text (pairs with spaces around the separator, escaped quotes,
+  the credential query values).
+- **Other fixes:** a cached High-Frequency series permission no longer outlives a change made while it loaded; a
+  webhook load failure no longer stops a server worker; the embedded DNS no longer answers a hosted site with the
+  address of a core marked unavailable; previews are cached by their rendered size, so a crop and a resize no longer
+  share a file.
+
+### Fixed in 2.0.0-rc.103 (deployed)
+
+2.0.0-rc.103 fixes two counted findings (one Medium, one Low). They were found by a check of the documentation of the
+command-line tools against the code, and by the review of its fixes, made in December 2026. The release also ships
+lower-severity fixes and hardening found by that check and by a check of the documentation of the storage engines
+against the code, and new administration surface reviewed before release (more platform settings held in the
+platform store).
+
+#### `bin/observability.js set-header` copied a core's local telemetry headers into the cluster-wide store
+
+- **Severity:** Medium (counted). Confidentiality of a telemetry backend credential across the cores of a platform;
+  precondition: a core whose configuration files set `observability.otlp.headers`, and an operator running
+  `set-header` on that core.
+- **What could happen:** `set-header` started from the headers in force on the core it ran on, those of its
+  configuration files included, and wrote the result to the platform store, which is replicated to every core. A
+  credential configured on one core only (typically the telemetry backend's API key) was so copied into the store,
+  readable by every core of the platform.
+- **Affected:** releases up to 2.0.0-rc.102 where `bin/observability.js set-header` ran on a core whose files set
+  telemetry headers.
+- **What changed:** from 2.0.0-rc.103 `set-header` starts from the stored headers only: a local value of a core is
+  never copied into the store. `bin/observability.js show` flags a stored header whose value equals the core's local
+  one (values are never printed).
+- **Operator action:** on each core whose configuration files set `observability.otlp.headers`, run
+  `bin/observability.js show`. For a flagged header not meant to be shared, run `clear-headers`, then `set-header`
+  again for what is, and rotate that credential at the backend if the other cores should not have held it.
+
+#### The install wizard printed the secrets it generated in a scripted run
+
+- **Severity:** Low (counted). Secrets exposed in logs; precondition: an installation set up by a scripted run of the
+  install wizard whose output is kept.
+- **What could happen:** a run of `bin/init.js` with `--config-from` or `--profile` but without `--non-interactive`,
+  its output piped or under a pseudo-terminal (such as `docker run -t` in CI), printed the values of the secrets it
+  generated (administrator key, files token secret, PII and at-rest keys, rqlite password and others) into the job
+  log.
+- **Affected:** releases up to 2.0.0-rc.102 set up that way.
+- **What changed:** from 2.0.0-rc.103 the values are printed only in a fully interactive run (answers typed, no
+  `--config-from` nor `--profile`, input and output on a terminal); otherwise only the secrets' names and the
+  configuration file holding them are printed.
+- **Operator action:** if the log of such a run is kept, rotate the secrets of that installation.
+
+#### Lower-severity fixes and hardening in this release (not counted)
+
+- **Command-line tools:** `--user` given without its value (last, or followed by another option) ran a tool on every
+  account of the core instead of one (`bin/hfs-author-scrub.js --revoke` revoked accesses on every account,
+  `bin/backup.js` backed up or restored every account): refused now, before any storage is opened. Usage errors stop a
+  tool with exit 1 before it does anything. `bin/platform-pii-rotate.js` re-keys every platform row an account owns
+  (aliases, every address, the breach-scope index rows, its name reservation: an erasure missed the index rows, and a
+  former name or a second address could be taken by another account), and refuses a wrong `--old-pepper` before any
+  write. `bin/hfs-author-scrub.js --revoke` deletes an access as the API does and records it in the account's audit
+  trail. `bin/check-config.js` runs the boot checks it lacked. `bin/dns-records.js delete --dry-run` no longer deletes.
+  `bin/platform-config.js import` and `revert` check that the retention of the erasure records is only lengthened
+  before their first write. A `--bootstrap-config-dir` the server does not read is refused before the join token is
+  used. `bin/oauth-client.js` refuses `--yes false`.
+- **Account erasure:** an attachment upload landing while its account is erased no longer leaves a file behind, on
+  every file engine.
+- **Restore:** every account of a restore is checked against what the import refuses before the first one is cleared
+  or written; a refused backup leaves every account as it was.
+- **Encrypted backups:** a run decrypted alone has every file bound to the run and chain its manifest names; an
+  incremental run whose encryption record is missing is reported as damaged instead of being left out.
+- **Platform store:** prefix scans are exact and case-sensitive on both platform engines (a `_` or `%` in a mail
+  template type or language no longer acts as a wildcard; rqlite no longer matched keys differing in case).
+- **Multi-core with rqlite:** a voting core with an empty Raft data dir joins the platform's cluster and never
+  bootstraps a separate one-node cluster of its own.
+- **Accesses and password reset:** renaming an access onto another live access answers `409` (it wrote a duplicate on
+  SQLite); concurrent password reset requests for one account leave one valid reset token (PostgreSQL).
+- **Platform configuration** (new administration surface, reviewed before release): the mail, Let's Encrypt,
+  OAuth, cross-account messaging, delegation, shared secrets and setup settings can be held in the platform store.
+  The keys that decide which templates mails carrying one-time secrets use and which hosts they link to, whether
+  certificates are obtained and from which CA, token lifetimes, OAuth audiences and client metadata documents, trusted
+  messaging peers, shared secrets and the setup are owner-only (`config:security`) with a recent second factor. A
+  core's files stay a floor for `letsEncrypt.enabled` (a row cannot turn certificate renewal off where a core's files
+  turn it on). The mail transport and its credentials, `letsEncrypt.atRestKey`, the OAuth issuer, signing and state
+  keys, and `delegation.active` are never store keys. The Let's Encrypt CA account is kept per ACME directory.
+
 ---
 
 ## 5. Known residual risks and planned work
@@ -4176,6 +4356,15 @@ on a per-peer stream created before that release, the first identity that relate
 trail records, `bin/admin.js audit prune` included; each removal made by the server or by that command is recorded
 in the trail first. Keep an export outside the core where the trail must be kept.
 
+**Telemetry headers copied before 2.0.0-rc.103.** Headers that `bin/observability.js set-header` of an earlier
+release copied from a core's configuration files into the platform store stay there until an operator removes
+them (`clear-headers`); `bin/observability.js show` flags them on the core they came from.
+
+**Delegation records written before 2.0.0-rc.102.** Records that a token other than the delegation plugin
+wrote into the plugin's reserved streams before that release stay in place, and the API can neither change nor
+delete them; the plugin still reads them. The operator notices of that release give the query that lists them;
+only an operator, on the core, removes one.
+
 **Credentials left in stored records.** `bin/cmc-scrub-credentials.js --legacy-collector` removes the tokens
 it can recognise in legacy collector records and in their copies held by accesses. A token held only as plain
 text, outside any URL, or as part of an identity value of a record cannot be told from other text: the tool
@@ -4198,7 +4387,8 @@ reaches the template check of its running workers at their next template write o
   2.0.0-rc.93 (credentials on the rqlite HTTP API, signed core-to-core calls: `CHANGELOG-v2.md`,
   "Cluster credentials"), and nothing changes until an operator sets them.
 - Use-time clipping of a child access to its managing access, which also narrows children created
-  before rc.43 (today `bin/access-scope-audit.js` reports them).
+  before rc.43 (today `bin/access-scope-audit.js` reports them; since 2.0.0-rc.102 it also lists the
+  children lacking their creator's forced streams).
 - HF series keyed by account id instead of username. Until then, a username change moves the
   account's series under the new name (since 2.0.0-rc.66; `bin/gather-former-series.js` gathers
   those that changes made with earlier releases left under a former name).
@@ -4292,3 +4482,5 @@ This report is updated with every release that carries a security fix:
 | 36 | 2026-12-04 | 2.0.0-rc.40 to 2.0.0-rc.99 | Adds 2.0.0-rc.99: seven counted findings (High: a consent counterparty's identity was not bound to the host it was reached at; Medium: pending delegation invites could hide an account's delegations; Medium: controlled-account creation bypassed the invitation-token rule; Medium: counterparties whose identities collide after slugging shared streams; Medium: an unproved e-mail stored for a created account; Low: a consent counterparty could edit a group member's chat reply; Low: an account language reached the mail-service URL), counts 91 (27 High, 46 Medium, 12 Low); the rolling worker restart and configuration history reviewed before release with no counted finding; per-group chat attribution, the platform trail retention and the short e-mail verification code added; the 2.0.0-rc.92 platform trail, 2.0.0-rc.98 OAuth review and unproved e-mail items updated; sections 3.1, 3.2, 3.3 and 5 updated. Deployed on the maintainers' platforms (2026-12-04). |
 | 37 | 2026-12-04 | 2.0.0-rc.40 to 2.0.0-rc.100 | Adds 2.0.0-rc.100: six counted findings (High, rated Medium-High: mail templates could send a one-time secret to another host; High: a consent could not be withdrawn with the access id the API returns after an update; Medium: accesses made through a consent grant kept the reach a scope update withdrew; Medium: an external-id lookup could run outside its per-address budget; Medium, rated Low-Medium: notification scopes could match records of the plugin-internal streams; Low: an access's history returned URL credentials stamped by another account), counts 97 (29 High, 49 Medium, 13 Low); the sign-in pages, allow-lists and portal address in the platform store reviewed before release with no counted finding; the resource quotas planned in section 5 ship (size limits on stored fields, optional account quotas); a closed list of consent counterparty platforms and operator tools that remove stored credentials added; the 2.0.0-rc.43 mail template and 2.0.0-rc.99 slug items updated; sections 3.1, 3.2, 3.3 and 5 updated. Deployed on the maintainers' platforms (2026-12-04). |
 | 38 | 2026-12-08 | 2.0.0-rc.40 to 2.0.0-rc.101 | Adds 2.0.0-rc.101: no counted finding, counts unchanged (97); lower-severity fixes (an accept retried by the consent retry loop could open a second relationship on a single-use invite link; notification scopes of access changes; multi-core addresses that pointed back to the core itself; forced external-id registration); the data policy settings in the platform store reviewed before release with no counted finding; the legacy collector tool reaches every field of a record and the copies held by accesses; the 2.0.0-rc.78 single-use link item and the 2.0.0-rc.100 operator tool item updated; sections 3.2, 3.3 and 5 updated. Deployed on the maintainers' platforms (2026-12-08). |
+| 39 | 2026-12-09 | 2.0.0-rc.40 to 2.0.0-rc.102 | Adds 2.0.0-rc.102: four counted findings (High: delegation records could be forged through `events.update`; Medium: relationship accesses could write consent decisions, and an invite's app scope could be chosen by its writer or its accepter; OAuth2 `client_credentials` access tokens could not be revoked; child accesses of an access holding forced streams could read outside those streams), counts 101 (30 High, 52 Medium); lower-severity fixes and hardening (consent re-runs, delegation cancels, OAuth2 refresh and client authentication, forwarding headers, invitation rows in hashed mode, log masking); section 5 adds the delegation records written before the release and updates the child access item. Deployed on the maintainers' platforms (2026-12-09). |
+| 40 | 2026-12-09 | 2.0.0-rc.40 to 2.0.0-rc.103 | Adds 2.0.0-rc.103: two counted findings (Medium: `bin/observability.js set-header` copied a core's local telemetry headers into the cluster-wide store; Low: the install wizard printed the secrets it generated in a scripted run), counts 103 (53 Medium, 14 Low); lower-severity fixes and hardening (command-line tools, account erasure uploads, restore, encrypted backups, platform store scans, rqlite joins, the platform configuration services); section 5 adds the telemetry headers copied before the release. Deployed on the maintainers' platforms (2026-12-09). |

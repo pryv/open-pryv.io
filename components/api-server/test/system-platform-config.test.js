@@ -334,7 +334,7 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     assert.equal(registration().levels.nonValidated.consent, 'refuse', 'read at use: applies at once');
     assert.equal((await put(CONSENT, { value: 'deny' }, owner)).status, 400);
     assert.equal((await put('oauth.clientRegistration.levels.nonValidated', { value: { consent: 'allow' } }, owner)).status, 404, 'leaf keys only');
-    assert.equal((await put('oauth.clientRegistration.limits.appsPerAccount', { value: 3 }, owner)).status, 404, 'limits stay in the files');
+    assert.equal((await put('oauth.clientRegistration.limits', { value: { appsPerAccount: 3 } }, owner)).status, 404, 'the limits by their leaf keys only');
     assert.equal((await coreRequest.delete(BASE + '/' + CONSENT).set('authorization', owner)).status, 200);
     assert.equal(registration().levels.nonValidated.consent, 'allow');
     // The portal settings read at use too.

@@ -138,13 +138,6 @@ if (cluster.isPrimary) {
         '(security fixes of 2026-11-10): upgrade Node and run `npm rebuild`, see INSTALL.md "Node major bumps".');
     }
 
-    {
-      // oauth.issuer host vs dns.domain and the TLS this core terminates
-      // (bin/check-config.js runs the same check). Never blocks.
-      const { issuerHostWarnings } = require('../components/oauth2/src/issuerHostCheck.ts');
-      for (const issuerMessage of issuerHostWarnings(config)) warn(`[oauth] ${issuerMessage}`);
-    }
-
     // Start rqlited when rqlite is the platform engine: master.js owns the lifecycle.
     // When `storages.engines.rqlite.external` is true, skip spawning and connect to an
     // already-running instance (useful for multi-core deployments sharing one rqlited).
@@ -244,6 +237,13 @@ if (cluster.isPrimary) {
       const { consentUrlWarning } = require('../components/oauth2/src/consentUrlCheck.ts');
       const message = consentUrlWarning(config);
       if (message != null) warn(`[oauth] ${message}`);
+    }
+    {
+      // oauth.issuer host vs dns.domain and the TLS this core terminates
+      // (letsEncrypt.enabled may come from the platform store; bin/check-config.js
+      // runs the same check). Never blocks.
+      const { issuerHostWarnings } = require('../components/oauth2/src/issuerHostCheck.ts');
+      for (const issuerMessage of issuerHostWarnings(config)) warn(`[oauth] ${issuerMessage}`);
     }
 
     // Account quotas this core's data store cannot count: said once, here. A
@@ -720,124 +720,62 @@ if (cluster.isPrimary) {
     // tlsDir/<host>/ on disk, invoke letsEncrypt.onRotateScript if set.
     // On the CA-holder (letsEncrypt.certRenewer: true) additionally runs
     // the daily ACME renewal loop (initial issuance + renew-when-expiring).
-    let acmeOrchestrator = null;
-    if (config.get('letsEncrypt:enabled') && dnsBootstrapFatal) {
-      log('[acme] skipping orchestrator start — dns-active bootstrap FATAL above means DNS-01 cannot succeed.');
-    } else if (config.get('letsEncrypt:enabled')) {
-      // First-boot race: workers do `fs.readFileSync(http.ssl.keyFile)` at
-      // boot. If ACME hasn't issued yet, that ENOENTs and the cluster
-      // restart-loops. Pre-stage a 1-day self-signed cert at the configured
-      // paths so workers can boot HTTPS; the real cert hot-swaps via
-      // setSecureContext when ACME completes.
-      try {
-        const { ensure: ensurePlaceholder } = require('business/src/acme/selfSignedPlaceholder.ts');
-        const placeholder = ensurePlaceholder({ config, log });
-        if (placeholder.written) {
-          log(`[acme] placeholder cert in place at ${placeholder.certFile}`);
-        } else if (placeholder.restored) {
-          log(`[acme] real LE cert restored at ${placeholder.certFile} from ${placeholder.source}`);
-        }
-      } catch (err) {
-        log('[acme] placeholder cert generation FAILED: ' + err.message + ' (workers may crash on first boot until ACME completes)');
-        if (process.env.DEBUG) console.error(err.stack);
-      }
-      try {
+    //
+    // `letsEncrypt.enabled`, `email`, `renewBeforeDays` and `staging` may come
+    // from the platform store: the switch (acme/acmeSwitch.ts) starts, stops
+    // or rebuilds the orchestrator when they change, at each load of the
+    // platform configuration in this process.
+    const { createMasterAcmeStart, wireMasterAcme } = require('business/src/acme/masterAcme.ts');
+    const startAcme = createMasterAcmeStart({
+      config,
+      log,
+      blockedBy: dnsBootstrapFatal,
+      platformDB: async () => {
         const { getPlatform } = require('../components/platform/src/index.ts');
         const platform = await getPlatform();
-        const { buildAcmeOrchestrator } = require('business/src/acme/index.ts');
-        const atRestKeyB64 = config.get('letsEncrypt:atRestKey');
-        if (!atRestKeyB64 || atRestKeyB64 === 'REPLACE ME') {
-          throw new Error('letsEncrypt.atRestKey is required when letsEncrypt.enabled=true (generate with `node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'base64\'))"`)');
-        }
-        const atRestKey = Buffer.from(atRestKeyB64, 'base64');
-        if (atRestKey.length !== 32) {
-          throw new Error(`letsEncrypt.atRestKey must decode to 32 bytes; got ${atRestKey.length}`);
-        }
-
-        // HTTP-01 challenge support: when the topology resolves to http-01
-        // (typically `dnsLess.isActive: true`), bind a tiny HTTP server on
-        // :80 that serves /.well-known/acme-challenge/<token> from an
-        // in-memory store. CertRenewer.challengeCreateFn writes into the
-        // same store. DNS-01 mode leaves :80 unbound, so a reverse proxy
-        // can hold it whatever the start order; only the DNS writer path
-        // is exercised.
-        const { Http01ChallengeStore } = require('business/src/acme/Http01ChallengeStore.ts');
-        const { createHttp01Server } = require('business/src/acme/Http01Server.ts');
-        const { http01ListenerNeeded } = require('business/src/acme/deriveHostnames.ts');
-        const http01Store = new Http01ChallengeStore();
-        if (http01ListenerNeeded(config)) {
-          try {
-            const http01Server = createHttp01Server({
-              store: http01Store,
-              port: 80,
-              host: '0.0.0.0',
-              log: (m) => log('[acme] ' + m)
-            });
-            await http01Server.listenAsync();
-            log('[acme] http-01 challenge server listening on :80');
-          } catch (err) {
-            log('[acme] http-01 server failed to bind :80: ' + err.message);
-            log('[acme]   (http-01 challenges will fail until port 80 is free for this process)');
+        return platform._db || require('../storages/index.ts').platformDB;
+      },
+      dnsServer,
+      onRotate: async (certPath, keyPath, hostname) => {
+        // Workers' reloadTls() re-reads from `http.ssl.{certFile,keyFile}`
+        // (Server.buildHttpsOptions); it does NOT use the certPath/keyPath
+        // carried on the IPC message. So we land the rotated cert at the
+        // configured ssl paths BEFORE the IPC fanout. The materializer
+        // writes the per-host layout (`<tlsDir>/<host>/{fullchain,privkey}.pem`);
+        // we mirror it to the single-path layout the workers actually read.
+        // Without this, in-memory hot-swap silently re-loads the
+        // placeholder and the workers serve self-signed permanently.
+        try {
+          const sslKeyFile = config.get('http:ssl:keyFile');
+          const sslCertFile = config.get('http:ssl:certFile');
+          if (sslKeyFile && sslCertFile) {
+            const fs = require('node:fs');
+            const path = require('node:path');
+            fs.mkdirSync(path.dirname(sslKeyFile), { recursive: true });
+            fs.mkdirSync(path.dirname(sslCertFile), { recursive: true });
+            fs.copyFileSync(certPath, sslCertFile);
+            fs.copyFileSync(keyPath, sslKeyFile);
+            fs.chmodSync(sslCertFile, 0o644);
+            fs.chmodSync(sslKeyFile, 0o600);
+            log(`[acme] copied rotated cert ${certPath} -> ${sslCertFile}`);
           }
-        } else {
-          log('[acme] dns-01 challenge: port 80 not bound (no http-01 challenge server needed)');
+        } catch (err) {
+          log(`[acme] failed to mirror rotated cert to ssl paths: ${err.message} (workers will still serve the OLD cert until next rotation)`);
         }
-
-        acmeOrchestrator = buildAcmeOrchestrator({
-          config,
-          platformDB: platform._db || require('../storages/index.ts').platformDB,
-          atRestKey,
-          dnsServer,
-          http01Store,
-          onRotate: async (certPath, keyPath, hostname) => {
-            // Workers' reloadTls() re-reads from `http.ssl.{certFile,keyFile}`
-            // (Server.buildHttpsOptions); it does NOT use the certPath/keyPath
-            // carried on the IPC message. So we land the rotated cert at the
-            // configured ssl paths BEFORE the IPC fanout. The materializer
-            // writes the per-host layout (`<tlsDir>/<host>/{fullchain,privkey}.pem`);
-            // we mirror it to the single-path layout the workers actually read.
-            // Without this, in-memory hot-swap silently re-loads the
-            // placeholder and the workers serve self-signed permanently.
-            try {
-              const sslKeyFile = config.get('http:ssl:keyFile');
-              const sslCertFile = config.get('http:ssl:certFile');
-              if (sslKeyFile && sslCertFile) {
-                const fs = require('node:fs');
-                const path = require('node:path');
-                fs.mkdirSync(path.dirname(sslKeyFile), { recursive: true });
-                fs.mkdirSync(path.dirname(sslCertFile), { recursive: true });
-                fs.copyFileSync(certPath, sslCertFile);
-                fs.copyFileSync(keyPath, sslKeyFile);
-                fs.chmodSync(sslCertFile, 0o644);
-                fs.chmodSync(sslKeyFile, 0o600);
-                log(`[acme] copied rotated cert ${certPath} -> ${sslCertFile}`);
-              }
-            } catch (err) {
-              log(`[acme] failed to mirror rotated cert to ssl paths: ${err.message} (workers will still serve the OLD cert until next rotation)`);
-            }
-            // Broadcast to every live worker so their HTTPS servers
-            // hot-swap to the rotated cert. Workers that aren't serving
-            // HTTPS (hfs, previews, and api-server in http-only mode)
-            // ignore the message.
-            const msg = { type: 'acme:rotate', hostname, certPath, keyPath };
-            for (const id in cluster.workers) {
-              try { cluster.workers[id].send(msg); } catch (err) {
-                log(`[acme] IPC to worker ${id} failed: ${err.message}`);
-              }
-            }
-          },
-          log: (m) => log(m.startsWith('[acme]') ? m : '[acme] ' + m)
-        });
-        acmeOrchestrator.start();
-        log('Let\'s Encrypt orchestrator started');
-      } catch (err) {
-        log('Let\'s Encrypt orchestrator FAILED to start: ' + err.message);
-        if (process.env.DEBUG) console.error(err.stack);
-        // Intentionally do NOT exit the master: the core keeps serving with the
-        // certificate on disk; a corrected letsEncrypt block applies at the
-        // next master start (the orchestrator is built once, here).
+        // Broadcast to every live worker so their HTTPS servers
+        // hot-swap to the rotated cert. Workers that aren't serving
+        // HTTPS (hfs, previews, and api-server in http-only mode)
+        // ignore the message.
+        const msg = { type: 'acme:rotate', hostname, certPath, keyPath };
+        for (const id in cluster.workers) {
+          try { cluster.workers[id].send(msg); } catch (err) {
+            log(`[acme] IPC to worker ${id} failed: ${err.message}`);
+          }
+        }
       }
-    }
+    });
+    const masterAcme = await wireMasterAcme({ config, start: startAcme, log, onLoad: masterPlatformConfig.onLoad });
+    const acmeSwitch = masterAcme.acmeSwitch;
 
     // Track worker types for targeted restart
     const workerTypes = new Map(); // worker.id → 'api' | 'hfs' | 'previews'
@@ -1067,6 +1005,7 @@ if (cluster.isPrimary) {
       if (!msg || msg.type !== 'acme:force-renew') return;
       const reply = { type: 'acme:force-renew:reply', requestId: msg.requestId };
       try {
+        const acmeOrchestrator = acmeSwitch.current();
         if (acmeOrchestrator == null) {
           worker.send({ ...reply, ok: false, error: 'letsEncrypt orchestrator not running on this core' });
           return;
@@ -1106,8 +1045,8 @@ if (cluster.isPrimary) {
         platformIntegrityMonitor.stop();
         require('../components/business/src/platformConfig/boot.ts').stopPlatformConfigPolling();
         masterPlatformConfig.stop();
-        // Stop ACME orchestrator (clears intervals)
-        if (acmeOrchestrator) acmeOrchestrator.stop();
+        // Stop ACME orchestrator (clears intervals, releases :80; no reload hook after this)
+        await masterAcme.stop();
         if (dnsServer) await dnsServer.stop();
         require('../components/platform/src/index.ts').platform.stopCoreUrlRefresh();
       },

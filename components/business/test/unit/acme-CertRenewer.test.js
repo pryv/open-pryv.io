@@ -264,7 +264,7 @@ describe('[CERTRENEWER] CertRenewer', function () {
       return Buffer.concat([Buffer.from([1]), iv, cipher.getAuthTag(), ct]).toString('base64');
     }
 
-    it('[AREV2] with envelopeVersion 1: rows of the first version are read and written as they are; the account is not rewritten; a renewed cert is in the first version under the configured key', async () => {
+    it('[AREV2] with envelopeVersion 1: rows of the first version are read and written as they are; the account is taken over by its directory in the first version, the top-level one kept as is; a renewed cert is in the first version under the configured key', async () => {
       const db = makeFakePlatformDB();
       const accountKeyPem = '-----BEGIN RSA PRIVATE KEY-----\nV1-ACCOUNT\n-----END RSA PRIVATE KEY-----';
       db._kv.set('acme-account', { accountKey: v1Envelope(accountKeyPem, atRestKey), accountUrl: 'https://acme/acct/v1', email: 'v1@x.com' });
@@ -277,7 +277,14 @@ describe('[CERTRENEWER] CertRenewer', function () {
       const account = await renewer.ensureAccount();
       assert.equal(account.accountKey, accountKeyPem);
       assert.equal(events.find((e) => e[0] === 'createAccount'), undefined, 'the stored account is kept, not recreated');
-      assert.equal(db._calls.filter((c) => c[0] === 'setAcmeAccount').length, 0, 'the account row is not rewritten');
+      assert.equal(db._calls.filter((c) => c[0] === 'setAcmeAccount').length, 1, 'written once: taken over by its directory');
+      const row = db._kv.get('acme-account');
+      assert.equal(AtRestEncryption.decrypt(row.accountKey, atRestKey).toString('utf8'), accountKeyPem, 'the top-level account, as a core of the previous release reads it');
+      const entry = row.directories['https://acme-v02.api.letsencrypt.org/directory'];
+      assert.equal(AtRestEncryption.envelopeVersion(entry.accountKey), 1);
+      assert.equal(AtRestEncryption.decrypt(entry.accountKey, atRestKey).toString('utf8'), accountKeyPem);
+      await renewer.ensureAccount();
+      assert.equal(db._calls.filter((c) => c[0] === 'setAcmeAccount').length, 1, 'once');
 
       await renewer.renew({ hostname: 'a.test', dnsWriter: { async create () {}, async remove () {} } });
       const stored = db._kv.get('cert/a.test');
@@ -297,7 +304,7 @@ describe('[CERTRENEWER] CertRenewer', function () {
       const account = await renewer.ensureAccount();
       assert.equal(account.accountKey, accountKeyPem);
       assert.equal(lines.length, 1);
-      assert.match(lines[0], /could not rewrite the ACME account key.*platform unreachable/);
+      assert.match(lines[0], /could not rewrite the ACME account.*platform unreachable/);
       assert.equal(AtRestEncryption.envelopeVersion(db._kv.get('acme-account').accountKey), 1, 'kept as is');
     });
 
@@ -333,6 +340,117 @@ describe('[CERTRENEWER] CertRenewer', function () {
       // the key of hostname a.test stored as hostname b.test's: refused
       db._kv.set('cert/b.test', { ...stored });
       await assert.rejects(renewer.getCertificate('b.test'), /authentication failed/);
+    });
+  });
+
+  describe('[CRDIR] one CA account per ACME directory', () => {
+    const PROD = 'https://acme-v02.api.letsencrypt.org/directory';
+    const STAGING = 'https://acme-staging-v02.api.letsencrypt.org/directory';
+
+    /** A fake acme-client whose accounts live at the origin of their directory, as at Let's Encrypt. */
+    function directoryLib ({ failUpdate = false } = {}) {
+      const events = [];
+      let n = 0;
+      const lib = {
+        crypto: {
+          async createPrivateKey () { return '-----BEGIN RSA PRIVATE KEY-----\nKEY-' + (++n) + '\n-----END RSA PRIVATE KEY-----'; },
+          async createCsr () { return ['-----BEGIN PRIVATE KEY-----\nK\n-----END PRIVATE KEY-----', Buffer.from('csr')]; }
+        },
+        Client: class {
+          constructor (opts) { this.opts = opts; events.push(['Client', opts.directoryUrl, opts.accountUrl ?? null]); }
+          async createAccount (o) { events.push(['createAccount', this.opts.directoryUrl, o.contact ?? null]); }
+          getAccountUrl () { return new URL(this.opts.directoryUrl).origin + '/acme/acct/' + n; }
+          async updateAccount (o) {
+            events.push(['updateAccount', this.opts.directoryUrl, this.opts.accountUrl, o.contact]);
+            if (failUpdate) throw new Error('urn:ietf:params:acme:error:accountDoesNotExist');
+          }
+        }
+      };
+      return { lib, events };
+    }
+
+    it('[CRDIR] the directory of an account written by an earlier release: from the origin of its URL, else production unless staging is in use', () => {
+      const { legacyAccountDirectory } = require('../../src/acme/CertRenewer.ts');
+      assert.equal(legacyAccountDirectory('https://acme-v02.api.letsencrypt.org/acme/acct/1', STAGING), PROD);
+      assert.equal(legacyAccountDirectory('https://acme-staging-v02.api.letsencrypt.org/acme/acct/1', PROD), STAGING);
+      assert.equal(legacyAccountDirectory('https://pebble:14000/my-account/1', 'https://pebble:14000/dir'), 'https://pebble:14000/dir');
+      assert.equal(legacyAccountDirectory('https://ca.internal/acct/1', PROD), PROD, 'unknown: production');
+      assert.equal(legacyAccountDirectory('https://ca.internal/acct/1', 'https://other.example/dir'), PROD, 'unknown, staging not in use: production');
+      assert.equal(legacyAccountDirectory('not a url', STAGING), null, 'unknown while staging is in use: not attributed');
+    });
+
+    it('[CRDI2] staging and production each get their own account, both kept; the top-level account is the first one', async () => {
+      const db = makeFakePlatformDB();
+      const { lib, events } = directoryLib();
+      const prod = new CertRenewer({ platformDB: db, atRestKey, email: 'ops@example.com', acmeLib: lib, directoryUrl: PROD });
+      const staging = new CertRenewer({ platformDB: db, atRestKey, email: 'ops@example.com', acmeLib: lib, directoryUrl: STAGING });
+      const a = await prod.ensureAccount();
+      const b = await staging.ensureAccount();
+      assert.notEqual(a.accountUrl, b.accountUrl);
+      assert.ok(b.accountUrl.startsWith('https://acme-staging-v02.api.letsencrypt.org/'));
+      assert.deepEqual(events.filter((e) => e[0] === 'createAccount').map((e) => e[1]), [PROD, STAGING]);
+      const row = db._kv.get('acme-account');
+      assert.deepEqual(Object.keys(row.directories).sort(), [PROD, STAGING].sort());
+      assert.equal(row.accountUrl, a.accountUrl, 'the top-level account (what an earlier release reads) is the first one');
+      // Each issues with its own account.
+      assert.equal((await prod.ensureAccount()).accountUrl, a.accountUrl);
+      assert.equal((await staging.ensureAccount()).accountUrl, b.accountUrl);
+      assert.equal(events.filter((e) => e[0] === 'createAccount').length, 2, 'no account created again');
+      // Each entry is bound to its directory: swapped, it is refused.
+      const swapped = { ...row, directories: { [PROD]: row.directories[STAGING], [STAGING]: row.directories[PROD] } };
+      db._kv.set('acme-account', swapped);
+      await assert.rejects(prod.ensureAccount(), /authentication failed/);
+    });
+
+    it('[CRDI3] an account of an earlier release is taken over by the directory it was created on; the other directory gets its own', async () => {
+      const db = makeFakePlatformDB();
+      const { lib, events } = directoryLib();
+      const legacyKey = '-----BEGIN RSA PRIVATE KEY-----\nLEGACY\n-----END RSA PRIVATE KEY-----';
+      const derived = AtRestEncryption.deriveKey(atRestKey, AT_REST_PURPOSE);
+      const legacyUrl = 'https://acme-staging-v02.api.letsencrypt.org/acme/acct/77';
+      db._kv.set('acme-account', { accountKey: AtRestEncryption.encrypt(legacyKey, derived, 'acme-account', 2), accountUrl: legacyUrl, email: 'ops@example.com' });
+      const prod = new CertRenewer({ platformDB: db, atRestKey, email: 'ops@example.com', acmeLib: lib, directoryUrl: PROD });
+      const fresh = await prod.ensureAccount();
+      assert.notEqual(fresh.accountUrl, legacyUrl, 'production does not use the staging account');
+      const staging = new CertRenewer({ platformDB: db, atRestKey, email: 'ops@example.com', acmeLib: lib, directoryUrl: STAGING });
+      const taken = await staging.ensureAccount();
+      assert.equal(taken.accountUrl, legacyUrl);
+      assert.equal(taken.accountKey, legacyKey);
+      assert.deepEqual(events.filter((e) => e[0] === 'createAccount').map((e) => e[1]), [PROD]);
+      const row = db._kv.get('acme-account');
+      assert.equal(row.accountUrl, legacyUrl, 'the top-level account stays');
+      assert.equal(row.directories[STAGING].accountUrl, legacyUrl);
+      assert.equal(row.directories[PROD].accountUrl, fresh.accountUrl);
+    });
+
+    it('[CRDI4] a changed contact is updated at the CA (none: an empty contact); a refusal is logged and the account still used; reconcile creates nothing', async () => {
+      const db = makeFakePlatformDB();
+      const { lib, events } = directoryLib();
+      await new CertRenewer({ platformDB: db, atRestKey, email: 'old@example.com', acmeLib: lib, directoryUrl: PROD }).ensureAccount();
+      const lines = [];
+      const renamed = new CertRenewer({ platformDB: db, atRestKey, email: 'new@example.com', acmeLib: lib, directoryUrl: PROD, log: (l) => lines.push(l) });
+      const account = await renamed.reconcileAccount();
+      assert.equal(account.email, 'new@example.com');
+      const update = events.find((e) => e[0] === 'updateAccount');
+      assert.deepEqual(update.slice(1), [PROD, account.accountUrl, ['mailto:new@example.com']]);
+      assert.equal(db._kv.get('acme-account').directories[PROD].email, 'new@example.com');
+      assert.equal(db._kv.get('acme-account').email, 'new@example.com', 'the top-level record of the same account follows');
+      assert.match(lines.join('\n'), /contact of the ACME account .* updated/);
+      await renamed.reconcileAccount();
+      assert.equal(events.filter((e) => e[0] === 'updateAccount').length, 1, 'once');
+      await new CertRenewer({ platformDB: db, atRestKey, email: null, acmeLib: lib, directoryUrl: PROD }).reconcileAccount();
+      assert.deepEqual(events.filter((e) => e[0] === 'updateAccount').at(-1)[3], [], 'no contact');
+
+      const refusing = directoryLib({ failUpdate: true });
+      const logs = [];
+      const kept = await new CertRenewer({ platformDB: db, atRestKey, email: 'x@example.com', acmeLib: refusing.lib, directoryUrl: PROD, log: (l) => logs.push(l) }).ensureAccount();
+      assert.equal(kept.email, null, 'the stored contact kept');
+      assert.match(logs.join('\n'), /could not update the contact.*accountDoesNotExist/);
+      assert.equal(db._kv.get('acme-account').directories[PROD].email, null);
+
+      const none = await new CertRenewer({ platformDB: db, atRestKey, email: 'x@example.com', acmeLib: lib, directoryUrl: STAGING }).reconcileAccount();
+      assert.equal(none, null);
+      assert.equal(events.filter((e) => e[0] === 'createAccount' && e[1] === STAGING).length, 0, 'created at the first issuance only');
     });
   });
 
