@@ -17,11 +17,10 @@ const WORKER_ID = parseInt(process.env.MOCHA_WORKER_ID || '0', 10);
 const PORT = 6123 + WORKER_ID * 10;
 
 /*
- * Create a local HTTP server for the purpose of answering
- * query on localhost:PORT/service/info or localhost:PORT/reports
- * mocking https://reg.pryv.me/service/info
- *
- * No logger available here. Using console.debug
+ * Local HTTP server answering every method on `path` with `statusCode`
+ * (default 200) and `responseBody` (default `{ ok: '1' }`), e.g. to stand in
+ * for a remote /service/info. The body of the last POST is kept as the last
+ * report and announced with a 'report_received' event.
  */
 class HttpServer extends EventEmitter {
   app;
@@ -51,7 +50,7 @@ class HttpServer extends EventEmitter {
    * @returns {Promise<void>}
    */
   async listen (port) {
-    // express's app.listen() returns the http.Server SYNCHRONOUSLY — it
+    // express's app.listen() returns the http.Server SYNCHRONOUSLY; it
     // may not be actively listening yet. Wait for 'listening' (or
     // surface 'error' like EADDRINUSE) before resolving so callers can
     // POST to the URL right after.
@@ -68,7 +67,7 @@ class HttpServer extends EventEmitter {
    * @returns {Promise<void>}
    */
   async close () {
-    await this.server.close();
+    await new Promise((resolve) => this.server.close(() => resolve()));
   }
 
   /**

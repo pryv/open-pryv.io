@@ -31,10 +31,11 @@ const ALLOWED_QUERY_PARAMS = new Set([
 ]);
 
 /**
- * Real mall.events.update signature is `events.update(userId, eventObject)`.
+ * Real mall.events.update signature is
+ * `events.update(userId, eventObject, [mallTransaction], [opts])`.
  * `eventObject` identifies the event by `id`; the OTHER fields are the new
  * values to write. A top-level `update` field is the WRONG shape (the HTTP
- * accesses.update API uses { id, update: {...} } — the mall does not).
+ * update methods take { id, update: {...} }; the mall does not).
  */
 function assertEventUpdateShape (params) {
   assert.ok(params != null && typeof params === 'object',

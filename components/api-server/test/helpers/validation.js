@@ -43,16 +43,19 @@ export const schemas = {
 };
 
 /**
- * Checks the given response matches basic expectations.
+ * Checks the given response matches basic expectations. `meta` is left out
+ * of the checks (and put back afterwards); the integrity of a returned
+ * access, event, events and event deletions is checked when integrity is on.
  *
  * @param {Object} response
- * @param {Object} expected Properties (mandatory unless mentioned):
+ * @param {Object} expected Properties:
  *    - {Number} status
- *    - {Object} schema
- *    - {Function} sanitizeFn A data cleanup function to apply before checking response body
- *    - {String} sanitizeTarget The key of the response body property to apply the sanitize fn to
- *    - {Object} body Optional
- * @param {Function} [done] Optional
+ *    - {Object} [schema] JSON schema of the body (also checks it is JSON)
+ *    - {Function} [sanitizeFn] A data cleanup function to apply before comparing the body
+ *    - {String} [sanitizeTarget] The key of the body property to apply `sanitizeFn` to
+ *      (required with `sanitizeFn`)
+ *    - {Object} [body] Expected body, compared deeply
+ * @param {Function} [done]
  */
 export const check = function (response, expected, done) {
   assert.ok(response, '"response" must be a valid HTTP response object');
@@ -66,7 +69,7 @@ export const check = function (response, expected, done) {
   if (expected.schema) {
     checkJSON(response, expected.schema);
   }
-  // service info .. also expose an "access" property
+  // service info also has an `access` property (a URL); its `api` tells it apart
   if (response.body.access != null && response.body.api == null) {
     checkAccessIntegrity(response.body.access);
   }
@@ -88,7 +91,7 @@ export const check = function (response, expected, done) {
     try {
       assert.deepStrictEqual(response.body, expected.body);
     } catch (e) {
-      if (e.messgae) e.message = e.message.substr(0, 3000);
+      if (e.message) e.message = e.message.substring(0, 3000);
       throw (e);
     }
   }
@@ -101,7 +104,7 @@ export const check = function (response, expected, done) {
 
 function checkEventDeletionIntegrity (e) {
   // deletion integrity can be null
-  if (e.intergity != null) checkEventIntegrity(e);
+  if (e.integrity != null) checkEventIntegrity(e);
 }
 
 function checkEventIntegrity (e) {
@@ -121,14 +124,15 @@ function checkAccessIntegrity (access) {
 }
 
 /**
- * Specific check for errors.
+ * Specific check for errors. With `done`, an assertion failure is passed to
+ * it instead of being thrown.
  *
  * @param {Object} response
- * @param {Object} expected Must have `error` object with properties (mandatory unless mentioned):
+ * @param {Object} expected Properties:
  *    - {Number} status
- *    - {String} id
- *    - {Object} data Optional
- * @param {Function} [done] Optional
+ *    - {String} id The expected `error.id`
+ *    - {Object} [data] The expected `error.data`, compared deeply
+ * @param {Function} [done]
  */
 export const checkError = function (response, expected, done) {
   try {
@@ -239,12 +243,15 @@ export const checkErrorUnknown = function (res, done) {
 };
 
 /**
- * Checks equality between the given objects, allowing for a slight difference in `created` and
- * `modified` times.
- * If `expected` has no change tracking properties, those in `actual` are ignored in the check
- * (warning: removes tracking properties from `actual`).
- * Recurses to sub-objects in `children` if defined (warning: removes `children` properties from
- * `actual` and `expected` if not empty).
+ * Checks equality between the given objects, allowing for a difference of less than 2 seconds
+ * in `created`, `modified` and `deleted` (each checked only when `expected` has it).
+ * `createdBy` / `modifiedBy` are ignored when `expected` has none, and `integrity` when
+ * `expected` has none. Recurses into `children` and `attachments` (matched by id) when
+ * `expected` has them. Neither object is modified; `verifiedProps` (the properties left out
+ * of the final deep comparison) is extended in place.
+ *
+ * @returns {boolean} true when a time was matched approximately rather than exactly
+ *   (a nested attachment's result is not included)
  */
 export { checkObjectEquality };
 function checkObjectEquality (actual, expected, verifiedProps = []) {
@@ -304,16 +311,9 @@ function checkObjectEquality (actual, expected, verifiedProps = []) {
   }
   verifiedProps.push('attachments');
 
-  // Integrity is a storage-layer hash derived from the other fields
-  // — never authored by the test caller. Skip it unconditionally if
-  // the expected object doesn't carry one. Previously this only
-  // excluded `integrity` when `isApprox` was true (i.e. when
-  // `actual.modified !== expected.modified` so the times had drifted),
-  // which made tests rely on PG-shaped network latency: under SQLite
-  // the modified timestamp could match the test's post-response
-  // `timestamp.now()` exactly, isApprox stayed false, and the
-  // integrity field showed up as a phantom diff (e.g. `[4QRU]`
-  // events PUT, `[AC01]` accesses).
+  // Integrity is a storage-layer hash derived from the other fields, never
+  // authored by the test caller: compare it only when `expected` carries one,
+  // whether or not the times matched exactly.
   if (expected.integrity == null) verifiedProps.push('integrity');
 
   const remaining = _.omit(actual, verifiedProps);
@@ -476,7 +476,8 @@ export const addStoreStreams = async function (streams, storesId, atTheEnd) {
 };
 
 /*
- * Strips off item from tracking properties
+ * Removes the tracking properties (`created`, `createdBy`, `modified`,
+ * `modifiedBy`) from the given item, in place.
  */
 export const removeTrackingPropertiesForOne = function (item) {
   if (item == null) return;
@@ -488,7 +489,7 @@ export const removeTrackingPropertiesForOne = function (item) {
 };
 
 /**
- * Strips off items from tracking properties
+ * Array counterpart of `removeTrackingPropertiesForOne`.
  */
 export const removeTrackingProperties = function (items) {
   items.forEach(removeTrackingPropertiesForOne);
@@ -496,14 +497,11 @@ export const removeTrackingProperties = function (items) {
 };
 
 /**
- * Checks that:
- * - all account events are present
- * - they have "unique" streamId when needed
- * - they have correct type
+ * Checks that every shown account stream (except `storageUsed`) has an event
+ * among the given ones, of the stream's type. Derived account events are
+ * skipped.
  */
 export const validateAccountEvents = function (actualAccountEvents) {
-  // get streams ids from the config that should be retrieved
-
   const expectedAccountStreams = Object.fromEntries(Object.entries(accountStreams.accountMap).filter(([, s]) => s.isShown));
   delete expectedAccountStreams[':_system:storageUsed'];
   // iterate through expected account events and check that they exists in actual
@@ -516,7 +514,7 @@ export const validateAccountEvents = function (actualAccountEvents) {
       if (event.streamIds.includes(streamId)) {
         foundEvent = true;
         // validate type
-        assert.strictEqual(event.type, expectedAccountStreams[streamId].type, `type mismatch between ${event} and ${expectedAccountStreams[streamId]}`);
+        assert.strictEqual(event.type, expectedAccountStreams[streamId].type, `type mismatch between ${JSON.stringify(event)} and ${JSON.stringify(expectedAccountStreams[streamId])}`);
       }
     });
     assert.strictEqual(foundEvent, true, `account event ${streamId} not found.`);

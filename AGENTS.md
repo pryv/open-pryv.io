@@ -9,7 +9,7 @@ Welcome, agent. This file is a fast-orientation guide so you don't have to redis
 Some sibling projects live in separate repos and are consumed as dependencies or downloaded as artifacts at deploy time; they are **not** bundled here:
 
 - [`pryv/lib-js`](https://github.com/pryv/lib-js): the `pryv` npm package (JS client lib).
-- [`pryv/pryv-datastore`](https://github.com/pryv/pryv-datastore): the datastore interface that custom datastore plugins implement.
+- [`pryv/pryv-datastore`](https://github.com/pryv/pryv-datastore): the datastore interface that custom datastore plugins implement. `events.get` reads a store through `events.getStreamed`, or, for a store that does not implement it, through `events.get` (the mall streams its result sorted by `time`; `components/mall/src/MallUserEvents.ts` `readStoreEventsStreamed`), and merges the stores of one call by time: `getStreamed` (or `get`) must return its events sorted by `time` (a number) in the requested direction (`options.sortAscending`), `skip` and `limit` applied to that order, or the merged list is out of order (and an event without a numeric `time` fails the call). Likewise a store implementing only `getStreamed` is read whole where the mall needs an array.
 - [`pryv/app-web-user-account`](https://github.com/pryv/app-web-user-account): the React auth/register/password-reset web app (current reference; replaces the deprecated `app-web-auth3`).
 
 The v1 line (pre-single-binary) is preserved on the [`release/1.9.3`](https://github.com/pryv/open-pryv.io/tree/release/1.9.3) branch and is no longer updated.
@@ -29,7 +29,7 @@ bin/              Entry points and admin CLIs
   mail.js           Mail template admin (in-process email)
   oauth-client.js   OAuth2 client registry admin (app-account and registry clients, status, purge)
   observability.js  Optional APM admin (enable / disable / set-license-key)
-  admin.js          Platform setup and administrators (setup code, claim codes, roles, sessions; managed-store root access; consent counterparties audit)
+  admin.js          Platform setup and administrators (setup code, claim codes, roles, sessions; one access of an account revoked; managed-store root access; consent counterparties audit)
 
 components/       Source code split by domain
   api-server/       HTTP REST API (Express), in-process dispatchers (hosted sites, HFS)

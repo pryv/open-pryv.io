@@ -13,6 +13,7 @@ const require = createRequire(import.meta.url);
  * what bin/master.js runs right after its storages
  * (business/src/platformConfig/master.ts), driven over IPC.
  *
+ *   __ready   → report the pid
  *   start     → the storages, then startMasterPlatformConfig (load, poll, boot revision)
  *   get       → config.get(args.path)
  *   reload    → as on the relayed `platform-config:invalidate`

@@ -97,7 +97,7 @@ function validateStreamsQuerySchemaAndSetStore (arrayOfQueries: StreamQueryLike[
                 objectToString(arrayOfQueries) +
                 "' streams query: '" +
                 objectToString(streamQuery) +
-                "' queries must me grouped by store.");
+                "' queries must be grouped by store.");
     }
     return storeStreamId;
   }
