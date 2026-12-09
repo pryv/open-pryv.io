@@ -565,16 +565,12 @@ const DATA_POLICY_KEYS: Record<string, KeyDef> = {
  */
 export const MAIL_SWITCH_KINDS: readonly string[] = Object.freeze([
   'welcome', 'resetPassword', 'verifyEmail', 'mfaChange', 'externalIdReleased', 'accountDeletionScheduled',
-  'accountDeletionReminder', 'accountDeletionBlocked', 'accountTransferNamed', 'accountTransferClaim',
-  'accountTransferStarted', 'accountTransferCancelled', 'accountTransferLapsed', 'accountTransferCompleted',
-  'oauthReviewDecision'
+  'accountDeletionReminder', 'accountDeletionBlocked', 'oauthReviewDecision'
 ]);
 export const MAIL_TEMPLATE_KEYS: readonly string[] = Object.freeze([
   'welcomeTemplate', 'resetPasswordTemplate', 'verifyEmailTemplate', 'emailChallengeTemplate', 'mfaChangeTemplate',
   'externalIdReleasedTemplate', 'accountDeletionScheduledTemplate', 'accountDeletionReminderTemplate',
-  'accountDeletionBlockedTemplate', 'accountTransferNamedTemplate', 'accountTransferClaimTemplate',
-  'accountTransferStartedTemplate', 'accountTransferCancelledTemplate', 'accountTransferLapsedTemplate',
-  'accountTransferCompletedTemplate', 'oauthReviewDecisionTemplate'
+  'accountDeletionBlockedTemplate', 'oauthReviewDecisionTemplate'
 ]);
 
 /**
