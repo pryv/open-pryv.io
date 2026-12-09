@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Platform configuration: sign-in policy keys and the floor rule
+
+- The storages read the session and password-reset lifetimes at each use: `StorageLayer.init` hands the engines
+  functions (`() => config.get('auth:sessionMaxAge')`), the four storage classes (`SessionsPG`, `SessionsSQLite`,
+  `PasswordResetRequestsPG`, `PasswordResetRequestsSQLite`) take `number | (() => unknown)` and resolve it with
+  `storages/interfaces/_shared/maxAge.ts` `resolveMaxAge` (a value that is not a positive number reads as the
+  engine's default, as before). They were captured when the storages started, before the platform store loads.
+- The HFS worker now checks the platform store every `platform.configPollSeconds` (it loaded it once), and the
+  previews worker loads it before it serves and checks it: both extend sessions at each use of a personal token.
+- `platformConfig/schema.ts`: `FloorOrder`, `floorRank`, `KeyDef.floor`, `KeyDef.adminMfa`; the 25 keys
+  (`SIGN_IN_POLICY_KEYS`) with cross-checks `passwordAgeProblems`, `trustedAppsProblems`, `mfaProblems`;
+  `auth.trustedApps` in `BOOT_REQUIRED_KEYS`; `NOT_IN_STORE` reasons for the second-factor keys left in the files.
+  `platformConfig/index.ts`: `operatorLocal` (any scope but the platform store and `SHIPPED_SCOPES`), the `floor`
+  reason of `NotApplied` (with `local`) checked by `rowNotApplied` after ignore and pin and before the key's local
+  check, log tags `[platform-config-floor]` and `[platform-config-floor-unreadable]`, `LocalConfig` type for the
+  readers built on it. `filesReport.ts` texts for a line that is also a core's minimum.
+- Administrator session rows carry `secondFactor` (whether the sign-in passed a second factor, set at creation and
+  at step-up from the core's second-factor stamp, whatever the configuration requires; a row without it reads
+  false). The admin subject carries `requestOrigin` (the request's `Origin`, this core's own included).
+- `api-server/src/server.ts`: a comment on why `auth.passwordCheckConcurrency` / `passwordCheckQueue` may be read
+  before the platform store loads (per core, never store keys).
+
 ### Operator command: accesses revoke
 
 - New `api-server/src/methods/helpers/operatorAccessRevoke.ts` (`planRevoke`, `revokeAccess`), used by

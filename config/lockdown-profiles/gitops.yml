@@ -69,8 +69,25 @@ admin:
         - account.maxEmails
         - account.storageUsed.intervalHours
         - accountErasure.ledger.retentionDays
+        - admin.session.requireMfa
+        - admin.session.stepUpMinutes
+        - admin.session.ttlMinutes
         - auth.emailVerificationPageURL
+        - auth.passwordAgeMaxDays
+        - auth.passwordAgeMinDays
+        - auth.passwordAttempts.baseSeconds
+        - auth.passwordAttempts.freeFailures
+        - auth.passwordAttempts.maxSeconds
+        - auth.passwordAttempts.perIp.maxFailures
+        - auth.passwordAttempts.perIp.windowSeconds
+        - auth.passwordAttempts.windowSeconds
+        - auth.passwordComplexityMinCharCategories
+        - auth.passwordComplexityMinLength
+        - auth.passwordPreventReuseHistoryLength
         - auth.passwordResetPageURL
+        - auth.passwordResetRequestMaxAge
+        - auth.sessionMaxAge
+        - auth.trustedApps
         - auth.usernameChangeLimit
         - cmc.allowedPeerHosts
         - cmc.memberAccess.allowNameOnly
@@ -187,6 +204,14 @@ admin:
         - services.email.templateLinkHosts
         - services.email.verifyEmailTemplate
         - services.email.welcomeTemplate
+        - services.mfa.active
+        - services.mfa.allowLoginWhenMethodInactive
+        - services.mfa.attempts.backoff.baseSeconds
+        - services.mfa.attempts.backoff.freeFailures
+        - services.mfa.attempts.backoff.maxSeconds
+        - services.mfa.attempts.perAccountWindowSeconds
+        - services.mfa.attempts.perSession
+        - services.mfa.methods.totp.active
         - setup.codeTtlHours
         - setup.registrationWhilePending
         - sharedSecrets.enabled

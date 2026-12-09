@@ -1,0 +1,459 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+
+/**
+ * [SYPF] the sign-in policy in the platform store, over HTTP: each family of
+ * readers follows a row at the next call (password rules, failed-password
+ * limits, the session and reset lifetimes, the administrator sessions, the
+ * second factor); a core's own stricter value stays and the answers say so
+ * (`clampedBy`, `localFloor`, `floor`, `wouldApplyHere`); the owner gate and
+ * the second factor; the trusted applications (replace, pin, the lockout
+ * guard of the calling portal, warnings); the lockout guard of the
+ * administrators' second factor; the values a row cannot hold; the history.
+ */
+
+const crypto = require('node:crypto');
+const roles = require('business/src/admin/roles.ts');
+const sessions = require('business/src/admin/sessions.ts');
+const { KEYS } = require('business/src/admin/store.ts');
+const platformConfig = require('business/src/platformConfig/index.ts');
+const { _resetMFASingletons } = require('business/src/mfa/index.ts');
+const { base32Decode, totpCode } = require('business/src/mfa/totp.ts');
+const { clearPasswordIpThrottle } = require('business/src/auth/passwordIpThrottle.ts');
+const { injectTestConfigSnapshot, uniqueName, pollUntil } = require('test-helpers');
+
+/* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
+
+const MIN = 60 * 1000;
+const DAY = 24 * 60 * MIN;
+const BASE = '/system/admin/platform-config';
+const PASSWORD = 'sypf-password-123';
+const TRUSTED_ORIGIN = 'http://test.pryv.local';
+// One of this core's own origins (dnsLess.publicUrl of the test configuration): accepted on /system.
+const OWN_ORIGIN = 'http://127.0.0.1:3000';
+
+describe('[SYPF] sign-in policy in the platform store', function () {
+  this.timeout(60000);
+  let db, adminKey, coreId, config, fixtures, layer;
+  const roleUsers = [];
+
+  before(async function () {
+    await initTests();
+    await initCore();
+    const app = globalThis.app;
+    if (!app.systemAPI.has('system.platformConfig.list')) await require('api-server/src/methods/systemPlatformConfig.ts').default(app.systemAPI);
+    if (!app.systemAPI.has('system.setup.getStatus')) await require('api-server/src/methods/systemAdmin.ts').default(app.systemAPI);
+    config = await require('@pryv/boiler').getConfig();
+    adminKey = config.get('auth:adminAccessKey');
+    db = require('storages').platformDB;
+    coreId = require('platform').platform.coreId;
+    layer = await require('storage').getStorageLayer();
+    fixtures = getNewFixture();
+    await reset();
+  });
+
+  async function reset () {
+    for (const { key } of await db.listPlatformKvEntries(platformConfig.ROW_PREFIX)) await db.deletePlatformKv(key);
+    for (const { key } of await db.listPlatformKvEntries(platformConfig.HISTORY_PREFIX)) await db.deletePlatformKv(key);
+    await platformConfig.loadScope(config, db, coreId);
+  }
+
+  afterEach(async () => {
+    await reset();
+    await _resetMFASingletons();
+  });
+
+  after(async () => {
+    await reset();
+    config.replaceScopeConfig('platform-store', {});
+    for (const id of roleUsers) await db.deletePlatformKv('admin-role/' + id);
+    await fixtures.clean();
+  });
+
+  /** An administrator session of `role` (its row written as the core writes it). */
+  async function session (role, { mfaAt = Date.now(), secondFactor = true, userId = uniqueName('sypf', 20) } = {}) {
+    roleUsers.push(userId);
+    await roles.grantRole(db, userId, { role, scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() - 1000 });
+    const { token } = await sessions.createAdminSession(db, { userId, homeCore: coreId, mfaAt, now: Date.now(), ttlMs: 60 * MIN, secondFactor });
+    return { auth: 'AdminSession ' + token, token, userId };
+  }
+
+  /** An account with a personal access and its session. */
+  async function account () {
+    const username = ('sypf' + cuid.slug()).toLowerCase();
+    const user = await fixtures.user(username, { password: PASSWORD });
+    const token = cuid();
+    await user.access({ type: 'personal', token, name: 'pryv-test' });
+    await user.session(token);
+    return { username, token, userId: user.attrs.id };
+  }
+
+  /** An account signed in once (its only session and personal access come from that sign-in). */
+  async function signedInAccount () {
+    const username = ('sypf' + cuid.slug()).toLowerCase();
+    const user = await fixtures.user(username, { password: PASSWORD });
+    const res = await coreRequest.post('/' + username + '/auth/login').send({ username, password: PASSWORD, appId: 'pryv-test-no-cors' });
+    assert.equal(res.status, 200, 'login: ' + JSON.stringify(res.body));
+    return { username, token: res.body.token, userId: user.attrs.id };
+  }
+
+  const put = (key, value, auth = adminKey, origin = null) => {
+    const req = coreRequest.put(BASE + '/' + key).set('authorization', auth);
+    return (origin != null ? req.set('Origin', origin) : req).send({ value });
+  };
+  const dryRun = (key, value) => coreRequest.put(BASE + '/' + key).set('authorization', adminKey).send({ value, validateOnly: true });
+  const del = (key, auth = adminKey, origin = null) => {
+    const req = coreRequest.delete(BASE + '/' + key).set('authorization', auth);
+    return origin != null ? req.set('Origin', origin) : req;
+  };
+  const changePassword = (user, oldPassword, newPassword) =>
+    coreRequest.post('/' + user.username + '/account/change-password').set('authorization', user.token).send({ oldPassword, newPassword });
+  const login = (username, password, { origin = TRUSTED_ORIGIN, appId = 'pryv-test', from = null } = {}) => {
+    const req = coreRequest.post('/' + username + '/auth/login').set('Origin', origin);
+    return (from != null ? req.set('X-Forwarded-For', from) : req).send({ username, password, appId });
+  };
+  const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) < 10000, `${label}: ${actual} is not near ${expected}`);
+  const call = (fn) => new Promise((resolve, reject) => fn((err, res) => err ? reject(err) : resolve(res)));
+
+  it('[SYPF1] a password-rule row applies at the next call: a new password shorter than it is refused, accepted once the row is removed', async () => {
+    const user = await account();
+    assert.equal((await put('auth.passwordComplexityMinLength', 16)).status, 200);
+    const refused = await changePassword(user, PASSWORD, 'short-pass-1');
+    assert.equal(refused.status, 400, JSON.stringify(refused.body));
+    assert.equal((await del('auth.passwordComplexityMinLength')).status, 200);
+    const ok = await changePassword(user, PASSWORD, 'short-pass-1');
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  });
+
+  it('[SYPF2] a failed-password limit row applies at the next sign-in: with no free failure, the second wrong password is delayed', async () => {
+    const user = await account();
+    assert.equal((await put('auth.passwordAttempts.freeFailures', 0)).status, 200);
+    assert.equal((await put('auth.passwordAttempts.baseSeconds', 60)).status, 200);
+    assert.equal((await login(user.username, 'wrong-1')).status, 401);
+    const delayed = await login(user.username, 'wrong-2');
+    assert.equal(delayed.status, 429, JSON.stringify(delayed.body));
+    assert.equal(delayed.body.error.id, 'too-many-attempts');
+  });
+
+  it('[SYPF3] the per-address budget row applies over a core whose files switch it off (0): past it the address is refused', async () => {
+    const from = '198.51.100.211';
+    const perIp = { maxFailures: 3, windowSeconds: 900 };
+    await clearPasswordIpThrottle([from], perIp);
+    try {
+      const user = await account();
+      assert.equal(config.get('auth:passwordAttempts:perIp:maxFailures'), 0, 'the test files switch it off');
+      const res = await put('auth.passwordAttempts.perIp.maxFailures', 3);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(res.body.entry.source, 'platform-db', '0 (off) in the files is no minimum');
+      for (let i = 0; i < 3; i++) assert.equal((await login(user.username, 'wrong-' + i, { from })).status, 401);
+      const refused = await login(user.username, PASSWORD, { from });
+      assert.equal(refused.status, 429, JSON.stringify(refused.body));
+      assert.match(refused.body.error.message, /from this address/);
+    } finally {
+      await clearPasswordIpThrottle([from], perIp);
+    }
+  });
+
+  it('[SYPF4] the session and password-reset lifetimes follow the rows: a new session, a touch, a new reset request', async () => {
+    const user = await account();
+    const sessionOf = async (username) => {
+      const docs = await call((cb) => layer.sessions.exportAll(cb));
+      const mine = docs.filter((d) => d.data?.username === username).map((d) => new Date(d.expires).getTime());
+      return Math.max(...mine);
+    };
+    assert.equal((await put('auth.sessionMaxAge', DAY)).status, 200);
+    const signedIn = await signedInAccount();
+    near(await sessionOf(signedIn.username), Date.now() + DAY, 'a session opened after the row');
+    assert.equal((await put('auth.sessionMaxAge', 2 * DAY)).status, 200);
+    assert.equal((await coreRequest.get('/' + signedIn.username + '/access-info').set('authorization', signedIn.token)).status, 200);
+    const touched = await pollUntil(() => sessionOf(signedIn.username), (expires) => Math.abs(expires - (Date.now() + 2 * DAY)) < 10000, { timeoutMs: 5000 });
+    near(touched, Date.now() + 2 * DAY, 'touched by its use after the change');
+
+    await call((cb) => layer.passwordResetRequests.clearAll(cb));
+    assert.equal((await put('auth.passwordResetRequestMaxAge', 10 * MIN)).status, 200);
+    const asked = await coreRequest.post('/' + user.username + '/account/request-password-reset').set('Origin', TRUSTED_ORIGIN).send({ appId: 'pryv-test' });
+    assert.equal(asked.status, 200, JSON.stringify(asked.body));
+    const requests = await call((cb) => layer.passwordResetRequests.exportAll(cb));
+    assert.equal(requests.length, 1, JSON.stringify(requests));
+    near(new Date(requests[0].expires).getTime(), Date.now() + 10 * MIN, 'a reset request made after the row');
+    await call((cb) => layer.passwordResetRequests.clearAll(cb));
+  });
+
+  it('[SYPF5] the administrator session rows: a session opened after the lifetime row ends with it; a step-up older than the step-up row is refused', async () => {
+    const user = await account();
+    roleUsers.push(user.userId);
+    await roles.grantRole(db, user.userId, { role: 'owner', scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() - 1000 });
+    const kv = require('messages/src/cluster_kv.ts').clientFor();
+    await sessions.recordMfaSignIn(kv, { token: user.token, userId: user.userId, now: Date.now(), ttlMs: 60 * MIN });
+    assert.equal((await put('admin.session.ttlMinutes', 30)).status, 200);
+    const opened = await coreRequest.post('/system/admin/session').set('authorization', user.token).send({ username: user.username });
+    assert.equal(opened.status, 201, JSON.stringify(opened.body));
+    near(opened.body.adminSession.expiresAt, Date.now() + 30 * MIN, 'the row\'s lifetime');
+    // A step-up 4 minutes old: fresh under the default (5), not under a row of 3.
+    const owner = await session('owner', { mfaAt: Date.now() - 4 * MIN });
+    assert.equal((await put('auth.passwordComplexityMinLength', 10, owner.auth)).status, 200);
+    assert.equal((await put('admin.session.stepUpMinutes', 3)).status, 200);
+    const stale = await put('auth.passwordComplexityMinLength', 12, owner.auth);
+    assert.equal(stale.status, 403, JSON.stringify(stale.body));
+    assert.equal(stale.body.error.data.stepUp, true);
+  });
+
+  it('[SYPF6] the second-factor rows: a pending session refused past the per-session row; the second factor turned on over files that turn it off', async () => {
+    const user = await account();
+    const act = await coreRequest.post('/' + user.username + '/mfa/activate').set('authorization', user.token).send({});
+    assert.equal(act.status, 200, JSON.stringify(act.body));
+    const left = 30 - (Math.floor(Date.now() / 1000) % 30);
+    if (left < 5) await new Promise((resolve) => setTimeout(resolve, left * 1000 + 100));
+    const now = Math.floor(Date.now() / 1000);
+    const previous = totpCode(base32Decode(act.body.secret), { time: now - 30, periodSeconds: 30, digits: 6 });
+    const confirm = await coreRequest.post('/' + user.username + '/mfa/confirm').set('authorization', act.body.mfaToken).send({ code: previous });
+    assert.equal(confirm.status, 200, JSON.stringify(confirm.body));
+    assert.equal((await put('services.mfa.attempts.perSession', 1)).status, 200);
+    const pending = await login(user.username, PASSWORD);
+    assert.ok(pending.body.mfaToken != null, JSON.stringify(pending.body));
+    // The first wrong code already reaches the row's limit (the default allows 5: a wrong code answers 400).
+    const first = await coreRequest.post('/' + user.username + '/mfa/verify').set('authorization', pending.body.mfaToken).send({ code: '000000' });
+    assert.equal(first.status, 401, JSON.stringify(first.body));
+    assert.match(first.body.error.message, /Too many failed MFA attempts/);
+
+    const restore = injectTestConfigSnapshot({ services: { mfa: { active: false } } });
+    try {
+      await _resetMFASingletons();
+      const other = await account();
+      assert.equal((await coreRequest.post('/' + other.username + '/mfa/activate').set('authorization', other.token).send({})).status, 503, 'off in the files');
+      const res = await put('services.mfa.active', true);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(res.body.entry.source, 'platform-db');
+      await _resetMFASingletons();
+      const on = await coreRequest.post('/' + other.username + '/mfa/activate').set('authorization', other.token).send({});
+      assert.equal(on.status, 200, 'turned on by the row: ' + JSON.stringify(on.body));
+    } finally {
+      restore();
+    }
+  });
+
+  it('[SYPF7] a core\'s own stricter value stays: the row is written, listed with clampedBy, localFloor and the order, the core checks its own; a stricter row applies', async () => {
+    const restore = injectTestConfigSnapshot({ auth: { passwordComplexityMinLength: 12 } });
+    try {
+      const res = await put('auth.passwordComplexityMinLength', 8);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      const entry = res.body.entry;
+      assert.equal(entry.source, 'local');
+      assert.equal(entry.effective, 12);
+      assert.equal(entry.value, 8);
+      assert.deepEqual(entry.clampedBy, { local: 12 });
+      assert.deepEqual(entry.localFloor, { value: 12 });
+      assert.deepEqual(entry.floor, { stricter: 'higher' });
+      assert.match(entry.notApplied, /12 in the files of this core, stricter than 8/);
+      const user = await account();
+      assert.equal((await changePassword(user, PASSWORD, 'ten-chars1')).status, 400, 'this core still asks 12');
+      const listed = (await coreRequest.get(BASE).set('authorization', adminKey)).body.entries.find((e) => e.key === 'auth.passwordComplexityMinLength');
+      assert.deepEqual(listed.clampedBy, { local: 12 });
+      const stricter = await put('auth.passwordComplexityMinLength', 14);
+      assert.equal(stricter.status, 200);
+      assert.equal(stricter.body.entry.source, 'platform-db');
+      assert.equal(stricter.body.entry.effective, 14);
+      assert.deepEqual(stricter.body.entry.localOverride, { value: 12 });
+      assert.equal(stricter.body.entry.clampedBy, undefined);
+      assert.equal((await changePassword(user, PASSWORD, 'thirteen-chr1')).status, 400, 'the row asks 14');
+    } finally {
+      restore();
+    }
+    // Without a value of its own (the shipped default only): no localFloor, the order still answered.
+    const plain = (await coreRequest.get(BASE + '/auth.sessionMaxAge').set('authorization', adminKey)).body.entry;
+    assert.deepEqual(plain.floor, { stricter: 'lower' });
+    assert.equal(plain.localFloor, undefined);
+    const zero = (await coreRequest.get(BASE + '/auth.passwordAttempts.perIp.maxFailures').set('authorization', adminKey)).body.entry;
+    assert.deepEqual(zero.floor, { stricter: 'lower', zeroIsOff: true });
+    assert.deepEqual(zero.localFloor, { value: 0 }, 'the test files set 0');
+  });
+
+  it('[SYPF8] the dry run says whether this core would apply the value', async () => {
+    const restore = injectTestConfigSnapshot({ auth: { passwordComplexityMinLength: 12 } });
+    try {
+      const laxer = await dryRun('auth.passwordComplexityMinLength', 8);
+      assert.equal(laxer.status, 200, JSON.stringify(laxer.body));
+      assert.equal(laxer.body.wouldApplyHere, false);
+      assert.deepEqual(laxer.body.clampedBy, { local: 12 });
+      assert.match(laxer.body.notApplied, /stricter than 8/);
+      const stricter = await dryRun('auth.passwordComplexityMinLength', 13);
+      assert.equal(stricter.body.wouldApplyHere, true);
+      assert.equal(stricter.body.clampedBy, undefined);
+    } finally {
+      restore();
+    }
+    assert.deepEqual(await platformConfig.listEntries(db), [], 'nothing written');
+  });
+
+  it('[SYPF9] owner-only and step-up on every family', async () => {
+    const SAMPLE = {
+      'auth.passwordComplexityMinLength': 10,
+      'auth.passwordAttempts.maxSeconds': 600,
+      'auth.sessionMaxAge': 7 * DAY,
+      'auth.trustedApps': '*@' + OWN_ORIGIN + ', pryv-test@' + TRUSTED_ORIGIN,
+      'admin.session.stepUpMinutes': 5,
+      'services.mfa.attempts.perSession': 4
+    };
+    const operator = await session('operator');
+    const staleOwner = await session('owner', { mfaAt: Date.now() - 60 * MIN });
+    const owner = await session('owner');
+    for (const [key, value] of Object.entries(SAMPLE)) {
+      const refused = await put(key, value, operator.auth);
+      assert.equal(refused.status, 403, key + ': ' + JSON.stringify(refused.body));
+      assert.equal(refused.body.error.data?.permission, 'config:security', key);
+      const stale = await put(key, value, staleOwner.auth);
+      assert.equal(stale.status, 403, key + ': ' + JSON.stringify(stale.body));
+      assert.equal(stale.body.error.data.stepUp, true, key);
+      assert.equal((await put(key, value, owner.auth)).status, 200, key);
+    }
+  });
+
+  it('[SYPF10] the trusted applications: replaced whole, the lockout guard of the calling portal, warnings, an any-origin entry refused, a core that pins its own', async () => {
+    const owner = await session('owner');
+    // Without an entry for the portal calling from this origin: refused.
+    const locked = await put('auth.trustedApps', 'pryv-test@' + TRUSTED_ORIGIN, owner.auth, OWN_ORIGIN);
+    assert.equal(locked.status, 409, JSON.stringify(locked.body));
+    assert.equal(locked.body.error.id, 'would-lock-out');
+    assert.deepEqual(locked.body.error.data, { key: 'auth.trustedApps', origin: OWN_ORIGIN, appId: 'pryv-platform-portal' });
+    // A `*` app id from that origin keeps it; the admin key is bound to no origin.
+    const kept = await put('auth.trustedApps', '*@' + OWN_ORIGIN + ', pryv-test@http://other.example.com', owner.auth, OWN_ORIGIN);
+    assert.equal(kept.status, 200, JSON.stringify(kept.body));
+    assert.equal(config.get('auth:trustedApps'), '*@' + OWN_ORIGIN + ', pryv-test@http://other.example.com', 'replaced whole');
+    // The browser sign-in follows the row at the next call.
+    const user = await account();
+    assert.equal((await login(user.username, PASSWORD, { origin: 'http://other.example.com' })).status, 200, 'an origin the row adds');
+    assert.equal((await login(user.username, PASSWORD)).status, 401, 'an origin the row drops');
+    assert.equal((await put('auth.trustedApps', 'pryv-test@' + TRUSTED_ORIGIN)).status, 200, 'the admin key');
+    // The removal: checked on this core's files, which do not trust the portal from this origin.
+    const removal = await del('auth.trustedApps', owner.auth, OWN_ORIGIN);
+    assert.equal(removal.status, 409, JSON.stringify(removal.body));
+    const removed = await del('auth.trustedApps');
+    assert.equal(removed.status, 200);
+    assert.ok(removed.body.warnings?.length === 1 && /its own files/.test(removed.body.warnings[0]), JSON.stringify(removed.body));
+    // Warnings: a sign-in page this core links to whose origin no entry trusts.
+    const pages = injectTestConfigSnapshot({ service: { account: 'https://account.example.com/' } });
+    try {
+      const warned = await dryRun('auth.trustedApps', 'pryv-test@' + TRUSTED_ORIGIN);
+      assert.equal(warned.status, 200, JSON.stringify(warned.body));
+      assert.ok(warned.body.warnings.some((w) => w.includes('https://account.example.com')), JSON.stringify(warned.body));
+      const quiet = await dryRun('auth.trustedApps', 'pryv-test@' + TRUSTED_ORIGIN + ', *@https://account.example.com');
+      assert.equal(quiet.body.warnings, undefined, JSON.stringify(quiet.body));
+    } finally {
+      pages();
+    }
+    // An entry that trusts every origin is refused in a row.
+    for (const value of ['pryv-test@*', '*@*', 'a@https://x.example.com, b@*']) {
+      const any = await put('auth.trustedApps', value);
+      assert.equal(any.status, 400, value + ': ' + JSON.stringify(any.body));
+    }
+    // A core that pins the key: the row is not loaded, the files' list stays, a write through it is refused, a removal is not.
+    assert.equal((await put('auth.trustedApps', 'pryv-test@http://other.example.com')).status, 200);
+    const pin = injectTestConfigSnapshot({ platform: { configStore: { localOnly: ['auth.trustedApps'] } } });
+    try {
+      await platformConfig.loadScope(config, db, coreId);
+      const entry = (await coreRequest.get(BASE + '/auth.trustedApps').set('authorization', adminKey)).body.entry;
+      assert.equal(entry.pinnedLocal, true);
+      assert.equal(entry.source, 'local');
+      assert.ok(entry.notApplied != null);
+      assert.equal((await login(user.username, PASSWORD)).status, 200, 'the files\' list');
+      const refused = await put('auth.trustedApps', 'pryv-test@' + TRUSTED_ORIGIN);
+      assert.equal(refused.status, 403);
+      assert.equal(refused.body.error.id, 'platform-config-pinned');
+      assert.equal((await del('auth.trustedApps')).status, 200);
+    } finally {
+      pin();
+    }
+  });
+
+  it('[SYPF11] the administrators\' second factor: turning it on is refused to a session whose sign-in did not pass one, accepted after a step-up with it', async () => {
+    const restore = injectTestConfigSnapshot({ admin: { session: { requireMfa: false } } });
+    try {
+      const noFactor = await session('owner', { secondFactor: false });
+      const refused = await put('admin.session.requireMfa', true, noFactor.auth);
+      assert.equal(refused.status, 409, JSON.stringify(refused.body));
+      assert.equal(refused.body.error.id, 'would-lock-out');
+      assert.match(refused.body.error.message, /sign in again with your second factor/);
+      // A session written before the field was recorded reads as without.
+      const older = await session('owner');
+      const raw = (await db.getAccessState(KEYS.adminSessionPrefix + crypto.createHash('sha256').update(older.token).digest('hex')));
+      assert.ok(raw != null, 'the session row is found');
+      const { secondFactor, ...row } = raw.value;
+      assert.equal(secondFactor, true);
+      await db.setAccessState(KEYS.adminSessionPrefix + crypto.createHash('sha256').update(older.token).digest('hex'), row, raw.expiresAt);
+      assert.equal((await put('admin.session.requireMfa', true, older.auth)).status, 409, 'a row without the field');
+      // Through the routes: a session opened with the password only, then a step-up with the second factor.
+      const user = await signedInAccount();
+      roleUsers.push(user.userId);
+      await roles.grantRole(db, user.userId, { role: 'owner', scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() - 1000 });
+      const signedIn = { body: { token: user.token } };
+      const opened = await coreRequest.post('/system/admin/session').set('authorization', signedIn.body.token).send({ username: user.username });
+      assert.equal(opened.status, 201, JSON.stringify(opened.body));
+      const asOpened = 'AdminSession ' + opened.body.adminSession.token;
+      assert.equal((await put('admin.session.requireMfa', true, asOpened)).status, 409, 'opened without a second factor');
+      const kv = require('messages/src/cluster_kv.ts').clientFor();
+      await sessions.recordMfaSignIn(kv, { token: signedIn.body.token, userId: user.userId, now: Date.now(), ttlMs: 60 * MIN });
+      const up = await coreRequest.post('/system/admin/session/step-up').set('authorization', asOpened).send({ personalToken: signedIn.body.token });
+      assert.equal(up.status, 200, JSON.stringify(up.body));
+      const accepted = await put('admin.session.requireMfa', true, asOpened);
+      assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+      assert.equal((await del('admin.session.requireMfa')).status, 200);
+      assert.equal((await put('admin.session.requireMfa', true)).status, 200, 'the admin key');
+    } finally {
+      restore();
+    }
+    // The other key of the switch: the second factor turned on for the platform.
+    const mfaOff = injectTestConfigSnapshot({ services: { mfa: { active: false } } });
+    try {
+      const noFactor = await session('owner', { secondFactor: false });
+      assert.equal((await put('services.mfa.active', true, noFactor.auth)).status, 409);
+      const withFactor = await session('owner');
+      assert.equal((await put('services.mfa.active', true, withFactor.auth)).status, 200);
+    } finally {
+      mfaOff();
+    }
+    // Where administrators already need one, a session without may still write it (no change).
+    const noFactor = await session('owner', { secondFactor: false });
+    assert.equal((await put('admin.session.requireMfa', true, noFactor.auth)).status, 200);
+  });
+
+  it('[SYPF12] what a row cannot say: a limiter off, the second factor off, an expiry within 30 days', async () => {
+    const VALUES = {
+      'auth.passwordAttempts.maxSeconds': 0,
+      'auth.passwordAttempts.baseSeconds': 0,
+      'auth.passwordAttempts.perIp.maxFailures': 0,
+      'services.mfa.attempts.backoff.maxSeconds': 0,
+      'services.mfa.active': false,
+      'services.mfa.methods.totp.active': false,
+      'services.mfa.allowLoginWhenMethodInactive': true,
+      'admin.session.requireMfa': false,
+      'auth.passwordAgeMaxDays': 10
+    };
+    for (const [key, value] of Object.entries(VALUES)) {
+      const res = await put(key, value);
+      assert.equal(res.status, 400, key + ': ' + JSON.stringify(res.body));
+    }
+    // An expiry needs the password-reset mail on this core (off in the test files).
+    const expiry = await put('auth.passwordAgeMaxDays', 90);
+    assert.equal(expiry.status, 400, JSON.stringify(expiry.body));
+    assert.equal(expiry.body.error.id, 'platform-config-cross-check');
+    assert.deepEqual(await platformConfig.listEntries(db), [], 'nothing written');
+  });
+
+  it('[SYPF13] the history keeps the values in clear, and a change is reverted with the same checks', async () => {
+    assert.equal((await put('auth.passwordComplexityMinLength', 10)).status, 200);
+    assert.equal((await put('auth.passwordComplexityMinLength', 12)).status, 200);
+    const history = await coreRequest.get(BASE + '/history').set('authorization', adminKey);
+    assert.equal(history.status, 200);
+    const last = history.body.entries[0].changes[0];
+    assert.deepEqual(last, { key: 'auth.passwordComplexityMinLength', before: { value: 10 }, after: { value: 12 }, revertible: true });
+    assert.equal((await put('auth.passwordComplexityMinLength', last.before.value)).status, 200);
+    assert.equal(config.get('auth:passwordComplexityMinLength'), 10);
+  });
+});

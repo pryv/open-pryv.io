@@ -348,6 +348,25 @@ describe('[PCF] sign-in policy in the platform store, and a core\'s own minimum'
     assert.match((await pc.crossCheckProblems(reader({ admin: { session: { ttlMinutes: 60 } } }), 'admin.session.stepUpMinutes', 120)).join(), /stepUpMinutes/);
   });
 
+  it('[PCF11] every worker that extends sessions follows the store: the storages read the lifetimes at use, the HFS worker checks the store, the previews worker loads and checks it before it serves', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const root = path.resolve(require.resolve('business/package.json'), '../../..');
+    const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
+    const layer = read('components/storage/src/StorageLayer.ts');
+    assert.match(layer, /const sessionMaxAge = \(\) => config\.get\('auth:sessionMaxAge'\)/);
+    assert.match(layer, /const passwordResetRequestMaxAge = \(\) => config\.get\('auth:passwordResetRequestMaxAge'\)/);
+    const hfs = read('components/hfs-server/src/application.ts');
+    assert.match(hfs, /runPlatformConfigBoot\(\{ config, logger: getLogger\('platform-config'\) \}\)/);
+    assert.doesNotMatch(hfs, /poll: false/);
+    const previews = read('components/previews-server/src/server.ts');
+    const storageAt = previews.indexOf('await storage.getStorageLayer()');
+    const bootAt = previews.indexOf('runPlatformConfigBoot({ config, logger: getLogger(\'platform-config\') })');
+    const listenAt = previews.indexOf('server.listen(');
+    assert.ok(storageAt > 0 && bootAt > storageAt && listenAt > bootAt, 'after the storages, before it serves');
+    assert.doesNotMatch(previews, /poll: false/);
+  });
+
   it('[PCF10] the files report: a line of a sign-in policy key is also this core\'s minimum', () => {
     const defaults = { auth: { passwordComplexityMinLength: 0 } };
     const scopes = (base) => [

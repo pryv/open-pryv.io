@@ -2,6 +2,59 @@
 
 ## Unreleased
 
+### Platform configuration: sign-in policy, with each core's own minimum
+
+Not BREAKING: nothing changes on a core until a value of these keys is written to the platform store.
+
+- **25 keys join the platform store** (`/system/admin/platform-config`, `bin/platform-config.js`), all owner-only
+  (`config:security`) with a recent second factor, shown in clear, read at use: the password rules
+  (`auth.passwordComplexityMinLength` 0 to 64, `auth.passwordComplexityMinCharCategories` 0 to 4,
+  `auth.passwordPreventReuseHistoryLength` 0 to 50, `auth.passwordAgeMinDays` 0 to 365, `auth.passwordAgeMaxDays` 0
+  or 30 to 3650); the failed-password limits (`auth.passwordAttempts.freeFailures`, `.baseSeconds`, `.maxSeconds`,
+  `.windowSeconds`, `.perIp.maxFailures`, `.perIp.windowSeconds`); the lifetimes `auth.sessionMaxAge` (5 minutes to
+  365 days) and `auth.passwordResetRequestMaxAge` (5 minutes to 7 days); `auth.trustedApps`; the administrator
+  sessions (`admin.session.ttlMinutes` 5 to 1440, `admin.session.stepUpMinutes` 1 to 60, `admin.session.requireMfa`);
+  the second-factor policy (`services.mfa.active`, `services.mfa.methods.totp.active`,
+  `services.mfa.allowLoginWhenMethodInactive`, `services.mfa.attempts.perSession`, `.perAccountWindowSeconds`,
+  `.backoff.freeFailures`, `.backoff.baseSeconds`, `.backoff.maxSeconds`). The session lifetime applies to every
+  worker that extends a session (API, HFS, previews), at the session's next use.
+- **A core's own minimum.** Every key but `auth.trustedApps` has an order (which value is stricter). A store value
+  laxer than the value a core's operator set (its files, its environment: any layer but the platform store and the
+  defaults the release ships) is not applied on that core, which keeps its own; a store value at least as strict
+  applies. Example: a core whose file says `auth.passwordComplexityMinLength: 12` keeps 12 when the platform value
+  is 8, and applies 14. The defaults are no minimum. To loosen a core, change or remove the line in its files.
+- **What a store value cannot say:** a limiter off (`baseSeconds`, `maxSeconds`, `perIp.maxFailures` 0, both
+  families; `perIp.maxFailures` is 3 at least), the second factor off (`services.mfa.active`,
+  `services.mfa.methods.totp.active` and `admin.session.requireMfa` accept `true` only,
+  `services.mfa.allowLoginWhenMethodInactive` `false` only), passwords expiring within 30 days, an expiry while the
+  password-reset mail (and its page) is off on the core written through, and a trusted-apps entry trusting every
+  origin (`<appId>@*`). The files may still say so on their own core; a core that throttles at the edge sets 0 and
+  pins the key (`platform.configStore.localOnly`).
+- **`auth.trustedApps`** (one string of `<appId>@<origin>` entries, as in the files): a store value replaces each
+  core's list whole; a core that keeps its own pins the key. The line stays in each core's file (the boot requires
+  it, and the core reads it again when the store value is removed). Every entry must parse.
+- **New answer fields** of the list, get, write and seed answers, for these keys: `floor` (`{ stricter: 'higher' |
+  'lower' | true | false, zeroIsOff? }`), `localFloor` (`{ value }`: this core's own value, row or not), `clampedBy`
+  (`{ local }`, beside `notApplied`, when the row is not applied here for this core's own stricter value). The dry
+  run (`validateOnly`) answers `wouldApplyHere` and, when false, `notApplied` and `clampedBy`; a write is never
+  refused because the core written through holds a stricter value (the value is for the other cores). A write or
+  dry run of `auth.trustedApps` answers `warnings` for the sign-in pages of the core (`service.account`,
+  `access.defaultAuthUrl`, `auth.passwordResetPageURL`) whose origin no entry trusts; its removal answers a warning
+  that each core goes back to its own list.
+- **Two more `409 would-lock-out` cases:** a value of `auth.trustedApps` that no longer trusts the portal
+  (`pryv-platform-portal`) from the origin of the request (an administrator or setup session; the removal of the
+  value is checked against the core's own files); a change after which administrators need a second factor on the
+  core, asked by an administrator session whose sign-in did not pass one ("sign in again with your second factor").
+  Neither applies to the admin key.
+- The files report (`GET /system/admin/config/effective`, `bin/platform-config.js files-report`) says when a line
+  of these keys is also the core's minimum.
+- Write these keys once every core runs this release: a core of an earlier release ignores them and keeps its files.
+- The `gitops` lockdown profile lists the 25 keys read-only. Left in the files: `services.mfa.mode` (legacy
+  selector), the TOTP `digits` and `periodSeconds` (a change breaks enrolled authenticators), `issuer`,
+  `driftSteps` and `services.mfa.sessions.*` (captured by each worker's second-factor service), `defaultMethod` and
+  the SMS settings (with the SMS provider settings). Tests `[PCF1]` to `[PCF11]`, `[SYPF1]` to `[SYPF13]`,
+  `[SMXA1]` to `[SMXA4]`.
+
 ### Operator command: revoke one access of an account
 
 - **`node bin/admin.js accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run]`** deletes one

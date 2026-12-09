@@ -1096,7 +1096,7 @@ ${hasHostedSites ? '# # The hostedSites: block above already holds the administr
 # #   registrationWhilePending: closed   # closed | open
 # # (auth.adminAccessKeyScope, full or break-glass, is written in the auth: block above.)
 ${hasLockdown ? '# # The admin: block above already holds this core\'s lockdown: merge these keys into it.\n' : ''}# # admin:
-# #   session:
+# #   session:   # PLATFORM-WIDE: a platform store value replaces these on every core, unless this core's value is stricter
 # #     ttlMinutes: 60
 # #     stepUpMinutes: 5
 # #     requireMfa: true
