@@ -15,11 +15,25 @@ on:
 
 jobs:
   # PostgreSQL is the default baseStorage engine; SQLite is the
-  # alternative. CI runs the PG matrix sequentially.
+  # alternative. CI runs the PG matrix sequentially, split over parallel
+  # jobs (shards): run in one job, it took close to 40 minutes, three
+  # quarters of it in api-server. scripts/ci-test-shard holds the shard
+  # plan: shard 1 runs every component but api-server plus the extra
+  # audit / SQLite suites below, shards 2 to 4 each run a third of
+  # api-server's test files (about 10 minutes of tests per shard). Each
+  # shard checks first that the shards together run every component
+  # `just test all` runs and every api-server test file exactly once, and
+  # fails when the number of jobs below differs from the plan. `needs:
+  # test-postgres` waits for every shard to pass.
   test-postgres:
     runs-on: ubuntu-22.04
-    # The sequential matrix takes close to 40 minutes on a hosted runner.
-    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    # About 10 minutes of tests per shard plus 2 of setup; the margin
+    # absorbs slow runners.
+    timeout-minutes: 30
     # The lib-js conformance suite proxies lib-js over HTTPS on l.backloop.dev,
     # and `scripts/backloop-ca-warm` provisions the certificate the proxy serves
     # so Node's fetch will trust it. backloop.dev is no longer an open service,
@@ -100,8 +114,14 @@ jobs:
         # are three real coverage gaps; sequential exercises them.
         # Parallel mode is a local-dev productivity tool
         # (`just test-parallel all`), not the matrix-of-record.
-        run: just clean-test-data && just test all
+        # Sharding keeps each job sequential: every shard runs `just test`
+        # on its own runner, PostgreSQL service and rqlited.
+        # The shard comes from the job's index (0-based) in the matrix, so
+        # every shard of the plan runs exactly once whatever the labels say.
+        run: just clean-test-data && just test-ci-shard "$((JOB_INDEX + 1))/$JOB_TOTAL"
         env:
+          JOB_INDEX: ${{ strategy.job-index }}
+          JOB_TOTAL: ${{ strategy.job-total }}
           # PGPASSWORD lets the `dropdb` calls inside `just clean-test-data`
           # authenticate cleanly. Without it, dropdb's stdin-password fallback
           # has been observed to silently block the whole step on CI runners
@@ -113,6 +133,9 @@ jobs:
           storages__engines__postgresql__password: pryv
           storages__engines__postgresql__database: pryv-node-test
       - name: Run the audit suite on the PostgreSQL AUDIT engine
+        # This step and the next two run on shard 1 only (the shard without
+        # api-server, see scripts/ci-test-shard).
+        if: strategy.job-index == 0
         # storages.audit.engine defaults to sqlite INDEPENDENTLY of the
         # baseStorage engine, so the step above — PostgreSQL in every other
         # respect — still exercises the SQLite audit code. Nothing ran the
@@ -131,6 +154,7 @@ jobs:
       - name: Run the audit suite on a SQLite base with the PostgreSQL AUDIT engine
         # The one pairing where the audit records are in PostgreSQL and the
         # users index is not.
+        if: strategy.job-index == 0
         run: just clean-test-data && just test-sqlite-pg-audit audit
         env:
           PGPASSWORD: pryv
@@ -140,6 +164,7 @@ jobs:
           storages__engines__postgresql__password: pryv
           storages__engines__postgresql__database: pryv-node-test
       - name: Run the SQLite engine suite
+        if: strategy.job-index == 0
         # The step above runs with STORAGE_ENGINE=postgresql, and the component
         # runner skips a primary storage engine that does not match it, so
         # nothing in this workflow was executing storages/engines/sqlite/test at
