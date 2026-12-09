@@ -70,9 +70,13 @@ class PasswordResetRequestsPG {
     const token = secureToken();
     const now = new Date();
     const expires = this.getNewExpirationDate();
+    // Only this username's rows under its lock: two generations for different
+    // usernames lock disjoint rows, so they never wait on each other (the
+    // expired rows of other usernames, which both used to delete in one
+    // statement, could be locked in opposite orders: a deadlock).
     const replace = async (db: PgDb): Promise<void> => {
       await db.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [RESET_LOCK_CLASS, username]);
-      await db.query('DELETE FROM password_resets WHERE username = $1 OR expires <= $2', [username, now]);
+      await db.query('DELETE FROM password_resets WHERE username = $1', [username]);
       await db.query(
         'INSERT INTO password_resets (id, username, expires) VALUES ($1, $2, $3)',
         [hashResetToken(token), username, expires]
@@ -81,7 +85,18 @@ class PasswordResetRequestsPG {
     const withTx = (this.db as PgDb & { withTransaction?: <T>(fn: (client: PgDb) => Promise<T>) => Promise<T> }).withTransaction;
     if (withTx == null) return callback(new Error('PasswordResetRequestsPG.generate: the connection offers no transactions'));
     withTx.call(this.db, replace)
-      .then(() => callback(null, token))
+      .then(async () => {
+        // The expired requests of every account, after the commit and outside
+        // any lock: rows another transaction holds are skipped (a later call
+        // removes them), so this never waits.
+        try {
+          await this.db.query('DELETE FROM password_resets WHERE id IN ' +
+            '(SELECT id FROM password_resets WHERE expires <= $1 FOR UPDATE SKIP LOCKED)', [now]);
+        } catch {
+          // A failed cleanup leaves expired rows, which `consume` never accepts.
+        }
+        callback(null, token);
+      })
       .catch(callback);
   }
 

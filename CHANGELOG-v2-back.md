@@ -269,6 +269,11 @@
   purges the account's files once more after the directory wipe (step `deleteAttachmentsAgain`,
   after `deleteAuditData`). Tests `[PGEF4]`, `[S3ER2]`, `[FSEF2]`, `[ERUR3]` (PostgreSQL: a save
   committed after the whole erasure leaves no row), `[ERUR4]`.
+- PostgreSQL password reset generation: the delete of the expired requests of every account
+  leaves the per-username transaction; it runs after the commit with `FOR UPDATE SKIP LOCKED`, so
+  two generations for different usernames never wait on each other's rows (taken in opposite
+  orders, a deadlock, which PostgreSQL ends by failing one call). Tests `[PGPR1]` (a generation
+  does not wait on an expired row another transaction holds), `[PGPR2]`.
 - Sessions `getMatching`: one rule for the criteria on both engines (`criteriaProblem`,
   `interfaces/baseStorage/Sessions.ts`): a string or a finite number under a plain key (letters,
   digits, `_`); a boolean, object or array criterion, or another key, is an error (PostgreSQL
