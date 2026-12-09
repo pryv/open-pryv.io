@@ -142,6 +142,10 @@ whether to restrict the admin key to break-glass use (default yes when a
 portal entry is written, no without one). --non-interactive, --config-from
 and --profile runs write "full" unless the answer key says break-glass.
 
+Generated secrets: their values are printed only when the output is a
+terminal and the run is neither --non-interactive nor --dry-run; otherwise
+only their names are, with the config file that holds them.
+
 Answer keys use the env form PRYV_INIT_<KEY> (dots → underscores), e.g.
 PRYV_INIT_DNSLESS, PRYV_INIT_DB_ENGINE, PRYV_INIT_SERVICE_NAME. Run --dry-run
 once interactively: every prompt then shows its env name. Precedence: file,
@@ -765,8 +769,10 @@ function section (yaml, title, doc, obj) {
  * renamed keys, default-value flips) need a mirror edit here. The
  * appendix is exercised by the init wizard tests
  * (`components/api-server/test/init-wizard-cli.test.js`).
+ * `writtenKeys`: the top-level keys of the generated config; a block starting
+ * at one of them gets a merge note (see `markMergeTargets`).
  */
-function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite', fileEngine = 'filesystem', authUiUrl = 'https://account.example.com', hasHostedSites = false, hasLockdown = false }) {
+function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite', fileEngine = 'filesystem', authUiUrl = 'https://account.example.com', hasHostedSites = false, hasLockdown = false, writtenKeys = [] }) {
   // Diskless platform storage: only meaningful for single-core dnsLess in
   // full PG mode; shown on every dnsLess install whose platform data stays
   // in rqlite, omitted when the wizard already enabled it.
@@ -857,11 +863,15 @@ function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite'
 # #               url: https://core-euc1.example.com
 # #               available: true`;
 
-  return `
+  const text = `
 # ─────────────────────────────────────────────────────────────────────
 # Optional sections — wizard did NOT prompt for these. Uncomment + edit
 # the blocks you want to enable. See config/default-config.yml in the
 # image for the complete field surface + defaults.
+# Each block starts at its top-level key. When that key is already in
+# this file (written above, or in another block you uncommented), merge
+# the block into the existing one, key by key at every level: a key
+# written twice in one mapping stops the core at boot.
 # ─────────────────────────────────────────────────────────────────────
 
 # # http.trustedProxies: whose X-Forwarded-For is believed for the client
@@ -1136,11 +1146,21 @@ ${hasLockdown
 
 ${HOSTINGS_BLOCK}
 ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
-# # custom.systemStreams — extend the account schema (e.g. add 'phone',
-# # 'address', 'organization' alongside the built-in 'username' / 'email').
+# # custom.systemStreams: extend the account schema (e.g. add 'phone',
+# # 'address', 'organization'). This list REPLACES the one of
+# # config/default-config.yml: keep its 'email' entry, copied first below, or
+# # accounts lose their email field. Platform-wide: the same list on every core.
 # # custom:
 # #   systemStreams:
 # #     account:
+# #       - id: email
+# #         isIndexed: true
+# #         isUnique: true
+# #         isShown: true
+# #         isEditable: true
+# #         type: email/string
+# #         name: Email
+# #         isRequiredInValidation: true
 # #       - id: phone
 # #         type: phone/number
 # #         isIndexed: true
@@ -1153,17 +1173,18 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #         isShown: true
 # #         isEditable: true
 
-# # observability — opt-in telemetry over OTLP/HTTP (any OTLP-ingesting
+# # observability: opt-in telemetry over OTLP/HTTP (any OTLP-ingesting
 # # backend, including a collector you host yourself). What is sent is a
 # # fixed allow-list: per-method call counts, durations, error counts and
-# # sanitized stack traces. Auth headers are stored encrypted in PlatformDB
-# # via bin/observability.js; set 'enabled: true' here to flip the feature
-# # on without re-deploying.
+# # sanitized stack traces. It is managed for the whole platform with
+# # bin/observability.js (enable / disable, endpoint, auth headers stored
+# # encrypted in the platform database): nothing needs to be set here.
+# # enabled: false in this file is this core's emergency kill switch: it
+# # always wins over the platform setting (restart to apply). enabled: true
+# # here counts only while the platform holds no setting, and sends nothing
+# # without an OTLP endpoint. otlp.endpoint set here wins over the platform's.
 # # observability:
-# #   enabled: false
-# #   appName: 'open-pryv.io'
-# #   otlp:
-# #     endpoint: ''   # leave blank; set via 'bin/observability.js set-endpoint'
+# #   enabled: false   # this core only: telemetry off whatever the platform says
 
 # # platform.piiMode — DEFAULT since 2.0.0-rc.3 is "hashed". The wizard
 # # writes piiMode + a fresh piiHmacKey into the generated config above,
@@ -1179,11 +1200,13 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 
 # # eventFiles: previews (the size of an attached file is bounded by
 # # uploads.maxSizeMb).
+# # previewsCacheMaxAge: how long (ms) a cached preview file unused is kept
+# # (default 1 week).
 # # previewsMaxInputPixels: an image declaring more pixels is not decoded
 # # (its preview answers 413); previewsRenderConcurrency: previews rendered
 # # at once by the previews worker, the others wait.
 # # eventFiles:
-# #   previewsCacheMaxAgeMs: 86400000
+# #   previewsCacheMaxAge: 604800000
 # #   previewsMaxInputPixels: 100000000
 # #   previewsRenderConcurrency: 2
 
@@ -1632,8 +1655,9 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # cluster:
 # #   peerKey: ''
 # #   peerAuth: adminKey
-
-# # core.url — pin this core's externally-reachable URL when 'dns.active'
+${dnsLess
+  ? `
+# # core.url: pin this core's externally-reachable URL when 'dns.active'
 # # is false but you still want a stable identity (DNSless multi-core).
 # # It must be an https origin (no path); core.id is 1-63 lowercase letters,
 # # digits or '-'. cluster.allowInsecurePeerUrl: true accepts http: for a
@@ -1641,7 +1665,38 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # core:
 # #   id: core-use1
 # #   url: https://core-use1.example.com
-`;
+`
+  : ''}`;
+  return markMergeTargets(text, writtenKeys);
+}
+
+/**
+ * Adds a merge note before each appendix block that starts at a top-level
+ * key the generated config already holds (`writtenKeys`), unless the block's
+ * own comment already points at that block. YAML refuses a key twice in one
+ * mapping, so such a block uncommented as written stops the core at boot.
+ *
+ * @param {string} text the appendix
+ * @param {Array<string>} writtenKeys top-level keys of the generated config
+ * @returns {string} the appendix with the notes
+ */
+function markMergeTargets (text, writtenKeys) {
+  const written = new Set(writtenKeys);
+  const out = [];
+  for (const line of text.split('\n')) {
+    const m = /^(# (?:# )?)([A-Za-z][A-Za-z0-9]*):\s*$/.exec(line);
+    if (m && written.has(m[2])) {
+      // The block's comment paragraph: the comment lines above, up to a blank line.
+      const paragraph = [];
+      for (let i = out.length - 1; i >= 0 && out[i].startsWith('#'); i--) paragraph.push(out[i]);
+      const pointer = new RegExp(`\\b${m[2]}: (block|section)`);
+      if (!paragraph.some((l) => pointer.test(l))) {
+        out.push(`${m[1]}(The ${m[2]}: block above is already in this file: merge these keys into it.)`);
+      }
+    }
+    out.push(line);
+  }
+  return out.join('\n');
 }
 
 // Fixed in-container filename. The wizard ALWAYS writes
@@ -1723,7 +1778,10 @@ async function runDiagnose ({ absConfigDir, absConfigPath, dataFolder }) {
     publicIp = existing.dns && existing.dns.publicIp;
     dnsPort = (existing.dns && existing.dns.port) || 53;
     httpPort = (existing.http && existing.http.port) || 3000;
-    acmeHttp = !!(existing.letsEncrypt && existing.letsEncrypt.enabled === true);
+    // Port 80 only for the HTTP-01 challenge, decided as master.js does.
+    const { http01ListenerNeeded } = require('../components/business/src/acme/deriveHostnames.ts');
+    const get = (key) => key.split(':').reduce((o, k) => (o == null ? undefined : o[k]), existing);
+    acmeHttp = !!(existing.letsEncrypt && existing.letsEncrypt.enabled === true) && http01ListenerNeeded({ get });
   } else {
     console.log(`No ${CONFIG_FILENAME} in ${absConfigDir}: checking the answers (file, env, profile, defaults).`);
     topologyGiven = OPTS.insidePaas || autoAnswer('dnsless') !== undefined;
@@ -1734,7 +1792,7 @@ async function runDiagnose ({ absConfigDir, absConfigPath, dataFolder }) {
     dnsPort = 53;
     const tls = OPTS.insidePaas ? 'none' : await askChoice('tls', ['letsEncrypt', 'custom', 'none'], 0, 'tls.strategy');
     httpPort = tls === 'none' ? 3000 : 443;
-    acmeHttp = tls === 'letsEncrypt';
+    acmeHttp = tls === 'letsEncrypt' && dnsLess; // subdomains: DNS-01, port 80 unused
   }
   console.log();
 
@@ -2917,7 +2975,8 @@ async function main () {
     fileEngine,
     authUiUrl,
     hasHostedSites: !!config.hostedSites,
-    hasLockdown: !!config.admin
+    hasLockdown: !!config.admin,
+    writtenKeys: Object.keys(yaml.load(yamlBody) || {})
   });
   console.log();
   // Overwriting (--force): close the file before the new secrets go in
@@ -2967,14 +3026,14 @@ async function main () {
   // to a sibling `data` dir but is overridable via $PRYV_DATA_DIR.
   // Image tag is overridable via $PRYV_IMAGE.
   // Public-port surface: clients only hit the api port (HFS + previews are
-  // dispatched in-process per INSTALL.md Option C). Publish 80 whenever
-  // Let's Encrypt is on (HTTP-01 needs it; it is published in the DNS-01
-  // topology too). Publish 53 (UDP and TCP: RFC 7766 makes TCP mandatory)
-  // only when the embedded DNS is on.
+  // dispatched in-process per INSTALL.md Option C). Publish 80 only when
+  // Let's Encrypt uses the HTTP-01 challenge (dnsLess): with subdomains it
+  // uses DNS-01 and the core does not bind 80. Publish 53 (UDP and TCP:
+  // RFC 7766 makes TCP mandatory) only when the embedded DNS is on.
   const dockerPorts = [];
   if (tlsStrategy === 'letsEncrypt' || tlsStrategy === 'custom') {
     dockerPorts.push('-p 443:443');
-    if (tlsStrategy === 'letsEncrypt') dockerPorts.push('-p 80:80');
+    if (tlsStrategy === 'letsEncrypt' && dnsLess) dockerPorts.push('-p 80:80');
   } else {
     dockerPorts.push('-p 3000:3000');
   }
@@ -3013,7 +3072,7 @@ async function main () {
     const runScript = [
       '#!/bin/sh',
       '# Auto-generated by `pryvio/open-pryv.io init`.',
-      '# Lives sibling to override-config.yml. Run it from anywhere.',
+      `# Lives sibling to ${configFileName}. Run it from anywhere.`,
       '#',
       '# Overrides:',
       `#   PRYV_DATA_DIR  host path mounted at ${dataFolder} (default: $CONFIG_DIR/data — sibling to ${configFileName})`,
@@ -3156,8 +3215,10 @@ async function main () {
     console.log();
   }
   // Never print secret values that are throwaway (--dry-run) or that would land
-  // in a CI log (--non-interactive); point at the file that holds them instead.
-  // The cluster credentials are generated whatever the secrets answer.
+  // in a log (--non-interactive, or output that is not a terminal: a scripted
+  // --config-from / --profile run in CI, `init | tee`); point at the file that
+  // holds them instead. The cluster credentials are generated whatever the
+  // secrets answer.
   const generated = [];
   if (genSecrets) {
     generated.push(['auth.adminAccessKey', adminAccessKey], ['auth.filesReadTokenSecret', filesReadTokenSecret],
@@ -3167,7 +3228,7 @@ async function main () {
   if (rqlitePassword != null) generated.push(['storages.engines.rqlite.auth.password', rqlitePassword]);
   generated.push(['cluster.peerKey', clusterPeerKey]);
   generated.push(['accountErasure.ledger.hmacKey', config.accountErasure.ledger.hmacKey]);
-  if (OPTS.dryRun || OPTS.nonInteractive) {
+  if (OPTS.dryRun || OPTS.nonInteractive || !process.stdout.isTTY) {
     const names = generated.map(([name]) => name).join(', ');
     if (OPTS.dryRun) {
       console.log(`Secrets (${names}) are generated on the real run and written to ${absConfigPath}; back that file up.`);

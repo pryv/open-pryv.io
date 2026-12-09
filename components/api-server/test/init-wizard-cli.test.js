@@ -884,6 +884,208 @@ describe('[INWL] bin/init.js lockdown profile and admin key scope', function () 
   });
 });
 
+describe('[INWR] bin/init.js secrets output, appendix and published ports', function () {
+  this.timeout(CLI_TEST_TIMEOUT_MS);
+  let configDir;
+
+  before(function () {
+    if (process.platform === 'win32') this.skip();
+  });
+
+  beforeEach(() => {
+    configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'init-wizard-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(configDir, { recursive: true, force: true });
+  });
+
+  /** Every generated secret value of the written config. */
+  function secretValues (config) {
+    return [config.auth.adminAccessKey, config.auth.filesReadTokenSecret, config.platform.piiHmacKey,
+      config.letsEncrypt?.atRestKey, config.storages.engines.rqlite.auth.password, config.cluster.peerKey,
+      config.accountErasure.ledger.hmacKey, config.oauth?.stateKey, config.sso?.stateKey].filter((v) => typeof v === 'string' && v.length > 0);
+  }
+
+  /** The generated config text split into the written part and the appendix. */
+  function splitAppendix (text) {
+    const at = text.lastIndexOf('\n', text.indexOf('# Optional sections'));
+    return { body: text.slice(0, at), appendix: text.slice(at) };
+  }
+
+  it('[INWR1] a scripted run without --non-interactive whose output is not a terminal names the secrets but never prints them', () => {
+    const answersFile = path.join(configDir, 'answers.yml');
+    fs.writeFileSync(answersFile, ANSWERS);
+    // No --non-interactive: the prompts the file leaves out take their default on an empty line.
+    let res = runCli(configDir, ['--config-from=' + answersFile], {}, '\n'.repeat(80));
+    assert.strictEqual(res.status, 0, res.output);
+    let secrets = secretValues(readConfig(configDir));
+    assert.ok(secrets.length >= 7, 'every generated secret found: ' + secrets.length);
+    for (const s of secrets) assert.ok(!res.output.includes(s), 'a secret value is printed');
+    assert.match(res.output, /Generated secrets \(auth\.adminAccessKey, [^)]*\) were written to [^\n]*pryv-config\.yml/);
+
+    res = runCli(configDir, ['--profile=ci', '--force'], {}, '\n'.repeat(80));
+    assert.strictEqual(res.status, 0, res.output);
+    secrets = secretValues(readConfig(configDir));
+    assert.ok(secrets.length >= 5, 'every generated secret found: ' + secrets.length);
+    for (const s of secrets) assert.ok(!res.output.includes(s), 'a secret value is printed');
+    assert.match(res.output, /Generated secrets \([^)]*\) were written to/);
+  });
+
+  it('[INWR2] the appendix eventFiles keys are the ones default-config.yml has, with its defaults', () => {
+    const res = runWizard(configDir);
+    assert.strictEqual(res.status, 0, res.output);
+    const defaults = yaml.load(fs.readFileSync(path.join(REPO_ROOT, 'config/default-config.yml'), 'utf8'));
+    const text = fs.readFileSync(path.join(configDir, 'pryv-config.yml'), 'utf8');
+    const block = /^# # eventFiles:\n((?:# # {3}.*\n)+)/m.exec(text);
+    assert.ok(block != null, 'the eventFiles block is listed');
+    const listed = yaml.load(block[1].replace(/^# # {3}/gm, ''));
+    assert.ok(Object.keys(listed).length >= 3);
+    for (const [key, value] of Object.entries(listed)) {
+      assert.ok(Object.hasOwn(defaults.eventFiles, key), 'eventFiles.' + key + ' in default-config.yml');
+      assert.strictEqual(value, defaults.eventFiles[key], 'eventFiles.' + key + ' default');
+    }
+  });
+
+  it('[INWR3] every appendix block starting at a key the generated config already holds says to merge it; with subdomains no core block is offered', () => {
+    // YAML refuses a key twice in one mapping: such a block uncommented as written stops the core.
+    assert.throws(() => yaml.load('auth:\n  a: 1\nauth:\n  b: 2\n'), /duplicated mapping key/);
+    const cases = [['dnsless', ANSWERS, ['auth', 'storages', 'cluster', 'platform', 'accountErasure', 'http', 'logs', 'oauth', 'portal']],
+      ['subdomains', DNS_ACTIVE_ANSWERS, ['auth', 'storages', 'cluster', 'platform', 'accountErasure', 'http', 'core']]];
+    for (const [name, answers, expected] of cases) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'init-wizard-'));
+      try {
+        const res = runWizard(dir, [], answers);
+        assert.strictEqual(res.status, 0, name + ': ' + res.output);
+        const { body, appendix } = splitAppendix(fs.readFileSync(path.join(dir, 'pryv-config.yml'), 'utf8'));
+        const written = new Set(Object.keys(yaml.load(body)));
+        for (const key of expected) assert.ok(written.has(key), name + ': ' + key + ' written');
+        assert.match(appendix, /merge\n# the block into the existing one, key by key at every level/);
+        const lines = appendix.split('\n');
+        const checked = new Set();
+        lines.forEach((line, i) => {
+          const m = /^# (?:# )?([A-Za-z][A-Za-z0-9]*):\s*$/.exec(line);
+          if (!m || !written.has(m[1])) return;
+          const paragraph = [];
+          for (let j = i - 1; j >= 0 && lines[j].startsWith('#'); j--) paragraph.push(lines[j]);
+          assert.ok(paragraph.some((l) => new RegExp(`\\b${m[1]}: (block|section)`).test(l)),
+            `${name}: the appendix block at line ${i} (${m[1]}:) has no merge note`);
+          checked.add(m[1]);
+        });
+        for (const key of ['auth', 'storages', 'cluster', 'platform', 'accountErasure', 'http']) {
+          assert.ok(checked.has(key), name + ': an appendix block for ' + key + ' checked');
+        }
+        if (name === 'subdomains') {
+          assert.doesNotMatch(appendix, /^# # core:/m, 'no example that would change core.id');
+        } else {
+          assert.match(appendix, /^# # core:\n# # {3}id: /m);
+        }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('[INWR4] the appendix observability block is the local kill switch, as default-config.yml describes it', () => {
+    const res = runWizard(configDir);
+    assert.strictEqual(res.status, 0, res.output);
+    const defaults = yaml.load(fs.readFileSync(path.join(REPO_ROOT, 'config/default-config.yml'), 'utf8'));
+    assert.strictEqual(defaults.observability.enabled, undefined, 'unset by default: the platform store decides');
+    const text = fs.readFileSync(path.join(configDir, 'pryv-config.yml'), 'utf8');
+    const block = /^# # observability:\n((?:# # {3}.*\n)+)/m.exec(text);
+    assert.ok(block != null, 'the observability block is listed');
+    assert.deepStrictEqual(yaml.load(block[1].replace(/^# # {3}/gm, '')), { enabled: false });
+    assert.match(text, /enabled: false in this file is this core's emergency kill switch/);
+    assert.doesNotMatch(text, /set 'enabled: true' here/);
+  });
+
+  it('[INWR5] the appendix custom.systemStreams example, uncommented, keeps the default email field', () => {
+    const res = runWizard(configDir);
+    assert.strictEqual(res.status, 0, res.output);
+    const text = fs.readFileSync(path.join(configDir, 'pryv-config.yml'), 'utf8');
+    const m = /^# # (custom:\n(?:# # {2}.*\n)+)/m.exec(text);
+    assert.ok(m != null, 'the custom block is listed');
+    const block = m[1].replace(/^# # /gm, '');
+    const defaults = yaml.load(fs.readFileSync(path.join(REPO_ROOT, 'config/default-config.yml'), 'utf8'));
+    const listed = yaml.load(block).custom.systemStreams.account;
+    assert.deepStrictEqual(listed[0], defaults.custom.systemStreams.account[0], 'the default email entry, unchanged');
+    // Boot the configuration layers with the block: the list replaces the default one.
+    const blockFile = path.join(configDir, 'custom.yml');
+    fs.writeFileSync(blockFile, block);
+    const script = path.join(configDir, 'boot.mjs');
+    fs.writeFileSync(script, [
+      `const { init, getConfig } = await import(${JSON.stringify(BOILER_SRC)});`,
+      `init({ appName: 'inwr', baseConfigDir: ${JSON.stringify(path.join(REPO_ROOT, 'config'))}, skipOverrideConfig: true });`,
+      'const config = await getConfig();',
+      "console.log('ACCOUNT=' + JSON.stringify(config.get('custom:systemStreams:account').map((s) => s.id)));",
+      'process.exit(0);'
+    ].join('\n'));
+    const env = { ...process.env };
+    for (const k of ['LOGS', 'LOG_FORMAT', 'DEBUG', 'NODE_ENV']) delete env[k];
+    const boot = spawnSync(process.execPath, [script, '--config', blockFile], {
+      cwd: configDir, env, encoding: 'utf8', timeout: CLI_SPAWN_TIMEOUT_MS
+    });
+    assert.strictEqual(boot.status, 0, boot.stdout + boot.stderr);
+    const ids = JSON.parse(/^ACCOUNT=(.*)$/m.exec(boot.stdout)[1]);
+    assert.deepStrictEqual(ids, listed.map((s) => s.id));
+    assert.ok(ids.includes('email') && ids.includes('phone'), ids.join(', '));
+  });
+
+  it('[INWR6] run-pryv.sh names the config file it sits next to', () => {
+    const res = runWizard(configDir);
+    assert.strictEqual(res.status, 0, res.output);
+    const runScript = fs.readFileSync(path.join(configDir, 'run-pryv.sh'), 'utf8');
+    assert.match(runScript, /^# Lives sibling to pryv-config\.yml\. /m);
+    assert.doesNotMatch(runScript, /override-config\.yml/);
+  });
+
+  it('[INWR7] port 80 is published and checked only for the HTTP-01 challenge (dnsLess), not with subdomains (DNS-01)', async () => {
+    // dnsLess + Let's Encrypt: HTTP-01, the core binds 80.
+    let res = runWizard(configDir);
+    assert.strictEqual(res.status, 0, res.output);
+    assert.match(fs.readFileSync(path.join(configDir, 'run-pryv.sh'), 'utf8'), / -p 443:443 -p 80:80 /);
+    // Subdomains + Let's Encrypt: DNS-01, nothing listens on 80.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'init-wizard-'));
+    try {
+      res = runWizard(dir, [], DNS_ACTIVE_ANSWERS);
+      assert.strictEqual(res.status, 0, res.output);
+      const runScript = fs.readFileSync(path.join(dir, 'run-pryv.sh'), 'utf8');
+      assert.match(runScript, / -p 443:443 -p 53:53\/udp -p 53:53\/tcp /);
+      assert.doesNotMatch(runScript, /-p 80:80/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+
+    // --diagnose on an existing config probes 80 for the same cases only.
+    const port80 = /(?<![0-9])80\/tcp/;
+    const diagnose = async (config) => {
+      const d = fs.mkdtempSync(path.join(os.tmpdir(), 'init-wizard-'));
+      try {
+        fs.writeFileSync(path.join(d, 'pryv-config.yml'), yaml.dump(config));
+        return runCli(d, ['--diagnose']).output;
+      } finally {
+        fs.rmSync(d, { recursive: true, force: true });
+      }
+    };
+    const httpPort = await freeTcpPort();
+    let out = await diagnose({
+      dnsLess: { isActive: true, publicUrl: 'https://pryv.example.com' },
+      http: { port: httpPort },
+      letsEncrypt: { enabled: true }
+    });
+    assert.match(out, port80, out);
+    const dnsPort = await freeTcpPort();
+    out = await diagnose({
+      dnsLess: { isActive: false },
+      dns: { active: true, domain: 'example.invalid', port: dnsPort },
+      http: { port: httpPort },
+      letsEncrypt: { enabled: true }
+    });
+    assert.match(out, new RegExp(`${httpPort}/tcp`), out);
+    assert.doesNotMatch(out, port80, out);
+  });
+});
+
 /** A TCP port free at the time of the call. */
 async function freeTcpPort () {
   const net = await import('node:net');
