@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Erasure ledger: a delegated account creation rolled back or undone is recorded
+
+- The erasure of an account a delegate created, rolled back in the same request (its pending
+  address refused, its relationship record or control access not written) or undone by the delegate
+  (`controlled-side/undo-creation`, on this core or on another one), now writes an erasure ledger
+  record, with the new `trigger` value `creation-undone`. Until now nothing was written for these
+  erasures: the account existed (its name was known to the delegate, a password could be set), so
+  its erasure is recorded as any other. The row holds keyed hashes only, as every ledger row.
+- The `account.deleted` audit record (under `audit.onUserDelete: keep`) of these erasures now reads
+  `record.trigger: 'creation-undone'` (`source.name` stays `system`); it read `system` before.
+- Consequence for restores: a backup taken before such an erasure no longer restores that account
+  unasked; `bin/backup.js --restore` refuses it as erased after the backup, and `--restore-erased`
+  restores it (and marks the ledger row restored), as for any other erased account.
+- An undo refused (the account was used, or its window passed) erases nothing and writes nothing.
+  A core with `accountErasure.ledger.enabled: false` writes nothing, as before. In a platform mixing
+  versions, a core of an earlier version still writes nothing for these erasures.
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:

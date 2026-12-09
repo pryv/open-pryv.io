@@ -181,16 +181,25 @@ describe('[DCSA] delegations.controlledStatus needs an active relationship', fun
       assert.ok(await usersRepository.getUserIdForUsername(kid) != null, kid + ' is kept');
     }
 
+    /** The erasure ledger record of the account `userId`, if any. */
+    async function ledgerRowOf (userId) {
+      const ledger = require('business/src/erasureLedger/index.ts');
+      const config = await require('@pryv/boiler').getConfig();
+      return await ledger.readErasureRecord(await require('platform').getPlatform(), ledger.ledgerKey(config), userId);
+    }
+
     it('[DUCC1] a control bearer undoes a fresh created account: 200, the account gone, its name creatable again', async function () {
       const parent = await makeActor('parent');
       const { username: kid, relId } = await createKidWith(parent);
-      const { control } = await controlOf(kid);
+      const { kidId, control } = await controlOf(kid);
       const res = await undo(kid, control.token, { relId });
       assert.strictEqual(res.status, 200, JSON.stringify(res.body));
       assert.strictEqual(res.body.undone, true);
       assert.ok(await usersRepository.getUserIdForUsername(kid) == null, 'the account is gone');
       const { platform } = require('platform');
       assert.strictEqual(await platform.getUserCore(kid), null, 'its name is free on the platform');
+      const row = await ledgerRowOf(kidId);
+      assert.strictEqual(row?.trigger, 'creation-undone', 'the erasure ledger records the undo');
       const again = await coreRequest.post(parent.delegationsPath + '/controlled').set('Authorization', parent.token).send({ username: kid });
       assert.strictEqual(again.status, 201, JSON.stringify(again.body));
     });
@@ -213,6 +222,7 @@ describe('[DCSA] delegations.controlledStatus needs an active relationship', fun
       }
       assertRefused(res);
       await assertKept(kid);
+      assert.strictEqual(await ledgerRowOf((await controlOf(kid)).kidId), null, 'nothing erased, nothing recorded');
       const refusals = warned.filter((w) => w.includes('undoCreation refused'));
       assert.strictEqual(refusals.length, 1, warned.join('\n'));
       assert.ok(refusals[0].includes(relId) && refusals[0].includes(kid) && refusals[0].includes('forbidden'), refusals[0]);

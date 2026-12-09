@@ -50,7 +50,8 @@ const SOURCE_OF_TRIGGER: Record<string, string> = {
   'transfer-fallback': 'auto-deletion',
   'ledger-replay': 'ledger-replay',
   system: 'system',
-  'unfinished-registration': 'system'
+  'unfinished-registration': 'system',
+  'creation-undone': 'system'
 };
 
 /** The `source.name` and `record.trigger` written for an erasure's `trigger`. */

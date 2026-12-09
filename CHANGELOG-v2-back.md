@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Erasure ledger: the trigger `creation-undone`
+
+- The erasure of a created account (`eraseCreatedAccountOf` in
+  `api-server/src/methods/helpers/delegationAccounts.ts`, used by the same-request rollback and by
+  the delegate undo) passes the trigger `creation-undone` to `Deletion.eraseAccount`. The default
+  trigger `system` (no decision recorded, used by test cleanups) still writes no ledger row.
+- A word rather than a flag: the trigger is what the record of an erasure in progress keeps, so an
+  erasure that stops midway and is completed by the auto-deletion sweep (another process) is
+  recorded under the same word.
+- `accountAudit.ts`: `creation-undone` maps to the source `system` (it read `unknown` otherwise).
+- A ledger write that fails now fails these erasures too (as every other erasure): the rollback
+  logs a warning and the sweep completes the record; the undo answers 500 and the delegate's core
+  retries.
+- Tests: `[ERLG5]` retitled (the default trigger writes nothing); new `[ERLGA]` (rollback and undo
+  write a row, an undo refused writes none), `[ERLGB]` (completed by the sweep under the same
+  word), `[ERLRA]` (a plain restore refuses the rolled-back account, `--restore-erased` restores
+  it); `[AADL7]`, `[AADL9]`, `[DUCC1]`, `[DUCC2]` and `[DUCX1]` check the word or its absence.
+
 ### Config placeholders: the layer that sets them; series deletion test
 
 - A `REPLACE` or `${VAR}` placeholder left in the configuration is reported with the layer that sets
