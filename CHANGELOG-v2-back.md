@@ -269,6 +269,13 @@
   purges the account's files once more after the directory wipe (step `deleteAttachmentsAgain`,
   after `deleteAuditData`). Tests `[PGEF4]`, `[S3ER2]`, `[FSEF2]`, `[ERUR3]` (PostgreSQL: a save
   committed after the whole erasure leaves no row), `[ERUR4]`.
+- Account erasure run by a process that is not a worker of the core (`bin/erasures.js --replay
+  --apply`): its erasing mark is per process and reaches the workers over the pub/sub broker,
+  which nothing waited for. Once the mark is set, and again once the account's directory is wiped
+  (the erased mark), the erasure now waits (3 s at most) until the broker routed them
+  (`userLocalDirectory.announceErasureMarks`, the `flushPublished` `bin/backup.js` uses): every
+  worker holds the mark before the first step. A broker that does not answer is logged (the last
+  attachment purge still removes what a worker stored meanwhile). Test `[ERUR5]`.
 - `storeKeyValuesAsValues` refuses a `storeKeyValuesFormat` other than absent (an earlier release)
   or the current one (a later release's export, or a damaged one): its values would have been
   stored as the current format, silently. The restore pre-check reports it for the account,

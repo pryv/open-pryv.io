@@ -134,6 +134,23 @@ describe('[ERUR] a late file upload racing an account erasure', function () {
     assert.strictEqual(rows.rows.length, 0, 'no row of the erased account');
   });
 
+  // An erasure run by a process that is not a worker of the core (an operator
+  // tool): its erasing mark reaches the workers through the broker before the
+  // first step removes anything.
+  it('[ERUR5] the erasure waits for the broker to route its erasing mark before its first step', async function () {
+    const u = await newAccount();
+    const order = [];
+    const { pubsub } = require('messages');
+    sinon.stub(pubsub, 'flushPublished').callsFake(async () => { order.push('marks routed'); return 'routed'; });
+    const first = sinon.stub(Deletion.prototype, 'recordAccountDeleted').callsFake(function (...args) {
+      order.push('first step');
+      return first.wrappedMethod.apply(this, args);
+    });
+    assert.strictEqual(await new Deletion(null, storageLayer, config).eraseAccount(u, { teardown: false }), true);
+    assert.deepStrictEqual(order.slice(0, 2), ['marks routed', 'first step'], JSON.stringify(order));
+    assert.strictEqual(order.filter((o) => o === 'marks routed').length, 2, 'the erased mark is routed too: ' + JSON.stringify(order));
+  });
+
   it('[ERUR4] the erasure purges the account\'s files once more after its directory is wiped', async function () {
     const u = await newAccount();
     let wiped = false;

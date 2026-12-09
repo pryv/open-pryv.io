@@ -481,6 +481,8 @@ class Deletion {
       // Let go of this process's account-file handle before the file goes.
       require('storages').userAccountStorage?.closeUser?.(context.user.id);
       await userLocalDirectory.deleteUserDirectory(context.user.id, keep, { erased: true });
+      // The erased mark too (the directory is never created again).
+      await this.#announceErasureMarks(context);
     } catch (err: unknown) {
       this.logger.error(err, err);
       return next(errors.unexpectedError(err));
@@ -719,7 +721,12 @@ class Deletion {
       // the file engines refuse the account's uploads, though its directory
       // is wiped (and the erased mark set) only later, by deleteAuditData. On
       // every attempt, a resumed one in another process included.
-      require('storage').userLocalDirectory.markErasing(context.user.id);
+      const userLocalDirectory = require('storage').userLocalDirectory;
+      userLocalDirectory.markErasing(context.user.id);
+      // Told to the core's workers before the first step, also when this
+      // process is not one of them (an operator tool such as bin/erasures.js):
+      // the mark is per process, the workers learn it from the broker.
+      await this.#announceErasureMarks(context);
       this.#startHeartbeat(context);
     } catch (err: unknown) {
       // Nothing is erased without its record (nor its mark): an erasure that
@@ -728,6 +735,19 @@ class Deletion {
       return next(errors.unexpectedError(err));
     }
     next();
+  }
+
+  /**
+   * Waits until the pub/sub broker routed the erasure marks this process
+   * published (bounded): logged when no broker answered, the other processes
+   * of the core, if any, then hold no mark of this erasure.
+   */
+  async #announceErasureMarks (context: MethodContext): Promise<void> {
+    const outcome = await require('storage').userLocalDirectory.announceErasureMarks();
+    if (outcome === 'unreachable') {
+      this.logger.warn(`erasure of account ${context.user.id}: the core's pub/sub broker did not answer, its other processes may not know ` +
+        'that the account is being erased (an upload they take for it during the erasure is removed by its last purge)');
+    }
   }
 
   /** Names among `names` that another account holds now (a resumed erasure freed them earlier). */

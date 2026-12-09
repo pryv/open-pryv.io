@@ -19,7 +19,7 @@ const fsSync = require('fs');
 
 const { getConfig } = require('@pryv/boiler');
 
-export { init, ensureUserDirectory, ensureUserFile, getPathForUser, listUserIds, deleteUserDirectory, unmarkErased, hasErasedMarker, remarkErased, getBasePath, setBasePathTestOnly, isErased, isErasedAndGone, refuseErasedAccount, markErasing, ErasedUserError, clearErasedTestOnly, forgetErasedTestOnly, USER_ERASED, USER_ERASING, ERASED_MARKER };
+export { init, ensureUserDirectory, ensureUserFile, getPathForUser, listUserIds, deleteUserDirectory, unmarkErased, hasErasedMarker, remarkErased, getBasePath, setBasePathTestOnly, isErased, isErasedAndGone, refuseErasedAccount, markErasing, announceErasureMarks, ErasedUserError, clearErasedTestOnly, forgetErasedTestOnly, USER_ERASED, USER_ERASING, ERASED_MARKER };
 
 let config: ConfigLike;
 let basePath: string | undefined;
@@ -96,6 +96,31 @@ function markErasing (userId: string): void {
   listenForErasures();
   addBounded(erasing, userId);
   emit(USER_ERASING, userId);
+}
+
+const ANNOUNCE_TIMEOUT_MS = 3000;
+
+/**
+ * Waits, at most `timeoutMs`, until the pub/sub broker routed the erasure
+ * marks this process published (`markErasing`, the erased mark): an erasure
+ * run by a process that is not one of the core's workers (an operator tool)
+ * then has its marks held by every worker before it goes on. 'routed';
+ * 'alone' (no other process is connected: nobody to tell); 'unreachable' (no
+ * broker answered in time); 'none' (no pub/sub in this process).
+ */
+async function announceErasureMarks (timeoutMs: number = ANNOUNCE_TIMEOUT_MS): Promise<'routed' | 'alone' | 'unreachable' | 'none'> {
+  let pubsub: { flushPublished?: (ms: number) => Promise<'routed' | 'alone' | 'unreachable'> };
+  try {
+    pubsub = require('messages').pubsub;
+  } catch {
+    return 'none';
+  }
+  if (typeof pubsub?.flushPublished !== 'function') return 'none';
+  try {
+    return await pubsub.flushPublished(timeoutMs);
+  } catch {
+    return 'none';
+  }
 }
 
 function listenForErasures (): void {
