@@ -590,9 +590,12 @@ describe('[SYER] system (ex-register)', function () {
             return callback(err);
           }
           assert.strictEqual(data.indexOf(newUserDataExpected.passwordHash), -1);
-          // A logged object shows `(hidden password)`, a body logged as text
-          // `passwordHash=(hidden)` (boiler's two masking paths).
-          if (/passwordHash/.test(data)) { assert.ok(/\(hidden( password)?\)/.test(data), 'passwordHash logged without a mask'); }
+          // Every logged passwordHash value is a mask: `(hidden password)` for a
+          // logged object, `passwordHash=(hidden)` for a body logged as text
+          // (boiler's two masking paths). The word alone (a field name in a
+          // message) is not a value.
+          const unmasked = data.split('\n').filter((line) => /passwordHash['"]?\s*[:=]\s*(?!['"]?\(hidden)/.test(line));
+          assert.deepStrictEqual(unmasked, [], 'passwordHash logged with an unmasked value');
           callback();
         });
       }
