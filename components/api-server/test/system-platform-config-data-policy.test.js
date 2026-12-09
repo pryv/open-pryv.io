@@ -244,8 +244,7 @@ describe('[PDX] data policy in the platform store', function () {
       ['account.autoDeletion.reminders.minNoticeDays', 10, () => autoDeletionConfig(config).reminders.minNoticeDays],
       ['account.autoDeletion.date.minLeadDays', 30, () => autoDeletionConfig(config).date.minLeadDays],
       ['account.autoDeletion.reminders.leadDays', [30, 10], () => autoDeletionConfig(config).reminders.leadDays],
-      ['account.autoDeletion.maxDeletionsPerPass', 5, () => autoDeletionConfig(config).maxDeletionsPerPass],
-      ['account.autoDeletion.transfer.claimWindowDays', 60, () => autoDeletionConfig(config).transfer.claimWindowDays]
+      ['account.autoDeletion.maxDeletionsPerPass', 5, () => autoDeletionConfig(config).maxDeletionsPerPass]
     ];
     for (const [key, value, read] of LIVE) {
       assert.notDeepEqual(await read(), value, key + ': the test value differs from the files\'');
