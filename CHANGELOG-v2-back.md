@@ -218,7 +218,9 @@
 - PostgreSQL content-query indexes: the reconciliation runs on a connection of its own under an
   advisory lock (one run at a time across processes, polled) with no statement time limit, and
   leaves alone an invalid index another session is still building (it was dropped, cancelling that
-  build). The summary lists such indexes as `building`. Tests `[IX15]`, `[IX16]`.
+  build). The summary lists such indexes as `building`. A start that finds another process
+  reconciling (a second core building a large index) waits for its lock with no upper bound,
+  logging at `info` who holds it, then every minute. Tests `[IX15]`, `[IX16]`.
 - Audit storage contract (`UserAuditDatabase.ts`), the same on both engines: `countEvents` counts
   every row of the trail (PostgreSQL counted live heads only), `getOneEvent` answers the head row
   only (PostgreSQL answered a history version by its id), `updateEvent` answers null when no row has

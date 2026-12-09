@@ -72,8 +72,10 @@ Each point is detailed in its section below.
   stores under one of the backup's ids. One such account refuses the whole restore, naming each
   account and the ids, with nothing cleared or written. Before, the import itself refused it once
   the account had been cleared: `--overwrite` then left the account on the core empty, and a
-  platform restore stopped at that account, keeping the ones restored before it. Tests `[RSPC1]` to
-  `[RSPC4]`.
+  platform restore stopped at that account, keeping the ones restored before it. A failure while
+  the account is written (a database error, a full disk) still clears what was written: an
+  account restored with `--overwrite` is then left empty, to restore again once the cause is
+  fixed. Tests `[RSPC1]` to `[RSPC4]`.
 - `events.get`: an account field cleared to null is no longer listed as an event with
   `content: null`; it answers as `events.getOne` does (no event).
 - An attachment upload landing while its account is erased leaves no file behind the purge, on
@@ -82,6 +84,11 @@ Each point is detailed in its section below.
   included); a save that started before and ends after the removal is checked again once its file
   is stored, refused, and its file removed; and the erasure purges the account's files once more
   after its other steps.
+- Attachment download, PostgreSQL file storage (`storages.file.engine: postgresql`): an attachment
+  removed while it is downloaded now fails the download with an error instead of ending it early
+  as if it were complete.
+- Password reset, PostgreSQL: concurrent reset requests for one account leave one valid reset
+  token, the newest; two requests at the same moment could each leave a valid token.
 - Username change with InfluxDB series: a point both the former and the new namespace hold keeps
   the new namespace's value, as on PostgreSQL and SQLite.
 - Storage engine interface versions: `baseStorage` 4, `seriesStorage` 2, `fileStorage` 2,
