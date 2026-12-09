@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [MNSC] work that legitimately runs longer than a request may (account
@@ -48,7 +49,7 @@ describe('[MNSC] maintenance scope on long legitimate work', function () {
   afterEach(() => sinon.restore());
 
   it('[MNSC1] every step of an account erasure runs in the maintenance scope', async () => {
-    const username = ('mnsc' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('mnsc', 20);
     const user = await fixture.user(username);
     const stream = await user.stream({ id: 'mnsc-' + cuid().slice(-10), name: 'MNSC' });
     await stream.event({ type: 'note/txt', content: 'to erase' });
@@ -109,7 +110,7 @@ describe('[MNSC] maintenance scope on long legitimate work', function () {
       return originalQuery.call(this, text, params);
     });
     const makeUser = async (prefix) => {
-      const username = (prefix + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+      const username = uniqueName(prefix, 20);
       const user = await fixture.user(username);
       const stream = await user.stream({ id: prefix + '-' + cuid().slice(-10), name: prefix });
       await stream.event({ type: 'note/txt', content: 'to erase' });
@@ -132,7 +133,7 @@ describe('[MNSC] maintenance scope on long legitimate work', function () {
   });
 
   it('[MNSC2] a storage-size pass runs in the maintenance scope', async () => {
-    const user = await fixture.user(('mnsd' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20));
+    const user = await fixture.user(uniqueName('mnsd', 20));
     assert.ok(user);
     const seen = [];
     let resolvePass;
@@ -160,7 +161,7 @@ describe('[STMC] a statement stopped by the database time limit, through the API
     await initTests();
     await initCore();
     fixture = getNewFixture();
-    username = ('stmc' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    username = uniqueName('stmc', 20);
     const user = await fixture.user(username);
     token = cuid();
     await user.access({ type: 'personal', token });

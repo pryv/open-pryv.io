@@ -7,7 +7,8 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-/* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
+/* global initTests, initCore, coreRequest, getNewFixture, assert */
 
 const { withInjectedConfig } = require('test-helpers');
 const roles = require('business/src/admin/roles.ts');
@@ -50,7 +51,7 @@ describe('[MAST] mail templates that carry a secret, over /system', function () 
     for (const r of await db.getAllMailTemplates()) await db.deleteMailTemplate(r.type, r.lang, r.part);
   }
 
-  async function roleSession (role, mfaAt, userId = 'mast' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16)) {
+  async function roleSession (role, mfaAt, userId = uniqueName('mast', 20)) {
     roleUsers.push(userId);
     await roles.grantRole(db, userId, { role, scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() - 1000 });
     return 'AdminSession ' + (await sessions.createAdminSession(db, { userId, homeCore: coreId, mfaAt, now: Date.now(), ttlMs: 60 * MIN })).token;
@@ -213,7 +214,7 @@ describe('[MAST] mail templates that carry a secret, over /system', function () 
 
   it('[MA71] a dry run leaves nothing in the administrator\'s own trail, a write does', async function () {
     if (!await auditActive()) return this.skip();
-    const user = await getNewFixture().user(('mast' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20), { password: 'mast-password-123' });
+    const user = await getNewFixture().user(uniqueName('mast', 20), { password: 'mast-password-123' });
     const session = await roleSession('owner', Date.now(), user.attrs.id);
     const since = timestamp.now();
     assert.equal((await put('mfa-change/en/html', { pug: 'p x', validateOnly: true }, session)).status, 200);

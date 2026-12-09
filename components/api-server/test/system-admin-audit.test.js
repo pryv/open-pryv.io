@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [SYAU] the platform trail of the /system routes: who acted (the admin key,
@@ -63,7 +64,7 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
   });
 
   async function freshUser (prefix = 'syau') {
-    const username = (prefix + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName(prefix, 20);
     const fu = await getNewFixture().user(username, { password: PASSWORD });
     usedUsers.push(fu.attrs.id);
     return { username, userId: fu.attrs.id };
@@ -854,7 +855,7 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
   });
 
   it('[SYAU24] GET /system/admin/users: each account carries the fields the platform shows, never the hidden ones', async () => {
-    const username = ('syaufl' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('syaufl', 20);
     const fu = await getNewFixture().user(username, { password: PASSWORD, phoneNumber: '+41000000001', appId: 'syau-hidden-app', referer: 'syau-hidden-referer' });
     usedUsers.push(fu.attrs.id);
     const res = await coreRequest.get('/system/admin/users').set('authorization', adminKey).query({ search: username });

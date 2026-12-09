@@ -23,6 +23,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const path = require('node:path');
 const cuid = require('cuid');
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 const fs = require('node:fs');
 const zlib = require('node:zlib');
 const os = require('node:os');
@@ -96,7 +97,7 @@ describe('[RXCR] restore of an account the platform routes to another core', fun
   async function backedUpAccount (attrs = {}, beforeBackup = async () => {}) {
     const fx = getNewFixture();
     fixtures.push(fx);
-    const username = ('rxcr' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('rxcr', 20);
     const fu = await fx.user(username, attrs);
     const stream = await fu.stream({ id: 'rxcr-' + cuid().slice(-10), name: 'RXCR ' + cuid().slice(-6) });
     await stream.event({ type: 'note/txt', content: 'backed up' });
@@ -385,7 +386,7 @@ describe('[RXCR] restore of an account the platform routes to another core', fun
     const released = 'rxcr28r-' + cuid.slug().toLowerCase();
     const fx = getNewFixture();
     fixtures.push(fx);
-    const username = ('rxcr' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('rxcr', 20);
     const fu = await fx.user(username, {});
     const u = { id: fu.attrs.id, username, dir: path.join(tmpDir, username) };
     accounts.push(u);

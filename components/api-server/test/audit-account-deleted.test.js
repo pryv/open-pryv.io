@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /* global initTests, initCore, coreRequest, getNewFixture, assert, cuid, sinon */
 
@@ -61,7 +62,7 @@ describe('[AADL] audit record of an account deletion', function () {
 
   /** An account with a stream holding an event, and a personal access (its token). */
   async function account () {
-    const username = ('aadl' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('aadl', 20);
     const token = cuid();
     const user = await fixtures.user(username);
     const access = await user.access({ token, type: 'personal' });
@@ -382,7 +383,7 @@ describe('[AADL] audit record of an account deletion', function () {
 
       const { buildSystemCreateAccountDeps } = require('api-server/src/methods/helpers/delegationAccounts.ts');
       const deps = await buildSystemCreateAccountDeps();
-      const username = ('aadlk' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+      const username = uniqueName('aadlk', 20);
       const { userId } = await deps.provisionAccount({ username, email: username + '@aadl.example.com', language: 'en' });
       cleanups.push({ id: userId, username });
       await deps.rollbackAccount(username, userId);

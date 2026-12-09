@@ -2,6 +2,109 @@
 
 ## Unreleased
 
+### events.get: merge of several stores
+
+- `eventsGetUtils.findEventsFromStore`: when a call reads several stores (the account and local
+  stores counting as one), `readStoresMerged` asks every store for its first `skip + limit` events
+  from offset 0, collects the stores' decorated streams (account and local merged by
+  `mergeSortedInto` as before, an account-only read sorted in memory, then the other stores in
+  query order) and publishes one stream built by the new `mergeSortedStreams`: a pull-based k-way
+  merge on `time` (lowest source index first on a tie) that drops the first `skip` events, ends
+  after `limit`, destroys every unfinished source when it ends early or is destroyed, and fails
+  with the error of a failing source. The delivered-record counter of the audit row now sits after
+  the merge (it counts what is delivered, not what each store read); the audit read slot is
+  released when the audit source is done (end, error or destroy). A store failing to open destroys
+  the sources already opened. A call reading one store keeps the previous path unchanged.
+  `addEventsStreamFromStore` is split into `decorate` and `publish`. A source already failed or
+  closed when the merge is built (a store failing while the next one opens) fails the merged
+  stream at once and destroys the others, instead of leaving the call waiting; the sources are
+  released as soon as the limit is reached, without waiting for the consumer's next read.
+  Tests `[XS01]` to `[XS07]`, `[XS13]` to `[XS19]` (unit, `test/unit/events.get-merge.test.js`),
+  `[XS08]` to `[XS11]`, `[XS20]` (`test/events.get-cross-store.test.js`).
+- Custom datastores: the merge relies on each store's order. `events.getStreamed` must return its
+  events sorted by `time` (numeric) in the requested direction; a store that does not gives a
+  merged list out of order, and an event without a numeric `time` fails the call with an
+  unexpected error (the previous concatenation passed it through). Noted in `AGENTS.md`.
+- Test helper `customExpand` of `events.get-streams-query.test.js` is store aware (it passed a
+  stream id in the store position), and `[ZUTR]` (query items of two stores, each expanded in its
+  own store) runs again with a real assertion.
+
+### Operator command: accesses revoke
+
+- New `api-server/src/methods/helpers/operatorAccessRevoke.ts` (`planRevoke`, `revokeAccess`), used by
+  `bin/admin.js accesses revoke`: the plan reads the chain with `accessChainIds` (what `deleteAccessChain` would
+  delete) and refuses personal, platform, account-delegation (`isPluginOwnedMarker`, as the route's guard) and
+  consent relationship accesses, and an access of the chain used after `--unused-since` or never used and created
+  after it (`accessUseRecorded` reads `accessTracking.isActive` through `platformConfig.readerWith` first); the
+  revocation goes through `deleteAccessChainRecorded` (cause `operator-revoked`, new in `accessWriteAudit.ts`,
+  source `operator-cli`), then marks each deleted access in the breach-scope index again so that a failure is
+  reported. `revokeAccess` never throws: a failure after the rows are deleted (re-read to tell) still gets the
+  index pass and is reported `unfinished`. `recordAccessWrite` now resolves what became of the record
+  (`written`, `audit-inactive`, `not-audited`, `failed`, type `AccessRecordStatus`; callers that ignore it are
+  unchanged), `deleteAccessChainRecorded` takes an optional `onRecorded` (always writing the record) and passes the
+  caller's `onDeleted` on, and `kindOf` is exported. The command waits for the broker (`pubsub.flushPublished`)
+  before exiting. New audit method id `admin.cli.access.revoked` (`audit/src/apiMethods/adminOps.ts`). The tool
+  opens the audit before revoking and refuses when it cannot. Tests `[ADAR1]` to `[ADAR10]`, `[ASDWR]`.
+
+### Tests: unique names from the random end of a cuid
+
+- Test usernames, user ids, core ids and store names were built from the START of a cuid
+  (`(prefix + cuid()).slice(0, 20)` and similar). A cuid starts with a timestamp, a per-process
+  counter and a host fingerprint: two names made in the same millisecond by two processes could be
+  equal, and a short head (`cuid().slice(0, 8)`) was the same for every name made within the same
+  minute. A CI run failed on such a collision. `test-helpers` now exports `uniqueName(prefix,
+  maxLength)` (the prefix and the random end of a cuid, length-capped, at least 6 random
+  characters); every test that cut a cuid from its start uses it (api-server, hfs-server, platform
+  conformance, SQLite engine tests).
+
+### Tests: unique codes for the platform configuration services tests
+
+- The business tests of the platform configuration services settings are now `[PSV1]` to `[PSV12]` (2.0.0-rc.103
+  lists them as `[PCS1]` to `[PCS12]`): those codes were also used by the profile compare-and-set and admin seams
+  tests. Comments citing them in `AGENTS.md` and the api-server and business tests follow.
+
+### Password reset and notices: auto-deletion notices, transfer claim mails
+
+- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
+  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
+- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
+
+### Account transfer: the sweep, the record, the links
+
+- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
+  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
+  completes the transfer once the claimant controls the account, cancels it on account use before a
+  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
+  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
+  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
+  schedule never loses it; a closed record is kept as the record.
+- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
+  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
+  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
+  link is the same and a database dump holds none. Rotating the source key invalidates the links in
+  flight.
+- The delegation methods register the owner's side of the handshake for the transfer
+  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
+  delegation on the core, transfers are not offered.
+- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
+  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
+  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
+  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
+  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
+- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
+- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
+  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
+- Platform configuration: `account.autoDeletion.transfer.claimWindowDays` is a data policy key
+  (`business/src/platformConfig/schema.ts`, owner only, live), so the schema holds 46 data policy keys;
+  `config/lockdown-profiles/gitops.yml` lists it. Tests `[PCD]` and `[PDX1]` list it.
+- Platform configuration: the six `sendAccountTransfer*` switches (`MAIL_SWITCH_KINDS`) and the six
+  `accountTransfer*Template` keys (`MAIL_TEMPLATE_KEYS`) are store keys, so `platformConfig/schema.ts` holds 90 keys
+  (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
+  `system-platform-config-services.test.js` samples them.
+
+## 2.0.0-rc.103 - 2026-12-09
+
 ### Account delegation: removal of an account created on another core
 
 - Account delegation: on a second mirror-write failure, `undoCreatedAccount(target, {
@@ -48,7 +151,7 @@
 
 ### Platform configuration: the services settings, the master's reload hooks
 
-- `platformConfig/schema.ts`: 90 keys (mail, Let's Encrypt, the OAuth remainder, `cmc`, `delegation`, `sharedSecrets`,
+- `platformConfig/schema.ts`: 78 keys (mail, Let's Encrypt, the OAuth remainder, `cmc`, `delegation`, `sharedSecrets`,
   `setup`) with their cross-checks (the mail switches against the pages and the registration gate and auto-deletion,
   `templateLinkHostsProblems`, `describeDeveloperConfig`, `describeClientMetadataConfig` on the merged block,
   `describeCmcConfig` with `cluster.allowInsecurePeerUrl`, `describeDelegationLimits`, the SSO need of shared secrets,
@@ -359,69 +462,6 @@
 
 - `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.9.0 (contract 1, unchanged); the three init-wizard
   profile snapshots follow.
-
-### Password reset and notices: auto-deletion notices, transfer claim mails
-
-- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
-  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
-- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
-
-### Account transfer: the sweep, the record, the links
-
-- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
-  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
-  completes the transfer once the claimant controls the account, cancels it on account use before a
-  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
-  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
-  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
-  schedule never loses it; a closed record is kept as the record.
-- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
-  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
-  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
-  link is the same and a database dump holds none. Rotating the source key invalidates the links in
-  flight.
-- The delegation methods register the owner's side of the handshake for the transfer
-  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
-  delegation on the core, transfers are not offered.
-- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
-  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
-- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
-  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
-  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
-  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
-- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
-- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
-  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
-- Platform configuration: `account.autoDeletion.transfer.claimWindowDays` is a data policy key
-  (`business/src/platformConfig/schema.ts`, owner only, live), so the schema holds 46 data policy keys;
-  `config/lockdown-profiles/gitops.yml` lists it. Tests `[PCD]` and `[PDX1]` list it.
-
-### events.get: merge of several stores
-
-- `eventsGetUtils.findEventsFromStore`: when a call reads several stores (the account and local
-  stores counting as one), `readStoresMerged` asks every store for its first `skip + limit` events
-  from offset 0, collects the stores' decorated streams (account and local merged by
-  `mergeSortedInto` as before, an account-only read sorted in memory, then the other stores in
-  query order) and publishes one stream built by the new `mergeSortedStreams`: a pull-based k-way
-  merge on `time` (lowest source index first on a tie) that drops the first `skip` events, ends
-  after `limit`, destroys every unfinished source when it ends early or is destroyed, and fails
-  with the error of a failing source. The delivered-record counter of the audit row now sits after
-  the merge (it counts what is delivered, not what each store read); the audit read slot is
-  released when the audit source is done (end, error or destroy). A store failing to open destroys
-  the sources already opened. A call reading one store keeps the previous path unchanged.
-  `addEventsStreamFromStore` is split into `decorate` and `publish`. A source already failed or
-  closed when the merge is built (a store failing while the next one opens) fails the merged
-  stream at once and destroys the others, instead of leaving the call waiting; the sources are
-  released as soon as the limit is reached, without waiting for the consumer's next read.
-  Tests `[XS01]` to `[XS07]`, `[XS13]` to `[XS19]` (unit, `test/unit/events.get-merge.test.js`),
-  `[XS08]` to `[XS11]`, `[XS20]` (`test/events.get-cross-store.test.js`).
-- Custom datastores: the merge relies on each store's order. `events.getStreamed` must return its
-  events sorted by `time` (numeric) in the requested direction; a store that does not gives a
-  merged list out of order, and an event without a numeric `time` fails the call with an
-  unexpected error (the previous concatenation passed it through). Noted in `AGENTS.md`.
-- Test helper `customExpand` of `events.get-streams-query.test.js` is store aware (it passed a
-  stream id in the store position), and `[ZUTR]` (query items of two stores, each expanded in its
-  own store) runs again with a real assertion.
 
 ## 2.0.0-rc.102 - 2026-12-09
 

@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 /**
@@ -83,7 +84,7 @@ describe('[RSER] restore of an account with an erasure record', function () {
   async function backedUpAccount () {
     const fx = getNewFixture();
     fixtures.push(fx);
-    const username = ('rser' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('rser', 20);
     const fu = await fx.user(username);
     const streamId = 'rser-' + cuid().slice(-10);
     const stream = await fu.stream({ id: streamId, name: 'RSER ' + streamId });
@@ -562,7 +563,7 @@ describe('[RSER] restore of an account with an erasure record', function () {
     const key = resolveIdentityKey(config.get('account:autoDeletion:transfer:identitySecretsKey'), config.get('auth:adminAccessKey'));
     const fx = getNewFixture();
     fixtures.push(fx);
-    const username = ('rser' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('rser', 20);
     const fu = await fx.user(username);
     const u = { id: fu.attrs.id, username, dir: path.join(tmpDir, username) };
     await state.setIdentity(u.id, { name: 'Ada Lovelace' }, key, 'test');

@@ -8,7 +8,7 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const assert = require('node:assert');
-const cuid = require('cuid');
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 const userLocalDirectory = require('../../../test/helpers').userLocalDirectory;
 const { SqliteStorage: Storage } = require('storages/engines/sqlite/src/userSQLite/Storage.ts');
 const { localStorePrepareOptions, localStorePrepareQuery } = require('storage/src/localStoreEventQueries.ts');
@@ -29,11 +29,11 @@ describe('[SQQP] userSQLite events.get query plans', function () {
 
   let storage;
   let userDb;
-  const userId = 'sqqp-' + cuid().slice(0, 8);
+  const userId = uniqueName('sqqp-', 13);
 
   before(async function () {
     await userLocalDirectory.init();
-    storage = new Storage('audit-sqqp-' + cuid().slice(0, 8));
+    storage = new Storage(uniqueName('audit-sqqp-', 19));
     await storage.init();
     userDb = await storage.forUser(userId);
     for (let i = 0; i < 60; i++) {

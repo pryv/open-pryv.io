@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [LGLL] a completed sign-in records `lastLogin` on the personal access.
@@ -27,7 +28,7 @@ const { _resetMFASingletons } = require('business/src/mfa/index.ts');
 const { base32Decode, totpCode } = require('business/src/mfa/totp.ts');
 const { mfaSignInAt } = require('business/src/admin/sessions.ts');
 
-/* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
+/* global initTests, initCore, coreRequest, getNewFixture, assert */
 
 const totpConfig = {
   services: {
@@ -62,7 +63,7 @@ describe('[LGLL] sign-in records lastLogin', function () {
   });
 
   async function freshUser () {
-    const username = ('lgll' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('lgll', 20);
     const fu = await getNewFixture().user(username, { password: PASSWORD });
     return { username, user: { id: fu.attrs.id, username } };
   }

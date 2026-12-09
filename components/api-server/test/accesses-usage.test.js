@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [AUG] per-access usage for the account owner: a personal caller reads each
@@ -69,7 +70,7 @@ describe('[AUG] accesses usage for the owner', function () {
     await initTests();
     await initCore();
     storageLayer = await getStorageLayer();
-    username = ('aug' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    username = uniqueName('aug', 20);
     personalToken = cuid();
     appToken = cuid();
     sharedToken = cuid();
@@ -265,8 +266,8 @@ describe('[AUG] accesses usage for the owner', function () {
       'system.managedStorage.lookupRetained', 'admin.managedStorage.retentionExpired', 'admin.managedStorage.orphanAdopted',
       // the platform trail's retention pass and its export by the shell tool
       'admin.platformTrail.pruned', 'admin.cli.trail.exported',
-      // the consent relationships checked by the shell tool
-      'admin.cli.cmc.peersAudited',
+      // the consent relationships checked by the shell tool, an access revoked by it
+      'admin.cli.cmc.peersAudited', 'admin.cli.access.revoked',
       // the erasure ledger's retention shortened by the shell tool
       'admin.cli.platformConfig.ledgerRetentionShortened',
       // app review acts over /system/admin/oauth

@@ -29,7 +29,7 @@ const { spawnSync } = require('node:child_process');
 const sinon = require('sinon');
 const { getConfig } = require('@pryv/boiler');
 const { getStorageLayer } = require('storage');
-const { childStorageEngineEnv, withInjectedConfig } = require('test-helpers');
+const { childStorageEngineEnv, withInjectedConfig, uniqueName } = require('test-helpers');
 const { Deletion } = require('business/src/auth/deletion.ts');
 const { getErasuresLocal } = require('business/src/auth/erasures.ts');
 const { getUsersRepository } = require('business/src/users/index.ts');
@@ -114,9 +114,9 @@ describe('[ERLG] erasure ledger', function () {
     for (const f of fixtures) await f.clean();
   });
 
-  /** A username never used before: the prefix and the end of a cuid (its start is a timestamp and a slow counter, which repeat within a millisecond). */
+  /** A username never used before (see `uniqueName`). */
   function freshName (prefix) {
-    return prefix + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-(22 - prefix.length));
+    return uniqueName(prefix, 22);
   }
 
   /** An account with one stream holding one event. */

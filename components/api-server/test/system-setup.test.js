@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [ADMS] platform setup, administrator sessions, roles and claim codes over
@@ -74,7 +75,7 @@ describe('[ADMS] setup, administrator sessions, roles and claim codes', function
   });
 
   async function freshUser () {
-    const username = ('adms' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('adms', 20);
     const fu = await getNewFixture().user(username, { password: PASSWORD });
     usedUsers.push(fu.attrs.id);
     const login = await coreRequest.post('/' + username + '/auth/login').send({ username, password: PASSWORD, appId: APP_ID });
@@ -181,7 +182,7 @@ describe('[ADMS] setup, administrator sessions, roles and claim codes', function
   it('[ADMS5] registration is closed while setup is pending, except with the setup session or registrationWhilePending: open', async () => {
     const { token } = await openSetupSession();
     const body = (u) => ({ appId: APP_ID, username: u, password: PASSWORD, email: u + '@adms.example.com', insurancenumber: '12345', language: 'en' });
-    const name = () => ('admr' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const name = () => uniqueName('admr', 20);
     const closed = await coreRequest.post('/users').send(body(name()));
     assert.equal(closed.status, 403, JSON.stringify(closed.body));
     const n1 = name();

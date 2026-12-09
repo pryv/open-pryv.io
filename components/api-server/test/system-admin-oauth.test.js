@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [ADMO] OAuth client and publisher review over HTTP: the lists, the reads
@@ -96,7 +97,7 @@ describe('[ADMO] OAuth client and publisher review over HTTP', function () {
   });
 
   async function freshUser () {
-    const username = ('admo' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('admo', 20);
     const fu = await getNewFixture().user(username, { password: PASSWORD });
     usedUsers.push(fu.attrs.id);
     return { username, userId: fu.attrs.id };

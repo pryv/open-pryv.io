@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [ADCL] an administrator stops a pending auto-deletion for a holder
@@ -104,7 +105,7 @@ describe('[ADCL] admin reset of an auto-deletion schedule', function () {
   });
 
   async function freshUser (opts = {}) {
-    const username = ((opts.prefix ?? 'adcl') + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName(opts.prefix ?? 'adcl', 20);
     const attrs = { password: PASSWORD, language: 'en' };
     attrs.email = opts.email === false ? null : username + '@adcl.example.com';
     const fu = await getNewFixture().user(username, attrs);

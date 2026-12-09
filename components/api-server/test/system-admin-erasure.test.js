@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [ADER] account erasure by an administrator session
@@ -86,7 +87,7 @@ describe('[ADER] account erasure by an administrator session', function () {
   async function account () {
     const fixtures = getNewFixture();
     fixtureSets.push(fixtures);
-    const username = ('ader' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('ader', 20);
     const user = await fixtures.user(username);
     const stream = await user.stream({ id: 'ader-' + cuid().slice(-10), name: 'ADER' });
     await stream.event({ type: 'note/txt', content: 'to erase' });
@@ -565,12 +566,12 @@ describe('[ADER] account erasure by an administrator session', function () {
   async function parentWithKid () {
     const fixtures = getNewFixture();
     fixtureSets.push(fixtures);
-    const username = ('aderp' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('aderp', 20);
     const token = cuid();
     const user = await fixtures.user(username);
     await user.access({ token, type: 'personal' });
     await user.session(token);
-    const kid = ('aderk' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const kid = uniqueName('aderk', 20);
     const res = await coreRequest.post('/' + username + '/delegations/controlled').set('Authorization', token).send({ username: kid });
     assert.equal(res.status, 201, JSON.stringify(res.body));
     return { parent: { id: user.attrs.id, username }, kid };

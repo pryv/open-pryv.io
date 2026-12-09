@@ -7,8 +7,9 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
-/* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
+/* global initTests, initCore, coreRequest, getNewFixture, assert */
 
 const { pubsub } = require('messages');
 
@@ -29,7 +30,7 @@ describe('[UCHG] account.changeUsername (secondary username)', function () {
   }
 
   async function freshUser () {
-    const uname = cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
+    const uname = uniqueName('c', 20);
     const fu = await getNewFixture().user(uname, { password: PASSWORD });
     await fu.stream({ id: 's0', name: 'S0' });
     return { uname, fu };
@@ -69,7 +70,7 @@ describe('[UCHG] account.changeUsername (secondary username)', function () {
 
   async function runFirstChange () {
     const formerUsername = username;
-    const newUsername = ('a' + cuid()).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
+    const newUsername = uniqueName('a', 20);
     const res = await changeUsername(formerUsername, newUsername);
     assert.equal(res.status, 200, JSON.stringify(res.body));
     username = newUsername; // subsequent tests address the current name
@@ -113,20 +114,20 @@ describe('[UCHG] account.changeUsername (secondary username)', function () {
   it('[UC04] enforces the change limit (default 2)', async function () {
     await firstChange();
     // Second change (used 1 -> allowed), reaching the limit.
-    const second = ('b' + cuid()).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
+    const second = uniqueName('b', 20);
     const r2 = await changeUsername(username, second);
     assert.equal(r2.status, 200, JSON.stringify(r2.body));
     assert.equal(r2.body.usernameChangesRemaining, 0);
     username = second;
 
     // Third change must be rejected (limit reached).
-    const third = ('c' + cuid()).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
+    const third = uniqueName('c', 20);
     const r3 = await changeUsername(username, third);
     assert.equal(r3.status, 400, 'limit reached: ' + JSON.stringify(r3.body));
   });
 
   it('[UC05] requires a personal token', async function () {
-    const next = ('d' + cuid()).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
+    const next = uniqueName('d', 20);
     const res = await changeUsername(username, next, witnessToken); // app token
     assert.equal(res.status, 403, JSON.stringify(res.body));
   });
@@ -150,7 +151,7 @@ describe('[UCHG] account.changeUsername (secondary username)', function () {
     const onLoad = (msg) => signals.push(['load', msg.username, msg.webhook.id]);
     pubsub.webhooks.on(pubsub.WEBHOOKS_DELETE, onStop);
     pubsub.webhooks.on(pubsub.WEBHOOKS_CREATE, onLoad);
-    const newUsername = ('e' + cuid()).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
+    const newUsername = uniqueName('e', 20);
     let res;
     try {
       res = await changeUsername(uname, newUsername, token);
