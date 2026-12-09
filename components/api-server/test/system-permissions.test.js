@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [SYPM] the route table of /system (routes/system-permissions.ts): one entry
@@ -127,7 +128,7 @@ describe('[SYPM] /system route table and admin-key scope', function () {
   });
 
   it('[SYPM9] through the real app: a request the gate refuses (no subject) is logged without the account name its body carries', async () => {
-    const username = ('sypmlog' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('sypmlog', 20);
     // Every logger is a new instance of one class: the error middleware's lines are taken at the class.
     const loggerClass = Object.getPrototypeOf(require('@pryv/boiler').getLogger('sypm9'));
     const realLog = loggerClass.log;
@@ -149,7 +150,7 @@ describe('[SYPM] /system route table and admin-key scope', function () {
   });
 
   it('[SYPM3] scope full (default): the admin key reaches the existing routes as before', async () => {
-    const username = ('sypm' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('sypm', 20);
     await newFixture().user(username, {});
     for (const path of ['/system/admin/users', '/system/admin/cores', '/system/admin/mail/templates', '/system/check-platform-integrity',
       '/system/migrations-status', '/system/admin/ext-id-ns', '/system/admin/roles', '/system/user-info/' + username]) {
@@ -177,7 +178,7 @@ describe('[SYPM] /system route table and admin-key scope', function () {
   });
 
   it('[SYPM5] scope break-glass outside /system: the key no longer deletes accounts nor reaches /reg/records and /reg/admin; as before under full', async () => {
-    const username = ('sypm' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('sypm', 20);
     await newFixture().user(username, {});
     await withInjectedConfig({ auth: { adminAccessKeyScope: 'break-glass' } }, async () => {
       const del = await coreRequest.delete('/users/' + username).set('authorization', adminKey);
@@ -218,7 +219,7 @@ describe('[SYPM] /system route table and admin-key scope', function () {
   async function signedThroughTheApp (to) {
     const { signPeerCall } = require('business/src/auth/peerSignature.ts');
     const peerKey = 'prau6-peer-key-' + cuid() + '-0123456789abcdef';
-    const username = ('prau' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('prau', 20);
     await newFixture().user(username, {});
     const body = { username, namespace: 'prau6-ns', blindedValue: 'v' };
     const sign = (b) => signPeerCall({ key: peerKey, from: 'prau6-peer', to, method: 'POST', path: '/system/ext-id/holds', body: JSON.stringify(b) });
@@ -250,7 +251,7 @@ describe('[SYPM] /system route table and admin-key scope', function () {
     function platformDB () { return require('storages').platformDB; }
     /** An administrator session whose role row holds `grants` ([role, scope]). No account is needed for the gate. */
     async function sessionWith (grants) {
-      const userId = 'sypm' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
+      const userId = uniqueName('sypm', 24);
       roleRows.push(userId);
       const now = Date.now();
       for (const [role, scope] of grants) await grantRole(platformDB(), userId, { role, scope, grantedBy: 'admin-key', via: 'admin-key', now });

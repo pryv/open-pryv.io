@@ -6,6 +6,7 @@
  */
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [OAUTH-E2E] OAuth 2.0 authorization-code flow — full end-to-end,
@@ -804,7 +805,7 @@ describe('[OAUTH-E2E] OAuth 2.0 authorization-code flow (granular consent-offer 
       const signedState = decodeURIComponent(authRes.headers.location.split('state=')[1].split('&')[0]);
       const post = (body) => coreRequest.post('/oauth2/authorize/accept')
         .send({ state: signedState, grantedPermissions: DEFAULT_GRANTED, ...body });
-      const unknown = await post({ username: 'nobody' + cuid().slice(0, 8), userToken: 'not-a-real-token' });
+      const unknown = await post({ username: uniqueName('nobody', 14), userToken: 'not-a-real-token' });
       const wrongToken = await post({ username, userToken: 'not-a-real-token' });
       assert.equal(unknown.status, 401, describeRes(unknown));
       assert.deepEqual(unknown.body, wrongToken.body);

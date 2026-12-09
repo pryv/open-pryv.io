@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [ADSW] account auto-deletion sweep, on real storage with a fake clock and a
@@ -71,7 +72,7 @@ describe('[ADSW] account auto-deletion sweep', function () {
   });
 
   async function freshUser (opts = {}) {
-    const username = ('acsw' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('acsw', 20);
     const attrs = { password: PASSWORD, language: 'en' };
     attrs.email = opts.email === false ? null : username + '@acsw.example.com';
     const fu = await getNewFixture().user(username, attrs);

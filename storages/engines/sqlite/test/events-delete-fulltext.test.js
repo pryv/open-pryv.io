@@ -8,7 +8,7 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const assert = require('node:assert');
-const cuid = require('cuid');
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 const userLocalDirectory = require('../../../test/helpers').userLocalDirectory;
 const { SqliteStorage: Storage } = require('storages/engines/sqlite/src/userSQLite/Storage.ts');
 
@@ -19,12 +19,12 @@ const { SqliteStorage: Storage } = require('storages/engines/sqlite/src/userSQLi
 describe('[SQDF] userSQLite deleteEvents with a stream query', function () {
   let storage;
   let userDb;
-  const userId = 'sqdf-' + cuid().slice(0, 8);
+  const userId = uniqueName('sqdf-', 13);
   const byStream = { query: [{ type: 'streamsQuery', content: [[{ any: ['sqdf-del'] }]] }] };
 
   before(async function () {
     await userLocalDirectory.init();
-    storage = new Storage('audit-sqdf-' + cuid().slice(0, 8));
+    storage = new Storage(uniqueName('audit-sqdf-', 19));
     await storage.init();
     userDb = await storage.forUser(userId);
     for (let i = 1; i <= 6; i++) {

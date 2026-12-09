@@ -63,6 +63,7 @@ export const {
 export const {
   createAccount: createControlledAccount,
   handleSystemCreateAccount,
+  handleUndoCreation,
 } = createAccountMod;
 
 export const DelegationErrorIds = errorIds.DelegationErrorIds;

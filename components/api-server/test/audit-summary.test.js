@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [ASM] audit.getSummary: activity counts of the account's audit trail per
@@ -36,7 +37,7 @@ describe('[ASM] audit.getSummary', function () {
     const config = await getConfig();
     if (config.get('audit:active') !== true) { this.skip(); return; }
     await initCore();
-    username = ('asm' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    username = uniqueName('asm', 20);
     basePath = '/' + username;
     personalToken = cuid();
     appToken = cuid();
@@ -339,7 +340,7 @@ describe('[ASM] audit.getSummary', function () {
 
     before(async function () {
       for (let i = 0; i < 11; i++) {
-        const name = ('asmf' + i + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+        const name = uniqueName('asmf' + i, 20);
         const token = cuid();
         const user = await getNewFixture().user(name);
         await user.access({ type: 'personal', token });

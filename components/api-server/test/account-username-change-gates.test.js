@@ -7,14 +7,15 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
-/* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
+/* global initTests, initCore, coreRequest, getNewFixture, assert */
 
 const PASSWORD = 'test-password-1';
 const APP_ID = 'pryv-test-no-cors'; // trusted for any origin in test-config
 
 function freshName (prefix = 'u') {
-  return (prefix + cuid()).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
+  return uniqueName(prefix, 20);
 }
 
 async function freshUser (prefix) {

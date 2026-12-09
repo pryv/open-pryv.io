@@ -140,6 +140,33 @@ describe('[DCAL] controlled-account creation follows the registration policy and
     assert.strictEqual(ok.status, 201, 'the token was given back: ' + JSON.stringify(ok.body));
   });
 
+  it('[DUCR1] a creation whose roll-back cannot erase the account keeps its token consumed', async function () {
+    const [token] = await makeTokens(1);
+    const parent = await makeActor('dcal');
+    const mall = await require('mall').getMall();
+    const original = mall.events.create;
+    const Deletion = require('business/src/auth/deletion.ts').default;
+    const erase = Deletion.prototype.eraseAccount;
+    mall.events.create = async function (userId, event, ...rest) {
+      if (event?.type === 'delegation/delegate') throw new Error('injected anchor failure');
+      return original.call(this, userId, event, ...rest);
+    };
+    Deletion.prototype.eraseAccount = async function () { throw new Error('injected erasure failure'); };
+    const username = newName();
+    let res;
+    try {
+      res = await create(parent, { username, invitationToken: token });
+    } finally {
+      mall.events.create = original;
+      Deletion.prototype.eraseAccount = erase;
+    }
+    assert.ok(res.status >= 500, JSON.stringify(res.body));
+    assert.ok(await usersRepository.getUserIdForUsername(username) != null, 'premise: the account stands');
+    const again = await create(parent, { username: newName(), invitationToken: token });
+    assert.strictEqual(again.status, 400, 'the token is not given back while the account stands: ' + JSON.stringify(again.body));
+    assert.strictEqual(again.body.error?.id, 'invitationToken-invalid');
+  });
+
   it('[DCAL5] registration closed to all refuses, unless the platform opts out', async function () {
     const parent = await makeActor('dcal');
     const refused = await withInjectedConfig({ invitationTokens: [] }, async () => await create(parent, { username: newName() }));

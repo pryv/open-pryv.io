@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 /* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
 
 /**
@@ -74,7 +75,7 @@ describe('[ALRT] alias and renamed-name routing on a single core', function () {
   }
 
   function freshName (prefix) {
-    return (prefix + cuid()).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
+    return uniqueName(prefix, 20);
   }
 
   async function freshUser (prefix) {

@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * CMC orchestration running while its account is erased.
@@ -200,7 +201,7 @@ describe('[CMCER] cmc orchestration of an account erased meanwhile', function ()
   }
 
   async function freshAccount () {
-    const username = ('cmcer' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('cmcer', 20);
     const fixtures = getNewFixture();
     const fu = await fixtures.user(username);
     const token = cuid();

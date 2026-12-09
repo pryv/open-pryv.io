@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const assert = require('node:assert');
 const cuid = require('cuid');
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 const userLocalDirectory = require('../../../test/helpers').userLocalDirectory;
 const { SqliteStorage: Storage } = require('storages/engines/sqlite/src/userSQLite/Storage.ts');
 
@@ -25,7 +26,7 @@ describe('[SQIM] userSQLite importAllEvents onto an id already stored', () => {
 
   async function openWith (options) {
     await userLocalDirectory.init();
-    const storage = new Storage('sqim-' + cuid().slice(0, 8), options);
+    const storage = new Storage(uniqueName('sqim-', 13), options);
     await storage.init();
     const userId = cuid();
     userIds.push(userId);

@@ -12,9 +12,112 @@
   hfs-server tests wait for `server.stop()` before spawning the next server (a CI flake in
   `[SD34]` / `[GU3M]`).
 
+### Tests: unique names from the random end of a cuid
+
+- Test usernames, user ids, core ids and store names were built from the START of a cuid
+  (`(prefix + cuid()).slice(0, 20)` and similar). A cuid starts with a timestamp, a per-process
+  counter and a host fingerprint: two names made in the same millisecond by two processes could be
+  equal, and a short head (`cuid().slice(0, 8)`) was the same for every name made within the same
+  minute. A CI run failed on such a collision. `test-helpers` now exports `uniqueName(prefix,
+  maxLength)` (the prefix and the random end of a cuid, length-capped, at least 6 random
+  characters); every test that cut a cuid from its start uses it (api-server, hfs-server, platform
+  conformance, SQLite engine tests).
+
+### Tests: unique codes for the platform configuration services tests
+
+- The business tests of the platform configuration services settings are now `[PSV1]` to `[PSV12]` (2.0.0-rc.103
+  lists them as `[PCS1]` to `[PCS12]`): those codes were also used by the profile compare-and-set and admin seams
+  tests. Comments citing them in `AGENTS.md` and the api-server and business tests follow.
+
+### Password reset and notices: auto-deletion notices, transfer claim mails
+
+- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
+  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
+- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
+
+### Account transfer: the sweep, the record, the links
+
+- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
+  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
+  completes the transfer once the claimant controls the account, cancels it on account use before a
+  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
+  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
+  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
+  schedule never loses it; a closed record is kept as the record.
+- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
+  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
+  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
+  link is the same and a database dump holds none. Rotating the source key invalidates the links in
+  flight.
+- The delegation methods register the owner's side of the handshake for the transfer
+  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
+  delegation on the core, transfers are not offered.
+- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
+  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
+  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
+  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
+  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
+- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
+- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
+  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
+- Platform configuration: `account.autoDeletion.transfer.claimWindowDays` is a data policy key
+  (`business/src/platformConfig/schema.ts`, owner only, live), so the schema holds 46 data policy keys;
+  `config/lockdown-profiles/gitops.yml` lists it. Tests `[PCD]` and `[PDX1]` list it.
+- Platform configuration: the six `sendAccountTransfer*` switches (`MAIL_SWITCH_KINDS`) and the six
+  `accountTransfer*Template` keys (`MAIL_TEMPLATE_KEYS`) are store keys, so `platformConfig/schema.ts` holds 90 keys
+  (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
+  `system-platform-config-services.test.js` samples them.
+
+## 2.0.0-rc.103 - 2026-12-09
+
+### Account delegation: removal of an account created on another core
+
+- Account delegation: on a second mirror-write failure, `undoCreatedAccount(target, {
+  username, relId, controlApiEndpoint, invitationToken })` removes the created account on
+  either core (the control endpoint the target answered is held in memory only: the mirror
+  that would keep it was not written). Both paths go through the plugin's new
+  `handleUndoCreation(deps, { bUserId, bUsername, relId, delegate, controlAccessId,
+  requestedRelId?, invitationToken? })`: the anchor of `relId` active (else `410
+  NOT_ACTIVE`), `origin: created`, `controlAccessId` the caller's, its delegate the caller's
+  (username any case, hostSlug, userId when both known; an anchor naming no delegate
+  username or hostSlug matches no caller; else `DELEGATE_MISMATCH`), no
+  `lastTokenIssuedAt` / `patAccessId`, the account's only anchor, `activatedAt` at most
+  `UNDO_CREATION_WINDOW_SECONDS` (600, `constants.ts`) old and not ahead, and the host's
+  `accountUntouched(userId, { controlAccessId, activatedAt })`; every other refusal is one
+  `403 forbidden`. The erasure (`eraseCreatedAccount`) passes a `confirm` to
+  `Deletion.eraseAccount` that runs the same checks again once the erasure is recorded as
+  in progress. On this core `methods/delegations.ts` calls it directly (the control access
+  id read from the anchor, the delegate the caller; up to 2.0.0-rc.102 the same-core undo
+  compared the delegate by username only); on another core it posts
+  `controlled-side/undo-creation` with that endpoint through `peerFetch` (10 s timeout, 3
+  attempts, pauses 1 s and 3 s, retried on a transport failure or a 5xx only), then treats
+  the name free on the platform (`getUserCore` null) as gone, whatever the answers;
+  otherwise one warning, "not confirmed removed" (relId, account name, target host, last
+  status, `reason: 'endpoint'` when the call could not be sent; never the endpoint, a token
+  nor the peer's message): an erasure that failed on the other core once started is
+  completed there by the sweep, which completes unfinished erasures whatever
+  `account.autoDeletion.enabled` says. `delegations.undoCreation` (route, method behind
+  `requireMarker('control')`, `audit/src/ApiMethods.ts`, in `WITHOUT_USER_METHODS` as
+  `auth.delete`: the account is gone when the call is recorded; so a refused call is not in
+  the account's own trail either: the method logs one warning per refusal on the account's
+  core, with the relId, the account name and the refusal id, never a token). Host deps in
+  `methods/helpers/delegationAccounts.ts` `buildUndoCreationDeps()`: `accountUntouched`
+  reads the account's accesses (exactly one live, the control access, and no deletion
+  record), its current password time (at most `activatedAt + 1`), and its email entries
+  (none proved after it was recorded: the creation records a proved address already
+  proved); `eraseCreatedAccount` also checks the name no longer resolves to the account. A
+  creation whose account could not be removed keeps its count against the daily limit
+  (`createdAndKept`).
+- Account delegation: `rollbackAccount` (and the undo) gives the invitation token back from
+  the erasure's `confirm` (once it is recorded as in progress, before its first step: the
+  steps re-assign a deleted account's tokens), no longer before the erasure: an erasure that
+  cannot start no longer frees the token of an account that stands. It answers whether the
+  account was erased. Test `[DUCR1]`.
+
 ### Platform configuration: the services settings, the master's reload hooks
 
-- `platformConfig/schema.ts`: 90 keys (mail, Let's Encrypt, the OAuth remainder, `cmc`, `delegation`, `sharedSecrets`,
+- `platformConfig/schema.ts`: 78 keys (mail, Let's Encrypt, the OAuth remainder, `cmc`, `delegation`, `sharedSecrets`,
   `setup`) with their cross-checks (the mail switches against the pages and the registration gate and auto-deletion,
   `templateLinkHostsProblems`, `describeDeveloperConfig`, `describeClientMetadataConfig` on the merged block,
   `describeCmcConfig` with `cluster.allowInsecurePeerUrl`, `describeDelegationLimits`, the SSO need of shared secrets,
@@ -321,41 +424,10 @@
   not an erased account's kept directory, and on SQLite an existing user directory). The import's
   own refusal stays as the backstop. Tests `[RSPC1]` to `[RSPC4]`, both engines.
 
-### Password reset and notices: auto-deletion notices, transfer claim mails
+### Portal default version 0.9.0
 
-- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
-  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
-- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
-
-### Account transfer: the sweep, the record, the links
-
-- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
-  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
-  completes the transfer once the claimant controls the account, cancels it on account use before a
-  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
-  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
-  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
-  schedule never loses it; a closed record is kept as the record.
-- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
-  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
-  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
-  link is the same and a database dump holds none. Rotating the source key invalidates the links in
-  flight.
-- The delegation methods register the owner's side of the handshake for the transfer
-  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
-  delegation on the core, transfers are not offered.
-- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
-  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
-- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
-  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
-  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
-  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
-- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
-- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
-  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
-- Platform configuration: `account.autoDeletion.transfer.claimWindowDays` is a data policy key
-  (`business/src/platformConfig/schema.ts`, owner only, live), so the schema holds 46 data policy keys;
-  `config/lockdown-profiles/gitops.yml` lists it. Tests `[PCD]` and `[PDX1]` list it.
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.9.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
 
 ## 2.0.0-rc.102 - 2026-12-09
 

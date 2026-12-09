@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [AUG] per-access usage for the account owner: a personal caller reads each
@@ -69,7 +70,7 @@ describe('[AUG] accesses usage for the owner', function () {
     await initTests();
     await initCore();
     storageLayer = await getStorageLayer();
-    username = ('aug' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    username = uniqueName('aug', 20);
     personalToken = cuid();
     appToken = cuid();
     sharedToken = cuid();
@@ -271,7 +272,10 @@ describe('[AUG] accesses usage for the owner', function () {
       'admin.cli.platformConfig.ledgerRetentionShortened',
       // app review acts over /system/admin/oauth
       'system.oauthClients.approve', 'system.oauthClients.unvalidate', 'system.oauthClients.suspend', 'system.oauthClients.resume',
-      'system.oauthClients.approveSubmission', 'system.oauthClients.rejectSubmission'];
+      'system.oauthClients.approveSubmission', 'system.oauthClients.rejectSubmission',
+      // the undo of a created account by its delegate's core: once it succeeds the
+      // account, its access and the access's counters are gone
+      'delegations.undoCreation'];
     const others = ALL_METHODS.filter((m) => classifyMethod(m) === 'other' && !ON_PURPOSE.includes(m));
     assert.deepEqual(others, [], 'classify these on purpose: ' + others.join(', '));
   });

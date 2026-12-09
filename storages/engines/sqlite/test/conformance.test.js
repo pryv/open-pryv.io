@@ -8,6 +8,7 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const cuid = require('cuid');
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 const userLocalDirectory = require('../../../test/helpers').userLocalDirectory;
 const { SqliteStorage: Storage } = require('storages/engines/sqlite/src/userSQLite/Storage.ts');
 const conformanceTests = require('storages/interfaces/auditStorage/conformance/AuditStorage.test.js').default;
@@ -17,7 +18,7 @@ describe('[SQCF] UserSQLite conformance', () => {
   conformanceTests(
     async () => {
       await userLocalDirectory.init();
-      const storage = new Storage('audit-test-' + cuid().slice(0, 8));
+      const storage = new Storage(uniqueName('audit-test-', 19));
       await storage.init();
       return storage;
     },

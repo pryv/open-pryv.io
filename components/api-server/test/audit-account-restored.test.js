@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 /**
@@ -98,7 +99,7 @@ describe('[AARS] audit record of an account restore', function () {
   async function backedUpAccount () {
     const fx = getNewFixture();
     fixtures.push(fx);
-    const username = ('aars' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('aars', 20);
     const fu = await fx.user(username);
     const streamId = 'aars-' + cuid().slice(-10);
     const stream = await fu.stream({ id: streamId, name: 'AARS ' + streamId });
@@ -432,7 +433,7 @@ describe('[AARS] audit record of an account restore', function () {
     // started before the backup: only withdrawn
     const fx = getNewFixture();
     fixtures.push(fx);
-    const username = ('aars' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('aars', 20);
     const fu = await fx.user(username);
     const before = { id: fu.attrs.id, username, dir: path.join(tmpDir, username) };
     cleanups.push(before);
