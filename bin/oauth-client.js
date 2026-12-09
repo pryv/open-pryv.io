@@ -1464,11 +1464,13 @@ function hasKeys (row) {
 async function runRevoke (platform, args, removeClient) {
   const raw = args.positional[0];
   if (!raw) throw new Error('revoke: <clientId> required');
-  if (!args.flags['yes'] && !args.flagsScalar['yes']) {
-    throw new Error('revoke: refuses to run without --yes (operator-revoke is a footgun, see)');
+  if (!isYes(args)) {
+    throw new Error('revoke: refuses to run without --yes (operator-revoke is a footgun)');
   }
   const clientId = cliClientKey(raw);
   const existing = await oauthStorage().getClient(platform, clientId);
+  // A mistyped id would write a tombstone for an id nobody uses and report success.
+  if (existing == null) throw new Error('revoke: no client "' + clientId + '" (see list); nothing done');
   await removeClient(platform, clientId);
   // The accounts counted against the client's maxGrants: a new registration starts from none.
   await require('oauth2/src/clientValidation.ts').releaseLevelGrants(platform, clientId);
@@ -1502,7 +1504,7 @@ async function runRevoke (platform, args, removeClient) {
 async function runRevokeKey (platform, args, revokeDpopKey) {
   const jkt = args.positional[0];
   if (!jkt) throw new Error('revoke-key: <jkt> required (the RFC 7638 thumbprint of the key)');
-  if (!args.flags['yes'] && !args.flagsScalar['yes']) {
+  if (!isYes(args)) {
     throw new Error('revoke-key: refuses to run without --yes (operator-revoke is a footgun)');
   }
   await revokeDpopKey(platform, jkt); // throws on a malformed (non-43-char-base64url) jkt
@@ -1519,7 +1521,7 @@ async function runRevokeKey (platform, args, revokeDpopKey) {
 async function runUnrevokeKey (platform, args, unrevokeDpopKey) {
   const jkt = args.positional[0];
   if (!jkt) throw new Error('unrevoke-key: <jkt> required');
-  if (!args.flags['yes'] && !args.flagsScalar['yes']) {
+  if (!isYes(args)) {
     throw new Error('unrevoke-key: refuses to run without --yes');
   }
   await unrevokeDpopKey(platform, jkt); // throws on a malformed jkt
@@ -1855,7 +1857,7 @@ function printUsage (stream) {
     '.client block that grants such clients what a registry client may be granted.\n\n' +
     'Status: active, suspended (suspend / resume) or review. On update, a change of\n' +
     'a registry client\'s vetted fields (--redirect-uri, --scope, the key set, --auth-method,\n' +
-    '--signing-alg, --grant-type, --audience, --any-audience, --allow-feature,\n' +
+    '--signing-alg, --grant-type, --launch-type, --audience, --any-audience, --allow-feature,\n' +
     '--can-introspect, --can-exchange, the lifetimes, --offline-access) moves an active client to\n' +
     'review, unless --approve is given; "update <id> --approve" approves a client\n' +
     'under review, or the changes made to a suspended one (resume refuses until then).\n' +
@@ -2040,6 +2042,9 @@ module.exports = {
   runSetStatus,
   runRotateSecret,
   runRevoke,
+  runRevokeKey,
+  runUnrevokeKey,
+  printUsage,
   runPurgeGrants,
   runValidate,
   runRejectSubmission,

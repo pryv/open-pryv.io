@@ -52,6 +52,7 @@
 //   node bin/platform-pii-migrate.js status    # report what would change
 //   node bin/platform-pii-migrate.js up         # apply
 //   node bin/platform-pii-migrate.js up --dry-run
+//   ... --config config/host-config.yml   # a core that layers a host-config file
 
 const path = require('path');
 const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
@@ -59,6 +60,20 @@ const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts'
 if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   printUsage(process.stdout);
   process.exit(0);
+}
+
+// A core that layers a host-config file (storage, PlatformDB settings) on top,
+// as `bin/master.js --config` does: load it here too. Boiler silently skips a
+// missing file: refuse instead of acting on the wrong store.
+const configFileArg = (() => {
+  const i = process.argv.indexOf('--config');
+  return i !== -1 && process.argv[i + 1] != null ? process.argv[i + 1] : null;
+})();
+if (process.argv.includes('--config') &&
+    (configFileArg == null || configFileArg.startsWith('-') ||
+     !require('fs').existsSync(path.resolve(process.cwd(), configFileArg)))) {
+  console.error(`--config: file not found: ${configFileArg ?? '(missing <file>)'}`);
+  process.exit(1);
 }
 
 require('@pryv/boiler').init({
@@ -76,7 +91,9 @@ require('@pryv/boiler').init({
     pluginAsync: require('../config/plugins/systemStreams')
   }, {
     plugin: require('../config/plugins/core-identity')
-  }]
+  }, ...(configFileArg != null
+    ? [{ scope: 'host-config', file: path.resolve(process.cwd(), configFileArg) }]
+    : [])]
 });
 
 const HEX_64 = /^[0-9a-f]{64}$/;
@@ -268,8 +285,10 @@ async function applyPlan ({ platformDB, hasher, plan }) {
 
 function parseArgs (argv) {
   const args = { command: null, dryRun: false };
-  for (const a of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
     if (a === '--dry-run') args.dryRun = true;
+    else if (a === '--config') i++; // file consumed by boiler at init
     else if (a.startsWith('--')) {
       console.error('Unknown option: ' + a);
       process.exit(1);
@@ -292,6 +311,9 @@ function printUsage (stream) {
     '  - platform.piiHmacKey: base64 of 32 random bytes (same value on every core)',
     '  - Cluster offline or writers paused',
     '  - Recent backup (bin/backup.js)',
+    '',
+    'On a core that layers a host-config file (storage, PlatformDB settings),',
+    'add --config <file>.',
     ''
   ].join('\n'));
 }

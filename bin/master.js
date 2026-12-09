@@ -17,6 +17,11 @@
 //                      [--bootstrap-ack-trust-system-ca] [--bootstrap-as-voter]
 //                      [--bootstrap-clock-skew-seconds <n>] [--bootstrap-force]
 //
+// --bootstrap-config-dir: the server's configuration directory (`config/`,
+//   `/app/config` in the image), the default. The server reads
+//   bootstrap-config.yml and override-config.yml there only, so another
+//   directory is refused before the bundle is read (join token unused).
+//
 // --bootstrap-clock-skew-seconds: before the ack, compare this host's clock
 //   with the issuing core's and refuse the join (exit 1, join token not used)
 //   when they differ by more than <n> seconds. Default 30; 0 disables.
@@ -31,7 +36,8 @@
 //   counts toward Raft quorum, so it cannot stall the cluster if it becomes
 //   unreachable. Pass --bootstrap-as-voter to join as a voter instead; only do
 //   this when building a >=3-voter HA cluster (two voters give a fragile 2-of-2
-//   quorum where either core dying is an outage).
+//   quorum where either core dying is an outage). --bootstrap-as-non-voter is
+//   accepted and names the default; --bootstrap-as-voter wins when both are given.
 //
 // In --bootstrap mode the master decrypts the bundle, stages
 // `bootstrap-config.yml` + TLS files, posts an ack to the issuing core, moves
@@ -59,15 +65,14 @@ if (cluster.isPrimary) {
     // BOOTSTRAP MODE: runs before @pryv/boiler.init so the
     // bootstrap-config.yml it writes is picked up (below the operator's
     // override-config.yml) by the init below. Workers (cluster.fork()) skip this block entirely.
-    const bootstrapArgs = parseBootstrapArgs(process.argv.slice(2));
-    if (bootstrapArgs.enabled) {
-      try {
-        await runBootstrap(bootstrapArgs);
-      } catch (err) {
-        console.error('[bootstrap] FAILED: ' + err.message);
-        if (process.env.DEBUG) console.error(err.stack);
-        process.exit(1);
-      }
+    let bootstrapArgs;
+    try {
+      bootstrapArgs = parseBootstrapArgs(process.argv.slice(2));
+      if (bootstrapArgs.enabled) await runBootstrap(bootstrapArgs);
+    } catch (err) {
+      console.error('[bootstrap] FAILED: ' + err.message);
+      if (process.env.DEBUG) console.error(err.stack);
+      process.exit(1);
     }
 
     // Minimal boiler init: just enough to read config (now including any
@@ -1221,6 +1226,14 @@ function parseBootstrapArgs (argv) {
     if (!out.passphraseFile) throw new Error('--bootstrap requires --bootstrap-passphrase-file');
     out.tlsDir = out.tlsDir || DEFAULT_TLS_DIR;
     out.configDir = out.configDir || BASE_CONFIG_DIR;
+    // The master and its workers read bootstrap-config.yml (and the
+    // override-config.yml the join checks for conflicts) from the base config
+    // directory only: a join written elsewhere would spend the join token and
+    // start without the bundle's settings. Refused before anything is read.
+    if (!sameDirectory(out.configDir, BASE_CONFIG_DIR)) {
+      throw new Error('--bootstrap-config-dir must be the server\'s configuration directory (' + BASE_CONFIG_DIR + '): ' +
+        'the server reads bootstrap-config.yml and override-config.yml there only. Nothing done, the join token is unused.');
+    }
     if (out.clockSkewSeconds != null) {
       const seconds = Number(out.clockSkewSeconds);
       if (out.clockSkewSeconds === '' || !Number.isFinite(seconds) || seconds < 0) {
@@ -1230,6 +1243,19 @@ function parseBootstrapArgs (argv) {
     }
   }
   return out;
+}
+
+/** Whether two paths name the same directory (symbolic links followed where the path exists). */
+function sameDirectory (a, b) {
+  const fs = require('node:fs');
+  const real = (p) => {
+    try {
+      return fs.realpathSync(path.resolve(p));
+    } catch (_e) {
+      return path.resolve(p);
+    }
+  };
+  return real(a) === real(b);
 }
 
 async function runBootstrap (args) {

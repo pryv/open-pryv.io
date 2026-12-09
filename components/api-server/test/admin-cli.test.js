@@ -201,6 +201,21 @@ describe('[ADMC] bin/admin.js', function () {
     assert.ok((await roles.readRoleRow(db, owner2)).grants[0].expiresAt > now);
   });
 
+  it('[ADEXP] roles grant --expires: a date-time without its zone is refused, as for --since; a date, or a date-time with its zone, is read as UTC', async () => {
+    const target = await account('adexp');
+    for (const zoneless of ['2099-01-01T12:00', '2099-01-01T12:00:00', '2099-01-01T12:00:00.000']) {
+      const res = runCli(['roles', 'grant', target, '--role', 'viewer', '--scope', 'platform', '--expires', zoneless]);
+      assert.strictEqual(res.status, 1, zoneless + ': ' + res.stdout + res.stderr);
+      assert.match(res.stderr, /--expires must be .* with its zone/, zoneless);
+    }
+    assert.strictEqual(await roles.readRoleRow(db, target), null, 'nothing written on a refusal');
+    for (const [when, at] of [['2099-01-01', Date.UTC(2099, 0, 1)], ['2099-01-01T12:00:00+02:00', Date.UTC(2099, 0, 1, 10)]]) {
+      const ok = runCli(['roles', 'grant', target, '--role', 'viewer', '--scope', 'platform', '--expires', when]);
+      assert.strictEqual(ok.status, 0, when + ': ' + ok.stdout + ok.stderr);
+      assert.strictEqual((await roles.readRoleRow(db, target)).grants[0].expiresAt, at, when);
+    }
+  });
+
   it('[ADMC11] roles grant names an account of this core: an id or a name that is none is refused, nothing written; a stray row is not taken for an account', async () => {
     for (const ghost of ['adcl-ghost-' + Date.now(), 'undefined']) {
       const refused = runCli(['roles', 'grant', ghost, '--role', 'owner', '--scope', 'platform']);

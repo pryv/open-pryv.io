@@ -850,13 +850,13 @@ oauth:
     }
   });
 
-  it('[CKOI4] a label the core routes elsewhere (reg, a hosted site) is a problem (exit 1)', () => {
+  it('[CKOI4] a label the core routes elsewhere (reg, a hosted site) is a warning, as at boot (exit 0)', () => {
     const reg = runCheck(withIssuer('https://reg.example.org'));
-    assert.strictEqual(reg.status, 1, reg.stdout + reg.stderr);
-    assert.match(reg.stderr, /oauth\.issuer names reg\.example\.org, whose label reg is served by the register host/);
+    assert.strictEqual(reg.status, 0, reg.stdout + reg.stderr);
+    assert.match(reg.stdout, /oauth\.issuer names reg\.example\.org, whose label reg is served by the register host.*warns at every boot/);
     const site = runCheck(withIssuer('https://sitehome.example.org', 'hostedSites:\n  sitehome:\n    proxy: https://example.github.io/docs/\n'));
-    assert.strictEqual(site.status, 1, site.stdout + site.stderr);
-    assert.match(site.stderr, /whose label sitehome is served by the hosted site sitehome/);
+    assert.strictEqual(site.status, 0, site.stdout + site.stderr);
+    assert.match(site.stdout, /whose label sitehome is served by the hosted site sitehome/);
   });
 });
 
@@ -1256,5 +1256,79 @@ describe('[CKCP] bin/check-config.js cmc.allowedPeerHosts', function () {
       assert.strictEqual(res.status, 0, fine + ': ' + res.stdout + res.stderr);
       assert.strictEqual(/empty list/.test(res.stdout), fine === '[]', fine + ': ' + res.stdout);
     }
+  });
+});
+
+describe('[CKBV] bin/check-config.js refuses what the boot validation refuses', function () {
+  this.timeout(0);
+  const boot = require('../../../config/plugins/config-validation.js');
+  const asConfig = (values) => ({ get: (key) => values[key.split(':').join('.')] });
+  const bootProblems = (check, values) => {
+    const problems = [];
+    boot[check](asConfig(values), problems);
+    return problems.map((p) => p.message);
+  };
+
+  it('[CKBV1] audit.onUserDelete: pseudonymise, or an unknown mode, is a problem, at boot too', () => {
+    for (const mode of ['pseudonymise', 'forget']) {
+      assert.strictEqual(bootProblems('checkAuditOnUserDeleteMode', { 'audit.onUserDelete': mode }).length, 1, mode);
+      const res = runCheck(BASE + `\naudit:\n  onUserDelete: ${mode}\n`);
+      assert.strictEqual(res.status, 1, mode + ': ' + res.stdout + res.stderr);
+      assert.match(res.stderr, /'audit:onUserDelete/, mode);
+    }
+    const keep = runCheck(BASE + '\naudit:\n  onUserDelete: keep\n');
+    assert.strictEqual(keep.status, 0, keep.stdout + keep.stderr);
+  });
+
+  it('[CKBV2] webhooks.requestTimeoutMs and webhooks.allowedPrivateHosts the boot refuses are problems', () => {
+    assert.strictEqual(bootProblems('checkWebhooks', { webhooks: { requestTimeoutMs: -1 } }).length, 1);
+    const timeout = runCheck(BASE + '\nwebhooks:\n  requestTimeoutMs: -1\n');
+    assert.strictEqual(timeout.status, 1, timeout.stdout + timeout.stderr);
+    assert.match(timeout.stderr, /webhooks\.requestTimeoutMs must be a positive integer/);
+    const hosts = runCheck(BASE + '\nwebhooks:\n  allowedPrivateHosts: intranet.example\n');
+    assert.strictEqual(hosts.status, 1, hosts.stdout + hosts.stderr);
+    assert.match(hosts.stderr, /webhooks\.allowedPrivateHosts must be a list/);
+    const fine = runCheck(BASE + '\nwebhooks:\n  requestTimeoutMs: 5000\n  allowedPrivateHosts: [10.0.0.0/8]\n');
+    assert.strictEqual(fine.status, 0, fine.stdout + fine.stderr);
+  });
+
+  it('[CKBV3] managedStorage.onUserDelete and retentionDays the boot refuses are problems', () => {
+    const values = { 'managedStorage.onUserDelete': 'purge', 'managedStorage.retentionDays': 0 };
+    assert.strictEqual(bootProblems('checkManagedStorageRetention', values).length, 2);
+    const res = runCheck(BASE + '\nmanagedStorage:\n  onUserDelete: purge\n  retentionDays: 0\n');
+    assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+    assert.match(res.stderr, /managedStorage\.onUserDelete must be one of/);
+    assert.match(res.stderr, /managedStorage\.retentionDays must be a whole number of days >= 1/);
+    const fine = runCheck(BASE + '\nmanagedStorage:\n  onUserDelete: keep\n  retentionDays: 30\n');
+    assert.strictEqual(fine.status, 0, fine.stdout + fine.stderr);
+  });
+
+  it('[CKBV4] every optional secret of the boot is checked once set: auth.accessTokensKey, and the rqlite password with any platform engine', () => {
+    assert.ok(boot.OPTIONAL_SECRET_PATHS.includes('auth:accessTokensKey'));
+    for (const value of ['REPLACE_ME', 'changeme']) {
+      assert.strictEqual(bootProblems('checkOptionalSecrets', { 'auth.accessTokensKey': value }).length, 1, value);
+      const res = runCheck(BASE.replace('auth:\n', `auth:\n  accessTokensKey: ${value}\n`));
+      assert.strictEqual(res.status, 1, value + ': ' + res.stdout + res.stderr);
+      assert.match(res.stderr, /auth\.accessTokensKey/, value);
+    }
+    const good = runCheck(BASE.replace('auth:\n', 'auth:\n  accessTokensKey: k3yV4lue-a1B2c3D4e5a1B2c3D4e5a1B2c3D4e5\n'));
+    assert.strictEqual(good.status, 0, good.stdout + good.stderr);
+    const pg = runCheck(BASE.replace('storages:\n', 'storages:\n  platform:\n    engine: postgresql\n  engines:\n    rqlite:\n      auth:\n        password: REPLACE_ME\n'));
+    assert.strictEqual(pg.status, 1, pg.stdout + pg.stderr);
+    assert.match(pg.stderr, /storages\.engines\.rqlite\.auth\.password is a placeholder value/);
+  });
+
+  it('[CKBV5] a REPLACE or unexpanded env-variable placeholder left in a block that is not switched off is a problem, reported once; a block switched off, and an environment variable that is no key, are not scanned', () => {
+    const smtp = runCheck(BASE + '\nservices:\n  email:\n    enabled: true\n    smtp:\n      host: REPLACE_ME\n');
+    assert.strictEqual(smtp.status, 1, smtp.stdout + smtp.stderr);
+    assert.match(smtp.stderr, /services\.email\.smtp\.host: field content should be replaced \(set in the override-file layer\)/);
+    const env = runCheck(BASE, null, { ckbv__value: '$' + '{CKBV_UNSET}' });
+    assert.strictEqual(env.status, 1, env.stdout + env.stderr);
+    assert.match(env.stderr, /ckbv\.value: unresolved env placeholder \$\{CKBV_UNSET\}.*\(set in the env layer\)/);
+    const admin = runCheck(BASE.replace('adminAccessKey: an-admin-key', 'adminAccessKey: REPLACE_ME'));
+    assert.strictEqual(admin.status, 1, admin.stdout + admin.stderr);
+    assert.strictEqual(admin.stderr.split('\n').filter((l) => l.startsWith('    - ') && /auth\.adminAccessKey/.test(l)).length, 1, admin.stderr);
+    const off = runCheck(BASE + '\nservices:\n  email:\n    enabled: false\n    smtp:\n      host: REPLACE_ME\n', null, { CKBV_NOT_A_KEY: 'REPLACE ME' });
+    assert.strictEqual(off.status, 0, off.stdout + off.stderr);
   });
 });

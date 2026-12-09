@@ -266,7 +266,7 @@ function parseArgs (argv) {
   const args = { user: null, retained: false, platform: false, json: false, help: false, usageError: false };
   for (let i = 0; i < argv.length; i++) {
     switch (argv[i]) {
-      case '--user': case '-u': args.user = argv[++i]; break;
+      case '--user': case '-u': args.user = argv[++i] ?? ''; break;
       case '--retained': args.retained = true; break;
       case '--platform': args.platform = true; break;
       case '--json': args.json = true; break;
@@ -277,6 +277,12 @@ function parseArgs (argv) {
         args.help = true;
         args.usageError = true;
     }
+  }
+  // A missing value (`--user` last) must not widen the check to every account.
+  if (args.user != null && (args.user === '' || args.user.startsWith('-'))) {
+    console.error('--user needs a user id');
+    args.help = true;
+    args.usageError = true;
   }
   if ([args.user != null, args.retained, args.platform].filter(Boolean).length > 1) {
     console.error('--user, --retained and --platform are exclusive');

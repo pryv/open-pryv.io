@@ -80,6 +80,12 @@ require('@pryv/boiler').init({
   try {
     const args = parseArgs(process.argv.slice(2));
 
+    // A mistyped option does nothing and must not read as a success (a cron
+    // job would record a backup that was never written).
+    if (args.unknown) {
+      printUsage(console.error);
+      await exitOnceWritten(1);
+    }
     if (args.help) {
       printUsage();
       await exitOnceWritten(0);
@@ -424,22 +430,24 @@ async function runRestore (args) {
   // The record of the restore in each kept account's trail (never fails the restore).
   await orchestrator.recordRestored(report.restored);
 
-  // Post-restore cleanup, once at least one account was restored. When integrity
-  // verification was requested, only on a fully green result (nothing failed AND
-  // nothing unverified); otherwise the source is kept, since for rolled-back or
-  // unverified users the backup may be the only remaining copy.
+  // Post-restore cleanup, on a fully successful restore only (restoreSourceKeptReason):
+  // otherwise the source is kept, since for an account not restored, rolled
+  // back or unverified the backup may be the only remaining copy, and a rerun
+  // (exit 4) needs it.
   const verifyIncomplete = args.verifyIntegrity && verifyExitCode !== 0;
-  if (report.restored.length > 0 && !verifyIncomplete) {
-    if (args.deleteOnSuccess) {
+  if (args.deleteOnSuccess || args.moveOnSuccess) {
+    const { restoreSourceKeptReason } = require('business/src/backup/restoreCleanup.ts');
+    const keptBecause = restoreSourceKeptReason(report, { verifyIncomplete });
+    if (keptBecause != null) {
+      console.log(`Backup kept: ${keptBecause}.`);
+    } else if (args.deleteOnSuccess) {
       fs.rmSync(args.restore, { recursive: true, force: true });
       console.log(`Backup deleted: ${args.restore}`);
-    } else if (args.moveOnSuccess) {
+    } else {
       fs.mkdirSync(path.dirname(args.moveOnSuccess), { recursive: true });
       fs.renameSync(args.restore, args.moveOnSuccess);
       console.log(`Backup moved to: ${args.moveOnSuccess}`);
     }
-  } else if (verifyIncomplete && (args.deleteOnSuccess || args.moveOnSuccess)) {
-    console.log('Backup kept: integrity verification incomplete or failed.');
   }
 
   // The running core's workers cache streams and accesses; they must drop what
@@ -711,7 +719,8 @@ function parseArgs (argv) {
     signingPubkey: null,
     restoreErased: false,
     skipManaged: false,
-    help: false
+    help: false,
+    unknown: false
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -816,7 +825,7 @@ function parseArgs (argv) {
         break;
       default:
         console.error(`Unknown argument: ${arg}`);
-        args.help = true;
+        args.unknown = true;
     }
   }
 
@@ -878,8 +887,8 @@ function parseArgs (argv) {
   return args;
 }
 
-function printUsage () {
-  console.log(`
+function printUsage (out = console.log) {
+  out(`
 Usage: node bin/backup.js [options]
 
 Backup:
@@ -950,8 +959,12 @@ Restore:
                             so: restart the API then
   --skip-conflicts          Skip users with username/email conflicts, and users
                             the platform routes to another core (multi-core)
-  --delete-on-success       Delete backup data after successful restore
-  --move-on-success <path>  Move backup data after successful restore
+  --delete-on-success       Delete backup data after a fully successful restore:
+                            every account of it in scope restored, verified
+                            when --verify-integrity is given, exit 0; otherwise
+                            the backup is kept (and the output says why)
+  --move-on-success <path>  Move backup data after a fully successful restore
+                            (same rule)
   --verify-integrity        Verify integrity hashes after restore. On failure roll
                             back and exit 1: an account the restore created is
                             removed (data, index entry, platform rows, routing);
@@ -1021,14 +1034,16 @@ General:
   --help, -h                Show this help
 
 Restore exit codes:
-  0   restored (with --verify-integrity: all restored users verified clean,
-      or nothing to verify)
-  1   an error; with --verify-integrity also: an integrity failure was found
-      and rolled back
+  0   no error (with --verify-integrity: all restored users verified clean,
+      or nothing to verify); the report lists any account not restored
+      (skipped, in conflict, deleted along the chain)
+  1   an error (an unknown option included: nothing done); with
+      --verify-integrity also: an integrity failure was found and rolled
+      back
   2   with --verify-integrity: restored, but one or more users could not be
       verified
-  3   nothing restored: every account of the backup was erased after it
-      (see --restore-erased)
+  3   nothing restored, and at least one account of the backup was not
+      restored because it was erased after it (see --restore-erased)
   4   restored with --restore-erased, but an erasure record could not be
       marked restored (listed): bin/erasures.js --replay would erase the
       account; run the restore again once the ledger is reachable

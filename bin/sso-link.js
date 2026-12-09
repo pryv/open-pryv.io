@@ -22,6 +22,8 @@
 //   node bin/sso-link.js list <username>
 //   node bin/sso-link.js show <provider> <subject>
 //   node bin/sso-link.js unlink <username> <provider> <subject> --yes
+//   node bin/sso-link.js unlink-stale <provider> <subject> --yes
+//   ... --config config/host-config.yml   # a core that layers a host-config file
 //
 // Notes:
 //   - `list` enumerates the CONFIGURED providers only (a binding for a
@@ -31,13 +33,31 @@
 //     still works when the operator supplies the ORIGINAL cleartext
 //     subject (from the IdP / support context): it is hashed internally
 //     to match, exactly like every other unique-field write.
-//   - `unlink` requires --yes (operator footgun protection).
+//   - `show` names the account when this core hosts it, the core when
+//     another core does, and says STALE when no account holds it: such a
+//     binding is removed with `unlink-stale` (the owner's former name is not
+//     needed, and cannot be shown in hashed mode).
+//   - `unlink` and `unlink-stale` require --yes (operator footgun protection).
 
 const path = require('path');
 
 if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   printUsage(process.stdout);
   process.exit(0);
+}
+
+// A core that layers a host-config file (storage, PlatformDB settings) on top,
+// as `bin/master.js --config` does: load it here too. Boiler silently skips a
+// missing file: refuse instead of reading the wrong store.
+const configFileArg = (() => {
+  const i = process.argv.indexOf('--config');
+  return i !== -1 && process.argv[i + 1] != null ? process.argv[i + 1] : null;
+})();
+if (process.argv.includes('--config') &&
+    (configFileArg == null || configFileArg.startsWith('-') ||
+     !require('fs').existsSync(path.resolve(process.cwd(), configFileArg)))) {
+  console.error(`--config: file not found: ${configFileArg ?? '(missing <file>)'}`);
+  process.exit(1);
 }
 
 require('@pryv/boiler').init({
@@ -55,7 +75,9 @@ require('@pryv/boiler').init({
     pluginAsync: require('../config/plugins/systemStreams')
   }, {
     plugin: require('../config/plugins/core-identity')
-  }]
+  }, ...(configFileArg != null
+    ? [{ scope: 'host-config', file: path.resolve(process.cwd(), configFileArg) }]
+    : [])]
 });
 
 const bindingField = (provider) => `sso-${provider}`;
@@ -79,6 +101,9 @@ const bindingField = (provider) => `sso-${provider}`;
         break;
       case 'unlink':
         await runUnlink(platform, args);
+        break;
+      case 'unlink-stale':
+        await runUnlinkStale(platform, args);
         break;
       default:
         console.error('Unknown command: ' + args.command);
@@ -137,24 +162,70 @@ async function runShow (platform, args) {
   const subject = args.positional[1];
   if (!provider || !subject) throw new Error('show: <provider> <subject> required');
 
-  const tokenOrName = await platform.getUsersUniqueField(bindingField(provider), subject);
-  if (tokenOrName == null) {
+  const stored = await platform.getUsersUniqueField(bindingField(provider), subject);
+  if (stored == null) {
     console.log('NOT BOUND: no account is linked to provider "' + provider + '" subject "' + subject + '"');
     process.exit(2);
   }
-  const username = await platform.resolveLocalUsernameFromToken(tokenOrName);
-  if (username == null) {
-    // The row exists but resolves to no username of this core: a stale binding
-    // of a deleted account, or the binding of an account another core hosts
-    // (the reverse map holds this core's names only). Hashed mode only: in
-    // cleartext mode the stored value is the name itself and is always
-    // printed as BOUND.
+  const holder = await holderOf(platform, stored);
+  if (holder.username != null) {
+    console.log('BOUND: provider "' + provider + '" subject "' + subject + '" -> ' + holder.username);
+  } else if (holder.coreId != null) {
+    // Hashed mode: the name of an account hosted on another core cannot be
+    // shown here (this core resolves its own names only).
+    console.log('BOUND: provider "' + provider + '" subject "' + subject + '" -> an account hosted on core "' + holder.coreId + '"');
+  } else {
     console.log('STALE: provider "' + provider + '" subject "' + subject +
-      '" is bound, but resolves to no live local account (delete-sweep residue).');
-    console.log('       Remove it with: unlink <username> ' + provider + ' ' + subject + ' --yes');
-    return;
+      '" is bound, but to no account of the platform (delete-sweep residue).');
+    console.log('       Remove it with: unlink-stale ' + provider + ' ' + subject + ' --yes');
   }
-  console.log('BOUND: provider "' + provider + '" subject "' + subject + '" -> ' + username);
+}
+
+/**
+ * Releases a binding whose account no longer exists: its owner is known in
+ * storage form only (in hashed mode the former name cannot be recovered, so
+ * `unlink <username>` cannot be used). Refuses a binding of a live account.
+ */
+async function runUnlinkStale (platform, args) {
+  const provider = args.positional[0];
+  const subject = args.positional[1];
+  if (!provider || !subject) throw new Error('unlink-stale: <provider> <subject> required');
+  if (args.flagsScalar.yes !== true) {
+    throw new Error('unlink-stale: refusing without --yes (this removes a sign-in binding)');
+  }
+  const stored = await platform.getUsersUniqueField(bindingField(provider), subject);
+  if (stored == null) {
+    console.log('NO-OP: no account is linked to provider "' + provider + '" subject "' + subject + '"');
+    process.exit(2);
+  }
+  const holder = await holderOf(platform, stored);
+  if (holder.username != null || holder.coreId != null) {
+    throw new Error('unlink-stale: the binding is held by a live account' +
+      (holder.username != null ? ' ("' + holder.username + '"): use unlink' : ' (on core "' + holder.coreId + '")'));
+  }
+  // Compare-and-delete on the owner read above: a binding taken over meanwhile stays.
+  if (await platform.releaseUniqueValueOfStoredOwner(stored, bindingField(provider), subject)) {
+    console.log('OK   removed the stale "' + provider + '" binding.');
+  } else {
+    console.log('NO-OP: the "' + provider + '" binding changed meanwhile; nothing removed.');
+    process.exit(2);
+  }
+}
+
+/**
+ * Who holds a binding row (owner in storage form): `username` for a live
+ * account of this core; `coreId` for an account another core hosts (hashed
+ * mode cannot name it here); neither when no account holds the name (stale).
+ */
+async function holderOf (platform, stored) {
+  const local = await platform.resolveLocalUsernameFromToken(stored);
+  if (local != null && await usernameExists(local)) return { username: local, coreId: null };
+  const coreId = await platform.getUserCoreByPreHashedUsername(stored);
+  if (coreId != null && coreId !== platform.coreId) {
+    // Cleartext mode: the stored owner is the name itself.
+    return { username: platform.piiModeIsHashed ? null : stored, coreId };
+  }
+  return { username: null, coreId: null };
 }
 
 async function runUnlink (platform, args) {
@@ -227,11 +298,15 @@ function printUsage (stream) {
     'Usage:\n' +
     '  node bin/sso-link.js list <username>\n' +
     '  node bin/sso-link.js show <provider> <subject>\n' +
-    '  node bin/sso-link.js unlink <username> <provider> <subject> --yes\n\n' +
+    '  node bin/sso-link.js unlink <username> <provider> <subject> --yes\n' +
+    '  node bin/sso-link.js unlink-stale <provider> <subject> --yes\n\n' +
     'Notes:\n' +
     '  - list enumerates configured providers only.\n' +
-    '  - unlink requires --yes (operator footgun protection).\n' +
+    '  - show names the account (this core), its core (another core), or says\n' +
+    '    STALE when no account holds the binding: remove it with unlink-stale.\n' +
+    '  - unlink and unlink-stale require --yes (operator footgun protection).\n' +
     '  - piiMode=hashed hides cleartext subjects in list; unlink still works\n' +
-    '    with the original cleartext subject.\n'
+    '    with the original cleartext subject.\n' +
+    '  - On a core that layers a host-config file, add --config <file>.\n'
   );
 }

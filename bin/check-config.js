@@ -6,10 +6,15 @@
  * Refer to LICENSE file
  */
 
-// Validates a configuration against most of the rules the boot validation
-// (config/plugins/config-validation.js, run by master.js) enforces, and a few
-// stricter ones of its own, without actually booting, reading the files boot
-// reads in the order boot reads them.
+// Validates a configuration against the rules the boot validation
+// (config/plugins/config-validation.js, run by master.js) enforces, without
+// actually booting, reading the files boot reads in the order boot reads them.
+// Not checked here: what needs the database, the site folders or the mounts
+// of the running container (the user data root persistence check of the
+// image). A few checks are stricter than the boot (a topology that cannot
+// route, a missing database setting): they are problems here too. What the
+// boot only warns about (the Node version, the oauth.issuer host) is a
+// warning here.
 //
 // Usage:
 //   check-config <file>
@@ -28,7 +33,7 @@
 //     pryvio/open-pryv.io check-config /app/config/override-config.yml
 //   node bin/check-config.js config/host-config.yml
 //
-// Exit 0 = all checks passed.  Exit 1 = at least one problem (printed).
+// Exit 0 = no problem (warnings may be printed).  Exit 1 = at least one problem (printed).
 
 'use strict';
 
@@ -43,8 +48,9 @@ try {
   process.exit(1);
 }
 
-// Same secret rule as the boot validation, so the two can never disagree.
-const { weakSecretReason } = require('../config/plugins/config-validation.js');
+// Same secret rule and checks as the boot validation, so the two can never disagree.
+const bootValidation = require('../config/plugins/config-validation.js');
+const { weakSecretReason } = bootValidation;
 
 const args = process.argv.slice(2);
 if (args.length < 1 || args.length > 2) {
@@ -144,15 +150,20 @@ try {
   process.exit(1);
 }
 
-// The layers in boot's order, lowest first: default-config.yml, the base
-// layer (the --config file, else config/<NODE_ENV>-config.yml), the
-// environment, bootstrap-config.yml, then the override file.
+// The paths boot sets above default-config.yml (its 'default-paths' layer,
+// config/plugins/paths-config.js): they replace the 'REPLACE ME' paths the
+// defaults ship.
+const pathsDefaults = require('../config/plugins/paths-config.js');
+
+// The layers in boot's order, lowest first: default-config.yml, the default
+// paths, the base layer (the --config file, else config/<NODE_ENV>-config.yml),
+// the environment, bootstrap-config.yml, then the override file.
 // `operatorConfig` is everything above the shipped defaults: the checks that
 // depend on whether the operator set a key (rather than inheriting its
 // default) read it, as boot does. Every other check reads `config`, the
 // merged configuration boot runs with.
 const operatorConfig = merge(merge(merge(baseConfig ?? undefined, envConfig), bootstrapConfig ?? undefined), overrideConfig ?? undefined);
-const config = merge(defaultConfig, operatorConfig);
+const config = merge(merge(defaultConfig, pathsDefaults), operatorConfig);
 
 function get (dottedPath, from = config) {
   return dottedPath.split('.').reduce((obj, key) => (obj == null ? obj : obj[key]), from);
@@ -205,12 +216,11 @@ function isMissingOrSentinel (v) {
 const problems = [];
 const warnings = [];
 
-// Node runtime floor (engines.node is advisory only; master.js only warns at
-// boot, this script reports a problem). The Node checked is the one running
-// this script.
+// Node runtime floor (engines.node is advisory only): a warning, as at boot
+// (master.js). The Node checked is the one running this script.
 const [nodeMajor, nodeMinor, nodePatch] = process.versions.node.split('.').map(Number);
 if (nodeMajor < 24 || (nodeMajor === 24 && (nodeMinor < 22 || (nodeMinor === 22 && nodePatch < 3)))) {
-  problems.push(`Node.js ${process.version} is below 24.22.3 (security fixes of 2026-11-10): upgrade Node and run \`npm rebuild\`, see INSTALL.md "Node major bumps"`);
+  warnings.push(`Node.js ${process.version} (the one running this check) is below 24.22.3 (security fixes of 2026-11-10): upgrade Node and run \`npm rebuild\`, see INSTALL.md "Node major bumps"; the core warns at every boot on such a Node`);
 }
 
 // service.* required (mirrors REQUIRED_SERVICE_FIELDS in config/plugins/config-validation.js)
@@ -252,17 +262,24 @@ function checkStateKey (key, featureOn, featureHint) {
     warnings.push(`${key} ${weakSecretReason(value, { production: true })}: a production core refuses to boot with it`);
   }
 }
-checkStateKey('oauth.stateKey',
-  typeof get('oauth.consentUrl') === 'string' && get('oauth.consentUrl') !== '',
-  'leave oauth.consentUrl empty to turn the authorization flow off');
-checkStateKey('sso.stateKey',
-  get('sso.enabled') === true,
-  'set sso.enabled: false');
+// Every optional secret of the boot (OPTIONAL_SECRET_PATHS: the state keys,
+// auth.accessTokensKey, cluster.peerKey, the rqlite password): empty while
+// its feature is off, held to the secret rule once set.
+{
+  const featureOf = {
+    'oauth.stateKey': [typeof get('oauth.consentUrl') === 'string' && get('oauth.consentUrl') !== '',
+      'leave oauth.consentUrl empty to turn the authorization flow off'],
+    'sso.stateKey': [get('sso.enabled') === true, 'set sso.enabled: false']
+  };
+  for (const key of bootValidation.OPTIONAL_SECRET_PATHS.map((p) => p.split(':').join('.'))) {
+    const [featureOn, featureHint] = featureOf[key] ?? [false, ''];
+    checkStateKey(key, featureOn, featureHint);
+  }
+}
 
-// cluster.peerKey, cluster.peerAuth: the core-to-core credential. The key is an
-// optional secret; a signing mode needs it, and it must not be the admin key
-// (mirrors checkOptionalSecrets and checkPeerAuth in config-validation.js).
-checkStateKey('cluster.peerKey', false, '');
+// cluster.peerAuth: the core-to-core credential. A signing mode needs
+// cluster.peerKey, and it must not be the admin key (mirrors checkPeerAuth in
+// config-validation.js).
 {
   const { peerAuthConfigProblems } = require('../components/business/src/auth/peerSignature.ts');
   for (const p of peerAuthConfigProblems((k) => get(k.replace(/:/g, '.')))) problems.push(p.message);
@@ -705,13 +722,13 @@ if (!isMissingOrSentinel(get('access.defaultAuthUrl')) && isMissingOrSentinel(ge
 }
 
 // oauth.issuer host: on a platform with the embedded DNS, a name this core
-// answers and holds a certificate for. Same function as the boot warning; an
-// issuer that can never work (not a URL, a label routed elsewhere) is a problem
-// here, though the boot only warns about it.
+// answers and holds a certificate for. Same function as the boot warning, and
+// warnings here too, as at boot: an issuer that can never work (not a URL, a
+// label routed elsewhere) included.
 {
   const { issuerHostReport } = require('../components/oauth2/src/issuerHostCheck.ts');
   const report = issuerHostReport(configReader);
-  for (const p of report.problems) problems.push(p);
+  for (const p of report.problems) warnings.push(`${p} (the core boots with it and warns at every boot)`);
   for (const w of report.warnings) warnings.push(w);
 }
 
@@ -941,7 +958,7 @@ try {
         'no rqlited runs, the setting is not used');
     }
   } else {
-    checkStateKey('storages.engines.rqlite.auth.password', false, '');
+    // (The password's strength is checked with the other optional secrets.)
     let auth = null;
     if (!passwordSet || typeof password === 'string') {
       const { readAuthConfig, cleartextCredentialsWarning } = require('../storages/engines/rqlite/src/auth.ts');
@@ -966,6 +983,57 @@ try {
   }
 }
 
+// The boot's own checks, called as the boot calls them, through a reader of
+// the merged configuration: audit.onUserDelete (pseudonymise refused),
+// webhooks (allowedPrivateHosts, requestTimeoutMs), managedStorage.onUserDelete
+// and retentionDays.
+const bootReader = {
+  get: (key) => key == null ? config : configReader.get(key),
+  getScopeAndValue: (key) => {
+    for (const [scope, layer] of [...layers.slice(0, -1), ['default-paths', pathsDefaults], layers[layers.length - 1]]) {
+      if (layer == null) continue;
+      const value = get(key.split(':').join('.'), layer);
+      if (value !== undefined) return { value, scope };
+    }
+    return null;
+  }
+};
+{
+  const found = [];
+  bootValidation.checkAuditOnUserDeleteMode(bootReader, found);
+  bootValidation.checkWebhooks(bootReader, found);
+  bootValidation.checkManagedStorageRetention(bootReader, found);
+  for (const p of found) problems.push(p.message);
+}
+
+// A `REPLACE` placeholder or an unexpanded `${VAR}` left in any value of a
+// block that is not switched off (`active: false`, `enabled: false`): the
+// boot's own scan (checkIncompleteFields). A value already reported above is
+// not reported twice. An environment variable that is no configuration key
+// (PATH, ...) is not scanned: this shell's environment is not the core's.
+{
+  const fileLayers = [defaultConfig, pathsDefaults, baseConfig, bootstrapConfig, overrideConfig];
+  const scanned = {};
+  for (const [k, v] of Object.entries(config)) {
+    const inAFile = fileLayers.some((l) => l != null && typeof l === 'object' && Object.prototype.hasOwnProperty.call(l, k));
+    if (!inAFile && (v == null || typeof v !== 'object')) continue;
+    scanned[k] = v;
+  }
+  const found = [];
+  bootValidation.checkIncompleteFields(scanned, false, [], null, found, bootReader);
+  const named = (dotted) => {
+    const escaped = [dotted, dotted.split('.').join(':')].map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const re = new RegExp('(^|[^\\w.:])(' + escaped.join('|') + ')(?![\\w])');
+    return problems.some((m) => re.test(m));
+  };
+  for (const p of found) {
+    const dotted = p.path.join('.');
+    if (named(dotted)) continue;
+    const from = p.payload?.scope != null ? ` (set in the ${p.payload.scope} layer)` : '';
+    problems.push(`${dotted}: ${p.message}${from}`);
+  }
+}
+
 // summary
 if (problems.length > 0) {
   console.error(`✗ ${absPaths.join(' + ')}`);
@@ -981,7 +1049,7 @@ if (problems.length > 0) {
 
 console.log(`✓ ${absPaths.join(' + ')}`);
 notes.forEach(n => console.log(`  ${n}`));
-console.log('  All required-at-boot checks passed.');
+console.log('  No problem found: the boot validation this tool can run, and its own checks, passed.');
 if (warnings.length > 0) {
   console.log(`  ${warnings.length} warning(s):`);
   warnings.forEach(w => console.log(`    ⚠ ${w}`));

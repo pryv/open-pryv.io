@@ -19,10 +19,11 @@ const { PiiHasher, PEPPER_BYTES } = require('../../src/PiiHasher.ts');
  * bin/platform-pii-rotate.js (old-pepper to new-pepper).
  *
  * The bins boot the full boiler/storages stack; replaying that inside a
- * mocha worker is heavy and brittle. The transform logic is small and
+ * mocha worker is heavy and brittle. The migration's transform is small and
  * side-effect-free, so the test replicates it inline against a fake
- * PlatformDB. Any drift against PiiHasher's contract surfaces here. Real
- * DB exercise lives in the storages-component conformance suite.
+ * PlatformDB; the rotation calls its module (piiRotation.ts, row kinds in
+ * pii-rotation-rows.test.js). Any drift against PiiHasher's contract surfaces
+ * here. Real DB exercise lives in the storages-component conformance suite.
  *
  * DNS-record subdomains are operator infrastructure names, NOT user PII,
  * so they are stored cleartext and intentionally NOT migrated/rotated;
@@ -57,6 +58,23 @@ function makeFakePlatformDB () {
     async getUserIndexedField (username, field) {
       const k = field + ' ' + username;
       return userIndexed.has(k) ? userIndexed.get(k) : null;
+    },
+    async setUserUniqueFieldIfNotExists (username, field, value) {
+      const k = field + ' ' + value;
+      if (!userUnique.has(k)) userUnique.set(k, username);
+      return userUnique.get(k) === username;
+    },
+    async getAllForUser (username) {
+      const out = [];
+      for (const [k, v] of userUnique.entries()) {
+        const [field, value] = k.split(' ');
+        if (v === username) out.push({ field, value, username, isUnique: true });
+      }
+      for (const [k, v] of userIndexed.entries()) {
+        const [field, owner] = k.split(' ');
+        if (owner === username) out.push({ field, value: v, username, isUnique: false });
+      }
+      return out;
     },
     async reassignInvitationConsumer () { /* no invitations in this fake */ },
     async getAllWithPrefix (prefix) {
@@ -200,32 +218,15 @@ describe('[PMIG] platform-pii-migrate transform logic', () => {
   });
 });
 
-/** Replica of the rotation algorithm for a single-core scenario. */
-async function runRotateSingleCore (platformDB, oldHasher, newHasher, users, coreId, indexedFields, uniqueFields) {
+/** The rotation of bin/platform-pii-rotate.js, single-core, for each account's clear values. */
+async function runRotateSingleCore (platformDB, oldHasher, newHasher, users, coreId) {
+  const { rotateAccountRows } = require('../../src/piiRotation.ts');
   for (const user of users) {
-    const oldUserToken = oldHasher.hashFor(USERNAME_FIELD, user.username);
-    const newUserToken = newHasher.hashFor(USERNAME_FIELD, user.username);
-    if (oldUserToken !== newUserToken) {
-      await platformDB.setUserCore(newUserToken, coreId);
-      await platformDB.deleteUserCore(oldUserToken);
-    }
-    for (const field of uniqueFields) {
-      if (field === 'username') continue;
-      const v = user[field];
-      if (v == null) continue;
-      const ov = oldHasher.hashFor(field, String(v));
-      const nv = newHasher.hashFor(field, String(v));
-      await platformDB.setUserUniqueField(newUserToken, field, nv);
-      await platformDB.deleteUserUniqueField(field, ov);
-    }
-    for (const field of indexedFields) {
-      if (uniqueFields.includes(field)) continue;
-      const v = user[field];
-      if (v == null) continue;
-      if (oldUserToken === newUserToken) continue;
-      await platformDB.setUserIndexedField(newUserToken, field, String(v));
-      await platformDB.deleteUserIndexedField(oldUserToken, field);
-    }
+    await rotateAccountRows(platformDB, { oldHasher, newHasher }, {
+      username: user.username,
+      uniqueValues: user.email != null ? [{ field: 'email', value: user.email }] : [],
+      aliases: []
+    }, coreId, false);
   }
 }
 
@@ -244,14 +245,14 @@ describe('[PROT] platform-pii-rotate transform logic (single-core)', () => {
   });
 
   it('[PROT-01] re-derives user-core under the new pepper', async () => {
-    await runRotateSingleCore(db, oldHasher, newHasher, users, 'core-use1', ['language', 'email'], ['username', 'email']);
+    await runRotateSingleCore(db, oldHasher, newHasher, users, 'core-use1');
     const newUserToken = newHasher.hashFor(USERNAME_FIELD, 'alice');
     assert.equal(await db.getUserCore(newUserToken), 'core-use1');
     assert.equal(await db.getUserCore(oldHasher.hashFor(USERNAME_FIELD, 'alice')), null);
   });
 
   it('[PROT-02] re-derives user-unique under the new pepper (both key + value)', async () => {
-    await runRotateSingleCore(db, oldHasher, newHasher, users, 'core-use1', ['language', 'email'], ['username', 'email']);
+    await runRotateSingleCore(db, oldHasher, newHasher, users, 'core-use1');
     const newEmailToken = newHasher.hashFor('email', 'alice@x.com');
     const newUserToken = newHasher.hashFor(USERNAME_FIELD, 'alice');
     assert.equal(await db.getUsersUniqueField('email', newEmailToken), newUserToken);
@@ -259,7 +260,7 @@ describe('[PROT] platform-pii-rotate transform logic (single-core)', () => {
   });
 
   it('[PROT-03] re-derives user-indexed under the new pepper (username key only)', async () => {
-    await runRotateSingleCore(db, oldHasher, newHasher, users, 'core-use1', ['language', 'email'], ['username', 'email']);
+    await runRotateSingleCore(db, oldHasher, newHasher, users, 'core-use1');
     const newUserToken = newHasher.hashFor(USERNAME_FIELD, 'alice');
     assert.equal(await db.getUserIndexedField(newUserToken, 'language'), 'fr');
     assert.equal(await db.getUserIndexedField(oldHasher.hashFor(USERNAME_FIELD, 'alice'), 'language'), null);

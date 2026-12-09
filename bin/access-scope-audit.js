@@ -223,14 +223,15 @@ function parseArgs (argv) {
   const args = { user: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--user') { i++; args.user = argv[i]; } else if (a === '--config') { i++; /* consumed by boiler at init */ } else if (a === '--dry-run') {
+    if (a === '--user') { i++; args.user = argv[i] ?? ''; } else if (a === '--config') { i++; /* consumed by boiler at init */ } else if (a === '--dry-run') {
       // accepted for symmetry with the other operator tools: this one never writes
     } else {
       console.error('Unknown option: ' + a);
       process.exit(1);
     }
   }
-  if (args.user != null && args.user.length === 0) {
+  // A missing value (`--user` last) must not widen the run to every account.
+  if (args.user != null && (args.user === '' || args.user.startsWith('-'))) {
     console.error('--user needs a username');
     process.exit(1);
   }

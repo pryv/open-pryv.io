@@ -533,4 +533,54 @@ describe('[PDX] data policy in the platform store', function () {
     }
     assert.deepEqual(records.map((r) => r.diff), [{ before: 3650, after: 2000 }, { before: 2000, after: null }]);
   });
+
+  it('[BQPC1] bin/platform-config.js import and revert check the ledger retention\'s lengthen-only rule before their first write', async function () {
+    this.timeout(120000);
+    const path = require('node:path');
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const { spawnSync } = require('node:child_process');
+    const { childStorageEngineEnv } = require('test-helpers');
+    const root = path.resolve(require.resolve('api-server/package.json'), '../../../');
+    const cli = (...args) => {
+      const res = spawnSync('node', [path.join(root, 'bin/platform-config.js'), ...args], {
+        cwd: root, env: { ...process.env, ...childStorageEngineEnv() }, encoding: 'utf8', timeout: 60000
+      });
+      return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };
+    };
+    const key = 'accountErasure.ledger.retentionDays';
+    const value = async (k) => (await platformConfig.getEntry(db, k))?.value;
+    const refusedRevert = async (label) => {
+      const [h] = (await platformConfig.listHistory(db)).filter((e) => e.changes.some((c) => c.key === key));
+      const res = cli('revert', String(h.rev));
+      assert.equal(res.status, 1, label + ': ' + res.stdout + res.stderr);
+      assert.match(res.stderr, /nothing reverted/, label);
+      assert.match(res.stderr, /would shorten the retention/, label);
+      assert.match(res.stderr, /--shorten-ledger-retention does/, label);
+    };
+    assert.equal((await put(key, 3650)).status, 200);
+    // Reverting the creation of the row removes it: a shortening.
+    await refusedRevert('revert of the creation');
+    assert.equal(await value(key), 3650);
+    assert.equal((await put(key, 4000)).status, 200);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bqpc1-'));
+    try {
+      // A key before the shortening one in the file: nothing is written (--force lifts the boot checks only).
+      const file = path.join(tmp, 'import.json');
+      fs.writeFileSync(file, JSON.stringify({ entries: { 'webhooks.maxRetries': 3, [key]: 2000 } }));
+      const imported = cli('import', file, '--force');
+      assert.equal(imported.status, 1, imported.stdout + imported.stderr);
+      assert.match(imported.stderr, /nothing imported/);
+      assert.match(imported.stderr, /would shorten the retention/);
+      assert.match(imported.stderr, /--shorten-ledger-retention does/);
+      assert.equal(await value('webhooks.maxRetries'), undefined, 'the key before it not written');
+      assert.equal(await value(key), 4000);
+
+      // Reverting the raise (back to 3650) shortens too.
+      await refusedRevert('revert of the raise');
+      assert.equal(await value(key), 4000);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -38,6 +38,7 @@
 // only handles argv parsing, config loading and operator-facing output.
 
 const path = require('node:path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 
 if (process.argv.slice(2).some(a => a === '--help' || a === '-h')) {
   printUsage(process.stdout);
@@ -67,7 +68,7 @@ require('@pryv/boiler').init({
     const args = parseArgs(process.argv.slice(2));
     if (args.command == null) {
       printUsage(process.stderr);
-      process.exit(1);
+      await exitOnceWritten(1);
     }
 
     switch (args.command) {
@@ -80,13 +81,14 @@ require('@pryv/boiler').init({
       default:
         console.error('Unknown command: ' + args.command);
         printUsage(process.stderr);
-        process.exit(1);
+        await exitOnceWritten(1);
     }
-    process.exit(0);
+    // Written out before the exit: the bundle passphrase must never be cut on a pipe.
+    await exitOnceWritten(0);
   } catch (err) {
     console.error('Error:', err.message);
     if (process.env.DEBUG) console.error(err.stack);
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 
@@ -282,7 +284,8 @@ async function runPromoteCore (args) {
   console.log('  2. Clear its stale rqlite Raft data dir so it rejoins cleanly (the platform DB re-replicates from the leader; user data is untouched).');
   console.log('  3. Restart the core — it rejoins as a voter via the cluster\'s DNS discovery.');
   console.log('');
-  console.log('Verify with: node bin/bootstrap.js list-tokens  (and the leader\'s /nodes endpoint).');
+  console.log('Verify on the leader once it has rejoined: GET /nodes?nonvoters on its rqlite HTTP API lists it');
+  console.log('with voter: true (see SINGLE-TO-MULTIPLE.md).');
 }
 
 async function runAppliedIndex () {
@@ -336,16 +339,32 @@ function parseTtl (raw) {
 // ---------------------------------------------------------------------------
 
 function parseArgs (argv) {
+  // Declared here: parseArgs runs before the module's later constants are initialized.
+  // The flags that take no value (a word after one is a positional argument).
+  const BOOLEAN_FLAGS = ['replace', 'force', 'no-write-config'];
+  // The flags each command reads: any other is refused, never ignored.
+  const COMMAND_FLAGS = {
+    'new-core': ['id', 'ip', 'url', 'hosting', 'out', 'token-ttl', 'ca-dir', 'tokens-path', 'replace'],
+    'init-ca-holder': ['ca-dir', 'tls-dir', 'no-write-config'],
+    'list-tokens': ['tokens-path'],
+    'revoke-token': ['ip', 'tokens-path'],
+    'promote-core': ['target-applied-index', 'force'],
+    'applied-index': []
+  };
   const out = { command: null };
   const positional = [];
+  const flags = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--help' || a === '-h') continue;
     if (a.startsWith('--')) {
       const key = a.slice(2);
+      flags.push(key);
       const next = argv[i + 1];
-      if (next == null || next.startsWith('--')) {
+      if (BOOLEAN_FLAGS.includes(key)) {
         out[key] = true;
+      } else if (next == null || next.startsWith('--')) {
+        throw new Error('--' + key + ' needs a value');
       } else {
         out[key] = next;
         i++;
@@ -355,6 +374,17 @@ function parseArgs (argv) {
     }
   }
   out.command = positional[0] || null;
+  const accepted = COMMAND_FLAGS[out.command];
+  if (accepted != null) {
+    const refused = flags.filter((f) => !accepted.includes(f));
+    if (refused.length > 0) {
+      throw new Error(refused.map((f) => '--' + f).join(', ') + ': not an option of ' + out.command + ' (see --help)');
+    }
+    const takesCoreId = out.command === 'revoke-token' || out.command === 'promote-core';
+    if (positional.length > (takesCoreId ? 2 : 1)) {
+      throw new Error(out.command + ': unexpected argument ' + JSON.stringify(positional[takesCoreId ? 2 : 1]));
+    }
+  }
   if (out.command === 'revoke-token' || out.command === 'promote-core') out.coreId = positional[1] || null;
   return out;
 }
@@ -398,6 +428,7 @@ Flags:
   --tokens-path     token-store JSON file (default: /var/lib/pryv/bootstrap-tokens.json
                      or cluster.tokens.path)
   -h, --help        print this help
+  A flag the command does not take is refused.
 
 init-ca-holder:
   Run once on the existing (CA-holder) core before issuing the first

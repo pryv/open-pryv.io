@@ -878,19 +878,22 @@ async function knownCoreIds ({ config, db }) {
   return [...ids];
 }
 
-/** `30d`, `12h`, `90m` from now, or an ISO 8601 date-time: milliseconds since the epoch, in the future. */
+/**
+ * `30d`, `12h`, `90m` from now, a date (00:00 UTC) or an ISO 8601 date-time
+ * with its zone: milliseconds since the epoch, in the future. A date-time
+ * without a zone is refused, as for `--since` (it would be read in this
+ * host's time zone).
+ */
 function parseExpiry (raw, now) {
   const s = String(raw).trim();
   const m = /^(\d+)\s*([mhd])$/i.exec(s);
-  let at;
-  if (m != null) {
-    at = now + Number(m[1]) * { m: 60000, h: 3600000, d: 86400000 }[m[2].toLowerCase()];
-  } else if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
-    at = Date.parse(s);
-  } else {
-    at = NaN;
+  const at = m != null
+    ? now + Number(m[1]) * { m: 60000, h: 3600000, d: 86400000 }[m[2].toLowerCase()]
+    : parseIsoInstant(s);
+  if (!Number.isFinite(at)) {
+    throw new Error('--expires must be a duration (90m, 12h, 30d), a date (2027-01-01, read as 00:00 UTC) or an ISO 8601 date-time ' +
+      'with its zone (2027-01-01T00:00:00Z, 2027-01-01T01:00:00+01:00)');
   }
-  if (!Number.isFinite(at)) throw new Error('--expires must be a duration (90m, 12h, 30d) or an ISO 8601 date-time');
   if (at <= now) throw new Error('--expires must be in the future');
   return at;
 }
@@ -1159,8 +1162,11 @@ function printUsage (stream) {
     '  node bin/admin.js roles list                  every administrator and its grants',
     '  node bin/admin.js roles grant <userId|username> --role <r> --scope <s> [--expires <when>] [--force]',
     '                                                give a role at a scope (or replace that grant); <when>:',
-    '                                                90m, 12h, 30d or an ISO 8601 date-time; replacing the',
-    '                                                last lasting owner grant by an expiring one needs --force',
+    '                                                90m, 12h, 30d from now, a date (read as 00:00 UTC) or an',
+    '                                                ISO 8601 date-time with its zone; replacing the last',
+    '                                                lasting owner grant by an expiring one needs --force;',
+    '                                                an account of this core (an account of another core is',
+    '                                                granted on its home core)',
     '  node bin/admin.js roles revoke <userId|username> [--role <r>] [--scope <s>] [--force]',
     '                                                remove grants; the last owner grant needs --force',
     '  node bin/admin.js sessions revoke <userId|username>',
@@ -1232,7 +1238,8 @@ function printUsage (stream) {
     'Options:',
     '  --config <file>   a host-config file layered on top (multi-core joiner), as for bin/master.js',
     '',
-    'A username is looked up on this core; give the user id for an account of another core.',
+    'A username is looked up on this core. roles revoke and sessions revoke also take the user id of an account',
+    'of another core; roles grant and limits report --account take an account of this core only.',
     ''
   ].join('\n'));
 }

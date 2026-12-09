@@ -1339,6 +1339,8 @@ module.exports = {
   checkClientMetadataDocuments,
   checkDeveloperConfig,
   checkTrustedProxies,
+  checkWebhooks,
+  checkIncompleteFields,
   checkIntegrityAlgorithm,
   checkAutoDeletion,
   checkErasureLedger,
@@ -1355,5 +1357,6 @@ module.exports = {
   weakSecretReason,
   MIN_SECRET_LENGTH,
   REQUIRED_WHEN,
+  OPTIONAL_SECRET_PATHS,
   AUDIT_ON_USER_DELETE_MODES
 };

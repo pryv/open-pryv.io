@@ -630,7 +630,7 @@ function parseArgs (argv) {
         console.error('--report needs a file');
         process.exit(1);
       }
-    } else if (a === '--user') { i++; args.user = argv[i]; } else if (a === '--config') { i++; /* file consumed by boiler at init */ } else {
+    } else if (a === '--user') { i++; args.user = argv[i] ?? ''; } else if (a === '--config') { i++; /* file consumed by boiler at init */ } else {
       console.error('Unknown option: ' + a);
       process.exit(1);
     }
@@ -639,7 +639,8 @@ function parseArgs (argv) {
     console.error('--report goes with --legacy-collector');
     process.exit(1);
   }
-  if (args.user != null && args.user.length === 0) {
+  // A missing value (`--user` last) must not widen the run to every account.
+  if (args.user != null && (args.user === '' || args.user.startsWith('-'))) {
     console.error('--user needs a username');
     process.exit(1);
   }

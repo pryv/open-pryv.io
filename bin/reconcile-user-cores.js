@@ -562,6 +562,19 @@ function parseArgs (argv) {
     console.error('--grace and --old-pepper belong to other passes, not to --fields');
     process.exit(1);
   }
+  // A flag the pass run does not read is refused, never ignored.
+  if (args.settleSeconds != null && (args.emails || args.extIds || args.addressAliasShape)) {
+    console.error('--settle belongs to the username pass, --registrations and --fields, not to --emails, --ext-ids or --address-alias-shape');
+    process.exit(1);
+  }
+  if (args.oldPepper != null && !args.extIds) {
+    console.error('--old-pepper belongs to the --ext-ids pass');
+    process.exit(1);
+  }
+  if (args.forceEmptyLocal && (args.emails || args.addressAliasShape)) {
+    console.error('--force-empty-local does not go with --emails or --address-alias-shape (they never delete a row)');
+    process.exit(1);
+  }
   if (!args.registrations && !args.cmcRetries && !args.fields && args.apply) {
     console.error('--apply belongs to the --registrations and --cmc-retries passes (and to --fields)');
     process.exit(1);
@@ -650,6 +663,9 @@ function printUsage (stream) {
     '                                              # nothing (rows not held are listed); exit 2',
     '                                              # when conflicts remain; best run with this',
     '                                              # core\'s API stopped',
+    '',
+    'A flag the pass run does not read (--settle, --old-pepper, --force-empty-local,',
+    '--apply, --user-id, --grace) is refused.',
     '',
     'On a multi-core joiner that layers a host-config file (PG host, storage',
     'paths) on top, pass it through so the tool reads the same storage:',
