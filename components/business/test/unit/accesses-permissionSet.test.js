@@ -373,7 +373,7 @@ describe('[PSET] accesses permissionSet', () => {
     });
   });
 
-  describe('[PSET-F] feature permission names', () => {
+  describe('[PSETP] feature permission names', () => {
     const KNOWN = ['selfRevoke', 'secretSharing', 'webhooks', 'accessCreation', 'selfAudit'];
 
     it('[FPN1] the set is exactly the five names; the inherited restrictions are among them', () => {

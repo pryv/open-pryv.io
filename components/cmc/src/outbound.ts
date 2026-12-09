@@ -16,11 +16,12 @@ const { withoutUrlUserinfo } = require('business/src/accesses/credentialUrls.ts'
  *
  * apiEndpoint shape (Pryv standard): `https://<token>@<host>[:<port>][/]`.
  * The token in the URL is the access token; HTTPS to that host is auth'd
- * via the token (no mTLS, no shared CA — see README.md "Future development
+ * via the token (no mTLS, no shared CA: see README.md "Future development
  * scoping"). Same code path for cross-core same-platform AND cross-platform.
  *
- * Pure module: takes `fetch` and timeouts via deps so tests can inject a
- * fake. Returns `{ ok, status, body? }` discriminated unions per outcome.
+ * Pure module: takes `fetch`, the timeout and the peer-host policy via deps
+ * so tests can inject fakes. Returns a `DeliverResult` (`ok` and `reason`
+ * discriminate the outcome).
  */
 
 type DeliverResult =
@@ -34,9 +35,9 @@ type DeliverResult =
   | { ok: false; reason: 'http-5xx'; status: number; body: unknown; retryAfterMs?: number }
   | { ok: false; reason: 'network'; status: 0; error: string }
   | { ok: false; reason: 'timeout'; status: 0 }
-  // The destination may not be called (private or reserved address, http,
-  // redirect, oversized answer, a platform `cmc.allowedPeerHosts` excludes):
-  // permanent, never retried.
+  // The destination may not be called (an unparsable URL, http, a private or
+  // reserved address, a redirect, an oversized answer, a platform
+  // `cmc.allowedPeerHosts` excludes): permanent, never retried.
   | { ok: false; reason: 'refused'; status: 0; kind: string; host: string };
 
 /**
@@ -49,7 +50,8 @@ type DeliverResult =
  * The trailing slash is preserved on `base` so callers can append paths
  * directly: `base + 'events'` → `https://example.com/events`.
  *
- * Throws if the URL doesn't carry a token (no `@` in authority).
+ * Throws if the string is empty, does not parse as a URL, or carries no
+ * token (no `@` in authority).
  */
 function parseApiEndpoint (apiEndpoint: string): { token: string; base: string } {
   if (typeof apiEndpoint !== 'string' || apiEndpoint.length === 0) {
@@ -71,7 +73,7 @@ function parseApiEndpoint (apiEndpoint: string): { token: string; base: string }
 }
 
 /**
- * The same URL without its `user:password@` part — that is, an apiEndpoint
+ * The same URL without its `user:password@` part, that is, an apiEndpoint
  * with its token removed. Returned unchanged when it does not parse.
  *
  * Use this before an apiEndpoint is written anywhere durable that is not
@@ -97,8 +99,9 @@ const DEFAULT_TIMEOUT_MS = 15 * 1000;
  *   path: e.g. 'events', 'streams', 'accesses' (no leading slash).
  *   body: serializable object.
  *
- * Returns a discriminated union — no exceptions thrown for HTTP error codes.
- * Network and timeout failures also return as failure variants.
+ * Returns a discriminated union: no exception for an HTTP error code, a
+ * network failure, a timeout or a refused destination. Throws only when
+ * `apiEndpoint` does not parse or carries no token (parseApiEndpoint).
  */
 async function postToPeer (params: {
   apiEndpoint: string;
@@ -113,8 +116,9 @@ async function postToPeer (params: {
 /**
  * Call a Pryv API method on the counterparty's platform with any method
  * (`GET` / `DELETE` carry no body). Same contract as `postToPeer`, which is
- * the `POST` case. Used by the group-account mint and sweep, which read,
- * create and delete accesses on a patient's core through the consent grant.
+ * the `POST` case. Used by the group-account mint and sweep, which read and
+ * create accesses on a patient's core through the consent grant, and by the
+ * deletion of a peer's access when a relationship ends (peerAccessDelete.ts).
  *
  * With `deps.peerPolicy`, a URL `cmc.allowedPeerHosts` excludes is not called
  * (`refused`, kind `peer-not-allowed`): the net under the handlers' own checks.

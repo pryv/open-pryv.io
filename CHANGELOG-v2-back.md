@@ -2,6 +2,97 @@
 
 ## Unreleased
 
+### Security (delegation): events.update judged on the updated event
+
+- `createEventsUpdateGuardHook` also judges `context.newEvent` (the stored event merged
+  with the update): `:_delegation:*` stream ids (the `:local:` alias too) or a
+  `delegation/*` type answer `RESERVED_STREAM`; the check on the stored event
+  (`MANAGED_RESOURCE`) is unchanged.
+- `createDelegatedGrantGuardHook` judges the stored type (`context.oldEvent.type`) as well
+  as the new one, and is wired in the events.update chain right after the delegation update
+  guard: any update by a delegation-derived access of an event whose stored or new type is
+  gated is refused (a type changed into one, an owner's trigger edited in place, a trigger
+  retyped away). The `exempt` rule is unchanged. events.create is unchanged (no
+  `oldEvent`). Tests `[DDG05]`, `[DUPG5]`.
+- `attach.sweepRacedGrants(deps, bUserId, relId)` (new, used by `cancelInvite` and the
+  pending branch of `detach.teardownAnchor`, after the anchor delete): removes the delegate
+  token (its session ended first through the new optional `CancelDeps.destroySession`,
+  token redacted from a logged failure), the `delegated-child` accesses, then the control
+  accesses of the relationship. The api-server passes `destroySession` and `logger` to both
+  cancel paths. `handleIssueToken`: when its final anchor write fails and the anchor is gone
+  (the relationship ended while it ran), the token just minted is removed (session, then
+  access) and `410 delegation-not-active` answered. Tests `[DCRC3]` to `[DCRC5]`.
+
+### Fixes: account delegation, inter-worker messages, boiler, log masking, previews cache
+
+- Account delegation: `cancelInvite` and the pending branch of `detach.teardownAnchor`
+  delete every control access of the relationship after deleting its anchor, so a cancel
+  racing an accept leaves no control access without its record (and, through
+  `sweepRacedGrants` above, no delegate token either). The losing accept of two
+  concurrent ones re-reads the anchor, keeps the winner's activation (time, notify
+  endpoint), and asks the host (and undoes on a refusal) only when it is the one that flips
+  the anchor. Tests `[DCRC1]`, `[DCRC2]`, `[DCOL1]`.
+- Account delegation: `store.ignoreNotFound` treats a removal as already done on the error
+  ids `unknown-resource` / `unknown-referenced-resource` only, never on the message. Tests
+  `[DIGN1]`, `[DIGN2]`.
+- Account delegation: `createAccount` writes the mirror through `writeMirror` (one more
+  try unless the first landed, then `CREATION_FAILED` 502); on a second failure a new
+  optional dep, `undoCreatedAccount(target, { username, relId, invitationToken })`, removes
+  the created account. The api-server removes it only on this core and only when its active
+  anchor carries that relId, origin `created` and that delegate, through the creation's own
+  `rollbackAccount` (a proof consumed or a verification mail sent by the creation stays
+  done); the notify access is then swept. On another core nothing is removed: no
+  core-to-core call removes an account.
+- Account delegation: `delegations.controlledStatus` checks that the marker's anchor is
+  active, as `handleIssueToken` does; the delegate-deletion guard skips a peer answering
+  `410 delegation-not-active`.
+- Account delegation: a detach whose delegate token session cannot be ended logs it
+  (`logger.warn`, relId, token redacted from the error text). Test `[DSDF1]`.
+  `ClientDataDelegation` type corrected (`control` carries `delegate`, `delegated-child`
+  added). `patMint.ts` imports `delegationError` instead of a duplicate.
+- Inter-worker messages (`messages/src/tcp_pubsub.ts`): `TcpClient.connect()` settles in
+  every case (welcome, connection error, close before the welcome, or no welcome within
+  2000 ms, which warns, destroys the socket and lets the reconnect run); a socket replaced
+  by a later attempt no longer touches the client state. `send()` writes only once the
+  broker welcomed the connection (`cid` set): before that a publication waits in the outbox
+  and anything else is dropped. Subscriptions, then the outbox, are sent on the welcome
+  itself (no longer in `_reconnect`), so they precede any newer write and a first connect
+  also sends subscriptions made while it was in flight. `flushPublished` waits, within its
+  timeout, for a connect under way (counted by `connectsInFlight`, around `_doInit` and
+  `_reconnect`), and answers `unreachable` as soon as none is under way: a reconnection
+  only scheduled is not waited for, so a CLI on a port held by another service answers
+  after one welcome timeout, as fast as before the welcome check. Test `[TCFU1]`. The
+  broker destroys a subscriber socket holding more
+  than 32 MiB unread (`writableLength`) with a warning. Test-only setters
+  `_setWelcomeTimeoutForTests`, `_setSubscriberBacklogLimitForTests`. Tests `[TCWT1]` to
+  `[TCWT4]`, `[TCFP]`, `[TCBL1]`.
+- Boiler: the hard-coded defaults are given to nconf as `{ type: 'literal', store }`, so
+  no stray root `type: 'literal'` key; `logs:console:format:align` is the alignment key,
+  `aligned` is not read (the never-read `aligned: true` default removed, and the README
+  sample now shows `align`; a config that copied `aligned` keeps its output unchanged);
+  a rejected `initASync()` (a failing async config source) logs `Config loading failed:
+  <message>` and exits with code 1. Tests `[BCTY1]`, `[BCAL1]`, `[BCAF1]`.
+- Log masking: credential pairs are matched with whitespace around the separator and
+  values holding escaped quotes; the credential query values `redactUrl` hides
+  (`readToken`, `resetToken`, `verifyToken`, `mfaToken`, `token`, `key`, `poll`, `code`,
+  `state`, `blindedValue`, `targetUsername`, `search`) are masked in logged text too (the
+  list is kept in step with `utils/src/redactUrl.ts`). Tests `[BLSP1]`, `[BLQK1]`.
+- Previews cache clean-up also removes `.tmp` files left by an interrupted write (after
+  one hour, `Cache.StaleTempFileAge`) and the empty directories below the previews root
+  not modified for `Cache.RecentDirAge` (300 s; the age is read before the directory's
+  children are handled). `ensurePreviewPath` stamps the event directory's mtime after its
+  mkdir (best-effort; made again if removed meanwhile), so a request between its mkdir and
+  its first write keeps its directory. Tests `[PVCU1]` to `[PVCU4]`.
+- `AGENTS.md`: the config precedence lists the eleven layers as `boiler/src/config.ts`
+  applies them (the platform-store scope above `override-config.yml`); the tracing truth
+  names its six consumers with their `.ts` files.
+- Removed dead code: `errors.factory.InvalidInvitationToken`, the duplicated (overridden)
+  `InvalidInvitationToken` message key, `tracing/src/hooks.ts`.
+  `treeUtils.collectFromRootItem` accepts a root item without `children`. Tests `[TRCR1]`,
+  `[TRCR2]`.
+- Tests: 24 test codes that named two tests now name one (renamed in api-server, audit,
+  business, cmc and utils tests).
+
 ### Fixes: forced streams handed down to child accesses
 
 - `AccessLogic.inheritForcedStreams` appends the creator's forced streams to a candidate child once
@@ -11,6 +102,74 @@
 - `scopeAudit` returns `forcedStreams` (access id, type, creator id, missing stream ids) for the
   live accesses with stream permissions created by a live non-personal access, apart from its
   `findings`; `bin/access-scope-audit.js` prints them.
+
+### Security (CMC): write gates and re-runs judged like first runs
+
+- `cmcAcceptAccessGate`: the capability access is exempt only for `consent/accept-cmc`, the
+  counterparty access only for `consent/scope-update-cmc`; a `consent/refuse-cmc` by a relationship
+  role (counterparty, member) outside `:_cmc:inbox` is refused with `EVENT_TYPE_NOT_ALLOWED`.
+  `GATED_EVENT_TYPES` is unchanged.
+- `capability.mintCapability` drops any `originStreamId` from the offer copy before stamping it,
+  and takes a new `originStreamId` param for a trigger on no `:_cmc:apps:*` stream (ignored
+  otherwise). `capabilityMintHook` resolves it (`offerScopeOf`, after the `accessCreation`
+  refusal, before the identity read): personal token, `:_cmc:apps:<requesterMeta.appId>` (app code
+  checked, `CAPABILITY_REQUEST_APP_ID_INVALID`); any other token, or no access on the context,
+  refused (`CAPABILITY_REQUEST_APP_SCOPE_REQUIRED`). Both ids added to `CmcErrorIds` and to the
+  `@pryv/cmc` `errorIds` mirror.
+- `handleIncomingAccept`: an accept on a responses stream whose offer copy was found takes its scope
+  from that copy only (`originStreamId`, else `:_cmc:apps:unknown`, now reached only by offers
+  minted before the rule above); the accept content's `requesterOriginStreamId` /
+  `requesterAppCode` are read only when no copy was found.
+- `handleAccept`: the tree-aware guard (`assertGrantedWithinOffer`, injectable) runs whenever
+  `grantedPermissions` is sent; on a retry without `triggerAccess` the writer is rebuilt from the
+  stored trigger's `createdBy` (`replayWriterOf`, `deps.accessLogicFor` injectable), failing closed
+  (`cmc-insufficient-permissions`), an unreadable access list being retryable
+  (`cmc-handler-writer-unreadable`). `handleSystemScopeUpdate` does the same with
+  `handleRevoke.replayWriterOf` (now exported); the "already applied, deliver again" branch is not
+  re-judged.
+- `retryQueue` `NON_RETRYABLE_REASONS` gains `cmc-capability-access-not-found` and the unprefixed
+  spelling earlier releases recorded.
+
+### Fixes (CMC): scope updates, incoming revokes, error ids, group accounts
+
+- `handleSystemScopeUpdate`: `forcedStreams` entries are server-owned like the plugin's own
+  permissions: dropped from the supplied set, and the grant's are appended after the chain check
+  unless an equal one is there (`isDeepStrictEqual`); `holdsUserFacing` ignores every server-owned
+  entry, so a grant holding one is no longer refused `stale-access-id` on a re-processed trigger.
+- `dispatch` keeps `handleIncomingRevoke`'s result: `ok: false` goes through `markFailed` (stamped
+  and queued), the handler gets the retry context, and a successful re-run by the loop reports
+  `delivered`. `handleIncomingRevoke`, on a re-run whose arrival access is gone, deletes the
+  record's `failedAccessIds` that still carry a relationship role (`finishLeftOver`); delete,
+  settle and withdrawal steps are factored out (`deleteEach`, `settleEnded`, `stampWithdrawals`).
+  Every failure of the incoming route carries `incomingRevoke: true` in its detail, a throw included
+  (`DISPATCH_HANDLER_THREW`, it used to be logged and read as done); a replay whose last record
+  carries it stays on the incoming route (`wasIncomingRevoke`), whatever stream the revoke was
+  written on. The left-over ids (and `failedPairings`, each access's `acceptEventId` /
+  `peerAcceptEventId` / `peerAcceptReceivedAt` when its delete failed) are carried forward by a
+  failed account read and by a throw (`carriedLeftOver`); `finishLeftOver` keeps an access whose
+  pairing changed since (a record without pairings: whose `peerAcceptEventId` differs from the
+  notice's `acceptEventId`).
+- `handleIncomingAccept`: a failed heal of a same-name relationship access returns
+  `cmc-incoming-accept-back-channel-update-failed` (retryable) before anything is consumed.
+- `CmcErrorIds` lists every id recorded on a trigger or answered at write (dispatch, incoming
+  accept and back-channel, system, revoke and write-hook ids, the writer and heal ids above);
+  `handleInvalidateLink` and `handleIncomingRefuse` use `CAPABILITY_ACCESS_NOT_FOUND`, a flip
+  failure `INVALIDATE_LINK_FAILED` with `detail.cause`.
+- `hooks` events.delete guard refuses an event under `:_cmc:_internal` for every token, a personal
+  one included (the route already answers 404 for those events; defense in depth).
+- `MemberMintRegistry.acquire` returns a lock token and `release(token)` frees that lock only, so a
+  request that outlived the stale limit no longer frees a newer request's lock on the same pair.
+- `mallAccessesAdapter.update` throws `AccessGoneError` (`unknown-resource`) when the re-read finds
+  no row (the access was deleted meanwhile) instead of answering a made-up row; delegation
+  `detach` skips a kept consent grant deleted during the teardown, `handleInvalidateLink` maps it
+  to `CAPABILITY_ACCESS_NOT_FOUND`, and the delegation PAT mint's marker refresh to
+  `CREATION_FAILED` (502).
+- `handleMemberRevoke` completes when every residual is `grant-replaced` or `grant-unknown`.
+- `relationshipKey.selectRelationshipAccess` and the member's own-chat-stream check compare user
+  names lower-cased.
+- Tests: two api-server tests shared a code with another file's (`[CN95]` to `[CN97]` in
+  `cmc-handshake.test.js` and `cmc-ns.test.js`); the handshake ones are now `[CHTC1]` to
+  `[CHTC3]`.
 
 ### Fixes: OAuth2 grants, client tombstones, client authentication, registry clients
 
@@ -75,9 +234,48 @@
 - Mail: `effectiveTemplates` keeps the `replacedBy` of a refused row already replaced in its own
   language (status only, sends unchanged). Test `[MTS8]`. `templateExists` is typed
   `(view: string) => boolean | Promise<boolean>` in `TemplateRepository.ts` and `index.ts`.
+
+### Password reset and notices: auto-deletion notices, transfer claim mails
+
+- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
+  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
+- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
+
+### Account transfer: the sweep, the record, the links
+
+- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
+  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
+  completes the transfer once the claimant controls the account, cancels it on account use before a
+  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
+  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
+  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
+  schedule never loses it; a closed record is kept as the record.
+- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
+  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
+  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
+  link is the same and a database dump holds none. Rotating the source key invalidates the links in
+  flight.
+- The delegation methods register the owner's side of the handshake for the transfer
+  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
+  delegation on the core, transfers are not offered.
+- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
+  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
+  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
+  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
+  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
+- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
+- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
+  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
+- Platform configuration: `account.autoDeletion.transfer.claimWindowDays` is a data policy key
+  (`business/src/platformConfig/schema.ts`, owner only, live), so the schema holds 46 data policy keys;
+  `config/lockdown-profiles/gitops.yml` lists it. Tests `[PCD]` and `[PDX1]` list it.
+
+## 2.0.0-rc.101 - 2026-12-08
+
 ### Platform configuration: data policy keys
 
-- `business/src/platformConfig/schema.ts`: 46 data policy keys (`versioning`, `uploads`, `webhooks` but
+- `business/src/platformConfig/schema.ts`: 45 data policy keys (`versioning`, `uploads`, `webhooks` but
   `allowedPrivateHosts`, `accessTracking`, `user-account`, `updates`, `auth.usernameChangeLimit`,
   `account.*`, `managedStorage.onUserDelete` / `retentionDays`, `accountErasure.ledger.retentionDays`),
   each after a check of its readers (read per call, or captured when the workers start). Cross-checks
@@ -410,7 +608,6 @@
 - Tests: `[STMC3]` (a cancelled `events.get` cursor over HTTP and inside a batch), `[RS2T]`, `[PGQI9]` (repeated reads
   leave no prepared statement on the connection).
 
-
 ### CMC: the relationship of a losing accept is ended at its refusal
 
 - New `components/cmc/src/losingAccept.ts`, `endLosingRelationship`: on a fresh read of the accesses, with three
@@ -426,7 +623,6 @@
   Its deps take `enqueueRetries` (dispatch already passes its own).
 - `handleRevoke`: the notice content is built by the exported `revokeNoticeContent` (no behaviour change);
   `deliverRevokeWithRetry` is exported.
-
 
 ### CMC: a received accept is recorded before it is handled; a re-run is judged
 
@@ -574,38 +770,10 @@
   `[PGQE1]`-`[PGQE9]` (`storages/engines/postgresql/test/pool-query-errors.test.js`); `[STMC2]` now stubs
   `DatabasePG.query` instead of the pool's `query`, which the engine no longer calls.
 
-### Password reset and notices: auto-deletion notices, transfer claim mails
+### Portal default version 0.8.0
 
-- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
-  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
-- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
-
-### Account transfer: the sweep, the record, the links
-
-- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
-  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
-  completes the transfer once the claimant controls the account, cancels it on account use before a
-  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
-  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
-  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
-  schedule never loses it; a closed record is kept as the record.
-- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
-  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
-  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
-  link is the same and a database dump holds none. Rotating the source key invalidates the links in
-  flight.
-- The delegation methods register the owner's side of the handshake for the transfer
-  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
-  delegation on the core, transfers are not offered.
-- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
-  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
-- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
-  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
-  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
-  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
-- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
-- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
-  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.8.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
 
 ## 2.0.0-rc.100 - 2026-12-04
 

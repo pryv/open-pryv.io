@@ -118,6 +118,19 @@ describe('[CMCCAP] cmc/capability', () => {
       assert.deepEqual([offer.requesterUsername, offer.requesterHost, 'requesterUserId' in offer], ['requester1', 'example.com', false]);
     });
 
+    it('[COSI1] the offer copy\'s originStreamId is the server\'s: a client value is dropped, and only an app-scope stream of the trigger sets it', async () => {
+      const identity = { username: 'requester1', host: 'example.com' };
+      const forged = (streamIds) => ({ ...VALID_REQUEST_TRIGGER, streamIds, content: { ...VALID_REQUEST_TRIGGER.content, originStreamId: ':_cmc:apps:other-app:study' } });
+      // A request written on an ordinary stream: no scope at all.
+      let mall = fakeMall();
+      await mintCapability({ requesterIdentity: identity, userId: 'u1', triggerEvent: forged(['diary']), deps: { mall } });
+      assert.equal('originStreamId' in mall.calls.eventsCreated[0].content, false, JSON.stringify(mall.calls.eventsCreated[0].content));
+      // On an app scope: that stream, whatever the client wrote.
+      mall = fakeMall();
+      await mintCapability({ requesterIdentity: identity, userId: 'u1', triggerEvent: forged(['diary', ':_cmc:apps:my-app:study-1']), deps: { mall } });
+      assert.equal(mall.calls.eventsCreated[0].content.originStreamId, ':_cmc:apps:my-app:study-1');
+    });
+
     it('[CC01] creates two per-capability streams + one offer event + one shared access', async () => {
       const mall = fakeMall();
       const result = await mintCapability({

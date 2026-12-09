@@ -67,7 +67,7 @@ describe('[EP01] event previews', function () {
         assert.strictEqual(res.statusCode, 200);
         assert.strictEqual(res.header['content-type'], 'image/jpeg');
 
-        const cachedPath = attachmentManagement.getPreviewPath(user, event.id, 256);
+        const cachedPath = attachmentManagement.getPreviewPath(user, event.id, '256x256');
 
         const modified = await xattr.get(cachedPath, 'user.pryv.eventModified');
 
@@ -140,7 +140,7 @@ describe('[EP01] event previews', function () {
         function retrieveInitialPreview (stepDone) {
           request.get(path(event.id), token).end(function (res) {
             assert.strictEqual(res.statusCode, 200);
-            cachedPath = attachmentManagement.getPreviewPath(user, event.id, 256);
+            cachedPath = attachmentManagement.getPreviewPath(user, event.id, '256x256');
             cachedStats = fs.statSync(cachedPath);
             stepDone();
           });
@@ -173,7 +173,7 @@ describe('[EP01] event previews', function () {
         async function retrieveInitialPreview () {
           const res = await new Promise((resolve) => request.get(path(eventId), token).end((res) => resolve(res)));
           assert.strictEqual(res.statusCode, 200);
-          cachedPath = attachmentManagement.getPreviewPath(user, event.id, 256);
+          cachedPath = attachmentManagement.getPreviewPath(user, event.id, '256x256');
           const modified = await xattr.get(cachedPath, 'user.pryv.eventModified');
           cachedFileModified = modified.toString();
         },
@@ -448,6 +448,46 @@ describe('[EP01] event previews', function () {
       assert.notStrictEqual(res.header['content-type'], 'image/jpeg');
       assert.deepStrictEqual(cachedFiles(ev.id), [], 'cached copies of a deleted event are dropped');
     });
+
+    async function sizeOf (res) {
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      assert.strictEqual(res.header['content-type'], 'image/jpeg');
+      const { width, height } = await sharp(res.body).metadata();
+      return { width, height };
+    }
+
+    it('[PVGK1] previews with the same longest side but another shape are cached apart', async function () {
+      const ev = await createPicture(redPath); // 320 x 160
+      assert.deepStrictEqual(await sizeOf(await getPreview(ev.id)), { width: 256, height: 256 }, 'default: square crop');
+      assert.deepStrictEqual(await sizeOf(await getPreview(ev.id, { w: 100 })), { width: 256, height: 128 }, 'width-referenced');
+      assert.deepStrictEqual(await sizeOf(await getPreview(ev.id)), { width: 256, height: 256 }, 'default again, from the cache');
+    });
+
+    it('[PVSD1] a desired size equal to a standard size is used as is', async function () {
+      const ev = await createPicture(redPath); // 320 x 160
+      assert.deepStrictEqual(await sizeOf(await getPreview(ev.id, { w: 256 })), { width: 256, height: 128 });
+      assert.deepStrictEqual(await sizeOf(await getPreview(ev.id, { w: 257 })), { width: 512, height: 256 });
+    });
+
+    it('[PVLA1] a failure to stamp the last access still serves the cached preview', async function () {
+      const ev = await createPicture(redPath);
+      assert.deepStrictEqual(await sizeOf(await getPreview(ev.id)), { width: 256, height: 256 });
+      const cachedPath = attachmentManagement.getPreviewPath(user, ev.id, '256x256');
+      // A read-only file refuses new extended attributes (unless running as root).
+      fs.chmodSync(cachedPath, 0o444);
+      try {
+        let stampRefused = false;
+        try {
+          await xattr.set(cachedPath, 'user.pryv.lastAccessed', '1');
+        } catch (_e) { stampRefused = true; }
+        if (!stampRefused) this.skip();
+        const res = await getPreview(ev.id);
+        assert.deepStrictEqual(await sizeOf(res), { width: 256, height: 256 });
+        assert.strictEqual(await colourOf(res), 'red');
+      } finally {
+        fs.chmodSync(cachedPath, 0o644);
+      }
+    });
   });
 
   describe('[EP03] POST /clean-up-cache', function () {
@@ -477,7 +517,7 @@ describe('[EP01] event previews', function () {
         async function retrieveAPreview () {
           const res = await new Promise((resolve) => request.get(path(event.id), token).end((res) => resolve(res)));
           assert.strictEqual(res.statusCode, 200);
-          aCachedPath = attachmentManagement.getPreviewPath(user, event.id, 256);
+          aCachedPath = attachmentManagement.getPreviewPath(user, event.id, '256x256');
           // add delay as the attribute is written after the response is sent
           setTimeout(
             async function () {
@@ -488,7 +528,11 @@ describe('[EP01] event previews', function () {
         async function retrieveAnotherPreview () {
           const res = await new Promise((resolve) => request.get(path(event.id), token).query({ h: 511 }).end((res) => resolve(res)));
           assert.strictEqual(res.statusCode, 200);
-          anotherCachedPath = attachmentManagement.getPreviewPath(user, event.id, 512);
+          // 512 high, the width follows the image's aspect ratio
+          const dir = nodePath.dirname(attachmentManagement.getPreviewPath(user, event.id, 0));
+          const name = fs.readdirSync(dir).find((n) => /^\d+x512\.jpg$/.test(n));
+          assert.ok(name, 'a preview 512 high is cached');
+          anotherCachedPath = nodePath.join(dir, name);
           await xattr.get(anotherCachedPath, 'user.pryv.lastAccessed');
         },
         async function hackLastAccessTime () {
@@ -512,7 +556,7 @@ describe('[EP01] event previews', function () {
       const resGet = await new Promise((resolve) => request.get(path(event.id), token).end((res) => resolve(res)));
 
       assert.strictEqual(resGet.statusCode, 200);
-      const cachedPath = attachmentManagement.getPreviewPath(user, event.id, 256);
+      const cachedPath = attachmentManagement.getPreviewPath(user, event.id, '256x256');
 
       const lastAccessed = await xattr.get(cachedPath, 'user.pryv.lastAccessed');
       assert.ok(lastAccessed);
@@ -560,6 +604,74 @@ describe('[EP04] previews cache clean-up', function () {
     const cache = new Cache({ rootPath: notADir, maxAge: 1, logger: recordingLogger() });
     await assert.rejects(() => cache.cleanUp(), { code: 'ENOTDIR' });
     assert.strictEqual(cache.cleanUpInProgress, false);
+  });
+
+  it('[PVCU1] must remove the temporary files left by an interrupted write, once stale', async function () {
+    const root = fs.mkdtempSync(nodePath.join(tmpDir, 'pvcu1-'));
+    const eventDir = nodePath.join(root, 'user-id', 'event-id');
+    fs.mkdirSync(eventDir, { recursive: true });
+    const stale = nodePath.join(eventDir, '0.jpg.123-abcdef.tmp');
+    const fresh = nodePath.join(eventDir, '0.jpg.456-abcdef.tmp');
+    fs.writeFileSync(stale, 'x');
+    fs.writeFileSync(fresh, 'x');
+    const longAgo = (Date.now() / 1000) - Cache.StaleTempFileAge - 60;
+    fs.utimesSync(stale, longAgo, longAgo);
+    const logger = recordingLogger();
+    const cache = new Cache({ rootPath: root, maxAge: 7 * 24 * 3600, logger });
+    await cache.cleanUp();
+    assert.ok(!fs.existsSync(stale), 'a stale temporary file is removed');
+    assert.ok(fs.existsSync(fresh), 'a temporary file still being written is kept');
+    assert.deepStrictEqual(logger.calls.filter((c) => c.level === 'warn'), []);
+  });
+
+  // Dates the directories below `root` (deepest first) as not modified recently.
+  function ageDirs (root, ...relDirs) {
+    const longAgo = (Date.now() / 1000) - Cache.RecentDirAge - 60;
+    for (const rel of relDirs.sort((a, b) => b.length - a.length)) fs.utimesSync(nodePath.join(root, rel), longAgo, longAgo);
+  }
+
+  it('[PVCU2] must remove the empty directories below the root, and only those', async function () {
+    const root = fs.mkdtempSync(nodePath.join(tmpDir, 'pvcu2-'));
+    fs.mkdirSync(nodePath.join(root, 'user-a', 'event-a'), { recursive: true });
+    fs.mkdirSync(nodePath.join(root, 'user-b', 'event-b'), { recursive: true });
+    fs.mkdirSync(nodePath.join(root, 'user-b', 'event-c'), { recursive: true });
+    const kept = nodePath.join(root, 'user-b', 'event-b', '256x256.jpg');
+    fs.writeFileSync(kept, 'x'); // no last-accessed attribute: kept
+    ageDirs(root, 'user-a', 'user-a/event-a', 'user-b', 'user-b/event-b', 'user-b/event-c');
+    const cache = new Cache({ rootPath: root, maxAge: 1, logger: recordingLogger() });
+    await cache.cleanUp();
+    assert.ok(fs.existsSync(root), 'the root is kept');
+    assert.ok(!fs.existsSync(nodePath.join(root, 'user-a')), 'an empty user folder is removed');
+    assert.ok(!fs.existsSync(nodePath.join(root, 'user-b', 'event-c')), 'an empty event folder is removed');
+    assert.ok(fs.existsSync(kept), 'a folder holding a file is kept');
+  });
+
+  it('[PVCU3] must keep an empty directory modified recently (a request may be about to write into it)', async function () {
+    const root = fs.mkdtempSync(nodePath.join(tmpDir, 'pvcu3-'));
+    fs.mkdirSync(nodePath.join(root, 'user-a', 'event-old'), { recursive: true });
+    ageDirs(root, 'user-a', 'user-a/event-old');
+    fs.mkdirSync(nodePath.join(root, 'user-a', 'event-new')); // just created
+    ageDirs(root, 'user-a'); // the parent's own age is what counts for it
+    const cache = new Cache({ rootPath: root, maxAge: 1, logger: recordingLogger() });
+    await cache.cleanUp();
+    assert.ok(!fs.existsSync(nodePath.join(root, 'user-a', 'event-old')), 'an old empty folder is removed');
+    assert.ok(fs.existsSync(nodePath.join(root, 'user-a', 'event-new')), 'a recent empty folder is kept');
+  });
+
+  it('[PVCU4] a request marks the event folder it uses as recent, so the clean-up keeps it until written', async function () {
+    const user = { id: 'pvcu4-user' };
+    const eventDir = nodePath.dirname(attachmentManagement.getPreviewPath(user, 'pvcu4-event', 0));
+    const previewsRoot = nodePath.dirname(nodePath.dirname(eventDir));
+    try {
+      fs.mkdirSync(eventDir, { recursive: true });
+      ageDirs(previewsRoot, 'pvcu4-user', 'pvcu4-user/pvcu4-event');
+      await attachmentManagement.ensurePreviewPath(user, 'pvcu4-event', 0);
+      const cache = new Cache({ rootPath: previewsRoot, maxAge: 7 * 24 * 3600, logger: recordingLogger() });
+      await cache.cleanUp();
+      assert.ok(fs.existsSync(eventDir), 'the folder a request is about to write into is kept');
+    } finally {
+      fs.rmSync(nodePath.dirname(eventDir), { recursive: true, force: true });
+    }
   });
 });
 

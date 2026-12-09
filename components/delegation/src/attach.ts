@@ -6,24 +6,26 @@
  */
 
 /**
- * Account-delegation plugin — attach-handshake orchestration.
+ * Account-delegation plugin: attach-handshake orchestration.
  *
  * The controlled account (B) requests attachment to a delegate (A); A accepts
  * or refuses. Cross-core within one platform is supported: the ONLY
- * no-prior-credential delivery is the invite (system endpoint, admin-key
- * gated); everything after it rides a plugin-minted, forge-protected marker
+ * no-prior-credential delivery is the invite (in-process on the same core,
+ * else the core-to-core system endpoint: a signed peer call or the admin
+ * key); everything after it rides a plugin-minted, forge-protected marker
  * access used as a bearer credential.
  *
- * Delivery design note (execution ruling): the spec sketches the post-invite
- * exchange as capability writes into a per-relationship "responses" stream that
- * a dispatch-style hook reacts to. That mechanism is incompatible with the
+ * Delivery design note: the post-invite exchange is not a capability write
+ * into a per-relationship "responses" stream reacted to by a dispatch-style
+ * hook. That mechanism is incompatible with the
  * blanket write-guard, which rejects EVERY write into `:_delegation:*`
  * (and every `delegation/*`-typed event) by ANY token, capability tokens
  * included. Rather than punch a hole in that guard, the post-invite exchange is
  * modelled as controlled-side METHOD calls authenticated by the marker access
- * (the same shape as the control access authorizes exactly one method): the
+ * (the same shape as the control access, which authorizes only its own
+ * controlled-side methods): the
  * bearer calls a method, the method authorizes on the forge-protected marker,
- * and it mutates state through the mall — never over the guarded routes. This
+ * and it mutates state through the mall, never over the guarded routes. This
  * keeps the write-guards fully intact. Activation is returned synchronously
  * from B to A (A holds the invite capability and calls B), so A learns the
  * control endpoint from the response; the notify channel is still provisioned
@@ -95,6 +97,14 @@ type CancelDeps = {
   self: Identity;
   resolveTarget: (username: string) => Promise<TargetResolution>;
   deliverInvite: (target: TargetResolution, payload: InvitePayload) => Promise<PeerResult>;
+} & RacedGrantsDeps;
+
+/** What removing the credentials of a relationship ended while pending needs (see sweepRacedGrants). */
+type RacedGrantsDeps = {
+  mall: MallLike;
+  /** End a session by its id (a delegate token IS its session id). Absent → only the access is deleted. */
+  destroySession?: (token: string) => Promise<void>;
+  logger?: { warn?: (msg: string, ctx?: Record<string, unknown>) => void };
 };
 
 type SystemInviteDeps = {
@@ -139,9 +149,10 @@ type InvitePayload = {
 // ============================================================ B-side: request
 
 /**
- * requestAttach — B asks to be controlled by delegate A. Atomic: on delivery
- * failure the anchor + capability are rolled back so the request is
- * absent-or-complete from B's view.
+ * requestAttach: B asks to be controlled by delegate A. On a delivery
+ * failure the anchor + capability are removed again, so the request is
+ * absent-or-complete from B's view (unless that removal itself fails: its
+ * error is thrown and the leftover expires or is cancelled).
  */
 async function requestAttach (deps: RequestAttachDeps, params: {
   bUserId: string;
@@ -184,7 +195,7 @@ async function requestAttach (deps: RequestAttachDeps, params: {
     }
   }
 
-  // Duplicate rejection — an existing invite OR active relationship to the same
+  // Duplicate rejection: an existing invite OR active relationship to the same
   // delegate blocks a second request. So does a stale one (its delegate
   // account is gone): one anchor per delegate name, and the stale one still
   // holds what the delegate granted, for the owner to review at detach.
@@ -221,8 +232,9 @@ async function requestAttach (deps: RequestAttachDeps, params: {
   if (typeof params.purpose === 'string' && params.purpose.length > 0) anchorContent.purpose = params.purpose;
   const anchor = await store.createAnchor(mall, params.bUserId, anchorContent, now);
 
-  // Invite capability — a bearer marker access A uses to reach back into B's
-  // controlled-side accept/refuse methods. Single relationship, TTL-bounded.
+  // Invite capability: a bearer marker access A uses to reach back into B's
+  // controlled-side accept / accept-complete / refuse methods. Single
+  // relationship, TTL-bounded.
   let capability;
   try {
     capability = await store.mintMarkerAccess(mall, params.bUserId, {
@@ -297,8 +309,9 @@ function mapInviteRefusal (delivered: PeerResult): DelegationError {
 // =========================================================== A-side: system in
 
 /**
- * handleSystemInvite — runs on A's core when B's core delivers (or cancels) an
- * invite. Admin-key gated at the transport; idempotent per relId.
+ * handleSystemInvite: runs on A's core when B's core delivers (or cancels) an
+ * invite. Called in-process on the same core, else through the core-to-core
+ * system endpoint (a signed peer call or the admin key); idempotent per relId.
  */
 async function handleSystemInvite (deps: SystemInviteDeps, payload: InvitePayload): Promise<{ ok: boolean }> {
   const { mall, now } = deps;
@@ -433,8 +446,13 @@ async function acceptAttach (deps: AcceptRefuseDeps, params: {
     if (peer.status >= 400 && peer.status < 500) {
       // 410: B withdrew it for good (expired, refused by its host, stale):
       // the mirror and the notify access minted above have nothing left to serve.
+      // 404 naming the relationship as unknown: B no longer holds it (cancelled
+      // or swept while the cancel did not reach A); removed the same way. Other
+      // 4xx (an auth refusal cannot be told apart from a transient one) keep it.
       // Best effort: a failed removal keeps the 410 answer (refuse removes it later).
-      if (peer.status === 410) await removeMirror(mall, params.aUserId, mirror);
+      if (peer.status === 410 || (peer.status === 404 && peerErrorId(peer.body) === DelegationErrorIds.NOT_FOUND)) {
+        await removeMirror(mall, params.aUserId, mirror);
+      }
       throw delegationError(DelegationErrorIds.INVITE_EXPIRED,
         'The delegation invite is no longer valid on the controlled account', 410, { peerStatus: peer.status });
     }
@@ -455,10 +473,10 @@ async function acceptAttach (deps: AcceptRefuseDeps, params: {
   });
 
   // Best-effort accept-complete: release the invite capability on B now that A's
-  // mirror commit has landed. Swallowed on failure — the capability's TTL bounds
+  // mirror commit has landed. Swallowed on failure: the capability's TTL bounds
   // any lingering, and B's detach sweep GCs it as a backstop. The invite
   // capability MUST survive B's activation commit (recovery via idempotent
-  // re-accept) — this call, not the activation, is what retires it.
+  // re-accept): this call, not the activation, is what retires it.
   try {
     await deps.callControlledSide(capabilityUrl, 'accept-complete', { relId: content.relId });
   } catch (_e) { /* capability TTL / detach sweep bound any lingering */ }
@@ -474,15 +492,16 @@ async function acceptAttach (deps: AcceptRefuseDeps, params: {
 // =================================================== B-side: accept response
 
 /**
- * handleAcceptResponse — runs on B's core, authenticated by the invite
- * capability. Mints the control access (if not already present), flips the
+ * handleAcceptResponse: runs on B's core, authenticated by the invite
+ * capability cross-core (same core, A's core calls it in-process with the
+ * relId of A's own mirror). Mints the control access (if not already present), flips the
  * anchor to active, and returns the control endpoint SYNCHRONOUSLY.
  *
  * At-most-once invariant: for a relId, at most one control access is
  * ever live; every successful accept returns the SAME controlApiEndpoint; the
  * anchor flips invite→active exactly once. Enforcement:
  *   - D2 control-access-first lookup (idempotency keyed on the control access,
- *     NOT anchor.status — the commit order is mint-then-flip, so a crash
+ *     NOT anchor.status: the commit order is mint-then-flip, so a crash
  *     between them leaves `invite` + a minted control that must be healed, not
  *     re-minted);
  *   - D2 duplicate-index catch + re-lookup on mint (concurrent-accept race);
@@ -492,7 +511,7 @@ async function acceptAttach (deps: AcceptRefuseDeps, params: {
  *     values (not the caller's) are stamped into the control marker;
  *   - D4 invite-capability TTL enforced on the fresh-accept path (the same-core
  *     dispatch never consults the auth layer, so it is checked here);
- *   - D1 the invite capability is NOT GC'd here — it degrades to an activation
+ *   - D1 the invite capability is NOT GC'd here: it degrades to an activation
  *     receipt so a lost cross-core response can be recovered by re-accept.
  */
 async function handleAcceptResponse (deps: ControlledSideDeps, params: {
@@ -508,7 +527,7 @@ async function handleAcceptResponse (deps: ControlledSideDeps, params: {
   }
   const content = anchor.content as AnchorContent;
 
-  // D3 — validate the caller-supplied delegate identity against the anchor. The
+  // D3: validate the caller-supplied delegate identity against the anchor. The
   // control marker feeds audit attribution + accessInfo, so it must never carry
   // a caller-chosen identity. Compare on username (case-insensitive); stamp the
   // anchor's own values below.
@@ -537,9 +556,9 @@ async function handleAcceptResponse (deps: ControlledSideDeps, params: {
     ? { delegate: { ...anchorDelegate, userId: claimedUserId } }
     : {};
 
-  // D2 — idempotency keyed on the control access. If one already exists (a
+  // D2: idempotency keyed on the control access. If one already exists (a
   // completed accept, or a crash between mint and anchor-flip), heal the anchor
-  // and return the EXISTING endpoint — never mint a second.
+  // and return the EXISTING endpoint, never mint a second.
   const existingControl = await store.findMarkerAccess(mall, params.bUserId, params.relId, C.CLIENTDATA_KIND.CONTROL);
   if (existingControl != null) {
     if (existingControl.apiEndpoint == null) {
@@ -558,9 +577,10 @@ async function handleAcceptResponse (deps: ControlledSideDeps, params: {
     return { controlApiEndpoint: existingControl.apiEndpoint, relId: params.relId, activatedAt };
   }
 
-  // D4 — fresh accept: the invite capability must exist AND be unexpired. Cross
+  // D4: fresh accept: the invite capability must exist AND be unexpired. Cross
   // core the auth layer enforces this; the same-core direct dispatch does not,
-  // and the anchor itself never expires, so check it explicitly here.
+  // and the anchor's own `expiresAt` is not read here (the capability carries
+  // the same expiry), so check it explicitly here.
   const capability = await store.findMarkerAccess(mall, params.bUserId, params.relId, C.CLIENTDATA_KIND.INVITE_CAPABILITY);
   if (capability == null) {
     throw delegationError(DelegationErrorIds.INVITE_EXPIRED, 'The delegation invite has expired', 410);
@@ -590,8 +610,14 @@ async function handleAcceptResponse (deps: ControlledSideDeps, params: {
     if (isDuplicateErr(err)) {
       const dup = await store.findMarkerAccess(mall, params.bUserId, params.relId, C.CLIENTDATA_KIND.CONTROL);
       if (dup?.apiEndpoint != null) {
-        const activatedAt = await healAnchorToActive(deps, params, anchor, dup.id, delegateIdPatch);
-        await askHost(deps, params, anchor, content, { controlId: dup.id, activated: true });
+        // Read again: the accept that minted it has likely flipped the anchor
+        // since the read above, and its activation (time, notify endpoint) is
+        // kept. The host is asked, and the activation undone on a failure,
+        // only when this call is the one that flips it.
+        const current = (await store.findAnchorByRelId(mall, params.bUserId, params.relId)) ?? anchor;
+        const healing = (current.content as AnchorContent).status !== C.STATUS.ACTIVE;
+        const activatedAt = await healAnchorToActive(deps, params, current, dup.id, delegateIdPatch);
+        if (healing) await askHost(deps, params, current, content, { controlId: dup.id, activated: true });
         return { controlApiEndpoint: dup.apiEndpoint, relId: params.relId, activatedAt };
       }
     }
@@ -602,7 +628,7 @@ async function handleAcceptResponse (deps: ControlledSideDeps, params: {
     throw delegationError(DelegationErrorIds.CREATION_FAILED, 'Could not provision the control access', 502);
   }
 
-  // D5 — flip the anchor; if the flip fails (e.g. cancelInvite deleted the
+  // D5: flip the anchor; if the flip fails (e.g. cancelInvite deleted the
   // anchor between the lookup and here), delete the just-minted control access
   // so no orphan credential is left (undeletable via the guarded generic APIs).
   const activatedAt = now();
@@ -625,7 +651,7 @@ async function handleAcceptResponse (deps: ControlledSideDeps, params: {
   // has not been handed out yet, so a refusal here gives nothing away.
   await askHost(deps, params, anchor, content, { controlId: control.id, activated: true });
 
-  // D1 — the invite capability is NOT GC'd here (recovery via re-accept). It is
+  // D1: the invite capability is NOT GC'd here (recovery via re-accept). It is
   // retired by A's best-effort acceptComplete, its own TTL, or the detach sweep.
   return { controlApiEndpoint: control.apiEndpoint, relId: params.relId, activatedAt };
 }
@@ -699,9 +725,11 @@ async function attempt (left: string[], what: string, step: () => Promise<unknow
 }
 
 /**
- * healAnchorToActive — idempotently bring the anchor to `active` around an
- * already-minted control access (interrupted commit recovery). Returns the
- * effective activatedAt. A no-op when the anchor is already fully active.
+ * healAnchorToActive: idempotently bring the anchor to `active` around an
+ * already-minted control access (interrupted commit recovery, or a concurrent
+ * accept that minted it first). Returns the effective activatedAt. A no-op
+ * when the anchor is already fully active, except for recording the
+ * delegate's account id learnt now (`delegateIdPatch`).
  */
 async function healAnchorToActive (deps: ControlledSideDeps, params: {
   bUserId: string;
@@ -726,8 +754,8 @@ async function healAnchorToActive (deps: ControlledSideDeps, params: {
 }
 
 /**
- * handleAcceptComplete — runs on B's core, authenticated by the invite
- * capability. GCs the invite capability now that A has committed its mirror.
+ * handleAcceptComplete: runs on B's core, authenticated by the invite
+ * capability cross-core (in-process on the same core). GCs the invite capability now that A has committed its mirror.
  * Idempotent: already gone → ok. This is the primary retirement of the
  * capability under the D1 recovery rule (TTL + detach sweep are backstops).
  */
@@ -780,8 +808,8 @@ async function handleRefuseResponse (deps: ControlledSideDeps, params: {
   const anchor = await store.findAnchorByRelId(mall, params.bUserId, params.relId);
   if (anchor == null) return { ok: true };
   const content = anchor.content as AnchorContent;
-  // Only a pending invite is refusable. An active relationship is untouched
-  // (its removal is a genuine-login detach, owned by a later phase).
+  // Only a pending invite is refusable. An active or stale relationship is
+  // untouched (its removal is a detach by the account's own login).
   if (content.status !== C.STATUS.INVITE) return { ok: true };
   const capability = await store.findMarkerAccess(mall, params.bUserId, params.relId, C.CLIENTDATA_KIND.INVITE_CAPABILITY);
   if (capability != null) await store.deleteAccessById(mall, params.bUserId, capability.id);
@@ -792,9 +820,43 @@ async function handleRefuseResponse (deps: ControlledSideDeps, params: {
 // ========================================================= B-side: cancel
 
 /**
- * cancelInvite — B withdraws its own pending request. Invite-status only;
- * removing an ACTIVE relationship is a genuine-login detach (owned by a later
- * phase) and is refused here.
+ * The credentials of a relationship ended while its anchor was read as
+ * pending (cancel, or the owner's detach of a pending invite). An accept and
+ * a token issue running at the same time may have minted, after that read,
+ * the control access, the delegate token and accesses granted with it: with
+ * the anchor gone nothing would list or end them, and the delegate token is
+ * owner-level. Removed here, the delegate token first (its session ended
+ * before its access, as the active teardown does), then what it granted, then
+ * the control access. Run AFTER the anchor delete: an accept or a token issue
+ * that writes later finds no anchor and removes its own.
+ */
+async function sweepRacedGrants (deps: RacedGrantsDeps, bUserId: string, relId: string): Promise<void> {
+  const { mall } = deps;
+  for (const pat of await store.findMarkerAccesses(mall, bUserId, relId, C.CLIENTDATA_KIND.DELEGATE_PAT)) {
+    if (typeof pat.token === 'string' && pat.token !== '' && deps.destroySession != null) {
+      try {
+        await deps.destroySession(pat.token);
+      } catch (err) {
+        // The session id is the token: never in the log, even quoted by the error.
+        deps.logger?.warn?.('delegation: the delegate token session could not be ended at cancel', {
+          relId, error: String((err as Error)?.message || err).split(pat.token).join('<token>'),
+        });
+      }
+    }
+    await store.deleteAccessById(mall, bUserId, pat.id);
+  }
+  for (const kind of [C.CLIENTDATA_KIND.DELEGATED_CHILD, C.CLIENTDATA_KIND.CONTROL]) {
+    for (const access of await store.findMarkerAccesses(mall, bUserId, relId, kind)) {
+      await store.deleteAccessById(mall, bUserId, access.id);
+    }
+  }
+}
+
+/**
+ * cancelInvite: B withdraws its own pending request (the client method is
+ * gated on a genuine login; the account-transfer flow also calls it on the
+ * owner's behalf). Invite-status only; removing an ACTIVE or stale
+ * relationship is a detach (detach.ts) and is refused here (409).
  */
 async function cancelInvite (deps: CancelDeps, params: {
   bUserId: string;
@@ -809,12 +871,15 @@ async function cancelInvite (deps: CancelDeps, params: {
   const content = anchor.content as AnchorContent;
   if (content.status !== C.STATUS.INVITE) {
     throw delegationError(DelegationErrorIds.NOT_ACTIVE,
-      'This relationship is active; removing it requires a direct account login', 409);
+      content.status === C.STATUS.STALE
+        ? 'This relationship is no longer pending (its delegate account is gone); removing it requires a direct account login'
+        : 'This relationship is active; removing it requires a direct account login', 409);
   }
 
   const capability = await store.findMarkerAccess(mall, params.bUserId, content.relId, C.CLIENTDATA_KIND.INVITE_CAPABILITY);
   if (capability != null) await store.deleteAccessById(mall, params.bUserId, capability.id);
   await store.deleteAnchor(mall, params.bUserId, anchor);
+  await sweepRacedGrants(deps, params.bUserId, content.relId);
 
   // Tell A's core to drop the mirror (best-effort).
   try {
@@ -827,7 +892,7 @@ async function cancelInvite (deps: CancelDeps, params: {
         delegateUsername: params.delegateUsername,
       });
     }
-  } catch (_e) { /* mirror lingers until lazy reconciliation */ }
+  } catch (_e) { /* the mirror lingers until it expires and is swept, or the delegate refuses it */ }
 
   return {};
 }
@@ -912,6 +977,12 @@ async function listControlled (mall: MallLike, aUserId: string, now: number = Ma
  * may have minted. Best effort: a failed removal leaves it for refuse or the
  * next sweep.
  */
+/** The error id of a peer answer: `{ id }` (same core) or `{ error: { id } }` (an API error body). */
+function peerErrorId (body: unknown): unknown {
+  const b = body as { id?: unknown; error?: { id?: unknown } } | null | undefined;
+  return b?.id ?? b?.error?.id;
+}
+
 async function removeMirror (mall: MallLike, aUserId: string, mirror: store.EventLike): Promise<void> {
   try {
     await dropNotifyAccess(mall, aUserId, String(mirror.content?.relId));
@@ -943,6 +1014,7 @@ export {
   refuseAttach,
   handleRefuseResponse,
   cancelInvite,
+  sweepRacedGrants,
   listDelegates,
   listControlled,
   originOf,

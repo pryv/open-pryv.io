@@ -23,7 +23,7 @@
  *     a live record (a probable reuse, which mints nothing; should it need a
  *     new child after all, the handler takes the token then). A spent budget
  *     is a 429 with `Retry-After`. Left on `context.cmc` for the dispatch
- *     middleware: the lock key (`memberMintLock`, released once the mint
+ *     middleware: the lock's token (`memberMintLock`, released once the mint
  *     settled), the mint reservation (`memberMintReservation`, given back
  *     unless a child was minted) and what the gate resolved
  *     (`memberMintTarget`, so the handler does not resolve it again).
@@ -112,7 +112,8 @@ function createMemberAccessGateHook (deps: GateHookDeps): Middleware {
     }
     const relationshipAccessId = gate.target.relationshipAccess.id;
     const key = MemberMintRegistry.keyOf(access.id, relationshipAccessId);
-    if (!deps.registry.acquire(key)) {
+    const lock = deps.registry.acquire(key);
+    if (lock == null) {
       return next(deps.errors.invalidOperation(
         'A member access for this patient is being minted; ask again shortly',
         { id: CmcErrorIds.MEMBER_ACCESS_IN_FLIGHT }
@@ -123,15 +124,15 @@ function createMemberAccessGateHook (deps: GateHookDeps): Middleware {
       const mint = await deps.registry.reserve('mint', access.id);
       reservation = mint.ok ? { membershipAccessId: access.id, held: true, via: mint.via } : { membershipAccessId: access.id, held: false };
       if (!mint.ok && !(await hasLiveRecord(userId, access.id, relationshipAccessId))) {
-        deps.registry.release(key);
+        deps.registry.release(lock);
         return next(rateLimited(mint.retryAfterSeconds, 'new member accesses'));
       }
     } catch (err: unknown) {
-      deps.registry.release(key);
+      deps.registry.release(lock);
       return next(err);
     }
     context.cmc = context.cmc ?? {};
-    context.cmc.memberMintLock = key;
+    context.cmc.memberMintLock = lock;
     context.cmc.memberMintReservation = reservation;
     context.cmc.memberMintTarget = gate.target;
     next();

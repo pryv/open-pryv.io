@@ -21,7 +21,8 @@
  *
  * Two layers judge a trigger. `resolveMintTarget` is the authorisation gate
  * (run at write time by `memberAccessHooks.createMemberAccessGateHook`, so a
- * refused ask is an API error, and again here before anything is minted):
+ * refused ask is an API error, and again here only when no write-time result
+ * for the writing membership is handed over):
  *   1. the writer is a membership access (`role: 'member'`); personal and
  *      delegate tokens are refused too, a member identity comes from the
  *      membership;
@@ -43,14 +44,15 @@
  * what it resolved to the handler, which then does not resolve it again.
  *
  * The mint itself (`handleMemberAccess`), through the grant endpoint, under
- * one timeout overall for all its peer calls (two in the common case: the
- * read by id and the create; a stale child, the name-only retry and the
- * duplicate-name path below each add one or two lists, deletes or creates,
- * all under the same deadline):
+ * one timeout overall for all its peer calls (one in the common case: the
+ * create for a first ask, the read by id for a reuse; a stale child, the
+ * name-only retry and the duplicate-name path below each add one or two
+ * reads, lists, deletes or creates, all under the same deadline):
  *   - idempotency keyed by the ledger record of (membership, relationship),
  *     never by name: the recorded child is read BY ID through the grant;
- *     live with the permissions asked and not about to expire, it is reused
- *     and its token re-read; otherwise it is deleted and a new one minted;
+ *     live with the permissions asked, not about to expire and not outliving
+ *     the membership, it is reused and its token re-read; otherwise it is
+ *     deleted and a new one minted;
  *     gone (deleted by the patient, or expired), a new one is minted;
  *   - the record names the grant that made its child (`grantKey`). A child
  *     of a former grant of the relationship (the patient accepted again
@@ -77,10 +79,11 @@
  *
  * The success payload travels on the dispatch result only; the stored
  * trigger gets `memberAccess` without the token, `member` and
- * `relationshipAccessId`. A failure detail is at most `{ peerErrorId,
- * httpStatus, retryAfterMs }` (the last for a 408 / 429 that sent a
- * Retry-After): no peer body is ever persisted on a stream every member can
- * read. The mint is never retried from the queue (a token minted on a retry
+ * `relationshipAccessId`. A peer failure detail is at most `{ peerErrorId,
+ * httpStatus, retryAfterMs }` (the last for a 408 / 429, or a 5xx, that sent
+ * a Retry-After), or `{ reason: 'refused', kind, host }` for a destination
+ * this core may not call: no peer body is ever persisted on a stream every
+ * member can read. The mint is never retried from the queue (a token minted on a retry
  * would reach nobody): the handler refuses to run with a retry context.
  */
 
@@ -195,7 +198,7 @@ function triggerScopeOf (streamIds: unknown): string | null {
 /**
  * The gate (steps 1 to 4 above). `membershipAccess` is the stored access
  * that wrote the trigger (the hook reads it off the request, the handler
- * off storage by the trigger's `createdBy`).
+ * off storage by the writing access's id, else the trigger's `createdBy`).
  */
 async function resolveMintTarget (params: {
   userId: string;
@@ -572,7 +575,7 @@ async function handleMemberAccess (params: {
       return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_PEER_UNREACHABLE, detail: { reason: 'refused', kind: r.kind, host: r.host } };
     }
     // Unreachable: the status when there was one, and the Retry-After of a
-    // 408 / 429, nothing else (no body, no message: the detail lands on a
+    // 408 / 429 or a 5xx, nothing else (no body, no message: the detail lands on a
     // stream every member can read).
     const retryAfterMs = outbound.retryAfterOf(r);
     return {

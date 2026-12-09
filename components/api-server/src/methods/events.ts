@@ -1271,6 +1271,8 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     checkEventSizesForUpdate,
     checkEventQuotasForUpdate,
     delegationEventsUpdateGuardHook,
+    // a type changed into one a delegation-derived token may not create
+    delegationDelegatedGrantGuardHook,
     // an accept keeps its server-stamped `approvedBy` across content updates
     cmcAcceptPreserveHook,
     // judges the merged event, so an update that keeps or sets a gated type is refused

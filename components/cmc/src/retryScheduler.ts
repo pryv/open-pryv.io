@@ -9,7 +9,7 @@ import type { CmcLogger } from './_types.ts';
 const require = createRequire(import.meta.url);
 
 /**
- * CMC plugin — retry-loop scheduler.
+ * CMC plugin: retry-loop scheduler.
  *
  * A small wrapper that drives `retryQueue.runRetryLoop` per user on an
  * interval. The operator provides a `userIdsProvider` callback that
@@ -22,12 +22,13 @@ const require = createRequire(import.meta.url);
  *     await `runRetryLoop({ userId, deps })`.
  *   - Errors per-user are caught and logged; one user's failure
  *     doesn't poison the rest of the tick.
- *   - Ticks don't overlap — if the previous tick is still running
- *     when the timer fires, the new tick is skipped (logged via
- *     `info` if available).
+ *   - Ticks don't overlap: the timer arms the next tick only once the
+ *     previous one finished, and a `tick()` called while another runs
+ *     is skipped (logged via `info` if available): it waits for the
+ *     running one and returns empty stats.
  *   - `stop()` clears the timer and waits for the in-flight tick.
  *
- * The scheduler does NOT enumerate users itself — that's deliberately
+ * The scheduler does NOT enumerate users itself: that's deliberately
  * operator-provided so deployments can scope (per-shard, per-worker,
  * recent-activity-only) however they want.
  */
@@ -38,7 +39,7 @@ type RunRetryLoopFn = typeof import('./retryQueue.ts').runRetryLoop;
 
 type SchedulerDeps = {
   // Forwarded into runRetryLoop. Same shape as RetryDeps in retryQueue.ts
-  // — must include mall, dispatch, dispatchDeps, etc.
+  // (must include mall, dispatch, dispatchDeps, etc.).
   retryDeps: Record<string, unknown>;
   // Returns the list of userIds to process on each tick. Operator-defined.
   userIdsProvider: () => Promise<string[]> | string[];
@@ -101,7 +102,7 @@ class RetryScheduler {
     if (this.inFlight != null) {
       this.skipped += 1;
       this.deps.logger?.info?.('cmc/retryScheduler: tick skipped — previous still in-flight');
-      // Wait for the in-flight one, then return empty stats — caller can
+      // Wait for the in-flight one, then return empty stats; caller can
       // re-run if needed.
       await this.inFlight.catch(() => {});
       return { users: 0, succeeded: 0, rescheduled: 0, failedPermanent: 0, errors: 0 };

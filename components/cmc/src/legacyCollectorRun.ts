@@ -19,8 +19,9 @@ import type { FoundCredential, EndpointConfig, Taken } from './legacyCollectorSc
  * plan their rewrite with the tokens of the records known (a token found in a
  * record is removed from the copies too); resolve what the tokens name; write
  * the report entries and print the account's lines; then, unless it is a dry
- * run, rewrite the event rows found, then the access rows (their `clientData`
- * entries follow those writes and say what was rewritten). Once a token is
+ * run, rewrite the access rows (their `clientData` entries follow those writes
+ * and say what was rewritten), then the event rows found: a run stopped in
+ * between still finds the records' tokens next time. Once a token is
  * removed nothing tells any more which access it names, so a row is rewritten
  * only while its tokens are ones this account already reported, as many as
  * were reported for that row: a row that changed meanwhile is left for the
@@ -68,7 +69,7 @@ type Deps = {
   print: (line: string) => void;
   /** Report entries, durable when it returns. */
   report?: (entries: Array<Record<string, unknown>>) => void;
-  /** True once the run must stop (a signal): checked before each account and each write. */
+  /** True once the run must stop (a signal): checked before each account, each page read and each write. */
   shouldStop?: () => boolean;
   /** Test hook: the finder. */
   take?: (type: unknown, content: unknown) => Taken;
@@ -132,8 +133,9 @@ function describeError (error: unknown): string {
 const ACCOUNT_NAME = /^[a-z0-9][a-z0-9-]{0,59}$/i;
 
 /**
- * @returns whether it went to its end; the error that stopped it otherwise.
- *   The totals and the account reached are printed in both cases.
+ * @returns whether it went to its end, the totals, and the error that stopped
+ *   it, if any. The totals are printed in both cases, and the account reached
+ *   when it stopped (the report's `end` entry names it in both cases).
  */
 async function runLegacyCollectorScrub (deps: Deps, params: Params): Promise<{ complete: boolean, totals: Totals, error?: Error }> {
   const totals: Totals = { seen: 0, rewritten: 0, versions: 0, accessHeads: 0, accessVersions: 0, cuts: 0, clean: 0, left: 0, changed: 0, refused: 0, notUnderstood: 0, unverified: 0, unreadable: 0, usersDone: 0 };

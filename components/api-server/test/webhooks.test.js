@@ -1408,7 +1408,7 @@ describe('[WH01] webhooks', () => {
     });
   });
 
-  describe('[WHSI] signed webhook calls', () => {
+  describe('[WHSC] signed webhook calls', () => {
     const http = require('node:http');
     const { createHmac } = require('node:crypto');
     const { pubsub } = require('messages');

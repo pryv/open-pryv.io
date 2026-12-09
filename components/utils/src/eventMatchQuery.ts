@@ -105,7 +105,8 @@ function resolveJsonPath (root: unknown, path: string[] | null): unknown {
 }
 
 /**
- * Reference matcher — defines the matching semantics (strict JSON types).
+ * Reference matcher: defines the matching semantics (strict JSON types).
+ * Every condition must hold (AND).
  * `fields` are the event's raw `content` / `clientData` values
  * (`undefined` when the event has none).
  */
@@ -176,7 +177,7 @@ function matchesGroup (sids: Set<string>, group: StreamGroup): boolean {
  * The composed predicate: does this in-memory event satisfy the standing
  * `events.get`-shaped filter (streams + types + content/clientData)? All
  * present dimensions must hold (AND). Empty/absent dimensions are skipped.
- * Time window, `state` and `modifiedSince` are NOT evaluated here — they are
+ * Time window, `state` and `modifiedSince` are NOT evaluated here: they are
  * not part of a standing filter and are the caller's responsibility.
  */
 function eventMatchesQuery (event: EventToMatch, query: EventMatchQuery): boolean {

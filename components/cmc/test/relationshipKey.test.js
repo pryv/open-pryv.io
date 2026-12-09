@@ -152,6 +152,14 @@ describe('[CMCRK] cmc/relationshipKey', () => {
         'a');
     });
 
+    it('[RKLC1] compares user names lower-cased: a stamped `Alice` is selected by the slug-parsed `alice`, and the other way round', () => {
+      const accesses = [access('a', { scopeStreamId: SCOPE_A, counterparty: { username: 'Alice', host: 'pryv.me' } })];
+      assert.equal(selectRelationshipAccess({ accesses, counterparty: PEER, scopeStreamId: SCOPE_A })?.id, 'a');
+      const lower = [access('b', { scopeStreamId: SCOPE_A })];
+      assert.equal(selectRelationshipAccess({ accesses: lower, counterparty: { ...PEER, username: 'ALICE' }, scopeStreamId: SCOPE_A })?.id, 'b');
+      assert.equal(selectRelationshipAccess({ accesses, counterparty: { ...PEER, username: 'alicia' }, scopeStreamId: SCOPE_A }), null);
+    });
+
     it('[RK11] legacy tier: a scope-less grant still resolves (old deployments)', () => {
       const accesses = [access('legacy', { appCode: 'my-app' })];
       assert.equal(

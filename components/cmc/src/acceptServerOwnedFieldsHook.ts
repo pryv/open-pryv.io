@@ -115,7 +115,11 @@ function createAcceptStampingHook (deps: { lineageOf: LineageOf }): Middleware {
  * the event's content with every server-owned field taken from the stored
  * one (absent there, absent here). Server-owned: `CMC_SERVER_OWNED_FIELDS` on
  * every CMC event type, plus `ACCEPT_SERVER_OWNED_FIELDS` and
- * `ACCEPT_UPDATE_PRESERVED_FIELDS` (the resolved `features`) on an accept. The
+ * `ACCEPT_UPDATE_PRESERVED_FIELDS` (the resolved `features`) on an accept,
+ * `MEMBER_ACCESS_SERVER_OWNED_FIELDS` on a member-access trigger,
+ * `CHAT_SERVER_OWNED_FIELDS` on a chat message and
+ * `SCOPE_UPDATE_SERVER_OWNED_FIELDS` on a scope update. A member-revoke
+ * record and a relationship record keep their stored content whole. The
  * event's content as is for any other type or a non-object content.
  * Pure: the api-server calls it again on the row as stored at write time.
  */

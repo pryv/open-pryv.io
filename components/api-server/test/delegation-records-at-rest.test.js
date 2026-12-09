@@ -90,7 +90,7 @@ describe('[PCDR] delegation records: credentials sealed at rest (in-process inte
     assert.ok(!text.includes('sealed:'), what + ' returns a sealed value: ' + text);
   }
 
-  it('[PCDR1] [PCDR8] invite then accept: the stored records hold sealed credentials only, the invite capability gone from the head; a token is obtained', async function () {
+  it('[PCDRA] invite then accept: the stored records hold sealed credentials only, the invite capability gone from the head; a token is obtained', async function () {
     assert.ok(sealed(inviteMirror.content.capabilityUrl), 'invite: ' + JSON.stringify(inviteMirror.content));
     holdsNoCredential('invite mirror', inviteMirror);
     const [anchor] = await stored(bob.id, delegation.ET_ANCHOR);
@@ -105,7 +105,7 @@ describe('[PCDR] delegation records: credentials sealed at rest (in-process inte
     assert.strictEqual(tok.status, 200, JSON.stringify(tok.body));
   });
 
-  it('[PCDR1] account creation by a delegate: the anchor and the mirror hold sealed credentials only', async function () {
+  it('[PCDRB] account creation by a delegate: the anchor and the mirror hold sealed credentials only', async function () {
     const res = await coreRequest.post(alice.delegationsPath + '/controlled').set('Authorization', alice.token).send({ username: kidUsername });
     assert.strictEqual(res.status, 201, JSON.stringify(res.body));
     const kidId = await usersRepository.getUserIdForUsername(kidUsername);
@@ -129,7 +129,7 @@ describe('[PCDR] delegation records: credentials sealed at rest (in-process inte
     noField('streams.get', (await coreRequest.get(alice.streamsPath).set('Authorization', alice.token).query({ state: 'all' })).body);
   });
 
-  it('[PCDR2] a record of an earlier release (clear): its first read seals it in place, modified unchanged, integrity verifies; a second read writes nothing', async function () {
+  it('[PCDRC] a record of an earlier release (clear): its first read seals it in place, modified unchanged, integrity verifies; a second read writes nothing', async function () {
     const [mirror] = await stored(alice.id, delegation.ET_MIRROR).then((l) => l.filter((m) => m.content.controlled?.username === bob.username));
     const clear = (await delegation.store.findMirrorByRelId(mall, alice.id, mirror.content.relId)).content.controlApiEndpoint;
     assert.ok(CREDENTIAL_URL.test(clear), 'premise: the opened value');
@@ -211,7 +211,7 @@ describe('[PCDR] delegation records: credentials sealed at rest (in-process inte
     assert.strictEqual(tok.status, 200, 'the restored record opens: ' + JSON.stringify(tok.body));
   });
 
-  it('[PCDR3] a tampered credential: getToken answers "not active", a detach completes without notice, nothing throws', async function () {
+  it('[PCDRD] a tampered credential: getToken answers "not active", a detach completes without notice, nothing throws', async function () {
     const mirror = (await stored(alice.id, delegation.ET_MIRROR)).find((m) => m.content.controlled?.username === bob.username);
     const tamper = (v) => v.slice(0, -6) + (v.slice(-6, -5) === 'A' ? 'B' : 'A') + v.slice(-5);
     const goodControl = mirror.content.controlApiEndpoint;

@@ -8,35 +8,38 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
 /**
- * CMC plugin — accept / refuse orchestration primitives.
+ * CMC plugin: accept / refuse orchestration primitives.
  *
  * When an app writes `consent/accept-cmc` to its scope stream on the recipient's
  * platform, the plugin needs to:
  *
  *   1. Open the capability connection (URL is in the trigger's content).
- *   2. Read the offer event via `events.get(:_cmc:_internal:offer)`.
+ *   2. Read the offer event (`events.get` filtered on `consent/request-cmc`;
+ *      the capability token reads only its own offer stream).
  *   3. Create the local data-grant access on the recipient's account with
- *      permissions from the offer + clientData.cmc.role='counterparty'.
+ *      permissions from the offer + clientData.cmc.role='counterparty'
+ *      (`member` for a membership).
  *   4. Deliver `consent/accept-cmc` to the requester's responses stream via
  *      the capability connection, carrying the data-grant's apiEndpoint.
- *   5. Receive back-channel apiEndpoint from the requester (via offer-stream
- *      follow-up event OR events.create response).
- *   6. Store the back-channel apiEndpoint on the local data-grant access.
+ *   5. Receive the back-channel apiEndpoint from the requester: a
+ *      `consent/back-channel-cmc` event it posts to this account's
+ *      `:_cmc:inbox` through the data grant (handleIncomingBackChannel stores
+ *      it on the data-grant access).
  *
- * This module exposes those steps as separate, unit-testable functions.
- * The full orchestration loop wires them together with retry + status
- * updates (deferred to a higher-level dispatch loop).
+ * This module exposes the offer read, the payload build and the deliveries
+ * as separate, unit-testable functions; handleAccept.ts wires them together
+ * and the dispatch loop applies retry + status updates.
  *
  * Refuse is the same shape minus the data-grant creation: just deliver
  * the refusal via the capability connection.
  *
- * outbound HTTP via outbound.ts; mall calls via the standard storage path.
+ * outbound HTTP via outbound.ts.
  */
 
 const C = require('./constants.ts');
 const outbound = require('./outbound.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
-// Permission-lexicon single point (pure module — covers the FULL
+// Permission-lexicon single point (pure module, covering the FULL
 // accesses.create grammar: stream AND feature permissions).
 const permissionSet = require('business/src/accesses/permissionSet.ts');
 
@@ -72,7 +75,7 @@ type FetchInit = {
   headers?: Record<string, string>;
   body?: unknown;
   signal?: AbortSignal | null;
-  /** A capability URL must resolve directly — never follow redirects
+  /** A capability URL must resolve directly: never follow redirects
    * (a 3xx to an attacker-chosen host would turn the trusted outbound
    * fetch into an SSRF/open-redirect primitive). */
   redirect?: 'error' | 'follow' | 'manual';
@@ -96,12 +99,12 @@ type ApiError = Error & { status?: number; body?: unknown; id?: string };
  * Read the offer event through a capability connection.
  *
  * The capability URL has format `https://<token>@<host>/`. We GET
- * `events?streamIds=:_cmc:_internal:offer` — the access has `read` on
- * one specific child stream under that parent, so recursive expand
- * resolves to the single accessible offer event.
+ * `events?types[]=consent/request-cmc` without a streams filter: the access
+ * has `read` on one specific offer stream (`:_cmc:_internal:offer:<capId>`)
+ * only, so the answer holds the single accessible offer event.
  *
- * Returns the single offer event, or throws if the read fails or returns
- * 0 / >1 events.
+ * Returns the single offer event, or throws if the read fails, times out,
+ * answers a body over MAX_OFFER_BODY_BYTES, or returns 0 / >1 events.
  */
 async function readOfferViaCapability (params: {
   capabilityUrl: string;
@@ -112,7 +115,7 @@ async function readOfferViaCapability (params: {
   // Capability access has `read` on a single per-capability stream
   // (:_cmc:_internal:offer:<capId>) but the accepter doesn't know
   // <capId> from the capabilityUrl alone. Query events.get without a
-  // streams filter — the access's permissions limit the response to
+  // streams filter: the access's permissions limit the response to
   // the one event that lives on the only stream this token can read.
   // types filter narrows to consent/request-cmc in case the offer stream
   // ever holds more than one event in future revisions.
@@ -185,7 +188,7 @@ async function readOfferViaCapability (params: {
  * Permissions offered by the request, derived from the offer event's
  * content.request.permissions. Validated against the full
  * accesses.create permission lexicon (stream AND feature permissions,
- * e.g. selfRevoke). Returned in CONSENT form — the `mandatory`
+ * e.g. selfRevoke). Returned in CONSENT form: the `mandatory`
  * annotation is preserved for grant validation and consent display;
  * strip it (permissionSet.stripConsentAnnotations) before minting.
  */
@@ -205,7 +208,7 @@ function permissionsFromOffer (offerEvent: OfferEvent): PermissionLike[] {
   }
 }
 
-/** The offer's user-choice flag — default FALSE (all-or-nothing). */
+/** The offer's user-choice flag, default FALSE (all-or-nothing). */
 function allowsUserChoice (offerEvent: OfferEvent): boolean {
   return (offerEvent?.content?.request as { allowUserChoice?: unknown } | undefined)?.allowUserChoice === true;
 }
@@ -215,7 +218,7 @@ function allowsUserChoice (offerEvent: OfferEvent): boolean {
  * Default `shared` (a plain, non-delegable grant). `app` opts the grant into
  * account-management capability so the approved requester can `accesses.create`
  * subset-scoped, individually-named sub-accesses from it (least-privilege
- * re-delegation with per-actor audit attribution — open-pryv.io#107). Any other
+ * re-delegation with per-actor audit attribution, open-pryv.io#107). Any other
  * value is rejected. A `shared` grant cannot call `accesses.*`; an `app` grant
  * can create/manage `shared` sub-accesses within its own permissions.
  */
@@ -233,16 +236,18 @@ function accessTypeFromOffer (offerEvent: OfferEvent): 'shared' | 'app' {
 
 /**
  * Build the access-create payload for the recipient's local data-grant.
- * The access has read/contribute/etc. on the offer's permissions PLUS
+ * The access has the offer's permissions (or the granted subset) PLUS
+ * `extraPermissions`: in handleAccept, create-only on `:_cmc:inbox` and
  * contribute on the anchor chat + collector streams (so the requester
- * can POST chat / system messages to us via this same apiEndpoint —
- * the data-grant is also the messaging channel from the requester's side).
- * Carries the counterparty identity in clientData.cmc.role='counterparty'.
+ * can POST chat / system messages to us via this same apiEndpoint: the
+ * data-grant is also the messaging channel from the requester's side).
+ * Carries the counterparty identity in clientData.cmc, with
+ * role='counterparty' (`member` for a membership).
  *
- * `extraPermissions` (e.g. our anchor streams) are appended to the base
- * permissions — caller is responsible for ensuring the streams exist
- * (handleAccept provisions them before calling accesses.create when it
- * has the scope; if not, the callers fall back to lazy creation).
+ * `extraPermissions` are appended to the base permissions; the caller is
+ * responsible for ensuring the streams exist (handleAccept provisions the
+ * anchors before calling accesses.create, and leaves their permissions out
+ * when it has no scope or the provisioning failed).
  */
 function buildDataGrantPayload (params: {
   offerEvent: OfferEvent;
@@ -252,8 +257,10 @@ function buildDataGrantPayload (params: {
   extraPermissions?: PermissionLike[];
   // Consent downgrade: grant only this subset of the offer's
   // permissions (full lexicon, exact-entry identity). Must be a
-  // non-empty ⊆ of the offer's set — throws
-  // `cmc-granted-permissions-not-subset` otherwise.
+  // non-empty ⊆ of the offer's set, else throws
+  // `cmc-granted-permissions-not-subset`; a narrower set than the offer
+  // without `allowUserChoice` (outside a membership), or one leaving out a
+  // mandatory entry, throws the matching user-choice / mandatory error id.
   grantedPermissions?: PermissionLike[];
   // The id of the local `consent/accept-cmc` event that triggered this
   // data-grant. Stamped on `clientData.cmc.acceptEventId` so client
@@ -362,8 +369,8 @@ function buildDataGrantPayload (params: {
           : counterparty,
         offerEventId: offerEvent.id,
         acceptEventId: acceptEventId ?? null,
-        // The back-channel apiEndpoint is added by the orchestration loop
-        // after the requester's plugin returns it.
+        // The back-channel apiEndpoint is stamped by handleIncomingBackChannel
+        // when the requester's plugin delivers it.
         backChannelApiEndpoint: null,
         features: features ?? null,
       },
@@ -422,9 +429,8 @@ async function deliverAcceptViaCapability (params: {
   // origin streamId (from offer.originStreamId), and
   // the offer-event id back so the requester's handleIncomingAccept
   // can mint the back-channel access exactly scoped to the original
-  // app + per-request sub-path. Without these the back-channel falls
-  // back to bare :_cmc:apps:<app-code> and chat / system handlers
-  // that target per-request streams can't resolve it.
+  // app + per-request sub-path. The requester prefers the scope of its own
+  // copy of the offer; these are its fallback when that copy carries none.
   requesterAppCode?: string;
   requesterOriginStreamId?: string;
   // The accepter's accept trigger id (delivered as `acceptEventId`).
@@ -437,7 +443,7 @@ async function deliverAcceptViaCapability (params: {
   deps: CapabilityDeps;
 }): Promise<{ ok: boolean; response: unknown }> {
   // The capability access has create-only on the per-capability
-  // responses stream — :_cmc:_internal:responses:<capId>, not the
+  // responses stream (:_cmc:_internal:responses:<capId>), not the
   // parent. Build the leaf id from capabilityId (carried in the
   // offer event's content).
   const responsesStreamId = C.responsesStreamIdFor(params.capabilityId);
@@ -491,7 +497,7 @@ async function deliverRefuseViaCapability (params: {
       type: C.ET_REFUSE,
       content: {
         from: params.counterparty,
-        // See deliverAcceptViaCapability above — same rationale for
+        // See deliverAcceptViaCapability above: same rationale for
         // stamping capabilityId so the requester-side handler can
         // find the invite the refusal answers.
         capabilityId: params.capabilityId,
@@ -509,10 +515,10 @@ async function deliverRefuseViaCapability (params: {
 }
 
 /**
- * Read a response body as text with a hard byte ceiling. Prefers a
- * streaming reader (real fetch) so an oversize body is aborted mid-read
- * and never fully buffered; falls back to a `content-length` short-
- * circuit and finally to `text()`/`json()` for fakes without a stream.
+ * Read a response body as text with a hard byte ceiling. A declared
+ * `content-length` over the ceiling is refused first; then a streaming
+ * reader (real fetch) is preferred, so an oversize body is aborted mid-read
+ * and never fully buffered; fakes without a stream fall back to `text()`.
  *
  * Returns the body text, or `null` when the response exposes no readable
  * text interface (the caller then falls back to `res.json()`). Throws an

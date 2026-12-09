@@ -92,8 +92,10 @@ class PubSub extends EventEmitter {
   }
 
   /**
-   * Add-on to EventEmmitter that returns a function to be called to
-   * @returns function
+   * `on`, returning a function that removes this listener and, in key mode,
+   * ends the key's transport subscription when it was its last listener. A
+   * listener removed with `off` directly keeps the subscription counted.
+   * @returns the remover
    */
   onAndGetRemovable (eventName: string, listener: (...args: unknown[]) => void) {
     this.on(eventName, listener);
@@ -190,7 +192,7 @@ class PubSubFactory {
   get notifications () {
     if (this._notifications == null) {
       this._notifications = new PubSub('notifications', { transport: CONSTANTS.TRANSPORT_MODE_KEY, forwardToTests: true });
-      this._notifications.setMaxListeners(100); // Number of max socket.io or webhooks connections
+      this._notifications.setMaxListeners(100); // per username (socket.io connections + webhooks of one account): a leak warning past it, not a cap
     }
     return this._notifications;
   }
@@ -227,7 +229,8 @@ class PubSubFactory {
     transport!.setTestDeliverHook(deliverHook);
   }
 
-  // Broker connection lost / restored (messages in between are lost).
+  // Broker connection lost / restored, or broker not answering / answering
+  // again: messages other processes published in between are lost.
   onTransportStateChange (listener: (state: 'disconnected' | 'reconnected') => void): () => void {
     initTransport();
     return transport!.onConnectionStateChange(listener);

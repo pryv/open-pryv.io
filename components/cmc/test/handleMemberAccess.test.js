@@ -995,14 +995,33 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
       let t = 0;
       const reg = registryOf({ staleMs: 1000, now: () => t });
       const key = MemberMintRegistry.keyOf('m', 'r');
-      assert.equal(reg.acquire(key), true);
-      assert.equal(reg.acquire(key), false);
-      assert.equal(reg.acquire(MemberMintRegistry.keyOf('m', 'r2')), true);
-      reg.release(key);
-      assert.equal(reg.acquire(key), true);
+      const first = reg.acquire(key);
+      assert.equal(typeof first, 'string');
+      assert.equal(reg.acquire(key), null);
+      assert.equal(typeof reg.acquire(MemberMintRegistry.keyOf('m', 'r2')), 'string');
+      reg.release(first);
+      assert.equal(typeof reg.acquire(key), 'string');
       t = 1001;
       assert.equal(reg.inFlight(key), 0);
-      assert.equal(reg.acquire(key), true);
+      assert.equal(typeof reg.acquire(key), 'string');
+    });
+
+    it('[MMRT1] a release frees its own lock only: a holder that ran past staleMs does not free a newer request\'s lock', () => {
+      let t = 0;
+      const reg = registryOf({ staleMs: 1000, now: () => t });
+      const key = MemberMintRegistry.keyOf('m', 'r');
+      const a = reg.acquire(key);
+      t = 1001;
+      const b = reg.acquire(key);
+      assert.equal(typeof b, 'string', 'A\'s lock is stale: B takes the pair');
+      reg.release(a);
+      assert.equal(reg.inFlight(key), 1, 'B still holds the pair');
+      assert.equal(reg.acquire(key), null, 'a third request is refused while B mints');
+      reg.release(b);
+      reg.release(b);
+      assert.equal(reg.inFlight(key), 0);
+      reg.release(key);
+      reg.release('');
     });
   });
 
@@ -1182,14 +1201,15 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
       assert.equal(err?.details?.id, CmcErrorIds.MEMBER_ACCESS_NOT_MEMBER);
       const ctx = { user: { id: 'group' }, newEvent: event(), access: MEMBERSHIP };
       assert.equal(await run(mw, ctx), undefined);
-      assert.equal(ctx.cmc.memberMintLock, MemberMintRegistry.keyOf('acc-membership', 'acc-rel'));
+      assert.ok(ctx.cmc.memberMintLock.startsWith(MemberMintRegistry.keyOf('acc-membership', 'acc-rel') + '#'), ctx.cmc.memberMintLock);
       assert.deepEqual(ctx.cmc.memberMintReservation, { membershipAccessId: 'acc-membership', held: true, via: 'shared' });
       assert.equal(ctx.cmc.memberMintTarget.relationshipAccess.id, 'acc-rel');
       err = await run(mw, { user: { id: 'group' }, newEvent: event(), access: MEMBERSHIP });
       assert.equal(err?.details?.id, CmcErrorIds.MEMBER_ACCESS_IN_FLIGHT);
       registry.release(ctx.cmc.memberMintLock);
-      assert.equal(await run(mw, { user: { id: 'group' }, newEvent: event(), access: MEMBERSHIP }), undefined);
-      registry.release(MemberMintRegistry.keyOf('acc-membership', 'acc-rel'));
+      const second = { user: { id: 'group' }, newEvent: event(), access: MEMBERSHIP };
+      assert.equal(await run(mw, second), undefined);
+      registry.release(second.cmc.memberMintLock);
       err = await run(mw, { user: { id: 'group' }, newEvent: event(), access: MEMBERSHIP });
       assert.equal(err?.httpStatus, 429, 'third new access from a burst of 2');
       assert.deepEqual(err?.details, { id: CmcErrorIds.MEMBER_ACCESS_RATE_LIMITED, retryAfterSeconds: err.retryAfterSeconds });
@@ -1247,14 +1267,15 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
       const core = fakePatientCore([created201()]);
       const registry = registryOf();
       const key = MemberMintRegistry.keyOf('acc-membership', 'acc-rel');
-      assert.equal(registry.acquire(key), true);
+      const lock = registry.acquire(key);
+      assert.equal(typeof lock, 'string');
       const ev = trigger();
       mall.eventsMap.set(ev.id, structuredClone(ev));
       const mw = dispatchMod.createDispatchMiddleware({
         mall, fetch: core.fetch, selfIdentityFor: () => GROUP, memberAccess: OPTIONS, mintRegistry: registry,
       }, () => ({ triggerAccess: { id: 'acc-membership' } }));
       const result = { event: structuredClone(ev) };
-      await new Promise((resolve) => mw({ user: { id: 'group' }, cmc: { memberMintLock: key } }, {}, result, resolve));
+      await new Promise((resolve) => mw({ user: { id: 'group' }, cmc: { memberMintLock: lock } }, {}, result, resolve));
       assert.equal(result.memberAccess.apiEndpoint, 'https://child-tok@patient.example.com/');
       assert.equal(result.event.content.status, 'completed');
       assert.deepEqual(result.event.content.memberAccess, { accessId: 'child-1', name: CHILD.name, expires: CHILD.expires, attribution: 'stamped' });
@@ -1365,17 +1386,18 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
     it('[MA5G] the end of an admitted request is settled once: the lock released, the mint token given back unless minted, never twice', async () => {
       const registry = registryOf({ limits: { mint: { burst: 2, perMinute: 1 } } });
       const key = MemberMintRegistry.keyOf('acc-membership', 'acc-rel');
-      assert.equal(registry.acquire(key), true);
+      const lock = registry.acquire(key);
       const taken = await registry.reserve('mint', 'acc-membership');
       assert.equal((await registry.reserve('mint', 'acc-membership')).ok, true, 'bucket now empty');
-      const state = { memberMintLock: key, memberMintReservation: { membershipAccessId: 'acc-membership', held: true, via: taken.via } };
+      const state = { memberMintLock: lock, memberMintReservation: { membershipAccessId: 'acc-membership', held: true, via: taken.via } };
       await settleMemberMint(registry, state);
       await settleMemberMint(registry, state);
       assert.equal(registry.inFlight(key), 0);
       assert.deepEqual([(await registry.reserve('mint', 'acc-membership')).ok, (await registry.reserve('mint', 'acc-membership')).ok], [true, false], 'one token back, not two');
       // A mint keeps its token; no gate state is a no-op.
-      assert.equal(registry.acquire(key), true);
-      await settleMemberMint(registry, { memberMintLock: key, memberMintReservation: { membershipAccessId: 'acc-membership', held: true, via: 'shared' } }, 'minted');
+      const lock2 = registry.acquire(key);
+      assert.equal(typeof lock2, 'string');
+      await settleMemberMint(registry, { memberMintLock: lock2, memberMintReservation: { membershipAccessId: 'acc-membership', held: true, via: 'shared' } }, 'minted');
       assert.equal(registry.inFlight(key), 0);
       assert.equal((await registry.reserve('mint', 'acc-membership')).ok, false);
       await settleMemberMint(registry, undefined);

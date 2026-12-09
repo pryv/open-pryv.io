@@ -1153,8 +1153,8 @@ describe('[CMCHS] cmc/handleSystem', () => {
     });
 
     it('[HSVR4] `applied` written by the client skips nothing: the change is applied, or the retry applies it', async () => {
-      const mall = mallWith([GRANT_A], []);
-      const trigger = answer({ accessId: 'acc-grant-a', newPermissions: STEPS, applied: true });
+      const mall = mallWith([GRANT_A, PERSONAL], []);
+      const trigger = { ...answer({ accessId: 'acc-grant-a', newPermissions: STEPS, applied: true }), createdBy: PERSONAL.id };
       const update = mall.accesses.update;
       mall.accesses.update = async () => { throw new Error('storage down'); };
       const { r } = await run(trigger, mall);
@@ -1166,10 +1166,79 @@ describe('[CMCHS] cmc/handleSystem', () => {
         userId: 'u1',
         triggerEvent: trigger,
         selfIdentity: SELF,
-        deps: { mall, fetch, retryContext: { attempts: 1, lastFailureReason: 'x', lastFailureDetail: null } },
+        deps: { mall, fetch, retryContext: { attempts: 1, lastFailureReason: 'x', lastFailureDetail: null }, accessLogicFor: ownerJudge },
       });
       assert.equal(retried.ok, true);
       assert.equal(mall.calls.accessesUpdated.length, 1);
+    });
+
+    // The judge a replay builds from the writer's stored row: the owner's
+    // access passes, any other only within the streams its row still holds.
+    function ownerJudge (_userId, row) {
+      const holds = (p) => row.type === 'personal' ||
+        (row.permissions ?? []).some((h) => h.streamId === p.streamId);
+      return {
+        canUpdateAccess: () => row.type === 'personal',
+        canCreateAccess: ({ permissions }) => permissions.filter((p) => typeof p.streamId === 'string' && !p.streamId.startsWith(':_cmc:')).every(holds),
+      };
+    }
+    const RETRY = { attempts: 1, lastFailureReason: 'cmc-scope-update-local-apply-failed', lastFailureDetail: null };
+    const FORCED = { feature: 'forcedStreams', streams: ['diary'] };
+
+    it('[ZKFS1] a scope update keeps the grant\'s forcedStreams entry when its writer adds none (the personal access), and ignores a supplied one', async () => {
+      const grantF = { ...GRANT_A, permissions: [...GRANT_A.permissions, FORCED] };
+      const mall = mallWith([grantF, PERSONAL], []);
+      const trigger = answer({ accessId: 'acc-grant-a', newPermissions: [...STEPS, { feature: 'forcedStreams', streams: ['elsewhere'] }] });
+      const { fetch } = fakeFetch({ status: 201, body: { event: { id: 'r-1' } } });
+      const triggerAccess = { canUpdateAccess: () => true, canCreateAccess: () => true };
+      const r = await handleSystemScopeUpdate({ userId: 'u1', triggerEvent: trigger, selfIdentity: SELF, deps: { mall, fetch, triggerAccess } });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      const written = mall.calls.accessesUpdated[0].update.permissions;
+      assert.deepEqual(written.filter((p) => p.feature === 'forcedStreams'), [FORCED]);
+      assert.deepEqual(written.filter((p) => p.streamId === 'steps'), STEPS);
+      assert.deepEqual(trigger.content.newPermissions, STEPS, 'the server-owned entry is not part of the recorded set');
+    });
+
+    it('[ZKFS2] a grant that already holds what a stale-named answer asks is not refused as stale because of its forcedStreams entry', async () => {
+      const grantF = { ...GRANT_A, serial: 2, permissions: [...STEPS, ...MACHINERY_A, FORCED] };
+      const mall = mallWith([grantF], []);
+      const { r } = await run(answer({ accessId: 'acc-grant-a:1', newPermissions: STEPS }), mall);
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.deepEqual(mall.calls.accessesUpdated[0].update.permissions.filter((p) => p.feature === 'forcedStreams'), [FORCED]);
+    });
+
+    it('[ZKRW1] a retried scope update is judged against its stored writer: one deleted or expired since is refused, nothing applied, not retried', async () => {
+      const { isRetryableReason } = require('../src/retryQueue.ts');
+      for (const [label, accesses] of [['deleted', [GRANT_A]], ['expired', [GRANT_A, { ...PERSONAL, expires: 1 }]]]) {
+        const mall = mallWith(accesses, []);
+        const trigger = { ...answer({ accessId: 'acc-grant-a', newPermissions: STEPS }), createdBy: PERSONAL.id };
+        const { fetch, calls } = fakeFetch({ status: 201, body: {} });
+        const r = await handleSystemScopeUpdate({
+          userId: 'u1', triggerEvent: trigger, selfIdentity: SELF, deps: { mall, fetch, retryContext: RETRY, accessLogicFor: ownerJudge },
+        });
+        assert.equal(r.ok, false, label);
+        assert.equal(r.reason, 'cmc-insufficient-permissions', label);
+        assert.equal(isRetryableReason(r.reason, r.detail), false, label);
+        assert.equal(mall.calls.accessesUpdated.length, 0, label);
+        assert.equal(calls.length, 0, label);
+        assert.equal(trigger.content.applied, undefined, label);
+      }
+    });
+
+    it('[ZKRW2] a retried scope update whose writer was narrowed since is refused; one whose writer still holds the set is applied', async () => {
+      const APP = { id: 'acc-app-w', type: 'app', permissions: [{ streamId: 'fertility', level: 'read' }] };
+      const judge = (_u, row) => ({ canUpdateAccess: () => true, canCreateAccess: ownerJudge(_u, row).canCreateAccess });
+      for (const [label, writer, expected] of [['narrowed', APP, false], ['holds', { ...APP, permissions: [...APP.permissions, ...STEPS] }, true]]) {
+        const mall = mallWith([GRANT_A, writer], []);
+        const trigger = { ...answer({ accessId: 'acc-grant-a', newPermissions: STEPS }), createdBy: APP.id + ' caller-1' };
+        const { fetch } = fakeFetch({ status: 201, body: { event: { id: 'r-1' } } });
+        const r = await handleSystemScopeUpdate({
+          userId: 'u1', triggerEvent: trigger, selfIdentity: SELF, deps: { mall, fetch, retryContext: RETRY, accessLogicFor: judge },
+        });
+        assert.equal(r.ok, expected, label + ': ' + JSON.stringify(r));
+        assert.equal(mall.calls.accessesUpdated.length, expected ? 1 : 0, label);
+        if (!expected) assert.equal(r.detail.canGrant, false, label);
+      }
     });
 
     it('[HS44] the applied record is written to the trigger before the peer is contacted', async () => {

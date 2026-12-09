@@ -522,6 +522,60 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
     });
   });
 
+  describe('[CMCHS-OWN] an invite the owner writes on no :_cmc:apps:* stream', function () {
+    it('[ZSCE1] both sides anchor the relationship under :_cmc:apps:<requesterMeta.appId>, and chat lines up', async function () {
+      const appId = 'own-app-' + cuid().slice(-6).toLowerCase();
+      const scope = ':_cmc:apps:' + appId;
+      const diary = 'zsce1-diary-' + cuid().slice(-6).toLowerCase();
+      await ensureStream(alice.streamsPath, alice.token, { id: diary, name: diary });
+      const reqRes = await coreRequest.post(alice.eventsPath)
+        .set('Authorization', alice.token)
+        .send({
+          streamIds: [diary],
+          type: 'consent/request-cmc',
+          content: {
+            to: null,
+            capabilityRequested: true,
+            request: {
+              title: { en: 'ZSCE1' },
+              description: { en: 'an invite written outside the app scopes' },
+              consent: { en: 'I consent.' },
+              permissions: [{ streamId: 'fertility', level: 'read' }],
+            },
+            requesterMeta: { username: alice.username, appId },
+          },
+        });
+      assert.strictEqual(reqRes.status, 201, JSON.stringify(reqRes.body));
+      const capabilityUrl = reqRes.body.event.content.capabilityUrl;
+      const accRes = await coreRequest.post(bob.eventsPath)
+        .set('Authorization', bob.token)
+        .send({ streamIds: [scope], type: 'consent/accept-cmc', content: { capabilityUrl, accessName: 'cmc-grant-zsce1-' + Date.now() } });
+      assert.strictEqual(accRes.status, 201, JSON.stringify(accRes.body));
+
+      const TEST_HOST = 'x.pryv.me';
+      const aliceSlug = C.slug.counterpartySlug({ username: alice.username, host: TEST_HOST });
+      const bobSlug = C.slug.counterpartySlug({ username: bob.username, host: TEST_HOST });
+      await pollInboxFor(bob.eventsPath, bob.token, 'consent/back-channel-cmc',
+        (e) => e.content?.from?.username === alice.username && e.content?.remoteChatStreamId === C.chatStreamUnder(scope, bobSlug),
+        POLL_TIMEOUT_MS * 4);
+      const bobGrant = await pollCounterpartyAccessForScope(bob, alice.username, scope);
+      const aliceBackChannel = await pollCounterpartyAccessForScope(alice, bob.username, scope);
+      for (const cmc of [bobGrant.clientData.cmc, aliceBackChannel.clientData.cmc]) {
+        assert.strictEqual(cmc.appCode, appId, JSON.stringify(cmc));
+        assert.strictEqual(cmc.scopeStreamId, scope, JSON.stringify(cmc));
+      }
+
+      const text = 'zsce1 hello ' + Date.now();
+      const chatRes = await coreRequest.post(alice.eventsPath)
+        .set('Authorization', alice.token)
+        .send({ streamIds: [C.chatStreamUnder(scope, bobSlug)], type: 'message/chat-cmc', content: { content: text } });
+      assert.strictEqual(chatRes.status, 201, JSON.stringify(chatRes.body));
+      const received = await pollStreamFor(bob.eventsPath, bob.token, C.chatStreamUnder(scope, aliceSlug), 'message/chat-cmc',
+        (e) => e.content?.content === text);
+      assert.strictEqual(received.content.from?.username, alice.username);
+    });
+  });
+
   describe('[CMCHS-EXT] bidirectional messaging post-handshake', function () {
     let h; // handshake handles
 
@@ -3379,7 +3433,9 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       });
       assert.strictEqual(forged.status, 400, JSON.stringify(forged.body));
       assert.strictEqual(forged.body.error.id, 'invalid-operation');
-      assert.strictEqual(forged.body.error.data.id, 'cmc-event-type-not-allowed');
+      // A relationship access writes no accept in any flow: refused by the
+      // mint gate, before the inbox's own type rule.
+      assert.strictEqual(forged.body.error.data.id, 'cmc-accept-requires-personal-token');
       assert.deepStrictEqual(await inboxAcceptsFrom(alice, bob.username, since), []);
       const after = await relationshipAccess(alice, h.triggerStreamId);
       assert.strictEqual(after.id, backChannel.id);
@@ -3404,7 +3460,7 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
         },
       });
       assert.strictEqual(forged.status, 400, JSON.stringify(forged.body));
-      assert.strictEqual(forged.body.error.data.id, 'cmc-event-type-not-allowed');
+      assert.strictEqual(forged.body.error.data.id, 'cmc-accept-requires-personal-token');
       await sleep(300); // nothing is dispatched; give a wrong path the time to show
       assert.deepStrictEqual(await streamIdsUnder(alice, forgedScope), []);
       const accesses = await coreRequest.get(alice.accessesPath).set('Authorization', alice.token);
@@ -4225,7 +4281,7 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
         a.clientData.cmc.scopeStreamId === scope);
     }
 
-    it('[CN95] a holder of another invite of the scope cannot take over the relationship of the counterparty it names', async function () {
+    it('[CHTC1] a holder of another invite of the scope cannot take over the relationship of the counterparty it names', async function () {
       const h = await runFreshHandshake('from-' + cuid().slice(-6));
       const before = relationshipWith(
         (await coreRequest.get(alice.accessesPath).set('Authorization', alice.token)).body.accesses, bob.username, h.triggerStreamId);
@@ -4383,7 +4439,7 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       return { malloryTokenOnBob, aliceToken: aliceRel.token };
     }
 
-    it('[CN96] access-info does not hand the holder a credential another account stamped on its access', async function () {
+    it('[CHTC2] access-info does not hand the holder a credential another account stamped on its access', async function () {
       const { malloryTokenOnBob, aliceToken } = await crossWire();
       const info = await coreRequest.get('/' + bob.username + '/access-info').set('Authorization', malloryTokenOnBob);
       assert.strictEqual(info.status, 200, JSON.stringify(info.body));
@@ -4391,7 +4447,7 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       assert.ok(!JSON.stringify(info.body).includes(aliceToken), 'access-info returned another account\'s token');
     });
 
-    it('[CN97] an app-type grant reading its own access by id does not get that credential either', async function () {
+    it('[CHTC3] an app-type grant reading its own access by id does not get that credential either', async function () {
       const { malloryTokenOnBob, aliceToken } = await crossWire('app');
       const info = await coreRequest.get('/' + bob.username + '/access-info').set('Authorization', malloryTokenOnBob);
       assert.strictEqual(info.body.type, 'app', JSON.stringify(info.body));

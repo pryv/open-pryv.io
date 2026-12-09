@@ -6,7 +6,7 @@
  */
 import { createRequire } from 'node:module';
 
-// Mall handle — pure pass-through to dispatch/retryScheduler (untyped
+// Mall handle: pure pass-through to dispatch/retryScheduler (untyped
 // requires); never inspected here.
 import type { CmcLogger, MallLike, VerifyCounterparty } from './_types.ts';
 import type { MemberSweep } from './memberSweep.ts';
@@ -17,21 +17,22 @@ import * as C from './constants.ts';
 const require = createRequire(import.meta.url);
 
 /**
- * CMC plugin — retry-loop bootstrap helper.
+ * CMC plugin: retry-loop bootstrap helper.
  *
  * Wires `RetryScheduler` onto the api-server worker, gated on:
- *   1. config `cmc.retryLoop.enabled` (default false).
- *   2. cluster.worker?.id === 1 — only ONE worker runs the loop so we
- *      don't dispatch the same retry from N workers in parallel. In
- *      non-cluster mode (no worker id), starts unconditionally.
+ *   1. config `cmc.retryLoop.enabled` (true in the default config);
+ *   2. config `cmc.retryLoop.startScheduler` not false (false: records are
+ *      queued, the loop runs elsewhere);
+ *   3. the designated loop worker (defaultIsLoopWorker): only ONE worker
+ *      runs the loop so the same retry is not dispatched from N workers in
+ *      parallel.
  *
- * Operator must supply a `userIdsProvider` callback that yields the
- * userIds to scan each tick. Deliberately not derived from the platform
- * — deployments scope this differently (shard-aware, recent-activity-
- * only, etc.). If absent, the loop is not started even when enabled.
+ * The host supplies a `userIdsProvider` callback that yields the userIds to
+ * scan each tick (the api-server passes the accounts not being erased). If
+ * absent, the loop is not started even when enabled.
  *
- * Returns the `RetryScheduler` instance (or null when disabled) so
- * tests + operators can introspect / stop it.
+ * Returns the `RetryScheduler` instance (null when any gate above is not
+ * met) so the host and tests can introspect it and stop it (`stopAll`).
  */
 
 const { RetryScheduler } = require('./retryScheduler.ts');
@@ -153,10 +154,12 @@ function predecessorGone (
 
 /**
  * Start the retry-loop scheduler if config allows it + we're the
- * designated worker. Returns the scheduler instance or null.
+ * designated worker, with the member ledger pass and the deletion outbox
+ * pass when their deps are given. Returns the scheduler instance or null.
  *
- * The caller is responsible for `await scheduler.stop()` on shutdown
- * if it wants a graceful drain.
+ * The caller is responsible for `await scheduler.stopAll()` on shutdown
+ * if it wants a graceful drain (it stops the three schedulers; `stop()`
+ * alone stops only the retry loop).
  */
 function startRetryLoopIfEnabled (deps: BootDeps): unknown {
   const enabled = deps.config.get('cmc:retryLoop:enabled');
@@ -191,7 +194,8 @@ function startRetryLoopIfEnabled (deps: BootDeps): unknown {
   // record (the ledger pass) marks the account idle for IDLE_RECHECK_MS and
   // skips it until then. Every account has the hidden streams, so presence
   // tells nothing; idleness does. A record queued meanwhile waits at most
-  // that long for its first loop attempt (its schedule runs in hours).
+  // that long, plus one interval, for its first loop attempt (inside its
+  // stale threshold: 2 h for a trigger record, 30 h for a delivery).
   const retryIdle = idleBackoff(deps.userIdsProvider);
   const ledgerIdle = idleBackoff(deps.userIdsProvider);
 
@@ -215,7 +219,7 @@ function startRetryLoopIfEnabled (deps: BootDeps): unknown {
       // The retry loop OWNS the retry lifecycle: processRetryEvent
       // reschedules (or retires) the very event it is re-dispatching. The
       // dispatch it calls must therefore NOT also auto-enqueue a fresh retry
-      // on failure — that would leave a still-failing item both rescheduled
+      // on failure: that would leave a still-failing item both rescheduled
       // AND re-queued as a duplicate, and each duplicate spawns its own, so
       // one stuck delivery fans the retries stream out geometrically.
       enqueueRetries: false,
@@ -316,7 +320,8 @@ const IDLE_RECHECK_MS = 10 * 60 * 1000;
  * An idle back-off over a user list: `provider()` leaves out the accounts
  * noted idle less than IDLE_RECHECK_MS ago; `note(userId, idle)` is called
  * by the pass with what it found (an active account is visited again on the
- * next tick). Accounts gone from the list leave the map.
+ * next tick). Accounts gone from the list leave the map once it holds more
+ * than twice the list (plus 100).
  */
 function idleBackoff (provider: () => Promise<string[]> | string[], now: () => number = Date.now): { provider: () => Promise<string[]>; note: (userId: string, idle: boolean) => void } {
   const idleSince = new Map<string, number>();

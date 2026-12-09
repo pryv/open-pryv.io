@@ -525,7 +525,8 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
         deps: { mall },
       });
       assert.equal(r.ok, false);
-      assert.equal(r.reason, 'cmc-incoming-accept-back-channel-create-failed');
+      // The documented id (errorIds.ts, IMPLEMENTERS-GUIDE.md, @pryv/cmc).
+      assert.equal(r.reason, 'cmc-back-channel-create-failed');
     });
 
     it('[IA08] surfaces anchor-stream-create failure (non-already-exists)', async () => {
@@ -1024,6 +1025,21 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
         JSON.stringify(mall.calls.streamsCreated.map((s) => s.id)));
     });
 
+    it('[ZRVS3] an offer copy without an origin stream: an accept naming a scope cannot move the relationship there, it anchors under unknown', async () => {
+      const OTHER = ':_cmc:apps:other-app:study-9';
+      const copy = { ...offerCopy({ chat: true }), content: { request: { features: { chat: true } }, requesterMeta: { appId: 'other-app' } } };
+      for (const extraContent of [{ requesterOriginStreamId: OTHER, requesterAppCode: 'other-app' }, { requesterAppCode: 'other-app' }]) {
+        const { r, mall } = await incoming({ requestEvent: copy, features: { chat: true, systemMessaging: true }, extraContent });
+        assert.equal(r.ok, true, JSON.stringify(r));
+        assert.equal(r.appCode, 'unknown', JSON.stringify(extraContent));
+        const acc = mall.calls.accessesCreated[0];
+        assert.equal(acc.clientData.cmc.scopeStreamId, ':_cmc:apps:unknown');
+        assert.ok(acc.permissions.every((p) => !p.streamId.startsWith(':_cmc:apps:other-app')), JSON.stringify(acc.permissions));
+        assert.ok(mall.calls.streamsCreated.every((s) => !s.id.startsWith(':_cmc:apps:other-app')),
+          JSON.stringify(mall.calls.streamsCreated.map((s) => s.id)));
+      }
+    });
+
     it('[IA22] an accept posted on the inbox can only narrow the relationship this side holds, never widen it', async () => {
       const existing = (features) => [{
         id: 'acc-existing',
@@ -1197,6 +1213,32 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       assert.equal(mall.calls.accessesUpdated, undefined);
       assert.deepEqual(mall.calls.eventsCreated, []);
       assert.deepEqual(posted, []);
+    });
+
+    it('[HIAH1] a duplicate-name heal whose update fails is a retryable failure: nothing recorded, consumed or posted on the stale access', async () => {
+      const { isRetryableReason } = require('../src/retryQueue.ts');
+      // Same account, former token: a heal the check allows.
+      const stale = relationship({ capabilityId: 'cap-xyz' }, { apiEndpoint: 'https://old-tok@accepter.pryv.me/' });
+      const mall = fakeMall({ requestEvent: OFFER, existingAccesses: [] });
+      let gets = 0;
+      // The reuse lookup fails, so the mint runs into the existing name.
+      mall.accesses.get = async () => { if (++gets === 1) throw new Error('storage down'); return [stale]; };
+      mall.accesses.create = async (_userId, params) => {
+        stale.name = params.name;
+        const e = new Error('item-already-exists');
+        e.id = 'item-already-exists';
+        throw e;
+      };
+      const updates = [];
+      mall.accesses.update = async (_userId, params) => { updates.push(params.id); throw new Error('storage down'); };
+      const { r, posted } = await run(mall);
+      assert.equal(r.ok, false, JSON.stringify(r));
+      assert.equal(r.reason, 'cmc-incoming-accept-back-channel-update-failed');
+      assert.deepEqual(r.detail, { accessId: 'acc-victim' });
+      assert.equal(isRetryableReason(r.reason, r.detail), true);
+      assert.deepEqual(updates, ['acc-victim'], 'only the heal was tried: the link is not consumed');
+      assert.deepEqual(mall.calls.eventsCreated, [], 'no relationship record, no mirror');
+      assert.deepEqual(posted, [], 'no back-channel posted');
     });
   });
 

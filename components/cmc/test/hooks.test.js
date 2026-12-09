@@ -1380,14 +1380,13 @@ describe('[CMCHOOK] cmc/hooks', () => {
     const app = { isPersonal: () => false, clientData: {} };
     const personal = { isPersonal: () => true };
 
-    it('[CHD1] an app or shared access may not delete a member record nor an inbox or internal event; the owner may; other events pass', async () => {
+    it('[CHD1] an app or shared access may not delete a member record nor an inbox or internal event; the owner may, internal events aside; other events pass', async () => {
       const { factory } = fakeErrors();
       const mw = createEventDeleteGuardHook({ errors: factory });
       for (const oldEvent of [
         { streamIds: [':_cmc:apps:practice:team-a'], type: 'consent/member-revoke-cmc' },
         { streamIds: [':_cmc:apps:practice:team-a'], type: 'consent/member-access-cmc' },
         { streamIds: [':_cmc:inbox'], type: 'consent/accept-cmc' },
-        { streamIds: [':_cmc:_internal:retries'], type: 'cmc-internal/retry-cmc' },
       ]) {
         const err = await runMiddleware(mw, { access: app, oldEvent }, {}, {});
         assert.equal(err?.details?.id, 'cmc-protected-event-write', JSON.stringify(oldEvent));
@@ -1396,6 +1395,25 @@ describe('[CMCHOOK] cmc/hooks', () => {
       assert.equal(await runMiddleware(mw, { access: app, oldEvent: { streamIds: [':_cmc:apps:practice:team-a'], type: 'consent/request-cmc' } }, {}, {}), undefined);
       assert.equal(await runMiddleware(mw, { access: app, oldEvent: { streamIds: ['data'], type: 'note/txt' } }, {}, {}), undefined);
       assert.equal(await runMiddleware(mw, { access: app }, {}, {}), undefined, 'no stored event: nothing to judge');
+    });
+
+    it('[CHD2] no token deletes an event under the internal subtree, a personal one included (the retry queue, the member ledger, an offer, a response; a :local: alias too)', async () => {
+      const { factory } = fakeErrors();
+      const mw = createEventDeleteGuardHook({ errors: factory });
+      for (const access of [personal, app]) {
+        for (const oldEvent of [
+          { streamIds: [':_cmc:_internal:retries'], type: 'cmc-internal/retry-cmc' },
+          { streamIds: [':_cmc:_internal:members'], type: 'cmc-internal/member-cmc' },
+          { streamIds: [':local::_cmc:_internal:members'], type: 'cmc-internal/member-cmc' },
+          { streamIds: [':_cmc:_internal:offer:cap-1'], type: 'consent/request-cmc' },
+          { streamIds: [':_cmc:_internal:responses:cap-1'], type: 'consent/accept-cmc' },
+        ]) {
+          const err = await runMiddleware(mw, { access, oldEvent }, {}, {});
+          assert.equal(err?.cmcKind, 'forbidden', JSON.stringify(oldEvent));
+          assert.equal(err?.details?.id, 'cmc-protected-event-write', JSON.stringify(oldEvent));
+        }
+      }
+      assert.equal(await runMiddleware(mw, { access: personal, oldEvent: { streamIds: ['data'], type: 'note/txt' } }, {}, {}), undefined);
     });
   });
 

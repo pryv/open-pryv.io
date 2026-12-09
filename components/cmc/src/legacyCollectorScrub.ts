@@ -100,10 +100,10 @@ type FoundCredential = { token: string; endpoint: string | null; field: string; 
  * remove. `found`: the tokens removed, one per place. `changed`: the strings
  * that differ or are gone, counted on the result, independently of the
  * removal. `explained`: the strings the removal changed because of a URL user
- * part or a token it found. `undelimited`: the occurrences of a token found
+ * part or a token it removed. `undelimited`: the occurrences of a token found
  * that sit inside a longer run of letters and digits (not cut: the token may
- * be part of another value). `known`: the strings changed only by a token of
- * the caller's `known` list (not listed in `found`). `cut`: the strings where
+ * be part of another value). `known`: the cuts of a token of the caller's
+ * `known` list, one per string and token (not listed in `found`). `cut`: the strings where
  * a token was cut out as text (or a property removed). When some changed
  * string is not explained, or an occurrence is not delimited (`accountedFor`
  * is false), the row must be left.

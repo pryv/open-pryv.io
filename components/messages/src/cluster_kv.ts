@@ -16,8 +16,11 @@ const require = createRequire(import.meta.url);
  *
  * Wire protocol:
  *   worker → master : { type: 'kv:get'|'kv:set'|'kv:delete'|'kv:clear',
- *                       requestId, key?, value?, ttlMs?, ifUnderPrefix? }
+ *                       requestId, key?, value?, ttlMs?, ifUnderPrefix?, ifEquals? }
  *   master → worker : { type: 'kv:reply', requestId, ok, value?, error? }
+ *
+ * Values cross the channel as JSON. A TTL that is missing or not positive
+ * means the entry never expires.
  *
  * `set` takes an optional `ifUnderPrefix: { prefix, max }`: the write happens
  * only while fewer than `max` live entries exist under `prefix`, and `set`
@@ -28,9 +31,11 @@ const require = createRequire(import.meta.url);
  * `set` also takes `ifEquals: <value>`: the write happens only while the
  * current value equals it (compare-and-set), for read-modify-write updates.
  *
- * Failure semantics: workers fast-fail. `get` returns null when no IPC
- * channel is available (single-process tests, run-from-CLI). `set` /
- * `delete` / `clear` throw in that case so callers learn early.
+ * Failure semantics: without an IPC channel (single-process tests, CLI tools)
+ * `clientFor()` uses a process-local store by default; with
+ * `fallback: false`, `get` returns null and `set` / `delete` / `clear` throw.
+ * Over IPC, a request with no reply within `timeoutMs` (5 s by default)
+ * rejects; the master may still have applied it.
  */
 
 const { randomUUID } = require('node:crypto');
@@ -73,13 +78,14 @@ type ClusterLike = {
  * store below the ceiling answers without scanning at all. Above it, the scan
  * stops once `max` live entries of the prefix are seen, but it still walks
  * past entries of other prefixes, so a refused write is O(store size) on the
- * master. Expired entries are dropped as they are met: they must not hold a
- * slot, and this also trims what the 60 s sweep has not reached yet.
+ * master. Expired entries of the prefix are dropped as they are met: they
+ * must not hold a slot, and this also trims what the master's 60 s sweep has
+ * not reached yet (the in-process store has no sweep).
  *
  * A key that already exists skips the count. `Map.has` does not test expiry,
- * so an expired entry under that exact key lets one write through
- * uncounted; no caller chooses its own key (random ids, UUIDs), and
- * replacing an entry never grows the map, which is what the ceiling guards.
+ * so an expired entry under that exact key lets one write through uncounted.
+ * Keys are random ids or one per account (a user id); either way, replacing
+ * an entry never grows the map, which is what the ceiling guards.
  */
 function _prefixHasRoom (store: Map<string, StoreEntry>, guard: PrefixGuard | undefined, key: string): boolean {
   if (guard == null || !(guard.max > 0)) return true;
@@ -123,7 +129,7 @@ let _cluster: ClusterLike | null = null;
 
 /**
  * Initialise the master-side handler. Call once from `bin/master.js` after
- * `cluster.setupPrimary()`. Idempotent — second call is a no-op.
+ * `cluster.setupPrimary()`. Idempotent: a second call is a no-op.
  *
  * @param [opts.log] - logger; called with (msg)
  * @param [opts.cluster] - injectable for tests; defaults to `require('node:cluster')`
@@ -206,7 +212,7 @@ function masterStop () {
 }
 
 /**
- * Read access to master's store — used by the in-process test path that
+ * Read access to master's store, used by the in-process test path that
  * wants to introspect without going through IPC.
  */
 function _masterStoreForTests () {
@@ -305,10 +311,12 @@ function _isolate (value: unknown): unknown {
 }
 
 /**
- * In-process fallback used when `process.send` is unavailable — i.e. the
- * caller isn't running under `cluster.fork()`. Single-process api-server
- * tests, single-worker deployments, and CLI tools all hit this path. The
- * fallback is just a local Map with the same TTL semantics as master.
+ * In-process fallback used when `process.send` is unavailable, i.e. the
+ * caller isn't running under `cluster.fork()`: single-process api-server
+ * tests, a component started on its own (`bin/server`), and CLI tools. (The
+ * workers `bin/master.js` forks, even a single one, use the master.) The
+ * fallback is a local Map with the same TTL semantics as master, except that
+ * nothing sweeps it: an expired entry is dropped only when read or counted.
  */
 class _InProcessStore {
   store: Map<string, StoreEntry>;
@@ -351,15 +359,16 @@ const _SHARED_FALLBACK = new _InProcessStore();
  */
 function clientFor (opts: { processHandle?: ProcessLike; timeoutMs?: number; fallback?: boolean } = {}) {
   const { processHandle = process as ProcessLike, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, fallback = true } = opts;
-  // Mocha-parallel workers have `process.send` wired to the mocha runner —
+  // Mocha-parallel workers have `process.send` wired to the mocha runner,
   // not to a Pryv cluster master. Any IPC the client would send goes
   // unanswered and times out after 5s, surfacing as 500s in tests like
   // [MFAA]. Force the in-process fallback so single-process test scenarios
   // (Pattern C / supertest, which is how mfa.test.js drives the API) get
   // correct semantics. Production deployments never set MOCHA_PARALLEL.
   //
-  // Apply ONLY to the pure-default invocation (no explicit opts) — MFA's
-  // `SessionStore.constructor` calls `clientFor()` with no args. Callers
+  // Apply ONLY when neither `processHandle` nor `fallback` is given: the
+  // server's callers (MFA's `SessionStore` and the other state stores) call
+  // `clientFor()` with no args. Callers
   // that pass `processHandle` or `fallback` are explicit-IPC tests
   // (`messages/test/cluster_kv.test.js`) and must get the literal IPC
   // semantics, including the strict "no IPC channel + fallback:false" =
@@ -409,7 +418,7 @@ function clientFor (opts: { processHandle?: ProcessLike; timeoutMs?: number; fal
 }
 
 /**
- * Reset the shared in-process fallback store — for tests that need a
+ * Reset the shared in-process fallback store, for tests that need a
  * clean slate when running outside cluster.
  */
 function _resetInProcessFallbackForTests () {

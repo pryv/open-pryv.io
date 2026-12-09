@@ -215,6 +215,23 @@ describe('delegation detach — active teardown', function () {
     assert.equal((spies.delivered || []).length, 0, 'no admin-key cancel on the active path');
   });
 
+  it('[DSDF1] a delegate token session that cannot be ended is reported, the teardown goes on', async function () {
+    const mall = makeFakeMall();
+    await seedActiveRelationship(mall, { patToken: 'sess-pat-keep' });
+    const warned = [];
+    const deps = {
+      ...makeDeps(mall),
+      destroySession: async (token) => { throw new Error('session store down for ' + token); },
+      logger: { warn: (msg, ctx) => warned.push({ msg, ctx }) },
+    };
+    await detach.detachDelegate(deps, { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A });
+    assert.deepEqual(markersOf(mall, USER_B), [], 'the accesses are gone');
+    const report = warned.find((w) => w.msg.includes('session'));
+    assert.ok(report, JSON.stringify(warned));
+    assert.equal(report.ctx.relId, 'rel-1');
+    assert.equal(JSON.stringify(warned).includes('sess-pat-keep'), false, 'the token is not logged');
+  });
+
   it('[DDCH1] revokes the accesses granted through the delegation, and only those', async function () {
     const mall = makeFakeMall();
     await seedActiveRelationship(mall);
@@ -494,6 +511,29 @@ describe('delegation detach — active teardown', function () {
       }
     });
 
+    it('[DDKG1] a kept grant deleted while the detach runs (its marker update answers unknown-resource) is skipped: the teardown completes, nothing is confirmed for it', async function () {
+      const mall = makeFakeMall();
+      await seedActiveRelationship(mall);
+      const { grant, accept } = await seedConsentGrant(mall, 'consent-kept');
+      const update = mall.accesses.update;
+      mall.accesses.update = async (userId, params) => {
+        if (params.id !== grant.id) return await update.call(mall.accesses, userId, params);
+        throw Object.assign(new Error('no access ' + grant.id + ' to update'), { id: 'unknown-resource' });
+      };
+      const spies = {};
+      const outcome = await detachWith(mall, [grant.id], spies);
+      assert.equal(outcome.keptConsentGrants, 0);
+      assert.equal((await mall.events.getOne(USER_B, accept.id)).content.ownerConfirmedAt, undefined);
+      assert.deepEqual(spies.revoked || [], [], 'not one of the grants deleted here');
+      assert.equal(await store.findAnchorByRelId(mall, USER_B, 'rel-1'), null, 'the relationship itself is gone');
+      // Any other failure still stops the detach.
+      const mall2 = makeFakeMall();
+      await seedActiveRelationship(mall2);
+      const { grant: g2 } = await seedConsentGrant(mall2, 'consent-kept');
+      mall2.accesses.update = async () => { throw new Error('storage down'); };
+      await assert.rejects(detachWith(mall2, [g2.id]), /storage down/);
+    });
+
     it('[DDK10] a grant minted while the delegate token is being removed is still swept', async function () {
       const mall = makeFakeMall();
       await seedActiveRelationship(mall);
@@ -551,6 +591,19 @@ describe('delegation detach — pending invite cancel', function () {
     assert.equal((spies.delivered || []).length, 1, 'A notified via admin-key cancel');
     assert.equal(spies.delivered[0].action, 'cancel');
     assert.equal((spies.notified || []).length, 0, 'no notify-marker call at invite stage');
+  });
+
+  it('[DCRC2] a control access an accept minted after the anchor was read as pending is removed with it', async function () {
+    const mall = makeFakeMall();
+    await store.createAnchor(mall, USER_B, {
+      relId: 'rel-3', delegate: { username: NAME_A, hostSlug: HOST_SLUG }, status: C.STATUS.INVITE, requestedAt: nowSeconds(),
+    }, nowSeconds);
+    await store.mintMarkerAccess(mall, USER_B, {
+      name: '__deleg-ctl-rel-3', clientDataDelegation: { kind: C.CLIENTDATA_KIND.CONTROL, relId: 'rel-3', delegate: { username: NAME_A, hostSlug: HOST_SLUG } }, expires: null,
+    });
+    await detach.detachDelegate(makeDeps(mall), { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A });
+    assert.deepEqual(markersOf(mall, USER_B), [], 'no control access left without its anchor');
+    assert.equal(await store.findAnchorByRelId(mall, USER_B, 'rel-3'), null, 'anchor removed');
   });
 });
 

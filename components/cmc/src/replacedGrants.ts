@@ -33,8 +33,9 @@
  *     former single-use invite is stamped `revoked` with
  *     `replacedBy: { inviteEventId }`.
  *
- * Invariant reached: one live grant per (counterparty, scope, role) on the
- * accepter, one invite `accepted` per relationship on the requester. No wire
+ * Invariant reached: one live grant per (counterparty, scope, role, endpoint)
+ * on the accepter (a grant naming no endpoint, or another one, is left in
+ * place), one invite `accepted` per relationship on the requester. No wire
  * change: each side works against a peer of an older release, with the
  * other's half missing.
  */

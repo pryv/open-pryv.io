@@ -8,14 +8,14 @@ import type { CmcLogger, CmcAccessLike as AccessLike } from './_types.ts';
 import { slugifyHost, parseCounterpartySlug } from './slug.ts';
 
 /**
- * CMC plugin — which relationship does this event belong to?
+ * CMC plugin: which relationship does this event belong to?
  *
  * A relationship is a single request/accept pair between two accounts. Two
  * accounts can hold SEVERAL relationships at once (a patient consenting to
  * two separate studies run by one collector, say), and each has its own
  * chat / collector streams and its own data-grant.
  *
- * The identifier that names one relationship — on BOTH accounts — is the
+ * The identifier that names one relationship, on BOTH accounts, is the
  * requester's per-request scope stream, e.g. `:_cmc:apps:my-app:study-a`.
  * The accepter anchors under the offer's originStreamId and the requester
  * under the accept's requesterOriginStreamId; both are that same value, and
@@ -24,7 +24,7 @@ import { slugifyHost, parseCounterpartySlug } from './slug.ts';
  * `appCode` is NOT such an identifier: it is the app scope
  * (`:_cmc:apps:my-app`), so every relationship of that app shares it.
  * Selecting on it means two relationships with one peer under one app are
- * indistinguishable — the newest wins and older ones are misrouted.
+ * indistinguishable: the newest wins and older ones are misrouted.
  *
  * Both the inbound side (stamping a back-channel onto a grant) and the
  * outbound side (resolving where to deliver a chat / alert / revoke) route
@@ -36,7 +36,7 @@ import { slugifyHost, parseCounterpartySlug } from './slug.ts';
  * remember.
  */
 
-// `<scope>:chats:<slug>` / `<scope>:collectors:<slug>` — captures the scope,
+// `<scope>:chats:<slug>` / `<scope>:collectors:<slug>`: captures the scope,
 // its app code and the counterparty slug.
 const CHANNEL_STREAM_RE = /^(:_cmc:apps:([^:]+)(?::[^:]+)*):(?:chats|collectors):([a-z0-9-]+--[a-z0-9-]+)$/;
 
@@ -72,15 +72,15 @@ function parseChannelStream (streamId: unknown): {
  * determined.
  *
  * Only two sources are trusted, and both describe this account's own side:
- *   1. the stamped field — authoritative once present;
- *   2. the access's OWN channel permissions — immutable truth about which
+ *   1. the stamped field, authoritative once present;
+ *   2. the access's OWN channel permissions, immutable truth about which
  *      streams this grant may write, hence which relationship it serves.
  *
  * `counterparty.remoteChat/CollectorStreamId` is deliberately NOT used.
  * Those name streams on the PEER's account, in the peer's own scope; they
  * happen to coincide today because both sides anchor under the requester's
  * scope, but they are the peer's routing target rather than a statement
- * about where this access lives — and they are also the field the
+ * about where this access lives; and they are also the field the
  * mis-targeting defect overwrites, so a grant corrupted by an older build
  * would otherwise report a scope belonging to someone else's relationship.
  *
@@ -120,7 +120,7 @@ type SelectParams = {
   // false for an inbound back-channel: there the app-code was derived
   // independently by the PEER, which falls back to the literal 'unknown'
   // when it cannot resolve its own request scope. Divergence is normal, so
-  // it may only order candidates — eliminating on it drops the handshake and
+  // it may only order candidates: eliminating on it drops the handshake and
   // leaves the relationship permanently undeliverable.
   appCodeAuthoritative?: boolean;
   logger?: CmcLogger;
@@ -129,17 +129,20 @@ type SelectParams = {
 /**
  * Pick the access serving one relationship.
  *
- * Tier 1 — exact: a candidate whose scope equals the one we are resolving.
- * Tier 2 — legacy: only among candidates whose scope cannot be determined
- *   at all, fall back to the historical appCode-compatible first-match.
- *   Restricting tier 2 to scope-less candidates is what keeps a resolvable
- *   grant from being claimed by a different relationship's traffic; and
- *   because every grant minted by current code carries channel permissions,
- *   this tier only ever sees genuinely ancient accesses.
+ * Tier 1, exact: a candidate whose scope equals the one we are resolving.
+ * Tier 2, legacy: when a scope was given, only among candidates whose scope
+ *   cannot be determined at all, the historical appCode-compatible
+ *   first-match. Restricting tier 2 to scope-less candidates is what keeps a
+ *   resolvable grant from being claimed by a different relationship's
+ *   traffic; and because every grant minted by current code carries channel
+ *   permissions, this tier only ever sees genuinely ancient accesses. With no
+ *   scope given, the first-match runs over every candidate.
  *
- * appCode remains a disambiguator and never a rejector — the two sides
- * derive it independently and the sender falls back to the literal
- * 'unknown', so a mismatch must not eliminate the only candidate.
+ * appCode: outbound (`appCodeAuthoritative`, the default) it is ours, and a
+ * mismatch eliminates a candidate (null when none is left). Inbound it was
+ * derived by the peer, which falls back to the literal 'unknown', so it only
+ * orders the candidates and never eliminates the only one (see
+ * `appCodeAuthoritative` in SelectParams).
  */
 function selectRelationshipAccess (params: SelectParams): AccessLike | null {
   const {
@@ -155,7 +158,10 @@ function selectRelationshipAccess (params: SelectParams): AccessLike | null {
     if (typeof cmc?.role !== 'string' || !roles.includes(cmc.role)) continue;
     const cp = cmc?.counterparty;
     if (cp == null) continue;
-    if (cp.username !== counterparty.username) continue;
+    // User names compare lower-cased, as every other identity comparison of
+    // the plugin (a counterparty parsed from a stream slug is lower case).
+    if (typeof cp.username !== 'string' || typeof counterparty.username !== 'string' ||
+        cp.username.toLowerCase() !== counterparty.username.toLowerCase()) continue;
     if (typeof cp.host !== 'string' || cp.host.length === 0) continue;
     if (slugifyHost(cp.host) !== counterparty.hostSlug) continue;
     candidates.push(acc);
@@ -204,7 +210,7 @@ function selectRelationshipAccess (params: SelectParams): AccessLike | null {
 
   // Outbound (appCode is ours, from our own trigger stream): a scope we
   // supplied that matches no STAMPED grant means those grants serve other
-  // relationships — only scope-less legacy grants are eligible, and an
+  // relationships: only scope-less legacy grants are eligible, and an
   // appCode mismatch genuinely eliminates. With no scope to match on we
   // cannot distinguish, so fall back to the historic appCode-first-match
   // over everything.
@@ -222,7 +228,7 @@ function selectRelationshipAccess (params: SelectParams): AccessLike | null {
   }
 
   // Inbound back-channel (appCode was derived independently by the peer and
-  // may be the literal 'unknown'): NEVER drop the delivery — doing so leaves
+  // may be the literal 'unknown'): NEVER drop the delivery, doing so leaves
   // the relationship permanently undeliverable. Prefer scope-less candidates,
   // but if the exact tier missed and every candidate is stamped (version
   // skew, where the two sides derived different scope strings), still take

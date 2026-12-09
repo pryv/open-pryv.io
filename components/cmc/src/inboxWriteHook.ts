@@ -8,16 +8,16 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
 /**
- * CMC plugin — events.create middleware that validates writes to
+ * CMC plugin: events.create middleware that validates writes to
  * `:_cmc:inbox` (the one-shot lifecycle delivery stream).
  *
  * Behaviour:
  *   - Passthrough for events whose streamIds don't include :_cmc:inbox.
- *   - For inbox writes, the actor's access (context.access) MUST carry
- *     `clientData.cmc.role === 'counterparty'`. Without it: reject with
- *     `cmc-not-counterparty`. (App tokens and personal tokens cannot
- *     write directly into :_cmc:inbox — only counterparty-tagged shared
- *     accesses can.)
+ *   - For inbox writes, the actor's access (context.access) MUST be a
+ *     relationship access (`clientData.cmc.role` one of
+ *     `RELATIONSHIP_ROLES`: `counterparty`, or `member` for a membership).
+ *     Without it: reject with `cmc-not-counterparty`. (App tokens and
+ *     personal tokens cannot write directly into :_cmc:inbox.)
  *   - The event type MUST be one a peer delivers on the inbox
  *     (`EVENT_TYPES_INBOX`: consent/request-cmc, consent/revoke-cmc,
  *     consent/back-channel-cmc). Other types, an accept or a refuse
@@ -31,9 +31,10 @@ const require = createRequire(import.meta.url);
  *     down, the `superseded` marker). The handler sets them from its own
  *     decision; a sender's value never reaches the stored arrival.
  *
- * The plugin's outbound HTTPS deliveries call this server-internally
- * via the counterparty access token — that's how chat / system / revoke
- * events get into the recipient's :_cmc:inbox. App code never writes
+ * The plugin's outbound HTTPS deliveries reach this hook through the
+ * relationship access token: that is how request, revoke and back-channel
+ * events get into the recipient's :_cmc:inbox (chat and system messages go
+ * to the per-peer chats / collectors streams instead). App code never writes
  * to :_cmc:inbox directly.
  */
 
@@ -89,7 +90,7 @@ function createInboxWriteHook (deps: Deps): Middleware {
     }
 
     // Stamp content.from from the access's stored counterparty identity.
-    // Senders cannot forge this — even if they include a from-field in
+    // Senders cannot forge this: even if they include a from-field in
     // the body, the server overwrites with the access's identity.
     const counterparty = accessCmc.counterparty;
     if (counterparty?.username == null || counterparty?.host == null) {

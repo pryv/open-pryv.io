@@ -122,7 +122,10 @@ describe('[ACBU] access writes bust the cache when a later step fails', function
     const mall = await buildMallForCmc();
     const busts = recordCacheBusts();
     failReadsAfterWrite('updateOne', (cb) => cb(null, null));
-    await mall.accesses.update(userId, { id: sharedId, update: { name: 'renamed ' + cuid() } });
+    // Read back as nothing, the access counts as deleted meanwhile: the update
+    // is refused (`unknown-resource`), after the bust.
+    await assert.rejects(mall.accesses.update(userId, { id: sharedId, update: { name: 'renamed ' + cuid() } }),
+      (err) => err.id === 'unknown-resource');
     assert.ok(busts.some((b) => b.kind === 'user' && b.userId === userId),
       'without a token the bust is keyed by user id: ' + JSON.stringify(busts));
   });

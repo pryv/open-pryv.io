@@ -92,8 +92,9 @@ function recordedEndpointIdentity (access: CmcAccessLike | null | undefined): st
  * requires the access to be the one the accepter's core minted for THIS
  * account: `clientData.cmc.role` the expected one (`counterparty`, `member`
  * for a membership), `clientData.cmc.counterparty` this account's identity
- * (as every release of the plugin stamps it on the grant it mints), and the
- * account it opens the named accepter.
+ * (as every release of the plugin stamps it on the grant it mints), the
+ * invite's scope when both sides name one, and the account it opens (when
+ * `access-info` names it) the named accepter.
  */
 type GrantVerdict =
   | { ok: true }

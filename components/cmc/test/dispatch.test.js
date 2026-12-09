@@ -837,6 +837,133 @@ describe('[CMCDISP] cmc/dispatch', () => {
       assert.notEqual(r.status, 'failed');
     });
 
+    it('[ZKIR1] a teardown that left a sibling grant in place fails the arrival and is retried; the retry deletes the sibling once the arrival access is gone', async () => {
+      const { processRetryEvent } = require('../src/retryQueue.ts');
+      const SCOPE = ':_cmc:apps:my-app:study-a';
+      const mall = fakeMall();
+      const relationship = (id) => ({ id, clientData: { cmc: { role: 'counterparty', scopeStreamId: SCOPE, counterparty: SUBJECT } } });
+      const list = [relationship('acc-peer'), relationship('acc-sibling'), { id: 'acc-other-app', type: 'app', clientData: {} }];
+      mall.accesses.get = async () => list.slice();
+      let storageDown = true;
+      const deleted = [];
+      mall.accesses.delete = async (userId, params) => {
+        if (params.id === 'acc-sibling' && storageDown) throw new Error('storage down');
+        const i = list.findIndex((x) => x.id === params.id);
+        if (i >= 0) list.splice(i, 1);
+        deleted.push(params.id);
+      };
+      const created = [];
+      mall.events.create = async (userId, params) => { const ev = { id: 'retry-' + created.length, ...params }; created.push(ev); return ev; };
+      const deps = { ...makeDeps({ mall }), enqueueRetries: true };
+      const arrival = { id: 'e-rev-sib', type: 'consent/revoke-cmc', content: { from: SUBJECT }, streamIds: [':_cmc:inbox'], createdBy: 'acc-peer' };
+      const first = await dispatch({ userId: 'u1', event: arrival, deps });
+      assert.equal(first.status, 'failed', JSON.stringify(first));
+      assert.equal(first.reason, 'cmc-revoke-delete-failed');
+      assert.deepEqual(first.detail.failedAccessIds, ['acc-sibling']);
+      assert.deepEqual(deleted, ['acc-peer']);
+      const stamped = mall.calls.eventsUpdated.filter((u) => u.id === arrival.id).at(-1);
+      assert.equal(stamped.content.status, 'failed');
+      assert.equal(stamped.content.failure.reason, 'cmc-revoke-delete-failed');
+      const record = created.find((e) => e.type === 'cmc-internal/retry-cmc');
+      assert.ok(record != null, 'a retry is queued');
+
+      storageDown = false;
+      const retried = await processRetryEvent({
+        userId: 'u1',
+        retryEvent: { ...record, content: { ...record.content, nextAttemptAfter: 0 } },
+        deps: { mall, dispatch: dispatchMod.dispatch, dispatchDeps: { ...deps, enqueueRetries: false }, now: () => Date.now() },
+      });
+      assert.equal(retried.outcome, 'succeeded');
+      assert.deepEqual(deleted, ['acc-peer', 'acc-sibling']);
+      assert.deepEqual(list.map((a) => a.id), ['acc-other-app'], 'only the relationship accesses are deleted');
+      const last = mall.calls.eventsUpdated.filter((u) => u.id === arrival.id).at(-1);
+      assert.equal(last.content.status, 'delivered');
+      assert.equal(last.content.failure, undefined);
+    });
+
+    // A relationship access whose `clientData` cannot be read: the handler
+    // throws past its own catches.
+    const throwingAccess = (id) => ({ id, get clientData () { throw new Error('unreadable row'); } });
+
+    function revokeRetryFixture ({ arrivalStreamIds }) {
+      const SCOPE = ':_cmc:apps:my-app:study-a';
+      const mall = fakeMall();
+      const relationship = (id) => ({ id, clientData: { cmc: { role: 'counterparty', scopeStreamId: SCOPE, counterparty: SUBJECT } } });
+      const list = [relationship('acc-peer'), relationship('acc-sibling'), { id: 'acc-other-app', type: 'app', clientData: {} }];
+      mall.accesses.get = async () => list.slice();
+      const state = { storageDown: true };
+      const deleted = [];
+      mall.accesses.delete = async (userId, params) => {
+        if (params.id === 'acc-sibling' && state.storageDown) throw new Error('storage down');
+        const i = list.findIndex((x) => x.id === params.id);
+        if (i >= 0) list.splice(i, 1);
+        deleted.push(params.id);
+      };
+      const created = [];
+      mall.events.create = async (userId, params) => { const ev = { id: 'retry-' + created.length, ...params }; created.push(ev); return ev; };
+      const writes = [];
+      const deps = { ...makeDeps({ mall }), enqueueRetries: true };
+      const arrival = { id: 'e-rev-' + arrivalStreamIds.length, type: 'consent/revoke-cmc', content: { from: SUBJECT }, streamIds: arrivalStreamIds, createdBy: 'acc-peer' };
+      const run = async (record) => {
+        const { processRetryEvent } = require('../src/retryQueue.ts');
+        const retryDeps = { mall, dispatch: dispatchMod.dispatch, dispatchDeps: { ...deps, enqueueRetries: false }, now: () => Date.now() };
+        const update = mall.events.update;
+        mall.events.update = async (userId, ev, ...rest) => { if (ev.id === record.id) writes.push(ev); return update(userId, ev, ...rest); };
+        try {
+          return await processRetryEvent({ userId: 'u1', retryEvent: { ...record, content: { ...record.content, nextAttemptAfter: 0 } }, deps: retryDeps });
+        } finally { mall.events.update = update; }
+      };
+      return { mall, list, state, deleted, created, deps, arrival, run, writes, relationship };
+    }
+
+    it('[ZRVM2] a throw of the incoming handler fails the arrival and is retried, keeping what an earlier attempt left over; a re-run that throws is rescheduled, not done', async () => {
+      const f = revokeRetryFixture({ arrivalStreamIds: [':_cmc:inbox'] });
+      const first = await dispatch({ userId: 'u1', event: f.arrival, deps: f.deps });
+      assert.equal(first.status, 'failed', JSON.stringify(first));
+      const record = f.created.find((e) => e.type === 'cmc-internal/retry-cmc');
+      assert.ok(record != null);
+
+      // Re-run: the left-over's row cannot be read, the handler throws.
+      f.state.storageDown = false;
+      const i = f.list.findIndex((a) => a.id === 'acc-sibling');
+      f.list[i] = throwingAccess('acc-sibling');
+      const second = await f.run(record);
+      assert.equal(second.outcome, 'rescheduled', JSON.stringify(second));
+      const rescheduled = f.writes.at(-1);
+      assert.equal(rescheduled.content.lastFailureReason, 'cmc-dispatch-handler-threw');
+      assert.deepEqual(rescheduled.content.lastFailureDetail.failedAccessIds, ['acc-sibling']);
+      assert.equal(f.list.some((a) => a.id === 'acc-sibling'), true);
+
+      // Next run with the row readable again: deleted, done.
+      f.list[i] = f.relationship('acc-sibling');
+      const third = await f.run({ ...record, content: rescheduled.content });
+      assert.equal(third.outcome, 'succeeded', JSON.stringify(third));
+      assert.deepEqual(f.deleted, ['acc-peer', 'acc-sibling']);
+
+      // Live path: a throw fails the arrival too (it used to read 'delivered').
+      const g = revokeRetryFixture({ arrivalStreamIds: [':_cmc:inbox'] });
+      g.list[0] = throwingAccess('acc-peer');
+      const live = await dispatch({ userId: 'u1', event: g.arrival, deps: { ...g.deps, enqueueRetries: false } });
+      assert.equal(live.status, 'failed', JSON.stringify(live));
+      assert.equal(live.reason, 'cmc-dispatch-handler-threw');
+      assert.equal(live.detail.incomingRevoke, true);
+    });
+
+    it('[ZRVS2] a peer revoke written by its relationship access off the inbox keeps the incoming route on its replay, once that access is deleted', async () => {
+      const f = revokeRetryFixture({ arrivalStreamIds: [':_cmc:apps:my-app:study-a:collectors:alice--pryv-me'] });
+      const first = await dispatch({ userId: 'u1', event: f.arrival, deps: f.deps });
+      assert.equal(first.status, 'failed', JSON.stringify(first));
+      assert.equal(first.reason, 'cmc-revoke-delete-failed');
+      assert.deepEqual(f.deleted, ['acc-peer']);
+      const record = f.created.find((e) => e.type === 'cmc-internal/retry-cmc');
+      assert.ok(record != null);
+      f.state.storageDown = false;
+      const retried = await f.run(record);
+      assert.equal(retried.outcome, 'succeeded', JSON.stringify(retried) + ' ' + JSON.stringify(f.writes.at(-1)?.content));
+      assert.deepEqual(f.deleted, ['acc-peer', 'acc-sibling']);
+      assert.deepEqual(f.list.map((a) => a.id), ['acc-other-app']);
+    });
+
     it('[CDL07] a user-originated revoke on an app-scope stream still reaches handleRevoke', async () => {
       // Regression guard for the inbox routing above: it must not swallow the
       // ordinary case where the account holder revokes through the helper.
@@ -1487,6 +1614,40 @@ describe('[CMCDISP] cmc/dispatch', () => {
       assert.equal(applied.length, 1, 'not applied again');
       const sent = JSON.parse(calls[1].init.body).content;
       assert.deepEqual([sent.applied, sent.accessId, sent.accessRef, sent.newPermissions], [true, 'acc-grant', 'acc-grant:1', [{ streamId: 'steps', level: 'read' }]]);
+    });
+
+    it('[ZKFS3] a scope update re-dispatched by the retry loop (no live writer) keeps the grant\'s forcedStreams entry, judged against its stored personal writer', async () => {
+      require('test-helpers/src/api-server-tests-config.ts');
+      await require('business/src/system-streams/index.ts').init();
+      const COLLECTOR = ':_cmc:apps:my-app:collectors:provider-a--example-com';
+      const FORCED = { feature: 'forcedStreams', streams: ['diary'] };
+      const grant = {
+        id: 'acc-grant',
+        type: 'shared',
+        permissions: [{ streamId: 'fertility', level: 'read' }, { streamId: COLLECTOR, level: 'contribute' }, FORCED],
+        clientData: {
+          cmc: {
+            role: 'counterparty',
+            appCode: 'my-app',
+            scopeStreamId: ':_cmc:apps:my-app',
+            counterparty: { username: 'provider-a', host: 'example.com', apiEndpoint: 'https://peer-tok@example.com/', remoteCollectorStreamId: ':_cmc:apps:my-app:collectors:alice--example-com' },
+          },
+        },
+      };
+      const mall = fakeMall();
+      mall.accesses.get = async () => [structuredClone(grant), { id: 'acc-personal', type: 'personal', name: 'p' }];
+      const written = [];
+      mall.accesses.update = async (userId, params) => { written.push(params.update.permissions); return { ...grant, permissions: params.update.permissions, serial: 1 }; };
+      const { fetch } = fakeFetch({ status: 201, body: { event: { id: 'r' } } });
+      const r = await dispatch({
+        userId: 'u1',
+        event: { id: 'evt-su-f', type: 'consent/scope-update-cmc', streamIds: [COLLECTOR], content: { accessId: 'acc-grant', newPermissions: [{ streamId: 'steps', level: 'read' }] }, createdBy: 'acc-personal' },
+        deps: { ...makeDeps({ mall, fetch }), enqueueRetries: false, retryContext: { attempts: 1, lastFailureReason: 'cmc-scope-update-local-apply-failed', lastFailureDetail: null } },
+      });
+      assert.equal(r.status, 'completed', JSON.stringify(r));
+      assert.equal(written.length, 1);
+      assert.deepEqual(written[0].filter((p) => p.feature === 'forcedStreams'), [FORCED]);
+      assert.deepEqual(written[0].filter((p) => p.streamId === 'steps'), [{ streamId: 'steps', level: 'read' }]);
     });
 
     it('[RQRF1] a revoke the writer may not carry out is not retryable: no retry is queued, nothing deleted', async () => {

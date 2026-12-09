@@ -44,7 +44,7 @@ class ExtensionLoader {
   // file. Throws when the file exists and cannot be loaded.
   //
   load (name: string): Extension | null {
-    // not explicitly specified —> try to load from default folder
+    // try to load from the default folder
     const defaultModulePath = path.join(this.defaultFolder, name + '.js');
     // If default location doesn't contain a module, give up.
     if (!fs.existsSync(defaultModulePath)) { return null; }

@@ -6,7 +6,7 @@
  */
 
 /**
- * CMC plugin — typed error-id catalogue.
+ * CMC plugin: typed error-id catalogue.
  *
  * Stable, kebab-case `error.id` strings the plugin emits via the
  * trigger event's `content.failure.reason` and (where applicable)
@@ -14,12 +14,17 @@
  * strings to drive per-outcome UX without parsing English
  * `error.message`.
  *
- * Naming convention: `cmc-<subject>-<state>`. The set below is the
- * authoritative catalogue — every new error.id the plugin introduces
- * should land here first and be referenced everywhere else via
- * `CmcErrorIds.<NAME>`.
+ * Naming convention: `cmc-<subject>-<state>` (one id predates it:
+ * `stale-access-id`, as accesses.update answers). Every id the plugin
+ * records on a trigger (`content.failure.reason`, a revoke's
+ * `deliveryFailure.reason`) or answers as an API error's `data.id` is listed
+ * here; some handlers still write theirs as string literals of the same
+ * value. Not listed: the retry loop's own verdicts on its internal records
+ * (retryQueue.ts) and the reasons of internal helpers that are only logged.
+ * Every new error.id the plugin introduces should land here first and be
+ * referenced everywhere else via `CmcErrorIds.<NAME>`.
  *
- * Mirror in `pryv` (lib-js) under `pryv.cmc.errorIds` so client code
+ * Mirrored in `@pryv/cmc` (lib-js) as its `errorIds` export so client code
  * can import the same constants.
  */
 
@@ -31,23 +36,23 @@ const CmcErrorIds = {
   // `forbidden` for an expired one; 401 is accepted too) and the plugin
   // can't tell them apart without tombstones.
   CAPABILITY_INVALID: 'cmc-capability-invalid',
-  // The capability was already accepted/refused (single-use mode only —
-  // open-link mode does not transition to 'consumed' on accept).
-  // Distinct from INVALID: the access still exists, the write-hook
-  // detected `clientData.cmc.capability.state === 'consumed'` and
-  // rejected the re-click. Lets the patient app show "you already
-  // accepted this invite" instead of the generic "invite no longer
-  // valid".
+  // The capability was already accepted (single-use mode only: open-link
+  // mode does not transition to 'consumed' on accept; a refusal does not
+  // consume a link). Distinct from INVALID: the access still exists, the
+  // write-hook detected `clientData.cmc.capability.state === 'consumed'`
+  // (or another accepter's accept holding the link) and rejected the
+  // accept or refusal. Lets the patient app show "you already accepted
+  // this invite" instead of the generic "invite no longer valid".
   CAPABILITY_CONSUMED: 'cmc-capability-consumed',
   // The capability (the LINK / join mechanism) was explicitly
-  // invalidated by the requester. Open-link mode use case: "stop
-  // accepting NEW patients via this link." Already-established
-  // relationships (data-grant + back-channel pairs minted before
-  // invalidation) are UNTOUCHED — they continue to work for chat /
-  // system / revoke. Per-relationship revocation uses the existing
-  // `consent/revoke-cmc` event, NOT this error.
-  // State will be added by the open-link capability lifecycle; the
-  // error.id is enumerated here so the catalogue is stable.
+  // invalidated by the requester (`consent/invalidate-link-cmc`): an
+  // open link closed to new patients, or a single-use invite withdrawn
+  // before any accept. Already-established relationships (data-grant +
+  // back-channel pairs minted before invalidation) are UNTOUCHED: they
+  // continue to work for chat / system / revoke. Per-relationship
+  // revocation uses the existing `consent/revoke-cmc` event, NOT this
+  // error. Also reported when an accept re-run from the retry queue finds
+  // its link's capability access gone.
   CAPABILITY_INVALIDATED: 'cmc-capability-invalidated',
   // Open-link mode same-patient re-click. A counterparty who still holds
   // a live relationship through this capability (a relationship access
@@ -60,13 +65,13 @@ const CmcErrorIds = {
   // Capability fetch timed out (network / peer down).
   CAPABILITY_TIMEOUT: 'cmc-capability-timeout',
   // The capability URL may not be called (private or reserved address,
-  // http, redirect, oversized answer) — permanent.
+  // http, redirect, oversized answer): permanent.
   CAPABILITY_DESTINATION_REFUSED: 'cmc-capability-destination-refused',
-  // Capability resolved but the offer stream was empty — should not happen
+  // Capability resolved but the offer stream was empty: should not happen
   // in normal flow (the plugin pre-populates the offer at mint), so
   // surface a distinct id for ops.
   CAPABILITY_EMPTY: 'cmc-capability-empty',
-  // Capability resolved but the offer stream held more than one event —
+  // Capability resolved but the offer stream held more than one event:
   // protocol invariant violation; ops investigation needed.
   CAPABILITY_MULTIPLE_OFFERS: 'cmc-capability-multiple-offers',
   // The capability read returned a response body larger than the hard
@@ -86,12 +91,24 @@ const CmcErrorIds = {
   // invite. No expiry is only allowed for open-link. Remedy: set
   // `capability.mode: 'open-link'` or give a bounded `expiresAt`.
   CAPABILITY_NO_EXPIRY_NOT_ALLOWED: 'cmc-capability-no-expiry-not-allowed',
+  // A `consent/request-cmc` with a capability written on no `:_cmc:apps:*`
+  // stream by a token other than the account's personal one. Only the owner
+  // may name the invite's app scope outside it; any other token writes the
+  // request on its app's `:_cmc:apps:<app>[:...]` stream. HTTP 400, the
+  // trigger is not stored.
+  CAPABILITY_REQUEST_APP_SCOPE_REQUIRED: 'cmc-capability-request-app-scope-required',
+  // The same request written by the personal token: its
+  // `requesterMeta.appId`, which then names the invite's app scope
+  // (`:_cmc:apps:<appId>`), is missing or is not an app code (lower-case
+  // letters, digits and `-`, at most 100 characters, not `chats` or
+  // `collectors`). HTTP 400, the trigger is not stored.
+  CAPABILITY_REQUEST_APP_ID_INVALID: 'cmc-capability-request-app-id-invalid',
 
   // --- Trigger-event content shape ---
-  // The accept-cmc trigger event's content omitted `capabilityUrl`.
+  // The accept-cmc or refuse-cmc trigger event's content omitted `capabilityUrl`.
   HANDLER_MISSING_CAPABILITY_URL: 'cmc-handler-missing-capability-url',
   // The trigger event's content omitted `capabilityId` (used by the
-  // open-link `consent/invalidate-link-cmc` handler).
+  // `consent/invalidate-link-cmc` handler).
   HANDLER_MISSING_CAPABILITY_ID: 'cmc-handler-missing-capability-id',
   // The offer event is missing the server-stamped `capabilityId`.
   HANDLER_OFFER_MISSING_CAPABILITY_ID: 'cmc-handler-offer-missing-capability-id',
@@ -108,7 +125,7 @@ const CmcErrorIds = {
   // empty, malformed, or not a subset of the offer's permissions.
   GRANTED_PERMISSIONS_NOT_SUBSET: 'cmc-granted-permissions-not-subset',
   // The offer does not allow user choice (`request.allowUserChoice`
-  // false/absent — the DEFAULT): an accept must grant the WHOLE
+  // false/absent, the DEFAULT): an accept must grant the WHOLE
   // offered set or the request must be refused.
   USER_CHOICE_NOT_ALLOWED: 'cmc-consent-user-choice-not-allowed',
   // A `mandatory: true` offered entry is missing from the granted
@@ -131,8 +148,9 @@ const CmcErrorIds = {
 
   // --- Counterparty resolution ---
   // The offer event doesn't carry enough information to derive the
-  // counterparty's `{username, host}`. Should not happen with the bug #18
-  // stamp in place.
+  // counterparty's `{username, host}`. A requester core of this release
+  // always stamps its identity on the offer (and refuses to mint without
+  // it), so this comes from another server.
   HANDLER_COUNTERPARTY_UNKNOWN: 'cmc-handler-counterparty-unknown',
   // The counterparty's claimed identity (`{username, host}`) is not the one
   // the endpoint its traffic uses belongs to: the claimed host's platform
@@ -193,10 +211,10 @@ const CmcErrorIds = {
   // mall.accesses.create rejected the payload.
   HANDLER_DATA_GRANT_CREATE_FAILED: 'cmc-handler-data-grant-create-failed',
   // The data-grant access name collided with an existing access AND the
-  // deterministic uniquified retry collided too. Permanent — retrying
+  // deterministic uniquified retry collided too. Permanent: retrying
   // cannot converge; the accepter should pick a different accessName.
   HANDLER_DATA_GRANT_NAME_CONFLICT: 'cmc-handler-data-grant-name-conflict',
-  // The created access did not return an `apiEndpoint` — wiring bug
+  // The created access did not return an `apiEndpoint`: wiring bug
   // (mallAccessesAdapter is supposed to stamp it; surface for ops).
   HANDLER_DATA_GRANT_NO_APIENDPOINT: 'cmc-handler-data-grant-no-apiendpoint',
   // Build of the data-grant payload threw before the access call.
@@ -206,18 +224,17 @@ const CmcErrorIds = {
   // was detached in between, or the approving access is gone). No data grant
   // is left behind. Permanent: the delegation does not come back.
   HANDLER_DELEGATION_ENDED: 'cmc-handler-delegation-ended',
-  // Back-channel access mint failed (`handleIncomingAccept` couldn't
-  // create the access; rare, usually a uniqueness collision the duplicate
-  // handler should catch).
+  // Back-channel access mint failed on the requester's side
+  // (`handleIncomingAccept`, a create error other than a name already taken).
   BACK_CHANNEL_CREATE_FAILED: 'cmc-back-channel-create-failed',
 
   // --- Outbound delivery (peer POST) ---
   // outbound fetch to the peer threw an exception (network, DNS).
   HANDLER_DELIVERY_THREW: 'cmc-handler-delivery-threw',
-  // Peer returned a non-retryable 4xx (excluding 401 on the capability,
-  // which becomes CAPABILITY_UNKNOWN).
+  // Peer returned a non-retryable 4xx that is not one of the capability's
+  // own refusals (CAPABILITY_REFUSAL_IDS, below, reported as such).
   HANDLER_DELIVERY_REJECTED: 'cmc-handler-delivery-rejected',
-  // Peer returned 5xx, a timeout, or a network error — retryable.
+  // Peer returned 5xx, a timeout, or a network error: retryable.
   HANDLER_DELIVERY_FAILED: 'cmc-handler-delivery-failed',
   // A redelivery of an accept, after an attempt whose answer was lost, found
   // the link consumed (an open link: "already accepted by you") while the
@@ -227,7 +244,7 @@ const CmcErrorIds = {
   // as for any final failure.
   HANDLER_ACCEPT_AWAITING_PAIRING: 'cmc-handler-accept-awaiting-pairing',
   // The peer's apiEndpoint may not be called (private or reserved address,
-  // http, redirect, oversized answer) — permanent.
+  // http, redirect, oversized answer): permanent.
   HANDLER_DESTINATION_REFUSED: 'cmc-handler-destination-refused',
 
   // --- Chat / system / revoke routing (per-handler) ---
@@ -238,7 +255,7 @@ const CmcErrorIds = {
   // No counterparty-role access matched the parsed slug.
   CHAT_COUNTERPARTY_ACCESS_NOT_FOUND: 'cmc-chat-counterparty-access-not-found',
   // Counterparty access lacks `apiEndpoint` on `clientData.cmc.counterparty`.
-  // Typically the two-phase access materialization hasn't finished —
+  // Typically the two-phase access materialization hasn't finished:
   // see IMPLEMENTERS-GUIDE Step 4 "Two-phase access materialization".
   CHAT_NO_REMOTE_APIENDPOINT: 'cmc-chat-no-remote-apiendpoint',
   // Same as above for the chat stream-id.
@@ -273,7 +290,7 @@ const CmcErrorIds = {
   // User code attempted to write under the `clientData.cmc` namespace
   // via the api-server accesses.create / accesses.update routes. That
   // namespace is plugin-owned end-to-end (role, appCode, counterparty,
-  // capability, requestEventId, features) — the CMC plugin populates it
+  // capability, requestEventId, features): the CMC plugin populates it
   // via mall.accesses.create / mall.accesses.update during handshake.
   // Allowing user-supplied values would let a malicious app forge a
   // counterparty role on its own access, bypassing the handshake
@@ -298,35 +315,41 @@ const CmcErrorIds = {
   // `data.id`.
   PROTECTED_STREAM_GRANT: 'cmc-protected-stream-grant',
 
-  // --- Token-class gate on accept/scope-update/revoke triggers ---
-  // The events.create trigger for consent/accept-cmc,
-  // consent/scope-update-cmc, or consent/revoke-cmc was written by a
-  // non-personal access (app or shared). These triggers mutate or mint
-  // local accesses on the user's account; a personal token is required
-  // so the user is provably present + authenticated at the moment of
-  // acceptance / revocation / scope change. Apps without a personal
-  // token should hand off to app-web-user-account via @pryv/cmc.requestAccept
-  // (or .requestRevoke / .requestScopeUpdate) — the user authenticates
-  // in app-web-user-account, the personal token writes the trigger, and the
-  // result returns to the app via popup postMessage or returnUrl.
+  // --- Token-class gate on accept/scope-update triggers ---
+  // The events.create trigger for consent/accept-cmc or
+  // consent/scope-update-cmc was written by a non-personal access (app or
+  // shared; the capability and counterparty accesses the plugin uses for
+  // its own deliveries excepted). These triggers mint or widen local
+  // accesses on the user's account; a personal token is required so the
+  // user is provably present + authenticated at the moment of acceptance /
+  // scope change. (A revoke is not gated this way: see REVOKE_FORBIDDEN.)
+  // Apps without a personal token should hand off to app-web-user-account
+  // via @pryv/cmc.requestAccept (or the scope-update helper): the user
+  // authenticates in app-web-user-account, the personal token writes the
+  // trigger, and the result returns to the app via popup postMessage or
+  // returnUrl.
   ACCEPT_REQUIRES_PERSONAL_TOKEN: 'cmc-accept-requires-personal-token',
 
   // --- Chain-check failure inside handleAccept ---
   // Defense-in-depth: even if the access-gate above passes (e.g. a
   // hypothetical future path bypasses it), handleAccept now invokes
   // context.access.canCreateAccess(dataGrantPayload) before
-  // mall.accesses.create — mirroring the chain check the api-server's
+  // mall.accesses.create, mirroring the chain check the api-server's
   // accesses.create route enforces. A non-personal context with
   // permissions narrower than the offer's would land here.
   INSUFFICIENT_PERMISSIONS: 'cmc-insufficient-permissions',
 
-  // --- Revoke permission failure inside handleRevoke ---
-  // The trigger-writing access cannot delete the target counterparty /
-  // data-grant access pair, per the standard AccessLogic.canDeleteAccess
-  // rule (which honours the `selfRevoke` feature permission on the
-  // target accesses). Examples: a shared access that isn't itself the
-  // target trying to revoke; an app token that didn't create the
+  // --- Revoke permission failure (write gate and handleRevoke) ---
+  // The trigger-writing access may not revoke the target relationship
+  // access: it may not delete it per the standard
+  // AccessLogic.canDeleteAccess rule (which honours the `selfRevoke`
+  // feature permission on the target accesses), and it is not an app
+  // access holding `contribute` or `manage` on the relationship's scope.
+  // Examples: a shared access that isn't itself the target trying to
+  // revoke; an app token without that scope that didn't create the
   // target; an access with selfRevoke=forbidden trying to self-revoke.
+  // Answered 403 `forbidden` with this `data.id` at write; on the trigger
+  // when judged again at dispatch.
   REVOKE_FORBIDDEN: 'cmc-revoke-forbidden',
   // --- Revoke delivery outcomes (reported on the trigger, not thrown) ---
   // The local revocation succeeded but the counterparty could NOT be told,
@@ -334,12 +357,12 @@ const CmcErrorIds = {
   // carries neither `counterparty.apiEndpoint` nor `backChannelApiEndpoint`.
   // That endpoint is only stored once the back-channel handshake completes,
   // so a relationship whose handshake never finished can never deliver a
-  // revoke — retrying does not help, the missing precondition does.
+  // revoke: retrying does not help, the missing precondition does.
   // Surfaced so a caller stops reading `status: 'completed'` as "the peer
   // knows".
   REVOKE_NO_PEER_ENDPOINT: 'cmc-revoke-no-peer-endpoint',
   // Delivery was attempted (endpoint present) and failed after the bounded
-  // in-request retries — peer down, network, or a 4xx rejection.
+  // in-request retries: peer down, network, or a 4xx rejection.
   REVOKE_DELIVERY_FAILED: 'cmc-revoke-delivery-failed',
   // The local delete of the relationship access threw and the access is
   // still there: the revocation did not take effect on this side, so the
@@ -487,6 +510,116 @@ const CmcErrorIds = {
   // link's capability access (a storage error, or the relationships it is
   // judged against). Nothing written; retried.
   INCOMING_ACCEPT_CAPABILITY_UNREADABLE: 'cmc-incoming-accept-capability-unreadable',
+
+  // --- Ids recorded on a trigger, listed for completeness ---
+  // Dispatch: the handler failed without naming a reason.
+  DISPATCH_HANDLER_FAILED: 'cmc-dispatch-handler-failed',
+  // Dispatch: the handler threw. Retryable.
+  DISPATCH_HANDLER_THREW: 'cmc-dispatch-handler-threw',
+  // Dispatch: this account's own identity (`{ username, host }`) could not be
+  // resolved. Retryable.
+  DISPATCH_SELF_IDENTITY_FAILED: 'cmc-dispatch-self-identity-failed',
+  // `consent/invalidate-link-cmc`, or a refuse delivered through an invite
+  // link (requester side): no capability access of this account carries the
+  // `capabilityId` named (never minted here, or deleted since). Permanent.
+  // Earlier releases recorded it as `capability-access-not-found`.
+  CAPABILITY_ACCESS_NOT_FOUND: 'cmc-capability-access-not-found',
+  // `consent/invalidate-link-cmc`: the capability could not be flipped to
+  // `invalidated` (detail `cause`). The link stays open.
+  INVALIDATE_LINK_FAILED: 'cmc-invalidate-link-failed',
+  // Requester side: a refuse delivered through an invite link carries no
+  // `capabilityId`. Permanent.
+  INCOMING_REFUSE_MISSING_CAPABILITY_ID: 'cmc-incoming-refuse-missing-capability-id',
+  // Accepter side, retry only: the accept trigger as stored could not be read
+  // (storage error). Retryable.
+  HANDLER_TRIGGER_UNREADABLE: 'cmc-handler-trigger-unreadable',
+  // Accepter side, retry only: the grant of an accept the person replaced
+  // since (a newer accept of the same relationship) could not be deleted.
+  // Retryable.
+  HANDLER_REPLACED_GRANT_DELETE_FAILED: 'cmc-handler-replaced-grant-delete-failed',
+  // Accepter side, retry only: the account's accesses could not be read to
+  // judge again the access that wrote the accept (storage error). Retryable.
+  HANDLER_WRITER_UNREADABLE: 'cmc-handler-writer-unreadable',
+  // Requester side, an accept received through an invite link
+  // (`handleIncomingAccept`):
+  //   - not a `consent/accept-cmc` (defensive);
+  INCOMING_ACCEPT_WRONG_TYPE: 'cmc-incoming-accept-wrong-type',
+  //   - no `grantedAccess.apiEndpoint`;
+  INCOMING_ACCEPT_NO_GRANTED_APIENDPOINT: 'cmc-incoming-accept-no-granted-apiendpoint',
+  //   - no usable `from` (`{ username, host }`);
+  INCOMING_ACCEPT_FROM_MISSING: 'cmc-incoming-accept-from-missing',
+  //   - `content.capabilityId` names another capability than the responses
+  //     stream it arrived on. Permanent;
+  INCOMING_ACCEPT_CAPABILITY_MISMATCH: 'cmc-incoming-accept-capability-mismatch',
+  //   - the scope of the invite it answers could not be read. Retryable;
+  INCOMING_ACCEPT_SCOPE_LOOKUP_FAILED: 'cmc-incoming-accept-scope-lookup-failed',
+  //   - an anchor stream (chats / collectors) could not be created. Retryable;
+  INCOMING_ACCEPT_ANCHOR_STREAM_CREATE_FAILED: 'cmc-incoming-accept-anchor-stream-create-failed',
+  //   - the back-channel access name is taken, yet no access holds it;
+  INCOMING_ACCEPT_BACK_CHANNEL_DUPLICATE_BUT_NOT_FOUND: 'cmc-incoming-accept-back-channel-duplicate-but-not-found',
+  //   - the relationship access holding that name could not be updated to
+  //     the new grant (detail `accessId`). Nothing consumed. Retryable;
+  INCOMING_ACCEPT_BACK_CHANNEL_UPDATE_FAILED: 'cmc-incoming-accept-back-channel-update-failed',
+  //   - the time of the accept could not be read while the relationship is
+  //     paired with a stamped accept (a storage error). Retryable;
+  INCOMING_ACCEPT_AGE_UNREADABLE: 'cmc-incoming-accept-age-unreadable',
+  //   - it names a counterparty whose relationship was made with another
+  //     endpoint. Permanent.
+  INCOMING_ACCEPT_COUNTERPARTY_ENDPOINT_MISMATCH: 'cmc-incoming-accept-counterparty-endpoint-mismatch',
+  // Accepter side, a `consent/back-channel-cmc` on `:_cmc:inbox`
+  // (`handleIncomingBackChannel`):
+  //   - not that type, or not on `:_cmc:inbox`. Permanent;
+  BACK_CHANNEL_WRONG_TYPE: 'cmc-back-channel-wrong-type',
+  BACK_CHANNEL_WRONG_STREAM: 'cmc-back-channel-wrong-stream',
+  //   - no usable `from`, or no `apiEndpoint`;
+  BACK_CHANNEL_FROM_MISSING: 'cmc-back-channel-from-missing',
+  BACK_CHANNEL_NO_APIENDPOINT: 'cmc-back-channel-no-apiendpoint',
+  //   - no data grant of this account matches it;
+  BACK_CHANNEL_DATA_GRANT_NOT_FOUND: 'cmc-back-channel-data-grant-not-found',
+  //   - the data grant could not be stamped. Retryable;
+  BACK_CHANNEL_UPDATE_FAILED: 'cmc-back-channel-update-failed',
+  //   - a grant this pairing replaces could not be ended (detail
+  //     `failedAccessIds`). Retryable;
+  BACK_CHANNEL_REPLACE_FAILED: 'cmc-back-channel-replace-failed',
+  //   - wiring faults of the storage layer (no read, no update).
+  BACK_CHANNEL_MALL_NO_GET: 'cmc-back-channel-mall-no-get',
+  BACK_CHANNEL_MALL_NO_UPDATE: 'cmc-back-channel-mall-no-update',
+  // System channel (alert, ack, scope request, scope update):
+  //   - the trigger is on no `...:collectors:<slug>` stream;
+  SYSTEM_STREAM_NOT_COLLECTOR: 'cmc-system-stream-not-collector',
+  //   - no relationship access matches the stream;
+  SYSTEM_COUNTERPARTY_ACCESS_NOT_FOUND: 'cmc-system-counterparty-access-not-found',
+  //   - the relationship holds no peer endpoint, or no peer collectors
+  //     stream, yet (handshake not complete).
+  SYSTEM_NO_REMOTE_APIENDPOINT: 'cmc-system-no-remote-apiendpoint',
+  SYSTEM_NO_REMOTE_COLLECTOR_STREAM: 'cmc-system-no-remote-collector-stream',
+  // Revoke: the trigger names neither a counterparty (by its stream) nor an
+  // `accessId`; or no relationship access matches. Permanent.
+  REVOKE_COUNTERPARTY_MISSING: 'cmc-revoke-counterparty-missing',
+  REVOKE_COUNTERPARTY_ACCESS_NOT_FOUND: 'cmc-revoke-counterparty-access-not-found',
+  // Revoke, in `deliveryFailure.reason`: the delivery to the peer threw.
+  REVOKE_DELIVERY_THREW: 'cmc-revoke-delivery-threw',
+
+  // --- API error ids (`error.data.id`) of the plugin's write hooks ---
+  // The content of a CMC event does not validate (detail `errors`).
+  INVALID_EVENT_CONTENT: 'cmc-invalid-event-content',
+  // `:_cmc:inbox`: written by an access that is no relationship access, or
+  // an event type the inbox does not take. EVENT_TYPE_NOT_ALLOWED also
+  // refuses a `consent/refuse-cmc` a relationship access writes on any other
+  // stream (cmcAcceptAccessGate.ts).
+  NOT_COUNTERPARTY: 'cmc-not-counterparty',
+  EVENT_TYPE_NOT_ALLOWED: 'cmc-event-type-not-allowed',
+  // A relationship access with no stored counterparty identity wrote a CMC
+  // event (wiring fault, surface for ops).
+  COUNTERPARTY_IDENTITY_MISSING: 'cmc-counterparty-identity-missing',
+  // A stream created under, or moved into, a plugin-managed region of
+  // `:_cmc:`; a reserved stream deleted.
+  RESERVED_STREAM: 'cmc-reserved-stream',
+  RESERVED_STREAM_UNDELETABLE: 'cmc-reserved-stream-undeletable',
+  // A `consent/request-cmc` with a capability: the mint failed, or the call
+  // carries no account.
+  MINT_FAILED: 'cmc-mint-failed',
+  MINT_MISSING_USER: 'cmc-mint-missing-user',
 } as const;
 
 type CmcErrorId = (typeof CmcErrorIds)[keyof typeof CmcErrorIds];

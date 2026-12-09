@@ -11,11 +11,6 @@ import { USERNAME_MIN_LENGTH, USERNAME_MAX_LENGTH } from 'api-server/src/schema/
  * Identifier constants for API errors' messages.
  */
 const ErrorMessages = {
-  /**
-   * Invitation token validation in the service-register
-   */
-  // ErrorIds.
-  [ErrorIds.InvalidInvitationToken]: 'Invalid invitation',
   [ErrorIds.InvalidUsername]: 'Username should have between ' +
         USERNAME_MIN_LENGTH +
         ' and ' +
@@ -34,7 +29,8 @@ const ErrorMessages = {
   [ErrorIds.AccountFieldNameCollision]: "This stream id is the name of an account field, without its prefix: creating it would make an ordinary, empty stream, not give access to the account field. To request the account field, use the prefixed id given in 'accountStreamId'. To use an ordinary stream with this id, create it first with streams.create.",
   [ErrorIds.EmailRequired]: 'Email is required',
   [ErrorIds.PasswordRequired]: 'Password is required',
-  [ErrorIds.InvalidPassword]: 'Password should have between 5 and 23 characters',
+  // The registration schema's bounds (api-server/src/schema/authMethods.ts).
+  [ErrorIds.InvalidPassword]: 'Password should have between 6 and 100 characters',
   [ErrorIds.ForbiddenMultipleAccountStreams]: 'Event cannot be part of multiple account streams.',
   [ErrorIds.ForbiddenAccountEventModification]: 'Forbidden event modification. You are trying to edit or delete a non-editable or active system stream event.',
   [ErrorIds.ForbiddenToChangeAccountStreamId]: 'It is forbidden to modify streamIds of system events.',

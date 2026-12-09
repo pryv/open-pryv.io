@@ -295,7 +295,7 @@ describe('[BKRS] restore from a backup that names unsafe locations', function ()
       if (encryptor != null) await writer.close();
       // A plaintext backup is made one of a release before file tables: the
       // run's file table would refuse every planted entry below at once (as
-      // [BKRS9] checks); here the reader's own checks are under test.
+      // [BKRSD] checks); here the reader's own checks are under test.
       if (encryptor == null && legacy) stripFileTable(dir);
       return path.join(dir, 'users', CUID2_ID, 'attachments');
     }
@@ -307,7 +307,7 @@ describe('[BKRS] restore from a backup that names unsafe locations', function ()
       fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
     }
 
-    it('[BKRS9] in a backup with a file table, a planted link, an unlisted file or a linked directory is refused before anything is read', async function () {
+    it('[BKRSD] in a backup with a file table, a planted link, an unlisted file or a linked directory is refused before anything is read', async function () {
       const plant = [
         ['a link among the attachments', (attachDir) => fs.symlinkSync(path.join(tmp, 'x'), path.join(attachDir, 'file-link')), /attachments\/file-link is not a regular file/],
         ['an unlisted file', (attachDir) => fs.writeFileSync(path.join(attachDir, 'file-orphan'), 'orphan'), /unlisted file users\/.*\/attachments\/file-orphan/],

@@ -6,17 +6,17 @@
  */
 
 /**
- * Account-delegation plugin — reserved stream-id namespace + event-type
+ * Account-delegation plugin: reserved stream-id namespace + event-type
  * constants.
  *
  * Stream-id model:
  *
  *   :_delegation:                              reserved root
  *     :_delegation:_internal                   plugin-internal hidden region
- *       :_delegation:_internal:delegates       B-side: the delegates this
- *                                              account controls (anchors)
- *       :_delegation:_internal:controlled      A-side: the accounts this
- *                                              account is controlled by (mirrors)
+ *       :_delegation:_internal:delegates       B-side (controlled account): the
+ *                                              delegates controlling it (anchors)
+ *       :_delegation:_internal:controlled      A-side (delegate): the accounts
+ *                                              it controls (mirrors)
  *
  * The handshake and control channels carry no per-relationship streams: the
  * marker accesses (invite-capability / control / notify) hold NO permissions,
@@ -25,8 +25,8 @@
  * The WHOLE `:_delegation:*` namespace is plugin-owned end-to-end. Unlike the
  * cross-account messaging namespace, there is no user-creatable region: user
  * code may neither create, delete, nor write anywhere under `:_delegation:`.
- * The plugin writes via the data-access layer (mall) in later phases; the
- * guard hooks here reject any attempt to reach the namespace via the generic
+ * The plugin writes via the data-access layer (mall); the guard hooks
+ * (hooks.ts) reject any attempt to reach the namespace via the generic
  * api-server routes.
  *
  * Design lock: delegation is a plugin (stream-id-namespace owner + guard
@@ -43,19 +43,20 @@
 const NS = ':_delegation:';
 const NS_INTERNAL = NS + '_internal';
 
-// --- Per-relationship / role stream-id builders ---
+// --- Role stream-id builders ---
 
-/** `:_delegation:_internal:delegates` — B-side anchor parent. */
+/** `:_delegation:_internal:delegates`: B-side anchor parent. */
 function delegatesStreamId (): string {
   return NS_INTERNAL + ':delegates';
 }
 
-/** `:_delegation:_internal:controlled` — A-side mirror parent. */
+/** `:_delegation:_internal:controlled`: A-side mirror parent. */
 function controlledStreamId (): string {
   return NS_INTERNAL + ':controlled';
 }
 
-// The two parents auto-provisioned per delegation-using account.
+// The root and the internal parent. `store.ensureParents` provisions them,
+// with the two role streams above, on a delegation-using account.
 const RESERVED_PARENT_STREAM_IDS = [
   NS,
   NS_INTERNAL,
@@ -97,13 +98,13 @@ function isDelegationInternalStreamId (id: string): boolean {
 // --- Event-type constants ---
 
 // Common prefix for every delegation-owned event type. User code may not
-// write ANY `delegation/*` event via the generic events routes — the plugin
+// write ANY `delegation/*` event via the generic events routes: the plugin
 // writes the namespace itself.
 const ET_PREFIX = 'delegation/';
 
-// B-side anchor: the delegate record on the controlling account.
+// B-side anchor: the delegate record on the controlled account.
 const ET_ANCHOR = 'delegation/delegate';
-// A-side mirror: the controlled-account record on the controlled account.
+// A-side mirror: the controlled-account record on the delegate's account.
 const ET_MIRROR = 'delegation/controlled';
 
 const ALL_EVENT_TYPES = [ET_ANCHOR, ET_MIRROR];

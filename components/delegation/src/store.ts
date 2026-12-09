@@ -6,26 +6,28 @@
  */
 
 /**
- * Account-delegation plugin — data-access layer.
+ * Account-delegation plugin: data-access layer.
  *
  * Reads and writes the delegation relationship substrate through the mall
  * (streams + events + accesses), NEVER through the api-server routes. This is
  * deliberate: the guard hooks reject every `:_delegation:*` write that
  * arrives over the generic routes, so the ONLY legitimate writer is the plugin
- * itself, reaching storage directly here — exactly the pattern the
+ * itself, reaching storage directly here, the pattern the
  * cross-account-messaging plugin uses for its own internal namespace.
  *
- * Pure module: every function takes a `mall` (and optional clock/id-gen) so the
- * orchestration and its tests can inject fakes. No api-server imports, no
- * module-level singletons.
+ * Every function takes a `mall` (the record writes also a clock) so the
+ * orchestration and its tests can inject fakes. No api-server imports. Record
+ * ids are minted here (cuid2); the record seal is the process-wide one set by
+ * the host (`recordSeal.ts`).
  *
  * The credentials the records keep (see `recordSeal.ts`) are sealed here and
  * only here: at the writes (`createAnchor`, `createMirror`, the content
- * merges of `updateAnchorContent` / `updateMirrorContent`) and opened at the
- * reads that return a record (`listAnchors`, `listMirrors`, every `find*`,
- * `openRecord`). A record read with a clear value (written by an earlier
- * release) is converted on that read. The rest of the plugin sees clear
- * values only.
+ * merges of `updateAnchorContent` / `updateMirrorContent`, `convertRecord`)
+ * and opened at the reads that return a record (`listAnchors`, `listMirrors`,
+ * `findAnchorBy*`, `findMirrorBy*`, `openRecord`). A record read with a clear
+ * value (written by an earlier release) is converted on that read. The
+ * `*Stored` reads return records as stored (credentials sealed); the rest of
+ * the plugin reads credentials in clear only.
  */
 
 import { createId } from '@paralleldrive/cuid2';
@@ -99,9 +101,10 @@ type MallLike = {
 
 /**
  * Idempotently ensure the two plugin-owned parent streams exist for a user:
- * `:_delegation:` (reserved root) and `:_delegation:_internal`, plus the
- * per-role parents (`:delegates` on B, `:controlled` on A). Safe to call before
- * any write; tolerates already-exists.
+ * `:_delegation:` (reserved root) and `:_delegation:_internal`, plus both
+ * per-role parents (`:delegates` for B's anchors, `:controlled` for A's
+ * mirrors), whatever role the account plays. Safe to call before any write;
+ * tolerates already-exists.
  */
 async function ensureParents (mall: MallLike, userId: string): Promise<void> {
   await ignoreExists(mall.streams.create(userId, {
@@ -122,7 +125,7 @@ async function ensureParents (mall: MallLike, userId: string): Promise<void> {
 
 // ----------------------------------------------------- credentials at rest
 
-/** A record as stored, with its content opened; one read in clear is converted first (see `convertRecord`). */
+/** A record as stored, with its content opened; one read in clear is also sealed in storage, best effort (see `convertRecord`). */
 async function openedRecord (mall: MallLike, userId: string, event: EventLike): Promise<EventLike> {
   const fields = sealedFieldsOf(event?.type);
   if (event == null || fields.length === 0) return event;
@@ -157,7 +160,8 @@ function logConversionFailure (userId: string, eventId: unknown, err: unknown): 
  * `modifiedBy` untouched, no history version (the clear value is not
  * archived). Idempotent and safe between processes: true when it wrote,
  * false when nothing was left in clear (or the record is not a delegation
- * record). Throws when no seal is configured.
+ * record). Throws when there is a value to seal and no seal is configured,
+ * and when the event is gone.
  */
 async function convertRecord (mall: MallLike, userId: string, eventId: string | undefined): Promise<boolean> {
   if (eventId == null) return false;
@@ -302,9 +306,9 @@ async function listMirrorsStored (mall: MallLike, userId: string, opts: ListOpts
 /**
  * The first record of `kind` whose clear username (`controlled.username` of
  * a mirror, `delegate.username` of an anchor, any case) is `username`,
- * looked for status by status in the given order, credentials opened. A
- * status read that was cut with no match throws (503): "not found" is never
- * answered from a partial read.
+ * looked for status by status in the given order, credentials opened. When
+ * no status matches and a status read was cut, throws (503): "not found" is
+ * never answered from a partial read.
  */
 async function findByName (kind: RecordKind, mall: MallLike, userId: string, username: string, statuses: readonly string[]): Promise<EventLike | null> {
   const target = String(username).toLowerCase();
@@ -478,9 +482,9 @@ async function findAnchorByRelId (mall: MallLike, userId: string, relId: string)
 
 /**
  * Create a record, its credential fields sealed under an id minted first (the
- * envelope context names it). Throws, writing nothing, when a credential is
- * given and no seal is configured. Returns the record with its content in
- * clear.
+ * envelope context names it). Throws, writing no record (the parent streams
+ * may be created), when a credential is given and no seal is configured.
+ * Returns the record with its content in clear.
  */
 async function createRecord (mall: MallLike, userId: string, streamId: string, type: string, content: Record<string, unknown>, now: () => number): Promise<EventLike> {
   await ensureParents(mall, userId);
@@ -589,7 +593,7 @@ async function deleteAccessById (mall: MallLike, userId: string, accessId: strin
   await ignoreNotFound(mall.accesses.delete(userId, { id: accessId }));
 }
 
-/** Find an access by its exact (name, type) pair — the login-flow lookup key. */
+/** Find an access by its exact (name, type) pair: the login-flow lookup key. */
 async function findAccessByNameType (mall: MallLike, userId: string, name: string, type: string): Promise<AccessRow | null> {
   const list = await mall.accesses.get(userId, {});
   for (const a of (list || [])) {
@@ -599,7 +603,7 @@ async function findAccessByNameType (mall: MallLike, userId: string, name: strin
 }
 
 /**
- * Mint a session-backed personal access — the delegate PAT. Mirrors the
+ * Mint a session-backed personal access: the delegate PAT. Mirrors the
  * login-flow personal-access creation: an explicit session-id token, a
  * deterministic `name` (the login appId), and the forge-protected
  * `clientData.delegation` marker. The mall accesses adapter stamps the returned
@@ -711,15 +715,18 @@ async function ignoreExists<T> (p: Promise<T>): Promise<T | undefined> {
   }
 }
 
+/**
+ * A removal of something already gone succeeds. Judged on the error id only:
+ * a message is no evidence (a storage failure may well say "unknown"), and
+ * what a caller then believes removed can be a live credential.
+ */
 async function ignoreNotFound<T> (p: Promise<T>): Promise<T | undefined> {
   try {
     return await p;
   } catch (err: unknown) {
-    const e = err as { id?: string; data?: { id?: string }; message?: string };
+    const e = err as { id?: string; data?: { id?: string } };
     const id = e?.id || e?.data?.id;
     if (id === 'unknown-resource' || id === 'unknown-referenced-resource') return undefined;
-    const msg = String(e?.message || err).toLowerCase();
-    if (msg.includes('not found') || msg.includes('unknown')) return undefined;
     throw err;
   }
 }

@@ -90,14 +90,69 @@ const VALID_REQUEST_CONTENT = {
   requesterMeta: { displayName: 'Provider', appId: 'example-app' },
 };
 
+// The request's app-scope stream: the scope of the offer, whatever token writes it.
+const APP_SCOPE = [':_cmc:apps:example-app'];
+
 describe('[CMCMINT] cmc/capabilityMintHook', () => {
+  describe('[ZSCMS] the offer\'s app scope for a request written on no :_cmc:apps:* stream', () => {
+    const { CmcErrorIds } = require('../src/errorIds.ts');
+    async function mintWith ({ streamIds, access, requesterMeta }) {
+      const errors = fakeErrors();
+      const mall = fakeMall();
+      const mw = createCapabilityMintHook({ selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }), mall, errors: errors.factory, idGen: () => 'capS3' });
+      const content = { ...VALID_REQUEST_CONTENT, originStreamId: ':_cmc:apps:forged-app:x' };
+      if (requesterMeta !== undefined) content.requesterMeta = requesterMeta;
+      const ctx = { newEvent: { type: 'consent/request-cmc', streamIds, content }, user: { id: 'u1' }, ...(access !== undefined ? { access } : {}) };
+      const err = await runMiddleware(mw, ctx, {}, {});
+      return { err, mall, offer: mall.calls.eventsCreated[0]?.content };
+    }
+    const personal = { type: 'personal', isPersonal: () => true };
+    const nothingMinted = (mall) => [mall.calls.streamsCreated.length, mall.calls.eventsCreated.length, mall.calls.accessesCreated.length];
+
+    it('[ZSCM1] the personal token: the offer is anchored under :_cmc:apps:<requesterMeta.appId>', async () => {
+      const { err, offer } = await mintWith({ streamIds: ['diary'], access: personal });
+      assert.equal(err, undefined);
+      assert.equal(offer.originStreamId, ':_cmc:apps:example-app');
+      // Another of the owner's apps: that one.
+      const other = await mintWith({ streamIds: ['diary'], access: personal, requesterMeta: { appId: 'other-app' } });
+      assert.equal(other.err, undefined);
+      assert.equal(other.offer.originStreamId, ':_cmc:apps:other-app');
+    });
+
+    it('[ZSCM2] the personal token without a well-formed requesterMeta.appId is refused, nothing minted', async () => {
+      for (const requesterMeta of [null, { displayName: 'x' }, { appId: '' }, { appId: 'My-App' }, { appId: 'a:b' }, { appId: 'chats' }, { appId: 'collectors' }, { appId: 'x'.repeat(101) }, { appId: 7 }]) {
+        const { err, mall } = await mintWith({ streamIds: ['diary'], access: personal, requesterMeta });
+        assert.equal(err?.details?.id, CmcErrorIds.CAPABILITY_REQUEST_APP_ID_INVALID, JSON.stringify(requesterMeta));
+        assert.deepEqual(nothingMinted(mall), [0, 0, 0]);
+      }
+    });
+
+    it('[ZSCM3] any other token is refused, whatever requesterMeta.appId says; no streams at all neither', async () => {
+      for (const access of [{ type: 'app', isPersonal: () => false }, { type: 'shared', isPersonal: () => false }, { type: 'app' }, undefined]) {
+        for (const streamIds of [['diary'], undefined]) {
+          const { err, mall } = await mintWith({ streamIds, access });
+          assert.equal(err?.details?.id, CmcErrorIds.CAPABILITY_REQUEST_APP_SCOPE_REQUIRED, JSON.stringify({ access, streamIds }));
+          assert.deepEqual(nothingMinted(mall), [0, 0, 0]);
+        }
+      }
+    });
+
+    it('[ZSCM4] on a :_cmc:apps:* stream the scope is that stream for every token; requesterMeta.appId is not read', async () => {
+      for (const access of [personal, { type: 'app', isPersonal: () => false }]) {
+        const { err, offer } = await mintWith({ streamIds: ['diary', ':_cmc:apps:my-app:study-1'], access, requesterMeta: { appId: 'other-app' } });
+        assert.equal(err, undefined);
+        assert.equal(offer.originStreamId, ':_cmc:apps:my-app:study-1');
+      }
+    });
+  });
+
   it('[CMIN1] the offer names this core\'s account, never a client value; no identity, no offer', async () => {
     const { CmcErrorIds } = require('../src/errorIds.ts');
     const forged = { ...VALID_REQUEST_CONTENT, requesterUsername: 'someone-else', requesterHost: 'elsewhere.example', requesterUserId: 'other-id' };
     const mint = async (selfIdentityFor) => {
       const errors = fakeErrors();
       const mall = fakeMall();
-      const ctx = { newEvent: { type: 'consent/request-cmc', content: { ...forged } }, user: { id: 'u1' }, access: { type: 'personal' } };
+      const ctx = { newEvent: { type: 'consent/request-cmc', streamIds: APP_SCOPE, content: { ...forged } }, user: { id: 'u1' }, access: { type: 'personal' } };
       const err = await runMiddleware(createCapabilityMintHook({ selfIdentityFor, mall, errors: errors.factory }), ctx, {}, {});
       return { err, mall };
     };
@@ -128,7 +183,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
     const mall = fakeMall();
     const mw = createCapabilityMintHook({ selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }), mall, errors: errors.factory });
     const ctx = {
-      newEvent: { type: 'consent/request-cmc', content: { ...VALID_REQUEST_CONTENT, capabilityRequested: false } },
+      newEvent: { type: 'consent/request-cmc', streamIds: APP_SCOPE, content: { ...VALID_REQUEST_CONTENT, capabilityRequested: false } },
       user: { id: 'u1' },
     };
     const err = await runMiddleware(mw, ctx, {}, {});
@@ -148,7 +203,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
       now: () => 1000,
     });
     const ctx = {
-      newEvent: { type: 'consent/request-cmc', content: { ...VALID_REQUEST_CONTENT } },
+      newEvent: { type: 'consent/request-cmc', streamIds: APP_SCOPE, content: { ...VALID_REQUEST_CONTENT } },
       user: { id: 'u1' },
     };
     const err = await runMiddleware(mw, ctx, {}, {});
@@ -178,6 +233,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
     const ctx = {
       newEvent: {
         type: 'consent/request-cmc',
+        streamIds: APP_SCOPE,
         content: { ...VALID_REQUEST_CONTENT, customField: 'preserved' },
       },
       user: { id: 'u1' },
@@ -194,7 +250,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
     mall.accesses.create = async () => { throw new Error('mall-down'); };
     const mw = createCapabilityMintHook({ selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }), mall, errors: errors.factory });
     const ctx = {
-      newEvent: { type: 'consent/request-cmc', content: { ...VALID_REQUEST_CONTENT } },
+      newEvent: { type: 'consent/request-cmc', streamIds: APP_SCOPE, content: { ...VALID_REQUEST_CONTENT } },
       user: { id: 'u1' },
     };
     const err = await runMiddleware(mw, ctx, {}, {});
@@ -208,7 +264,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
     const mall = fakeMall();
     const mw = createCapabilityMintHook({ selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }), mall, errors: errors.factory });
     const ctx = {
-      newEvent: { type: 'consent/request-cmc', content: { ...VALID_REQUEST_CONTENT } },
+      newEvent: { type: 'consent/request-cmc', streamIds: APP_SCOPE, content: { ...VALID_REQUEST_CONTENT } },
       // no user
     };
     const err = await runMiddleware(mw, ctx, {}, {});
@@ -236,6 +292,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
       const ctx = {
         newEvent: {
           type: 'consent/request-cmc',
+          streamIds: APP_SCOPE,
           content: {
             ...VALID_REQUEST_CONTENT,
             request: { ...VALID_REQUEST_CONTENT.request, expiresAt: 1000 + 3600 },
@@ -264,6 +321,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
       const ctx = {
         newEvent: {
           type: 'consent/request-cmc',
+          streamIds: APP_SCOPE,
           content: {
             ...VALID_REQUEST_CONTENT,
             request: { ...VALID_REQUEST_CONTENT.request, expiresAt: 1000 + 30 }, // 30s — too short
@@ -291,6 +349,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
       const ctx = {
         newEvent: {
           type: 'consent/request-cmc',
+          streamIds: APP_SCOPE,
           content: {
             ...VALID_REQUEST_CONTENT,
             request: { ...VALID_REQUEST_CONTENT.request, expiresAt: tooFar },
@@ -318,6 +377,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
       const ctx = {
         newEvent: {
           type: 'consent/request-cmc',
+          streamIds: APP_SCOPE,
           content: {
             ...VALID_REQUEST_CONTENT,
             request: { ...VALID_REQUEST_CONTENT.request, expiresAt: 500 }, // in the past
@@ -343,6 +403,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
       const ctx = {
         newEvent: {
           type: 'consent/request-cmc',
+          streamIds: APP_SCOPE,
           content: { ...VALID_REQUEST_CONTENT }, // no expiresAt
         },
         user: { id: 'u1' },
@@ -366,6 +427,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
       const ctx = {
         newEvent: {
           type: 'consent/request-cmc',
+          streamIds: APP_SCOPE,
           content: {
             ...VALID_REQUEST_CONTENT,
             request: { ...VALID_REQUEST_CONTENT.request, expiresAt: '3600' }, // string, not number
@@ -398,7 +460,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
         request: { ...VALID_REQUEST_CONTENT.request, expiresAt },
       };
       if (capability !== undefined) content.capability = capability;
-      const ctx = { newEvent: { type: 'consent/request-cmc', content }, user: { id: 'u1' } };
+      const ctx = { newEvent: { type: 'consent/request-cmc', streamIds: APP_SCOPE, content }, user: { id: 'u1' } };
       const err = await runMiddleware(mw, ctx, {}, {});
       return { err, mall, ctx };
     }
@@ -475,7 +537,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
       });
       // Step 1: mint hook runs pre-create (no event.id yet).
       const ctx = {
-        newEvent: { type: 'consent/request-cmc', content: { ...VALID_REQUEST_CONTENT } },
+        newEvent: { type: 'consent/request-cmc', streamIds: APP_SCOPE, content: { ...VALID_REQUEST_CONTENT } },
         user: { id: 'u1' },
       };
       await runMiddleware(mintMw, ctx, {}, {});
@@ -515,13 +577,14 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
         idGen: () => 'capIdem',
         now: () => 1000,
       }), {
-        newEvent: { type: 'consent/request-cmc', content: { ...VALID_REQUEST_CONTENT } },
+        newEvent: { type: 'consent/request-cmc', streamIds: APP_SCOPE, content: { ...VALID_REQUEST_CONTENT } },
         user: { id: 'u1' },
       }, {}, {});
       const ctx = {
         newEvent: {
           id: 'evt-idem',
           type: 'consent/request-cmc',
+          streamIds: APP_SCOPE,
           content: {
             capabilityRequested: true,
             capabilityAccessId: 'acc-1',
@@ -559,6 +622,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
         newEvent: {
           id: 'evt-noflag',
           type: 'consent/request-cmc',
+          streamIds: APP_SCOPE,
           content: { capabilityAccessId: 'acc-1' }, // no capabilityRequested
         },
         user: { id: 'u1' },
@@ -577,7 +641,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
         idGen: () => 'capFail',
         now: () => 1000,
       }), {
-        newEvent: { type: 'consent/request-cmc', content: { ...VALID_REQUEST_CONTENT } },
+        newEvent: { type: 'consent/request-cmc', streamIds: APP_SCOPE, content: { ...VALID_REQUEST_CONTENT } },
         user: { id: 'u1' },
       }, {}, {});
       // Make the update throw.
@@ -586,6 +650,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
         newEvent: {
           id: 'evt-real',
           type: 'consent/request-cmc',
+          streamIds: APP_SCOPE,
           content: { capabilityRequested: true, capabilityAccessId: 'acc-1' },
         },
         user: { id: 'u1' },

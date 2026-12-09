@@ -97,7 +97,6 @@ function summarizeValidationErrors (data: unknown): unknown {
  */
 errorHandling.logError = function (error: Error, req: ReqLike, logger: LoggerLike, options?: LogErrorOptions) {
   const adminRequest = options?.adminRequest === true;
-  // console.log('XXXXXX', error); // uncomment to log 500 errors on test running using InstanceManager
   type ErrorLogMetadata = {
     context?: { location?: string; method?: string; data?: unknown };
     errorData?: unknown;
@@ -162,7 +161,11 @@ errorHandling.logError = function (error: Error, req: ReqLike, logger: LoggerLik
   }
 };
 /**
- * Returns a public-safe error object from the given API error.
+ * The error as sent to the client: an API error's id, message and data, as
+ * they are (never its inner error; its `httpHeaders` are set by the caller);
+ * any other error becomes a generic unexpected-error answer without its
+ * message. Keeping internals out of an API error's message is the factory's
+ * job (see `unexpectedError`).
  */
 errorHandling.getPublicErrorData = function (error: Error) {
   if (error instanceof APIError) {

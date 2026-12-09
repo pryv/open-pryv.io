@@ -11,29 +11,28 @@ import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 const require = createRequire(import.meta.url);
 
 /**
- * CMC plugin — events.create middleware that gates writes to a
+ * CMC plugin: events.create middleware that gates writes to a
  * per-capability responses stream (`:_cmc:_internal:responses:<capId>`)
  * by the capability access's lifecycle state.
  *
- * Background:
- *   When bob's plugin POSTs `consent/accept-cmc` to alice via the
- *   capability URL, the event lands on alice's responses stream. Before
- *   this hook, today's flow let the events.create succeed and then ran
- *   `handleIncomingAccept` via the dispatch middleware; a re-click on
- *   the same capabilityUrl would silently re-mint a back-channel
- *   (covered by the bug #12 duplicate-name fix, but with no signal
- *   back to the client).
- *
- *   This hook intercepts at events.create time and rejects with a
- *   typed error.id when the capability access's state isn't 'open' —
- *   the patient app sees `cmc-capability-consumed` or
- *   `cmc-capability-invalidated` instead of a generic success that
- *   it has to disambiguate from the trigger event's status updates.
- *
- *   Open-link mode (`clientData.cmc.capability.mode === 'open-link'`)
- *   does NOT transition to 'consumed' on accept — see capability.ts
- *   doc — so this hook only blocks re-clicks on capabilities whose
- *   state is `'consumed'` or `'invalidated'`.
+ * When the accepter's plugin POSTs `consent/accept-cmc` (or a refuse) to
+ * the requester via the capability URL, the event lands on the requester's
+ * responses stream and `handleIncomingAccept` runs from the dispatch
+ * middleware. This hook judges the write first, so the accepter gets a
+ * typed `error.id` instead of a success it would have to disambiguate from
+ * the trigger's status updates. In order:
+ *   - a capability `consumed` (`cmc-capability-consumed`) or `invalidated`
+ *     (`cmc-capability-invalidated`) is refused;
+ *   - an accept whose claimed accepter host is not allowed by
+ *     `cmc.allowedPeerHosts` is refused (403);
+ *   - open-link (`clientData.cmc.capability.mode === 'open-link'`, never
+ *     turned `consumed` by an accept): an accept by a subject who still
+ *     holds a live relationship through it is refused
+ *     (`cmc-capability-already-accepted-by-you`);
+ *   - single-use: an accept takes the claim on the link (`claimAccept`); an
+ *     accept of another accepter while the claim is held is refused as
+ *     consumed.
+ * An access without the capability marker passes through.
  */
 
 const C = require('./constants.ts');
@@ -104,7 +103,7 @@ function createCapabilityResponseHook (deps: {
     // carries the lifecycle state. Reject when not 'open'.
     const capabilityCd = context?.access?.clientData?.cmc?.capability;
     if (capabilityCd == null) {
-      // No capability marker on the access — either this isn't a CMC
+      // No capability marker on the access: either this isn't a CMC
       // capability access or it was minted before the lifecycle field
       // existed. Legacy back-compat: pass through (the legacy
       // single-use-without-state-flip behaviour).

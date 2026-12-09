@@ -26,6 +26,8 @@
  *   account name of the administration acts on an account:
  *   `/system/users/<username>[/mfa]`, `/system/admin/roles/by-username/<username>`
  *   and `/users/<username>` (account deletion).
+ * The boiler's log masking (`boiler/src/logging.ts`) hides the same query
+ * values in any logged text: keep both lists in step.
  */
 function redactUrl (url: string | undefined | null): string {
   if (url == null) return '';

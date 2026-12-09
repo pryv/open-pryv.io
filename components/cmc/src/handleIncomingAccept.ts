@@ -14,31 +14,32 @@ import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 const require = createRequire(import.meta.url);
 
 /**
- * CMC plugin — requester-side incoming `consent/accept-cmc` handler.
+ * CMC plugin: requester-side incoming `consent/accept-cmc` handler.
  *
  * When the accepter posts a `consent/accept-cmc` event back to the requester's
  * platform via the capability URL, the event lands on the capability's
  * responses stream (`:_cmc:_internal:responses:<capId>`); one posted on
  * `:_cmc:inbox` is refused by inboxWriteHook. The requester needs to provision
- * the BACK-CHANNEL access — i.e. mint an access on their own account
- * scoped to the accepter's CMC namespace so future chat / system
- * deliveries from the requester to the accepter have an authoritated
- * apiEndpoint to POST to.
+ * the BACK-CHANNEL access, i.e. mint an access on their own account
+ * through which the accepter's core delivers to this account: lifecycle
+ * events on `:_cmc:inbox`, chat and system messages on the per-peer anchor
+ * streams.
  *
  * Flow:
  *   1. Extract content.grantedAccess.apiEndpoint (the accepter's
- *      data-grant URL — that's where the requester's app can READ the
+ *      data-grant URL: that's where the requester's app can READ the
  *      accepted permissions).
- *   2. Extract content.from ({username, host} of the accepter, as
- *      delivered with the accept on the capability's responses stream).
- *   3. Read the original request event from one of the requester's
- *      `:_cmc:apps:<app>:[<path>:]` streams to find the appCode + scope.
- *   3b. Resolve the relationship's features against our own copy of the
- *      offer (the offer's, narrowed by the accept; see features.ts).
- *   4. Create the back-channel access:
- *      - permissions: create on `:_cmc:inbox` + rights on the collectors
- *        stream under the app scope, and on the chats stream only when
- *        the resolved `features.chat` is true.
+ *   2. Extract content.from ({username, host} of the accepter), taken only
+ *      once verified against the granted endpoint (counterpartyIdentity.ts),
+ *      and confirm the granted access is the one minted for this account.
+ *   3. Find this side's copy of the offer (by the responses stream, else by
+ *      the id the accept names) and the scope + appCode to anchor under.
+ *   3b. Resolve the relationship's features against that copy (the offer's,
+ *      narrowed by the accept; see features.ts).
+ *   4. Create (or heal in place) the back-channel access:
+ *      - permissions: create-only on `:_cmc:inbox` + contribute on the
+ *        collectors stream under the scope, and on the chats stream only
+ *        when the resolved `features.chat` is true.
  *      - clientData.cmc = {role:'counterparty', appCode, features,
  *        counterparty: {username, host, apiEndpoint, remoteChatStreamId
  *        (null without chat), remoteCollectorStreamId}}
@@ -50,10 +51,15 @@ const require = createRequire(import.meta.url);
  *      - :_cmc:apps:<app>:[<path>:]collectors
  *      - :_cmc:apps:<app>:[<path>:]collectors:<accepter-slug>
  *
- * Returns { ok, accessId, anchorStreamIds } on success, or
- * { ok:false, reason, detail } on failure (so the caller can log /
- * surface to operator audit; the inbox write-hook itself never reverts
- * the inbox event — the audit record is the durable proof).
+ * Then the single-use link is consumed, the invite stamped `accepted`, a copy
+ * of the accept mirrored to `:_cmc:inbox`, and the back-channel info posted
+ * to the accepter's grant (queued for the retry loop when that fails
+ * retryably).
+ *
+ * Returns { ok, backChannelAccessId, backChannelApiEndpoint, anchorStreamIds,
+ * appCode, counterparty, ... } on success, or { ok:false, reason, detail } on
+ * failure (the dispatch loop records it on the event; the accept event itself
+ * is never reverted, it stays as the durable record).
  */
 
 const C = require('./constants.ts');
@@ -106,7 +112,7 @@ type SelfIdentity = { username: string; host: string };
  * on the capability's responses stream. Provisions the back-channel access +
  * anchor streams, and mirrors a copy to the requester's :_cmc:inbox.
  *
- * On stream-create failures: we ignore "stream-already-exists" (idempotent —
+ * On stream-create failures: we ignore "stream-already-exists" (idempotent:
  * a re-delivery of the same accept just rebuilds the same anchors). Other
  * stream-create errors fail the handler so an operator can investigate.
  */
@@ -203,8 +209,11 @@ async function handleIncomingAccept (params: {
   // The scope stream-id under which to anchor the chat/collectors streams,
   // and its appCode. Priority order (most authoritative first):
   //   1. On a responses stream, this side's offer copy for that capability
-  //      (its `originStreamId`, stamped at mint): server-controlled.
-  //   2. acceptEvent.content.requesterOriginStreamId, then requesterAppCode:
+  //      (its `originStreamId`, stamped at mint): server-controlled. Without
+  //      one, `unknown` (see below); the steps that follow are then never
+  //      reached.
+  //   2. Otherwise (no copy found on a responses stream),
+  //      acceptEvent.content.requesterOriginStreamId, then requesterAppCode:
   //      set by the accepter's handleAccept from the offer it read.
   //   3. resolveRequestScope: the request event the accept names by id,
   //      in this side's own store.
@@ -217,14 +226,24 @@ async function handleIncomingAccept (params: {
   // below and the features resolution.
   const offerCopy = await findOfferCopy({ userId, acceptEvent, mall });
   // An accept on a responses stream answers the offer this side minted for
-  // that capability: its copy decides the scope, and the accepter's content
-  // (which could name any other scope of this account) is only a fallback
-  // when the copy carries none. An honest accepter echoes the same value.
+  // that capability: its copy alone decides the scope. The accepter's content
+  // (which could name any other scope of this account, and is written by
+  // whoever holds the capability URL) is never read then. Every copy minted
+  // now carries an origin stream (the request's `:_cmc:apps:*` stream, or the
+  // scope the owner named for a request written elsewhere, see
+  // capabilityMintHook.ts). A copy without one was minted by an earlier
+  // release for a request on no `:_cmc:apps:*` stream: it anchors under
+  // `unknown`, like any accept whose scope cannot be resolved; neither the
+  // accepter nor the copy's `requesterMeta.appId` (written by whichever token
+  // wrote the request) may pick an app scope of this account.
   if (offerCopy.via === 'responses-stream') {
     const fromCopy = await resolveRequestScope({ userId, acceptEvent, mall, requestEvent: offerCopy.event });
     if (fromCopy.scopeStreamId != null && fromCopy.appCode != null) {
       scopeStreamId = fromCopy.scopeStreamId;
       appCode = fromCopy.appCode;
+    } else {
+      appCode = 'unknown';
+      scopeStreamId = C.NS_APPS + ':' + appCode;
     }
   }
   const fromAcceptContent = acceptEvent.content?.requesterAppCode;
@@ -313,9 +332,6 @@ async function handleIncomingAccept (params: {
   });
   if (!conflict.ok) return conflict;
 
-  // Compute the relevant slugs + stream-ids. The peer's stream-ids
-  // mirror the structure on their account (both sides derive from
-  // app-scope + counterparty slug — deterministic).
   // Re-delivery of an accept for a relationship we already hold must update
   // THAT relationship's access, not mint a second one. Match on the scope
   // rather than the name: an access minted before names carried the scope
@@ -405,6 +421,9 @@ async function handleIncomingAccept (params: {
     negotiatedFeatures = resolveFeatures(negotiatedFeatures, ceiling);
   }
 
+  // The relevant slugs + stream-ids. The peer's stream-ids mirror the
+  // structure on their account (both sides derive them from the scope +
+  // counterparty slug, deterministically).
   const peerSlug = slugMod.counterpartySlug({ username: counterparty.username, host: counterparty.host });
   const selfSlug = slugMod.counterpartySlug({ username: selfIdentity.username, host: selfIdentity.host });
   const chatStream: string | null = negotiatedFeatures.chat ? C.chatStreamUnder(scopeStreamId, peerSlug) : null;
@@ -429,8 +448,9 @@ async function handleIncomingAccept (params: {
   const capabilityAccessIdHint = createdBy.split(' ')[0] || null;
 
   // Look up the local capability access once, before anything is written.
-  // Three consumers below: the back-channel access's `inviteEventId` stamp,
-  // the inbox-mirror enrichment, and the state-flip block. The accepter's
+  // Read below for the link's state and mode (withdrawn, consumed, the
+  // single-use claim of a re-run, the state flip), the back-channel access's
+  // `inviteEventId` stamp and the inbox-mirror enrichment. The accepter's
   // plugin only knows `capabilityId` from the URL/cap-id; only the requester
   // (here) can read `clientData.cmc.requestEventId`, which is the original
   // invite trigger event id from `consent/request-cmc`, the one the doctor's
@@ -556,7 +576,7 @@ async function handleIncomingAccept (params: {
   // distinct apps with the same counterparty don't collide. If a stale
   // access with the same name exists (e.g. from a re-delivery or a
   // previous run that minted under different scope rules), update it
-  // in-place rather than failing the whole handshake — re-delivery is a
+  // in-place rather than failing the whole handshake: re-delivery is a
   // legitimate retry path and the access's clientData + permissions
   // must reflect the LATEST acceptance.
   // The name must be unique PER RELATIONSHIP, not per (app, peer): two
@@ -564,17 +584,18 @@ async function handleIncomingAccept (params: {
   // relationships with separate channels. Naming them alike made the
   // second handshake collide with the first and update it in place,
   // repointing the first relationship's permissions and counterparty at
-  // the second's scope — after which deliveries on the first went to the
+  // the second's scope, after which deliveries on the first went to the
   // second's streams.
   //
   // The suffix is a hash of the full scope rather than a transliteration of
   // it: mapping ':'→'-' would collapse distinct scopes (`study:a` and
   // `study-a`) onto one name, and the by-name reuse path would then heal the
-  // wrong relationship's access — resurrecting the very overwrite this fix
-  // removes. A hash cannot collide two different scopes. The bare app-root
-  // scope keeps the historical name so single-relationship deployments are
-  // untouched. (Matching is by scope, not by name — see the reuse lookup
-  // below — so the name only needs to be collision-free, not readable.)
+  // wrong relationship's access, resurrecting that overwrite. A hash
+  // (12 hex digits of SHA-1) does not collide two scopes in practice. The
+  // bare app-root scope keeps the historical name so single-relationship
+  // deployments are untouched. (Matching is by scope, not by name: see the
+  // reuse lookup above, so the name only needs to be collision-free, not
+  // readable.)
   const scopeSuffix = (typeof scopeStreamId === 'string' &&
                        scopeStreamId !== C.NS_APPS + ':' + appCode)
     ? '--' + crypto.createHash('sha1').update(scopeStreamId).digest('hex').slice(0, 12)
@@ -605,7 +626,7 @@ async function handleIncomingAccept (params: {
       cmc: {
         role: 'counterparty',
         appCode,
-        // Names THIS relationship on both accounts — see relationshipKey.ts.
+        // Names THIS relationship on both accounts: see relationshipKey.ts.
         scopeStreamId: typeof scopeStreamId === 'string' ? scopeStreamId : null,
         // Correlate back to the capability: an open-link invite's joins are the
         // relationship accesses carrying it. null for legacy accepters
@@ -716,7 +737,7 @@ async function handleIncomingAccept (params: {
   try {
     if (access == null) access = await mall.accesses.create(userId, { ...accessParams, peerEndpoints: peerEndpointsFor(null) });
   } catch (err: unknown) {
-    // Duplicate name (re-delivery / re-run) — look up the existing access
+    // Duplicate name (re-delivery / re-run): look up the existing access
     // and update its clientData + permissions to reflect the latest
     // handshake state. This makes re-delivery idempotent and lets us heal
     // accesses that were minted under earlier (buggy) scope rules.
@@ -727,7 +748,7 @@ async function handleIncomingAccept (params: {
     if (!isDuplicate) {
       return {
         ok: false,
-        reason: 'cmc-incoming-accept-back-channel-create-failed',
+        reason: CmcErrorIds.BACK_CHANNEL_CREATE_FAILED,
         detail: { message: msg },
       };
     }
@@ -764,15 +785,20 @@ async function handleIncomingAccept (params: {
         access = updated ?? existing;
         healedFrom = existing;
       } catch (uerr: unknown) {
-        // Partial healing — at least surface the existing access id so the
-        // chat/system handlers can still find it; permissions might be
-        // stale but the resolver matches on (appCode, counterparty) which
-        // we just refreshed in-memory below if update succeeded.
+        // Not healed: the access as stored may still point at a former grant
+        // (its permissions, clientData and peer endpoints unchanged), so
+        // completing on it would consume the link and answer success for a
+        // relationship that delivers to a dead grant. A retryable failure:
+        // nothing is consumed, stamped or posted, and a re-run heals it.
         deps.logger?.warn?.('cmc/handleIncomingAccept: existing back-channel access update failed', {
           accessId: existing.id,
           error: String((uerr as Error)?.message || uerr),
         });
-        access = existing;
+        return {
+          ok: false,
+          reason: CmcErrorIds.INCOMING_ACCEPT_BACK_CHANNEL_UPDATE_FAILED,
+          detail: { accessId: existing.id ?? null },
+        };
       }
     } else {
       access = existing;
@@ -843,8 +869,8 @@ async function handleIncomingAccept (params: {
   // answer the same link again (refusal or second accept), and that answer
   // must meet a consumed capability, not an open one.
   //
-  // `capabilityIdToConsume` and `capabilityAccess` were resolved above
-  // (for the inbox-mirror enrichment). Reuse to avoid a second lookup.
+  // `capabilityIdToConsume` and `capabilityAccess` were resolved above;
+  // reused to avoid a second lookup.
   if (typeof capabilityIdToConsume === 'string' && capabilityIdToConsume.length > 0) {
     let consumed: Awaited<ReturnType<typeof capabilityMod.markCapabilityConsumed>> | null = null;
     try {
@@ -907,10 +933,10 @@ async function handleIncomingAccept (params: {
   }
 
   // Mirror the accept to :_cmc:inbox so the requester's app sees it via
-  // standard inbox subscription (per INTERNALS.md flow 3 step 11). The
+  // standard inbox subscription (INTERNALS.md, section 3). The
   // accept event itself lives in :_cmc:_internal:responses:<capId>; the
   // mirror is a copy on :_cmc:inbox that carries the same content
-  // (grantedAccess.apiEndpoint + from + features). Best-effort — the
+  // (grantedAccess.apiEndpoint + from + features). Best-effort: the
   // back-channel access is already created so the app can be notified
   // separately even if this mirror fails (e.g. inbox stream not yet
   // provisioned and lazy-provision didn't run on this code path).
@@ -923,11 +949,11 @@ async function handleIncomingAccept (params: {
     try {
       // Augment the mirror's content with handles the doctor's app can
       // only discover via the requester side:
-      //   - `backChannelAccessId` — the data-grant id we just minted
-      //     locally. Power-user revoke path
+      //   - `backChannelAccessId`: the id of the back-channel access just
+      //     minted or healed on this account. Power-user revoke path
       //     (`cmc.revokeRelationship({accessId, scopeStreamId})`)
       //     needs this.
-      //   - `inviteEventId` — the original `consent/request-cmc`
+      //   - `inviteEventId`: the original `consent/request-cmc`
       //     trigger event id, read from the capability access's
       //     `clientData.cmc.requestEventId`. Convenience revoke path
       //     (`cmc.revokeRelationship({inviteEventId})`) matches against
@@ -961,14 +987,14 @@ async function handleIncomingAccept (params: {
 
   // Deliver back-channel info to the peer (accepter). The peer's
   // data-grant access carries `:_cmc:inbox` create-only specifically
-  // for this — we POST a `consent/back-channel-cmc` event there containing
+  // for this: we POST a `consent/back-channel-cmc` event there containing
   // our back-channel apiEndpoint + remote stream-ids. The peer's
   // dispatch routes it to handleIncomingBackChannel, which updates the
-  // data-grant access's clientData.cmc.counterparty so the peer's chat
-  // / system handlers can find an apiEndpoint to POST to when sending
-  // back to us. Best-effort — if delivery fails, the peer can't send
-  // chat/system to us, but the data-grant for read access is intact and
-  // the operator can retry.
+  // data-grant access's clientData.cmc (counterparty endpoint, remote
+  // stream-ids, backChannelApiEndpoint) so the peer's chat / system
+  // handlers can find an apiEndpoint to POST to when sending back to us.
+  // If delivery fails, the peer can't send chat/system to us, but the
+  // data-grant for read access is intact.
   //
   // A delivery that fails retryably (the accepter's core down, a 5xx, a
   // timeout, a 408 / 429) is queued as a delivery record and re-sent by the
@@ -1313,9 +1339,10 @@ type OfferCopy = { event: OfferCopyEvent | null; via: 'responses-stream' | 'deli
  * server-controlled key: an accept made through a capability sits in
  * `:_cmc:_internal:responses:<capId>` (the only stream the capability token
  * can write), and the offer copy is the request in `:_cmc:_internal:offer:<capId>`.
- * Then by the id the accept names (`originalEventId`, else `requestEventId`),
- * which the peer wrote. `event: null` when neither reaches a request: the
- * capability's streams were collected, or the delivery names nothing readable.
+ * Only for an accept on no responses stream, by the id the accept names
+ * (`originalEventId`, else `requestEventId`), which the peer wrote. `event:
+ * null` when neither reaches a request: the capability's streams were
+ * collected, or the delivery names nothing readable.
  */
 async function findOfferCopy (params: {
   userId: string;
@@ -1376,9 +1403,9 @@ function offerFeatures (
 
 /**
  * Best-effort lookup of the original request event's scope. The offer copy
- * is found by the accept's responses stream, else by the `originalEventId`
- * it names; we return the streamId
- * + appCode it was written under. Returns nulls if we can't resolve
+ * is found as `findOfferCopy` finds it; we return the `:_cmc:apps:*` streamId
+ * + appCode it was written under, else its stamped `originStreamId` and the
+ * appCode derived from it. Returns nulls if we can't resolve
  * (caller falls back to a synthetic scope). `requestEvent`, when given
  * (null included), is the request already looked up by the caller.
  */

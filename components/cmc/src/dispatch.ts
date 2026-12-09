@@ -17,23 +17,25 @@ import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 const require = createRequire(import.meta.url);
 
 /**
- * CMC plugin — orchestration dispatch loop.
+ * CMC plugin: orchestration dispatch loop.
  *
- * Fires AFTER a `cmc/*` trigger event is persisted: picks the matching
+ * Fires AFTER a CMC trigger event is persisted: picks the matching
  * handler by event type, runs it, and updates the trigger event's
  * content.status field as orchestration progresses.
  *
- * Triggers immediately return `status: 'pending'` to the caller (the
- * write hook stamps that on its way through). This dispatch then
- * transitions through 'delivered' / 'completed' / 'failed' depending on
- * the handler outcome. The app subscribes to the trigger's home stream
- * to see the status updates land.
+ * The events.create response carries the trigger as written, before any
+ * status stamp (a request trigger alone is stamped `pending`, by the
+ * capability mint hook, and is not dispatched). This dispatch then stamps
+ * 'delivered', then 'completed' or 'failed' depending on the handler
+ * outcome. The app subscribes to the trigger's home stream to see the
+ * status updates land.
  *
  * The middleware wrapper (createDispatchMiddleware) kicks off the dispatch
- * without awaiting — the events.create response returns to the client
- * immediately. Logger captures handler exceptions; the dispatch never
- * propagates errors back to the events.create chain (a failed handler
- * surfaces as content.status='failed' on the trigger).
+ * without awaiting, so the events.create response returns to the client
+ * immediately, except for the SYNC_DISPATCH_TYPES and an accept delivered
+ * through an invite link (answered once handled, within a budget). The
+ * dispatch never propagates errors back to the events.create chain (a
+ * failed handler surfaces as content.status='failed' on the trigger).
  */
 
 const C = require('./constants.ts');
@@ -71,8 +73,8 @@ function logWriteFailure (deps: DispatchDeps, message: string, err: unknown, fie
  * Options for every write this loop makes to a trigger event.
  *
  * `skipVersioning` because these are the plugin's own status stamps on the
- * app's trigger, not user edits, and one of them exists precisely to REMOVE a
- * credential from the row (see markCompleted). Under
+ * app's trigger, not user edits, and every one of them scrubs credentials
+ * from the row (see stampTriggerStatus). Under
  * `versioning.forceKeepHistory`, a version row would snapshot the pre-update
  * content, preserving exactly what is being scrubbed and putting it back
  * within reach of `events.getOne?includeHistory=true`. The cost is that a
@@ -118,11 +120,6 @@ type CmcEvent = {
   [k: string]: unknown;
 };
 
-// Mall proxy types — these methods accept and return runtime payloads that
-// vary by call site (Mongo-style queries, partial events, partial accesses).
-// Keep param/result as `unknown` rather than `any` so consumers get the
-// is-undefined check signal at least, but don't model the deep variants.
-
 type DispatchDeps = {
   mall: MallLike;
   fetch: OutboundDeps['fetch'];
@@ -148,23 +145,27 @@ type DispatchDeps = {
   // in :_cmc:_internal:retries for later re-dispatch by the retry loop.
   // Disable for tests that don't want the side-effect.
   enqueueRetries?: boolean;
-  // Optional callback fired after each mall.events.update we perform on
-  // the trigger event (status transitions). Lets the api-server emit
+  // Optional callback fired after each status stamp we write on the
+  // trigger event (status transitions). Lets the api-server emit
   // pubsub.USERNAME_BASED_EVENTS_CHANGED so the app's socket.io
   // subscription sees the status flip. No-op if undefined.
   notifyEventChanged?: (userId: string, event: CmcEvent) => void;
   // The AccessLogic instance of the access that wrote the trigger event
   // (carried over from context.access in the per-request deps closure).
   // handleAccept uses this to call canCreateAccess(payload) before
-  // mall.accesses.create — mirroring the chain check the api-server's
+  // mall.accesses.create, mirroring the chain check the api-server's
   // accesses.create route enforces in applyPrerequisitesForCreation.
   // Defense-in-depth: cmcAcceptAccessGateHook already rejects non-personal
-  // tokens at the events.create boundary; the chain check here closes
-  // the mall bypass for any path that reaches handleAccept without the
-  // gate (test fixtures, hypothetical future feature). Undefined in
-  // unit-test contexts that mock dispatch directly — the chain check is
-  // skipped in that case (gate is the primary guard). handleRevoke instead
-  // fails closed without it (see writerCanDeleteAccess there).
+  // tokens at the events.create boundary (the plugin's own capability and
+  // counterparty accesses aside); the chain check here closes the mall
+  // bypass for any path that reaches handleAccept without the gate (test
+  // fixtures, hypothetical future feature). Undefined on a retry-loop
+  // re-dispatch: handleAccept, handleRevoke and the scope update then rebuild
+  // the writer from the stored trigger's `createdBy` and judge it as it is
+  // now, failing closed when it is gone, expired or cannot be resolved (see
+  // replayWriterOf). Undefined too in unit-test contexts that mock dispatch
+  // directly without a retry context: the chain check is skipped there (the
+  // gate is the primary guard).
   triggerAccess?: {
     canCreateAccess?: (payload: unknown) => boolean | Promise<boolean>;
     canDeleteAccess?: (access: { type: string; id?: string; createdBy?: string }) => boolean | Promise<boolean>;
@@ -260,7 +261,7 @@ type MiddlewareResult = { event?: CmcEvent; [k: string]: unknown };
  * Returns immediately if the event isn't a recognised cmc/* type (e.g.
  * an app-defined type written into :_cmc:apps:*).
  *
- * Errors from the handler are caught and surfaced as a 'failed' status —
+ * Errors from the handler are caught and surfaced as a 'failed' status,
  * never thrown back to the caller.
  */
 async function dispatch (params: {
@@ -318,12 +319,13 @@ async function dispatch (params: {
   if (event.id != null && deps.mall.events.updateWithMerge != null) {
     try {
       const deliveredContent = { ...(event.content || {}), status: 'delivered' };
-      // Scrubbed HERE too, not only at the terminal stamp. This write is
-      // immediately followed by `notifyEventChanged`, which tells the user's
-      // socket.io subscribers to fetch the row right now — so leaving the
-      // token in it publishes a credential AND invites a read of it. On an
-      // incoming back-channel that token is the PEER's, which this account's
-      // apps never legitimately held.
+      // Scrubbed HERE too, not only at the terminal stamp (every stamp
+      // scrubs, see stampTriggerStatus). This write is immediately followed
+      // by `notifyEventChanged`, which tells the user's socket.io subscribers
+      // to fetch the row right now, so a token left in it would publish a
+      // credential AND invite a read of it. On an incoming back-channel that
+      // token is the PEER's, which this account's apps never legitimately
+      // held.
       await stampTriggerStatus(deps, userId, event.id, { status: 'delivered' });
       // The IN-MEMORY event deliberately keeps the usable content: the handler
       // about to run reads its `capabilityUrl` / `apiEndpoint` from here, and
@@ -346,51 +348,66 @@ async function dispatch (params: {
     const resolved = await deps.selfIdentityFor(userId);
     selfIdentity = resolved;
   } catch (err: unknown) {
-    return await markFailed(deps, userId, event, 'cmc-dispatch-self-identity-failed', {
+    return await markFailed(deps, userId, event, CmcErrorIds.DISPATCH_SELF_IDENTITY_FAILED, {
       message: String((err as Error)?.message ?? err),
     }, guard);
   }
 
-  // Loop avoidance: events created by a counterparty access on this user's
+  // Loop avoidance: events created by a relationship access on this user's
   // mall are peer-delivered (bob's plugin POSTed via the counterparty
   // access bob holds on alice's account). Re-dispatching them would re-POST
-  // to bob, which arrives back at alice — the classic chat/system
+  // to bob, which arrives back at alice: the classic chat/system
   // ping-pong. Skip outbound handler types when `event.createdBy` resolves
-  // to a counterparty-role access on this mall.
+  // to a relationship-role access on this mall (see isPeerDeliveredEvent).
   //
-  // Lifecycle handlers (accept / refuse / back-channel / request) are
-  // exempt: their dispatch path is direction-aware via `isOnInbox` and
-  // the incoming variants do real protocol work (mint back-channel,
-  // update data-grant). Only chat / system / revoke handlers POST
+  // Lifecycle handlers (accept / refuse / back-channel) are exempt: accept
+  // and refuse are routed by direction via `isOnInbox`, the back-channel
+  // handler only honours an inbox delivery, and the incoming variants do
+  // real protocol work (mint back-channel, update data-grant). A request is
+  // not dispatched at all (above). Only chat / system / revoke handlers POST
   // unconditionally back out, so only they need the guard.
   //
   // Revoke is the one type whose incoming variant also does real protocol
-  // work — it enforces the revocation locally — so it is routed on the inbox
+  // work (it enforces the revocation locally), so it is routed on the inbox
   // stream as well, see below.
   if (OUTBOUND_LOOPABLE_TYPES.has(event.type)) {
     const peerDelivered = await isPeerDeliveredEvent(userId, event.createdBy, deps, event.type);
     // A revoke sitting on `:_cmc:inbox` is peer-delivered by construction:
     // `inboxWriteHook` refuses any write there that does not come from a
-    // counterparty-marked access. The test is that stream exactly, not
-    // `isOnInbox`, which also matches the per-capability responses streams
-    // where that guarantee does not hold. Routing on the stream as well as on
-    // `createdBy` matters because the incoming handler DELETES that access, so
+    // relationship access (counterparty or membership). The test is that
+    // stream exactly, not `isOnInbox`, which also matches the per-capability
+    // responses streams where that guarantee does not hold. Routing on the
+    // stream as well as on `createdBy` matters because the incoming handler
+    // DELETES that access, so
     // a later re-dispatch of the same event (retry loop, operator
     // re-processing) would otherwise fall through to `handleRevoke` with the
-    // peer's foreign `content.accessId` and mark the withdrawal 'failed' —
+    // peer's foreign `content.accessId` and mark the withdrawal 'failed',
     // which an app reads as "the revocation did not work".
+    // A peer revoke may also be written by its relationship access on another
+    // stream than the inbox (its own channel leaf). Once the first run deleted
+    // that access, `createdBy` no longer resolves: the retry loop's record of
+    // that run, which dispatch marked as an incoming revoke's (server-written,
+    // in the internal retries stream), keeps the replay on the incoming route.
     const incoming = peerDelivered ||
-      (event.type === C.ET_REVOKE && (event.streamIds ?? []).includes(C.NS_INBOX));
+      (event.type === C.ET_REVOKE && (event.streamIds ?? []).includes(C.NS_INBOX)) ||
+      (event.type === C.ET_REVOKE && wasIncomingRevoke(deps.retryContext));
     if (incoming) {
       // An incoming revoke is where the revocation is ENFORCED on this side:
       // the handler deletes the relationship access the peer holds here, then
       // marks a single-use invite it descends from as revoked. It POSTs
       // nothing (its deletes go through the mall, not the api-server route, so
       // they do not fire the accesses-delete hook), so the loop-safety above is
-      // unaffected; a failure only logs and never blocks the skip result below.
+      // unaffected. A teardown that left an access in place
+      // (`cmc-revoke-delete-failed`) fails the arrival and is queued for a
+      // retry, which deletes what is left: the withdrawing peer must not keep
+      // a working token here. A throw fails the arrival the same way
+      // (`cmc-dispatch-handler-threw`, retried), carrying forward what a
+      // previous attempt left in place. Every failure is marked as an
+      // incoming revoke's, so its replay is routed here again.
       if (event.type === C.ET_REVOKE) {
+        let incoming: { ok: boolean; reason?: string; detail?: unknown };
         try {
-          await handleIncomingRevokeMod.handleIncomingRevoke({
+          incoming = await handleIncomingRevokeMod.handleIncomingRevoke({
             userId,
             event,
             deps: {
@@ -398,23 +415,31 @@ async function dispatch (params: {
               logger: deps.logger,
               notifyEventChanged: deps.notifyEventChanged,
               memberSweep: deps.memberSweep,
+              retryContext: deps.retryContext,
             },
           });
         } catch (err: unknown) {
-          deps.logger?.warn?.('cmc/dispatch: handleIncomingRevoke failed (non-fatal)', {
-            error: String((err as Error)?.message ?? err),
+          const message = String((err as Error)?.message ?? err);
+          deps.logger?.warn?.('cmc/dispatch: handleIncomingRevoke threw', { error: message });
+          return await markFailed(deps, userId, event, CmcErrorIds.DISPATCH_HANDLER_THREW, {
+            message,
+            ...handleIncomingRevokeMod.carriedLeftOver(deps.retryContext),
+            incomingRevoke: true,
           });
         }
+        if (!incoming.ok) {
+          const detail = incoming.detail != null && typeof incoming.detail === 'object' ? incoming.detail : {};
+          return await markFailed(deps, userId, event, incoming.reason ?? CmcErrorIds.REVOKE_DELETE_FAILED, { ...detail, incomingRevoke: true });
+        }
       }
-      // Mark 'completed' (not 'skipped') so the trigger event's status
-      // reflects "we processed this and decided no outbound was needed."
-      // Skip the markCompleted call though — incoming events typically
-      // come from a peer POST and rewriting their status would emit a
-      // pubsub notification on every chat received, which is noisy.
+      // Reported 'skipped' (handled, no outbound needed) and not stamped
+      // 'completed': the arrival keeps the 'delivered' stamp written above. A
+      // re-dispatch by the retry loop reports that stamp, 'delivered', which
+      // the loop reads as done ('skipped' would be retried).
       return {
         handled: true,
         eventType: event.type,
-        status: 'skipped',
+        status: deps.retryContext != null && event.type === C.ET_REVOKE ? 'delivered' : 'skipped',
         reason: 'cmc-incoming-from-peer',
       };
     }
@@ -540,7 +565,7 @@ async function dispatch (params: {
         return { handled: false, eventType: event.type, status: 'skipped', reason: 'unknown-cmc-event' };
     }
   } catch (err: unknown) {
-    return await markFailed(deps, userId, event, 'cmc-dispatch-handler-threw', {
+    return await markFailed(deps, userId, event, CmcErrorIds.DISPATCH_HANDLER_THREW, {
       message: String((err as Error)?.message ?? err),
     }, guard);
   }
@@ -577,7 +602,7 @@ async function dispatch (params: {
       backChannelAccessId: result?.backChannelAccessId,
       anchorStreamIds: result?.anchorStreamIds,
       // Delivery outcome (revoke, and any handler that reports it).
-      // `status: 'completed'` means the LOCAL action succeeded — for a
+      // `status: 'completed'` means the LOCAL action succeeded; for a
       // revoke that is the authoritative part (the accesses are gone).
       // It does NOT mean the counterparty was told, so surface that
       // separately: a caller polling the trigger can now distinguish
@@ -609,7 +634,7 @@ async function dispatch (params: {
     deps,
     userId,
     event,
-    result?.reason || 'cmc-dispatch-handler-failed',
+    result?.reason || CmcErrorIds.DISPATCH_HANDLER_FAILED,
     result?.detail,
     guard
   );
@@ -701,14 +726,15 @@ async function markFailed (
     try {
       // Scrubbed like the success path, and for the same reason: this row
       // lives in a `:_cmc:apps:*` stream an app can be granted and an export
-      // includes. A failure does not make the token safe to keep there — it
+      // includes. A failure does not make the token safe to keep there: it
       // makes it MORE dangerous, because a failed single-use accept leaves
       // the requester's capability unconsumed, so the stored invite URL is
       // still live.
       //
       // Safe because the retry path never reads this row: `enqueueRetry`
-      // above has already snapshotted the full content into the retry event
-      // in `:_cmc:_internal:retries` (unreachable by any API read path), and
+      // above (or, for an incoming accept, the guard record written before
+      // its handling) has already snapshotted the full content into a retry
+      // event in `:_cmc:_internal:retries` (unreachable by any API read path), and
       // `processRetryEvent` rebuilds its synthetic trigger from THAT snapshot,
       // never from storage. Order matters: the enqueue precedes this write.
       await stampTriggerStatus(deps, userId, event.id, { status: 'failed', failure: { reason, detail: detail ?? null } });
@@ -725,7 +751,7 @@ async function markFailed (
  * True if the event's streamIds list includes :_cmc:inbox OR is on a
  * per-capability responses stream (`:_cmc:_internal:responses:*`).
  *
- * Both are peer-delivered events from the requester's perspective:
+ * Both hold peer-delivered events:
  *   - `:_cmc:inbox` is the standard one-shot lifecycle delivery
  *     (request, revoke, back-channel; an accept or a refuse posted there
  *     is refused by the inbox hook).
@@ -799,14 +825,8 @@ function releaseWaitingPlace (userId: string): void {
   if (left > 0) waitingAcceptsByUserId.set(userId, left); else waitingAcceptsByUserId.delete(userId);
 }
 
-/**
- * Build a request-scoped dispatch middleware. `buildPerRequestDeps`
- * (optional) lets the caller overlay or replace deps at middleware-fire
- * time — used to bind a per-request `notifyEventChanged` to the live
- * pubsub username (which is only known after auth resolves).
- */
 // Event types whose handlers MUST run synchronously inside the
-// events.create chain (i.e. before next() is called) — without this,
+// events.create chain (i.e. before next() is called); without this,
 // the response would race the side-effect.
 //
 // ET_BACK_CHANNEL: the requester's handleIncomingAccept POSTs this to
@@ -861,17 +881,19 @@ function memberAccessDefaults (): MemberAccessOptions {
  * Event types whose handlers ALWAYS POST outbound and would re-trigger on
  * the peer (creating a ping-pong loop) if dispatched on a peer-delivered
  * event. Skipped at dispatch time when `event.createdBy` resolves to a
- * counterparty-role access — see `isPeerDeliveredEvent`.
+ * relationship-role access (see `isPeerDeliveredEvent`).
  *
  * Lifecycle types (accept / refuse / back-channel / request) are NOT in
  * here: their incoming variants do real protocol work (mint back-channel,
- * update data-grant). Routing for those is direction-aware via
- * `isOnInbox` already.
+ * update data-grant). Accept and refuse are routed by direction via
+ * `isOnInbox`; the back-channel handler honours an inbox delivery only; a
+ * request is not dispatched.
  *
  * `consent/revoke-cmc` is in here because its OUTBOUND handler POSTs, but its
  * incoming variant is not a no-op either: it tears down the access the peer
- * holds here. It is therefore additionally routed on `isOnInbox`, so that an
- * inbox revoke keeps taking the incoming path once that access is gone.
+ * holds here. It is therefore additionally routed on the `:_cmc:inbox`
+ * stream, so that an inbox revoke keeps taking the incoming path once that
+ * access is gone.
  */
 const OUTBOUND_LOOPABLE_TYPES = new Set<string>([
   'message/chat-cmc',
@@ -883,12 +905,22 @@ const OUTBOUND_LOOPABLE_TYPES = new Set<string>([
 ]);
 
 /**
- * True when the event was created on this mall by a counterparty-role
- * access (= the peer's plugin POSTed it via the access we hold for them).
- * False for user-originated events (personal / app / shared accesses), for
- * events with no `createdBy` (defensive), and when the access lookup
- * can't run.
+ * True when the event was created on this mall by a relationship-role
+ * access, counterparty or membership (= the peer's plugin POSTed it via the
+ * access we hold for them), a member's chat aside. False for user-originated
+ * events (personal / app / shared accesses), for events with no `createdBy`
+ * (defensive), and when the access lookup can't run.
  */
+/**
+ * Whether the previous attempt of a re-dispatched revoke ran on the incoming
+ * route: dispatch marks every failure of that route (`incomingRevoke`) in the
+ * detail the retry loop records.
+ */
+function wasIncomingRevoke (retryContext: RetryContext | undefined): boolean {
+  const detail = retryContext?.lastFailureDetail as { incomingRevoke?: unknown } | null | undefined;
+  return detail?.incomingRevoke === true;
+}
+
 async function isPeerDeliveredEvent (
   userId: string,
   createdBy: string | undefined,
@@ -901,7 +933,7 @@ async function isPeerDeliveredEvent (
   // `createdBy` is the access id, but becomes `<accessId> <callerId>` when the
   // caller supplied a callerId (MethodContext joins them with a space).
   // Comparing the whole string silently misses every suffixed value, which
-  // makes a peer-delivered event look user-originated — and this guard is what
+  // makes a peer-delivered event look user-originated, and this guard is what
   // stops chat/system ping-pong between the two accounts.
   const separatorIndex = createdBy.indexOf(' ');
   const createdByAccessId = separatorIndex === -1
@@ -927,6 +959,12 @@ async function isPeerDeliveredEvent (
   }
 }
 
+/**
+ * Build a request-scoped dispatch middleware. `buildPerRequestDeps`
+ * (optional) lets the caller overlay or replace deps at middleware-fire
+ * time, used to bind a per-request `notifyEventChanged` to the live
+ * pubsub username (which is only known after auth resolves).
+ */
 function createDispatchMiddleware (
   deps: DispatchDeps,
   buildPerRequestDeps?: (context: MiddlewareContext) => Partial<DispatchDeps>
@@ -996,7 +1034,7 @@ function createDispatchMiddleware (
       return;
     }
     if (SYNC_DISPATCH_TYPES.has(event.type)) {
-      // Synchronous dispatch — await before returning so the response
+      // Synchronous dispatch: await before returning so the response
       // reflects the side-effect.
       const gateState = (context as { cmc?: MemberMintGateState & { memberMintTarget?: MintTarget } })?.cmc;
       const reservation = gateState?.memberMintReservation;
@@ -1025,7 +1063,7 @@ function createDispatchMiddleware (
             type: event.type,
             error: String((err as Error)?.message ?? err),
           });
-          // Don't propagate as an events.create failure — the event was
+          // Don't propagate as an events.create failure: the event was
           // persisted; the side-effect failed and is logged. The retry loop
           // re-processes from its own snapshot in the internal retries
           // stream, which is the ONLY re-dispatch source: the stored trigger

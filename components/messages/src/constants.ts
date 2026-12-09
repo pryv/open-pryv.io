@@ -7,24 +7,24 @@
 
 const SERVER_READY = 'server-ready';
 
-const WEBHOOKS_CREATE = 'wh.creates'; // {username, webhook}
-const WEBHOOKS_ACTIVATE = 'wh.activates'; // {username, webhook}
-const WEBHOOKS_DELETE = 'wh.deletes'; // {username, webhook}
+const WEBHOOKS_CREATE = 'wh.creates'; // {username, webhook: { id }}
+const WEBHOOKS_ACTIVATE = 'wh.activates'; // {username, webhook: { id }}
+const WEBHOOKS_DELETE = 'wh.deletes'; // {username, webhook: { id }}
 
 const SERIES_UPDATE_EVENTID_USERNAME = 'events.update'; // {username, event: { id }}
 const SERIES_DELETE_EVENTID_USERNAME = 'events.delete'; // {username, event: { id }}
 const SERIES_USERNAME_CHANGED = 'username.change'; // {username, newUsername}
 
-// usernamed-based events
+// Payloads of `notifications` messages, whose event name is the username
 const USERNAME_BASED_EVENTS_CHANGED = 'events-changed';
 const USERNAME_BASED_STREAMS_CHANGED = 'streams-changed';
 const USERNAME_BASED_ACCESSES_CHANGED = 'accesses-changed';
 const USERNAME_BASED_ACCOUNT_CHANGED = 'account-changed';
-// Fine-grained companion to USERNAME_BASED_ACCESSES_CHANGED.
-// Payload: { accessId: '<base>:<serial>', serial: number }
+// Fine-grained companion to USERNAME_BASED_ACCESSES_CHANGED, the `type` of a
+// structured payload: { type, accessId: '<base>:<serial>', serial: number }
 const ACCESS_UPDATED = 'access-updated';
 // pubsub working mode
-const TRANSPORT_MODE_ALL = 'all'; // all messages matching are serialized
+const TRANSPORT_MODE_ALL = 'all'; // every message goes through the transport on the scope name
 const TRANSPORT_MODE_KEY = 'key'; // subscriptions and emit are bound to a key (eg username)
 const TRANSPORT_MODE_NONE = 'none'; // don't use transport
 // backward compat aliases

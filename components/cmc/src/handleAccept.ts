@@ -12,7 +12,7 @@ import type { Features } from './features.ts';
 const require = createRequire(import.meta.url);
 
 /**
- * CMC plugin — handleAccept / handleRefuse entry points.
+ * CMC plugin: handleAccept / handleRefuse entry points.
  *
  * These are the orchestration loop's response to `consent/accept-cmc` and
  * `consent/refuse-cmc` triggers. They wire the primitives in
@@ -20,7 +20,7 @@ const require = createRequire(import.meta.url);
  * on the trigger event.
  *
  * Each handler returns a result object (no exceptions for orchestration
- * failure modes — the dispatch loop turns these into trigger-event status
+ * failure modes: the dispatch loop turns these into trigger-event status
  * updates). All side effects go through deps so the handlers are
  * unit-testable with fakes.
  */
@@ -33,7 +33,7 @@ const validators = require('./validators.ts');
 const provisioning = require('./provisioning.ts');
 const { createUnderReservedParent }: typeof import('./reservedParents.ts') = require('./reservedParents.ts');
 const { CmcErrorIds, CAPABILITY_REFUSAL_IDS } = require('./errorIds.ts');
-// Tree-aware consent guard (hierarchical-masking class) — see
+// Tree-aware consent guard (hierarchical-masking class), see
 // business/src/accesses/consentEffectiveGuard.ts.
 const { assertGrantedWithinOffer } = require('business/src/accesses/consentEffectiveGuard.ts');
 const { featuresFromOffer, resolveFeatures }: typeof import('./features.ts') = require('./features.ts');
@@ -104,6 +104,32 @@ type MemberIdDeps = {
   memberAccountOf?: (username: string) => Promise<MemberAccount> | MemberAccount;
 };
 
+/**
+ * The access that wrote an accept, as far as the chain check needs it: its
+ * AccessLogic (`canCreateAccess` may append its inherited entries to the
+ * payload).
+ */
+type AcceptWriter = { canCreateAccess?: (payload: unknown) => boolean | Promise<boolean> };
+type AccessLogicFactory = (userId: string, row: CmcAccessLike) => AcceptWriter | Promise<AcceptWriter>;
+type GrantedWithinOfferResult = { ok: true } | { ok: false; violations: unknown[] };
+type GrantedWithinOffer = (params: { userId: string; granted: unknown[]; offered: unknown[] }) => Promise<GrantedWithinOfferResult>;
+
+/**
+ * Writer deps for the accept path:
+ *   - triggerAccess: the live request's access (its AccessLogic). Absent on
+ *     a retry replay.
+ *   - accessLogicFor: builds the judge of a stored writer row on a replay;
+ *     defaults to AccessLogic. Injected by unit tests.
+ *   - assertGrantedWithinOffer: the tree-aware consent guard; defaults to
+ *     business/src/accesses/consentEffectiveGuard.ts. Injected by unit tests
+ *     (it resolves levels through the account's live stream tree).
+ */
+type WriterDeps = {
+  triggerAccess?: AcceptWriter;
+  accessLogicFor?: AccessLogicFactory;
+  assertGrantedWithinOffer?: GrantedWithinOffer;
+};
+
 type AcceptHandlerResult =
   | {
     ok: true;
@@ -126,13 +152,16 @@ type AcceptHandlerResult =
  * Handle a `consent/accept-cmc` trigger event.
  *
  * Steps (matching INTERNALS.md flow 3):
- *   1. Read offer via the capability connection.
- *   2. Build the data-grant payload.
- *   3. Create the local data-grant access via mall.accesses.create.
+ *   1. Read offer via the capability connection, check where it was minted,
+ *      and verify the requester identity it claims.
+ *   2. Provision the anchor streams and build the data-grant payload.
+ *   3. Create the local data-grant access via mall.accesses.create (or
+ *      reuse the one an earlier dispatch of this accept minted).
  *   4. Deliver `consent/accept-cmc` to the requester's responses stream via
  *      the capability connection, carrying data-grant.apiEndpoint.
- *   5. On 4xx delivery failure, roll back the data-grant access (so we
- *      don't leak a half-formed access pair).
+ *   5. On a 4xx or a refused destination, roll back the data-grant access
+ *      (so we don't leak a half-formed access pair), unless the requester
+ *      already paired it or a redelivery may have consumed the link itself.
  *
  * Status updates on the trigger event are the dispatch loop's job; this
  * handler returns the result for the loop to apply.
@@ -141,7 +170,7 @@ async function handleAccept (params: {
   userId: string;
   triggerEvent: { id?: string; type: string; content: Record<string, unknown>; streamIds?: string[]; createdBy?: string };
   selfIdentity: { username: string; host: string };
-  deps: { mall: MallLike; retryContext?: RetryContext } & OutboundDeps & DelegationDeps & VerifiedEmailDeps & MemberIdDeps;
+  deps: { mall: MallLike; retryContext?: RetryContext } & OutboundDeps & DelegationDeps & VerifiedEmailDeps & MemberIdDeps & WriterDeps;
 }): Promise<AcceptHandlerResult> {
   const { userId, triggerEvent, selfIdentity, deps } = params;
   const { mall } = deps;
@@ -319,7 +348,7 @@ async function handleAccept (params: {
   if (!conflict.ok) return conflict;
 
   // 2a. Provision our anchor streams BEFORE creating the data-grant
-  // access — the access carries contribute permissions on those streams
+  // access: the access carries contribute permissions on those streams
   // (so the counterparty can POST chat / system messages to us via the
   // same data-grant apiEndpoint), and access creation requires the
   // referenced streams to exist.
@@ -377,7 +406,7 @@ async function handleAccept (params: {
     }
   }
 
-  // 2b. Build the data-grant payload — include contribute on our anchor
+  // 2b. Build the data-grant payload: include contribute on our anchor
   // streams so the peer can deliver chats / system events back to us,
   // PLUS create-only on :_cmc:inbox so the peer can POST a follow-up
   // `consent/back-channel-cmc` event carrying their back-channel apiEndpoint
@@ -417,23 +446,41 @@ async function handleAccept (params: {
     };
   }
 
-  // 3. Chain check (defense in depth) — the api-server's accesses.create
+  // 3. Chain check (defense in depth): the api-server's accesses.create
   // route runs `context.access.canCreateAccess(payload)` in
   // applyPrerequisitesForCreation before insertOne. mall.accesses.create
   // (storage-layer) bypasses that check. The primary protection is
   // cmcAcceptAccessGateHook (events.create middleware) which rejects
   // non-personal tokens before dispatch runs; this re-check closes the
   // mall bypass for any path that reaches here without the gate. Reuses
-  // AccessLogic.canCreateAccess — no parallel implementation. If
-  // triggerAccess isn't provided (unit-test dispatch with mocked deps),
-  // skip the check; the gate is the primary guard.
-  const triggerAccess = (deps as { triggerAccess?: { canCreateAccess?: (payload: unknown) => boolean | Promise<boolean> } })?.triggerAccess;
-  if (triggerAccess?.canCreateAccess != null) {
+  // AccessLogic.canCreateAccess, no parallel implementation. A replay from
+  // the retry queue runs without the writing access: the writer is then
+  // rebuilt from the stored trigger's `createdBy` (still on the account) and
+  // judged by the same rule, so the replay also carries the writer's
+  // inherited entries (forced streams, carve-outs) into the grant. A writer
+  // that cannot be resolved (deleted or expired since, server-written, no
+  // `createdBy`) is refused: on a replay the check fails closed, it is never
+  // skipped. Only a live dispatch without triggerAccess (unit dispatch with
+  // mocked deps) skips it; the gate is the primary guard there.
+  let writer: AcceptWriter | null | undefined = deps.triggerAccess;
+  if (writer == null && deps.retryContext != null) {
+    const replayed = await replayWriterOf(mall, userId, triggerEvent.createdBy, deps.accessLogicFor);
+    if (!replayed.ok) return replayed.failure;
+    writer = replayed.writer;
+    if (writer == null || typeof writer.canCreateAccess !== 'function') {
+      return {
+        ok: false,
+        reason: CmcErrorIds.INSUFFICIENT_PERMISSIONS,
+        detail: { message: 'the access that wrote this accept cannot be resolved for a replay (deleted or expired since, server-written, or unknown)' },
+      };
+    }
+  }
+  if (writer?.canCreateAccess != null) {
     let canCreate = true;
     try {
       // May append the granting access's narrower entries to the payload's
       // permissions, which is what gets created below.
-      canCreate = await triggerAccess.canCreateAccess(dataGrantPayload!);
+      canCreate = await writer.canCreateAccess(dataGrantPayload!);
     } catch (err: unknown) {
       return {
         ok: false,
@@ -468,17 +515,18 @@ async function handleAccept (params: {
   // 3b. Effective-permission guard (hierarchical-masking class). The pure
   // entry-subset check in buildDataGrantPayload cannot see that dropping a
   // restrictive descendant re-inherits a broader ancestor and WIDENS the
-  // grant. Runs only when an explicit downgrade was sent (else granted ==
-  // whole offer, no mask) AND a real trigger context exists (triggerAccess
-  // present ⇒ live mall for the tree walk; skipped in unit dispatch, like
-  // the chain-check above). extraPermissions (anchor streams) are the
-  // accepter's own messaging channels, outside the offer — not compared.
+  // grant. Runs whenever an explicit downgrade was sent (else granted ==
+  // whole offer, no mask), on every dispatch, a replay from the retry queue
+  // included: it needs the account's stream tree, not the writing access.
+  // extraPermissions (anchor streams) are the accepter's own messaging
+  // channels, outside the offer, so not compared.
   const grantedForGuard = (triggerEvent.content as { grantedPermissions?: Array<Record<string, unknown>> })?.grantedPermissions;
-  if (triggerAccess != null && grantedForGuard != null) {
+  if (grantedForGuard != null) {
     let eff;
     try {
       const offeredPerms = ao.permissionsFromOffer(offer);
-      eff = await assertGrantedWithinOffer({ userId, granted: grantedForGuard, offered: offeredPerms });
+      const guard = deps.assertGrantedWithinOffer ?? assertGrantedWithinOffer;
+      eff = await guard({ userId, granted: grantedForGuard, offered: offeredPerms });
     } catch (err: unknown) {
       return {
         ok: false,
@@ -555,7 +603,7 @@ async function handleAccept (params: {
   // 4. Create the local data-grant access. Accesses are unique on
   // (name, type, deviceName), so a fixed client-side accessName (typical
   // for apps passing their own app name on every accept) collides with
-  // the access minted by a PREVIOUS accept — and a re-dispatch of THIS
+  // the access minted by a PREVIOUS accept, and a re-dispatch of THIS
   // accept (retry after a delivery failure) collides with its own prior
   // data-grant. Neither may surface as a permanent raw-DB failure:
   //   - own prior data-grant (matched via clientData.cmc.acceptEventId)
@@ -743,11 +791,10 @@ async function handleAccept (params: {
   // Include the requester's appCode + their original trigger
   // streamId in the delivered accept so the requester's
   // handleIncomingAccept can mint the back-channel access scoped
-  // exactly under their per-request stream — preserving any user-
+  // exactly under their per-request stream, preserving any user-
   // chosen sub-path (e.g. :_cmc:apps:my-app:study-1 vs the bare app
-  // root). Without this, the back-channel anchors at the bare
-  // :_cmc:apps:<app-code> and chat/system handlers can't match the
-  // per-request scope the app uses.
+  // root). The requester takes the scope from its own copy of the offer
+  // first; these values are its fallback when that copy carries none.
   // The same app-code the data-grant was stamped with (origin stream first,
   // requesterMeta.appId only for offers without one).
   const requesterAppCode = ao.requesterAppCodeFromOffer(offer) ?? undefined;
@@ -768,8 +815,8 @@ async function handleAccept (params: {
       deps,
     });
   } catch (err: unknown) {
-    // Network / unexpected — leave the data-grant in place so a retry
-    // can re-deliver. Return retryable-flagged failure.
+    // Network / unexpected: leave the data-grant in place so a retry
+    // can re-deliver. The failure reason is a retryable one.
     return {
       ok: false,
       reason: 'cmc-handler-delivery-threw',
@@ -822,9 +869,8 @@ async function handleAccept (params: {
           await mall.accesses.delete(userId, { id: dataGrantAccess.id });
         }
       } catch (_e) {
-        // Best-effort rollback. If the rollback fails, operator cleanup
-        // will catch the orphan via the standard "access without paired
-        // back-channel" pruning script (not shipped yet).
+        // Best-effort rollback. If the rollback fails, the grant stays
+        // without a back-channel: nothing removes it automatically.
       }
       if (refused) {
         const r = (delivery?.response ?? {}) as { kind?: string; host?: string };
@@ -1101,6 +1147,53 @@ function accessIdOf (createdBy: string): string {
   return separatorIndex === -1 ? createdBy : createdBy.slice(0, separatorIndex);
 }
 
+/**
+ * The judge of an accept replayed without its live request: the access named
+ * by the stored trigger's `createdBy` (`<accessId>` or `<accessId>
+ * <callerId>`), looked up among the account's live accesses (the storage
+ * lists no deleted row). `writer` is null when it is not there, when it has
+ * expired since (the token could no longer write the accept, so its replay is
+ * not carried out either), or when its judge cannot be built. A list that
+ * cannot be read is a retryable failure, never a verdict.
+ */
+async function replayWriterOf (
+  mall: MallLike,
+  userId: string,
+  createdBy: unknown,
+  factory: AccessLogicFactory | undefined,
+  now: number = Date.now() / 1000
+): Promise<{ ok: true; writer: AcceptWriter | null } | { ok: false; failure: AcceptFailure }> {
+  if (typeof createdBy !== 'string' || createdBy.length === 0) return { ok: true, writer: null };
+  if (typeof mall.accesses?.get !== 'function') return { ok: true, writer: null };
+  let accesses: CmcAccessLike[];
+  try {
+    accesses = await mall.accesses.get(userId, {});
+  } catch (err: unknown) {
+    return { ok: false, failure: { ok: false, reason: CmcErrorIds.HANDLER_WRITER_UNREADABLE, detail: { message: String((err as Error)?.message || err) } } };
+  }
+  const accessId = accessIdOf(createdBy);
+  const row = (Array.isArray(accesses) ? accesses : []).find((a) => a?.id === accessId);
+  if (row == null) return { ok: true, writer: null };
+  const expires = (row as { expires?: unknown }).expires;
+  if (typeof expires === 'number' && expires <= now) return { ok: true, writer: null };
+  try {
+    return { ok: true, writer: await (factory ?? defaultAccessLogicFor)(userId, structuredClone(row)) };
+  } catch (_e) {
+    return { ok: true, writer: null };
+  }
+}
+
+/**
+ * An AccessLogic for a stored row, its permissions loaded as for a live
+ * request. A load that fails throws: the caller refuses.
+ */
+async function defaultAccessLogicFor (userId: string, row: CmcAccessLike): Promise<AcceptWriter> {
+  const { AccessLogic } = require('business/src/accesses/AccessLogic.ts');
+  const logic = new AccessLogic(userId, row);
+  await logic.loadPermissions();
+  return logic;
+}
+
 async function findAccessById (mall: MallLike, userId: string, accessId: string): Promise<CmcAccessLike | null> {
   if (mall.accesses?.getOne != null) {
     return await mall.accesses.getOne(userId, { id: accessId });
@@ -1178,7 +1271,7 @@ function pickScopeFromTrigger (trigger: { streamIds?: string[] }): string | null
   const ids = Array.isArray(trigger.streamIds) ? trigger.streamIds : [];
   for (const sid of ids) {
     if (typeof sid === 'string' && sid.startsWith(C.NS_APPS + ':')) {
-      // Strip any chats/collectors/<slug> suffix — we want the app-scope
+      // Strip any chats/collectors/<slug> suffix: we want the app-scope
       // PARENT, not the per-counterparty leaf.
       const m = sid.match(/^(:_cmc:apps:[^:]+(?::[^:]+)*?)(?::(?:chats|collectors)(?::[^:]+)?)?$/);
       if (m != null) return m[1];
@@ -1197,7 +1290,7 @@ function pickScopeFromTrigger (trigger: { streamIds?: string[] }): string | null
  * `:_cmc:apps:<app>` parent (they don't know the requester's per-request
  * sub-path). The anchor streams must mirror the REQUESTER's per-request
  * scope (e.g. `:_cmc:apps:my-app:study-1`) so chat / system deliveries
- * land in matching streams on both sides — the dispatcher resolves the
+ * land in matching streams on both sides: the dispatcher resolves the
  * counterparty access by walking the trigger streamId, and that
  * resolution requires the local provisioned streams to share the
  * remote's path structure.
@@ -1235,7 +1328,7 @@ async function handleRefuse (params: {
   if (urlNotAllowed != null) return urlNotAllowed;
 
   // Read the offer first to recover capabilityId (we need it to build
-  // the responses streamId — the capability access has create-only on
+  // the responses streamId: the capability access has create-only on
   // :_cmc:_internal:responses:<capId>, not the parent).
   let capabilityId: string;
   try {

@@ -11,29 +11,23 @@ import type { DeliverResult } from './outbound.ts';
 const require = createRequire(import.meta.url);
 
 /**
- * CMC plugin — chat orchestration primitives.
+ * CMC plugin: chat orchestration primitives.
  *
  * Chat trigger: an app writes `message/chat-cmc` to its OWN per-counterparty
  * chat stream:
  *
  *   :_cmc:apps:<app-code>:[<user-path>:]chats:<counterparty-slug>
  *
- * Plugin orchestration:
- *   1. Parse the trigger stream-id to extract counterparty-slug.
- *   2. Find the counterparty-access in the user's accesses table
- *      (filtered by clientData.cmc.role='counterparty' + counterparty.{username,host}).
- *   3. Read the remote chat stream-id + remote apiEndpoint from the access's
- *      clientData.cmc.counterparty.{remoteChatStreamId, apiEndpoint}.
- *   4. POST `message/chat-cmc` to the remote chat stream via outbound.postToPeer.
+ * Plugin orchestration (handleChat.ts, run from the dispatch middleware):
+ *   1. Parse the trigger stream-id (`parseChatStreamId`).
+ *   2. Select the relationship access (relationshipKey.selectRelationshipAccess,
+ *      by counterparty and the trigger's scope).
+ *   3. Read the remote chat stream-id from the access's
+ *      `clientData.cmc.counterparty.remoteChatStreamId` and the token-bearing
+ *      remote endpoint from its peer endpoints (peerEndpoints.ts).
+ *   4. POST `message/chat-cmc` to the remote chat stream (`deliverChatToPeer`).
  *
- * This module exposes those steps as separate primitives. The full
- * handleChat loop (which runs from the dispatch middleware) wires them
- * together — added in a later slice.
- *
- * NOTE on the schema gap: the recipient's chats stream-id needs to be
- * stored on the requester's back-channel access at acceptance time. That
- * write happens in the requester-side accept-response handler.
- * For now, callers pass remoteChatStreamId explicitly.
+ * This module exposes the parsing and delivery steps as primitives.
  */
 
 const C = require('./constants.ts');
@@ -86,10 +80,9 @@ type FindAccessParams = {
  * Find the user's CMC counterparty-access matching the given counterparty
  * (username + host). Returns the matching access, or null if none found.
  *
- * With multiple relationships to the same person this returns the first —
- * it does NOT identify a single relationship. Use
- * `findCounterpartyAccessForScope` (or pass a scope to the selector) when
- * that matters.
+ * With multiple relationships to the same person this returns the first:
+ * it does NOT identify a single relationship. Pass the scope to
+ * `relationshipKey.selectRelationshipAccess` when that matters.
  */
 async function findCounterpartyAccess (params: FindAccessParams): Promise<AccessLike | null> {
   const { userId, counterparty, mall } = params;
@@ -108,7 +101,7 @@ async function findCounterpartyAccess (params: FindAccessParams): Promise<Access
  * multiple counterparty-accesses to the same person across different apps
  * and we want the one for the current app.
  *
- * Note an app-code does NOT identify a relationship — it is the app scope,
+ * Note an app-code does NOT identify a relationship: it is the app scope,
  * so it is shared by every relationship of that app with that peer. Pass the
  * per-request scope to the selector wherever it is known (it is, on any
  * chat / collector trigger).
@@ -143,8 +136,8 @@ type DeliverChatParams = {
 };
 
 /**
- * POST a `message/chat-cmc` event to the counterparty's chat stream via the
- * stored back-channel apiEndpoint.
+ * POST a `message/chat-cmc` event to the counterparty's chat stream at
+ * `remoteApiEndpoint` (the relationship access's token-bearing peer endpoint).
  *
  * Returns outbound.postToPeer's discriminated-union result.
  */

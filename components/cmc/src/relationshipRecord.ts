@@ -33,8 +33,10 @@
  * core's clock.
  *
  * Content: identities and state only. No endpoint, no token, no access id.
- * Every write is best-effort: a failure is logged at warn and never fails
- * the accept or the revoke that caused it.
+ * Every write is best-effort: a failure is logged at warn (a create that lost
+ * the id race twice is only reported in the outcome,
+ * `cmc-relationship-record-contended`) and never fails the accept or the
+ * revoke that caused it.
  */
 
 import { createHash } from 'node:crypto';

@@ -6,20 +6,22 @@
  */
 
 /**
- * Account-delegation plugin — delegate PAT (personal access token) mint.
+ * Account-delegation plugin: delegate PAT (personal access token) mint.
  *
  * Two functions, one per side of the same-platform relationship:
  *
- *   handleIssueToken — runs on the CONTROLLED account's core (B), authenticated
+ *   handleIssueToken: runs on the CONTROLLED account's core (B), authenticated
  *     by the forge-protected `control` marker access. It mints a session-backed
  *     personal-class access exactly the way the login flow does: reuse (or
  *     generate) a session keyed on the login appId, then create-or-update the
  *     `type:'personal'` access whose token IS that session id. The only
  *     difference from a genuine login is the forge-protected
- *     `clientData.delegation` stamp that marks the token as a delegate PAT — the
+ *     `clientData.delegation` stamp that marks the token as a delegate PAT; the
  *     token is otherwise a full owner-equivalent personal token. Idempotent:
- *     re-issue reuses the same session + the same access (create-or-update keyed
- *     on {name, type:personal}), never a second.
+ *     re-issue reuses the same access (create-or-update keyed on {name,
+ *     type:personal}), never a second, and answers its token while that
+ *     token's session lives; a token whose session ended is rotated to a new
+ *     session.
  *
  *   getToken: runs on the DELEGATE's core (A), gated on a personal token of A
  *     that is not itself a delegated session (no chains: the host refuses a
@@ -27,7 +29,7 @@
  *     loads the mirror's control endpoint SERVER-SIDE (the control token never
  *     reaches A's client) and calls handleIssueToken on B (same-core direct
  *     dispatch or cross-core postToPeer). It returns the PAT + B's apiEndpoint to
- *     A's client — the product: A's client then talks to B's core directly.
+ *     A's client (the product: A's client then talks to B's core directly).
  *
  * Pure module: the session mint and all storage arrive via injected deps, so the
  * whole mint is unit-testable with a fake mall and a fake session generator.
@@ -36,12 +38,26 @@
 import * as C from './constants.ts';
 import { DelegationErrorIds } from './errorIds.ts';
 import * as store from './store.ts';
-import type { MallLike } from './store.ts';
+import type { MallLike, AccessRow } from './store.ts';
 import type { AnchorContent, MirrorContent } from './model.ts';
-import { DelegationError } from './attach.ts';
+import { delegationError } from './delegationError.ts';
 
-function delegationError (id: string, message: string, httpStatus: number, data?: Record<string, unknown>): DelegationError {
-  return new DelegationError(id, message, httpStatus, data);
+/**
+ * Refresh the delegate token marker of the access. An access deleted
+ * meanwhile (a detach racing this issue: the update is refused with
+ * `unknown-resource`) answers `delegation-creation-failed` (502), what an
+ * issue that could not provision the token answers.
+ */
+async function refreshMarker (mall: MallLike, userId: string, accessId: string, delegation: Record<string, unknown>): Promise<AccessRow> {
+  try {
+    return await store.updateAccessFields(mall, userId, accessId, { clientData: { delegation } });
+  } catch (err) {
+    if ((err as { id?: unknown } | null)?.id === 'unknown-resource') {
+      throw delegationError(DelegationErrorIds.CREATION_FAILED,
+        'Could not provision the delegate token endpoint', 502);
+    }
+    throw err;
+  }
 }
 
 // ------------------------------------------------------------------ deps shapes
@@ -51,7 +67,7 @@ type IssueTokenDeps = {
   now: () => number;
   /**
    * Reuse-or-generate a session for {username, appId, userId} and return its
-   * id — the exact login-flow `sessionsStorage.getMatching(...) else
+   * id: the exact login-flow `sessionsStorage.getMatching(...) else
    * generate(...)` behaviour, injected so this module stays free of
    * storage-layer imports. The returned id becomes the PAT token.
    */
@@ -105,11 +121,12 @@ function delegateAppId (delegate: { username: string; hostSlug: string }): strin
 }
 
 /**
- * handleIssueToken — mint (or refresh) the delegate PAT on the controlled
+ * handleIssueToken: mint (or refresh) the delegate PAT on the controlled
  * account. See the module header. Authorization (kind `control` marker + relId)
  * is enforced by the calling method's marker gate; here we additionally require
- * the anchor to be present and active, and — when the caller can name the
- * delegate it authenticated as — that it matches the anchor's recorded delegate.
+ * the anchor to be present and active; when the caller can name the delegate
+ * it authenticated as, that it matches the anchor's recorded delegate; and
+ * (when `delegateGone` is given) that the delegate account still exists.
  */
 async function handleIssueToken (deps: IssueTokenDeps, params: {
   bUserId: string;
@@ -136,8 +153,8 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
       'This delegation relationship is not active', 410);
   }
 
-  // The delegate identity is taken from the forge-protected anchor — never from
-  // caller input — so the PAT's appId + marker can never carry a caller-chosen
+  // The delegate identity is taken from the forge-protected anchor, never from
+  // caller input, so the PAT's appId + marker can never carry a caller-chosen
   // identity. When the caller names the delegate it authenticated as, verify it.
   const delegate = content.delegate;
   if (params.expectDelegateUsername != null &&
@@ -171,7 +188,7 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
   };
 
   // Create-or-update the personal access keyed on {name: appId, type: personal},
-  // mirroring the login flow — including the duplicate-race recovery (a
+  // mirroring the login flow, including the duplicate-race recovery (a
   // concurrent issue between the lookup and the insert collides on the storage
   // (type, name) uniqueness; re-look-up and adopt its token).
   let pat = await store.findAccessByNameType(mall, params.bUserId, appId, 'personal');
@@ -187,9 +204,7 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
       if (pat == null) throw err;
       assertDelegatePat(pat);
       // The concurrent issue's token is the live one: keep it, refresh the marker.
-      pat = await store.updateAccessFields(mall, params.bUserId, pat.id, {
-        clientData: { delegation: clientDataDelegation },
-      });
+      pat = await refreshMarker(mall, params.bUserId, pat.id, clientDataDelegation);
     }
   } else {
     // Existing PAT whose token is not the session this issue resolved. The
@@ -210,9 +225,7 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
       const storedAlive = deps.sessionAlive != null && await deps.sessionAlive(pat.token);
       if (!storedAlive) pat = await store.rotateDelegatePatToken(mall, params.bUserId, pat.id, pat.token, token);
     }
-    pat = await store.updateAccessFields(mall, params.bUserId, pat.id, {
-      clientData: { delegation: clientDataDelegation },
-    });
+    pat = await refreshMarker(mall, params.bUserId, pat.id, clientDataDelegation);
   }
 
   // What is answered is what the stored access holds: the endpoint and the
@@ -231,12 +244,26 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
     }
   }
 
-  // Anchor bookkeeping: last issuance time + the PAT access id (used by the
-  // detach sweep to find + destroy the PAT and its backing session).
-  await store.updateAnchorContent(mall, params.bUserId, anchor, {
-    lastTokenIssuedAt: now(),
-    patAccessId: pat.id,
-  });
+  // Anchor bookkeeping: last issuance time + the PAT access id (recorded only:
+  // the detach finds the PAT, and its backing session, by its marker).
+  // The relationship may have ended while this issue ran (a cancel or detach
+  // deleted the anchor after the read above and swept before the mint): the
+  // token is then removed here, never answered, so no delegate token outlives
+  // its anchor.
+  try {
+    await store.updateAnchorContent(mall, params.bUserId, anchor, {
+      lastTokenIssuedAt: now(),
+      patAccessId: pat.id,
+    });
+  } catch (err) {
+    if (await store.findAnchorByRelId(mall, params.bUserId, params.relId) != null) throw err;
+    if (deps.destroySession != null) {
+      try { await deps.destroySession(pat.token); } catch (_e) { /* the access delete below is the authoritative kill */ }
+    }
+    await store.deleteAccessById(mall, params.bUserId, pat.id);
+    throw delegationError(DelegationErrorIds.NOT_ACTIVE,
+      'This delegation relationship is not active', 410);
+  }
 
   return { token: pat.token, apiEndpoint: pat.apiEndpoint };
 }
@@ -244,10 +271,11 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
 // ============================================================ A-side: wrapper
 
 /**
- * getToken — A-side wrapper. Loads the mirror's control endpoint server-side and
+ * getToken: A-side wrapper. Loads the mirror's control endpoint server-side and
  * issues the PAT on B. On a peer 401/403 (the control access no longer
- * authorizes — the relationship was torn down on B) the mirror is flipped to
- * `stale` and `delegation-not-active` is surfaced.
+ * authorizes: the relationship was torn down on B), or a 410
+ * `delegation-not-active` (B holds no active record of it), the mirror is
+ * flipped to `stale` and `delegation-not-active` is surfaced.
  */
 async function getToken (deps: GetTokenDeps, params: {
   aUserId: string;
@@ -279,8 +307,11 @@ async function getToken (deps: GetTokenDeps, params: {
   }
 
   if (!peer.ok) {
-    if (peer.status === 401 || peer.status === 403) {
-      // The control credential is gone on B → lazy reconciliation: mark stale.
+    const peerBody = peer.body as { id?: unknown; error?: { id?: unknown } } | null | undefined;
+    const endedOnPeer = peer.status === 410 && (peerBody?.id ?? peerBody?.error?.id) === DelegationErrorIds.NOT_ACTIVE;
+    if (peer.status === 401 || peer.status === 403 || endedOnPeer) {
+      // The control credential is gone on B, or B answers the relationship
+      // ended (its record gone, or its delegate account found gone): mark stale.
       await store.updateMirrorContent(mall, params.aUserId, mirror, { status: C.STATUS.STALE });
       throw delegationError(DelegationErrorIds.NOT_ACTIVE,
         'This delegation relationship is no longer active on the controlled account', 410,

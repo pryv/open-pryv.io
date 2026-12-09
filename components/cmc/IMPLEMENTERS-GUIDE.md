@@ -170,10 +170,12 @@ const result = await doctorConnection.api([
   }
 ]);
 
-// requesterMeta.appId is display metadata. The relationship's app-code is the
-// app segment of the stream the request is written on (here `my-app`, from
+// requesterMeta.appId is display metadata here. The relationship's app-code is
+// the app segment of the stream the request is written on (here `my-app`, from
 // `:_cmc:apps:my-app:study-A`): both accounts stamp that value as
-// `clientData.cmc.appCode` on their relationship access.
+// `clientData.cmc.appCode` on their relationship access. (A request the
+// personal token writes on no `:_cmc:apps:*` stream takes its scope from
+// requesterMeta.appId instead: see "Where the request is written" below.)
 
 const requestEvent = result[0].event;
 // Plugin processed synchronously; event content now contains:
@@ -188,6 +190,31 @@ The plugin saw the `consent/request-cmc` trigger and:
 2. Wrote the access's apiEndpoint into the trigger event's `content.capabilityUrl`.
 
 The doctor's app encodes the URL into a QR code, email, deep-link, whatever the operator uses for hand-off.
+
+**Where the request is written: the invite's app scope.** The offer the link
+serves names the requester's app scope (`originStreamId`, set by the server
+only; a value in the request's content is dropped). Both accounts anchor the
+relationship under it (anchor streams, chats, collectors, `appCode`,
+`scopeStreamId`), so it decides where chat and system messages meet.
+
+- Written on a `:_cmc:apps:<app>[:...]` stream (the usual case, any token
+  allowed to write there): that stream is the scope. `requesterMeta.appId` is
+  not read for it.
+- Written on any other stream by the account's **personal token**: the scope
+  is `:_cmc:apps:<requesterMeta.appId>` (the owner may name any of its apps).
+  `requesterMeta.appId` must then be an app code: lower-case letters, digits
+  and `-`, at most 100 characters, not `chats` or `collectors`; missing or
+  malformed, the request is refused (`400 invalid-operation`, `data.id:
+  'cmc-capability-request-app-id-invalid'`), nothing stored or minted.
+- Written on any other stream by **any other token** (app, shared, a
+  relationship or membership access): refused (`400 invalid-operation`,
+  `data.id: 'cmc-capability-request-app-scope-required'`), nothing stored or
+  minted. Write it on the app's `:_cmc:apps:*` stream.
+
+To withdraw an invite (`consent/invalidate-link-cmc`), write on that scope or
+an ancestor of it. An offer minted by an earlier release for a request on no
+`:_cmc:apps:*` stream names no scope: an accept of it is anchored under
+`:_cmc:apps:unknown` on the requester's side.
 
 **Capability expiry.** Default lifetime is **7 days**, set per invite via
 `content.request.expiresAt` (Unix seconds) on the trigger event. The plugin
@@ -312,7 +339,7 @@ const result = await pryv.cmc.requestAccept({
 That's the user's only call. Everything else is server-orchestrated by the user's plugin:
 
 1. Reads the offer through the capability connection.
-2. Creates the local data-grant access with permissions derived from the offer (default name derived from the request's app-code + requester username, override with `content.accessName` if you want). The app-code is the app segment of the stream the requester wrote its request on (`my-app` for `:_cmc:apps:my-app:study-A`), the value the requester's side uses too; `requesterMeta.appId` is used only for an offer that does not name that stream (older requester cores).
+2. Creates the local data-grant access with permissions derived from the offer (default name derived from the request's app-code + requester username, override with `content.accessName` if you want). The app-code is the app segment of the offer's origin stream: the stream the requester wrote its request on (`my-app` for `:_cmc:apps:my-app:study-A`), or `:_cmc:apps:<requesterMeta.appId>` for a request its owner wrote elsewhere (see Step 2); the requester's side uses the same value. `requesterMeta.appId` is read directly only for an offer that names no origin stream (older requester cores).
 3. Delivers the accept to the requester's platform via the capability connection.
 4. Requester's plugin creates the back-channel access on its side and returns its apiEndpoint.
 5. Patient's plugin stores the back-channel apiEndpoint internally on the data-grant access (the token-bearing URL server-only; `clientData.cmc.counterparty.apiEndpoint` and `clientData.cmc.backChannelApiEndpoint` name it without its token).
@@ -1618,7 +1645,7 @@ Written by the server on the membership's team stream when a membership ends (cl
   status: 'pending' | 'delivered' | 'completed' | 'failed',
   outcome?: Array<{ childAccessId, result: 'deleted' | 'absent' | 'residual', reason? }>,
   residuals?: Array<{ counterparty, childAccessId, expires, reason }>,
-  failure?: { reason: string,        // 'cmc-member-revoke-residual' when accesses were left in place
+  failure?: { reason: string,        // 'cmc-member-revoke-residual' when accesses a retry may still delete were left in place
               detail?: { childAccessId?, peerErrorId?, httpStatus?,
                          retryAfterMs? } }   // the longest Retry-After a patient core sent with a 408 / 429
 }
@@ -1634,7 +1661,7 @@ Written by the server on the membership's team stream when a membership ends (cl
 | `detach` | the delegate administrator who approved it was detached and the owner did not keep it |
 | `account-deleted` | the group account is deleted (its accesses on patient cores are deleted through the grants before the erasure; no record is kept) |
 
-Each listed access is deleted on its patient's core through the grant and read back (`includeExpired`): `deleted`, `absent` (already gone, or expired) or `residual` (the patient's core could not be reached, or refused). A `residual` names why in `reason`; among them `grant-gone` (the grant no longer authenticates: a patient core that does not delete the accesses with the grant keeps them until their expiry, so this is not counted as gone) and `grant-replaced` (the access was made through an earlier grant of the patient, who accepted the group's invite again since: only the grant that made an access can delete it, and that one is no longer held; its expiry bounds it, and a patient core of this release ends it with the earlier grant), and `grant-unknown` (an access recorded before the group's core knew which grant made it, whose relationship the patient ended: it may be another grant's, so it is not counted as gone before its expiry). A residual fails the record and is retried by the retry queue (6 attempts, about 30 minutes), then re-swept by the periodic ledger pass (fifty per pass) as long as the retry loop runs (`cmc:retryLoop:enabled`, `true` by default); the access's own expiry bounds a residual's life. When the group ends a patient relationship, the member accesses minted through it are deleted through the grant before the revoke is delivered (no record is written for that pass); when the patient withdraws, the patient's core deletes them with the grant (2.0.0-rc.52 and later).
+Each listed access is deleted on its patient's core through the grant and read back (`includeExpired`): `deleted`, `absent` (already gone, or expired) or `residual` (the patient's core could not be reached, or refused). A `residual` names why in `reason`; among them `grant-gone` (the grant no longer authenticates: a patient core that does not delete the accesses with the grant keeps them until their expiry, so this is not counted as gone) and `grant-replaced` (the access was made through an earlier grant of the patient, who accepted the group's invite again since: only the grant that made an access can delete it, and that one is no longer held; its expiry bounds it, and a patient core of this release ends it with the earlier grant), and `grant-unknown` (an access recorded before the group's core knew which grant made it, whose relationship the patient ended: it may be another grant's, so it is not counted as gone before its expiry). A residual fails the record and is retried by the retry queue (6 attempts, about 30 minutes), unless every residual is `grant-replaced` or `grant-unknown` (no call can settle those: the record is then `completed`, with them in `residuals`); either way it is re-swept by the periodic ledger pass (fifty per pass) as long as the retry loop runs (`cmc:retryLoop:enabled`, `true` by default); the access's own expiry bounds a residual's life. When the group ends a patient relationship, the member accesses minted through it are deleted through the grant before the revoke is delivered (no record is written for that pass); when the patient withdraws, the patient's core deletes them with the grant (2.0.0-rc.52 and later).
 
 The records live on the team stream. They are the owner's: an app or shared access, a membership access included, cannot update or delete a `consent/member-access-cmc` or `consent/member-revoke-cmc` event (403 `forbidden`, `cmc-protected-event-write`); the owner's personal token can. A member holding `contribute` there can still edit or delete the patient invite the mint reads its bound from (which blocks every member's asks for that patient with `cmc-member-access-relationship-not-found` until the group invites the patient again; the patient core's grant stays the real bound, so nothing widens), and a holder of `manage` who deletes the team stream with `mergeEventsWithParent: false` removes its records with it (the memberships covering the stream are swept as `narrowed` when the deletion goes through). The patient's own audit trail (the deletion records and the `member-child` stamps on the patient's core) does not depend on any of this.
 
@@ -1665,7 +1692,7 @@ Recorded on the trigger, in `content.failure.reason` (the answer then has no `me
 | `cmc-member-access-membership-gone` | The membership ended during the mint; the access was deleted. |
 | `cmc-member-access-not-retryable` | A mint is never replayed from the retry queue. |
 | `cmc-member-access-rate-limited` | The membership's new-access budget was spent and the ask was admitted because its patient had a live member access, which turned out to need replacing: ask again after `detail.retryAfterMs` (milliseconds, as for `cmc-member-access-peer-unreachable`). |
-| `cmc-member-revoke-residual` | (sweep record) At least one access could not be deleted; see `residuals`. |
+| `cmc-member-revoke-residual` | (sweep record) At least one access could not be deleted and a retry may still delete it; see `residuals`. |
 | `cmc-member-channel-not-supported` | A chat addressed to a member (on the trigger), or, written by a member (403 at write, `error.data.reason`): an alert or ack, a chat that is not a reply on a patient chat stream of its teams (its own slug, another membership's, `create-only` there), any chat update. |
 | `cmc-member-chat-rate-limited` | The chat budget of this membership is spent, for the whole core (`chatBurst`, then `chatRatePerMinute`). Answered `429` `too-many-attempts` with a `Retry-After` header and `error.data.retryAfterSeconds`; nothing is stored. |
 
@@ -1780,10 +1807,40 @@ npm package.
 | `CHAT_NO_REMOTE_CHAT_STREAM` | `cmc-chat-no-remote-chat-stream` | Same, for `remoteChatStreamId`. |
 | `CAPABILITY_TTL_OUT_OF_RANGE` | `cmc-capability-ttl-out-of-range` | Caller's numeric `content.request.expiresAt` resolves outside the bounds for the mode: [60 s, 30 d] for single-use, at least 60 s (no upper bound) for open-link. Details carry `mode`, `minTtlSeconds`, `maxTtlSeconds` (`null` for open-link). Omit `expiresAt` (default 7 d) or pick a value in range and re-issue. |
 | `CAPABILITY_NO_EXPIRY_NOT_ALLOWED` | `cmc-capability-no-expiry-not-allowed` | `request.expiresAt: null` (no expiry) on a single-use invite. Use `capability.mode: 'open-link'`, or give a bounded `expiresAt`. |
+| `CAPABILITY_REQUEST_APP_SCOPE_REQUIRED` | `cmc-capability-request-app-scope-required` | HTTP 400 at write: a `consent/request-cmc` with a capability, written on no `:_cmc:apps:*` stream by a token other than the personal one. Write it on the app's `:_cmc:apps:<app>[:...]` stream. Nothing stored or minted. See Step 2, "Where the request is written". |
+| `CAPABILITY_REQUEST_APP_ID_INVALID` | `cmc-capability-request-app-id-invalid` | HTTP 400 at write: the same request written by the personal token, whose `requesterMeta.appId` (then the invite's app scope, `:_cmc:apps:<appId>`) is missing or not an app code (lower-case letters, digits and `-`, at most 100 characters, not `chats` or `collectors`). Nothing stored or minted. |
 | `CHAT_DISABLED` | `cmc-chat-disabled` | The offer negotiated `features.chat: false`; chat write rejected at send time. Also answered as HTTP 403 `forbidden` with `data.id` set to this id when a counterparty writes the event directly. Re-issue the request with chat enabled, or use the system channel. |
 | `SYSTEM_MESSAGING_DISABLED` | `cmc-system-messaging-disabled` | The offer negotiated `features.systemMessaging: false`; alert/ack write rejected. Also answered as HTTP 403 `forbidden` with `data.id` set to this id when a counterparty writes the event directly. Scope-request / scope-update are protocol-level and remain permitted regardless. |
 | `CLIENTDATA_CMC_FORBIDDEN` | `cmc-clientdata-cmc-forbidden` | User code tried to write under `clientData.cmc.*` via `accesses.create` / `accesses.update`, or sent any `clientData` (`null` included) in an `accesses.update` of an access that carries `clientData.cmc` (it would remove it). That namespace is plugin-owned end-to-end; remove the field. |
 | `COUNTERPARTY_IDENTITY_MISSING` | `cmc-counterparty-identity-missing` | A counterparty-marked access reached the events-create stamping hook with no stored `{username,host}` identity. Wiring bug, surface for ops; usually a back-channel access that failed to receive its identity stamp at handshake. |
+| `INSUFFICIENT_PERMISSIONS` | `cmc-insufficient-permissions` | The access that wrote an accept or a scope update may not grant the permissions (or update the grant). A scope update run again by the retry loop is judged against that access as it is now: deleted, expired or narrowed since, the update is refused. Not retried. |
+| `REVOKE_DELETE_FAILED` | `cmc-revoke-delete-failed` | A relationship access could not be deleted (a storage error) and is still in place. On a `consent/revoke-cmc` you wrote, and on a revoke your peer delivered to your `:_cmc:inbox` (the arrival then reads `status: 'failed'`, `failure.detail.failedAccessIds`, with `failedPairings` and `incomingRevoke: true` beside them). Retried: the retry deletes what is left, except an access a new accept of the same peer re-paired in the meantime, which now serves a new relationship and is kept. A received revoke whose handling threw reads `cmc-dispatch-handler-threw` the same way, retried. |
+| `CAPABILITY_ACCESS_NOT_FOUND` | `cmc-capability-access-not-found` | `consent/invalidate-link-cmc` names a `capabilityId` this account holds no capability for (never minted here, or deleted, also while the link is being closed); on the requester's side, a refuse delivered through an invite link names one too. Earlier releases reported it as `capability-access-not-found`. Not retried. |
+| `INVALIDATE_LINK_FAILED` | `cmc-invalidate-link-failed` | The capability could not be flipped to `invalidated` (`failure.detail.cause`). The link stays open. |
+
+Also recorded on a trigger (`content.failure.reason`), with the same constant names in `CmcErrorIds`:
+
+| Value | When it fires |
+|---|---|
+| `cmc-dispatch-handler-failed`, `cmc-dispatch-handler-threw` | The handler failed without naming a reason, or threw. Retried. |
+| `cmc-dispatch-self-identity-failed` | This account's own `{ username, host }` could not be resolved. Retried. |
+| `cmc-handler-trigger-unreadable`, `cmc-handler-replaced-grant-delete-failed`, `cmc-handler-writer-unreadable` | Accepter side, an accept run again by the retry loop: its stored trigger could not be read, the grant of an accept replaced since could not be deleted, or the accesses could not be read to judge again the access that wrote it. Retried. |
+| `cmc-incoming-refuse-missing-capability-id` | Requester side: a refuse delivered through an invite link carries no `capabilityId`. Not retried. |
+| `cmc-incoming-accept-wrong-type`, `cmc-incoming-accept-no-granted-apiendpoint`, `cmc-incoming-accept-from-missing` | Requester side, an accept delivered through an invite link: not an accept, no `grantedAccess.apiEndpoint`, or no usable `from`. |
+| `cmc-incoming-accept-capability-mismatch`, `cmc-incoming-accept-counterparty-endpoint-mismatch` | The accept names another capability than the link it arrived through, or a counterparty whose relationship was made with another endpoint. Not retried. |
+| `cmc-incoming-accept-scope-lookup-failed`, `cmc-incoming-accept-anchor-stream-create-failed`, `cmc-incoming-accept-age-unreadable` | The invite's scope, an anchor stream, or the accept's time could not be read or created (storage). Retried. |
+| `cmc-incoming-accept-back-channel-duplicate-but-not-found` | The back-channel access name is taken, yet no access holds it. |
+| `cmc-incoming-accept-back-channel-update-failed` | The relationship access holding that name could not be updated to the new grant (`failure.detail.accessId`); nothing is consumed or stamped. Retried. |
+| `cmc-back-channel-wrong-type`, `cmc-back-channel-wrong-stream` | Accepter side: a back-channel delivery of another type, or not on `:_cmc:inbox`. Not retried. |
+| `cmc-back-channel-from-missing`, `cmc-back-channel-no-apiendpoint`, `cmc-back-channel-data-grant-not-found` | The back-channel delivery has no usable `from` or `apiEndpoint`, or matches no data grant of this account. |
+| `cmc-back-channel-update-failed`, `cmc-back-channel-replace-failed` | The data grant could not be stamped, or a grant this pairing replaces could not be ended (`failure.detail.failedAccessIds`). Retried. |
+| `cmc-back-channel-mall-no-get`, `cmc-back-channel-mall-no-update` | Wiring faults of the storage layer, surface for ops. |
+| `cmc-system-stream-not-collector`, `cmc-system-counterparty-access-not-found` | A system trigger (alert, ack, scope request or update) on no `...:collectors:<slug>` stream, or one no relationship serves. Not retried. |
+| `cmc-system-no-remote-apiendpoint`, `cmc-system-no-remote-collector-stream` | The relationship holds no peer endpoint, or no peer collectors stream, yet (handshake not complete). Not retried. |
+| `cmc-revoke-counterparty-missing`, `cmc-revoke-counterparty-access-not-found` | A revoke that names neither a counterparty (by its stream) nor an `accessId`, or no relationship access matches. Not retried. |
+| `cmc-revoke-delivery-threw` | In a revoke's `deliveryFailure.reason`: the delivery to the peer threw. |
+
+API errors of the plugin's write hooks (`error.data.id`, HTTP 400 `invalid-operation`): `cmc-invalid-event-content` (the content does not validate; `data.errors`), `cmc-not-counterparty` and `cmc-event-type-not-allowed` (a write on `:_cmc:inbox` by an access that is no relationship access, or of a type the inbox does not take; `cmc-event-type-not-allowed` also refuses a `consent/refuse-cmc` written by a relationship access on any other stream), `cmc-reserved-stream` and `cmc-reserved-stream-undeletable` (a stream created or moved into a plugin-managed region of `:_cmc:`, a reserved stream deleted), `cmc-mint-failed` and `cmc-mint-missing-user` (the capability of a `consent/request-cmc` could not be minted), `cmc-capability-request-app-scope-required` and `cmc-capability-request-app-id-invalid` (the invite's app scope, see the table above).
 
 The group-account ids (`cmc-member-*`, `cmc-membership-permissions-invalid`) are listed in [Group accounts, Error ids](#error-ids).
 
@@ -2023,7 +2080,7 @@ What CMC does NOT solve here: if the bridge needs to read patient data streams (
 | `invalid-event-type` | trigger create | `type` not a known `cmc/*`. | Fix spelling. |
 | `event-validation-failed` | trigger create | Content schema mismatch. | Fix payload. |
 | `cmc-not-counterparty` | inbox delivery (plugin internal) | Plugin rejected an inbound write, actor isn't a counterparty access. Shouldn't be visible to apps unless your access lost its counterparty marker. | Check `clientData.cmc.role` on the access. |
-| `cmc-event-type-not-allowed` | inbox delivery | Counterparty tried to write a type its role doesn't permit. | Check the role-vs-type table. |
+| `cmc-event-type-not-allowed` | inbox delivery; trigger create | Counterparty tried to write a type its role doesn't permit on the inbox, or a relationship access (counterparty or membership) wrote a `consent/refuse-cmc` anywhere else. | Check the role-vs-type table; a refusal is written with the account's own access. |
 | `cmc-capability-consumed` | trigger status `failed` | Capability was single-use and someone accepted it first. | Capability is dead; ask for a re-issue. |
 | `cmc-capability-invalid` | trigger status `failed` | The capability URL no longer authenticates: its `request.expiresAt` has passed, or the token never existed. Not applicable to open-link invites issued without expiry (unless the URL is wrong). | Ask requester to re-issue. |
 | `stale-access-id` | `consent/scope-update-cmc` trigger status `failed` | The `accessId` names the grant with a serial (`<base>:<serial>`) that isn't its current one: the id was read before a later `accesses.update` or scope update of the grant; nothing changed (an id asking for what the grant already holds completes). Without a serial no version is named. A `consent/revoke-cmc` is never refused this way: any serial designates the access. | Re-read via `accesses.get`; retry. |

@@ -38,7 +38,7 @@ const flat = coreContext(configOf({ 'core:id': 'core-a', hostings: null }));
 const flatNamed = coreContext(configOf({ 'core:id': 'core-b', 'core:hosting': 'rack-2' }));
 
 describe('[ADSC] administrator grant scopes', function () {
-  it('[ADSC1] grammar: platform or kind:id, id 1 to 128 of A-Z a-z 0-9 . _ -', () => {
+  it('[ADSCA] grammar: platform or kind:id, id 1 to 128 of A-Z a-z 0-9 . _ -', () => {
     assert.deepEqual(parseScope('platform'), { kind: 'platform' });
     assert.deepEqual(parseScope('region:europe'), { kind: 'region', id: 'europe' });
     assert.deepEqual(parseScope('zone:ch'), { kind: 'zone', id: 'ch' });
@@ -52,7 +52,7 @@ describe('[ADSC] administrator grant scopes', function () {
     }
   });
 
-  it('[ADSC2] core context: id, hosting, zone and region from core.hosting and the hierarchy', () => {
+  it('[ADSCB] core context: id, hosting, zone and region from core.hosting and the hierarchy', () => {
     assert.deepEqual({ ...gva, regions: [...gva.regions] },
       { coreId: 'core-gva', hosting: 'ch-gva', zone: 'ch', region: 'europe', regions: ['europe', 'america', 'asia'], hierarchy: true });
     assert.equal(fra.zone, 'de');
@@ -65,7 +65,7 @@ describe('[ADSC] administrator grant scopes', function () {
     assert.equal(flatNamed.hosting, 'rack-2');
   });
 
-  it('[ADSC3] covers a core: platform everywhere; region, zone, hosting and core where the core sits', () => {
+  it('[ADSCC] covers a core: platform everywhere; region, zone, hosting and core where the core sits', () => {
     const covers = (scope) => [gva, fra, usa].filter((c) => scopeCoversCore(scope, c)).map((c) => c.coreId);
     assert.deepEqual(covers('platform'), ['core-gva', 'core-fra', 'core-us']);
     assert.deepEqual(covers('region:europe'), ['core-gva', 'core-fra']);
@@ -79,7 +79,7 @@ describe('[ADSC] administrator grant scopes', function () {
     assert.deepEqual(covers('not a scope'), []);
   });
 
-  it('[ADSC4] unknown ids never match, prototype keys included', () => {
+  it('[ADSCD] unknown ids never match, prototype keys included', () => {
     for (const scope of ['region:nowhere', 'zone:nowhere', 'hosting:nowhere', 'region:__proto__', 'zone:__proto__',
       'hosting:__proto__', 'hosting:constructor', 'region:toString']) {
       assert.equal(scopeCoversCore(scope, gva), false, scope);

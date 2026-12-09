@@ -26,13 +26,16 @@
  *   - the ledger is re-read at the end and records added meanwhile (a mint
  *     that raced the revoke) are swept in the same run;
  *   - the outcome per child and the residuals are stamped on the trigger;
- *     with a residual the trigger fails with `cmc-member-revoke-residual`
- *     (retryable: the queue re-dispatches the snapshot, and records already
- *     settled in the ledger are skipped), and the child's own expiry bounds
- *     the residual's life when a patient core stays down.
+ *     with a residual a call may still settle, the trigger fails with
+ *     `cmc-member-revoke-residual` (retryable: the queue re-dispatches the
+ *     snapshot, and records already settled in the ledger are skipped), and
+ *     the child's own expiry bounds the residual's life when a patient core
+ *     stays down. When every residual is one no call can settle
+ *     (`grant-replaced`, `grant-unknown`), the trigger completes with them
+ *     listed: their expiry bounds them.
  *
  * No peer body is ever persisted: a failure detail is at most
- * `{ childAccessId, peerErrorId, httpStatus }`.
+ * `{ childAccessId, peerErrorId, httpStatus, retryAfterMs }`.
  */
 
 import * as C from './constants.ts';
@@ -90,7 +93,7 @@ async function deleteChildThroughGrant (grantApiEndpoint: string, childAccessId:
     }
     return { result: 'residual', reason: 'peer-rejected', peerErrorId, httpStatus: r.status };
   }
-  // A 408 / 429 keeps its Retry-After: the queued retry of the trigger waits for it.
+  // A 408 / 429, or a 5xx, keeps its Retry-After: the queued retry of the trigger waits for it.
   const retryAfterMs = outbound.retryAfterOf(r);
   return { result: 'residual', reason: r.reason, httpStatus: r.status || undefined, ...(retryAfterMs != null ? { retryAfterMs } : {}) };
 }
@@ -114,9 +117,10 @@ async function childrenStillOnGrant (grantApiEndpoint: string, deps: OutboundDep
 
 /**
  * Sweep a set of ledger records through their grants and settle each one's
- * state. Shared by the membership sweep (this handler) and the relationship
- * end (memberSweep.sweepRelationship). Records already settled (`deleted` or
- * `absent`) are skipped.
+ * state. Shared by the membership sweep (this handler), the relationship
+ * end (memberSweep.sweepRelationship) and the periodic pass's re-sweep of
+ * residuals (memberSweep.runLedgerPass). Records already settled (`deleted`
+ * or `absent`) are skipped.
  *
  * A record names the grant that made its child (`grantKey`). A record of
  * another grant than the relationship's current one is not sent to the
@@ -394,6 +398,11 @@ async function handleMemberRevoke (params: {
     deps.logger?.warn?.('cmc/handleMemberRevoke: a sweep left residual member accesses on patient cores', {
       membershipAccessId, residuals: residuals.map((r) => r.childAccessId),
     });
+    // Residuals no call can settle (a child of a former grant, or of an
+    // unknown grant of an ended relationship) are left to their expiry: a
+    // retry would reach the same verdict without a call. The trigger
+    // completes, with them listed.
+    if (residuals.every((r) => UNREACHABLE_REASONS.has(r.reason))) return { ok: true, outcome, residuals };
     return {
       ok: false,
       reason: CmcErrorIds.MEMBER_REVOKE_RESIDUAL,

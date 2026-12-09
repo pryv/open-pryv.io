@@ -15,20 +15,24 @@
  *   - `handleIncomingRevoke` when the member leaves (`revoke`),
  *   - the delegation detach, for a membership a detached administrator
  *     approved (`detach`),
- *   - the account-deletion teardown of the group account (`account-deleted`,
- *     without a trigger: the account's streams are being erased),
+ *   - `replacedGrants`, for a membership replaced by a newer accept
+ *     (`revoke`),
  *   - accesses.update of a membership whose permissions no longer cover a
- *     relationship's scope (`narrowed`, those records only),
- *   - the periodic ledger pass, for a membership that expired or is gone
- *     (`expired`).
+ *     relationship's scope, and streams.delete of a team stream a membership
+ *     covers (`narrowed`, those records only),
+ *   - the periodic ledger pass, for a membership that expired (`expired`) or
+ *     is gone (`vanished`).
+ * The account-deletion teardown does not call it: `sweepErasedAccount`
+ * below runs instead.
  * It writes the server-side `consent/member-revoke-cmc` on the group's scope
  * stream (naming the member and the records, for the group's audit) and
  * dispatches it through the injected dispatch, so the outcome, the status and
  * the retry of a failed sweep are the dispatch loop's as for any trigger.
  *
  * `sweepRelationship(userId, relationshipAccess)` runs when a PATIENT
- * relationship ends on the group side (the group revokes it, deletes it,
- * detaches it or deletes the account): the relationship's records are swept
+ * relationship ends on the group side (the group revokes it, deletes it or
+ * detaches it, a single-use link's losing accept is ended, a newer accept
+ * replaces its grant): the relationship's records are swept
  * through the grant BEFORE the revoke is delivered and the grant endpoint is
  * lost, so children die even against a patient core that does not cascade.
  * No trigger is written for it (the relationship's own revoke is the
@@ -37,7 +41,9 @@
  * `relationshipEnded(userId, relationshipAccessId, endedAccess)` marks the
  * records of a relationship the PATIENT ended as absent: its grant is gone on
  * the patient core, which took the children with it. A record of a child
- * made through another (former) grant of that relationship stays `residual`.
+ * made through another (former) grant of that relationship stays `residual`
+ * (`grant-replaced`), and so does a record without a grant key whose expiry
+ * is ahead (`grant-unknown`).
  *
  * `runLedgerPass(userId)` is the periodic pass: memberships that expired
  * (`expired`) or no longer exist (`vanished`) are swept, live records past
@@ -322,8 +328,8 @@ function createMemberSweep (deps: SweepDeps) {
    * The group account is being erased: everything its memberships minted on
    * patient cores is deleted through the grants NOW, synchronously, from one
    * ledger read, with no record and no ledger write (the account's streams
-   * are going), each grant's children concurrently, under a short timeout
-   * per call. `accesses` are the account's relationship accesses as read
+   * are going), a bounded number of calls in flight at once
+   * (`ERASURE_CONCURRENCY`), under a short timeout per call. `accesses` are the account's relationship accesses as read
    * before the erasure (the grant endpoints live on them).
    */
   async function sweepErasedAccount (userId: string, accesses: CmcAccessLike[]): Promise<{ records: number; residuals: number }> {
