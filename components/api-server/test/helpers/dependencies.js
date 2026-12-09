@@ -33,10 +33,10 @@ const deps = testHelpers.dependencies;
 //      mutate `deps.settings.storages.platform.engine` through that
 //      shared chain. Solution: deep-clone on every access.
 //   2. Module-load timing miss in the parallel harness: the previous
-//      eager snapshot ran at FIRST require — before `mochaHooks.beforeAll`
+//      eager snapshot ran at FIRST require, before `mochaHooks.beforeAll`
 //      injected per-worker `config.set(...)` overrides for ports, DB
 //      names, etc. Captured deps.settings carried default ports across
-//      workers → DynamicInstanceManager forked child api-servers all
+//      workers → DynamicInstanceManager spawned child api-servers all
 //      bound port 3000 → `Server failed (code 1)` cascade. Solution: read
 //      live config on every access so per-worker overrides surface
 //      whenever a test later asks for `helpers.dependencies.settings`.

@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+### events.get across several stores: one list sorted by time
+
+- **Behaviour change for reads over several stores.** `events.get` over several stores (for example
+  a local stream and `:_audit:` streams in one call, as `streams=[{"any":["A"]},{"any":[":_audit:action-events.get"]}]`
+  or `["A", ":_audit:action-events.get"]`, or the default query of an app access holding permissions
+  in another store) now returns one list sorted by time (`sortAscending` applies to the whole list),
+  with `skip` and `limit` applied to that list. Before, each store's events came as a separate block
+  and each store applied `skip` and `limit` on its own, so a call with `limit=20` over two stores
+  could return 40 events. On equal times the local (and account) events come first, then the other
+  stores in the order the query first names them. Reads of one store are unchanged.
+  `eventDeletions` (`includeDeletions`) still lists the local store's deletions only.
+  Tests `[XS01]` to `[XS11]`, `[XS13]` to `[XS20]`, `[ZUTR]`. What to check in a client reading several stores:
+  - `limit` is the size of the whole answer: a call that counted on up to `limit` events of EACH
+    store (the 20 latest local events and the 20 latest audit records) now gets `limit` events in
+    total, possibly all from one store. Use one call per store for that.
+  - Paging with `skip += limit` or `skip += events.length` is exact (before, a client adding
+    `events.length` skipped too far in every store and lost events). A walk over several stores
+    takes more pages for the same data; "stop when `events.length < limit`" still holds.
+  - The default query of an app access holding permissions in another store: its first page
+    (default `limit` 20) may hold fewer local events than before, the other store's events taking
+    their place by time.
+  - A read with a time range and no `limit` returns the same events as before, in one time order.
+  - The audit record of such a call: `content.recordCount` is the number of events delivered.
+  - Descending pages over `:_audit:` streams shift between calls (every call adds a record): pin
+    `toTime`, or page ascending.
+- The error for a stream query item naming streams of two stores now reads "queries must be grouped
+  by store" (it said "must me"); the error id (`invalid-request-structure`) is unchanged. Test `[I7GF]`.
+
+### Operator command: revoke one access of an account
+
+- **`node bin/admin.js accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run]`** deletes one
+  access of an account of this core without the owner's token, as `accesses.delete` deletes it: the accesses it
+  created go with it (listed), its webhooks, its alias and its breach-scope index row follow, and it is recorded in
+  the account's audit trail (`accesses.deleted`, source `operator-cli`, cause `operator-revoked`) and in the core's
+  platform trail (`admin.cli.access.revoked`: account id, access ids and type, never a token nor a name). Personal
+  accesses (sign-in sessions), platform accesses of the managed store (`managed-storage root delete`),
+  account-delegation accesses and consent relationship accesses (whose counterparty `accesses.delete` tells) are
+  refused, and so is a composite id `<id>:<serial>` that is not the current version. `--unused-since` refuses when
+  the access, or one going with it, was used after `<when>` or was never used and created after it (a date, an ISO
+  8601 date-time with its zone, or `30d` ago; a date-time without a zone is refused); it is refused where
+  `accessTracking.isActive` is not true. Last use counts the API calls made while access tracking is on:
+  high-frequency series reads and writes and image previews are not counted. `--dry-run` prints what would be
+  revoked, what each access is for (consent role, delegation kind, OAuth grant or session) and whether it would be
+  recorded, and writes nothing. The output says whether the account's audit trail holds the record (a record that
+  could not be written exits 1) and whether a running core on this host was told; when none was, it may accept the
+  deleted token until its access cache expires (`caching.accessMaxAgeSeconds`, 60 s by default, at most 300). A
+  deletion that fails after the access is gone is still recorded in the platform trail (`partial: 'true'`) and exits
+  1; an access deleted that was not in the plan is printed and recorded (`unplanned`). Options of other commands are
+  refused (exit 2). Tests `[ADAR1]` to `[ADAR10]`.
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:
@@ -111,6 +161,17 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   the six `accountTransfer…Template` names are keys of `/system/admin/platform-config` as the other mail keys (see
   "Platform configuration: mail, certificates, OAuth, messaging, delegation, shared secrets, setup" in
   2.0.0-rc.103), and are listed by the `gitops` lockdown profile.
+
+### Fixes
+
+- **`bin/check-config.js`:** `config/default-config.yml` given as an argument
+  (`check-config config/default-config.yml config/override-config.yml`) was read as the base (`--config`) layer, above
+  the default paths, which brought its placeholders back (e.g. `customExtensions.defaultFolder: field content should be
+  replaced`) for a configuration that boots. It is now left out with a note (the shipped file or a byte-identical
+  copy; boot always reads it below your files), as if it had not been given. The "(set in ...)" attribution of a
+  placeholder named the layer of its block (e.g. an override setting another key of the block) instead of the layer
+  holding the value; it now names that layer as the result's notes name it (the override file, the `--config` file, the
+  environment, ...).
 
 ## 2.0.0-rc.103 - 2026-12-09
 

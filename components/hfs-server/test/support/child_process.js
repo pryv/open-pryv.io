@@ -20,10 +20,10 @@ class ApplicationLauncher {
     this.app = null;
   }
 
-  // Gets called by the test process to mock out authentication and allow everyone
-  // access.
-  //
   /**
+   * Called by the test process to mock out authentication: with `allowAll`
+   * every token may read and write the series, otherwise every token is
+   * refused.
    * @param {boolean} allowAll
    * @returns {void}
    */
@@ -35,6 +35,9 @@ class ApplicationLauncher {
   }
 
   /**
+   * A metadata loader answering every series with the same fixed metadata
+   * (`mass/kg` rows), readable and writable when `authTokenValid`.
+   * @param {boolean} [authTokenValid]
    * @returns {any}
    */
   produceMetadataLoader (authTokenValid = true) {
@@ -53,8 +56,8 @@ class ApplicationLauncher {
     };
   }
 
-  // Replaces the metadata updater with a tracking noop stub.
-  // Returns call info via the 'getMetadataUpdaterCalls' method.
+  // Replaces the metadata updater with a stub that records each
+  // `scheduleUpdate` request; read them with `getMetadataUpdaterCalls`.
   /**
    * @returns {void}
    */
@@ -93,7 +96,6 @@ const appLauncher = new ApplicationLauncher();
 const childProcess = new ChildProcess(appLauncher);
 childProcess.run();
 process.on('SIGTERM', () => {
-  // Delay actual exit for half a second, allowing our tracing code to submit
-  // all traces to jaeger.
+  // Exit 100 ms after SIGTERM rather than at once.
   setTimeout(() => process.exit(0), 100);
 });

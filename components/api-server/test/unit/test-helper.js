@@ -15,14 +15,16 @@ const fs = require('fs');
 require('test-helpers');
 
 /**
- * @param {Array<string>} parts
+ * Path of a file under `test/fixtures/`.
+ * @param {...string} parts
  * @returns {string}
  */
 function fixturePath (...parts) {
   return path.join(__dirname, '../fixtures', ...parts).normalize();
 }
 /**
- * @param {Array<string>} parts
+ * Content of a file under `test/fixtures/`.
+ * @param {...string} parts
  * @returns {Buffer}
  */
 function fixtureFile (...parts) {

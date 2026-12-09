@@ -6,7 +6,7 @@
  */
 
 /**
- * Proxy for engine tests to access service-core test infrastructure.
+ * Proxy for engine tests to access the components' test infrastructure.
  *
  * Engine tests should require this module instead of directly requiring
  * from components/. This keeps the coupling explicit and centralized,
@@ -14,7 +14,7 @@
  *
  * Usage in engine global.test.js:
  *   const helpers = require('../../../test/helpers');
- *   helpers.state.config = helpers.getEngineConfig('mongodb', require('../manifest.json'));
+ *   helpers.state.config = helpers.getEngineConfig('sqlite', require('../manifest.json'));
  *
  * Uses ESM named exports. The CJS shape `module.exports =
  * { ...require('test-helpers') }` + `module.exports.config = X`
@@ -31,11 +31,12 @@ require('test-helpers/src/api-server-tests-config.ts');
 const boiler = require('@pryv/boiler');
 const tested = require('test-helpers');
 
-// Mutable cross-test state. Engine global.test.js sets state.config in its
-// before() hook; sibling tests in the same engine read state.config later.
+// Mutable cross-test state. An engine's global.test.js (and, for PostgreSQL,
+// its test hook) sets state.config; sibling tests in the same engine read it
+// later.
 const state = { config: null };
 
-// Logger factory — same interface engines receive via init(config, getLogger, internals)
+// Logger factory: same interface engines receive via init(config, getLogger, internals)
 const getLogger = boiler.getLogger;
 
 /**
@@ -43,7 +44,7 @@ const getLogger = boiler.getLogger;
  * Reads from storages:engines:<engineName> in the config,
  * applying defaults from the manifest fields when available.
  *
- * @param {string} engineName - engine folder name (e.g. 'mongodb', 'postgresql')
+ * @param {string} engineName - engine folder name (e.g. 'sqlite', 'postgresql')
  * @param {Object} [manifest] - optional manifest for field defaults
  * @returns {Object} plain config object
  */
@@ -70,9 +71,11 @@ function getEngineConfig (engineName, manifest) {
 
 /**
  * Resolve the internals for an engine, same way the barrel does.
- * Must be called AFTER dependencies.init() (i.e. inside before() or test body).
+ * Must be called once the storages barrel has registered them (e.g. after
+ * dependencies.init(), inside before() or a test body); a missing one throws.
  *
- * @param {Object} manifest - the engine's manifest.json (require'd)
+ * @param {Object} manifest - the engine's manifest.json (require'd); its
+ *   `entrypoint` only names the engine in the error message
  * @returns {Object} map of internal name → value
  */
 function getInternals (manifest) {

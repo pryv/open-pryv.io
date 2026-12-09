@@ -8,8 +8,12 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 /**
- * Utility to read syslog
- * For now only tested on OSX
+ * Utility to read syslog. `SyslogWatch(stringToMatch)` returns
+ * `watch(readyCallBack, done)`, which tails the system log (`syslog -w 0` on
+ * macOS, `sudo tail -f /var/log/syslog` elsewhere), calls `readyCallBack`
+ * after 1.5 s, then `done(null, line)` with the text from the first match of
+ * `stringToMatch` to the end of its line, or `done(err)` after 5 s or when the
+ * reader exits. Only tested on macOS.
  */
 const { spawn } = require('child_process');
 
@@ -65,7 +69,7 @@ function SyslogWatch (stringToMatch) {
       try {
         child.kill();
       } catch (e) {
-        if (e.code !== 'EPERM') throw e; // EPERM Error might haappend
+        if (e.code !== 'EPERM') throw e; // EPERM can happen (e.g. a reader run through sudo)
       }
       if (result) return done(null, result);
       done(new Error(msg));

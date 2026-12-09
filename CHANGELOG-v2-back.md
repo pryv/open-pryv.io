@@ -12,6 +12,50 @@
   hfs-server tests wait for `server.stop()` before spawning the next server (a CI flake in
   `[SD34]` / `[GU3M]`).
 
+### events.get: merge of several stores
+
+- `eventsGetUtils.findEventsFromStore`: when a call reads several stores (the account and local
+  stores counting as one), `readStoresMerged` asks every store for its first `skip + limit` events
+  from offset 0, collects the stores' decorated streams (account and local merged by
+  `mergeSortedInto` as before, an account-only read sorted in memory, then the other stores in
+  query order) and publishes one stream built by the new `mergeSortedStreams`: a pull-based k-way
+  merge on `time` (lowest source index first on a tie) that drops the first `skip` events, ends
+  after `limit`, destroys every unfinished source when it ends early or is destroyed, and fails
+  with the error of a failing source. The delivered-record counter of the audit row now sits after
+  the merge (it counts what is delivered, not what each store read); the audit read slot is
+  released when the audit source is done (end, error or destroy). A store failing to open destroys
+  the sources already opened. A call reading one store keeps the previous path unchanged.
+  `addEventsStreamFromStore` is split into `decorate` and `publish`. A source already failed or
+  closed when the merge is built (a store failing while the next one opens) fails the merged
+  stream at once and destroys the others, instead of leaving the call waiting; the sources are
+  released as soon as the limit is reached, without waiting for the consumer's next read.
+  Tests `[XS01]` to `[XS07]`, `[XS13]` to `[XS19]` (unit, `test/unit/events.get-merge.test.js`),
+  `[XS08]` to `[XS11]`, `[XS20]` (`test/events.get-cross-store.test.js`).
+- Custom datastores: the merge relies on each store's order. `events.getStreamed` must return its
+  events sorted by `time` (numeric) in the requested direction; a store that does not gives a
+  merged list out of order, and an event without a numeric `time` fails the call with an
+  unexpected error (the previous concatenation passed it through). Noted in `AGENTS.md`.
+- Test helper `customExpand` of `events.get-streams-query.test.js` is store aware (it passed a
+  stream id in the store position), and `[ZUTR]` (query items of two stores, each expanded in its
+  own store) runs again with a real assertion.
+
+### Operator command: accesses revoke
+
+- New `api-server/src/methods/helpers/operatorAccessRevoke.ts` (`planRevoke`, `revokeAccess`), used by
+  `bin/admin.js accesses revoke`: the plan reads the chain with `accessChainIds` (what `deleteAccessChain` would
+  delete) and refuses personal, platform, account-delegation (`isPluginOwnedMarker`, as the route's guard) and
+  consent relationship accesses, and an access of the chain used after `--unused-since` or never used and created
+  after it (`accessUseRecorded` reads `accessTracking.isActive` through `platformConfig.readerWith` first); the
+  revocation goes through `deleteAccessChainRecorded` (cause `operator-revoked`, new in `accessWriteAudit.ts`,
+  source `operator-cli`), then marks each deleted access in the breach-scope index again so that a failure is
+  reported. `revokeAccess` never throws: a failure after the rows are deleted (re-read to tell) still gets the
+  index pass and is reported `unfinished`. `recordAccessWrite` now resolves what became of the record
+  (`written`, `audit-inactive`, `not-audited`, `failed`, type `AccessRecordStatus`; callers that ignore it are
+  unchanged), `deleteAccessChainRecorded` takes an optional `onRecorded` (always writing the record) and passes the
+  caller's `onDeleted` on, and `kindOf` is exported. The command waits for the broker (`pubsub.flushPublished`)
+  before exiting. New audit method id `admin.cli.access.revoked` (`audit/src/apiMethods/adminOps.ts`). The tool
+  opens the audit before revoking and refuses when it cannot. Tests `[ADAR1]` to `[ADAR10]`, `[ASDWR]`.
+
 ### Tests: unique names from the random end of a cuid
 
 - Test usernames, user ids, core ids and store names were built from the START of a cuid
@@ -22,6 +66,16 @@
   maxLength)` (the prefix and the random end of a cuid, length-capped, at least 6 random
   characters); every test that cut a cuid from its start uses it (api-server, hfs-server, platform
   conformance, SQLite engine tests).
+
+### Tests: doc comments of the test support files, and what reading them found
+
+- Doc comments of `components/tracing` and of the test support files (helpers, hooks, fake servers,
+  cluster workers, shims) read against the code and fixed; comments only.
+- The response validator now checks the integrity of event deletions (a misspelt property name
+  skipped it), truncates long body-mismatch messages as intended, and prints both objects on an
+  account event type mismatch.
+- The hfs-server test context waits for its spawned servers to stop; the two test HTTP servers'
+  `close()` resolves once the server has closed.
 
 ### Tests: unique codes for the platform configuration services tests
 
@@ -68,6 +122,13 @@
   `accountTransfer*Template` keys (`MAIL_TEMPLATE_KEYS`) are store keys, so `platformConfig/schema.ts` holds 90 keys
   (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
   `system-platform-config-services.test.js` samples them.
+
+### check-config: default-config.yml as an argument, placeholder attribution
+
+- `bin/check-config.js` drops an argument that is the shipped `config/default-config.yml` (same real path or
+  byte-identical content) with a note, and names a placeholder's layer from the value's own key over every boot layer
+  (`bootLayers`, default paths included) instead of the boot scan's payload, which resolves the parent block. Tests
+  `[CKDA1]` to `[CKDA3]`, `[CKAT1]`; `[CKBV5]` asserts the new layer names.
 
 ## 2.0.0-rc.103 - 2026-12-09
 
