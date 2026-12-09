@@ -9,7 +9,7 @@ Welcome, agent. This file is a fast-orientation guide so you don't have to redis
 Some sibling projects live in separate repos and are consumed as dependencies or downloaded as artifacts at deploy time; they are **not** bundled here:
 
 - [`pryv/lib-js`](https://github.com/pryv/lib-js): the `pryv` npm package (JS client lib).
-- [`pryv/pryv-datastore`](https://github.com/pryv/pryv-datastore): the datastore interface that custom datastore plugins implement.
+- [`pryv/pryv-datastore`](https://github.com/pryv/pryv-datastore): the datastore interface that custom datastore plugins implement. `events.get` reads a store through `events.getStreamed` only (a store implementing `get` alone cannot be read by it), and merges the stores of one call by time: `getStreamed` must return its events sorted by `time` (a number) in the requested direction (`options.sortAscending`), or the merged list is out of order (and an event without a numeric `time` fails the call).
 - [`pryv/app-web-user-account`](https://github.com/pryv/app-web-user-account): the React auth/register/password-reset web app (current reference; replaces the deprecated `app-web-auth3`).
 
 The v1 line (pre-single-binary) is preserved on the [`release/1.9.3`](https://github.com/pryv/open-pryv.io/tree/release/1.9.3) branch and is no longer updated.
