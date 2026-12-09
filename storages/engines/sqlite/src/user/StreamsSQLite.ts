@@ -93,11 +93,12 @@ class StreamsSQLite extends BaseStorageSQLite<StreamItem> {
    * finding nothing).
    */
   protected async onUserDbReady (udb: { db: SqliteDb, readyTables?: Set<string> }): Promise<void> {
-    if (udb.readyTables?.has(this.tableName)) return;
+    const table = this.tableName as string;
+    if (udb.readyTables?.has(table)) return;
     await concurrentSafeWrite.execute(() => {
-      udb.db.prepare(`UPDATE ${this.tableName} SET data = json_remove(data, '$.path') WHERE json_type(data, '$.path') IS NOT NULL`).run();
+      udb.db.prepare(`UPDATE ${table} SET data = json_remove(data, '$.path') WHERE json_type(data, '$.path') IS NOT NULL`).run();
     });
-    udb.readyTables?.add(this.tableName);
+    udb.readyTables?.add(table);
   }
 
   updateOne (userOrUserId: UserOrId, query: Query, updatedData: Update & { parentId?: unknown }, callback: Callback<StreamItem | null>): void {
