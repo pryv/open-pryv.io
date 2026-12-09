@@ -300,6 +300,18 @@ export default function conformanceTests (getStore, getUserId, prefix) {
         assert.deepStrictEqual(underRoot.map((e) => e.id).sort(), ['b-e1', 'b-e2']);
         assert.deepStrictEqual(await store.countUserData(target), await store.countUserData(source));
       });
+
+      it(code(15) + ' an import onto an event id already stored is refused, nothing of it written (a restore targets an empty account)', async () => {
+        const onto = getUserId();
+        try {
+          await store.events.create(onto, eventData('c-stored', ['c-s'], { content: 1 }));
+          await assert.rejects(store.importUserEvents(onto, [eventData('c-new', ['c-s'], { content: 2 }), eventData('c-stored', ['c-s'], { content: 3 })]));
+          const events = (await exportAll(onto)).events;
+          assert.deepStrictEqual(events.map((e) => [e.id, e.content]), [['c-stored', 1]]);
+        } finally {
+          await store.purgeUser(onto);
+        }
+      });
     });
 
     describe('listing the ids holding data', function () {

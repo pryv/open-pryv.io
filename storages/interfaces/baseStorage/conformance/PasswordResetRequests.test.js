@@ -95,6 +95,24 @@ export default function conformanceTests (getStore, cleanupFn) {
       });
     });
 
+    // Pins the PostgreSQL engine (concurrent transactions); the SQLite engine
+    // runs every write under one lock, so it passes there by construction.
+    it('[PRGC1] concurrent generate() calls for one username leave exactly one live request (an engine whose writes run one at a time passes by construction)', async () => {
+      const name = 'test-user-reset-concurrent';
+      const generate = () => new Promise((resolve, reject) => {
+        store.generate(name, (err, token) => err ? reject(err) : resolve(token));
+      });
+      const get = (token) => new Promise((resolve, reject) => {
+        store.get(token, name, (err, request) => err ? reject(err) : resolve(request));
+      });
+      for (let round = 0; round < 5; round++) {
+        const tokens = await Promise.all(Array.from({ length: 10 }, generate));
+        const live = (await Promise.all(tokens.map(get))).filter((r) => r != null);
+        assert.strictEqual(live.length, 1, `round ${round}: ${live.length} live requests out of ${tokens.length}`);
+      }
+      await new Promise((resolve, reject) => store.destroyAllForUser(name, (err) => err ? reject(err) : resolve()));
+    });
+
     describe('migration methods', () => {
       it('[PR08] exportAll() must return all raw documents', (done) => {
         store.generate('export-user', (err) => {
@@ -119,6 +137,30 @@ export default function conformanceTests (getStore, cleanupFn) {
             assert.ok(request);
             assert.strictEqual(request.username, 'imported-user');
             store.clearAll(done);
+          });
+        });
+      });
+
+      it('[PRIM1] importAll() accepts `expires` in milliseconds and as an ISO string', (done) => {
+        const expires = Date.now() + 3600000;
+        const items = [
+          { _id: hashResetToken('import-reset-ms'), username: 'imported-ms', expires },
+          { _id: hashResetToken('import-reset-iso'), username: 'imported-iso', expires: new Date(expires).toISOString() }
+        ];
+        store.importAll(items, (err) => {
+          if (err) return done(err);
+          store.exportAll((err2, docs) => {
+            if (err2) return done(err2);
+            for (const item of items) {
+              const doc = docs.find((d) => d._id === item._id);
+              assert.ok(doc, item.username);
+              assert.strictEqual(new Date(doc.expires).getTime(), expires, item.username);
+            }
+            store.get('import-reset-iso', 'imported-iso', (err3, request) => {
+              if (err3) return done(err3);
+              assert.ok(request, 'the ISO-dated request is live');
+              store.clearAll(done);
+            });
           });
         });
       });

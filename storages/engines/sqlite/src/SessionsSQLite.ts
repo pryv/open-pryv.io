@@ -9,12 +9,14 @@ import { createRequire } from 'node:module';
 
 import type { SqliteDb } from './types.ts';
 import type { SessionData } from '../../../interfaces/_shared/domain.ts';
+import type { SessionImportDoc } from '../../../interfaces/baseStorage/Sessions.ts';
 import type { TokenProtection } from '../../../interfaces/_shared/tokenProtection.ts';
 import { keyIdPrefixLength, keyIdPrefixesForeign } from '../../../interfaces/_shared/tokenProtection.ts';
 const require = createRequire(import.meta.url);
 
 // A bearer secret: from node:crypto, not an id library.
 const { secureToken } = require('../../../interfaces/_shared/secureToken.ts');
+const { matchableCriteria, criteriaProblem, importedSessionExpiry } = require('../../../interfaces/baseStorage/Sessions.ts');
 
 const concurrentSafeWrite = require('./concurrentSafeWrite.ts');
 // `sessions` table row (queries select subsets of these columns)
@@ -79,8 +81,13 @@ class SessionsSQLite {
 
   getMatching (data: Record<string, unknown>, callback: (err: Error | null, id?: string | null) => void): void {
     try {
-      const keys = Object.keys(data || {});
-      if (keys.length === 0) return callback(null, null);
+      // No criteria, or an `undefined` or `null` one, match no session (as on
+      // PostgreSQL); a criterion that is not a string or a number, or a key
+      // that is not plain (it is written into the JSON path), is an error.
+      const problem = criteriaProblem(data);
+      if (problem != null) return callback(new Error(problem));
+      if (!matchableCriteria(data)) return callback(null, null);
+      const keys = Object.keys(data);
       const where = keys.map((k) => `json_extract(data, '$.${k}') = ?`).join(' AND ');
       const values = keys.map((k) => data[k]);
       const row = this.db.prepare<SessionRow>(`SELECT id, id_enc, expires FROM sessions WHERE ${where} ORDER BY expires DESC, id LIMIT 1`).get(...values);
@@ -199,18 +206,18 @@ class SessionsSQLite {
     }
   }
 
-  importAll (data: Array<{ _id?: string; id?: string; data: SessionData | string; expires: Date | number }>, callback: (err: Error | null) => void): void {
+  importAll (data: SessionImportDoc[], callback: (err: Error | null) => void): void {
     if (!data || data.length === 0) return callback(null);
     concurrentSafeWrite.execute(() => {
       const stmt = this.db.prepare(
         'INSERT INTO sessions (id, id_enc, data, expires) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING'
       );
-      const tx = this.db.transaction((items: Array<{ _id?: string; id?: string; data: SessionData | string; expires: Date | number }>) => {
+      const tx = this.db.transaction((items: SessionImportDoc[]) => {
         for (const d of items) {
           const id = (d._id || d.id) as string;
           const key = this.key(id);
           const payload = typeof d.data === 'string' ? d.data : JSON.stringify(d.data || {});
-          const expires = d.expires instanceof Date ? d.expires.getTime() : Number(d.expires);
+          const expires = importedSessionExpiry(d.expires);
           stmt.run(key, this.tokenProtection.sealSessionId(key, id), payload, expires);
         }
       });
@@ -222,14 +229,18 @@ class SessionsSQLite {
 
   // -- Token at rest: conversion, rollback, re-key --
 
-  /** Run by every process at storage init: `sessions_clear` is empty in steady state. */
+  /**
+   * Whether any session is still keyed by its clear id. Run by every process
+   * at storage init: `sessions_clear` is empty in steady state.
+   */
   hasClearRows (): boolean {
     return this.db.prepare('SELECT 1 FROM sessions WHERE id_enc IS NULL LIMIT 1').get() != null;
   }
 
   /**
-   * The smallest and the largest key-id prefix of the protected sessions, read
-   * from `sessions_kid` (same expression for an 8-character key id).
+   * Whether any protected session is under another key than the configured
+   * one: the smallest and the largest key-id prefix of the protected sessions,
+   * read from `sessions_kid` (same expression for an 8-character key id).
    */
   hasForeignKeyRows (): boolean {
     const n = keyIdPrefixLength(this.tokenProtection.kid);

@@ -19,7 +19,7 @@ const fsSync = require('fs');
 
 const { getConfig } = require('@pryv/boiler');
 
-export { init, ensureUserDirectory, ensureUserFile, getPathForUser, listUserIds, deleteUserDirectory, unmarkErased, hasErasedMarker, remarkErased, getBasePath, setBasePathTestOnly, isErased, isErasedAndGone, ErasedUserError, clearErasedTestOnly, forgetErasedTestOnly, USER_ERASED, ERASED_MARKER };
+export { init, ensureUserDirectory, ensureUserFile, getPathForUser, listUserIds, deleteUserDirectory, unmarkErased, hasErasedMarker, remarkErased, getBasePath, setBasePathTestOnly, isErased, isErasedAndGone, refuseErasedAccount, markErasing, announceErasureMarks, ErasedUserError, clearErasedTestOnly, forgetErasedTestOnly, USER_ERASED, USER_ERASING, ERASED_MARKER };
 
 let config: ConfigLike;
 let basePath: string | undefined;
@@ -43,9 +43,16 @@ let basePath: string | undefined;
 // (`unmarkErased`).
 
 const USER_ERASED = 'user-erased';
+const USER_ERASING = 'user-erasing';
 const ERASED_MARKER = 'erased.json';
 const ERASED_MAX = 10000;
 const erased = new Set<string>();
+// Accounts whose erasure has started (its record is held), marked before any
+// step removes data: from the removal of the account's index entry on, the
+// file engines refuse its uploads (`refuseErasedAccount`), while the
+// directory is not wiped yet. Unlike `erased`, it never stops a directory
+// from being created (the erasure's own steps still open the account's files).
+const erasing = new Set<string>();
 let listening = false;
 
 class ErasedUserError extends Error {
@@ -56,18 +63,63 @@ class ErasedUserError extends Error {
   }
 }
 
+function addBounded (set: Set<string>, userId: string): void {
+  set.delete(userId);
+  set.add(userId);
+  if (set.size > ERASED_MAX) set.delete(set.values().next().value as string);
+}
+
 function eraseLocally (userId: string): void {
-  erased.delete(userId);
-  erased.add(userId);
-  if (erased.size > ERASED_MAX) erased.delete(erased.values().next().value as string);
+  addBounded(erased, userId);
+}
+
+function emit (message: string, userId: string): void {
+  try {
+    require('messages').pubsub.cache.emit(message, { userId });
+  } catch (err: unknown) {
+    // No pub/sub in this process (an operator tool): the local mark stands.
+  }
 }
 
 function markErased (userId: string): void {
   eraseLocally(userId);
+  emit(USER_ERASED, userId);
+}
+
+/**
+ * The erasure of `userId` has started: the file engines refuse its uploads
+ * once the account is no longer indexed (see `refuseErasedAccount`). Told to
+ * the other workers of the core. Run by every attempt of the erasure (a
+ * resumed one included) before its first step.
+ */
+function markErasing (userId: string): void {
+  listenForErasures();
+  addBounded(erasing, userId);
+  emit(USER_ERASING, userId);
+}
+
+const ANNOUNCE_TIMEOUT_MS = 3000;
+
+/**
+ * Waits, at most `timeoutMs`, until the pub/sub broker routed the erasure
+ * marks this process published (`markErasing`, the erased mark): an erasure
+ * run by a process that is not one of the core's workers (an operator tool)
+ * then has its marks held by every worker before it goes on. 'routed';
+ * 'alone' (no other process is connected: nobody to tell); 'unreachable' (no
+ * broker answered in time); 'none' (no pub/sub in this process).
+ */
+async function announceErasureMarks (timeoutMs: number = ANNOUNCE_TIMEOUT_MS): Promise<'routed' | 'alone' | 'unreachable' | 'none'> {
+  let pubsub: { flushPublished?: (ms: number) => Promise<'routed' | 'alone' | 'unreachable'> };
   try {
-    require('messages').pubsub.cache.emit(USER_ERASED, { userId });
-  } catch (err: unknown) {
-    // No pub/sub in this process (an operator tool): the local mark stands.
+    pubsub = require('messages').pubsub;
+  } catch {
+    return 'none';
+  }
+  if (typeof pubsub?.flushPublished !== 'function') return 'none';
+  try {
+    return await pubsub.flushPublished(timeoutMs);
+  } catch {
+    return 'none';
   }
 }
 
@@ -75,8 +127,12 @@ function listenForErasures (): void {
   if (listening) return;
   listening = true;
   try {
-    require('messages').pubsub.cache.on(USER_ERASED, (msg: { userId?: unknown }) => {
+    const pubsub = require('messages').pubsub.cache;
+    pubsub.on(USER_ERASED, (msg: { userId?: unknown }) => {
       if (typeof msg?.userId === 'string') eraseLocally(msg.userId);
+    });
+    pubsub.on(USER_ERASING, (msg: { userId?: unknown }) => {
+      if (typeof msg?.userId === 'string') addBounded(erasing, msg.userId);
     });
   } catch (err: unknown) {
     listening = false; // no pub/sub in this process
@@ -85,6 +141,33 @@ function listenForErasures (): void {
 
 function isErased (userId: string): boolean {
   return erased.has(userId);
+}
+
+/**
+ * The erased-account check every file engine (filesystem, s3, PostgreSQL)
+ * runs before it stores a file: refused (`ErasedUserError`) for an account
+ * erased here, so an upload in flight during the erasure does not land after
+ * its files were purged. Erased: the account's kept directory carries the
+ * erased marker, or this process holds the erasure mark or the mark of an
+ * erasure started (it runs the erasure or heard of it) and the id is no
+ * account of the users index (a restore indexes it again, possibly in
+ * another process: the index, not the directory, tells it is an account
+ * again, as an engine storing files elsewhere leaves no directory). The mark
+ * of an erasure started is held from the erasure's first step, so an upload
+ * is refused from the removal of the index entry on, not only once the
+ * directory is wiped.
+ */
+async function refuseErasedAccount (userId: string): Promise<void> {
+  listenForErasures();
+  if (await hasErasedMarker(userId)) throw new ErasedUserError(userId);
+  if ((erased.has(userId) || erasing.has(userId)) && !(await isIndexed(userId))) throw new ErasedUserError(userId);
+}
+
+async function isIndexed (userId: string): Promise<boolean> {
+  // Required here: the users index imports this module.
+  const { usersLocalIndex } = require('./usersLocalIndex.ts');
+  await usersLocalIndex.init();
+  return (await usersLocalIndex.getUsername(userId)) != null;
 }
 
 /**
@@ -104,6 +187,7 @@ async function isErasedAndGone (userId: string): Promise<boolean> {
  */
 async function unmarkErased (userId: string): Promise<void> {
   erased.delete(userId);
+  erasing.delete(userId);
   const markerPath = await markerPathIfAny(userId);
   if (markerPath == null) return;
   try {
@@ -115,16 +199,18 @@ async function unmarkErased (userId: string): Promise<void> {
 
 function clearErasedTestOnly (): void {
   erased.clear();
+  erasing.clear();
 }
 
 // Test fixtures re-create accounts with fixed ids (`id === username`); the
 // API never lets a caller choose an id, so production never needs this.
 function forgetErasedTestOnly (userId: string): void {
   erased.delete(userId);
+  erasing.delete(userId);
   if (basePath != null) fsSync.rmSync(getPathForUser(userId, ERASED_MARKER), { force: true });
 }
 
-// temporarly set baseBath for tests;
+// Sets the base path for tests (back to the configured one when `path` is empty).
 function setBasePathTestOnly (path: string | undefined) {
   basePath = path || (config.get('storages:engines:sqlite:path') as string);
 }
@@ -154,7 +240,8 @@ async function init () {
 }
 
 /**
- * Return and **creates** the desired user path
+ * Return and **creates** the desired user path. Throws `ErasedUserError`
+ * when the account was erased here and its directory is gone.
  * @param userId -- user id (cuid format)
  * @param [extraPath] -- Optional, extra path
  */
@@ -196,7 +283,7 @@ async function exists (target: string): Promise<boolean> {
 }
 
 /**
- * Return the local storage for this user. (does not create it)
+ * Return the local directory path for this user (does not create it).
  * @param userId -- user id (cuid format)
  * @param [extraPath] -- Optional, extra path
  */

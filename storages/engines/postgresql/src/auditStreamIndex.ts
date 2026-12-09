@@ -25,7 +25,8 @@
  *
  * Kept by triggers on `audit_events`, so every writer is covered (this
  * release, a previous one, a restore, a hand statement):
- * - `audit_event_streams_put`, AFTER INSERT OR UPDATE (row level);
+ * - `audit_event_streams_put`, AFTER INSERT OR UPDATE of the key columns
+ *   (`stream_ids`, `time`, `user_id`, `eventid`), row level;
  * - `audit_event_streams_drop`, AFTER DELETE (statement level, with the
  *   deleted rows): an account erasure removes a whole trail in one statement,
  *   and a row left here would be account data kept after its erasure.
@@ -39,7 +40,8 @@
  * not: a saved fill position is stale too) and the next fill rebuilds the
  * table from zero.
  *
- * Filled by `ensureAuditStreamIndex` (a migration and the master's start, on
+ * Filled by `ensureAuditStreamIndex` (a migration, the master's start and
+ * `bin/migrate.js up`, on
  * a dedicated connection, with an advisory lock of its own taken by
  * polling): a run starting from zero empties the table first, then walks
  * `audit_events` by primary key in batches, one transaction each, recording
@@ -81,7 +83,8 @@ const DROP_TRIGGER = 'audit_event_streams_drop';
 // time-index keys: a booting process must not wait for a fill.
 const FILL_LOCK_KEY = 0x70726173;
 // Transaction advisory lock held by each batch, taken shared by the delete
-// trigger ('prab'). See the race note above.
+// trigger and by the update branch of the put trigger ('prab'). See the race
+// note above.
 const BATCH_LOCK_KEY = 0x70726162;
 
 // The update branch waits for a fill batch in progress (see the race note on

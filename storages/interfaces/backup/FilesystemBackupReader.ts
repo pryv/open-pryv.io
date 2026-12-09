@@ -39,7 +39,10 @@ const SAFE_SEGMENT_RE = /^[A-Za-z0-9_-]{3,64}$/;
 type Manifest = { compressed?: boolean; users?: unknown; [k: string]: unknown };
 
 interface ReaderOptions {
-  /** Decryptor of the root run (a full backup); built from `secrets` when absent. */
+  /**
+   * Decryptor of the root run (a full backup); built from `secrets` when
+   * absent. The incremental runs of a chain are always decrypted with `secrets`.
+   */
   decryptor?: BackupDecryptor | null;
   /** The secret of the backup: each run's decryptor is built from its own envelope and this. */
   secrets?: DecryptorSecrets | null;
@@ -154,13 +157,15 @@ function userIdsOf (manifest: Manifest | null): Set<string> {
  * is no `chain.json`. The reader presents one merged backup: per collection
  * the items of the newest run first, an id seen in a newer run hiding the
  * older version; whole-collection files (profile, account data, series,
- * external ids, platform rows) from the newest run that has them. A user a whole-core run
- * newer than their last listing omits was deleted along the chain:
+ * external ids, SSO bindings, platform rows, managed retention records) from
+ * the newest run that has them. A user a whole-core run newer than their
+ * last listing omits was deleted along the chain:
  * `readManifest` lists them under `deletedUsers` instead of `users`, and
  * `openUser` refuses them.
  *
- * For encrypted backups, pass the `secrets` (or the root run's `decryptor`):
- * every run is decrypted with its own `encryption.json`.
+ * For encrypted backups, pass the `secrets`: every run is decrypted with its
+ * own `encryption.json`. A root run's `decryptor` alone reads a backup of one
+ * run only.
  */
 function createFilesystemBackupReader (inputPath: string, options?: ReaderOptions): BackupReader {
   const opts: ReaderOptions = options ?? {};
@@ -318,15 +323,14 @@ function createFilesystemBackupReader (inputPath: string, options?: ReaderOption
 
     /**
      * v1 enterprise backups carry a `register/servers.jsonl.gz` produced
-     * by `dev-migrate-v1-v2 export-register.js` — one line per user:
+     * by `dev-migrate-v1-v2 export-register.js`, one line per user:
      * `{"username": "...", "server": "..."}` (server is a v1 hostname,
      * not a v2 coreId). Present only for enterprise-v1 sources;
      * open-pryv.io v1.9 exports don't have it. Read from the root run.
      *
-     * RestoreOrchestrator uses these to populate `user-core/*` rows
-     * so the embedded DNS + /reg/:uid/server can find users post-restore.
-     * — fixes the "user-core never written" regression
-     * surfaced when restoring pryv.me onto the v2 cluster.
+     * RestoreOrchestrator uses the usernames to write `user-core/*` rows
+     * (when the destination has exactly one available core) so the embedded
+     * DNS and /reg/:uid/server can find users after the restore.
      */
     readServerMappings () {
       const root = openRunsChecked()[0];
@@ -498,7 +502,7 @@ function createFilesystemUserBackupReader (userDir: string, manifest: Manifest |
 
 type UserRun = { userDir: string, compressed: boolean, files: RunFiles };
 
-/** The id an item is superseded by: `id` (streams, accesses, webhooks, events). */
+/** The id an item is superseded by: `id` (streams, accesses, webhooks, events, managed streams and events). */
 function itemId (item: unknown): string | null {
   const id = (item as { id?: unknown } | null)?.id;
   return typeof id === 'string' ? id : null;
@@ -745,7 +749,7 @@ async function * readAttachmentsFromDir (attachDir: string, userDir: string, fil
 }
 
 function addAttachmentRefs (map: Map<string, string>, item: unknown): void {
-  // JSONL boundary — events were serialized by the backup writer.
+  // JSONL boundary: events were serialized by the backup writer.
   const event = item as { id: string; attachments?: Array<{ id?: string }> };
   if (event.attachments && Array.isArray(event.attachments)) {
     for (const att of event.attachments) {

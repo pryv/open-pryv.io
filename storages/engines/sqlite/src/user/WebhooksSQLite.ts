@@ -16,7 +16,7 @@ import {
 } from '../../../../interfaces/_shared/webhookSecret.ts';
 const require = createRequire(import.meta.url);
 
-const { BaseStorageSQLite } = require('./BaseStorageSQLite.ts') as typeof import('./BaseStorageSQLite.ts');
+const { BaseStorageSQLite, decorateSQLiteDuplicateError } = require('./BaseStorageSQLite.ts') as typeof import('./BaseStorageSQLite.ts');
 const { duplicateIndexError, tokensUnprotected } = require('./AccessesSQLite.ts') as typeof import('./AccessesSQLite.ts');
 const { createId: generateId } = require('@paralleldrive/cuid2');
 const timestamp = require('unix-timestamp');
@@ -199,21 +199,30 @@ class WebhooksSQLite extends BaseStorageSQLite<StoredWebhook> {
    * SQLite stores webhook fields inside a JSON `data` TEXT column, so the
    * check happens at the JS layer before INSERT; the thrown error mimics
    * PG's shape so api-server's `err.isDuplicateIndex('url')` branch matches.
+   * Check and insert run in one write transaction (BEGIN IMMEDIATE): as two
+   * steps, two concurrent creates could both pass the check.
    */
   insertOne (userOrUserId: UserOrId, item: Partial<StoredWebhook>, callback: Callback<StoredWebhook | null>): void {
     const userId = this.getUserIdFromUserOrUserId(userOrUserId);
     const prepared = this.applyDefaults(item);
-    this.findIncludingDeletionsAndVersions(userId, { deleted: null }, null, (err: Error | null, existing?: Array<StoredWebhook | null>) => {
-      if (err) return callback(err);
-      for (const ex of (existing || [])) {
-        if (ex == null || ex.id === prepared.id) continue;
+    const duplicateAwareCallback: Callback<StoredWebhook | null> = (err, result) => {
+      if (err != null) decorateSQLiteDuplicateError(err);
+      callback(err, result);
+    };
+    this._userDbAndWrite(userId, duplicateAwareCallback, (udb) => udb.db.transaction(() => {
+      const { sql: where, params } = this.buildWhere({ deleted: null }, userId);
+      const rows = udb.db.prepare<DbRow>(`SELECT id, data FROM ${this.tableName} ${where}`.trim()).all(...params);
+      for (const row of rows) {
+        // Compared on the stored JSON: url and accessId are stored clear, no secret opened.
+        const ex = JSON.parse((row.data as string) || '{}') as Partial<StoredWebhook>;
+        if (row.id === prepared.id) continue;
         if (ex.url != null && ex.url === prepared.url &&
             (ex.accessId ?? null) === (prepared.accessId ?? null)) {
-          return callback(duplicateIndexError(['url'], { url: prepared.url }));
+          throw duplicateIndexError(['url'], { url: prepared.url });
         }
       }
-      super.insertOne(userId, prepared, callback);
-    });
+      return this._insertOneSync(udb, prepared);
+    }).immediate());
   }
 
   delete (userOrUserId: UserOrId, query: Query, callback: Callback<{ modifiedCount: number }>): void {

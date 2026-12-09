@@ -9,7 +9,7 @@
  * S3-compatible object storage engine plugin.
  *
  * Provides event file attachment storage on AWS S3 / MinIO / Ceph RGW /
- * any S3-compatible store — the diskless alternative to the filesystem
+ * any S3-compatible store: the diskless alternative to the filesystem
  * engine. Select with `storages.file.engine: s3` + a
  * `storages.engines.s3` configuration block.
  */

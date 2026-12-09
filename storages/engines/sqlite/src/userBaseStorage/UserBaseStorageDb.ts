@@ -12,9 +12,10 @@ import { closeQuietly } from '../closeQuietly.ts';
 /**
  * Per-user SQLite file holding the baseStorage tables
  * (accesses, profile, streams, webhooks) for a single user. File path:
- * `<userLocalDirectory>/<userId>/baseStorage-<version>.sqlite`.
+ * `<userLocalDirectory base>/<c1>/<c2>/<c3>/<userId>/baseStorage-<version>.sqlite`
+ * (`getPathForUser`: the shard levels are the id's last three characters).
  *
- * Schema per table — minimal, with id + (optional) headId + deleted as
+ * Schema per table: minimal, with id + (optional) head_id + deleted as
  * proper columns for fast filtering, and everything else packed into a
  * JSON `data` TEXT column:
  *

@@ -26,6 +26,9 @@ export type JsonGuard = { path: string[]; eq?: string | number; lt?: number; abs
  * One write. `value` is any JSON value. The parent of the path must already be
  * an object, else the call writes nothing and answers false (it acts as an
  * implicit guard): write a whole sub-object when its parent may be missing.
+ * One exception: for a 2-segment path the parent is the item's top-level
+ * field, and an absent or null top-level field counts as an empty object
+ * (the write creates it).
  */
 export type JsonSet = { path: string[]; value: unknown };
 

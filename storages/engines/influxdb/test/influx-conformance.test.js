@@ -15,6 +15,15 @@ const helpers = require('../../../test/helpers');
 // on offset ports don't silently hit each other's data.
 const engineConfig = helpers.getEngineConfig('influxdb', require('../manifest.json'));
 
+const seriesConformanceTests = require('storages/interfaces/seriesStorage/conformance/SeriesConnection.test.js').default;
+
 describe('[ICFM] InfluxConnection conformance', () => {
   conformanceTests(() => new InfluxConnection({ host: engineConfig.host, port: engineConfig.port }));
+});
+
+describe('[ICSC] SeriesConnection conformance (InfluxDB)', () => {
+  seriesConformanceTests(
+    () => new InfluxConnection({ host: engineConfig.host, port: engineConfig.port }),
+    (prefix) => prefix + Date.now() + Math.random().toString(36).slice(2, 8)
+  );
 });

@@ -36,6 +36,44 @@ describe('[ALDK] users local index: alias removal', function () {
   });
 });
 
+// The username map is 1:1 on every engine (a user id under one username), and
+// an import of it refuses a username or user id already indexed as a whole.
+describe('[ULUQ] users local index: one username per user id', function () {
+  let index;
+  const userA = cuid();
+  const nameA = 'uluqa' + cuid().slice(-8);
+
+  before(async function () {
+    index = await getUsersLocalIndex();
+    await index.addUser(nameA, userA);
+  });
+
+  after(async function () {
+    await index.deleteById(userA);
+  });
+
+  it('[ULUQ1] a second username for a user id, or a username taken, is refused', async function () {
+    await assert.rejects(index.addUser('uluqb' + cuid().slice(-8), userA));
+    await assert.rejects(index.addUser(nameA, cuid()));
+    assert.strictEqual(await index.getUsername(userA), nameA);
+    assert.deepStrictEqual(Object.values(await index.getAllByUsername()).filter((id) => id === userA), [userA]);
+  });
+
+  it('[ULUQ2] importAll() of a username or user id already indexed: refused, nothing of it written', async function () {
+    for (const conflict of [{ [nameA]: cuid() }, { ['uluqc' + cuid().slice(-8)]: userA }]) {
+      const fresh = 'uluqf' + cuid().slice(-8);
+      const freshId = cuid();
+      try {
+        await assert.rejects(index.db.importAll({ [fresh]: freshId, ...conflict }));
+        assert.strictEqual(await index.db.getIdForName(fresh), undefined);
+      } finally {
+        await index.deleteById(freshId);
+      }
+    }
+    assert.strictEqual(await index.getUsername(userA), nameA);
+  });
+});
+
 // The change-username flow relies on the rename itself to refuse: a name held
 // by another user, and a name no longer held (a concurrent rename won).
 describe('[ULRN] users local index: rename', function () {

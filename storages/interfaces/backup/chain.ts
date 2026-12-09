@@ -42,7 +42,7 @@ const INTEGRITY_VERSION = 2;
 /** Files at the root of a backup that belong to no run (the chain's own files). */
 const ROOT_NON_RUN_FILES = new Set([CHAIN_FILE_NAME, '.chain.lock', '.chain.lock.takeover', INCREMENTALS_DIR_NAME]);
 const CHAIN_TMP_RE = /^\.chain\.json\..*\.tmp$/;
-/** Files of a run directory the file table does not list (it is in the first, the second is written after it). */
+/** Files of a run directory the file table does not list (the table is in the manifest; the signature is written after it). */
 const RUN_UNLISTED_FILES = new Set([MANIFEST_FILE_NAME, 'manifest.sig']);
 
 /**
@@ -861,7 +861,8 @@ function runDirectory (root: string, run: ChainRun): string {
  * The manifest of a run of a chain: present, readable with the run's
  * decryptor, and naming this chain, this run and its parent run (a run
  * directory grafted from another chain, or a swapped or reordered
- * `chain.json`, is refused). A consistency check, not an authentication.
+ * `chain.json`, is refused). A consistency check, not an authentication: that
+ * is the signature, verified first when `signingPubKey` is given.
  */
 function readRunManifest (root: string, dir: string, chain: Chain, run: ChainRun, previousRunId: string | null, decryptor: BackupDecryptor | null, signingPubKey?: KeyObject | null): Record<string, unknown> {
   const runDir = runDirectory(root, run);

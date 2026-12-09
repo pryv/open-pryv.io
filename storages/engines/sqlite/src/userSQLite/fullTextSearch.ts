@@ -9,8 +9,8 @@
 // https://kimsereylam.com/sqlite/2020/03/06/full-text-search-with-sqlite.html
 
 // Important notes.
-// We use the "unicode61" tokenizer to be able to prevent word splitting with the
-// following characters _-:
+// We use the "unicode61" tokenizer with `tokenchars`, so that the following
+// characters do not split words: - _ : .
 // see: https://sqlite.org/fts5.html#tokenizers
 
 import type { SqliteDb } from '../types.ts';

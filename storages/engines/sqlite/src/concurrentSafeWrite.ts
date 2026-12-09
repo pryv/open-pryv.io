@@ -16,7 +16,9 @@ const { setTimeout } = require('timers/promises');
 export { execute, initWALAndConcurrentSafeWriteCapabilities };
 
 /**
- * Init the given DB in WAL and unsafe mode, as we will take care of managing concurrent writes errors.
+ * Set the given DB to WAL journal mode, a zero busy timeout (`execute` retries
+ * SQLITE_BUSY itself) and better-sqlite3's unsafe mode (writes allowed while a
+ * statement iterator is open).
  */
 async function initWALAndConcurrentSafeWriteCapabilities (db: { pragma: (s: string) => unknown; unsafeMode: (b: boolean) => unknown }): Promise<void> {
   await execute(() => {
@@ -31,8 +33,11 @@ async function initWALAndConcurrentSafeWriteCapabilities (db: { pragma: (s: stri
 }
 
 /**
- * Executes the given statement function, retrying `retries` times in case of `SQLITE_BUSY`.
- * This is CPU intensive, but tests have shown this solution to be efficient.
+ * Executes the given statement function, up to `retries` attempts while it
+ * throws `SQLITE_BUSY` (or an extended busy code), waiting 1 ms to 100 ms
+ * between attempts; throws once they are spent. `statement` must be
+ * synchronous: a promise it returns is not awaited, so neither its result nor
+ * its rejection reaches the caller.
  */
 async function execute (statement: () => void, retries = 100): Promise<void> {
   for (let i = 0; i < retries; i++) {

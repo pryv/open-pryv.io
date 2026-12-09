@@ -10,17 +10,17 @@
  * they were skipped.
  *
  * Lives apart from `MigrationRunner` so the announce path stays unit-testable
- * with a fake runner — no engines, no DB, no master process.
+ * with a fake runner: no engines, no DB, no master process.
  *
  * Behaviour matrix:
  *
  *  | autoRun | pending     | log level | shape                              |
  *  |---------|-------------|-----------|------------------------------------|
- *  | true    | any         | info      | (existing master.js boot output)   |
+ *  | true    | any         | info      | start line + 1 line per migration  |
  *  | false   | none        | info      | 1 line: "Migrations skipped …"     |
  *  | false   | >= 1        | warn      | summary + per-engine WARNING lines |
  *
- * The warning is deliberately loud — a demo deploy outage was caused
+ * The warning is deliberately loud: a demo deploy outage was caused
  * by pending access-versioning migrations being silently skipped
  * because `migrations:autoRunOnStart` was false in the operator's
  * override.

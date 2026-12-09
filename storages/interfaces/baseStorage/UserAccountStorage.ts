@@ -41,10 +41,22 @@ export interface AccountFieldWithMeta {
   firstTime: number;
 }
 
+/**
+ * Format of `storeKeyValues` in an export, recorded as its
+ * `storeKeyValuesFormat`. 2: each value as itself (what `get` answers), on
+ * every engine; `_importAll` takes this form. An export without the marker
+ * (earlier releases) holds, from PostgreSQL, each value as itself, and from
+ * any other source (SQLite, v1), each value's JSON text: see
+ * {@link storeKeyValuesAsValues}.
+ */
+const STORE_KEY_VALUES_FORMAT = 2;
+
 export interface UserAccountStorageExport {
   passwords: PasswordEntry[];
   storeKeyValues: Array<{ storeId: string, key: string, value: unknown }>;
   accountFields?: AccountFieldEntry[];
+  /** {@link STORE_KEY_VALUES_FORMAT} (absent: an export of an earlier release). */
+  storeKeyValuesFormat?: number;
 }
 
 export interface UserAccountStorage {
@@ -66,7 +78,15 @@ export interface UserAccountStorage {
   deleteAccountField (userId: string, field: string): Promise<void>;
 
   // Migration methods
+  /** Store key-values as values, `storeKeyValuesFormat` set: the same form on every engine. */
   _exportAll (userId: string): Promise<UserAccountStorageExport>;
+  /**
+   * Store key-values as values (an earlier export first through
+   * {@link storeKeyValuesAsValues}); a null value is no entry. A restore
+   * targets an empty account: an entry already stored (password or field
+   * version at the same time, a key of a store) refuses the whole import,
+   * nothing written.
+   */
   _importAll (userId: string, data: UserAccountStorageExport): Promise<void>;
   _clearAll (userId: string): Promise<void>;
 
@@ -134,4 +154,36 @@ function createUserAccountStorage (implementation: Partial<UserAccountStorage>):
   return Object.assign(Object.create(UserAccountStorage), implementation);
 }
 
-export { UserAccountStorage, createUserAccountStorage };
+/**
+ * An export's store key-values in the form `_importAll` takes (format
+ * {@link STORE_KEY_VALUES_FORMAT}), given the engine that wrote it
+ * (`sourceEngine`, the backup manifest's `config.engine`). Only an export
+ * without the marker whose source is not PostgreSQL changes: its string
+ * values are JSON text, parsed (a text that does not parse, a row its own
+ * engine could not read either, is kept as a string; a text such as `"42"`,
+ * `"true"` or `"null"` becomes that number, boolean or no entry, which is
+ * what `get` answered on the source engine). Returns a new object; `data` is
+ * not modified. Throws on a marker this release does not know (an export of
+ * a later release, or a damaged one): its values would be stored wrong.
+ */
+function storeKeyValuesAsValues<T extends { storeKeyValues?: Array<{ value: unknown }>, storeKeyValuesFormat?: number }> (data: T, sourceEngine: string | null | undefined): T {
+  if (data == null) return data;
+  const format = (data as { storeKeyValuesFormat?: unknown }).storeKeyValuesFormat;
+  if (format !== undefined && format !== STORE_KEY_VALUES_FORMAT) {
+    throw new Error(`Account data: store key-values in format ${JSON.stringify(format)}, which this release does not know ` +
+      `(it reads format ${STORE_KEY_VALUES_FORMAT}, and exports without a format from earlier releases): written by a later release, or damaged`);
+  }
+  if (!Array.isArray(data.storeKeyValues)) return data;
+  if (format != null || sourceEngine === 'postgresql') return data;
+  const storeKeyValues = data.storeKeyValues.map((kv) => {
+    if (typeof kv.value !== 'string') return kv;
+    try {
+      return { ...kv, value: JSON.parse(kv.value) };
+    } catch {
+      return kv;
+    }
+  });
+  return { ...data, storeKeyValues, storeKeyValuesFormat: STORE_KEY_VALUES_FORMAT };
+}
+
+export { UserAccountStorage, createUserAccountStorage, storeKeyValuesAsValues, STORE_KEY_VALUES_FORMAT };

@@ -6,7 +6,7 @@
  */
 
 /**
- * UserAuditDatabase interface — contract for a single per-user audit database.
+ * UserAuditDatabase interface: contract for a single per-user audit database.
  * Covers event CRUD, history, streaming, and audit queries.
  *
  * Use {@link validateUserAuditDatabase} to verify prototype-based instances.
@@ -22,7 +22,7 @@ type StreamFilter = unknown;
  *  create (engines key audit rows by `eventid`). */
 export type AuditEvent = Omit<StoredEvent, 'id'> & { id?: string };
 
-/** Migration payload: raw engine rows — converters are bypassed, so the
+/** Migration payload: raw engine rows; converters are bypassed, so the
  *  shape is engine-specific (snake_case columns on PG). */
 export type AuditExportRow = Record<string, unknown>;
 
@@ -128,16 +128,22 @@ export function summaryAccessFilter (accessStreamIds: unknown): string[] | null 
   return accessStreamIds as string[];
 }
 
-// Several methods are sync in the SQLite engine and async in the PG engine —
+// Several methods are sync in the SQLite engine and async in the PG engine:
 // the unions below model both; consumers must await.
+//
+// The answers below are the same on every engine (conformance `[AUDP]`). A
+// stream query item (`streams`, or a `streamsQuery` clause) holds exactly one
+// non-empty `any` or `not`: an item holding both is refused with an error,
+// never read as one of the two.
 export interface UserAuditDatabase {
   init (): Promise<void>;
   close (): void;
 
   getEvents (params: QueryParams): AuditEvent[] | null | Promise<AuditEvent[] | null>;
   getEventsStreamed (params: QueryParams): Readable;
-  getEventDeletionsStreamed (deletedSince: number): Readable;
+  /** The head row of that id, null when there is none: a history version is never answered. */
   getOneEvent (eventId: string): AuditEvent | null | Promise<AuditEvent | null>;
+  /** Every row of the trail: history versions and deleted rows included. */
   countEvents (): number | Promise<number>;
 
   getAllActions (): Array<{ term: string }> | Promise<Array<{ term: string }>>;
@@ -145,12 +151,14 @@ export interface UserAuditDatabase {
 
   createEvent (event: AuditEvent): Promise<void>;
   createEventSync (event: AuditEvent): void;
+  /** The event as written; null when no row has that id (nothing written). */
   updateEvent (eventId: string, eventData: AuditEvent): Promise<AuditEvent | null>;
 
   getEventHistory (eventId: string): AuditEvent[] | Promise<AuditEvent[]>;
   minimizeEventHistory (eventId: string, fieldsToRemove: string[]): Promise<void>;
   deleteEventHistory (eventId: string): Promise<void>;
-  deleteEvents (params: DeleteParams): Promise<unknown>;
+  /** How many rows went. */
+  deleteEvents (params: DeleteParams): Promise<{ changes: number }>;
 
   /**
    * Counts of head, non-deleted rows with `fromTime <= time < toTime`, grouped
@@ -164,7 +172,7 @@ export interface UserAuditDatabase {
    */
   summarize (params: SummarizeParams): Promise<SummaryGroup[]>;
 
-  // Migration methods — raw rows, converters bypassed
+  // Migration methods: raw rows, converters bypassed
   exportAllEvents (): AuditExportRow[] | Promise<AuditExportRow[]>;
   /**
    * Optional streaming counterpart of exportAllEvents (bounded memory for
@@ -211,7 +219,6 @@ const REQUIRED_METHODS: string[] = [
   'close',
   'getEvents',
   'getEventsStreamed',
-  'getEventDeletionsStreamed',
   'getOneEvent',
   'countEvents',
   'getAllActions',

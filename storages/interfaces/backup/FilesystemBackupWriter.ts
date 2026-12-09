@@ -35,6 +35,19 @@ const MANAGED_RETAINED_DIR = 'managed-retained';
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9_-]{3,64}$/;
 
 /**
+ * `dir/name` when `name` is one entry of `dir` (the reader's rule for a user
+ * directory); throws otherwise (`..`, `a/../..`, an empty name, ...).
+ */
+function entryOf (dir: string, name: string, what: string): string {
+  const parent = path.resolve(dir);
+  const resolved = typeof name === 'string' && name !== '' ? path.resolve(parent, name) : null;
+  if (resolved == null || path.dirname(resolved) !== parent) {
+    throw new Error('Backup writer: invalid ' + what + ' (not one path segment): ' + JSON.stringify(name));
+  }
+  return path.join(dir, name);
+}
+
+/**
  * The run of a backup chain this writer writes. The full run writes at the
  * root and creates `chain.json`; an incremental run writes only under
  * `incrementals/<runId>/` and appends itself to the chain. Without a run, the
@@ -55,16 +68,18 @@ interface WriterOptions {
    * Target chunk size in RAW (pre-gzip) bytes. gzip shrinks compressible data
    * well below this and, worst case, expands incompressible data by only
    * ~0.03% plus a small header, so this approximately bounds the on-disk file
-   * size too. Only affects chunked collections (events, audit).
+   * size too. Only affects chunked collections (events, audit, managed events).
    */
   maxChunkSize?: number;
   /** gzip JSONL/CSV files */
   compress?: boolean;
   /**
-   * When set, every file's content is encrypted (outermost layer, after gzip)
-   * so plaintext never touches the destination disk. Filenames are unchanged;
-   * the cleartext `encryption.json` envelope at the root flags the backup as
-   * encrypted for restore.
+   * When set, the content of every data file (manifests and attachments
+   * included) is encrypted (outermost layer, after gzip) so plaintext never
+   * touches the destination disk. Filenames are unchanged; the cleartext
+   * `encryption.json` envelope in the run's directory flags the run as
+   * encrypted for restore (written with `RESTORE-README.md` and
+   * `decrypt-backup.mjs`, cleartext too, as is `manifest.sig`).
    */
   encryptor?: BackupEncryptor | null;
   /** The chain run written (see WriterRun). */
@@ -128,7 +143,8 @@ function writeRunFile (filePath: string, data: Buffer | string, opts: ResolvedWr
 
 /**
  * Write a buffer to disk, encrypting it first when an encryptor is configured.
- * This is the single choke point that guarantees only ciphertext is flushed.
+ * Every buffered data file goes through here (attachments stream through the
+ * encryptor in `writeAttachment`), so only ciphertext is flushed.
  */
 function persist (filePath: string, buffer: Buffer, opts: ResolvedWriterOptions): Buffer {
   const rel = runFilePath(opts, filePath);
@@ -230,7 +246,7 @@ function createFilesystemBackupWriter (outputPath: string, options?: WriterOptio
   opts.runDir = runDir;
 
   // Write the cleartext crypto envelope so restore can discover key model +
-  // wrapped data key. It carries crypto headers only — never user data.
+  // wrapped data key. It carries crypto headers only, never user data.
   // Ship self-recovery artifacts next to it so the backup can be decrypted by
   // the key holder even on a machine without Pryv.io installed. Every run
   // carries its own copies, in its own directory: the root copies of a full
@@ -249,7 +265,7 @@ function createFilesystemBackupWriter (outputPath: string, options?: WriterOptio
 
   return createBackupWriter({
     async openUser (userId: string, username: string): Promise<UserBackupWriter> {
-      const userDir = path.join(runDir, 'users', userId);
+      const userDir = entryOf(path.join(runDir, 'users'), userId, 'user id');
       makePrivateDir(userDir);
       return createFilesystemUserBackupWriter(userDir, userId, username, opts);
     },
@@ -442,7 +458,7 @@ function createFilesystemUserBackupWriter (userDir: string, userId: string, user
 
     async writeAttachment (eventId: string, fileId: string, readStream: Readable) {
       const attachDir = path.join(userDir, 'attachments');
-      const filePath = path.join(attachDir, fileId);
+      const filePath = entryOf(attachDir, fileId, 'attachment file id');
       const rel = runFilePath(opts, filePath);
       makePrivateDir(attachDir);
       const writeStream = fs.createWriteStream(filePath, { mode: PRIVATE_FILE_MODE });
@@ -465,7 +481,7 @@ function createFilesystemUserBackupWriter (userDir: string, userId: string, user
 
     async writeAccountData (data: unknown) {
       const filePath = path.join(userDir, jsonlFileName('account', opts.compress));
-      // Account data is a single object, not a collection — write as one JSON line
+      // Account data is a single object, not a collection: write as one JSON line
       await writeJsonlFile(filePath, [data], opts.compress, opts);
     },
 
@@ -540,8 +556,8 @@ async function writeJsonlFile (filePath: string, items: AsyncIterable<unknown> |
  * gzip output approximately bounds the on-disk file to the target (worst-case
  * expansion on incompressible data is ~0.03% plus a small header); highly
  * compressible data simply yields smaller, more numerous files. The last
- * (partial) chunk may fall short of the target — this is a soft limit, sized by
- * raw bytes.
+ * (partial) chunk may fall short of the target: this is a soft limit, sized by
+ * raw bytes. No chunk file is written for an empty collection.
  */
 async function writeChunkedJsonlFiles (dir: string, baseName: string, items: AsyncIterable<unknown> | unknown[], opts: ResolvedWriterOptions): Promise<{ totalCount: number, chunkFiles: string[] }> {
   let chunkIndex = 1;
@@ -569,7 +585,7 @@ async function writeChunkedJsonlFiles (dir: string, baseName: string, items: Asy
   // within the soft-limit tolerance. The
   // earlier design probed gzip(whole buffer) on every item once rawSize passed
   // the target; for highly compressible data the probe stayed under the cap, so
-  // the flush never fired and the growing buffer was re-gzipped on every item —
+  // the flush never fired and the growing buffer was re-gzipped on every item:
   // O(n^2) synchronous compression that never completed (issue #121).
   let rawSize = 0;
 

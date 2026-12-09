@@ -755,4 +755,34 @@ describe('[ACUP] accesses.update', function () {
         JSON.stringify(res.body.checkedPermissions));
     });
   });
+
+  // One live access per (name, type, deviceName), as accesses.create
+  // enforces: a rename onto another live access is refused the same way, on
+  // both engines, and nothing is written.
+  describe('[ACRN] rename onto another live access', function () {
+    beforeEach(resetAccesses);
+
+    it('[ACRN1] renaming a shared access to the name of another live shared access answers item-already-exists and writes nothing', async function () {
+      await fixtureUser.access({
+        id: 'other_' + username,
+        token: cuid(),
+        name: 'Other shared',
+        type: 'shared',
+        permissions: [{ streamId: stream0Child.attrs.id, level: 'read' }],
+        createdBy: appAccessId,
+        modifiedBy: appAccessId
+      });
+      const res = await coreRequest
+        .put(path(sharedAccessId))
+        .set('Authorization', personalToken)
+        .send({ name: 'Other shared' });
+      assert.strictEqual(res.status, 409, JSON.stringify(res.body));
+      assert.strictEqual(res.body.error.id, ErrorIds.ItemAlreadyExists);
+      const head = await new Promise((resolve, reject) => accessStorage.findOne(user, { id: sharedAccessId }, null, (err, r) => err ? reject(err) : resolve(r)));
+      assert.strictEqual(head.name, 'Shared access');
+      assert.strictEqual(head.serial ?? null, null);
+      const history = await accessStorage.findHistory(user, sharedAccessId);
+      assert.strictEqual(history.length, 0);
+    });
+  });
 });

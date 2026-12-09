@@ -13,8 +13,10 @@
  *   key:   'migrations/version'
  *   value: { "version": N, "updated_at": <ISO timestamp> }
  *
- * The row is upserted on each bump; Raft serializes writes so the first core
- * to bump wins and followers observe the new value on their next read.
+ * The row is upserted on each bump (the last write is kept). Raft serializes
+ * the version write, not the migration: the capability has no `withLock`, so
+ * two cores booting together could both run a pending migration (the runner
+ * warns when it applies one without a lock).
  */
 
 import { createRequire } from 'node:module';
@@ -60,7 +62,7 @@ class SchemaMigrationsRqlite {
     );
   }
 
-  /** For tests — drop the tracking row. */
+  /** For tests: drop the tracking row. */
   async _resetForTests (): Promise<void> {
     await this.db.execute('DELETE FROM keyValue WHERE key = ?', [KEY]);
   }

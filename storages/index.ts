@@ -6,7 +6,7 @@
  */
 
 /**
- * Storages barrel — eager init, single entry point for all storage instances.
+ * Storages barrel: eager init, single entry point for all storage instances.
  *
  * Call `init(config)` once at startup (api-server, test setup).
  * After that, access instances via getters: `require('storages').storageLayer`.
@@ -20,7 +20,7 @@ const pluginLoader = require('./pluginLoader.ts');
 const internals = require('./internals.ts');
 const { getConfig, getLogger } = require('@pryv/boiler');
 
-// `storages:engines:<name>` config section — engine-specific fields plus the
+// `storages:engines:<name>` config section: engine-specific fields plus the
 // connection coordinates the series wiring reads directly.
 type EngineConfig = { host?: string; port?: number; [k: string]: unknown };
 type Instances = {
@@ -54,16 +54,8 @@ function registerInternals (config: BoilerConfig, databasePG: unknown, storageLa
 
   // Interface factory
   internals.register('createUserAccountStorage', require('storages/interfaces/baseStorage/UserAccountStorage.ts').createUserAccountStorage);
-
-  // Note: getLogger, databaseConfig, userFilesPath, eventFilesConfig removed —
-  // engines now receive these via init(config, getLogger, internals).
 }
 
-/**
- * Initialize all discovered engines whose requiredInternals are all registered.
- * Engines whose internals aren't satisfied (e.g. postgresql when only sqlite is
- * configured) are silently skipped.
- */
 /**
  * Resolve engine config from the storages:engines:<engineName> namespace.
  * The engine name is the folder name under storages/engines/.
@@ -73,6 +65,12 @@ function getEngineConfig (config: BoilerConfig, engineName: string): EngineConfi
   return (config.get(`storages:engines:${engineName}`) || {}) as EngineConfig;
 }
 
+/**
+ * Initialize all discovered engines whose requiredInternals are all registered,
+ * calling their `init(config, getLogger, internals)` when they export one.
+ * Engines whose internals aren't satisfied (e.g. postgresql, which needs
+ * `databasePG`, when the base engine is sqlite) are silently skipped.
+ */
 function initEngines (config: BoilerConfig) {
   for (const engineName of pluginLoader.listEngines()) {
     const manifest = pluginLoader.getManifest(engineName);
@@ -93,8 +91,8 @@ let instances: Instances | null = null;
 let initializing = false;
 
 // Early-published reference: set as soon as created during init() so that
-// sub-components calling back into the barrel (e.g. PG userAccountStorage
-// calling getDatabasePG()) can find it before `instances` is assembled.
+// code reading the barrel's `databasePG` export while init() runs finds it
+// before `instances` is assembled (engines get it as the `databasePG` internal).
 let _earlyDatabasePG: unknown = null;
 
 /**
@@ -134,13 +132,13 @@ async function _doInit (config?: BoilerConfig) {
   }
 
   // Pre-populate getLogger and config on all engine _internals so that
-  // Database/DatabasePG constructors (step 1) can use them before initEngines (step 3).
+  // the DatabasePG constructor (step 1) can use them before initEngines (step 3).
   for (const engineName of pluginLoader.listEngines()) {
     try {
       const { _internals: engineInternals } = require(`./engines/${engineName}/src/_internals.ts`);
       engineInternals.set('getLogger', getLogger);
       engineInternals.set('config', getEngineConfig(cfg, engineName));
-    } catch (e) { /* engine may not have _internals.js */ }
+    } catch (e) { /* engine may not have _internals.ts */ }
   }
 
   const { StorageLayer } = require('storage/src/StorageLayer.ts');
@@ -174,7 +172,7 @@ async function _doInit (config?: BoilerConfig) {
   const tokenProtection = require('business/src/accesses/tokenProtection.ts').resolveTokenProtection(cfg);
   await storageLayer.init(connection, { integrityAccesses, tokenProtection });
 
-  // 4.5 Content-query acceleration indexes (optional engine capability —
+  // 4.5 Content-query acceleration indexes (optional engine capability:
   // engines without it serve content queries by scan, which is correct).
   const bsModule = pluginLoader.getEngineModule(baseEngine);
   if (typeof bsModule.reconcileContentIndexes === 'function') {
@@ -188,7 +186,7 @@ async function _doInit (config?: BoilerConfig) {
   const userAccountStorage = uaModule.getUserAccountStorage();
   await userAccountStorage.init();
 
-  // 6. UsersLocalIndex (wrapper singleton — caching, logging around raw DB)
+  // 6. UsersLocalIndex (wrapper singleton: caching, logging around raw DB)
   const usersLocalIndex = require('storage/src/usersLocalIndex.ts').default;
   await usersLocalIndex.init();
 
@@ -200,7 +198,7 @@ async function _doInit (config?: BoilerConfig) {
   await platformDB.init();
   validatePlatformDB(platformDB);
 
-  // 7.5 AuditStorage (optional — skip if no engine declares auditStorage)
+  // 7.5 AuditStorage (optional: skipped when no engine is configured for auditStorage)
   let auditStorage: unknown = null;
   const auditEngine = pluginLoader.getEngineFor('auditStorage');
   if (auditEngine) {
@@ -219,7 +217,7 @@ async function _doInit (config?: BoilerConfig) {
     try { seriesModule = pluginLoader.getEngineModule(seriesEngine); } catch (e) { /* engine not installed */ }
     if (seriesModule?.createSeriesConnection) {
       const { validateSeriesConnection } = require('storages/interfaces/seriesStorage/SeriesConnection.ts');
-      // Pass engine config from manifest + PG connection for postgresql series engine
+      // Pass the engine's storages:engines:<name> host/port + the PG connection (used by the postgresql series engine)
       const seriesConfig = getEngineConfig(cfg, seriesEngine);
       seriesConnection = await seriesModule.createSeriesConnection({
         host: seriesConfig.host,
@@ -230,7 +228,7 @@ async function _doInit (config?: BoilerConfig) {
     }
   }
 
-  // 9. DataStore module (for mall — uses same engine as baseStorage)
+  // 9. DataStore module (for mall: uses same engine as baseStorage)
   const dsModule = pluginLoader.getEngineModule(baseEngine);
   const dataStoreModule = dsModule.getDataStoreModule();
 
@@ -296,7 +294,7 @@ function reset () {
   pluginLoader.reset();
 }
 
-// Live-bound named exports — updated by init() and reset() so consumers
+// Live-bound named exports, updated by init() and reset() so consumers
 // reading `require('storages').platformDB` always see the current value.
 // Plain `let` exports satisfy ESM module-namespace getter semantics; under
 // Node 24 require(esm) the CJS consumer's namespace object exposes them
@@ -327,11 +325,9 @@ function _refreshExports (): void {
 }
 
 /**
- * Test-only override for platformDB.
- * Used by api-server clusterWorkers/accessStateWorker.js to inject a worker-local
- * rqlite engine before the barrel finishes init() — replaces the prior
- * `Object.defineProperty(storages, 'platformDB', { get })` pattern, which no longer
- * works under ESM because module namespace properties are non-configurable.
+ * Test-only override for platformDB (unit tests swap in a stub platform store,
+ * then restore the previous value). Replaces assigning the export, which ESM
+ * forbids: module namespace properties are non-configurable.
  */
 function _setPlatformDBForTest (db: unknown): void {
   platformDB = db;

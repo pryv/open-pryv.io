@@ -123,8 +123,8 @@ const CURSOR_NAME = 'pryv_cursor';
 interface PgClient {
   query: (text: string, params?: unknown[]) => Promise<PgQueryResult>;
   // An argument marks the client as broken so the pool discards it instead of
-  // returning it to the idle set. queryIterable passes one only for a cursor
-  // failure, never for a consumer that walked away.
+  // returning it to the idle set. queryIterable passes one only when the
+  // connection broke, never for a consumer that walked away.
   release: (err?: unknown) => void;
   // A checked-out client emits 'error' when its backend goes away, and the pool
   // removes its OWN listener while the client is out. A holder that keeps the
@@ -199,7 +199,8 @@ interface PoolConfig {
  * PostgreSQL connection wrapper with pooling.
  */
 class DatabasePG {
-  // Set by init() / ensureConnected() before queries — `!` uses rely on it.
+  // Created by `_doConnect()` (through `ensureConnect()`) before any query:
+  // the `!` uses rely on it.
   pool: PgPool | null;
   poolConfig: PoolConfig;
   connected: boolean;
@@ -254,7 +255,10 @@ class DatabasePG {
     return this.pool!;
   }
 
-  /** The unlimited maintenance pool, created on first use. */
+  /**
+   * The unlimited maintenance pool, created on first use; the main pool
+   * itself when that one carries no time limit.
+   */
   _maintenance (): PgPool {
     if (!this.limited) return this.pool!;
     if (this._maintenancePool == null) {
@@ -302,7 +306,8 @@ class DatabasePG {
   }
 
   /**
-   * Ensure the pool is created and a test query succeeds.
+   * Ensure the pool is created, a test query succeeds and the schema DDL has
+   * run (once per instance).
    */
   async ensureConnect (): Promise<void> {
     if (this.connected) return;
@@ -387,9 +392,8 @@ class DatabasePG {
    * statements, a `BEGIN` among them, and its failure then leaves the session
    * in an aborted transaction: it is rolled back first, whatever the text
    * (spotting a `BEGIN` in it would miss a comment between `START` and
-   * `TRANSACTION`; outside
-   * a transaction the rollback is a no-op, logged as a server warning, on a
-   * rare path). So is a session that reports being inside a transaction
+   * `TRANSACTION`; outside a transaction the rollback is a no-op, logged as a
+   * server warning, on a rare path). So is a session that reports being inside a transaction
    * already (`IN_TRANSACTION_CODES`). A failed rollback discards the client.
    */
   async _afterFailedQuery (client: PgClient, params: unknown[] | undefined, err: unknown): Promise<Error | undefined> {
@@ -409,15 +413,17 @@ class DatabasePG {
    * memory is the batch rather than the whole result set.
    *
    * ⚑ The generator OWNS a pooled client for as long as it is alive. The caller
-   * must guarantee the generator is closed — `for await` and `Readable.from`
+   * must guarantee the generator is closed: `for await` and `Readable.from`
    * both do, the latter only if whatever consumes the readable propagates
    * destroy to it. Abandon it and the client is never returned.
    *
-   * On the way out the client is released clean unless the CURSOR itself
-   * failed. A consumer that stops early — an aborted HTTP response injects its
-   * error at the `yield` — leaves a perfectly healthy connection, and
-   * discarding it would make a burst of aborts churn the pool instead of
-   * leaking it: better than a leak, still wrong.
+   * On the way out the client is released clean unless the connection broke
+   * (a cursor statement failing in a way that ends the session, a lost
+   * backend, or a failed COMMIT / ROLLBACK). A consumer that stops early (an
+   * aborted HTTP response injects its error at the `yield`) leaves a
+   * perfectly healthy connection, and discarding it would make a burst of
+   * aborts churn the pool instead of leaking it: better than a leak, still
+   * wrong.
    *
    * The cursor is DECLAREd in a transaction and read with one FETCH per batch,
    * so a statement time limit bounds each batch, not the whole stream (a
@@ -488,7 +494,7 @@ class DatabasePG {
         if (rows.length === 0) { completed = true; break; }
         // Deliberately NOT `yield * rows`. Delegating to the array's iterator
         // parks the generator inside that delegation, and an array iterator has
-        // no `throw` method — so a consumer abort (which arrives as
+        // no `throw` method, so a consumer abort (which arrives as
         // `iterator.throw`) is converted into a TypeError instead of the real
         // error. Yielding row by row keeps the generator suspended at its OWN
         // yield, so the abort lands in the try/finally below unchanged.
@@ -684,7 +690,7 @@ class DatabasePG {
   }
 
   /**
-   * Close the pool.
+   * Close the pools (the maintenance one included).
    */
   async close (): Promise<void> {
     if (this._maintenancePool) {
@@ -748,7 +754,6 @@ CREATE TABLE IF NOT EXISTS streams (
   id TEXT NOT NULL,
   name TEXT,
   parent_id TEXT,
-  path TEXT NOT NULL,
   client_data JSONB,
   single_activity BOOLEAN DEFAULT FALSE,
   trashed BOOLEAN DEFAULT FALSE,
@@ -759,8 +764,6 @@ CREATE TABLE IF NOT EXISTS streams (
   deleted DOUBLE PRECISION,
   PRIMARY KEY (user_id, id)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_stream_path
-  ON streams(user_id, path);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stream_sibling
   ON streams(user_id, name, parent_id) WHERE deleted IS NULL;
 CREATE INDEX IF NOT EXISTS idx_stream_parent
@@ -811,11 +814,8 @@ CREATE TABLE IF NOT EXISTS event_streams (
   user_id TEXT NOT NULL,
   event_id TEXT NOT NULL,
   stream_id TEXT NOT NULL,
-  stream_path TEXT NOT NULL,
   PRIMARY KEY (user_id, event_id, stream_id)
 );
-CREATE INDEX IF NOT EXISTS idx_es_path
-  ON event_streams(user_id, stream_path text_pattern_ops);
 CREATE INDEX IF NOT EXISTS idx_es_stream
   ON event_streams(user_id, stream_id, event_id);
 

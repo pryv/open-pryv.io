@@ -32,6 +32,9 @@ interface InfluxQueryOptions {
   [k: string]: unknown;
 }
 
+/** `<target>.rename-keep.<ms>`: the target's points saved aside during a rename (see `renameDatabase`). */
+const RENAME_KEEP_INFIX = '.rename-keep.';
+
 type InfluxQueryRow = Record<string, unknown>;
 type InfluxQueryResult = InfluxQueryRow[];
 
@@ -46,8 +49,9 @@ interface InfluxDbClient {
 }
 
 /**
- * Connection to the influx database. Adds error handling and logging on top
- * of our database driver.
+ * Connection to the influx database: debug logging on top of the node-influx
+ * driver, plus the database move, export and import the other series engines
+ * also provide.
  */
 class InfluxConnection {
   conn: InfluxDbClient;
@@ -63,25 +67,81 @@ class InfluxConnection {
     return this.conn.createDatabase(name);
   }
 
-  dropDatabase (name: string): Promise<void> {
+  /**
+   * Drops `name` and the copies of its points a rename into it left behind
+   * (`<name>.rename-keep.<ms>`, see `renameDatabase`): an erasure that drops an
+   * account's namespace drops them too.
+   */
+  async dropDatabase (name: string): Promise<void> {
     this.logger.debug(`Dropping database ${name}.`);
-    return this.conn.dropDatabase(name);
+    await this.conn.dropDatabase(name);
+    await this.dropRenameLeftovers(name);
+  }
+
+  /** Drops the `<name>.rename-keep.<ms>` databases an interrupted rename into `name` left. */
+  async dropRenameLeftovers (name: string): Promise<void> {
+    const prefix = name + RENAME_KEEP_INFIX;
+    for (const db of await this.conn.getDatabaseNames()) {
+      if (db.startsWith(prefix) && /^[0-9]+$/.test(db.slice(prefix.length))) {
+        this.logger.warn(`Dropping ${db}, left by an interrupted rename into ${name}.`);
+        await this.conn.dropDatabase(db);
+      }
+    }
   }
 
   /**
    * Copy every measurement of `from` into `to` on the server (tags kept by
    * `GROUP BY *`), then drop `from`. InfluxDB has no database rename. A point
-   * both hold (same series and time) takes the copied fields.
+   * both hold (same series and time) keeps the target's values, as on the
+   * other engines: the target's points are saved aside, the source copied in,
+   * then the saved points written back over it. (InfluxDB merges a clashing
+   * point field by field, so a field only the source point has is added; the
+   * points of one measurement share one set of fields.) A source that is
+   * absent or holds nothing creates nothing; an empty one is dropped.
    */
   async renameDatabase (from: string, to: string): Promise<void> {
     if (from === to) return;
-    if (!(await this.conn.getDatabaseNames()).includes(from)) return;
+    // A copy an earlier rename into `to` saved and could not drop (the
+    // process died in between): never read again, and holding points under a
+    // name no erasure would know without `dropDatabase` above.
+    await this.dropRenameLeftovers(to);
+    const names = await this.conn.getDatabaseNames();
+    if (!names.includes(from)) return;
+    const sourceMeasurements = await this.conn.query('SHOW MEASUREMENTS', { database: from });
+    if (sourceMeasurements.length === 0) {
+      await this.conn.dropDatabase(from);
+      return;
+    }
     this.logger.debug(`Moving database ${from} to ${to}.`);
-    await this.conn.createDatabase(to);
     const quote = (name: string) => '"' + name.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
     // An empty retention policy (`db..measurement`) is the database's default
     // one, which every write and read of this engine uses.
-    await this.conn.query(`SELECT * INTO ${quote(to)}..:MEASUREMENT FROM ${quote(from)}../.*/ GROUP BY *`, { database: from });
+    const copy = (src: string, dst: string) =>
+      this.conn.query(`SELECT * INTO ${quote(dst)}..:MEASUREMENT FROM ${quote(src)}../.*/ GROUP BY *`, { database: src });
+    const targetHasPoints = names.includes(to) &&
+      (await this.conn.query('SHOW MEASUREMENTS', { database: to })).length > 0;
+    if (!targetHasPoints) {
+      await this.conn.createDatabase(to);
+      await copy(from, to);
+    } else {
+      // A point written into `to` between the first and the last copy, at a
+      // time the saved copy also holds, is overwritten by the saved value.
+      const keep = `${to}${RENAME_KEEP_INFIX}${Date.now()}`;
+      await this.conn.createDatabase(keep);
+      try {
+        await copy(to, keep);
+        await copy(from, to);
+        await copy(keep, to);
+      } finally {
+        try {
+          await this.conn.dropDatabase(keep);
+        } catch (err: unknown) {
+          // Logged, never in place of the copy's own error: the next rename
+          // into `to`, or the drop of `to`, removes it.
+          this.logger.error(`Could not drop ${keep} after a rename into ${to}: ${(err as Error)?.message ?? String(err)}`);
+        }
+      }
+    }
     await this.conn.dropDatabase(from);
   }
 

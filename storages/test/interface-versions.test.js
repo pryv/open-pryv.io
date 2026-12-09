@@ -74,7 +74,7 @@ describe('[IFV] Storage engine interface versions', () => {
 
   it('[IFVD] a manifest without a declared version counts as 1', () => {
     const noField = { storageTypes: ['fileStorage'], entrypoint: 'x' };
-    const noKey = { storageTypes: ['fileStorage', 'seriesStorage'], entrypoint: 'x', interfaceVersions: { seriesStorage: 1 } };
+    const noKey = { storageTypes: ['fileStorage', 'seriesStorage'], entrypoint: 'x', interfaceVersions: { seriesStorage: INTERFACE_VERSIONS.seriesStorage } };
     const host = hostWith('fileStorage', 1);
     pluginLoader.checkInterfaceVersions('old', validateManifest(noField, 'old'), host);
     pluginLoader.checkInterfaceVersions('old', validateManifest(noKey, 'old'), host);

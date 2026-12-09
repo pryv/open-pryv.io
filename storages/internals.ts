@@ -9,13 +9,16 @@
  * Host capabilities registry for storage engine plugins.
  *
  * Plugins can declare `requiredInternals` in their manifest.json.
- * The host (service-core) registers capabilities here, and the pluginLoader
- * passes the requested subset to each engine's factory function.
+ * The host (storages/index.ts) registers capabilities here, and passes the
+ * requested subset to each engine's `init(config, getLogger, internals)`.
  *
- * Available internals:
+ * Registered internals (see registerInternals in storages/index.ts):
+ * - databasePG: the PostgreSQL connection, when PostgreSQL is the base engine
+ * - storageLayer: the storage layer instance
  * - userLocalDirectory: resolves per-user local filesystem paths
- * - accountStreams: account streams config cache (was SystemStreamsSerializer)
- * - storeKeyValueData: key-value store for plugin metadata
+ * - getEventFiles: the event attachments store
+ * - cache: the cache component
+ * - createUserAccountStorage: the account storage factory
  */
 
 const registry: Record<string, unknown> = {};

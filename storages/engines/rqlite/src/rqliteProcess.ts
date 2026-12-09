@@ -10,7 +10,8 @@
  * Spawned by master.js before workers start.
  *
  * Single-core: starts rqlited as a standalone node (no join).
- * Multi-core: uses DNS discovery via lsc.{dns.domain} to find peers.
+ * Multi-core (`cluster.discoveryEnabled`): finds its peers through DNS
+ * discovery on lsc.{dns.domain}.
  */
 
 import type { ChildProcess } from 'child_process';
@@ -58,6 +59,20 @@ interface RqliteOpts {
   dnsDomain?: string | null;
   discoveryEnabled?: boolean;
   nonVoter?: boolean;
+  /**
+   * `storages.engines.rqlite.bootstrapCluster`: this core may bootstrap the
+   * platform's Raft cluster on its own (`-bootstrap-expect 1`) when it starts
+   * as a voter with DNS discovery and an empty data dir. Set only for the
+   * first start of a new multi-core platform's first core. Absent: read from
+   * the configuration by `start()`; false by default.
+   */
+  bootstrapCluster?: boolean;
+  /**
+   * Set by `start()` for a voting core that must join (see `raftStartMode`):
+   * the Raft addresses of the platform's other cores, passed with `-join`
+   * instead of the discovery flags.
+   */
+  joinAddresses?: string[] | null;
   coreIp?: string | null;
   /**
    * Address the HTTP API listens on (`storages.engines.rqlite.httpBindAddr`).
@@ -76,6 +91,8 @@ interface RqliteOpts {
   /** The credentials file passed to `-auth` (computed by `start()`; `buildArgs` stays pure). */
   authFile?: string | null;
   readyTimeoutMs?: number;
+  /** Resolves `lsc.<domain>` to its IPv4 addresses (tests); `dns.promises.resolve4` by default. */
+  resolveLsc?: (name: string) => Promise<string[]>;
   /**
    * File rqlited appends its stdout and stderr to. Null (default): rqlited
    * writes to the master's own stdout and stderr. Never a pipe read by the
@@ -87,7 +104,8 @@ interface RqliteOpts {
 }
 
 /**
- * Build the argv passed to rqlited. Pure function — no side effects.
+ * Build the argv passed to rqlited. Pure function: no side effects (throws on
+ * an incomplete `tls` block or enforced `auth` without `authFile`).
  * Exported so callers can unit-test argv construction without spawning
  * a real process.
  */
@@ -99,6 +117,7 @@ function buildArgs (opts: RqliteOpts): string[] {
     dnsDomain = null,
     discoveryEnabled = false,
     nonVoter = false,
+    joinAddresses = null,
     coreIp = null,
     httpBindAddr = null,
     tls = null,
@@ -145,16 +164,32 @@ function buildArgs (opts: RqliteOpts): string[] {
     args.push('-raft-non-voter');
   }
 
-  if (dnsDomain != null && discoveryEnabled) {
+  if (joinAddresses != null) {
+    // A voting core that is not the platform's first, starting from an empty
+    // data dir: it joins the cluster through the other cores' Raft addresses
+    // and never bootstraps one of its own. rqlited exits when the join fails
+    // (after its join attempts), and the boot fails with it.
+    if (joinAddresses.length === 0) {
+      throw new Error('rqlite: no other core to join (the platform\'s other cores\' Raft addresses are needed)');
+    }
+    args.push('-join', joinAddresses.join(','));
+  } else if (dnsDomain != null && discoveryEnabled) {
     const discoName = 'lsc.' + dnsDomain;
     args.push(
       '-disco-mode', 'dns',
       '-disco-config', JSON.stringify({ name: discoName, port: raftPort })
     );
     // rqlited requires -bootstrap-expect together with -disco-mode for
-    // VOTING nodes. 1 lets the first core come up alone; subsequent cores
-    // find it via the DNS record and join. Once the cluster is formed,
-    // -bootstrap-expect is ignored on restarts (raft log wins).
+    // VOTING nodes. 1 lets the first core come up alone. A voting core
+    // starting from an empty data dir with these flags (rqlite 10
+    // bootstrapper) first tries to join the addresses the DNS record lists;
+    // when that fails (the cluster's nodes unreachable, or the record listing
+    // only the new core), one notification is enough for it to bootstrap a
+    // separate one-node cluster. `start()` therefore gives these flags to an
+    // empty voting core only when it may bootstrap the platform's cluster
+    // (`bootstrapCluster`, see `raftStartMode`); any other empty voting core
+    // gets `-join` above. Once a node holds Raft state, -bootstrap-expect is
+    // ignored on restarts (raft log wins).
     // A non-voter must NOT get -bootstrap-expect: read-only nodes cannot
     // bootstrap a cluster, and rqlited terminates with an error if it sees
     // both flags together.
@@ -162,7 +197,7 @@ function buildArgs (opts: RqliteOpts): string[] {
       args.push('-bootstrap-expect', '1');
     }
   }
-  // Single-core (discoveryEnabled=false) deliberately gets neither flag —
+  // Single-core (discoveryEnabled=false) deliberately gets neither flag:
   // rqlited auto-bootstraps a 1-node cluster on first run from an empty
   // data dir and reuses the raft log on restart.
 
@@ -193,6 +228,65 @@ function buildArgs (opts: RqliteOpts): string[] {
 
   args.push(dataDir);
   return args;
+}
+
+type RaftStartMode = 'standalone' | 'discovery' | 'join';
+
+/**
+ * How rqlited starts its Raft node. Pure; exported for tests.
+ * - `standalone`: no DNS discovery (single-core): rqlited bootstraps a
+ *   one-node cluster on an empty data dir.
+ * - `discovery`: DNS discovery flags (with `-bootstrap-expect 1` for a
+ *   voter): a non-voter (it never bootstraps), a node that holds Raft state
+ *   (the flags are ignored on a restart), or the platform's first core
+ *   allowed to bootstrap the cluster (`bootstrapCluster`).
+ * - `join`: a voting core with an empty data dir that may not bootstrap:
+ *   `-join` to the other cores, never a cluster of its own (with the
+ *   discovery flags it would bootstrap a separate one-node cluster whenever
+ *   the existing one is unreachable at that moment).
+ */
+function raftStartMode (opts: { dnsDomain?: string | null; discoveryEnabled?: boolean; nonVoter?: boolean; hasRaftState: boolean; bootstrapCluster?: boolean }): RaftStartMode {
+  if (opts.dnsDomain == null || opts.discoveryEnabled !== true) return 'standalone';
+  if (opts.nonVoter === true || opts.hasRaftState || opts.bootstrapCluster === true) return 'discovery';
+  return 'join';
+}
+
+/** Whether rqlited's data dir holds Raft state (rqlite's own test: its `raft.db` exists). */
+function hasRaftState (dataDir: string): boolean {
+  return fs.existsSync(path.join(dataDir, 'raft.db'));
+}
+
+/**
+ * The Raft addresses to join (`host:raftPort`): the addresses `lsc.<domain>`
+ * lists (`records`), this core's own (`coreIp`) left out. Pure; exported for
+ * tests.
+ */
+function joinAddressesFrom (records: string[], coreIp: string | null, raftPort: number): string[] {
+  const own = coreIp?.trim().replace(/^\[|\]$/g, '') ?? null;
+  return [...new Set(records)].filter((ip) => ip !== own).map((ip) => (ip.includes(':') ? `[${ip}]` : ip) + ':' + raftPort);
+}
+
+/** Why a joining core cannot start: no other core found to join. */
+function noJoinTargetMessage (dnsDomain: string, detail: string): string {
+  return 'rqlite: this core starts as a voter of a multi-core platform (cluster.discoveryEnabled) with an empty Raft data dir, ' +
+    `so it joins the platform's cluster and never bootstraps one of its own (it would form a separate cluster): ${detail}. ` +
+    `Start it once the platform's other cores are running and listed in lsc.${dnsDomain}. On the platform's first core only, ` +
+    'for the first start of a new platform, set storages.engines.rqlite.bootstrapCluster: true (and remove it afterwards).';
+}
+
+/** The IPv4 addresses `name` resolves to. */
+async function resolveLsc (name: string): Promise<string[]> {
+  return await require('node:dns').promises.resolve4(name);
+}
+
+/** `storages.engines.rqlite.bootstrapCluster` from the configuration (false when unreadable). */
+async function bootstrapClusterFromConfig (): Promise<boolean> {
+  try {
+    const { getConfig } = require('@pryv/boiler');
+    return (await getConfig()).get('storages:engines:rqlite:bootstrapCluster') === true;
+  } catch {
+    return false;
+  }
 }
 
 /** A bind address for `host:port`: an IPv6 address gets brackets. */
@@ -327,7 +421,25 @@ async function start (opts: RqliteOpts): Promise<void> {
   }
   const authHeader: string | null = auth != null ? basicAuthHeader(auth) : null;
 
-  const args = buildArgs({ ...opts, dataDir: absDataDir, authFile });
+  // A voting core with an empty data dir joins the platform's cluster unless
+  // it may bootstrap it (see `raftStartMode`).
+  const bootstrapCluster = opts.bootstrapCluster ?? await bootstrapClusterFromConfig();
+  const mode = raftStartMode({ ...opts, hasRaftState: hasRaftState(absDataDir), bootstrapCluster });
+  let joinAddresses: string[] | null = null;
+  if (mode === 'join') {
+    const dnsDomain = opts.dnsDomain as string;
+    let records: string[];
+    try {
+      records = await (opts.resolveLsc ?? resolveLsc)('lsc.' + dnsDomain);
+    } catch (err: unknown) {
+      throw new Error(noJoinTargetMessage(dnsDomain, `lsc.${dnsDomain} could not be resolved (${(err as Error)?.message ?? String(err)})`));
+    }
+    joinAddresses = joinAddressesFrom(records, opts.coreIp ?? null, opts.raftPort ?? 4002);
+    if (joinAddresses.length === 0) throw new Error(noJoinTargetMessage(dnsDomain, `lsc.${dnsDomain} lists no other core`));
+    log(`rqlited: empty Raft data dir on a voting core, joining the platform's cluster through ${joinAddresses.join(', ')}`);
+  }
+
+  const args = buildArgs({ ...opts, joinAddresses, dataDir: absDataDir, authFile });
 
   for (const warning of bootWarnings(opts)) warn(warning);
 
@@ -381,8 +493,12 @@ async function start (opts: RqliteOpts): Promise<void> {
     const authHint = auth == null
       ? ' (a cluster that requires credentials refuses a joiner without them: see storages.engines.rqlite.auth)'
       : '';
+    const joinHint = joinAddresses != null
+      ? `; or its join to the platform's cluster through ${joinAddresses.join(', ')} failed (this core never bootstraps a cluster of its own: ` +
+        'start it once those cores are reachable)'
+      : '';
     rejectEarlyExit(new Error(`rqlited exited before becoming ready (code=${code} signal=${signal}); ` +
-      `something else may already hold port ${httpPort} or the data dir ${absDataDir}${authHint}`));
+      `something else may already hold port ${httpPort} or the data dir ${absDataDir}${authHint}${joinHint}`));
   };
   child.on('error', (err: Error) => {
     log(`rqlited spawn error: ${err.message}`);
@@ -550,4 +666,4 @@ async function waitForExternal (url: string, timeoutMs: number | undefined, log:
   log(`External rqlited HTTP API ready in ${formatSeconds(elapsedMs)}`);
 }
 
-export { start, stop, isRunning, waitForExternal, waitForReady, resolveReadyTimeoutMs, buildArgs, bootWarnings, raftTlsProblem, DEFAULT_READY_TIMEOUT_MS, STOP_KILL_TIMEOUT_MS };
+export { start, stop, isRunning, waitForExternal, waitForReady, resolveReadyTimeoutMs, buildArgs, bootWarnings, raftTlsProblem, raftStartMode, joinAddressesFrom, hasRaftState, DEFAULT_READY_TIMEOUT_MS, STOP_KILL_TIMEOUT_MS };

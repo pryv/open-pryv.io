@@ -7,7 +7,8 @@
 
 /**
  * Session advisory locks taken by polling, for the runs that must not overlap
- * across processes (the migration runner, the time sort index build). The
+ * across processes (the migration runner, the time sort index build, the
+ * fill of the audit stream index). The
  * caller holds them on a connection of its own (`DatabasePG.connectDedicated`)
  * and ends it afterwards, which releases the lock whatever happened.
  *

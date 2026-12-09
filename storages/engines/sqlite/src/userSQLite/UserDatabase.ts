@@ -56,8 +56,9 @@ type EventQueries = {
 
 type LoggerFactory = { getLogger: (name: string) => Logger };
 
-/** One mongo-style query clause as pushed by the mall layer. `content` shape
- *  depends on `type` (see `converters`), so it is opaque at this level. */
+/** One query clause as built by the callers (the events store, the audit
+ *  storage). `content` shape depends on `type` (see `converters`), so it is
+ *  opaque at this level. */
 type QueryItem = { type: string, content: unknown };
 type GetParams = {
   query: QueryItem[],
@@ -152,7 +153,8 @@ UserDatabase.prototype.init = async function (this: UserDatabaseInstance): Promi
   this.eventQueries.addTerm = this.db.prepare(`INSERT OR IGNORE INTO ${TERMS_TABLE} (term) VALUES (?)`);
 
   // Head events only: a history version is a row of its own (headId set), never
-  // addressed by its own id (same as the PostgreSQL engine's `head_id IS NULL`).
+  // addressed by its own id (same as the PostgreSQL events store's
+  // `head_id IS NULL`; its audit engine does not filter).
   this.eventQueries.getById = this.db.prepare('SELECT * FROM events WHERE eventid = ? AND headId IS NULL');
   this.eventQueries.getDeletedSince = this.db.prepare('SELECT * from events WHERE headId IS NULL AND deleted > ? ORDER BY deleted DESC, rowid DESC');
   this.eventQueries.getHistory = this.db.prepare('SELECT * from events WHERE headId = ? ORDER BY modified ASC');
@@ -400,7 +402,8 @@ function newestBound (db: SqliteDb, params: GetParams, budget: number): number |
  * rows between them. Rows are inserted in time order in an audit log, so the
  * walk would read about `reach` rows; it is taken over `budget` (twice that)
  * rows of the `time` index when that is not above half the candidates the
- * rowid set would read (`page / reach` is the density the probe saw), with
+ * rowid set would read (`page / reach` is the density the probe saw) or not
+ * above the probe cap, with
  * the rowid set as fallback when it does not fill the page. A file whose
  * rowids do not follow time (a restore, an import) only makes the estimate
  * wrong: the walk falls short and the rowid set answers. Ascending, a row
@@ -496,7 +499,7 @@ UserDatabase.prototype.getEventDeletionsStreamed = function (this: UserDatabaseI
   if (options?.sortAscending !== true && options?.limit == null && options?.skip == null) {
     return readableEventsStreamForIterator(this.eventQueries.getDeletedSince.iterate(deletedSince));
   }
-  // Same bound (strict), order, limit and skip as the PostgreSQL engine; head
+  // Same bound (strict), order, limit and skip as the PostgreSQL events store; head
   // events only (history versions are never deletion records). Equal deletion
   // times are ordered by rowid (the PostgreSQL engine: by id), which the index
   // on `deleted` holds after the key: stable pages, no sort.
@@ -661,8 +664,8 @@ function insertRowIfAbsent (udb: UserDatabaseInstance, row: EventRow, streamIds:
 }
 
 /**
- * Use only in tests or migration
- * Not safe within a multi-process environement
+ * Use only in tests or migration: not safe within a multi-process
+ * environment (no retry on SQLITE_BUSY).
  */
 UserDatabase.prototype.createEventSync = function (this: UserDatabaseInstance, event: DomainEvent): void {
   const dbEvent = eventsSchema.toDB(event);
@@ -692,9 +695,9 @@ UserDatabase.prototype.updateEvent = async function (this: UserDatabaseInstance,
     updated = res.changes === 1;
   });
 
-  // PG's localUserEventsPG.update returns `res.rowCount === 1` (boolean,
-  // never throws on 0 rows). Match that semantics so cleanup paths that
-  // chain update-after-delete don't get spurious "Event not found" 500s.
+  // No row changed gives null, never a throw: the PostgreSQL events store's
+  // `update` likewise answers false on 0 rows, so cleanup paths that chain
+  // update-after-delete don't get spurious "Event not found" 500s.
   if (!updated) return null;
   return eventsSchema.fromDB(dbEvent);
 };
@@ -819,32 +822,22 @@ UserDatabase.prototype.deleteEventHistory = async function (this: UserDatabaseIn
   });
 };
 
-UserDatabase.prototype.deleteEvents = async function (this: UserDatabaseInstance, params: GetParams): Promise<{ changes: number } | null> {
+/**
+ * One statement, so all or nothing, a stream query included: its condition
+ * reads the full-text index through `rowid IN (SELECT rowid FROM events_fts
+ * WHERE streamIds MATCH ?)`, a set SQLite builds before deleting (the delete
+ * trigger then updates `events_fts`).
+ * @returns how many rows went, `{ changes }`, on every path (as on PostgreSQL)
+ */
+UserDatabase.prototype.deleteEvents = async function (this: UserDatabaseInstance, params: GetParams): Promise<{ changes: number }> {
   const query = prepareEventsDeleteQuery(params);
-  if (query.usesFullText) {
-    this.logger.debug(`DELETE events one by one as the query reads the full-text index: ${query.sql}`);
-    // HACK: SQLite does not know how to delete with "MATCH" statement,
-    //       so we're getting events that match and deleting them one by one
-    const selected = prepareEventsGetQuery(this.db, params);
-    const selectEventsToBeDeleted = selected.bounded?.fallback ?? selected;
-
-    for (const event of this.db.prepare(selectEventsToBeDeleted.sql).iterate(...selectEventsToBeDeleted.params) as Iterable<{ eventid: string }>) {
-      this.logger.debug(`  > DELETE event: ${event.eventid}`);
-      await concurrentSafeWrite.execute(() => {
-        this.eventQueries.deleteById.run(event.eventid);
-      });
-    }
-    await rebuildTerms(this);
-    return null;
-  }
-  // else
-  let res: { changes: number } | null = null;
+  let changes = 0;
   this.logger.debug(`DELETE events: ${query.sql}`);
   await concurrentSafeWrite.execute(() => {
-    res = this.db.prepare(query.sql).run(...query.params);
+    changes = this.db.prepare(query.sql).run(...query.params).changes;
   });
-  if ((res as { changes: number } | null)?.changes) await rebuildTerms(this);
-  return res;
+  if (changes > 0) await rebuildTerms(this);
+  return { changes };
 };
 
 // -- Retention: removal of an oldest prefix (audit trails) --
@@ -997,12 +990,18 @@ UserDatabase.prototype.exportAllEventsStreamed = async function * (this: UserDat
 };
 
 /**
- * Import raw event rows into the database. A row whose id is already there
- * makes the import throw (the restore of the account then fails and is
- * cleaned up).
+ * Import raw event rows into the database, in one write transaction. A row
+ * whose id is already there (or repeated) makes the import throw with nothing
+ * written: a restore targets an empty account (the restore of the account
+ * then fails and is cleaned up).
  */
 UserDatabase.prototype.importAllEvents = async function (this: UserDatabaseInstance, events: EventRow[]): Promise<void> {
-  await importRows(this, events, false);
+  if (events.length === 0) return;
+  await concurrentSafeWrite.execute(() => {
+    this.db.transaction(() => {
+      for (const event of events) insertRow(this, event, event.streamIds);
+    }).immediate();
+  });
 };
 
 /**
@@ -1133,7 +1132,8 @@ function escapeLike (text: string): string {
 /**
  * Translate a normalized content/clientData condition to SQL.
  * Matching is strict on JSON types (semantics defined by the reference
- * matcher in storages/shared/contentQueryConditions.ts): `json_type()`
+ * matcher `matchesConditions`, in utils `eventMatchQuery`, re-exported by
+ * storages/shared/contentQueryConditions.ts): `json_type()`
  * guards keep JSON `true` from matching `1` (json_extract maps both to 1)
  * and keep array/object values out of scalar comparisons. The JSON path and
  * every value are bound parameters.

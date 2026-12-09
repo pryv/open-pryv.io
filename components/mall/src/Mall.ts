@@ -19,16 +19,16 @@ const { getLogger } = require('@pryv/boiler');
 const { LOCAL_USAGE_METHODS } = require('business/src/limits/accountLimits.ts') as typeof import('business/src/limits/accountLimits.ts');
 const eventsUtils = require('./helpers/eventsUtils.ts');
 
+type IntegrityModule = { events: { compute (e: unknown): { integrity: string } } };
+
 /**
  * Storage for streams and events.
  * Under the hood, manages the different data stores (built-in and custom),
  * dispatching data requests for each one.
  *
- * Canonical contract: `Mall` in ./types.ts — import that type, not a local
+ * Canonical contract: `Mall` in ./types.ts; import that type, not a local
  * `MallLike` view.
  */
-type IntegrityModule = { events: { compute (e: unknown): { integrity: string } } };
-
 class Mall implements MallContract {
   storesById: Map<string, DataStore> = new Map();
   storeDescriptionsByStore: Map<DataStore, StoreDescription> = new Map();
@@ -114,8 +114,8 @@ class Mall implements MallContract {
   }
 
   /**
-   * Return storage informations per store Id.
-  */
+   * Storage information per store id (stores without `getUserStorageInfos` are left out).
+   */
   async getUserStorageInfos (userId: string) {
     const storageInfos: Record<string, unknown> = { };
     for (const [storeId, store] of this.storesById) {

@@ -96,8 +96,9 @@ class MallUserStreams implements MallStreams {
 
   /**
    * Get a single stream from id and optional storeId.
-   * Will not expand children.
-   * @param [storeId]
+   * Will not expand children. Trashed streams included.
+   * @param [storeId] - when given, `streamId` is the in-store id; else the
+   *   store is parsed from `streamId`
    */
   async getOneWithNoChildren (userId: string, streamId: string, storeId?: string | null): Promise<StreamLike | null> {
     if (storeId == null) {
@@ -127,10 +128,13 @@ class MallUserStreams implements MallStreams {
   }
 
   /**
-   * Get the stream that will be set as root for all Stream Structure of this Data Store.
+   * The stream `params.id` with its children (`params.childrenDepth`), or all
+   * root streams of the store when no id (or `*`) is given. A root query on
+   * the local store also lists the account streams and, unless
+   * `params.hideStoreRoots`, the childless root pseudo-streams of the other
+   * stores (managed store excepted). Other stores' streams come back with
+   * their store prefix, under their store root on a root query.
    * @see https://pryv.github.io/reference/#get-streams
-   * @param userId  undefined
-   * @param params  undefined
    */
   async get (userId: string, params: GetParams): Promise<StreamLike[]> {
     // -------- cleanup params --------- //
@@ -173,7 +177,7 @@ class MallUserStreams implements MallStreams {
       res.push(...streams);
 
       // For root queries on local store, also include account store streams
-      // (account is passthrough — its stream IDs are already correct)
+      // (account is passthrough: its stream IDs are already correct)
       if (storeId === storeDataUtils.LocalStoreId) {
         const accountStore = this.streamsStores.get(storeDataUtils.AccountStoreId);
         if (accountStore) {
@@ -238,8 +242,9 @@ class MallUserStreams implements MallStreams {
   }
 
   /**
-   * @param [deletedSince]
-   * @param [storeIds]
+   * Deletion records of streams.
+   * @param [deletedSince] - default: all of them
+   * @param [storeIds] - default: the local store only
    */
   async getDeletions (userId: string, deletedSince?: number | null, storeIds?: string[]): Promise<StreamLike[]> {
     if (deletedSince == null) { deletedSince = Number.MIN_SAFE_INTEGER; }
@@ -323,12 +328,12 @@ class MallUserStreams implements MallStreams {
       throw errorFactory.itemAlreadyExists('stream', { id: streamData.id });
     }
 
-    // 5- Check if a sibbling stream with the same name exists
+    // 5- Check if a sibling stream with the same name exists
     const siblingNames = namesOfChildren(parentAndSiblings, streamData.parentId, []);
     if (siblingNames.includes(streamForStore.name)) {
       throw errorFactory.itemAlreadyExists('stream', { name: streamData.name });
     }
-    // 3 - Insert stream. The pre-checks above are a fast path only: two
+    // 6 - Insert stream. The pre-checks above are a fast path only: two
     // concurrent creates can both pass them and then race on the insert, where
     // the store's unique constraint is the real serialization point. Map that
     // duplicate to the same item-already-exists the pre-checks return, rather
@@ -376,12 +381,12 @@ class MallUserStreams implements MallStreams {
       streamForStore.parentId = parentStoreStreamId;
     }
 
-    // 2- Check if a sibbling stream with the same name exists
+    // 2- Check if a sibling stream with the same name exists
     const siblingNames = await this.getNamesOfChildren(userId, streamData.parentId, [streamData.id]);
     if (siblingNames.includes(streamForStore.name)) {
       throw errorFactory.itemAlreadyExists('stream', { name: streamData.name });
     }
-    // 3 - Insert stream
+    // 3 - Update stream
     const streamsStore = this.streamsStores.get(storeId)!;
     const res = await streamsStore.update(userId, streamForStore);
     fillMissingTrackingProperties([res]);
@@ -402,7 +407,6 @@ class MallUserStreams implements MallStreams {
   /**
    * Used by tests
    * Might be replaced by standard delete.
-   * @param userId  undefined
    */
   async deleteAll (userId: string, storeId: string): Promise<void> {
     const streamsStore = this.streamsStores.get(storeId)!;
@@ -412,7 +416,8 @@ class MallUserStreams implements MallStreams {
   // -------------------- utils ------------------- //
   /**
    * @private
-   * get name of children stream
+   * Names of the children of `streamId` (the root streams of a root query when null),
+   * trashed ones included, minus `exludedIds`.
    */
   async getNamesOfChildren (userId: string, streamId: string | null | undefined, exludedIds: string[]): Promise<Array<string | undefined>> {
     const streams = await this.get(userId, {

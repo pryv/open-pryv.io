@@ -38,11 +38,16 @@ export interface UserBackupReader {
   readEvents (): AsyncIterable<StoredEvent>;
   /** Raw audit rows as exported by UserAuditDatabase.exportAllEvents. */
   readAudit (): AsyncIterable<AuditExportRow>;
-  /** HF series rows — engine/CSV-derived, opaque at this level. */
+  /** HF series measurements as the series engine exported them: opaque at this level. */
   readSeries (): AsyncIterable<unknown>;
   /** `eventId` is null for a file no event of the backup references (not to be restored). */
   readAttachments (): AsyncIterable<{ eventId: string | null, fileId: string, stream: Readable }>;
-  /** Resolves to null when the archive has no account data file. */
+  /**
+   * Resolves to null when the archive has no account data file. As written:
+   * store key-values of a backup of an earlier release may be JSON text
+   * (no `storeKeyValuesFormat`); `storeKeyValuesAsValues` with the manifest's
+   * `config.engine` gives the form `_importAll` takes.
+   */
   readAccountData (): Promise<UserAccountStorageExport | null>;
   /** The account's external ids; nothing for a backup written without them. */
   readExternalIds (): AsyncIterable<unknown>;
@@ -102,7 +107,7 @@ const BackupReader: BackupReader = {
   readPlatformData (): AsyncIterable<PlatformBackupEntry> { throw new Error('Not implemented'); },
 
   /**
-   * Default implementation yields nothing — sources without register
+   * Default implementation yields nothing: sources without register
    * data (open-pryv.io v1.9, v2→v2 backups) inherit this no-op.
    */
   readServerMappings (): AsyncIterable<{ username: string, server: string }> {
@@ -137,7 +142,7 @@ function validateBackupReader (instance: unknown): BackupReader {
 }
 
 // ---------------------------------------------------------------------------
-// UserBackupReader prototype object — returned by BackupReader.openUser()
+// UserBackupReader prototype object, returned by BackupReader.openUser()
 // ---------------------------------------------------------------------------
 
 const UserBackupReader: UserBackupReader = {

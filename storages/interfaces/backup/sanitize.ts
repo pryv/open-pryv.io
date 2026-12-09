@@ -9,44 +9,45 @@
  * Sanitize exported documents by stripping engine-specific internal fields
  * and normalizing identifiers to a canonical engine-agnostic format.
  *
- * MongoDB exportAll() returns raw docs with `_id`, `userId`, `__v`, `streamId`, `profileId`.
- * PostgreSQL exportAll() returns clean data with `id`.
- * SQLite exportAll() returns raw rows.
+ * The PostgreSQL and SQLite `exportAll()` return items keyed by `id`; raw
+ * PostgreSQL audit rows (exported as stored) carry the `user_id` column. The
+ * other fields handled here (`_id`, `__v`, `userId`, `streamId` / `profileId`
+ * as the id) are the document shape of the former MongoDB engine.
  *
- * This module normalizes all engine outputs so the backup format is
- * engine-agnostic. Each engine's `importAll` is responsible for
- * converting back to its own format.
+ * Applied by the backup orchestrator to the streams, accesses, profile,
+ * webhooks, events, audit rows and managed-store data it writes, so the
+ * backup format is engine-agnostic. Each engine's `importAll` is responsible
+ * for converting back to its own format.
  */
 
-// Type-only import to mark this as a TS module (not a script). Erased at
-// strip-time by Node 24 and not emitted as ESM, so `module.exports` below
-// keeps working as CJS at runtime.
 /**
  * Fields that are engine-internal and must be stripped from backup output.
  * These are storage-layer artifacts, not part of the application model.
  */
 const INTERNAL_FIELDS: string[] = [
-  '_id', // MongoDB ObjectId
-  '__v', // MongoDB version key
-  'userId', // MongoDB user scoping field
-  'user_id' // PostgreSQL/SQLite user scoping field
+  '_id', // former MongoDB engine: ObjectId
+  '__v', // former MongoDB engine: version key
+  'userId', // former MongoDB engine: user scoping field
+  'user_id' // user scoping column of the SQL engines (e.g. raw PostgreSQL audit rows)
 ];
 
 /**
  * Engine-specific identifier fields that must be renamed to the canonical `id`.
- * MongoDB uses `streamId` for streams and `profileId` for profile entries,
- * but the engine-agnostic backup format uses `id` for all entity types.
+ * The former MongoDB engine used `streamId` for streams and `profileId` for
+ * profile entries; the engine-agnostic backup format uses `id` for all
+ * entity types.
  */
 const ID_RENAMES: Record<string, string> = { streamId: 'id', profileId: 'id' };
 
 /**
  * Strip internal fields and normalize identifiers.
- * Returns a new object — does not mutate the original.
+ * Returns a new object (the original is not mutated); null / undefined are
+ * returned as given.
  *
  * Rules:
  * 1. Engine-specific ID fields (`streamId`, `profileId`) are renamed to `id`.
  * 2. If the document has `_id` but no `id` and no engine-specific ID field,
- *    `_id` is promoted to `id` (events, accesses in MongoDB).
+ *    `_id` is promoted to `id` (events, accesses of the former MongoDB engine).
  * 3. Internal fields (`_id`, `__v`, `userId`, `user_id`) are stripped.
  */
 function sanitize (doc: Record<string, unknown> | null | undefined): Record<string, unknown> | null | undefined {

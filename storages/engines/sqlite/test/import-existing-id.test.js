@@ -49,6 +49,18 @@ describe('[SQIM] userSQLite importAllEvents onto an id already stored', () => {
     assert.strictEqual(rows[0].description, 'stored');
   });
 
+  it('[SQIM3] the events import is one transaction: a conflict leaves nothing of the batch', async () => {
+    const userDb = await openWith({ userEvents: true });
+    const [stored] = userDb.exportAllEvents();
+    await assert.rejects(
+      () => userDb.importAllEvents([
+        Object.assign({}, stored, { eventid: 'sqim-before', description: 'new' }),
+        Object.assign({}, stored, { description: 'imported' })
+      ]),
+      /UNIQUE/);
+    assert.deepStrictEqual(userDb.exportAllEvents().map((r) => r.eventid), [stored.eventid]);
+  });
+
   it('[SQIM2] the audit import skips an id already stored and imports the others', async () => {
     const userDb = await openWith({});
     const [stored] = userDb.exportAllEvents();

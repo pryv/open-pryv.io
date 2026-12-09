@@ -11,6 +11,7 @@ const require = createRequire(import.meta.url);
 const timestamp = require('unix-timestamp');
 const { _internals } = require('./_internals.ts');
 const encryption = require('utils').encryption;
+const { STORE_KEY_VALUES_FORMAT } = require('../../../interfaces/baseStorage/UserAccountStorage.ts');
 
 /** Same-instant writes of one account field placed after each other, at most. */
 const MAX_SAME_TIME_RETRIES = 10;
@@ -22,6 +23,7 @@ interface PgQueryResult {
 interface PgDb {
   ensureConnect: () => Promise<void>;
   query: (sql: string, params?: unknown[]) => Promise<PgQueryResult>;
+  withTransaction: <T>(fn: (client: { query: (sql: string, params?: unknown[]) => Promise<PgQueryResult> }) => Promise<T>) => Promise<T>;
 }
 
 interface PasswordExport { time: number; hash: string; createdBy: string }
@@ -33,6 +35,7 @@ interface ImportData {
   accountFields?: Array<{ field: string; value: unknown; time: number; createdBy?: string; created_by?: string }>;
 }
 interface UserExport {
+  storeKeyValuesFormat: number;
   passwords: PasswordExport[];
   storeKeyValues: StoreKVExport[];
   accountFields: AccountFieldExport[];
@@ -138,8 +141,9 @@ const userAccountStorage = (_internals.createUserAccountStorage as (impl: unknow
 
   async setAccountField (userId: string, field: string, value: unknown, createdBy: string, time?: number): Promise<{ field: string; value: unknown; time: number; createdBy: string }> {
     let t = time || timestamp.now();
-    // Versions are keyed by their time (milliseconds): a write landing on the
-    // same instant as another version of the field goes just after it.
+    // Versions are keyed by their time (seconds, to the millisecond): a write
+    // landing on the same instant as another version of the field goes one
+    // millisecond after it.
     for (let attempt = 0; ; attempt++) {
       try {
         await db.query(
@@ -192,6 +196,7 @@ const userAccountStorage = (_internals.createUserAccountStorage as (impl: unknow
       [userId]
     );
     return {
+      storeKeyValuesFormat: STORE_KEY_VALUES_FORMAT,
       passwords: passwords.rows.map((r: Record<string, unknown>) => ({
         time: r.time as number,
         hash: r.hash as string,
@@ -211,31 +216,36 @@ const userAccountStorage = (_internals.createUserAccountStorage as (impl: unknow
     };
   },
 
+  /**
+   * A restore, in one transaction. It targets an empty account: an entry
+   * already stored (password or field version at the same time, a key of a
+   * store) refuses the whole import, nothing written (as on SQLite).
+   */
   async _importAll (userId: string, data: ImportData): Promise<void> {
-    if (data.passwords) {
-      for (const p of data.passwords) {
-        await db.query(
-          'INSERT INTO passwords (user_id, time, hash, created_by) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING',
+    await db.withTransaction(async (client) => {
+      for (const p of data.passwords ?? []) {
+        await client.query(
+          'INSERT INTO passwords (user_id, time, hash, created_by) VALUES ($1, $2, $3, $4)',
           [userId, p.time, p.hash, p.createdBy || p.created_by]
         );
       }
-    }
-    if (data.storeKeyValues) {
-      for (const kv of data.storeKeyValues) {
-        await db.query(
-          'INSERT INTO store_key_values (user_id, store_id, key, value) VALUES ($1, $2, $3, $4) ON CONFLICT (user_id, store_id, key) DO UPDATE SET value = $4',
+      // Store key-values: each value as itself (`storeKeyValuesAsValues` turns
+      // an earlier SQLite export's JSON text into values first). A null value
+      // is no entry, as with `set`.
+      for (const kv of data.storeKeyValues ?? []) {
+        if (kv.value == null) continue;
+        await client.query(
+          'INSERT INTO store_key_values (user_id, store_id, key, value) VALUES ($1, $2, $3, $4)',
           [userId, kv.storeId || kv.store_id, kv.key, JSON.stringify(kv.value)]
         );
       }
-    }
-    if (data.accountFields) {
-      for (const af of data.accountFields) {
-        await db.query(
-          'INSERT INTO account_fields (user_id, field, value, time, created_by) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING',
+      for (const af of data.accountFields ?? []) {
+        await client.query(
+          'INSERT INTO account_fields (user_id, field, value, time, created_by) VALUES ($1, $2, $3, $4, $5)',
           [userId, af.field, JSON.stringify(af.value), af.time, af.createdBy || af.created_by]
         );
       }
-    }
+    });
   },
 
   async _clearAll (userId: string): Promise<void> {

@@ -20,7 +20,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { buildArgs, bootWarnings, raftTlsProblem } = require('../src/rqliteProcess.ts');
+const { buildArgs, bootWarnings, raftTlsProblem, raftStartMode, joinAddressesFrom, hasRaftState, start } = require('../src/rqliteProcess.ts');
 const { readAuthConfig, basicAuthHeader, authFilePath, writeAuthFile, removeAuthFile, cleartextCredentialsWarning } = require('../src/auth.ts');
 
 describe('[RQARGS] rqliteProcess.buildArgs', () => {
@@ -416,6 +416,69 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
         assert.equal(removeAuthFile(file), false, 'absent');
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('voting core with an empty data dir: join, never a cluster of its own', () => {
+    const multi = { dnsDomain: 'mc.example.com', discoveryEnabled: true };
+
+    it('[RQJN1] the start mode: only the first core allowed to bootstrap, a non-voter or a node holding Raft state gets the discovery flags', () => {
+      assert.equal(raftStartMode({ hasRaftState: false }), 'standalone');
+      assert.equal(raftStartMode({ dnsDomain: 'mc.example.com', hasRaftState: false }), 'standalone');
+      assert.equal(raftStartMode({ ...multi, hasRaftState: false }), 'join');
+      assert.equal(raftStartMode({ ...multi, hasRaftState: false, bootstrapCluster: false }), 'join');
+      assert.equal(raftStartMode({ ...multi, hasRaftState: false, bootstrapCluster: true }), 'discovery');
+      assert.equal(raftStartMode({ ...multi, hasRaftState: true }), 'discovery');
+      assert.equal(raftStartMode({ ...multi, hasRaftState: false, nonVoter: true }), 'discovery');
+    });
+
+    it('[RQJN2] a joining core gets -join to the other cores and neither discovery nor -bootstrap-expect', () => {
+      const args = buildArgs({ ...baseOpts, ...multi, coreIp: '10.0.0.5', joinAddresses: ['10.0.0.6:4002', '10.0.0.7:4002'] });
+      assert.equal(args[args.indexOf('-join') + 1], '10.0.0.6:4002,10.0.0.7:4002');
+      assert(!args.includes('-disco-mode'), args.join(' '));
+      assert(!args.includes('-bootstrap-expect'), args.join(' '));
+      assert.equal(args[args.length - 1], '/var/pryv/rqlite-data');
+      assert.throws(() => buildArgs({ ...baseOpts, ...multi, joinAddresses: [] }), /no other core to join/);
+    });
+
+    it('[RQJN3] the join addresses are the other cores of lsc.<domain>, on the Raft port', () => {
+      assert.deepEqual(joinAddressesFrom(['10.0.0.5', '10.0.0.6', '10.0.0.6', '10.0.0.7'], '10.0.0.5', 4002), ['10.0.0.6:4002', '10.0.0.7:4002']);
+      assert.deepEqual(joinAddressesFrom(['10.0.0.5'], '10.0.0.5', 4002), []);
+      assert.deepEqual(joinAddressesFrom(['fd00::1'], null, 4102), ['[fd00::1]:4102']);
+    });
+
+    it('[RQJN4] start() refuses a voting core with an empty data dir and no other core to join, before rqlited is spawned, and says how to bootstrap the first core', async () => {
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rqjn-'));
+      const opts = {
+        ...baseOpts,
+        ...multi,
+        dataDir,
+        coreIp: '10.0.0.5',
+        binPath: path.join(dataDir, 'no-rqlited'),
+        tls: { caFile: '/tls/ca.crt', certFile: '/tls/node.crt', keyFile: '/tls/node.key' },
+        bootstrapCluster: false,
+        log () {},
+        warn () {}
+      };
+      try {
+        await assert.rejects(start({ ...opts, resolveLsc: async () => ['10.0.0.5'] }),
+          (err) => /lists no other core/.test(err.message) && /bootstrapCluster: true/.test(err.message));
+        await assert.rejects(start({ ...opts, resolveLsc: async () => { throw new Error('ENOTFOUND'); } }),
+          (err) => /could not be resolved \(ENOTFOUND\)/.test(err.message) && /bootstrapCluster: true/.test(err.message));
+      } finally {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
+    });
+
+    it('[RQJN5] a data dir holding Raft state (raft.db) counts as a restart', () => {
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rqjn-'));
+      try {
+        assert.equal(hasRaftState(dataDir), false);
+        fs.writeFileSync(path.join(dataDir, 'raft.db'), '');
+        assert.equal(hasRaftState(dataDir), true);
+      } finally {
+        fs.rmSync(dataDir, { recursive: true, force: true });
       }
     });
   });

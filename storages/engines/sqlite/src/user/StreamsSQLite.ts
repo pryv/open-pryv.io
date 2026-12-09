@@ -9,12 +9,15 @@ import { createRequire } from 'node:module';
 import type { Callback, UserOrId, Query, UpdateData, FindOptions } from 'storages/interfaces/_shared/types.ts';
 import type { StoredStream } from 'storages/interfaces/_shared/domain.ts';
 import type { DbRow } from './BaseStorageSQLite.ts';
+import type { SqliteDb } from '../types.ts';
 
 const require = createRequire(import.meta.url);
 
 /** Storage item for this collection: the canonical stored shape plus the
- *  materialized-path field (`path`, stripped on read) and the legacy
- *  `singleActivity` flag this engine still round-trips. */
+ *  legacy `singleActivity` flag this engine still round-trips. `path` (the
+ *  ancestor ids an earlier release kept in each row and never kept up to date
+ *  on a move) is no longer stored: dropped on insert, removed from the rows
+ *  of a database at its first use (`onUserDbReady`), stripped on read. */
 type StreamItem = StoredStream & { path?: string; singleActivity?: boolean };
 type Options = FindOptions;
 type Update = UpdateData;
@@ -23,6 +26,7 @@ const { BaseStorageSQLite } = require('./BaseStorageSQLite.ts') as typeof import
 const timestamp = require('unix-timestamp');
 const { treeUtils } = require('utils');
 const { _internals } = require('../_internals.ts');
+const concurrentSafeWrite = require('../concurrentSafeWrite.ts');
 
 class StreamsSQLite extends BaseStorageSQLite<StreamItem> {
   constructor () {
@@ -80,13 +84,21 @@ class StreamsSQLite extends BaseStorageSQLite<StreamItem> {
       writeOver?.();
       callback(err, res);
     };
-    if (!stream.path) {
-      this._computePath(userId, stream)
-        .then(() => super.insertOne(userOrUserId, stream, cb))
-        .catch(cb);
-      return;
-    }
-    super.insertOne(userOrUserId, stream, cb);
+    super.insertOne(userOrUserId, withoutPath(stream), cb);
+  }
+
+  /**
+   * The `path` an earlier release kept in each row's data, removed once per
+   * opened database, before its first use (a restart runs it once more,
+   * finding nothing).
+   */
+  protected async onUserDbReady (udb: { db: SqliteDb, readyTables?: Set<string> }): Promise<void> {
+    const table = this.tableName as string;
+    if (udb.readyTables?.has(table)) return;
+    await concurrentSafeWrite.execute(() => {
+      udb.db.prepare(`UPDATE ${table} SET data = json_remove(data, '$.path') WHERE json_type(data, '$.path') IS NOT NULL`).run();
+    });
+    udb.readyTables?.add(table);
   }
 
   updateOne (userOrUserId: UserOrId, query: Query, updatedData: Update & { parentId?: unknown }, callback: Callback<StreamItem | null>): void {
@@ -102,24 +114,6 @@ class StreamsSQLite extends BaseStorageSQLite<StreamItem> {
       callback(err, res);
     };
     super.updateOne(userOrUserId, query, updatedData, cb);
-  }
-
-  async _computePath (userId: string, stream: StreamItem): Promise<void> {
-    if (stream.parentId) {
-      const udb = await this.openUserDb(userId);
-      await udb.ensureTable(this.tableName, { withDeleted: this.hasDeletedCol, withHeadId: this.hasHeadIdCol });
-      const row = udb.db.prepare<DbRow>(
-        `SELECT * FROM ${this.tableName} WHERE id = ?`
-      ).get(stream.parentId);
-      let parentPath = '';
-      if (row && row.data) {
-        const parsed = JSON.parse(row.data);
-        parentPath = parsed.path || '';
-      }
-      stream.path = parentPath + stream.id + '/';
-    } else {
-      stream.path = stream.id + '/';
-    }
   }
 
   delete (userOrUserId: UserOrId, query: Query, callback: Callback<{ modifiedCount: number }>): void {
@@ -147,23 +141,20 @@ class StreamsSQLite extends BaseStorageSQLite<StreamItem> {
   }
 
   insertMany (userOrUserId: UserOrId, items: StreamItem[], callback: Callback<void>): void {
-    let flat: StreamItem[] = treeUtils.flattenTree(items);
-    const pathMap: Record<string, string> = {};
-    flat = flat.map((s: StreamItem) => {
-      const copy = Object.assign({}, s);
+    const flat: StreamItem[] = treeUtils.flattenTree(items).map((s: StreamItem) => {
+      const copy = withoutPath(s);
       if (copy.deleted) delete copy.parentId;
-      if (!copy.path) {
-        if (copy.parentId && pathMap[copy.parentId]) {
-          copy.path = pathMap[copy.parentId] + copy.id + '/';
-        } else {
-          copy.path = copy.id + '/';
-        }
-      }
-      pathMap[copy.id] = copy.path;
       return copy;
     });
     super.insertMany(userOrUserId, flat, callback);
   }
+}
+
+/** A copy of `stream` without the `path` an earlier release stored. */
+function withoutPath (stream: StreamItem): StreamItem {
+  const copy = Object.assign({}, stream);
+  delete copy.path;
+  return copy;
 }
 
 export { StreamsSQLite };

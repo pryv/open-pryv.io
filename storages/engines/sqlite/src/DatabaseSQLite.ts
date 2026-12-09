@@ -11,8 +11,8 @@ import type { Logger } from '@pryv/boiler';
 /**
  * Shared SQLite connection backing the cross-user baseStorage collections
  * (sessions, password reset requests). Per-user collections (accesses,
- * webhooks, profile, streams) use the userSQLite per-user file pattern via
- * SqliteStorage / UserDatabase.
+ * webhooks, profile, streams) live in each user's own file, opened by
+ * `UserBaseStorageDb`.
  *
  * The shared file lives at `<sqlite.path>/_shared/baseStorage.sqlite`.
  */

@@ -88,8 +88,7 @@ describe('[PGUC] bench: PostgreSQL refusal of unindexed user rows, concurrent wr
       const streamId = 'pguc-' + cuid.slug();
       const res = await coreRequest.post('/' + username + '/streams').set('Authorization', token).send({ id: streamId, name: 'PGUC ' + i });
       assert.strictEqual(res.status, 201, JSON.stringify(res.body));
-      const path = (await db.query('SELECT path FROM streams WHERE user_id = $1 AND id = $2', [user.attrs.id, streamId])).rows[0]?.path ?? streamId + '/';
-      accounts.push({ username, userId: user.attrs.id, token, streamId, path });
+      accounts.push({ username, userId: user.attrs.id, token, streamId });
     }
   });
 
@@ -200,10 +199,9 @@ describe('[PGUC] bench: PostgreSQL refusal of unindexed user rows, concurrent wr
               `INSERT INTO events (user_id, id, stream_ids, time, type, content, created, created_by, modified, modified_by)
                VALUES ($1, $2, $3::jsonb, $4, 'note/txt', '"x"'::jsonb, $4, 'bench', $4, 'bench')`, [a.userId, id, JSON.stringify([a.streamId]), now]);
             await c.query('DELETE FROM event_streams WHERE user_id = $1 AND event_id = $2', [a.userId, id]);
-            await c.query('SELECT path FROM streams WHERE user_id = $1 AND id = $2', [a.userId, a.streamId]);
             await c.query(
-              'INSERT INTO event_streams (user_id, event_id, stream_id, stream_path) SELECT $1::text, $2::text, $3::text, $4::text ' +
-              'WHERE EXISTS (SELECT 1 FROM events WHERE user_id = $1 AND id = $2 FOR KEY SHARE)', [a.userId, id, a.streamId, a.path]);
+              'INSERT INTO event_streams (user_id, event_id, stream_id) SELECT $1::text, $2::text, $3::text ' +
+              'WHERE EXISTS (SELECT 1 FROM events WHERE user_id = $1 AND id = $2 FOR KEY SHARE)', [a.userId, id, a.streamId]);
           } catch (err) {
             errors[err.code || err.message] = (errors[err.code || err.message] || 0) + 1;
           }

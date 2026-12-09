@@ -10,8 +10,9 @@ import type { EventsQueryState } from '../../../storages/interfaces/_shared/type
 const require = createRequire(import.meta.url);
 
 /**
- * Converters to common query logic for localStores
- * Might by moved tp @pryv/datastore repo
+ * Converters to common query logic for local stores (used by the audit store).
+ * Unlike storages/shared/localStoreEventQueries.ts, used by the engines' local
+ * stores, it does not translate `content` / `clientData` conditions.
  */
 
 const timestamp = require('unix-timestamp');

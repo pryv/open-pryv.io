@@ -18,7 +18,7 @@ const require = createRequire(import.meta.url);
 
 const concurrentSafeWrite = require('../concurrentSafeWrite.ts');
 const { UserBaseStorageDb } = require('../userBaseStorage/UserBaseStorageDb.ts');
-const { splitUpdatePath } = require('../../../../interfaces/_shared/updatePath.ts');
+const { splitUpdatePath, assertKnownUpdateOperators } = require('../../../../interfaces/_shared/updatePath.ts');
 const { assertCompareAndSet } = require('../../../../interfaces/_shared/jsonPath.ts');
 
 type Options = FindOptions;
@@ -32,14 +32,14 @@ type SqliteStoredItem = StoredItemBase & { headId?: SqlParam, deleted?: SqlParam
 
 /** A row read back from a baseStorage table. */
 type DbRow = { id: string, head_id?: number | string | null, deleted?: number | null, data?: string, cnt?: number, [k: string]: unknown };
-/** The per-user handle returned by `userDb()` — only `.db` is touched downstream. */
+/** The per-user handle returned by `userDb()`: only `.db` is touched downstream. */
 type UserDb = { db: SqliteDb, userId?: string | null, readyTables?: Set<string> };
 /** A user's database file as `openUserDb` gives it (UserBaseStorageDb). */
 type UserFileDb = UserDb & { ensureTable: (name: string | null, opts: { withDeleted: boolean, withHeadId: boolean }) => Promise<void> };
 
 /**
- * Columns stored as proper SQL columns (vs packed into `data` JSON).
- * Mirrors PG indexable columns so query semantics line up.
+ * Columns stored as proper SQL columns (vs packed into `data` JSON): the ones
+ * the implicit filters use, SQL columns in the PostgreSQL engine too.
  */
 const COL_SET = new Set(['id', 'headId', 'deleted']);
 
@@ -99,7 +99,7 @@ function decorateSQLiteDuplicateError (err: unknown): void {
  * come in `_<method>Sync(udb, …)` variants that take an already-acquired `udb`
  * and run synchronously. A subclass composing several statements atomically
  * acquires `udb` once (via `_userDbAndWrite`) and runs the `_<method>Sync` calls
- * inside a single `udb.db.transaction(() => …)()` so no other connection can
+ * inside a single `udb.db.transaction(() => …).immediate()` so no other connection can
  * observe an intermediate row (better-sqlite3 transactions cannot span awaits,
  * hence the fully-synchronous cores).
  */
@@ -287,9 +287,10 @@ class BaseStorageSQLite<TItem extends SqliteStoredItem = SqliteStoredItem> imple
   // ---- CRUD ----
 
   /**
-   * Drop fields named in `options.projection` (any falsy value = exclude).
+   * Drop fields named in `options.projection` (any falsy value = exclude;
+   * truthy entries are ignored, there is no inclusion projection here).
    * Mirrors PG's `applyExclusions` for the `{ calls: 0, deleted: 0 }`
-   * pattern api-server uses to strip internal counters from accesses
+   * pattern api-server and cmc use to strip internal counters from accesses
    * before exposing them in the API response.
    */
   private applyProjection (items: Array<TItem | null>, options: Options): Array<TItem | null> {
@@ -446,6 +447,14 @@ class BaseStorageSQLite<TItem extends SqliteStoredItem = SqliteStoredItem> imple
         setArgs.push(`${jsonPathSql(s.path)}, json(?)`);
         setParams.push(JSON.stringify(s.value));
       }
+      // A top-level field that is absent or null counts as an empty object
+      // (as a NULL column does on PostgreSQL): a 2-segment set starts it.
+      let base = 'data';
+      const tops = new Set(sets.filter((s) => s.path.length === 2).map((s) => s.path[0]));
+      for (const top of tops) {
+        const p = jsonPathSql([top]);
+        base = `(CASE WHEN json_type(${base}, ${p}) = 'object' THEN ${base} ELSE json_set(${base}, ${p}, json('{}')) END)`;
+      }
       const { sql: where, params: whereParams } = this.buildWhere(query || {}, this.getUserIdFromUserOrUserId(userOrUserId));
       const conds: string[] = [where || 'WHERE 1'];
       const guardParams: SqlParam[] = [];
@@ -462,11 +471,15 @@ class BaseStorageSQLite<TItem extends SqliteStoredItem = SqliteStoredItem> imple
         }
       }
       // Same contract as the PostgreSQL engine: a set's parent must already be
-      // an object, so `true` always means written.
+      // an object (or, for a top-level field, be absent or null), so `true`
+      // always means written.
       for (const s of sets) {
-        conds.push(`json_type(data, ${jsonPathSql(s.path.slice(0, -1))}) = 'object'`);
+        const parent = jsonPathSql(s.path.slice(0, -1));
+        conds.push(s.path.length === 2
+          ? `COALESCE(json_type(data, ${parent}), 'null') IN ('object', 'null')`
+          : `json_type(data, ${parent}) = 'object'`);
       }
-      sql = `UPDATE ${this.tableName} SET data = json_set(data, ${setArgs.join(', ')}) ${conds.join(' AND ')}`;
+      sql = `UPDATE ${this.tableName} SET data = json_set(${base}, ${setArgs.join(', ')}) ${conds.join(' AND ')}`;
       params = [...setParams, ...whereParams, ...guardParams];
     } catch (err) {
       return callback(err as Error);
@@ -572,28 +585,40 @@ class BaseStorageSQLite<TItem extends SqliteStoredItem = SqliteStoredItem> imple
     });
   }
 
+  /**
+   * A restore (and the test fixtures' `insertMany`): every item in one write
+   * transaction. A restore targets an empty account, so an id already stored
+   * (or repeated in `items`) refuses the whole batch, nothing written, with
+   * the duplicate error shape `insertOne` gives (as on PostgreSQL).
+   */
   importAll (userOrUserId: UserOrId, items: Array<Partial<TItem>>, callback: Callback<void>): void {
     if (!items || items.length === 0) return callback(null);
-    this._userDbAndWrite(userOrUserId, callback, (udb) => {
-      const cols: string[] = ['id'];
-      const placeholders: string[] = ['?'];
-      if (this.hasHeadIdCol) { cols.push('head_id'); placeholders.push('?'); }
-      if (this.hasDeletedCol) { cols.push('deleted'); placeholders.push('?'); }
-      cols.push('data'); placeholders.push('?');
-      const stmt = udb.db.prepare(`INSERT OR IGNORE INTO ${this.tableName} (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`);
-      const tx = udb.db.transaction((arr: Array<Partial<TItem>>) => {
-        for (const it of arr) {
-          const row = this.itemToRow(this.applyDefaults(it), udb.userId);
-          const vals: SqlParam[] = [row.id];
-          if (this.hasHeadIdCol) vals.push(row.head_id);
-          if (this.hasDeletedCol) vals.push(row.deleted);
-          vals.push(row.data);
-          stmt.run(...vals);
-        }
-      });
-      tx(items);
-      return null;
+    const duplicateAwareCallback: Callback<void> = (err, result) => {
+      if (err != null) decorateSQLiteDuplicateError(err);
+      callback(err, result);
+    };
+    this._userDbAndWrite(userOrUserId, duplicateAwareCallback, (udb) => {
+      udb.db.transaction(() => this._importAllSync(udb, items)).immediate();
+      return undefined;
     });
+  }
+
+  /** Synchronous core of `importAll`, inside the caller's write transaction. */
+  protected _importAllSync (udb: UserDb, items: Array<Partial<TItem>>): void {
+    const cols: string[] = ['id'];
+    const placeholders: string[] = ['?'];
+    if (this.hasHeadIdCol) { cols.push('head_id'); placeholders.push('?'); }
+    if (this.hasDeletedCol) { cols.push('deleted'); placeholders.push('?'); }
+    cols.push('data'); placeholders.push('?');
+    const stmt = udb.db.prepare(`INSERT INTO ${this.tableName} (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`);
+    for (const it of items) {
+      const row = this.itemToRow(this.applyDefaults(it), udb.userId);
+      const vals: SqlParam[] = [row.id];
+      if (this.hasHeadIdCol) vals.push(row.head_id);
+      if (this.hasDeletedCol) vals.push(row.deleted);
+      vals.push(row.data);
+      stmt.run(...vals);
+    }
   }
 
   clearAll (userOrUserId: UserOrId, callback: Callback<number>): void {
@@ -603,6 +628,7 @@ class BaseStorageSQLite<TItem extends SqliteStoredItem = SqliteStoredItem> imple
   // ---- Update merging ----
 
   protected applyUpdateToItem (item: SqliteStoredItem | null, updatedData: UpdateData): SqliteStoredItem {
+    assertKnownUpdateOperators(updatedData);
     const merged: SqliteStoredItem = Object.assign({}, item);
     const $set: Record<string, unknown> = updatedData.$set || {};
     const $unset: Record<string, unknown> = updatedData.$unset || {};
@@ -624,7 +650,7 @@ class BaseStorageSQLite<TItem extends SqliteStoredItem = SqliteStoredItem> imple
     // so a null sub-value never stores a literal null.
     for (const [k, v] of Object.entries($set)) {
       if (v == null || typeof v !== 'object' || Array.isArray(v)) continue;
-      if (COL_SET.has(k)) continue; // indexed col — value is the column value, not a nested map
+      if (COL_SET.has(k)) continue; // indexed col: value is the column value, not a nested map
       const existing = merged[k];
       const base = (existing != null && typeof existing === 'object' && !Array.isArray(existing))
         ? (existing as Record<string, unknown>)
@@ -752,7 +778,7 @@ class BaseStorageSQLite<TItem extends SqliteStoredItem = SqliteStoredItem> imple
     callback(null, []);
   }
 
-  /** `updateIfNeededCallback` only ever receives non-null items — null rows
+  /** `updateIfNeededCallback` only ever receives non-null items: null rows
    *  are skipped before it is invoked (mirrors the PG base). */
   findAndUpdateIfNeeded (userOrUserId: UserOrId, query: Query, options: Options, updateIfNeededCallback: (item: TItem) => UpdateData | null, callback: Callback<{ count: number }>): void {
     this._userDbAndWrite(userOrUserId, callback, (udb) =>

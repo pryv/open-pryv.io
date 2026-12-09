@@ -9,8 +9,9 @@
  * Storage plugin loader.
  *
  * Discovers and loads storage engine plugins from storages/engines/.
- * Each engine has a manifest.json declaring supported storageTypes and a
- * JS entrypoint exporting factory functions (createBaseStorage, createDataStore, etc.).
+ * Each engine has a manifest.json declaring supported storageTypes and an
+ * entrypoint exporting, per storage type, the functions listed in
+ * REQUIRED_EXPORTS (initStorageLayer, getDataStoreModule, createPlatformDB, etc.).
  *
  * Usage:
  *   const pluginLoader = require('storages/pluginLoader.ts');
@@ -68,7 +69,7 @@ const REQUIRED_EXPORTS = {
 const engines: Record<string, EngineEntry> = {};
 
 /**
- * Resolved config: storageType → { engine: string, config: object }
+ * Resolved config: storageType → { engine: string }, for the configured types only
  */
 let resolvedConfig: ResolvedConfig | null = null;
 
@@ -76,7 +77,8 @@ let initialized = false;
 
 /**
  * Discover and register all engine plugins from the engines/ directory.
- * Does NOT instantiate anything — just loads manifests and entrypoints.
+ * Does NOT load any engine code: reads and validates the manifests and checks
+ * that each entrypoint file exists (modules load on first getEngineModule()).
  */
 function discover () {
   if (!fs.existsSync(ENGINES_DIR)) return;
@@ -142,7 +144,8 @@ function checkInterfaceVersions (engineName: string, manifest: EngineManifest,
 
 /**
  * Validate that all discovered engines export the required methods
- * for their declared storageTypes. Called after discover().
+ * for their declared storageTypes (loads every engine's code). Called after
+ * discover().
  */
 function validateEngineExports () {
   for (const [engineName, engine] of Object.entries(engines)) {
@@ -196,22 +199,25 @@ const SHORT_NAMES = {
  * Config format:
  *   storages:
  *     base:
- *       engine: mongodb
+ *       engine: postgresql
  *     platform:
  *       engine: rqlite
  *     series:
- *       engine: influxdb
+ *       engine: postgresql
  *     file:
  *       engine: filesystem
  *     audit:
  *       engine: sqlite
+ *     managed:
+ *       engine: ...   (optional: the base engine when absent)
  *     engines:
- *       mongodb: { host: ..., port: ..., name: ... }
- *       postgresql: { ... }
+ *       postgresql: { host: ..., port: ..., ... }
+ *       sqlite: { path: ... }
  *       ...
  *
+ * A storage type with no configured engine resolves to null (getEngineFor).
  * For testing with a different engine, override the config values
- * (e.g. via helpers-c.js injectTestConfig or a separate config file).
+ * (e.g. via the config's injectTestConfig or a separate config file).
  *
  * @param config - @pryv/boiler config instance
  */
@@ -230,7 +236,7 @@ function resolveConfig (config: ConfigLike): void {
     if (engineName) {
       // Fail fast if the configured engine doesn't declare this storageType
       // in its manifest. Without this check, a misconfigured engine name
-      // (e.g. `storages.platform.engine: filesystem` — that engine only
+      // (e.g. `storages.platform.engine: filesystem`: that engine only
       // implements fileStorage) surfaces much later as a
       // cryptic "PlatformDB implementation missing method: <X>" from the
       // interface validator, with no hint that the root cause is the
@@ -270,7 +276,7 @@ async function init (config: ConfigLike): Promise<void> {
 }
 
 /**
- * Get the resolved engine name for a storageType.
+ * Get the resolved engine name for a storageType (null when none is configured).
  */
 function getEngineFor (storageType: string): string | null {
   if (!resolvedConfig) {

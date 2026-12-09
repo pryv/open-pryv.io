@@ -51,6 +51,8 @@ const _internals = {
   get createUserAccountStorage (): unknown { return registry.createUserAccountStorage; },
   get getLogger (): (name: string) => Logger { return registry.getLogger!; },
   get config (): unknown { return registry.config; },
+  /** The host's user local directory (the file engine's erased-account check). */
+  get userLocalDirectory (): unknown { return registry.userLocalDirectory; },
   /** Set by `initStorageLayer`: the access-token protection of this process. */
   get tokenProtection (): unknown { return registry.tokenProtection; }
 };
