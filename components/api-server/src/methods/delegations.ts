@@ -46,7 +46,8 @@ const { buildMemberSweep } = require('./helpers/cmcMemberSweep.ts');
 const { localFirstFetch } = require('./helpers/localDelivery.ts');
 const { getDeletionNoticesLocal } = require('business/src/auth/deletionNotices.ts');
 const { selfIdentityHost } = require('./helpers/selfIdentityHost.ts');
-const { buildSystemCreateAccountDeps, assertDelegatedUsernameAllowed, assertCreateAccountParams } = require('./helpers/delegationAccounts.ts');
+const { buildSystemCreateAccountDeps, buildUndoCreationDeps, assertDelegatedUsernameAllowed, assertCreateAccountParams } = require('./helpers/delegationAccounts.ts');
+const { accessBaseId } = require('business/src/accesses/refs.ts');
 const { buildSystemInviteDeps, delegationLimits, describeDelegationLimits } = require('./helpers/delegationInvites.ts');
 const { registrationClosedBySetup, REGISTRATION_CLOSED_BY_SETUP } = require('business/src/admin/registrationGate.ts');
 const { setDeletionTeardownStep, trackTeardownDelivery, setDeletionGuard } = require('business/src/auth/deletionTeardown.ts');
@@ -62,8 +63,18 @@ const { adminAccountDelegationRefused } = require('./helpers/adminDelegation.ts'
 // from production builds; `@paralleldrive/cuid2` is the shipped dependency).
 const { createId: createCuid } = require('@paralleldrive/cuid2');
 type MethodContext = BaseMethodContext & {
-  access?: { isPersonal?: () => boolean; clientData?: { delegation?: { kind?: string; relId?: string; delegate?: { username?: string; hostSlug?: string } } } | null } | null;
+  access?: { id?: string; isPersonal?: () => boolean; clientData?: { delegation?: { kind?: string; relId?: string; delegate?: { username?: string; hostSlug?: string } } } | null } | null;
 };
+
+/** The account a creation made, as the delegate's core knows it (see the plugin's `undoCreatedAccount`). */
+type CreatedAccount = { username: string; relId: string; controlApiEndpoint?: string; invitationToken?: string };
+
+/** Attempts of the undo call to another core, and the pause before each retry (ms). */
+const UNDO_PEER_ATTEMPTS = 3;
+const UNDO_PEER_PAUSES_MS: readonly number[] = [1000, 3000];
+const UNDO_PEER_TIMEOUT_MS = 10_000;
+/** Answers to a retried undo call that tell the first one may have done it (the control access is gone with the account). */
+const UNDO_GONE_STATUSES: ReadonlySet<number> = new Set([401, 403, 404, 410]);
 
 const DEFAULT_INVITE_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -422,35 +433,100 @@ export default async function produceDelegationsApiMethods (api: { register (...
   }
 
   /**
-   * Remove an account this core created for `delegateUsername` that the
-   * delegate could not record (its mirror write failed): the account would
-   * otherwise stand with no way in for its delegate. Only on this core, and
-   * only the account whose active anchor carries `relId`, created by that
-   * delegate; erased as a failed creation is rolled back (the invitation token
-   * given back). What the creation already did that cannot be undone stays
-   * done: a proof of the email consumed, a verification mail sent. Answers
-   * whether the account is gone. An account on another core is not removed
-   * (false): no core-to-core call removes an account.
+   * Remove an account a creation by `delegate` made that the delegate could
+   * not record (its mirror write failed): the account would otherwise stand
+   * with no way in for its delegate. The account's core erases it, as a
+   * failed creation is rolled back (the invitation token given back), only
+   * while it is exactly what the creation left (`delegation.handleUndoCreation`,
+   * the same checks on both paths): on this core directly, on another core
+   * through the control access the creation answered (`controlled-side/undo-creation`).
+   * What the creation already did that cannot be undone stays done: a proof
+   * of the email consumed, a verification mail sent. Answers whether the
+   * account is gone; when it is not, it stays with its relationship and a
+   * warning names it.
    */
-  async function undoCreatedAccount (target: { isSelf: boolean }, created: { username: string; relId: string; invitationToken?: string }, delegateUsername: string): Promise<boolean> {
-    if (!target.isSelf) {
-      logger.warn('createAccount: the new account on another core was not recorded by its delegate and stays there', { relId: created.relId });
+  async function undoCreatedAccount (target: { isSelf: boolean; host?: string }, created: CreatedAccount, delegate: { username: string; userId: string }): Promise<boolean> {
+    if (!target.isSelf) return await undoCreatedAccountOnPeer(target, created);
+    try {
+      const userId = await usersRepository.getUserIdForUsername(created.username);
+      if (userId == null) return false;
+      const anchor = await delegation.store.findAnchorByRelId(mall, userId, created.relId);
+      const controlAccessId = (anchor?.content as { controlAccessId?: unknown } | undefined)?.controlAccessId;
+      if (typeof controlAccessId !== 'string') return false;
+      await delegation.handleUndoCreation(await buildUndoCreationDeps(), {
+        bUserId: userId,
+        bUsername: created.username,
+        relId: created.relId,
+        delegate: { username: delegate.username, hostSlug: (await selfIdentity(delegate.username)).hostSlug, userId: delegate.userId },
+        controlAccessId,
+        ...(typeof created.invitationToken === 'string' ? { invitationToken: created.invitationToken } : {}),
+      });
+      return true;
+    } catch (err) {
+      logger.warn('createAccount: a new account its delegate could not record was not removed', {
+        relId: created.relId, controlled: created.username, ...(isDelegationErr(err) ? { refusal: err.id } : { error: err instanceof Error ? err.name : 'unknown' }),
+      });
       return false;
     }
-    const userId = await usersRepository.getUserIdForUsername(created.username);
-    if (userId == null) return false;
-    const anchor = await delegation.store.findAnchorByRelId(mall, userId, created.relId);
-    const content = anchor?.content as { status?: string; origin?: string; delegate?: { username?: string } } | undefined;
-    if (content == null || content.status !== delegation.STATUS.ACTIVE || content.origin !== delegation.constants.ORIGIN.CREATED ||
-        String(content.delegate?.username ?? '').toLowerCase() !== delegateUsername.toLowerCase()) {
+  }
+
+  /**
+   * The undo on another core: the control access of the created account,
+   * which this core holds in memory only (the mirror that would keep it was
+   * not written), calls `controlled-side/undo-creation`. Retried on a
+   * transport failure or a 5xx (a 4xx is final). An answer may be lost after
+   * the account was erased (a retry is then refused, the control access
+   * being gone with it): the account's name free on the platform says it is
+   * gone. Logs neither the endpoint, nor a token, nor the peer's message.
+   */
+  async function undoCreatedAccountOnPeer (target: { host?: string }, created: CreatedAccount): Promise<boolean> {
+    // "Not confirmed removed": an erasure that failed once started on the
+    // other core is completed there later (its record stays).
+    const warn = (status: number | null, reason?: string) => logger.warn('createAccount: the new account on another core was not recorded by its delegate and was not confirmed removed', {
+      relId: created.relId, controlled: created.username, host: target.host ?? null, status, ...(reason != null ? { reason } : {}),
+    });
+    if (typeof created.controlApiEndpoint !== 'string' || created.controlApiEndpoint === '') {
+      warn(null, 'endpoint');
       return false;
     }
-    const sysDeps = await buildSystemCreateAccountDeps();
-    await sysDeps.rollbackAccount(created.username, userId,
-      typeof created.invitationToken === 'string' ? { invitationToken: created.invitationToken } : undefined);
-    const gone = (await usersRepository.getUserIdForUsername(created.username)) == null;
-    if (!gone) logger.warn('createAccount: a new account its delegate could not record was not removed', { relId: created.relId });
-    return gone;
+    let reason: string | undefined;
+    const body: Record<string, unknown> = { relId: created.relId };
+    if (typeof created.invitationToken === 'string') body.invitationToken = created.invitationToken;
+    let lastStatus: number | null = null;
+    for (let attempt = 0; attempt < UNDO_PEER_ATTEMPTS; attempt++) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, UNDO_PEER_PAUSES_MS[attempt - 1] ?? 0));
+      let r: { ok: boolean; status: number; body?: unknown; reason?: string };
+      try {
+        r = await postToPeer({
+          apiEndpoint: created.controlApiEndpoint,
+          path: 'delegations/controlled-side/undo-creation',
+          body,
+          deps: { fetch: peerFetch, timeoutMs: UNDO_PEER_TIMEOUT_MS, logger: getLogger('delegations:outbound') },
+        });
+      } catch (err) {
+        // An endpoint that does not parse: nothing to retry.
+        logger.debug('createAccount: the undo call on another core could not be sent', { relId: created.relId, error: err instanceof Error ? err.name : 'unknown' });
+        reason = 'endpoint';
+        break;
+      }
+      lastStatus = r.status;
+      if (r.ok) {
+        if ((r.body as { undone?: unknown } | null)?.undone === true) return true;
+        break;
+      }
+      if (attempt > 0 && UNDO_GONE_STATUSES.has(r.status)) break;
+      if (!cmc.isRetryableFailure(r)) break;
+    }
+    // Whatever the answers said, an account whose name is free on the
+    // platform is gone (a lookup that fails is not that answer).
+    try {
+      if ((await platform.getUserCore(created.username)) == null) return true;
+    } catch (err) {
+      // Not known: not gone.
+      logger.debug('createAccount: the name of the account on another core could not be read', { relId: created.relId, error: err instanceof Error ? err.name : 'unknown' });
+    }
+    warn(lastStatus, reason);
+    return false;
   }
 
   /**
@@ -841,6 +917,8 @@ export default async function produceDelegationsApiMethods (api: { register (...
       const platformDB = require('storages').platformDB;
       const counterKey = 'delegation-create/' + context.user.id;
       let counted = false;
+      // The account was created and could not be removed: it exists.
+      let createdAndKept = false;
       try {
         // The registration rules, checked here before the target core is
         // called (and again by the core that creates the account).
@@ -872,8 +950,12 @@ export default async function produceDelegationsApiMethods (api: { register (...
           self,
           resolveTargetCore,
           callCreateAccount: makeCallCreateAccount(),
-          undoCreatedAccount: (target: { isSelf: boolean }, created: { username: string; relId: string; invitationToken?: string }) =>
-            undoCreatedAccount(target, created, context.user.username),
+          undoCreatedAccount: async (target: { isSelf: boolean; host?: string }, created: CreatedAccount) => {
+            createdAndKept = true;
+            const gone = await undoCreatedAccount(target, created, { username: context.user.username, userId: String(context.user.id) });
+            createdAndKept = !gone;
+            return gone;
+          },
         };
         const res = await delegation.createControlledAccount(deps, {
           aUserId: context.user.id,
@@ -895,8 +977,10 @@ export default async function produceDelegationsApiMethods (api: { register (...
         // cost one, which bounds token guessing and "has this address an
         // account" probing through here. A creation whose answer was lost
         // between cores also gives it back (the account may exist): an
-        // under-count of at most the calls in flight.
-        if (counted && !(isDelegationErr(err) && COUNTED_REFUSALS.has(err.id))) {
+        // under-count of at most the calls in flight. An account created
+        // that this account could not record, and that could not be
+        // removed, exists: it keeps its count.
+        if (counted && !createdAndKept && !(isDelegationErr(err) && COUNTED_REFUSALS.has(err.id))) {
           await platformDB.releaseWindowedCounter(counterKey).catch(() => {});
         }
         next(toApiError(err));
@@ -1090,6 +1174,43 @@ export default async function produceDelegationsApiMethods (api: { register (...
         result.hasEmail = await accountHasEmail(String(context.user.id));
         next();
       } catch (err) { next(toApiError(err)); }
+    });
+
+  // undoCreation: A's core → B's core (bearer = control access), sent when
+  // the delegate's core could not record the account its creation made:
+  // erases this account while it is exactly what that creation left (its
+  // relationship active, made by that creation with this very control
+  // access, at most a few minutes old, untouched by anyone), as a creation
+  // rolled back. The account acted on is the one the bearer authenticates,
+  // never a name from the body; the body adds only an echo of the relId and
+  // the invitation token to give back. Audited without the account (as
+  // auth.delete): the account is gone when the call is recorded. A refusal
+  // (the account stays) is not in the account's own trail: it is logged
+  // here, for this core's operator.
+  api.register('delegations.undoCreation',
+    requireMarker('control'),
+    async function (context: MethodContext, params: { relId?: unknown; invitationToken?: unknown } | null, result: Record<string, unknown>, next: MethodNext) {
+      const marker = context.access?.clientData?.delegation;
+      try {
+        const res = await delegation.handleUndoCreation(await buildUndoCreationDeps(), {
+          bUserId: String(context.user.id),
+          bUsername: context.user.username,
+          relId: String(marker?.relId ?? ''),
+          delegate: { username: marker?.delegate?.username, hostSlug: marker?.delegate?.hostSlug },
+          controlAccessId: accessBaseId(context.access?.id) ?? '',
+          requestedRelId: params?.relId,
+          invitationToken: params?.invitationToken,
+        });
+        result.undone = res.undone;
+        next();
+      } catch (err) {
+        if (isDelegationErr(err)) {
+          logger.warn('delegations.undoCreation refused: the account stays', {
+            relId: String(marker?.relId ?? ''), username: context.user.username, refusal: err.id,
+          });
+        }
+        next(toApiError(err));
+      }
     });
 
   // An address the account can receive its password reset on: the primary

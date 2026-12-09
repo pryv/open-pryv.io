@@ -38,7 +38,7 @@ const { slug } = require('cmc');
 const { ready, getLogger } = require('@pryv/boiler');
 const { USERNAME_REGEXP_STR } = require('../../schema/helpers.ts');
 const Deletion = require('business/src/auth/deletion.ts').default;
-const { getStorageLayer } = require('storage');
+const { getStorageLayer, getUserAccountStorage } = require('storage');
 const errorsFactory = require('errors').factory;
 const registrationPolicy = require('business/src/emails/registrationPolicy.ts');
 const challenge = require('business/src/emails/challenge.ts');
@@ -174,7 +174,7 @@ export async function buildSystemCreateAccountDeps (): Promise<{
   now: () => number;
   self: { host: string; hostSlug: string };
   provisionAccount: (params: ProvisionParams) => Promise<ProvisionResult>;
-  rollbackAccount: (username: string, userId: string, opts?: { invitationToken?: string }) => Promise<void>;
+  rollbackAccount: (username: string, userId: string, opts?: { invitationToken?: string }) => Promise<boolean>;
   logFailure: (err: unknown) => void;
 }> {
   const config = await ready();
@@ -403,28 +403,133 @@ export async function buildSystemCreateAccountDeps (): Promise<{
     logErrorSummary(logger, 'delegated-account creation failed', err);
   }
 
-  async function rollbackAccount (username: string, userId: string, opts?: { invitationToken?: string }): Promise<void> {
-    // Erase the freshly-created account as auth.delete does (platform rows,
-    // user-core routing, data, accesses incl. a control access already minted,
-    // sessions, files, user directory). Used when a post-creation step (anchor
-    // / control mint) fails after the account exists. No relationship
-    // teardown: none was established.
-    // The invitation token the creation consumed is given back first: the
-    // erasure keeps a deleted account's tokens consumed. A no-op for a token
-    // this account did not consume. Never logged.
-    if (typeof opts?.invitationToken === 'string' && delegationLimits(config).followRegistrationPolicy) {
-      await platform.releaseInvitationToken(opts.invitationToken, username);
-    }
+  // Used when a post-creation step (anchor / control mint, the pending
+  // address) fails after the account exists. Answers whether the account was
+  // erased; a failure is logged, never thrown (an erasure that could not
+  // start keeps the invitation token consumed: the account stands).
+  async function rollbackAccount (username: string, userId: string, opts?: { invitationToken?: string }): Promise<boolean> {
     try {
-      const deletion = new Deletion(null, await getStorageLayer(), config);
-      await deletion.eraseAccount({ id: userId, username }, { teardown: false });
+      return await eraseCreatedAccountOf(config, platform, username, userId, opts ?? {});
     } catch (err) {
       logger.warn('delegated-account rollback failed for "' + username + '"',
         err instanceof Error ? err.message : String(err));
+      return false;
     }
   }
 
   return { mall, now: nowSeconds, self, provisionAccount, rollbackAccount, logFailure };
+}
+
+type LimitsConfig = Parameters<typeof delegationLimits>[0];
+type InvitationTokens = { releaseInvitationToken: (token: string, username: string) => Promise<unknown> };
+
+/**
+ * Erase a freshly-created account as auth.delete does (platform rows,
+ * user-core routing, data, accesses incl. its control access, sessions,
+ * files, user directory), with no relationship teardown and the trigger
+ * `system` of a creation rolled back. `confirm`: see `Deletion.eraseAccount`.
+ * Answers false when `confirm` refused (nothing erased), throws when the
+ * erasure fails. The invitation token the creation consumed is given back
+ * once the erasure is recorded as in progress (from then on it is completed,
+ * by the auto-deletion sweep if not by this run) and `confirm` agreed, before
+ * its first step: those re-assign a deleted account's tokens, which then stay
+ * consumed. An erasure that could not start leaves it consumed. A no-op for a
+ * token this account did not consume; never logged.
+ */
+async function eraseCreatedAccountOf (config: LimitsConfig, platform: InvitationTokens, username: string, userId: string,
+  opts: { invitationToken?: string; confirm?: () => Promise<boolean> }): Promise<boolean> {
+  const deletion = new Deletion(null, await getStorageLayer(), config);
+  const token = typeof opts.invitationToken === 'string' && delegationLimits(config).followRegistrationPolicy ? opts.invitationToken : null;
+  // Asked only for a new erasure: one that takes over an unfinished record
+  // of this account (stale only after longer than the undo window) is never
+  // asked, and its token then stays consumed.
+  const confirm = async (): Promise<boolean> => {
+    if (opts.confirm != null && !(await opts.confirm())) return false;
+    if (token != null) await platform.releaseInvitationToken(token, username);
+    return true;
+  };
+  return await deletion.eraseAccount({ id: userId, username }, { teardown: false, confirm });
+}
+
+/** Ids of a read of a stream that does not exist (the account never had one). */
+const UNKNOWN_STREAM_IDS: ReadonlySet<string> = new Set(['unknown-referenced-resource', 'unknown-resource']);
+
+type EmailEntryLike = { time?: number; content?: { status?: unknown; verificationMethod?: unknown; verifiedAt?: unknown } };
+
+/** The email entries of the account; none when it never had any. Any other failure throws. */
+async function emailEntriesOf (userId: string): Promise<EmailEntryLike[]> {
+  try {
+    return (await emailsContainer.getRawEvents(userId)) as EmailEntryLike[];
+  } catch (err) {
+    const e = err as { id?: unknown; data?: { id?: unknown } } | null;
+    const id = e?.id ?? e?.data?.id;
+    if (typeof id === 'string' && UNKNOWN_STREAM_IDS.has(id)) return [];
+    throw err;
+  }
+}
+
+/**
+ * Build the deps of delegation.handleUndoCreation on THIS core: the undo of
+ * an account a delegate created and could not record.
+ */
+export async function buildUndoCreationDeps (): Promise<{
+  mall: unknown;
+  now: () => number;
+  accountUntouched: (userId: string, facts: { controlAccessId: string; activatedAt: number }) => Promise<boolean>;
+  eraseCreatedAccount: (username: string, userId: string, opts: { invitationToken?: string; confirm: () => Promise<boolean> }) => Promise<boolean>;
+  logger: typeof logger;
+}> {
+  const config = await ready();
+  const mall = await buildMallForCmc();
+  const usersRepository = await getUsersRepository();
+  const platform = await getPlatform();
+  const storageLayer = await getStorageLayer();
+  const userAccountStorage = await getUserAccountStorage();
+  type AccessRowLike = { id?: string };
+  type ReadCb<T> = (err: unknown, value: T) => void;
+  const accessesStorage = storageLayer.accesses as {
+    find: (user: { id: string }, query: object, options: object, cb: ReadCb<AccessRowLike[]>) => void;
+    findDeletionRecords: (user: { id: string }, query: object, options: object, cb: ReadCb<Array<AccessRowLike | null>>) => void;
+  };
+  const read = <T>(call: (cb: ReadCb<T>) => void): Promise<T> => new Promise((resolve, reject) => {
+    call((err, value) => err != null ? reject(err) : resolve(value));
+  });
+
+  /**
+   * Untouched: every sign-in creates a personal access, every app or delegate
+   * token is an access, every data write through the API needs one, so an
+   * account that never had any access but its control access (deleted ones
+   * included) was used by nobody. A password reset needs no access: its
+   * password must still be the creation's. An address proved by its holder
+   * (the mailed link or code) is an act of the holder too: proved after the
+   * entry was recorded, unlike the one a creation records already proved.
+   */
+  async function accountUntouched (userId: string, facts: { controlAccessId: string; activatedAt: number }): Promise<boolean> {
+    const user = { id: userId };
+    const live = (await read<AccessRowLike[]>((cb) => accessesStorage.find(user, {}, { projection: { calls: 0 } }, cb))) ?? [];
+    if (live.length !== 1 || live[0]?.id !== facts.controlAccessId) return false;
+    const deleted = (await read<Array<AccessRowLike | null>>((cb) => accessesStorage.findDeletionRecords(user, {}, { projection: { calls: 0 } }, cb))) ?? [];
+    if (deleted.length > 0) return false;
+    // Seconds; the anchor's time is floored, the password's is not.
+    const passwordTime: unknown = await userAccountStorage.getCurrentPasswordTime(userId);
+    if (typeof passwordTime !== 'number' || !(passwordTime <= facts.activatedAt + 1)) return false;
+    for (const entry of await emailEntriesOf(userId)) {
+      const c = entry?.content ?? {};
+      if (!emailsConstants.isProvedOwnership(c)) continue;
+      if (typeof c.verifiedAt !== 'number' || typeof entry.time !== 'number' || c.verifiedAt > entry.time) return false;
+    }
+    return true;
+  }
+
+  async function eraseCreatedAccount (username: string, userId: string, opts: { invitationToken?: string; confirm: () => Promise<boolean> }): Promise<boolean> {
+    if (!(await eraseCreatedAccountOf(config, platform, username, userId, opts))) return false;
+    if ((await usersRepository.getUserIdForUsername(username)) === userId) {
+      throw new Error('the created account still stands after its erasure');
+    }
+    return true;
+  }
+
+  return { mall, now: nowSeconds, accountUntouched, eraseCreatedAccount, logger };
 }
 
 function nowSeconds (): number { return Math.floor(Date.now() / 1000); }

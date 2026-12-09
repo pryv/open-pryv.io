@@ -194,6 +194,15 @@ const DEFAULT_MAX_PENDING_INVITES_SENT = 20;
 // default (the host reads `delegation.accountCreation.maxPerDay`).
 const DEFAULT_ACCOUNT_CREATION_MAX_PER_DAY = 20;
 
+// --- Undo of a created account ---
+
+// How long after its creation (the anchor's `activatedAt`, the controlled
+// account's core clock) the delegate may still have an untouched account it
+// created removed (`delegations.undoCreation`): the answer of the creation,
+// two failed writes of the delegate's record and the retried undo calls, with
+// margin.
+const UNDO_CREATION_WINDOW_SECONDS = 600;
+
 export {
   // namespaces (reserved roots)
   NS,
@@ -240,4 +249,7 @@ export {
   DEFAULT_MAX_PENDING_INVITES_RECEIVED,
   DEFAULT_MAX_PENDING_INVITES_SENT,
   DEFAULT_ACCOUNT_CREATION_MAX_PER_DAY,
+
+  // undo of a created account
+  UNDO_CREATION_WINDOW_SECONDS,
 };
