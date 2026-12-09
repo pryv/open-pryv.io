@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
 /**
- * [PCS] the services settings the platform store may hold (the mail switches,
+ * [PSV] the services settings the platform store may hold (the mail switches,
  * templates and sender, Let's Encrypt, the OAuth lifetimes, developer space
  * and client metadata documents, cross-account messaging, delegation, shared
  * secrets, the setup): who may write each key and when it applies, the
@@ -183,8 +183,8 @@ const NEVER = [
   'delegation.active', 'setup.codeHash', 'setup.printCode'
 ];
 
-describe('[PCS] services settings in the platform store', function () {
-  it('[PCS1] the keys: when each applies, who may write it, its capability; none is sensitive; the mail switches and templates are the mail area\'s', () => {
+describe('[PSV] services settings in the platform store', function () {
+  it('[PSV1] the keys: when each applies, who may write it, its capability; none is sensitive; the mail switches and templates are the mail area\'s', () => {
     const inSchema = Object.keys(SCHEMA).filter((k) => FAMILIES.test(k)).sort();
     assert.deepEqual(inSchema, Object.keys(KEYS).sort());
     for (const [key, [appliesAt, flags, capability = 'config']] of Object.entries(KEYS)) {
@@ -201,7 +201,7 @@ describe('[PCS] services settings in the platform store', function () {
     for (const key of MAIL_TEMPLATE_KEYS) assert.ok(SCHEMA['services.email.' + key].ownerOnly, key);
   });
 
-  it('[PCS2] the values the schemas take and refuse, inside what the areas accept', () => {
+  it('[PSV2] the values the schemas take and refuse, inside what the areas accept', () => {
     const ok = (key, value) => pc.valueErrors(key, value) == null;
     for (const key of Object.keys(KEYS)) assert.ok(!ok(key, null), key + ' refuses null');
     // Template names: no dot nor slash (a path segment of the mail-service URL).
@@ -249,7 +249,7 @@ describe('[PCS] services settings in the platform store', function () {
     }
   });
 
-  it('[PCS3] never in the store: secrets, per-core settings, what is read before the store or once elsewhere; a row of one is not loaded', async () => {
+  it('[PSV3] never in the store: secrets, per-core settings, what is read before the store or once elsewhere; a row of one is not loaded', async () => {
     for (const key of NEVER) {
       assert.ok(!Object.prototype.hasOwnProperty.call(SCHEMA, key), key + ' is not a schema key');
       for (const k of Object.keys(SCHEMA)) assert.ok(!key.startsWith(k + '.') && !k.startsWith(key + '.'), k + ' overlaps ' + key);
@@ -269,7 +269,7 @@ describe('[PCS] services settings in the platform store', function () {
     assert.equal(config.get('services:email:method'), 'in-process');
   });
 
-  it('[PCS4] the mail: each switch, the breaker, the template names, the hosts and the sender, as the senders read them', async () => {
+  it('[PSV4] the mail: each switch, the breaker, the template names, the hosts and the sender, as the senders read them', async () => {
     const local = files(PAGES);
     for (const kind of MAIL_SWITCH_KINDS) {
       const key = 'services.email.' + mailCapability.mailSwitchKey(kind);
@@ -301,7 +301,7 @@ describe('[PCS] services settings in the platform store', function () {
     }
   });
 
-  it('[PCS5] the mail area\'s checks: a switch that needs a page this core lacks, mail off under the registration gate, the hosts the boot refuses', async () => {
+  it('[PSV5] the mail area\'s checks: a switch that needs a page this core lacks, mail off under the registration gate, the hosts the boot refuses', async () => {
     const noPages = files();
     const reader = (local) => fakeConfig(local);
     // The shipped reset mail is on: the files lack the page, so the problem is not the write's.
@@ -320,7 +320,7 @@ describe('[PCS] services settings in the platform store', function () {
     assert.match(notApplied.get('services.email.sendResetPassword').detail, /passwordResetPageURL/);
   });
 
-  it('[PCS6] Let\'s Encrypt: on a core with its at-rest key only; the master\'s orchestrator starts, is rebuilt and stops with the rows, its listener released each time', async () => {
+  it('[PSV6] Let\'s Encrypt: on a core with its at-rest key only; the master\'s orchestrator starts, is rebuilt and stops with the rows, its listener released each time', async () => {
     const withKey = files({ letsEncrypt: { atRestKey: AT_REST_KEY } });
     {
       const { keys, notApplied } = await load(files(), { 'letsEncrypt.enabled': true });
@@ -376,7 +376,7 @@ describe('[PCS] services settings in the platform store', function () {
     }
   });
 
-  it('[PCS12] Let\'s Encrypt: the files are a floor; a row turning certificates off does not apply where the files turn them on, a row turning them on does where they do not', async () => {
+  it('[PSV12] Let\'s Encrypt: the files are a floor; a row turning certificates off does not apply where the files turn them on, a row turning them on does where they do not', async () => {
     const onInFiles = files({ letsEncrypt: { enabled: true, atRestKey: AT_REST_KEY } });
     const db = memoryKv();
     const { config, keys, notApplied } = await load(onInFiles, { 'letsEncrypt.enabled': false }, db);
@@ -409,7 +409,7 @@ describe('[PCS] services settings in the platform store', function () {
     assert.equal(pc.rowNotApplied(fakeConfig(onInFiles), { key: 'letsEncrypt.enabled', value: true }), null);
   });
 
-  it('[PCS11] the switch: applies one at a time, survives a failed start (tried again at a change only), waits for an issuance in progress before releasing the listener, and does nothing after its stop', async () => {
+  it('[PSV11] the switch: applies one at a time, survives a failed start (tried again at a change only), waits for an issuance in progress before releasing the listener, and does nothing after its stop', async () => {
     const local = files({ letsEncrypt: { atRestKey: AT_REST_KEY } });
     const config = fakeConfig(local);
     const db = memoryKv();
@@ -493,7 +493,7 @@ describe('[PCS] services settings in the platform store', function () {
     }
   });
 
-  it('[PCS10] the master\'s wiring: its reload hooks run after each load; the start binds the http-01 listener and the switch releases it when the row turns certificates off, and after the stop nothing starts', async () => {
+  it('[PSV10] the master\'s wiring: its reload hooks run after each load; the start binds the http-01 listener and the switch releases it when the row turns certificates off, and after the stop nothing starts', async () => {
     const { startMasterPlatformConfig } = require('business/src/platformConfig/master.ts');
     const { stopPlatformConfigPolling } = require('business/src/platformConfig/boot.ts');
     const { createMasterAcmeStart, wireMasterAcme } = require('business/src/acme/masterAcme.ts');
@@ -573,7 +573,7 @@ describe('[PCS] services settings in the platform store', function () {
     assert.equal((text.match(/buildAcmeOrchestrator\(/g) || []).length, 0, 'no other place builds an orchestrator');
   });
 
-  it('[PCS7] OAuth: the lifetimes, the graces, the developer space and each metadata documents leaf, as the readers give them', async () => {
+  it('[PSV7] OAuth: the lifetimes, the graces, the developer space and each metadata documents leaf, as the readers give them', async () => {
     const rows = {
       'oauth.accessTokenTTL': 600,
       'oauth.refreshTokenTTL': 86400,
@@ -638,7 +638,7 @@ describe('[PCS] services settings in the platform store', function () {
     assert.deepEqual(await pc.crossCheckProblems(fakeConfig(local), 'oauth.clientMetadataDocuments.mode', 'any'), []);
   });
 
-  it('[PCS8] cross-account messaging: pinned peers and peer hosts (with the cmc check), the member access budgets and lifetimes', async () => {
+  it('[PSV8] cross-account messaging: pinned peers and peer hosts (with the cmc check), the member access budgets and lifetimes', async () => {
     const rows = {
       'cmc.trustedPeers': [{ host: 'health.example.org', api: 'https://api.example.org/pryv/{username}/' }],
       'cmc.allowedPeerHosts': ['partner.example'],
@@ -679,7 +679,7 @@ describe('[PCS] services settings in the platform store', function () {
     assert.deepEqual(await pc.crossCheckProblems(fakeConfig(files({ cluster: { allowInsecurePeerUrl: true } })), 'cmc.trustedPeers', http), []);
   });
 
-  it('[PCS9] delegation, shared secrets and the setup, as their readers give them; shared secrets stay on while SSO is', async () => {
+  it('[PSV9] delegation, shared secrets and the setup, as their readers give them; shared secrets stay on while SSO is', async () => {
     const rows = {
       'delegation.maxPendingInvitesReceived': 7,
       'delegation.maxPendingInvitesSent': 3,

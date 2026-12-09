@@ -94,7 +94,7 @@
 - Classification: own rules for `services.email.method`, `mergeLanguage`, `defaultLang`, `delegation.active`,
   `cmc.allowedPrivateHosts`, `cmc.retryLoop.*`, `cmc.memberAccess.maxInFlightPerMembership` / `sweepIntervalMs`
   (their reasons in `NOT_IN_STORE`), and `oauth.developerTerms`; `[CFC1]` fixture updated.
-- Tests: `[PCS1]` to `[PCS12]` (business; `[PCS10]` runs the master's wiring with a real http-01 listener), `[PCSX1]`
+- Tests: `[PSV1]` to `[PSV12]` (business; `[PSV10]` runs the master's wiring with a real http-01 listener), `[PCSX1]`
   to `[PCSX5]` (api-server), `[CRDIR]` to `[CRDI4]` (accounts per directory), `[ACMK1]` to `[ACMK3]` (the real
   acme-client against two mock ACME servers: an account refused by the other directory, issuance on both, the contact
   update); `[PLCS10]`, `[PLCS11]`, `[AREV2]` adjusted.

@@ -146,7 +146,7 @@ describe('[PLCS] platform configuration schema', function () {
     const { CLIENT_REGISTRATION_LEVELS, MAX_GRANTS_LIMIT } = require('business/src/platformConfig/schema.ts');
     assert.deepEqual([...CLIENT_REGISTRATION_LEVELS], [...cv.VALIDATION_LEVELS]);
     assert.equal(MAX_GRANTS_LIMIT, cv.MAX_GRANTS_LIMIT);
-    // The developer space's limits and audiences are [PCS7]'s.
+    // The developer space's limits and audiences are [PSV7]'s.
     const keys = Object.keys(SCHEMA).filter((k) => k.startsWith('oauth.clientRegistration.') && !/^oauth\.clientRegistration\.(limits\.|audiences$)/.test(k));
     const expected = ['oauth.clientRegistration.mode', 'oauth.clientRegistration.whoMayRegister'];
     for (const level of cv.VALIDATION_LEVELS) for (const s of ['consent', 'scopeTemplate', 'maxGrants']) expected.push(`oauth.clientRegistration.levels.${level}.${s}`);
@@ -195,7 +195,7 @@ describe('[PLCS] platform configuration schema', function () {
     assert.equal(def.localCheck(reader('/opt/ext/oauth.js'), 'delegated'), null);
     assert.equal(def.localCheck(reader(''), 'curated'), null);
     // And the erasure ledger's retention: a row applies on a core only when it keeps the records at least as long ([PCD3]);
-    // Let's Encrypt turned on where the files hold its at-rest key, never off where the files turn it on ([PCS6], [PCS12]).
+    // Let's Encrypt turned on where the files hold its at-rest key, never off where the files turn it on ([PSV6], [PSV12]).
     const checked = (key) => key === 'oauth.clientRegistration.mode' || /^oauth\.clientRegistration\.levels\.[A-Za-z]+\.scopeTemplate$/.test(key) ||
       key === 'accountErasure.ledger.retentionDays' || key === 'letsEncrypt.enabled';
     for (const [key, d] of Object.entries(SCHEMA)) if (!checked(key)) assert.equal(d.localCheck, undefined, key);
