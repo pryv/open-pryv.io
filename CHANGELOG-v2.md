@@ -648,6 +648,22 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   with a recent second factor) as every `account.autoDeletion.*` key, and is listed by the `gitops` lockdown
   profile. Nothing changes until a value is written: the files' value (default 90) applies.
 
+### events.get across several stores: one list sorted by time
+
+- **Behaviour change for reads over several stores.** `events.get` over several stores (for example
+  a local stream and `:_audit:` streams in one call, as `streams=[{"any":["A"]},{"any":[":_audit:action-events.get"]}]`
+  or `["A", ":_audit:action-events.get"]`, or the default query of an app access holding permissions
+  in another store) now returns one list sorted by time (`sortAscending` applies to the whole list),
+  with `skip` and `limit` applied to that list. Before, each store's events came as a separate block
+  and each store applied `skip` and `limit` on its own, so a call with `limit=20` over two stores
+  could return 40 events. On equal times the local (and account) events come first, then the other
+  stores in the order the query first names them. A client paging with `skip += limit` keeps
+  working; a client paging with `skip += events.length` over the old blocks now skips further than
+  before. Reads of one store are unchanged. `eventDeletions` (`includeDeletions`) still lists the
+  local store's deletions only. Tests `[XS01]` to `[XS11]`, `[ZUTR]`.
+- The error for a stream query item naming streams of two stores now reads "queries must be grouped
+  by store" (it said "must me"); the error id (`invalid-request-structure`) is unchanged. Test `[I7GF]`.
+
 ## 2.0.0-rc.101 - 2026-12-08
 
 ### Operator notices for this release

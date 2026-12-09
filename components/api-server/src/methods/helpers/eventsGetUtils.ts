@@ -78,7 +78,7 @@ const { MANAGED_STORE_ID } = require('business/src/accesses/managedStorePolicy.t
 
 const { validateAndNormalizeConditions } = require('storages/shared/contentQueryConditions.ts');
 
-export { init, applyDefaultsForRetrieval, coerceStreamsParam, coerceAndValidateContentQueryParams, validateContentQueryStores, validateStreamsQueriesAndSetStore, transformArrayOfStringsToStreamsQuery, streamQueryCheckPermissionsAndReplaceStars, streamQueryAddForcedAndForbiddenStreams, streamQueryExpandStreams, streamQueryAddHiddenStreams, refuseSharedSecretContentConditions, findEventsFromStore };
+export { init, applyDefaultsForRetrieval, coerceStreamsParam, coerceAndValidateContentQueryParams, validateContentQueryStores, validateStreamsQueriesAndSetStore, transformArrayOfStringsToStreamsQuery, streamQueryCheckPermissionsAndReplaceStars, streamQueryAddForcedAndForbiddenStreams, streamQueryExpandStreams, streamQueryAddHiddenStreams, refuseSharedSecretContentConditions, findEventsFromStore, mergeSortedStreams };
 
 /**
  * Reject content/clientData conditions aimed at stores whose
@@ -157,6 +157,10 @@ function validateContentQueryStores (context: MethodContext, params: GetEventsPa
  *    - Unless `state` is "all" or "trashed", add `{not: <trashed root streams>}` to `*` queries
  *
  *  8. refuseSharedSecretContentConditions, then findEventsFromStore (one params copy per store)
+ *    - One store (the account and local stores count as one): that store's sorted stream as is
+ *    - Several stores: one sequence sorted by time across them, `skip` and `limit` applied to
+ *      it (each store is asked for its first skip + limit events); ties: account and local
+ *      stores first, then the other stores in the order the query first names them
  */
 /**
  * Coerce + validate the `content` / `clientData` condition parameters.
@@ -613,6 +617,8 @@ async function streamQueryAddHiddenStreams (context: MethodContext, params: GetE
  * - Stream each store's events into `result.events`; the account store is read non-streaming and,
  *   when the local store is queried too, merged into its stream in order, skip and limit applied to
  *   the merged sequence (the local store then reads at most skip + limit events)
+ * - With several stores, their streams are merged the same way into one sequence sorted by time
+ *   (see readStoresMerged and mergeSortedStreams)
  */
 // `secretOrGetter` accepts either a literal string (legacy shape) OR a
 // 0-arg getter function. When a getter is passed, the value is resolved
@@ -679,9 +685,10 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
     return cmc.chatEventForReader(context.access, redactSharedSecret(event));
   }
   /**
-   * Will be called by "mall" for each store of events that need to be streamed to result
+   * A store's events as this reader gets them: file read tokens set (when the
+   * store asks for it) and `forReader` applied.
    */
-  function addEventsStreamFromStore (storeSettings: unknown, eventsStream: ReadableStream, onDone?: () => void) {
+  function decorate (storeSettings: unknown, eventsStream: ReadableStream): ReadableStream {
     const ss = storeSettings as { attachments?: { setFileReadToken?: boolean } } | null;
     let stream = eventsStream;
     if (ss?.attachments?.setFileReadToken) {
@@ -690,16 +697,27 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
         filesReadTokenSecret
       }));
     }
-    stream = utils.pipeThrough(stream, new Transform({
+    return utils.pipeThrough(stream, new Transform({
       objectMode: true,
       transform (event: unknown, _enc: unknown, cb: (e?: Error | null, v?: unknown) => void) {
         cb(null, forReader(event));
       }
     }));
+  }
+  /**
+   * Counts the events of `stream` as delivered and adds it to `result.events`.
+   */
+  function publish (stream: ReadableStream, onDone?: () => void) {
     const counted = countingStream(stream);
     // Read to its end, failed, or destroyed with the response.
     if (onDone != null) finished(counted, () => onDone());
     result.addToConcatArrayStream('events', counted);
+  }
+  /**
+   * Will be called by "mall" for each store of events that need to be streamed to result
+   */
+  function addEventsStreamFromStore (storeSettings: unknown, eventsStream: ReadableStream, onDone?: () => void) {
+    publish(decorate(storeSettings, eventsStream), onDone);
   }
   // A streamed audit read holds a client of the small audit read pool until it
   // has been read: one access runs at most limits.audit.maxConcurrentReadsPerAccess
@@ -711,6 +729,22 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
     if (releaseAuditSlot == null) {
       return next(errors.tooManyRequests('Too many audit reads of this access are in progress on this server. Please retry shortly.'));
     }
+  }
+  // Several stores (the account and local stores count as one, they are
+  // merged together anyway): one sequence sorted by time across all of them.
+  const accountStoreId = storeDataUtils.AccountStoreId;
+  const localStoreId = storeDataUtils.LocalStoreId;
+  const storeCount = Object.keys(paramsByStoreId).length -
+    (paramsByStoreId[accountStoreId] != null && paramsByStoreId[localStoreId] != null ? 1 : 0);
+  if (storeCount > 1) {
+    try {
+      await readStoresMerged();
+    } catch (err) {
+      releaseAuditSlot?.();
+      throw err;
+    }
+    result.closeConcatArrayStream('events');
+    return next();
   }
   try {
     await readAccountAndLocalStores();
@@ -735,7 +769,6 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
   // When account store is included (from * queries), fetch its events non-streaming
   // and merge with local store results to respect global skip/limit.
   async function readAccountAndLocalStores () {
-    const accountStoreId = storeDataUtils.AccountStoreId;
     if (paramsByStoreId[accountStoreId]) {
     // Fetch account events non-streaming (always a small set: < 10 account fields).
     // Remove skip/limit: account events are few and we apply global skip/limit after merge.
@@ -757,7 +790,6 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
       }
       delete paramsByStoreId[accountStoreId];
 
-      const localStoreId = storeDataUtils.LocalStoreId;
       if (paramsByStoreId[localStoreId]) {
         // The local store is streamed, the account events merged into it in
         // order, skip and limit applied to the merged sequence: with a limit,
@@ -783,6 +815,188 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
       }
     }
   }
+
+  // Several stores: each store is asked for its first skip + limit events
+  // (sorted by time, from offset 0), the stores' sequences are merged in
+  // order, and skip and limit are applied to the merged sequence. Ties: the
+  // account and local stores first, then the other stores in the order the
+  // query first names them.
+  async function readStoresMerged () {
+    const skip = params.skip ?? 0;
+    const limit = params.limit ?? null;
+    const storeLimit = limit == null ? null : skip + limit;
+    const sortDir: 1 | -1 = params.sortAscending ? 1 : -1;
+    for (const storeParams of Object.values(paramsByStoreId)) {
+      storeParams.skip = 0;
+      storeParams.limit = storeLimit;
+    }
+    const sources: ReadableStream[] = [];
+    try {
+      let accountEvents: Array<{ time: number }> | null = null;
+      const accountParams = paramsByStoreId[accountStoreId];
+      if (accountParams != null) {
+        // Few events (one per account field): read whole, never streamed.
+        delete accountParams.skip;
+        delete accountParams.limit;
+        accountParams.includeDerived = true;
+        const events = await mall.events.getWithParamsByStore(context.user.id, { [accountStoreId]: accountParams });
+        if (integrity.events.isActive) {
+          for (const event of events) integrity.events.set(event);
+        }
+        accountEvents = events;
+        delete paramsByStoreId[accountStoreId];
+      }
+      const localParams = paramsByStoreId[localStoreId];
+      if (localParams != null) {
+        delete paramsByStoreId[localStoreId];
+        const extra = accountEvents;
+        await mall.events.generateStreamsWithParamsByStore(context.user.id, { [localStoreId]: localParams },
+          (storeSettings: unknown, stream: ReadableStream) => {
+            sources.push(decorate(storeSettings, extra == null ? stream : mergeSortedInto(stream, extra, sortDir, 0, storeLimit)));
+          });
+      } else if (accountEvents != null) {
+        const sorted = accountEvents.slice().sort((a, b) => sortDir * (a.time - b.time));
+        sources.push(Readable.from(sorted.map(forReader)));
+      }
+      for (const storeId of Object.keys(paramsByStoreId)) {
+        const onDone = storeId === AUDIT_STORE_ID ? releaseAuditSlot : null;
+        await mall.events.generateStreamsWithParamsByStore(context.user.id, { [storeId]: paramsByStoreId[storeId] },
+          (storeSettings: unknown, stream: ReadableStream) => {
+            const source = decorate(storeSettings, stream);
+            // The audit read slot is given back when the audit source is
+            // done: read to its end, failed, or destroyed (the merge stops
+            // early or the response goes away).
+            if (onDone != null) finished(source, () => onDone());
+            sources.push(source);
+          });
+      }
+    } catch (err) {
+      for (const source of sources) source.destroy();
+      throw err;
+    }
+    publish(mergeSortedStreams(sources, sortDir, skip, limit));
+  }
+}
+
+type TimedEvent = { time: number };
+
+/**
+ * One stream of the events of `sources`, each already sorted by time in
+ * `sortDir` (1 ascending, -1 descending), merged in that order: the first
+ * `skip` events of the merged sequence left out and, with a `limit`, at most
+ * `limit` events passed on. Ties: the source of lowest index first; the order
+ * inside a source is kept.
+ *
+ * Pull based: a source is read only when its previous event was passed on, so
+ * backpressure reaches every source. Once the limit is reached, and when the
+ * merged stream is destroyed (an aborted response), every unfinished source is
+ * destroyed at once, which releases what it holds (a pooled database client,
+ * a read slot). A source that fails fails the merged stream with its error.
+ */
+function mergeSortedStreams (sources: ReadableStream[], sortDir: 1 | -1, skip: number, limit: number | null): ReadableStream {
+  const heads: Array<TimedEvent | null> = sources.map(() => null);
+  const ended: boolean[] = sources.map((source) => source.readableEnded);
+  let toSkip = skip;
+  let toPass = limit ?? Infinity;
+  let done = false; // ended, or destroyed: the sources are no longer read
+  let demand = false;
+  let running = false;
+  let again = false;
+
+  const merged: ReadableStream = new Readable({
+    objectMode: true,
+    read () {
+      demand = true;
+      progress();
+    },
+    destroy (err: Error | null, cb: (err?: Error | null) => void) {
+      stopSources();
+      cb(err);
+    }
+  });
+
+  sources.forEach((source, i) => {
+    source.on('readable', progress);
+    source.on('end', () => {
+      ended[i] = true;
+      progress();
+    });
+    source.on('error', (err: Error) => {
+      if (!done) merged.destroy(err);
+    });
+    source.on('close', () => {
+      if (!ended[i] && !done) merged.destroy(errors.unexpectedError(new Error('An events source closed before its end')));
+    });
+  });
+
+  function stopSources () {
+    done = true;
+    for (let i = 0; i < sources.length; i++) {
+      if (!ended[i]) sources[i].destroy();
+    }
+  }
+
+  // Re-entrant calls (a source's 'readable' raised while reading) are folded
+  // into the running one.
+  function progress () {
+    if (running) {
+      again = true;
+      return;
+    }
+    running = true;
+    try {
+      do {
+        again = false;
+        step();
+      } while (again);
+    } finally {
+      running = false;
+    }
+  }
+
+  function step () {
+    for (;;) {
+      if (done || !demand) return;
+      if (toPass <= 0) return finish();
+      let waiting = false;
+      for (let i = 0; i < sources.length; i++) {
+        if (ended[i] || heads[i] != null) continue;
+        const event = sources[i].read() as TimedEvent | null;
+        if (event === null) {
+          waiting = true;
+          continue;
+        }
+        if (typeof event.time !== 'number' || Number.isNaN(event.time)) {
+          merged.destroy(errors.unexpectedError(new Error('An event without a numeric time cannot be sorted')));
+          return;
+        }
+        heads[i] = event;
+      }
+      if (waiting) return; // 'readable' or 'end' of that source calls back
+      let best = -1;
+      for (let i = 0; i < heads.length; i++) {
+        const head = heads[i];
+        if (head == null) continue;
+        if (best === -1 || sortDir * (head.time - heads[best]!.time) < 0) best = i;
+      }
+      if (best === -1) return finish(); // every source ended
+      const event = heads[best];
+      heads[best] = null;
+      if (toSkip > 0) {
+        toSkip--;
+        continue;
+      }
+      toPass--;
+      demand = merged.push(event);
+    }
+  }
+
+  function finish () {
+    stopSources();
+    merged.push(null);
+  }
+
+  return merged;
 }
 /**
  * The events of `stream` (sorted by time in `sortDir`, 1 ascending) with
