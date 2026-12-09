@@ -122,6 +122,21 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     return personal.lastLogin != null ? Math.round(personal.lastLogin * 1000) : null;
   }
 
+  /**
+   * Whether the sign-in behind a personal token passed a second factor (its
+   * stamp of `mfa.verify` on this core), whatever the configuration requires:
+   * recorded on the administrator session, which the lockout guard of the
+   * platform configuration reads. A failure to read reads false.
+   */
+  async function passedSecondFactor (personal: AdminPersonal): Promise<boolean> {
+    try {
+      return await mfaSignInAt(localKv(), { token: personal.token, userId: personal.userId }) != null;
+    } catch (err) {
+      logger.warn('second-factor stamp not readable: ' + (err as Error).message);
+      return false;
+    }
+  }
+
   function mfaMissing () {
     return errors.forbidden('Administrators sign in with their second factor on this platform: sign in again with it, then repeat the request.', { mfaRequired: true });
   }
@@ -269,7 +284,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       const factorAt = await factorTimeOf(personal);
       if (adminMfaRequired(config) && factorAt == null) return mfaMissing();
       const cfg = readAdminConfig(config);
-      const session = await createAdminSession(db, { userId: personal.userId, homeCore: coreId(), mfaAt: factorAt, now, ttlMs: cfg.session.ttlMs });
+      const secondFactor = await passedSecondFactor(personal);
+      const session = await createAdminSession(db, { userId: personal.userId, homeCore: coreId(), mfaAt: factorAt, now, ttlMs: cfg.session.ttlMs, secondFactor });
       result.adminSession = {
         token: session.token,
         expiresAt: session.expiresAt,
@@ -321,6 +337,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     const cfg = readAdminConfig(config);
     const now = Date.now();
     let mfaAt: number | undefined;
+    let secondFactor: boolean | undefined;
     if (stepUp) {
       const factorAt = await factorTimeOf(personal);
       if (factorAt == null || !isStepUpFresh({ mfaAt: factorAt }, now, cfg.session.stepUpMs)) {
@@ -328,8 +345,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
           (adminMfaRequired(config) ? ' with the second factor' : '') + ', then repeat the request.', { stepUp: true });
       }
       mfaAt = factorAt;
+      secondFactor = await passedSecondFactor(personal);
     }
-    const expiresAt = await renewAdminSession(store(), subject.token, { now, ttlMs: cfg.session.ttlMs, mfaAt });
+    const expiresAt = await renewAdminSession(store(), subject.token, { now, ttlMs: cfg.session.ttlMs, mfaAt, secondFactor });
     if (expiresAt == null) return errors.unknownResource();
     result.adminSession = { expiresAt, mfaAt: mfaAt ?? subject.session?.mfaAt ?? null };
     if (stepUp) await auditAdminAct(subject.userId, 'admin.session.updatedSecondFactor', {});

@@ -12,13 +12,17 @@ import { auditAs, wrap } from './helpers/adminAudit.ts';
 import {
   schema, keyDef, configPath, isValidKeyName, valueErrors, listEntries, getEntry, setEntry, unsetEntry, currentRev, coresBehind,
   notAppliedRows, configStoreSettings, isPinnedLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL,
-  restartPending, listHistory, revertProblem, crossCheckProblems, readerWith, seed, LengthenOnlyError, lengthenOnlyRefusal
+  restartPending, listHistory, revertProblem, crossCheckProblems, readerWith, seed, LengthenOnlyError, lengthenOnlyRefusal,
+  operatorLocal, rowNotApplied
 } from 'business/src/platformConfig/index.ts';
-import type { ScopedConfig, Entry, KeyDef, KvStore, NotApplied, UpdatedBy, WriteOptions } from 'business/src/platformConfig/index.ts';
+import type { ScopedConfig, Entry, KeyDef, KvStore, NotApplied, UpdatedBy, WriteOptions, FloorOrder } from 'business/src/platformConfig/index.ts';
 import { askMaster } from './helpers/workersRestart.ts';
 import { holdsPlatformPermission, isStepUpMissing, STEP_UP_MESSAGE } from './helpers/ownerGate.ts';
 import { reloadAfterWrite, coreIdOf } from 'business/src/platformConfig/boot.ts';
 import { isPermission } from 'business/src/admin/permissions.ts';
+import { adminMfaRequired } from 'business/src/admin/config.ts';
+import { PORTAL_APP_ID } from 'business/src/admin/portalDefaults.ts';
+import { parseTrustedApps, isTrustedApp } from 'business/src/auth/trustedApps.ts';
 import { lockdownView, lockdownRefusal, lockdownKeyRefusal } from 'business/src/admin/lockdown.ts';
 import { fingerprint, fingerprintKey } from 'business/src/effectiveConfig/redact.ts';
 import { factory as errors, APIError } from 'errors';
@@ -76,6 +80,19 @@ import { platform } from 'platform';
  * the origin the request itself comes from. Not for the admin key (bound to
  * no origin) nor a page of this core's own origin (always accepted). It
  * speaks for this core: another core accepts by its own files and rows.
+ * Two more cases answer `would-lock-out`: a value of `auth.trustedApps` that
+ * no longer trusts the portal from the origin of the request (a session or a
+ * setup session; the removal of the row: checked on this core's own files),
+ * and a change after which administrators need a second factor here, asked
+ * by an administrator session whose sign-in did not pass one.
+ *
+ * Sign-in policy keys (`floor` in the answer): a row laxer than the value
+ * this core's operator set is not applied here (`notApplied`, `clampedBy:
+ * { local }`); `localFloor` is that value, row or not. A write is not
+ * refused for it: the row is valid for the other cores. The dry run says
+ * whether this core would apply the value (`wouldApplyHere`). A write of
+ * `auth.trustedApps` answers `warnings` for the sign-in pages it no longer
+ * trusts.
  *
  * A key that only lengthens (`lengthenOnly`, the erasure ledger's
  * retention): a write that lowers its row in force, or the removal of the
@@ -160,18 +177,29 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       locked: lockedOf(key, def),
       pinnedLocal: isPinnedLocal(settings, key)
     };
+    // A sign-in policy key: which way is stricter, and this core's own minimum (its operator's value).
+    if (def.floor != null) {
+      out.floor = floorView(def.floor);
+      const local = operatorLocal(config, path);
+      if (local !== undefined) out.localFloor = { value: local };
+    }
     if (entry != null && loadable) {
       out.value = entry.value;
       out.updatedAt = entry.updatedAt;
       out.updatedBy = entry.updatedBy;
       if (notApplied != null) {
         out.notApplied = notApplied.detail;
+        if (notApplied.reason === 'floor') out.clampedBy = { local: notApplied.local };
       } else {
         const local = config.getLocal(path);
         if (local !== undefined && !isDeepStrictEqual(local, entry.value)) out.localOverride = { value: local };
       }
     }
     return out;
+  }
+
+  function floorView (order: FloorOrder): Record<string, unknown> {
+    return order.stricter === 'lower' && order.zeroIsOff === true ? { stricter: 'lower', zeroIsOff: true } : { stricter: order.stricter };
   }
 
   /**
@@ -231,6 +259,80 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       `This request comes from ${origin}, which the portal's settings would no longer accept with this change of "${keys.join('", "')}": ` +
       'first add it to portal.cors.allowedOrigins, or open the portal from an address that stays accepted, then repeat the request.',
       { httpStatus: 409, data: { key: keys[0], origin } });
+  }
+
+  /**
+   * Lockout guard of the trusted applications: a write of `auth.trustedApps`
+   * by an administrator session (or a setup session) whose request carries an
+   * origin is refused when the value no longer trusts the portal from that
+   * origin. Checked on the value written itself, not on what this core reads
+   * (the row is for every core, and the administrator's next sign-in is on
+   * their home core); the removal of the row, on this core's own value (its
+   * files). Not for the admin key (bound to no origin).
+   */
+  function trustedAppsRefusal (subject: AdminSubject | undefined, changes: ReadonlyMap<string, unknown>) {
+    const key = 'auth.trustedApps';
+    if (!changes.has(key)) return null;
+    const origin = subject?.requestOrigin;
+    if (origin == null || (subject?.kind !== 'session' && subject?.kind !== 'setup')) return null;
+    const candidate = changes.get(key);
+    const value = candidate === undefined ? config.getLocal(configPath(key)) : candidate;
+    if (isTrustedApp(parseTrustedApps(value).apps, PORTAL_APP_ID, origin)) return null;
+    return new APIError('would-lock-out',
+      `This portal (${PORTAL_APP_ID} from ${origin}) would no longer be allowed to sign in with this change of "${key}": ` +
+      'keep an entry for it, then repeat the request.',
+      { httpStatus: 409, data: { key, origin, appId: PORTAL_APP_ID } });
+  }
+
+  /**
+   * Lockout guard of the administrators' second factor: a change of a key
+   * marked `adminMfa` after which this core would require a second factor of
+   * administrators (`adminMfaRequired`) where it did not, asked by an
+   * administrator session whose sign-in did not pass one (`secondFactor`
+   * false, or a session opened before the field was recorded), is refused.
+   * Not for the admin key nor a setup session.
+   */
+  async function secondFactorRefusal (subject: AdminSubject | undefined, changes: ReadonlyMap<string, unknown>) {
+    const keys = [...changes.keys()].filter((key) => keyDef(key)?.adminMfa === true);
+    if (keys.length === 0 || subject?.kind !== 'session' || subject.session?.secondFactor === true) return null;
+    let turnsOn = false;
+    try {
+      turnsOn = !adminMfaRequired(await readerWith(config, db())) && adminMfaRequired(await readerWith(config, db(), changes));
+    } catch (err) {
+      // An administration configuration with a problem: the cross-checks answer it.
+      logger.warn('[platform-config] second-factor lockout guard not evaluated: ' + (err as Error).message);
+    }
+    if (!turnsOn) return null;
+    return new APIError('would-lock-out',
+      `With this change of "${keys.join('", "')}" administrators need a second factor on this core, and the sign-in behind this session did not pass one: ` +
+      'sign in again with your second factor (set one up in the account app first), then repeat the request.',
+      { httpStatus: 409, data: { key: keys[0], secondFactor: false } });
+  }
+
+  /**
+   * Non-blocking warnings of a write of `auth.trustedApps`: the origins of the
+   * sign-in pages this core links to (`service.account`,
+   * `access.defaultAuthUrl`, `auth.passwordResetPageURL`) that no entry's
+   * origin pattern matches. Not a refusal: the app id those pages use is the
+   * deployment's choice, and an operator may be retiring one.
+   */
+  function trustedAppsWarnings (key: string, value: unknown): string[] {
+    if (key !== 'auth.trustedApps') return [];
+    const { apps } = parseTrustedApps(value);
+    const out: string[] = [];
+    for (const path of ['service:account', 'access:defaultAuthUrl', 'auth:passwordResetPageURL']) {
+      const page = config.get(path);
+      if (typeof page !== 'string' || page === '') continue;
+      let origin: string;
+      try {
+        origin = new URL(page).origin;
+      } catch {
+        continue;
+      }
+      if (origin === 'null' || apps.some((app) => isTrustedApp([app], app.appId, origin))) continue;
+      out.push(`no entry trusts ${origin} (${path.split(':').join('.')} on this core): users of ${origin} could no longer sign in`);
+    }
+    return [...new Set(out)];
   }
 
   /** `ifRev` of the request: absent, or a revision (a non-negative integer, also as text from a query string). */
@@ -407,10 +509,13 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         `The value of "${key}" would make this core's configuration invalid: ${problems.join('; ')}`,
         { httpStatus: 400, data: { key, problems } });
     }
-    const lockedOut = await lockoutRefusal(context.adminSubject, new Map([[key, params.value]]));
+    const changes = new Map([[key, params.value]]);
+    const lockedOut = await lockoutRefusal(context.adminSubject, changes) ?? trustedAppsRefusal(context.adminSubject, changes) ??
+      await secondFactorRefusal(context.adminSubject, changes);
     if (lockedOut != null) return lockedOut;
     const shortens = await lengthenOnlyCheck(key, params.value);
     if (shortens != null) return shortens;
+    const warnings = trustedAppsWarnings(key, params.value);
     if (dryRun) {
       if (rev.ifRev != null) {
         const now = await currentRev(db());
@@ -420,6 +525,14 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       result.key = key;
       result.appliesAt = def.appliesAt;
       result.stepUp = def.sensitive || def.stepUp === true;
+      // Whether this core would apply the value (a core's own minimum, its switch, the key's local check).
+      const notHere = rowNotApplied(config, { key, value: params.value });
+      result.wouldApplyHere = notHere == null;
+      if (notHere != null) {
+        result.notApplied = notHere.detail;
+        if (notHere.reason === 'floor') result.clampedBy = { local: notHere.local };
+      }
+      if (warnings.length > 0) result.warnings = warnings;
       return;
     }
     if (stepUpMissing(def, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
@@ -439,6 +552,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     result.entry = entryView(key, def, written.after, await notAppliedQuietly());
     result.appliesAt = def.appliesAt;
     result.rev = written.rev;
+    if (warnings.length > 0) result.warnings = warnings;
   });
 
   systemAPI.register('system.platformConfig.set', auditAs('subject'), putKey(false));
@@ -462,7 +576,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (locked != null) return locked;
       const notHeld = capabilityRefusal(key, def ?? UNKNOWN_KEY_DEF, context.adminSubject);
       if (notHeld != null) return notHeld;
-      const lockedOut = await lockoutRefusal(context.adminSubject, new Map([[key, undefined]]));
+      const changes = new Map([[key, undefined]]);
+      const lockedOut = await lockoutRefusal(context.adminSubject, changes) ?? trustedAppsRefusal(context.adminSubject, changes) ??
+        await secondFactorRefusal(context.adminSubject, changes);
       if (lockedOut != null) return lockedOut;
       const shortens = await lengthenOnlyCheck(key, undefined);
       if (shortens != null) return shortens;
@@ -484,6 +600,10 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       result.deleted = removed.before != null;
       if (def != null) result.entry = entryView(key, def, null, new Map());
       result.rev = removed.rev;
+      // A list that replaced every core's own: each one goes back to its files.
+      if (key === 'auth.trustedApps' && removed.before != null) {
+        result.warnings = ['each core goes back to the trusted applications of its own files (auth.trustedApps): check the portal and the sign-in pages are listed there'];
+      }
     }));
 
   systemAPI.register('system.platformConfig.seed',

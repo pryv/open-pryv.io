@@ -22,7 +22,7 @@ import type { AdminPermission } from './permissions.ts';
  * - Setup session (`setup-session/<sha256>`, 2 h): what a redeemed setup code
  *   gives; it can create the first administrator and finish setup.
  * - Admin session (`admin-session/<sha256>`): issued by the account's home
- *   core from a personal access, `{ userId, homeCore, mfaAt, createdAt }`.
+ *   core from a personal access, `{ userId, homeCore, mfaAt, createdAt, secondFactor }`.
  *   Every request reads `admin-role/<userId>` too: deleting the role row (or
  *   setting its `sessionsRevokedAt`) ends the sessions everywhere on the next
  *   request. No write per request: the portal does the idle lock.
@@ -46,7 +46,14 @@ export const SETUP_SESSION_TTL_MS = 2 * 3600 * 1000;
 
 export type SetupSession = { createdAt: number; coreId: string; expiresAt: number };
 
-export type AdminSessionRow = { userId: string; homeCore: string; mfaAt: number | null; createdAt: number };
+/**
+ * `mfaAt`: when the sign-in behind the session (or its last step-up) proved
+ * its factor: the second-factor stamp when administrators need one, else the
+ * password sign-in. `secondFactor`: whether that sign-in passed a second
+ * factor, whatever the configuration requires (a row written before the
+ * field existed reads false).
+ */
+export type AdminSessionRow = { userId: string; homeCore: string; mfaAt: number | null; createdAt: number; secondFactor?: boolean };
 export type AdminSession = AdminSessionRow & { expiresAt: number };
 
 export type ResolvedAdminSession = { session: AdminSession; role: RoleRow; permissions: Set<AdminPermission>; denied: DeniedPermission[] };
@@ -84,7 +91,7 @@ export async function endSetupSession (db: AdminStore, token: unknown): Promise<
 // --- Admin sessions --- //
 
 export async function createAdminSession (db: AdminStore, opts: {
-  userId: string; homeCore: string; mfaAt: number | null; now: number; ttlMs: number;
+  userId: string; homeCore: string; mfaAt: number | null; now: number; ttlMs: number; secondFactor?: boolean;
 }): Promise<IssuedToken> {
   if (!(opts.ttlMs > 0)) throw new Error('createAdminSession: ttlMs must be positive');
   const token = generateToken();
@@ -92,7 +99,8 @@ export async function createAdminSession (db: AdminStore, opts: {
     userId: checkKeyId('user id', opts.userId),
     homeCore: checkKeyId('core id', opts.homeCore),
     mfaAt: opts.mfaAt ?? null,
-    createdAt: opts.now
+    createdAt: opts.now,
+    secondFactor: opts.secondFactor === true
   };
   const expiresAt = opts.now + opts.ttlMs;
   await db.setAccessState(KEYS.adminSessionPrefix + hashToken(token), row, expiresAt);
@@ -169,15 +177,16 @@ export async function readAdminSession (db: AdminStore, token: unknown): Promise
   const v = entry.value as AdminSessionRow;
   if (typeof v.userId !== 'string') return null;
   if (await isEnded(db, token)) return null;
-  return { userId: v.userId, homeCore: v.homeCore, mfaAt: v.mfaAt ?? null, createdAt: v.createdAt, expiresAt: entry.expiresAt };
+  return { userId: v.userId, homeCore: v.homeCore, mfaAt: v.mfaAt ?? null, createdAt: v.createdAt, secondFactor: v.secondFactor === true, expiresAt: entry.expiresAt };
 }
 
 /**
- * Extend a session to `now + ttlMs` (and record a fresh second factor when
- * `mfaAt` is given). Answers the new expiry, or null when the session is gone
- * or was ended, even by an end racing this renewal.
+ * Extend a session to `now + ttlMs` (and record a fresh sign-in when `mfaAt`
+ * is given, with whether it passed a second factor, `secondFactor`). Answers
+ * the new expiry, or null when the session is gone or was ended, even by an
+ * end racing this renewal.
  */
-export async function renewAdminSession (db: AdminStore, token: unknown, opts: { now: number; ttlMs: number; mfaAt?: number }): Promise<number | null> {
+export async function renewAdminSession (db: AdminStore, token: unknown, opts: { now: number; ttlMs: number; mfaAt?: number; secondFactor?: boolean }): Promise<number | null> {
   const key = keyOf(KEYS.adminSessionPrefix, token);
   if (key == null || !(opts.ttlMs > 0)) return null;
   if (await isEnded(db, token)) return null;
@@ -188,6 +197,7 @@ export async function renewAdminSession (db: AdminStore, token: unknown, opts: {
   if (entry == null || !isPlainObject(entry.value)) return null;
   const row = { ...(entry.value as AdminSessionRow) };
   if (opts.mfaAt != null) row.mfaAt = opts.mfaAt;
+  if (opts.secondFactor != null) row.secondFactor = opts.secondFactor;
   const expiresAt = opts.now + opts.ttlMs;
   await db.setAccessState(key, row, expiresAt);
   // An end that landed after the check above found no row to delete, or
