@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+### Account delegation: removal of an account created on another core
+
+- Account delegation: on a second mirror-write failure, `undoCreatedAccount(target, {
+  username, relId, controlApiEndpoint, invitationToken })` removes the created account on
+  either core (the control endpoint the target answered is held in memory only: the mirror
+  that would keep it was not written). Both paths go through the plugin's new
+  `handleUndoCreation(deps, { bUserId, bUsername, relId, delegate, controlAccessId,
+  requestedRelId?, invitationToken? })`: the anchor of `relId` active (else `410
+  NOT_ACTIVE`), `origin: created`, `controlAccessId` the caller's, its delegate the caller's
+  (username any case, hostSlug, userId when both known, else `DELEGATE_MISMATCH`), no
+  `lastTokenIssuedAt` / `patAccessId`, the account's only anchor, `activatedAt` at most
+  `UNDO_CREATION_WINDOW_SECONDS` (600, `constants.ts`) old and not ahead, and the host's
+  `accountUntouched(userId, { controlAccessId, activatedAt })`; every other refusal is one
+  `403 forbidden`. The erasure (`eraseCreatedAccount`) passes a `confirm` to
+  `Deletion.eraseAccount` that runs the same checks again once the erasure is recorded as
+  in progress. On this core `methods/delegations.ts` calls it directly (the control access
+  id read from the anchor, the delegate the caller; up to 2.0.0-rc.102 the same-core undo
+  compared the delegate by username only); on another core it posts
+  `controlled-side/undo-creation` with that endpoint through `peerFetch` (10 s timeout, 3
+  attempts, pauses 1 s and 3 s, retried on a transport failure or a 5xx only), then treats
+  the name free on the platform (`getUserCore` null) as gone, whatever the answers;
+  otherwise one warning (relId, account name, target host, last status; never the
+  endpoint, a token nor the peer's message). `delegations.undoCreation` (route, method
+  behind `requireMarker('control')`, `audit/src/ApiMethods.ts`, in `WITHOUT_USER_METHODS`
+  as `auth.delete`: the account is gone when the call is recorded). Host deps in
+  `methods/helpers/delegationAccounts.ts` `buildUndoCreationDeps()`: `accountUntouched`
+  reads the account's accesses (exactly one live, the control access, and no deletion
+  record), its current password time (at most `activatedAt + 1`), and its email entries
+  (none proved after it was recorded: the creation records a proved address already
+  proved); `eraseCreatedAccount` also checks the name no longer resolves to the account. A
+  creation whose account could not be removed keeps its count against the daily limit
+  (`createdAndKept`).
+- Account delegation: `rollbackAccount` (and the undo) gives the invitation token back from
+  the erasure's `confirm` (once it is recorded as in progress, before its first step: the
+  steps re-assign a deleted account's tokens), no longer before the erasure: an erasure that
+  cannot start no longer frees the token of an account that stands. It answers whether the
+  account was erased. Test `[DUCR1]`.
+
 ### Command-line tools: shared helpers, exports for tests, help texts
 
 - `config/plugins/config-validation.js` exports `checkWebhooks`, `checkIncompleteFields`
@@ -334,39 +372,12 @@
   `[DIGN1]`, `[DIGN2]`.
 - Account delegation: `createAccount` writes the mirror through `writeMirror` (one more
   try unless the first landed, then `CREATION_FAILED` 502); on a second failure a new
-  optional dep, `undoCreatedAccount(target, { username, relId, controlApiEndpoint,
-  invitationToken })`, removes the created account (the control endpoint the target
-  answered is held in memory only: the mirror that would keep it was not written). Both
-  paths go through the plugin's new `handleUndoCreation(deps, { bUserId, bUsername, relId,
-  delegate, controlAccessId, requestedRelId?, invitationToken? })`: the anchor of `relId`
-  active (else `410 NOT_ACTIVE`), `origin: created`, `controlAccessId` the caller's, its
-  delegate the caller's (username any case, hostSlug, userId when both known, else
-  `DELEGATE_MISMATCH`), no `lastTokenIssuedAt` / `patAccessId`, the account's only anchor,
-  `activatedAt` at most `UNDO_CREATION_WINDOW_SECONDS` (600, `constants.ts`) old and not
-  ahead, and the host's `accountUntouched(userId, { controlAccessId, activatedAt })`; every
-  other refusal is one `403 forbidden`. The erasure (`eraseCreatedAccount`) passes a
-  `confirm` to `Deletion.eraseAccount` that runs the same checks again once the erasure is
-  recorded as in progress. On this core `methods/delegations.ts` calls it directly (the
-  control access id read from the anchor, the delegate the caller); on another core it posts
-  `controlled-side/undo-creation` with that endpoint through `peerFetch` (10 s timeout, 3
-  attempts, pauses 1 s and 3 s, retried on a transport failure or a 5xx only), then treats
-  the name free on the platform (`getUserCore` null) as gone, whatever the answers; otherwise
-  one warning (relId, account name, target host, last status; never the endpoint, a token
-  nor the peer's message). `delegations.undoCreation` (route, method behind
-  `requireMarker('control')`, `audit/src/ApiMethods.ts`, in `WITHOUT_USER_METHODS` as
-  `auth.delete`: the account is gone when the call is recorded). Host deps in
-  `methods/helpers/delegationAccounts.ts` `buildUndoCreationDeps()`: `accountUntouched`
-  reads the account's accesses (exactly one live, the control access, and no deletion
-  record), its current password time (at most `activatedAt + 1`), and its email entries (none
-  proved after it was recorded: the creation records a proved address already proved);
-  `eraseCreatedAccount` also checks the name no longer resolves to the account. A
-  creation whose account could not be removed keeps its count against the daily limit
-  (`createdAndKept`).
-- Account delegation: `rollbackAccount` (and the undo) gives the invitation token back from
-  the erasure's `confirm` (once it is recorded as in progress, before its first step: the
-  steps re-assign a deleted account's tokens), no longer before the erasure: an erasure that
-  cannot start no longer frees the token of an account that stands. It answers whether the
-  account was erased. Test `[DUCR1]`.
+  optional dep, `undoCreatedAccount(target, { username, relId, invitationToken })`, removes
+  the created account. The api-server removes it only on this core and only when its active
+  anchor carries that relId, origin `created` and that delegate, through the creation's own
+  `rollbackAccount` (a proof consumed or a verification mail sent by the creation stays
+  done); the notify access is then swept. On another core nothing is removed: no
+  core-to-core call removes an account.
 - Account delegation: `delegations.controlledStatus` checks that the marker's anchor is
   active, as `handleIssueToken` does; the delegate-deletion guard skips a peer answering
   `410 delegation-not-active`.
