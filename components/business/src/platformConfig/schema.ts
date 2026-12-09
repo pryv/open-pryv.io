@@ -662,8 +662,7 @@ const DATA_POLICY_KEYS: Record<string, KeyDef> = {
   'account.autoDeletion.reminders.leadDays': AUTO_DELETION({ type: 'array', minItems: 1, maxItems: 20, items: INT(1, MAX_DAYS) }),
   'account.autoDeletion.reminders.minNoticeDays': AUTO_DELETION(INT(1, MAX_DAYS)),
   'account.autoDeletion.sweepIntervalMs': AUTO_DELETION(INT(60000, 7 * DAY_MS), { appliesAt: 'restart' }),
-  'account.autoDeletion.maxDeletionsPerPass': AUTO_DELETION(INT(0, 100000)),
-  'account.autoDeletion.transfer.claimWindowDays': AUTO_DELETION(INT(1, MAX_DAYS))
+  'account.autoDeletion.maxDeletionsPerPass': AUTO_DELETION(INT(0, 100000))
 };
 
 /**

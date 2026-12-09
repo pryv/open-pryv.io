@@ -51,7 +51,6 @@ admin:
         - account.autoDeletion.reminders.leadDays
         - account.autoDeletion.reminders.minNoticeDays
         - account.autoDeletion.sweepIntervalMs
-        - account.autoDeletion.transfer.claimWindowDays
         - account.autoDeletion.userOverride
         - account.emailVerification.addressesPerAccountPerDay
         - account.emailVerification.codeFailuresPerDay
