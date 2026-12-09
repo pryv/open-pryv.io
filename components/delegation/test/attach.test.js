@@ -712,6 +712,133 @@ describe('[DACK] the host\'s say on an accept', function () {
   });
 });
 
+describe('[DCRC] races and answers around a pending invite', function () {
+  beforeEach(function () { seq = 0; });
+
+  const controlsOf = async (mall, relId) => (await mall.accesses.get(USER_B))
+    .filter((a) => a.clientData?.delegation?.kind === C.CLIENTDATA_KIND.CONTROL && a.clientData.delegation.relId === relId);
+  const cancelDepsOn = (mall, opts) => ({ mall, now: nowSeconds, self: SELF_B, resolveTarget: resolveTargetFor(usernameMap), deliverInvite: makeDeliverInvite(mall, usernameMap, opts) });
+  /** The controlled side as the host wires it: a refusal answered as `{ id }` with its status. */
+  function hostCallControlledSide (mall) {
+    const direct = makeCallControlledSide(mall, USER_B);
+    return async (endpoint, action, body) => {
+      try {
+        return await direct(endpoint, action, body);
+      } catch (err) {
+        if (typeof err?.id === 'string' && typeof err?.httpStatus === 'number') return { ok: false, status: err.httpStatus, body: { id: err.id } };
+        throw err;
+      }
+    };
+  }
+
+  it('[DCRC1] a cancel whose anchor read came before a concurrent accept leaves no control access', async function () {
+    const mall = makeFakeMall();
+    const req = await attach.requestAttach(requestDeps(mall), { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A });
+    // The accept runs entirely between the cancel's anchor read and the rest of it.
+    let raced = false;
+    const cancelMall = {
+      ...mall,
+      accesses: {
+        ...mall.accesses,
+        get: async (userId, params) => {
+          if (!raced) {
+            raced = true;
+            await attach.acceptAttach(acceptDeps(mall), { aUserId: USER_A, aUsername: NAME_A, controlledUsername: NAME_B });
+            assert.equal((await controlsOf(mall, req.relId)).length, 1, 'premise: the accept minted the control access');
+          }
+          return await mall.accesses.get(userId, params);
+        },
+      },
+    };
+    await attach.cancelInvite(cancelDepsOn(cancelMall), { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A });
+    assert.ok(raced, 'premise: the accept ran inside the cancel');
+    assert.equal(await anchorFor(mall, NAME_A), null, 'anchor removed');
+    assert.deepEqual(await controlsOf(mall, req.relId), [], 'no control access left without its anchor');
+  });
+
+  it('[DA404] a request the controlled account no longer holds (its cancel did not reach the delegate) is dropped by the delegate\'s accept', async function () {
+    const mall = makeFakeMall();
+    const req = await attach.requestAttach(requestDeps(mall), { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A });
+    await attach.cancelInvite(cancelDepsOn(mall, { fail: true }), { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A });
+    assert.ok(await store.findMirrorByRelId(mall, USER_A, req.relId), 'premise: the mirror lingers on the delegate');
+    const deps = { ...acceptDeps(mall), callControlledSide: hostCallControlledSide(mall) };
+    await assert.rejects(attach.acceptAttach(deps, { aUserId: USER_A, aUsername: NAME_A, controlledUsername: NAME_B }),
+      (e) => e.id === 'delegation-invite-expired' && e.httpStatus === 410);
+    assert.equal(await store.findMirrorByRelId(mall, USER_A, req.relId), null, 'mirror dropped');
+    assert.equal(await markerOf(mall, USER_A, req.relId, C.CLIENTDATA_KIND.NOTIFY), null, 'notify access dropped');
+  });
+
+  it('[DA405] another 4xx keeps the mirror', async function () {
+    const mall = makeFakeMall();
+    const req = await attach.requestAttach(requestDeps(mall), { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A });
+    for (const answer of [{ status: 404, body: { id: 'unknown-resource' } }, { status: 404, body: null }, { status: 403, body: { id: 'forbidden' } }]) {
+      const deps = { ...acceptDeps(mall), callControlledSide: async () => ({ ok: false, ...answer }) };
+      await assert.rejects(attach.acceptAttach(deps, { aUserId: USER_A, aUsername: NAME_A, controlledUsername: NAME_B }),
+        (e) => e.httpStatus === 410);
+      assert.ok(await store.findMirrorByRelId(mall, USER_A, req.relId), 'mirror kept on ' + JSON.stringify(answer));
+    }
+  });
+
+  it('[DSTM1] cancelling a stale relationship is refused with a message that does not call it active', async function () {
+    const mall = makeFakeMall();
+    const req = await attach.requestAttach(requestDeps(mall), { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A });
+    await attach.acceptAttach(acceptDeps(mall), { aUserId: USER_A, aUsername: NAME_A, controlledUsername: NAME_B });
+    await store.updateAnchorContent(mall, USER_B, await store.findAnchorByRelId(mall, USER_B, req.relId), { status: C.STATUS.STALE });
+    await assert.rejects(attach.cancelInvite(cancelDepsOn(mall), { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A }),
+      (e) => e.id === 'delegation-not-active' && e.httpStatus === 409 && !e.message.includes('is active'));
+  });
+
+  it('[DCOL1] the losing accept of a collision keeps the winner\'s activation and does not undo it', async function () {
+    const mall = makeFakeMall();
+    const req = await attach.requestAttach(requestDeps(mall), { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A });
+    const delegate = { username: NAME_A, hostSlug: HOST_SLUG };
+    let winner = null;
+    // The winning accept runs, then the loser's mint collides on the unique index.
+    const losingMall = {
+      ...mall,
+      accesses: {
+        ...mall.accesses,
+        create: async (userId, params) => {
+          if (params.clientData?.delegation?.kind === C.CLIENTDATA_KIND.CONTROL && winner == null) {
+            winner = await attach.handleAcceptResponse({ mall, now: nowSeconds }, { bUserId: USER_B, relId: req.relId, delegate, notifyApiEndpoint: 'https://ntf-winner@a.example/alice/' });
+            throw Object.assign(new Error('duplicate'), { id: 'item-already-exists' });
+          }
+          return await mall.accesses.create(userId, params);
+        },
+      },
+    };
+    let asks = 0;
+    const failingOnceActive = async (input) => { asks++; if (input.activated) throw new Error('host check failed'); return null; };
+    const loser = await attach.handleAcceptResponse({ mall: losingMall, now: () => nowSeconds() + 60, acceptCheck: failingOnceActive },
+      { bUserId: USER_B, relId: req.relId, delegate, notifyApiEndpoint: 'https://ntf-loser@a.example/alice/' });
+    assert.equal(loser.controlApiEndpoint, winner.controlApiEndpoint, 'the same endpoint');
+    assert.equal(asks, 1, 'asked before the mint only: the flip was not this call\'s');
+    assert.equal((await controlsOf(mall, req.relId)).length, 1, 'the winner\'s control access kept');
+    const anchor = await anchorFor(mall, NAME_A);
+    assert.equal(anchor.content.status, C.STATUS.ACTIVE);
+    assert.equal(anchor.content.activatedAt, winner.activatedAt, 'the winner\'s activation time');
+    assert.equal(anchor.content.notifyApiEndpoint, 'https://ntf-winner@a.example/alice/', 'the winner\'s notify endpoint');
+  });
+});
+
+describe('[DIGN] removals of something already gone', function () {
+  function mallDeleting (err) {
+    return { accesses: { delete: async () => { throw err; } }, events: {} };
+  }
+
+  it('[DIGN1] an access removal refused as unknown-resource succeeds', async function () {
+    for (const err of [Object.assign(new Error('x'), { id: 'unknown-resource' }), Object.assign(new Error('x'), { data: { id: 'unknown-referenced-resource' } })]) {
+      await store.deleteAccessById(mallDeleting(err), USER_B, 'acc1');
+    }
+  });
+
+  it('[DIGN2] any other failure is thrown, whatever its message says', async function () {
+    for (const message of ['unknown error', 'access not found in cache', 'boom']) {
+      await assert.rejects(store.deleteAccessById(mallDeleting(new Error(message)), USER_B, 'acc1'), (e) => e.message === message);
+    }
+  });
+});
+
 describe('[DLOR] delegation relationship origin (attach path)', function () {
   beforeEach(function () { seq = 0; });
 

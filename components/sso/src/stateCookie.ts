@@ -6,7 +6,7 @@
  */
 
 /**
- * Third-party sign-in — signed state cookie.
+ * Third-party sign-in: signed state cookie.
  *
  * The relying-party state (which provider, and the `state` / `nonce` / PKCE
  * `code_verifier` that bind the IdP round-trip) must survive the redirect to
@@ -26,8 +26,10 @@
  *
  * The cookie carries the PKCE `code_verifier`: signing gives integrity, and
  * confidentiality rests on HttpOnly + Secure (TLS) + the short TTL. The
- * callback consumes it ONE-SHOT (clear before use), so a replayed callback URL
- * finds no cookie and fails closed.
+ * callback clears it before use, so a cooperating browser that replays the
+ * callback URL finds no cookie and fails closed. The clear is client-side only
+ * (no server-side store): a replay that still presents the cookie is stopped by
+ * the IdP's one-time `code` and the TTL.
  *
  * The cookie may also carry `returnState`, an opaque string the auth app handed
  * to `/start` (`ssoReturn` query) and gets back on the landing fragment once
@@ -58,7 +60,7 @@ const SIGNING_LABEL = Buffer.from('pryv-sso-state-v1');
 export const RETURN_STATE_MAX_CHARS = 2048;
 export const RETURN_STATE_RE = /^[A-Za-z0-9*._%+=&-]*$/;
 
-/** Shape guard for the opaque return state — length + alphabet, no parsing. */
+/** Shape guard for the opaque return state: length + alphabet, no parsing. */
 export function isValidReturnState (value: unknown): value is string {
   return typeof value === 'string' &&
     value.length <= RETURN_STATE_MAX_CHARS &&
@@ -124,7 +126,7 @@ export function signStateCookie (
   return body + '.' + mac;
 }
 
-/** Tagged verify result — callers branch on the reason rather than catch. */
+/** Tagged verify result: callers branch on the reason rather than catch. */
 export type VerifyCookieResult =
   | { ok: true; payload: StateCookiePayload }
   | { ok: false; reason: 'malformed' | 'bad_signature' | 'expired' | 'not_yet_valid' };

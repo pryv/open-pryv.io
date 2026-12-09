@@ -158,7 +158,7 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.equal(active[0].coreId, 'core-b');
     });
 
-    it('[BV41] puts the issuing core\'s core-to-core key and rqlite credentials in the bundle; none when it has none', async () => {
+    it('[BV46] puts the issuing core\'s core-to-core key and rqlite credentials in the bundle; none when it has none', async () => {
       const peer = { peerKey: 'a-core-to-core-key-0123456789abcdef', peerAuth: 'signed' };
       const rqliteAuth = { username: 'pryv', password: 'an-rqlite-password-0123456789abcdef', enforce: false };
       const ledgerHmacKey = Buffer.alloc(32, 9).toString('base64');

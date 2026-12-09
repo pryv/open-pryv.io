@@ -122,7 +122,7 @@ describe('[RGRC] Register records admin endpoint', () => {
       }
     });
 
-    it('[RR10] a form body holding `_json` twice is refused as it is read', async () => {
+    it('[RR18] a form body holding `_json` twice is refused as it is read', async () => {
       const sub = '_acme-twice-' + cuid();
       const json = JSON.stringify({ subdomain: sub, records: { txt: ['token'] } });
       const res = await coreRequest.post('/reg/records')

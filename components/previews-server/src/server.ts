@@ -31,7 +31,6 @@ const { getConfig, getLogger } = require('@pryv/boiler').init({
     }
   ]
 });
-// @flow
 const http = require('http');
 const middleware = require('middleware');
 const storage = require('storage');

@@ -201,7 +201,7 @@ describe('[ACUP] accesses.update', function () {
       assert.strictEqual(gone.status, 404, JSON.stringify(gone.body));
     });
 
-    it('[CR08] narrowing an app narrows the shared accesses it manages to what it still reaches, as a new version, recorded', async function () {
+    it('[CR12] narrowing an app narrows the shared accesses it manages to what it still reaches, as a new version, recorded', async function () {
       // The shared first takes contribute on stream0Child (the app manages stream0); the app then keeps stream0 at read.
       const widened = await coreRequest.put(path(sharedAccessId)).set('Authorization', personalToken)
         .send({ permissions: [{ streamId: stream0Child.attrs.id, level: 'contribute' }] });

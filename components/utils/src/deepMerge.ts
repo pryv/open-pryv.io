@@ -27,8 +27,8 @@ function deepMerge (target: Record<string, unknown> | null | undefined, ...sourc
     for (const key of Object.keys(source)) {
       if (key === '__proto__') continue;
       const sv = source[key];
-      // lodash _.merge skips undefined source values when the destination
-      // already has a value. Match that behaviour so callers that pass
+      // An undefined source value is always skipped (lodash _.merge skips it
+      // when the destination already has a value), so callers that pass
       // `{ password: undefined }` to override-or-keep don't accidentally
       // wipe the existing value.
       if (sv === undefined) continue;

@@ -6,31 +6,33 @@
  */
 
 /**
- * Account-delegation plugin — create-from-delegate orchestration.
+ * Account-delegation plugin: create-from-delegate orchestration.
  *
  * A brand-new controlled account (B) is created directly by a delegate (A),
  * active at birth with no consent handshake (the immediate/no-consent path,
  * distinct from the B-initiated attach handshake). Two functions, one per side
  * of the same-platform relationship:
  *
- *   createAccount — runs on the DELEGATE's core (A), gated on A's personal
- *     token. It validates the requested username, picks the target core (the
- *     `core` param, validated against the platform core list; default = A's own
- *     core), pre-provisions the A-side notify access (its endpoint is the
- *     teardown mirror-sync channel), then calls the target core's system
+ *   createAccount: runs on the DELEGATE's core (A), gated on A's personal
+ *     token. It refuses a missing username or A's own (the host applies the
+ *     registration rules before, the target core again), picks the target core
+ *     (the `core` param, validated against the platform core list; default =
+ *     A's own core), pre-provisions the A-side notify access (its endpoint is
+ *     the teardown mirror-sync channel), then calls the target core's system
  *     endpoint. On success it writes A's immediately-active mirror. The relId is
- *     minted on A and echoed by the target — the same discipline the invite path
- *     uses (B mints the relId there), so the notify marker can carry it before
+ *     minted on A and echoed by the target (the same discipline the invite path
+ *     uses, B minting the relId there), so the notify marker can carry it before
  *     the round trip.
  *
- *   handleSystemCreateAccount — runs on the TARGET core (B's core), reached
- *     cross-core behind the admin-key `/system/*` gate (or in-process on the
- *     same-core fast path). It claims the username platform-wide, creates the
- *     user through the business repository path (optional email, optional
- *     password → random unguessable hash), writes the immediately-active anchor,
- *     mints the control access, and returns the control endpoint. Any failure
- *     AFTER the username claim rolls the whole account back (release the claim +
- *     delete the partial user) so a half-created account never lingers.
+ *   handleSystemCreateAccount: runs on the TARGET core (B's core), reached
+ *     cross-core behind the `/system/*` gate (or in-process on the same-core
+ *     fast path). It claims the username platform-wide, creates the user
+ *     through the business repository path (optional email, optional
+ *     password → random unguessable hash), mints the control access, writes
+ *     the immediately-active anchor, and returns the control endpoint. Any
+ *     failure once the account is created rolls the whole account back
+ *     (release the claim + delete the user) so a half-created account never
+ *     lingers; a failure inside the creation is undone by the creation itself.
  *
  * Pure module: the account provisioning (platform claim + repository insert), its
  * rollback, all storage, and the cross-core delivery arrive via injected deps, so
@@ -125,22 +127,32 @@ type CreateAccountDeps = {
    * `/system/delegation/create-account` with the core-to-core credential.
    */
   callCreateAccount: (target: CoreResolution, payload: CreateAccountPayload) => Promise<PeerResult>;
+  /**
+   * Remove the account the target core created, when this account could not
+   * record it (its mirror write failed twice). Answers true once the account
+   * is gone, false when it is not removed (it then stays with its
+   * relationship). A throw counts as false. Absent: nothing is removed.
+   */
+  undoCreatedAccount?: (target: CoreResolution, created: { username: string; relId: string; invitationToken?: string }) => Promise<boolean>;
 };
 
 type SystemCreateAccountDeps = {
   mall: MallLike;
   now: () => number;
-  self: Identity;        // acting (B) core identity — its hostSlug is echoed to A
+  self: Identity;        // acting (B) core identity; its hostSlug is echoed to A
   /**
    * Claim the username platform-wide and create the user through the business
-   * repository path. Throws DelegationError(delegation-username-taken, 409) on a
-   * name conflict, or DelegationError(delegation-creation-failed, 502) on any
-   * other creation failure (releasing its own claim first).
+   * repository path. Throws a DelegationError: delegation-invalid-username
+   * (400), delegation-username-taken (409) on a name conflict, the
+   * registration refusals answered as they are (invitationToken-invalid,
+   * forbidden, item-already-exists, invalid-parameters-format), or
+   * delegation-creation-failed (502) on any other creation failure (releasing
+   * its own claim first).
    */
   provisionAccount: (params: ProvisionParams) => Promise<ProvisionResult>;
   /**
-   * Roll a just-created account fully back — release the platform username claim
-   * AND delete the user's data — when a post-creation step (anchor/control mint)
+   * Roll a just-created account fully back (release the platform username claim
+   * AND delete the user's data) when a post-creation step (anchor/control mint)
    * fails, and give back the invitation token it consumed. Best-effort; never
    * throws through the caller's error.
    */
@@ -185,9 +197,13 @@ function isDelegationErr (e: unknown): e is DelegationError {
 // ============================================================ A-side: create
 
 /**
- * createAccount — A creates a brand-new controlled account, active at birth.
- * Atomic from A's view: on any delivery/creation failure the pre-provisioned
- * notify access is swept so A is left with no dangling half-relationship.
+ * createAccount: A creates a brand-new controlled account, active at birth.
+ * On a delivery/creation failure answered by the target core the
+ * pre-provisioned notify access is swept so A is left with no dangling
+ * half-relationship. A failure writing A's mirror after the target created
+ * the account is tried once more, then answered 502 (see `writeMirror`); the
+ * account is then removed through `undoCreatedAccount` when the host can, and
+ * the notify access with it.
  */
 async function createAccount (deps: CreateAccountDeps, params: {
   aUserId: string;
@@ -215,7 +231,7 @@ async function createAccount (deps: CreateAccountDeps, params: {
 
   const relId = idGen();
 
-  // Pre-provision the A-side notify access — its endpoint is handed to the target
+  // Pre-provision the A-side notify access: its endpoint is handed to the target
   // core and stored on B's anchor for the teardown mirror-sync channel.
   await store.ensureParents(mall, params.aUserId);
   const notify = await store.mintMarkerAccess(mall, params.aUserId, {
@@ -271,7 +287,16 @@ async function createAccount (deps: CreateAccountDeps, params: {
     requestedAt: activatedAt,
     activatedAt,
   };
-  await store.createMirror(mall, params.aUserId, mirrorContent, now);
+  try {
+    await writeMirror(mall, params.aUserId, mirrorContent, now);
+  } catch (err) {
+    const created = { username, relId, ...(typeof params.invitationToken === 'string' ? { invitationToken: params.invitationToken } : {}) };
+    if (!(await undoCreated(deps, target, created))) throw err;
+    // The account is gone: the notify access its anchor named serves nothing.
+    try { await sweepNotify(mall, params.aUserId, relId); } catch (_e) { /* found by no relationship, harmless */ }
+    throw delegationError(DelegationErrorIds.CREATION_FAILED,
+      'The account "' + username + '" could not be recorded by this account and was not kept', 502);
+  }
 
   return {
     delegation: {
@@ -284,6 +309,40 @@ async function createAccount (deps: CreateAccountDeps, params: {
     // earlier release.
     ...emailOutcome(body),
   };
+}
+
+/**
+ * Write A's mirror of an account the target core has already created. A
+ * failed write is tried once more (unless the first one landed after all):
+ * the account and its relationship exist on the target, and without the
+ * mirror this account cannot reach it. A second failure answers
+ * `delegation-creation-failed` (502) without the storage detail; unless the
+ * host then removes the account (see createAccount), the notify access is
+ * kept, the new account's anchor names it (its owner can end the
+ * relationship).
+ */
+async function writeMirror (mall: MallLike, aUserId: string, content: MirrorContent, now: () => number): Promise<void> {
+  try {
+    await store.createMirror(mall, aUserId, content, now);
+    return;
+  } catch (_first) { /* tried once more below */ }
+  try {
+    if (await store.findMirrorByRelId(mall, aUserId, content.relId) != null) return;
+    await store.createMirror(mall, aUserId, content, now);
+  } catch (_second) {
+    throw delegationError(DelegationErrorIds.CREATION_FAILED,
+      'The account "' + content.controlled.username + '" was created but this account could not record it', 502);
+  }
+}
+
+/** Whether the host removed the created account; a throw counts as not removed. */
+async function undoCreated (deps: CreateAccountDeps, target: CoreResolution, created: { username: string; relId: string; invitationToken?: string }): Promise<boolean> {
+  if (deps.undoCreatedAccount == null) return false;
+  try {
+    return (await deps.undoCreatedAccount(target, created)) === true;
+  } catch (_e) {
+    return false;
+  }
 }
 
 /** Map a non-ok create-account peer response to the right DelegationError. */
@@ -336,8 +395,8 @@ async function sweepNotify (mall: MallLike, aUserId: string, relId: string): Pro
 // ==================================================== target core: provision
 
 /**
- * handleSystemCreateAccount — runs on B's core. Claims + creates the account,
- * then writes the immediately-active anchor and mints the control access. On any
+ * handleSystemCreateAccount: runs on B's core. Claims + creates the account,
+ * then mints the control access and writes the immediately-active anchor. On any
  * failure AFTER the account exists, the whole account is rolled back (claim +
  * user data) so no orphaned account survives.
  *
@@ -358,7 +417,8 @@ async function handleSystemCreateAccount (deps: SystemCreateAccountDeps, payload
   }
 
   // 1. Claim the username platform-wide + create the user (optional email,
-  //    optional password → random hash). Throws username-taken / creation-failed.
+  //    optional password → random hash). Throws what provisionAccount throws
+  //    (username-taken, creation-failed, the registration refusals).
   const provisioned = await deps.provisionAccount({
     username: payload.username,
     email: payload.email,
@@ -408,7 +468,7 @@ async function handleSystemCreateAccount (deps: SystemCreateAccountDeps, payload
     controlApiEndpoint = control.apiEndpoint;
   } catch (err) {
     // Roll the whole account back: release the platform claim + delete the user
-    // data. Best-effort — the original failure must surface.
+    // data. Best-effort: the original failure must surface.
     try {
       await deps.rollbackAccount(payload.username, userId,
         typeof payload.invitationToken === 'string' ? { invitationToken: payload.invitationToken } : undefined);

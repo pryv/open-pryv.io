@@ -6,7 +6,7 @@
  */
 
 /**
- * `GET /auth/sso/:provider/start` — begin a third-party sign-in.
+ * `GET /auth/sso/:provider/start`: begin a third-party sign-in.
  *
  * Mints `state` + `nonce` + a PKCE verifier, stashes them (plus the provider)
  * in the signed one-shot state cookie, and 302s the browser to the IdP's
@@ -29,7 +29,7 @@ export type StartDeps = {
   registry: Registry;
   /** State-cookie signing secret (see `ssoStateKeyFromConfig`). */
   stateKey: string;
-  /** Absolute redirect_uri for a provider — registered verbatim at the IdP. */
+  /** Absolute redirect_uri for a provider, registered verbatim at the IdP. */
   callbackUrl: (provider: string) => string;
   logger?: { warn: (msg: string) => void };
 };
@@ -82,7 +82,7 @@ export function handleStart (deps: StartDeps) {
       });
 
       // `returnState` is omitted when absent, so a start without it signs a
-      // payload byte-identical to the one this route produced before.
+      // payload with no `returnState` key at all.
       const cookie = signStateCookie(deps.stateKey, returnState === undefined
         ? { provider, state, nonce, pkceVerifier }
         : { provider, state, nonce, pkceVerifier, returnState });

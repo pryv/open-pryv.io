@@ -174,7 +174,7 @@ NODE_ENV=production node bin/master.js --config /path/to/your/override-config.ym
 
 5. **Cluster CA lifecycle.** The first `master.js` boot on a fresh box mints a self-signed cluster CA under `/etc/pryv/ca/`. **Back that directory up immediately**; the private key never leaves the host, and losing it means you can't add or rotate cores. `bin/bootstrap.js new-core --id <name> --ip <ip>` issues a sealed AES-256-GCM-encrypted bundle + one-time join token to onboard additional cores. Bundle and passphrase travel **on different channels**. See `SINGLE-TO-MULTIPLE.md`. The bundle (version 4) also carries the two cluster credentials when the issuing core sets them: `storages.engines.rqlite.auth` (HTTP basic credentials on the rqlite HTTP API, `storages/engines/rqlite/src/auth.ts`: any new client of that API sends `basicAuthHeader` or goes through `DBrqlite`, only `/readyz` is open) and `cluster.peerKey` / `cluster.peerAuth` (signed core-to-core calls, `business/src/auth/peerSignature.ts`: a new core-to-core call builds its `Authorization` with `peerCallAuthorization`, never with the admin key directly, and its route accepts `PEER_OR_KEY` in `system-permissions.ts`).
 
-6. **`components/tracing/` is a permanent no-op shim: keep the architectural slot, plug a `DummyTracing` instance.** Jaeger / OpenTracing / cls-hooked were removed during the v2 dependency cleanup. The 8 hot-path consumers (api-server `application.js` / `Result.js` / `socket-io/Manager.js`, business `MethodContext.js`, middleware `setMethodId.js` / `setMinimalMethodContext.js`, storage `storage/index.js` + `storages/index.js`) still import from `tracing`; every call collapses to a `DummyTracing` no-op. The hfs-server side (`components/hfs-server/src/tracing/`) follows the same pattern: `cls.js` and the trace middleware are no-op pass-throughs. The opt-in observability layer (`components/business/src/observability/`) is the active telemetry path and runs in parallel, *not* through this component. If a future tracer is wanted, replace the body of `components/tracing/src/Tracing.js` with the real impl; the 8 consumers do not need to change.
+6. **`components/tracing/` is a permanent no-op shim: keep the architectural slot, plug a `DummyTracing` instance.** Jaeger / OpenTracing / cls-hooked were removed during the v2 dependency cleanup. The 6 hot-path consumers (api-server `application.ts` / `Result.ts` / `socket-io/Manager.ts`, business `MethodContext.ts`, middleware `setMethodId.ts` / `setMinimalMethodContext.ts`) still import from `tracing`; every call collapses to a `DummyTracing` no-op (the `dataBaseTracer` export has no caller left). The hfs-server side (`components/hfs-server/src/tracing/`) follows the same pattern: `cls.ts` and `middleware/trace.ts` are no-op pass-throughs. The opt-in observability layer (`components/business/src/observability/`) is the active telemetry path and runs in parallel, *not* through this component. If a future tracer is wanted, replace the body of `components/tracing/src/Tracing.ts` with the real impl; the consumers do not need to change.
 
 7. **External ids live in two stores.** The replicated `ext-id/<nsToken>/<valueToken>` row says
    which core holds an id; only the home core's `external_ids` table says which account. Write
@@ -252,14 +252,19 @@ Naming: a bare `Xxx` is a canonical type defined once and imported (`import type
 
 ## Config precedence
 
-`@pryv/boiler` layers configs (lowest → highest):
+`@pryv/boiler` layers configs (lowest → highest; order set in `components/boiler/src/config.ts`):
 
-1. `config/default-config.yml` (committed defaults)
-2. `config/plugins/*` (derived values like system streams)
-3. `${NODE_ENV}-config.yml` or the file passed via `--config <path>`
-4. Environment variables (and argv): boiler uses `__` (double underscore) as the nested-key separator (e.g. `auth__adminAccessKey=…` sets `auth.adminAccessKey`). See `@pryv/boiler` for the exact mapping rules.
-5. `bootstrap-config.yml` at the baseConfigDir (written by `master.js --bootstrap` on core join; replaced by a re-join)
-6. `override-config.yml` at the baseConfigDir (the operator's; never written by the server)
+1. Hard-coded logging defaults in the boiler
+2. `config/default-config.yml` (committed defaults)
+3. `config/plugins/*` and the other extras a process registers (derived values like system streams, async sources)
+4. `${NODE_ENV}-config.yml` or the file passed via `--config <path>`
+5. Environment variables: boiler uses `__` (double underscore) as the nested-key separator (e.g. `auth__adminAccessKey=…` sets `auth.adminAccessKey`). See `@pryv/boiler` for the exact mapping rules.
+6. Command-line arguments (argv)
+7. The `test` scope: empty outside tests, filled by the test harness (`injectTestConfig`)
+8. `bootstrap-config.yml` at the baseConfigDir (written by `master.js --bootstrap` on core join; replaced by a re-join)
+9. `override-config.yml` at the baseConfigDir (the operator's; never written by the server). Items 8 and 9 are skipped when `skipOverrideConfig` is set (the default under `NODE_ENV=test`)
+10. The `platform-store` scope: platform-wide rows of the platform store, loaded once the storages are ready and replaced on each change. **A row there wins over `override-config.yml`.**
+11. The `memory` scope: values set at run time with `config.set()`
 
 Understand this before debugging why a setting "isn't taking effect". `GET /system/admin/config/effective`
 (admin key) answers the merged result with each key's source layer, secrets redacted.

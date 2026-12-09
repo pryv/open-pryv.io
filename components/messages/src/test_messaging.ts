@@ -13,10 +13,10 @@
 import EventEmitter from 'events';
 import { getConfig, getLogger } from '@pryv/boiler';
 
-// The common contract consumers use — satisfied by both the no-op stub and a
+// The common contract consumers use, satisfied by both the no-op stub and a
 // real EventEmitter. Event name is string|symbol (Node's type); `on`'s 2nd arg
 // is a listener; only the event payload is genuinely arbitrary (Node types it
-// `any[]` — we use the stricter `unknown[]`).
+// `any[]`; we use the stricter `unknown[]`).
 type TestNotifier = {
   emit: (eventName: string | symbol, ...args: unknown[]) => unknown;
   on: (eventName: string | symbol, listener: (...args: unknown[]) => void) => unknown;

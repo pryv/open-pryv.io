@@ -9,8 +9,8 @@
  * Stream plumbing for the response path.
  *
  * ⚑ Why this exists: `.pipe()` does NOT propagate `destroy` upstream. A source
- * that owns a scarce resource — a pooled database client held open by a
- * server-side cursor, a file descriptor — is wrapped in several Transforms
+ * that owns a scarce resource (a pooled database client held open by a
+ * server-side cursor, a file descriptor) is wrapped in several Transforms
  * before it reaches the HTTP response. With `.pipe()`, the client going away
  * destroys the response and the outermost Transform, and every boundary below
  * swallows it: the source stays suspended, holding its resource, forever. A
@@ -23,8 +23,9 @@
  * Exception: `api-server/src/middleware/attachment-access.ts` is a single hop
  * with no transform where a source error before the first byte must leave the
  * response usable for a status; it keeps `.pipe()` and propagates the
- * response's 'close' to the source by hand. Also `api-server/src/hfsIngress.ts`,
- * whose request hop keeps `.pipe()` for the same reason (an upstream failure
+ * response's 'close' to the source by hand. Also the worker proxy
+ * (`api-server/src/workerIngress.ts`, used by the HFS ingress), whose request
+ * hop keeps `.pipe()` for the same reason (an upstream failure
  * while the body is still arriving must still answer 502, and `pipeline()` would
  * destroy the client's socket with the request) and propagates the request's
  * 'close' by hand; its response hop uses `pipeline()`.

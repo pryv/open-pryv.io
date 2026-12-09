@@ -227,7 +227,7 @@ describe('[CMCOUT] cmc/outbound', () => {
     });
   });
 
-  describe('[CMCOUT-RF] refused destinations', () => {
+  describe('[CORFD] refused destinations', () => {
     it('[CO20] a fetch refusing the destination yields reason refused, with kind and host', async () => {
       const refusal = Object.assign(new Error("peer call refused: address, host '10.0.0.1'"), { code: 'EPEERREFUSED', kind: 'address', host: '10.0.0.1' });
       const { fetch } = fakeFetch(refusal);

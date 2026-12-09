@@ -201,7 +201,8 @@ storages:
       password: <db-password>
       max: 20
     filesystem:
-      # attachments co-locate with per-user data under sqlite.path (below); only previews have their own dir
+      # attachments co-locate with per-user data under sqlite.path (below); only previews have their own dir,
+      # dedicated to them (the previews clean-up removes stale *.tmp files and empty directories below it)
       previewsDirPath: /path/to/data/previews
     sqlite:
       path: /path/to/data/users

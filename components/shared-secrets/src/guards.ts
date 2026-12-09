@@ -6,16 +6,17 @@
  */
 
 /**
- * Shared secrets — write guards on the reserved namespace.
+ * Shared secrets: write guards on the reserved namespace.
  *
  * The items are ordinary events, which means the ordinary events API can reach
  * them. That must not be a way around the lifecycle: rewriting an item's content
  * would let a holder swap the payload or resurrect a spent secret, and deleting
  * one outright would erase the record of a hand-off that did happen.
  *
- * So: no updates at all, and a delete is re-read as "discard" — the item stays
- * as history with its secret scrubbed, exactly like any other terminal
- * transition. Once terminal, it is immutable.
+ * So: no updates at all, and a delete of a pending item is re-read as
+ * "discard": the item stays as history with its secret scrubbed, exactly like
+ * any other terminal transition. Once terminal, it is immutable (a second
+ * delete removes it outright).
  */
 
 import * as C from './constants.ts';
@@ -38,7 +39,8 @@ function touchesNamespace (event: EventLike | null | undefined): boolean {
 }
 
 /**
- * Refuse events.update on the namespace.
+ * Refuse events.update on the namespace (also run by events.deleteAttachment:
+ * an item's attachments cannot be removed either).
  *
  * Reads the event the update chain already loaded, so this costs no extra query.
  */
@@ -56,10 +58,11 @@ function createEventUpdateGuard (deps: { errors: ErrorsFactory }) {
         'shared-secret-immutable'));
     }
     // The RESULT of the update matters as much as its subject: moving an
-    // ordinary event into the namespace, or stamping it with the reserved type,
-    // would mint a redeemable secret that never passed creation validation —
+    // ordinary event into the namespace AND stamping it with the reserved type
+    // would mint a redeemable secret that never passed creation validation:
     // no TTL ceiling, no size cap, and no returnUrl scheme check, which is the
     // one that hands a javascript: URL to an unauthenticated third party.
+    // Either half alone is refused too.
     const after = context.newEvent;
     if (touchesNamespace(after) || after?.type === C.EVENT_TYPE) {
       return next(withId(
@@ -80,7 +83,8 @@ function createEventUpdateGuard (deps: { errors: ErrorsFactory }) {
  *  - terminal → let the normal delete proceed. A consumed/discarded item is
  *    already trashed and its secret is gone, so the standard second-delete
  *    hard-removes the record: the owner's (or a personal token's) Art.17 purge
- *    path. Permission is enforced upstream — a foreign access never reaches here.
+ *    path. Permission is enforced upstream (checkEventForDelete runs first), so
+ *    a foreign access never reaches here.
  *
  * The status is NEVER rewritten backwards: a terminal item is deleted outright,
  * not turned back into `discarded`.
@@ -112,10 +116,11 @@ function createEventDeleteGuard (deps: { errors: ErrorsFactory; now: () => numbe
  *
  * Both halves matter. Writing INTO the namespace by hand would plant an item the
  * lifecycle guards never sanctioned; writing the item TYPE outside it would
- * forge a redeemable secret in an ordinary stream — which sidesteps the
- * `secretSharing` opt-out entirely and, living outside the guards, could be
- * updated back to pending and redeemed again and again. The plugin's own writes
- * go through the mall directly and never reach this chain.
+ * plant a look-alike item in an ordinary stream, outside the guards and the
+ * `secretSharing` opt-out. (Retrieval also refuses such an event, since it
+ * checks the namespace, not the type alone; this guard keeps it from being
+ * written at all.) The plugin's own writes go through the mall directly and
+ * never reach this chain.
  */
 function createEventCreateGuard (deps: { errors: ErrorsFactory }) {
   return function sharedSecretsEventCreateGuard (
@@ -164,7 +169,7 @@ function createStreamCreateGuard (deps: { errors: ErrorsFactory }) {
  * Refuse renaming or re-parenting the namespace's streams.
  *
  * Without this, an access holding a broad `manage` grant could move a victim's
- * substream OUT of the namespace — after which none of the namespace rules
+ * substream OUT of the namespace, after which none of the namespace rules
  * apply to it any more, and its pending secrets read like ordinary events. The
  * root is protected for the same reason, personal tokens included: reparenting
  * it would expose every access's secrets at once.
@@ -210,7 +215,7 @@ type AccessLike = { id: string; isPersonal (): boolean };
  * Drop shared-secret substreams the access does not own, at any depth.
  *
  * The streams listing filters by a static excluded-ids list built from stored
- * permissions, which cannot express "your own substream only" — so without this
+ * permissions, which cannot express "your own substream only", so without this
  * an app could enumerate the namespace root and learn which other accesses have
  * secrets outstanding. Personal tokens see everything, as everywhere else.
  * Without a known access (none loaded), no substream is the caller's: they

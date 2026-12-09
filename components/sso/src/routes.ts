@@ -6,14 +6,15 @@
  */
 
 /**
- * Third-party sign-in — route mount + soft-degrade gate.
+ * Third-party sign-in: route mount + soft-degrade gate.
  *
  * `registerRoutes` progressively soft-degrades so the host boots unchanged:
  *   - `sso:enabled` not `true` (the default) → silent, no routes;
  *   - enabled but `sso:providers` empty → warn, no routes;
  *   - enabled + providers but the wiring deps (stateKey / callbackBaseURL /
  *     landingPageURL / onIdentity) are absent → warn, no routes.
- * Only with the full set does it mount `GET /auth/sso/:provider/{start,callback}`.
+ * Only with the full set does it mount `GET /auth/sso/providers` and
+ * `GET /auth/sso/:provider/{start,callback}`.
  */
 
 import type { ConfigLike } from '@pryv/boiler';
@@ -28,7 +29,7 @@ export type SsoDeps = {
   stateKey?: string;
   /** Absolute base whose `/auth/sso/<provider>/callback` is registered at IdPs. */
   callbackBaseURL?: string;
-  /** Where a finished (or failed) sign-in hands off. */
+  /** Where a finished (or failed) sign-in hands off; the result rides the URL fragment. */
   landingPageURL?: string;
   /** Completion seam invoked with the proven identity (account resolution + mint). */
   onIdentity?: (claims: IdentityClaims) => Promise<{ location: string }>;
@@ -38,7 +39,7 @@ export type SsoDeps = {
 /** Minimal Express surface used at mount time. */
 type ExpressLike = { get?: (path: string, handler: (...args: unknown[]) => void) => void };
 
-/** The configured provider ids — the operator's IdP allow-list (may be empty). */
+/** The configured provider ids: the operator's IdP allow-list (may be empty). */
 function configuredProviderIds (config: ConfigLike): string[] {
   const providers = config.get('sso:providers');
   if (providers == null || typeof providers !== 'object' || Array.isArray(providers)) return [];

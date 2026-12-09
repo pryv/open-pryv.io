@@ -12,7 +12,7 @@
  */
 
 // `children?: this[]` is polymorphic: for a `T extends TreeItem`,
-// `item.children` is `T[]` — no per-call-site `as T[]` casts needed.
+// `item.children` is `T[]`: no per-call-site `as T[]` casts needed.
 interface TreeItem {
   id: string;
   parentId?: string | null;
@@ -74,8 +74,10 @@ function verifyFlatItem (item: TreeItem): void {
 
 /**
  * Like `flattenTree`, without the root items that have children (their
- * descendants are all kept, those with children of their own included) and
- * with a null `parentId` on the remaining root items.
+ * descendants are all kept, those with children of their own included; the
+ * first-level ones keep the dropped root's id as `parentId`) and with a null
+ * `parentId` on the remaining root items (which keep an empty `children` array
+ * if they had one).
  * The result is made from copies of the original items (which are left untouched).
  */
 function flattenTreeWithoutParents<T extends TreeItem> (array: T[]): T[] {
@@ -119,7 +121,7 @@ function flattenRecursive<T extends TreeItem> (originalArray: T[], parentId: str
   originalArray.forEach(function (item: T) {
     const clone = structuredClone(item);
     // When recursing into a parent's `children` array, the tree position
-    // is authoritative — overwrite parentId with the parent's id.
+    // is authoritative: overwrite parentId with the parent's id.
     // At the root call (parentId === null), preserve any pre-existing
     // parentId on the item, defaulting to null when neither is set.
     // This makes flattenTree() idempotent on already-flat input
@@ -196,9 +198,11 @@ async function filterTreeOnPromise<T extends TreeItem> (array: T[], keepOrphans:
 }
 
 /**
+ * The items the iterator accepts, with their children filtered the same way.
  * The result is made from copies of the original items (which are left untouched).
  * @param keepOrphans Whether to take into account the children of filtered-out items
- *                              (if yes, the tree structure may be modified)
+ *                              (if yes, they take the place of their filtered-out
+ *                              parent, their `parentId` unchanged)
  */
 function filterTree<T extends TreeItem> (array: T[], keepOrphans: boolean, iterator: Predicate<T>): T[] {
   const filteredArray: T[] = [];
@@ -231,7 +235,8 @@ function collectFromRootItem<T extends TreeItem, R> (item: T, iterator: Iter<T, 
     throw new Error('Invalid argument: expected a single item');
   }
   const result: R[] = [iterator(item)];
-  collectRecursive(item.children!, result, iterator);
+  // A leaf may come without a `children` array.
+  collectRecursive(item.children ?? [], result, iterator);
   return result;
 }
 

@@ -203,7 +203,7 @@ describe('[DYND] dynData', function () {
       await dynData.resetStreams();
     });
 
-    it('[DY24] must reset events without error', async function () {
+    it('[DY26] must reset events without error', async function () {
       await dynData.resetEvents();
     });
 

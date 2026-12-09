@@ -327,6 +327,19 @@ describe('[DELHOOK] delegation/hooks', () => {
       }
     });
 
+    it('[DDG05] on update: refuses a type changed into or out of a gated one, and an edit keeping it; the owner passes', async () => {
+      const { factory } = fakeErrors();
+      const mw = createDelegatedGrantGuardHook({ errors: factory }, GATED);
+      for (const [from, to] of [['note/txt', 'consent/accept-cmc'], ['consent/accept-cmc', 'consent/accept-cmc'], ['consent/accept-cmc', 'note/txt']]) {
+        const res = await runMiddleware(mw, { access: pat, oldEvent: { type: from }, newEvent: { type: to } }, {}, {});
+        assert.equal(res?.details?.id, 'delegation-grant-requires-owner', from + ' -> ' + to);
+      }
+      assert.equal(await runMiddleware(mw, { access: pat, oldEvent: { type: 'note/txt' }, newEvent: { type: 'note/html' } }, {}, {}), undefined);
+      const owner = { id: 'p', type: 'personal', clientData: null };
+      assert.equal(await runMiddleware(mw, { access: owner, oldEvent: { type: 'note/txt' }, newEvent: { type: 'consent/accept-cmc' } }, {}, {}), undefined);
+      assert.equal(await runMiddleware(mw, { access: owner, oldEvent: { type: 'consent/accept-cmc' }, newEvent: { type: 'consent/accept-cmc' } }, {}, {}), undefined);
+    });
+
     it('[DDG03] isDelegationDerivedAccess names exactly the delegate token and delegated children', () => {
       assert.equal(isDelegationDerivedAccess(pat), true);
       assert.equal(isDelegationDerivedAccess({ clientData: { delegation: childMarker } }), true);
@@ -593,6 +606,36 @@ describe('[DELHOOK] delegation/hooks', () => {
       const { factory } = fakeErrors();
       const mw = createEventsUpdateGuardHook({ errors: factory });
       assert.equal(await runMiddleware(mw, {}, {}, {}), undefined);
+    });
+
+    it('[DEU04] rejects an update moving an ordinary event into a :_delegation:* stream, the :local: alias included', async () => {
+      const { factory } = fakeErrors();
+      const mw = createEventsUpdateGuardHook({ errors: factory });
+      for (const streamIds of [[':_delegation:_internal:controlled'], ['fertility', ':_delegation:_internal:delegates'], [':local::_delegation:_internal:controlled'], [':_delegation:']]) {
+        const ctx = { oldEvent: { streamIds: ['fertility'], type: 'note/txt' }, newEvent: { streamIds, type: 'note/txt' } };
+        const err = await runMiddleware(mw, ctx, {}, {});
+        assert.ok(err instanceof Error, JSON.stringify(streamIds));
+        assert.equal(err.details.id, 'delegation-reserved-stream');
+      }
+    });
+
+    it('[DEU05] rejects an update giving an ordinary event a delegation/* type', async () => {
+      const { factory } = fakeErrors();
+      const mw = createEventsUpdateGuardHook({ errors: factory });
+      for (const type of ['delegation/controlled', 'delegation/delegate', 'delegation/future']) {
+        const ctx = { oldEvent: { streamIds: ['fertility'], type: 'note/txt' }, newEvent: { streamIds: ['fertility'], type } };
+        const err = await runMiddleware(mw, ctx, {}, {});
+        assert.ok(err instanceof Error, type);
+        assert.equal(err.details.id, 'delegation-reserved-stream');
+      }
+    });
+
+    it('[DEU06] passthrough for an ordinary update of an ordinary event', async () => {
+      const { factory, captured } = fakeErrors();
+      const mw = createEventsUpdateGuardHook({ errors: factory });
+      const ctx = { oldEvent: { streamIds: ['fertility'], type: 'note/txt' }, newEvent: { streamIds: ['fertility', 'health'], type: 'note/html' } };
+      assert.equal(await runMiddleware(mw, ctx, {}, {}), undefined);
+      assert.equal(captured.length, 0);
     });
   });
 
