@@ -110,6 +110,9 @@ Each point is detailed in its section below (or in CHANGELOG-v2-back).
   `event_streams.stream_path`, and their managed-store twins). The master runs it at start; with
   `migrations.autoRunOnStart: false`, run `node bin/migrate.js up` before starting this release (it
   no longer writes these columns).
+- **Rolling back after the stream path migration:** an earlier release does not start on the migrated
+  database (it creates an index on `streams.path`): first add the columns back with the SQL of
+  INSTALL.md, "Rolling back after a migration", then install the earlier release.
 - **Restore (`bin/backup.js --restore`):** a backup holding what the import refuses is now refused
   before anything is cleared or written, naming each account and the ids (`--overwrite` included:
   the account on the core stays as it was). The likely case is an account backed up from SQLite
@@ -119,6 +122,32 @@ Each point is detailed in its section below (or in CHANGELOG-v2-back).
   backup means the backup is damaged: restore another one. See "Fixes: restore onto existing data,
   cleared account fields, uploads during an erasure" below, which also concerns storage engines
   maintained outside this repository.
+
+### Fixes: account delegation, an account created on another core
+
+- `delegations.createAccount`: when the new account is on another core and the delegate's
+  record of it could not be written, the account is now removed there too (through the new
+  route below) while it is untouched: its name is free again, an invitation token it used is
+  given back, and the answer says it was not kept (up to 2.0.0-rc.102 it stayed, with its
+  relationship). An account that could not be removed stays with its relationship (the
+  answer says it could not be recorded, a warning on the delegate's core names it) and keeps
+  its count against `delegation.accountCreation.maxPerDay`. Tests `[DCMW6]`, `[DUCX1]` to
+  `[DUCX4]`.
+- New controlled-side route `POST /<username>/delegations/controlled-side/undo-creation`
+  (`delegations.undoCreation`), authenticated by a delegation control access only, used
+  core to core: removes the account a delegate created, as a failed creation is rolled back,
+  only while its relationship is active and made by that creation with that very control
+  access, at most 10 minutes old, the account's only one, and nobody used the account (no
+  delegate token taken, no other access ever, password and proved addresses as the
+  creation left them). Otherwise `403 forbidden` (one message whatever the reason), `410
+  delegation-not-active`, or `403 delegation-delegate-mismatch`; `200 { undone: true }` when
+  removed. Body: optional `relId` (must be the control access's) and `invitationToken` (given
+  back). A refusal is logged as a warning on the account's core (relationship id, account
+  name, refusal id). The same-core removal goes through the same checks. Tests `[DUCB1]` to
+  `[DUCB4]`, `[DUCC1]` to `[DUCC7]`.
+- `delegations.createAccount`: a creation rolled back on the target core whose erasure could
+  not start keeps its invitation token consumed (the account stands); it was given back.
+  Test `[DUCR1]`.
 
 ### Security (command-line tools): secrets on a scripted install, observability headers, `--user` without a value
 
@@ -302,6 +331,17 @@ Each point is detailed in its section below (or in CHANGELOG-v2-back).
   `[BKCS3]`, `[BKCS3B]`, `[BKCS4]`. With `--ignore-damaged`, a run decrypted alone whose
   manifest does not decrypt is decrypted with a notice that its run identity (read from the
   manifest's cleartext header) is not verified. Test `[BKCS3C]`.
+
+### Portal: platform portal 0.9.0
+
+- The default portal entry serves the published platform portal 0.9.0
+  (https://pryv.github.io/app-web-platform-portal/0.9.0/): the platform configuration page edits the services keys
+  this release adds to the platform store, in the sections "Mail", "Mail templates and links", "Certificates (Let's
+  Encrypt)", "OAuth tokens", "OAuth client metadata documents", "Cross-account messaging", "Delegation", "Shared
+  secrets" and "Platform setup", and "App registration" adds the developer terms, the app limits and the audiences;
+  a store value of `letsEncrypt.enabled` a core does not apply is named per core, and "Services set in the files"
+  shows, from this core's effective configuration, the services settings the platform store never holds. Contract 1,
+  unchanged.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 

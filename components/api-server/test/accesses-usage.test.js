@@ -271,7 +271,10 @@ describe('[AUG] accesses usage for the owner', function () {
       'admin.cli.platformConfig.ledgerRetentionShortened',
       // app review acts over /system/admin/oauth
       'system.oauthClients.approve', 'system.oauthClients.unvalidate', 'system.oauthClients.suspend', 'system.oauthClients.resume',
-      'system.oauthClients.approveSubmission', 'system.oauthClients.rejectSubmission'];
+      'system.oauthClients.approveSubmission', 'system.oauthClients.rejectSubmission',
+      // the undo of a created account by its delegate's core: once it succeeds the
+      // account, its access and the access's counters are gone
+      'delegations.undoCreation'];
     const others = ALL_METHODS.filter((m) => classifyMethod(m) === 'other' && !ON_PURPOSE.includes(m));
     assert.deepEqual(others, [], 'classify these on purpose: ' + others.join(', '));
   });
