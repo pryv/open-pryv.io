@@ -110,6 +110,9 @@ Each point is detailed in its section below (or in CHANGELOG-v2-back).
   `event_streams.stream_path`, and their managed-store twins). The master runs it at start; with
   `migrations.autoRunOnStart: false`, run `node bin/migrate.js up` before starting this release (it
   no longer writes these columns).
+- **Rolling back after the stream path migration:** an earlier release does not start on the migrated
+  database (it creates an index on `streams.path`): first add the columns back with the SQL of
+  INSTALL.md, "Rolling back after a migration", then install the earlier release.
 - **Restore (`bin/backup.js --restore`):** a backup holding what the import refuses is now refused
   before anything is cleared or written, naming each account and the ids (`--overwrite` included:
   the account on the core stays as it was). The likely case is an account backed up from SQLite
@@ -302,6 +305,17 @@ Each point is detailed in its section below (or in CHANGELOG-v2-back).
   `[BKCS3]`, `[BKCS3B]`, `[BKCS4]`. With `--ignore-damaged`, a run decrypted alone whose
   manifest does not decrypt is decrypted with a notice that its run identity (read from the
   manifest's cleartext header) is not verified. Test `[BKCS3C]`.
+
+### Portal: platform portal 0.9.0
+
+- The default portal entry serves the published platform portal 0.9.0
+  (https://pryv.github.io/app-web-platform-portal/0.9.0/): the platform configuration page edits the services keys
+  this release adds to the platform store, in the sections "Mail", "Mail templates and links", "Certificates (Let's
+  Encrypt)", "OAuth tokens", "OAuth client metadata documents", "Cross-account messaging", "Delegation", "Shared
+  secrets" and "Platform setup", and "App registration" adds the developer terms, the app limits and the audiences;
+  a store value of `letsEncrypt.enabled` a core does not apply is named per core, and "Services set in the files"
+  shows, from this core's effective configuration, the services settings the platform store never holds. Contract 1,
+  unchanged.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 

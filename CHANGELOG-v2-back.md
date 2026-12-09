@@ -311,6 +311,11 @@
   not an erased account's kept directory, and on SQLite an existing user directory). The import's
   own refusal stays as the backstop. Tests `[RSPC1]` to `[RSPC4]`, both engines.
 
+### Portal default version 0.9.0
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.9.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
+
 ### Password reset and notices: auto-deletion notices, transfer claim mails
 
 - `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a

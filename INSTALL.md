@@ -1550,6 +1550,45 @@ route. A roll with `autoRunOnStart: false`: start the new code, run `node bin/mi
 is `true`, then switch traffic. With `autoRunOnStart: true`, `upToDate: false` means the boot-time run failed or was
 interrupted: check the master log.
 
+#### Rolling back after a migration
+
+Migrations run forward only. An earlier release starts on a database whose recorded version is ahead of its own
+migrations (it has nothing to apply), but only if the schema still holds what its code uses: check the release notes
+of the release you leave before rolling back.
+
+**PostgreSQL migration `drop_stream_paths` (2.0.0-rc.103, version 20).** It drops the stream path columns
+`streams.path` and `event_streams.stream_path` (and `managed_streams.path`, `managed_event_streams.stream_path` where
+the managed store's tables exist). An earlier release does not start on the migrated database: its schema step at
+start creates an index on `streams.path` and fails on the missing column. To go back, on each core's database, with the
+core stopped and a backup taken, first add the columns back, nullable, and fill them the way 2.0.0-rc.102 writes them
+(a stream's path is its ancestors' ids then its own, each followed by `/`; an event's stream link takes its stream's
+path), in one transaction; then install the earlier release:
+
+```sql
+BEGIN;
+ALTER TABLE streams ADD COLUMN IF NOT EXISTS path TEXT;
+ALTER TABLE event_streams ADD COLUMN IF NOT EXISTS stream_path TEXT;
+WITH RECURSIVE p (user_id, id, path, depth) AS (
+    SELECT user_id, id, id || '/', 1 FROM streams WHERE parent_id IS NULL
+  UNION ALL
+    SELECT s.user_id, s.id, p.path || s.id || '/', p.depth + 1 FROM streams s
+      JOIN p ON s.user_id = p.user_id AND s.parent_id = p.id WHERE p.depth < 200)
+UPDATE streams s SET path = p.path FROM p WHERE s.user_id = p.user_id AND s.id = p.id AND s.path IS NULL;
+UPDATE streams SET path = id || '/' WHERE path IS NULL;
+UPDATE event_streams l SET stream_path = s.path FROM streams s
+  WHERE l.user_id = s.user_id AND l.stream_id = s.id AND l.stream_path IS NULL;
+UPDATE event_streams SET stream_path = stream_id || '/' WHERE stream_path IS NULL;
+COMMIT;
+```
+
+Where `managed_streams` and `managed_event_streams` exist, run the same statements on them in the same transaction
+(`managed_streams` for `streams`, `managed_event_streams` for `event_streams`). A stream whose parent row is gone gets
+its own id and `/`, an event linked to a stream with no row gets the stream id and `/`, as 2.0.0-rc.102 does; nothing
+reads these values except to write a new child stream's path. `schema_migrations` keeps version 20. Before upgrading
+again to 2.0.0-rc.103 or later, drop the columns with the migration's statements (`ALTER TABLE streams DROP COLUMN IF
+EXISTS path`, `ALTER TABLE event_streams DROP COLUMN IF EXISTS stream_path`, and the managed twins): version 20 is
+already recorded, so the release does not run it again.
+
 ### Turning on the cluster credentials (existing platforms)
 
 Two settings close the remaining cluster trust gaps (see **Cluster security**): credentials on the rqlite HTTP API
