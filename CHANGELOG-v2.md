@@ -2,6 +2,209 @@
 
 ## Unreleased
 
+### Account auto-deletion reset and erasure ledger: the account transfer parts
+
+With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:
+
+- A transfer claim window not claimed yet is cancelled as a use of the account would (inactivity
+  schedules; the transfer stays armed unless the setting is removed), the beneficiary is told. A
+  pending claim invite is withdrawn first (on this core; the claimant's core is told best effort, an
+  unreachable one does not block the call). If this core could not remove it (a storage error), the
+  call answers `503 api-unavailable`, nothing changed, and can be repeated. Once the claimant
+  controls the account the transfer is done: completed, answered `409 auto-deletion-transfer-claimed`,
+  and recorded in the account's own trail.
+- The answer gains `transferCancelled`; the trail row records the transfer status before the call.
+- The sweep also reads the transfer record again before a claim window opens, ends or is cancelled:
+  a claim made meanwhile stops that account's pass.
+- The erasure ledger takes the `trigger` value `transfer-fallback` (the fallback deletion at the end
+  of a claim window). Nothing is written for an account transfer (it erases no account).
+
+### Account transfer to a beneficiary
+
+- **Account transfer to a beneficiary (`account.setAutoDeletion` with `action: 'transfer'`).** Instead
+  of being deleted at its date or after its period without use, an account can be handed over to a
+  beneficiary, who then becomes its controller (account delegation). The setting takes `transfer: {
+  email, name?, dateOfBirth?, notifyBeneficiary: 'atSetup' | 'atTrigger', fallback: 'delete' |
+  'keep' }` with `mode: 'date'` or `'inactivity'`; `fallback: 'delete'` is offered only where the
+  holder may delete the account themselves. Setting or changing a transfer (beneficiary, fallback,
+  notice, name or date of birth) needs the account password, like arming a schedule; moving from
+  `transfer` to `delete` counts as bringing the deletion nearer. Name and date of birth are optional,
+  stored encrypted in their own account field (never answered by the API: the setting shows
+  `identityGiven: true`), kept for the same beneficiary, and erased with every version when the
+  beneficiary changes, the action changes, the transfer completes, lapses or is declined, and with
+  the account. `getAutoDeletion` adds `transfer` (the state of the current or last transfer:
+  `status` `named | open | claimed | completed | declined | cancelled | lapsed | fallback-delete`,
+  `email`, `openedAt`, `endsAt`, `claimedBy`, `failedClaims`, `ownerNotifiedAt`, `closedAt`,
+  `closedReason`) and
+  `claimWindowDays`. With `notifyBeneficiary: 'atSetup'` the beneficiary is mailed at once, with a
+  decline link. When the schedule is due the account is not erased: a claim window opens
+  (`account.autoDeletion.transfer.claimWindowDays`, default 90), the beneficiary is mailed a claim
+  link (again 30 and 60 days later, the same link) and the holder is told. Use of the account before
+  a claim cancels the transfer in `inactivity` mode (the clock restarts), up to the moment the
+  fallback would apply; the holder can change or cancel it in the account app at any time (a new
+  date or period not yet due closes an open window). At the window end without a claim the holder's
+  `fallback` applies: `keep` lapses the transfer and leaves the setting at `never` (or the
+  platform's preset, with its full schedule, where opting out is not allowed); `delete` erases the
+  account as a direct deletion would (deletion guards, self-deletion, `maxDeletionsPerPass`).
+  `transfer` appears in `actions` and `features.autoDeletion.actions` where account delegation is
+  on, mail can be sent with the claim mail switched on (`atSetup` also needs the beneficiary-named
+  mail), and `service.account` is set (the claim and decline pages are pages of the
+  account app). The feature is now advertised when `transfer` alone is offered.
+- **New public methods `account.transferClaim` (`POST /{username}/account/auto-deletion/transfer-claim`,
+  `{ appId, token, claimant }`) and `account.transferDecline` (`POST
+  /{username}/account/auto-deletion/transfer-decline`, `{ appId, token }`).** The token of the mailed
+  link is the credential (trusted apps only, never inside a batch call). A claim binds the transfer to
+  the first account that claims it (`claimant`, on any core of the platform), sends that account a
+  delegation invite on the holder's behalf and answers `{ transfer: { status: 'invited', username }
+  }`; the claimant accepts it with `delegations.acceptAttach` on its own core, and the next claim
+  (or the sweep) completes the transfer: `{ status: 'completed' }`, the holder's setting cleared, the
+  identity erased, both parties mailed. A repeat by the same account answers the same; an invite that
+  lapsed inside the window is issued again; a claimant that already controls the account completes it
+  at once. Refusals: `auto-deletion-transfer-invalid-link` (unknown, replaced or closed: one answer),
+  `auto-deletion-transfer-expired` (window ended), `auto-deletion-transfer-claimed` (another account
+  claimed it). A valid link always proceeds; wrong ones are counted for the holder
+  (`transfer.failedClaims`) and refuse nothing else. Failed links also count on the caller's
+  address budget of failed secrets (`auth.passwordAttempts.perIp`, `too-many-attempts`). A decline
+  before the deadline turns the setting into the holder's fallback (`delete` on the same schedule, or
+  `never`); during the window, a claim made meanwhile included (its invite is withdrawn), it applies
+  the fallback at once (`keep`) or at the next pass (`delete`). A claimant who refuses the delegation
+  invite declines the same way; a decline after the claimant accepted is refused
+  (`auto-deletion-transfer-claimed`) and the transfer completes. A use of the account by its holder
+  (inactivity) also cancels a claim not accepted yet. The setting rejects an invalid transfer with `auto-deletion-transfer-invalid`
+  (`data.param`).
+- **Six new mails:** `account-transfer-named`, `-claim`, `-started`, `-cancelled`, `-lapsed`,
+  `-completed` (en, fr), switches `services.email.sendAccountTransfer{Named,Claim,Started,
+  Cancelled,Lapsed,Completed}` and template keys `accountTransfer…Template` (variables in
+  `default-config.yml`). The confirmation and reminder mails say "transferred to" for a transfer
+  (new variables `ACTION_TRANSFER`, `BENEFICIARY`, `FALLBACK_DELETE`, `FALLBACK_KEEP`, ...).
+  **Existing platforms:** the seeder fills an empty template store only: add the six templates (and
+  the updated `account-deletion-scheduled` and `account-deletion-reminder`) with `bin/mail.js
+  templates set`.
+- **With the held-address rule of 2.0.0-rc.72** (no notice to an address another account holds): the
+  owner of a transfer whose stored address another account holds is not marked told of its start (it
+  is tried again at each pass); mails to a transfer beneficiary are unchanged.
+- **A transfer that ended cannot be completed by accepting its old invite.** The owner's core
+  accepts a delegation invite sent for a transfer only while that transfer is still claimed by the
+  invited account, checked before the control access is created and again once the relationship is
+  active; otherwise the accept is refused (`410`) and the invite withdrawn: it leaves the owner's
+  delegate list, and the claimant's core drops it from the claimant's list. This covers a transfer
+  cancelled (the owner using the account again or changing the setting, an administrator's reset),
+  declined or lapsed while the claimant's invite could not be withdrawn. An accept interrupted
+  before it completed is checked the same way when it is repeated. Ordinary delegation invites are
+  not affected.
+- **Delegation invites sent for an account transfer** are outside both pending-invite limits
+  (`delegation.maxPendingInvitesReceived`, `delegation.maxPendingInvitesSent`) and are not counted against them.
+  One not answered within its 30 days stays listed for its owner by `listDelegates` and is not deleted with the
+  expired invites on the owner's account: the transfer withdraws it itself.
+- **Mail templates of the account transfer** (see "Mail templates that carry a one-time secret" in 2.0.0-rc.100):
+  the account transfer mails carry a one-time secret too. The types named by
+  `services.email.accountTransferNamedTemplate` and `accountTransferClaimTemplate`, and their default names, can be
+  written or removed only by an administrator holding `config:security`, with a recent second factor.
+- **BREAKING for a custom template of the account transfer notices to the holder** (`started`, `cancelled`,
+  `lapsed`, `completed`): `CLAIM_LINK` and `DECLINE_LINK` are now always empty there (they are the
+  beneficiary's, and are given to the `claim` and `named` mails only). The shipped templates never printed them.
+- **The claim window in the platform store:** `account.autoDeletion.transfer.claimWindowDays` is a key of
+  `/system/admin/platform-config` (read at use, a whole number of days from 1), owner only (`config:security`
+  with a recent second factor) as every `account.autoDeletion.*` key, and is listed by the `gitops` lockdown
+  profile. Nothing changes until a value is written: the files' value (default 90) applies.
+- **The account transfer mails in the platform store:** the six `services.email.sendAccountTransfer…` switches and
+  the six `accountTransfer…Template` names are keys of `/system/admin/platform-config` as the other mail keys (see
+  "Platform configuration: mail, certificates, OAuth, messaging, delegation, shared secrets, setup" in
+  2.0.0-rc.103), and are listed by the `gitops` lockdown profile.
+
+## 2.0.0-rc.103 - 2026-12-09
+
+### Operator notices for this release
+
+Each point is detailed in its section below (or in CHANGELOG-v2-back).
+
+- **PostgreSQL base storage, a migration:** this release drops two unused stream path columns
+  (`streams.path`, `event_streams.stream_path`, and their managed-store twins; a column drop, no
+  table rewrite). The master runs it at start, before its workers serve; with
+  `migrations.autoRunOnStart: false`, stop the core and run `node bin/migrate.js up` before starting
+  this release (it no longer writes these columns, so it cannot serve before the migration). Each
+  core of a multi-core platform runs it on its own database. An earlier release does not start on
+  the migrated database (it creates an index on `streams.path`): to roll back, first add the
+  columns back with the SQL of INSTALL.md, "Rolling back after a migration", then install the
+  earlier release.
+- **Command-line tools: usage errors exit 1.** An unknown option of `bin/backup.js`, a `--user`
+  without its value, a flag the command does not take (`bin/dns-records.js`, `bin/bootstrap.js`,
+  `bin/reconcile-user-cores.js`) now stop the tool with exit 1 before it does anything. Some of
+  these exited 0 or were ignored: a script or cron job that passes such an argument now fails;
+  fix the arguments.
+- **Pepper rotation** (`bin/platform-pii-rotate.js up`) now re-keys every platform row an
+  account owns, and DELETES its third-party sign-in (SSO) bindings, which cannot be re-derived
+  under the new pepper. A user links again at the next sign-in when the provider's address is a
+  proved address of the account; otherwise that sign-in is refused until the address is added
+  and proved. Rotating back to the old pepper does not bring deleted bindings back. A backup
+  taken before the rotation holds the platform rows (and a single account's sign-in bindings)
+  under the old pepper: take a new backup after it. `status` (or `up --dry-run`) counts each
+  kind of row first; a wrong `--old-pepper` (an account with no row under it nor under the new
+  pepper) now stops every command with exit 3, nothing written (it ended in "done." with
+  nothing re-keyed).
+- **`bin/check-config.js`** is stricter where the boot refuses (`audit.onUserDelete`,
+  `webhooks`, `managedStorage`, `auth.accessTokensKey`, a `REPLACE` or `${VAR}` placeholder
+  left in a block that is switched on): a configuration it passed may now fail, as the boot
+  would. It only warns where the boot only warns (the Node version, an `oauth.issuer` host
+  that may not resolve): that exited 1 and now exits 0 with a warning. An `oauth.issuer` that
+  can never work (not a URL, a host label the core routes elsewhere) stays a problem (exit 1),
+  stricter than the boot.
+- **`bin/master.js --bootstrap-config-dir`** must resolve to the server's configuration
+  directory (`config/`, `/app/config` in the image); another directory is refused before the
+  bundle is read, and the join token stays unused.
+- **`bin/backup.js --restore` with `--delete-on-success` / `--move-on-success`** keeps the
+  backup unless the restore fully succeeded (every account of the run restored with its unique
+  values, aliases and external ids, the DNS records and retained managed data of the backup
+  restored, erasure records marked, verification green when asked); the output says why it was
+  kept.
+- **SQLite base storage, users index:** a user id is now under one username, as on PostgreSQL. A
+  core whose `user-index.db` lists a user id under two usernames (possible only through an
+  earlier restore or tool) refuses to start, naming each such id and its usernames, with the
+  `sqlite3` command that keeps one username and makes the others aliases (still routed to the
+  account): with the core stopped, run the one for the username the account answers to, then
+  start again. Every tool opening the users index (`bin/backup.js`, `bin/admin.js`, ...) refuses
+  the same way until then.
+- **Multi-core with rqlite (`cluster.discoveryEnabled`):** a voting core whose Raft data dir is
+  empty now joins the platform's cluster (`-join`, through the other cores that `lsc.<domain>` lists)
+  and never bootstraps a cluster of its own: it does not start while none of them is reachable,
+  and says so. Running cores, non-voters and cores holding Raft state (every restart) are not
+  affected. Only for the first start of a NEW multi-core platform's first core, set
+  `storages.engines.rqlite.bootstrapCluster: true` on that core, then remove it (see
+  SINGLE-TO-MULTIPLE.md, "Changing a core's role"). Before, such a core bootstrapped a separate
+  one-node cluster whenever the platform's cluster was unreachable at that moment.
+- **Restore (`bin/backup.js --restore`):** a backup holding what the import refuses is now refused
+  before anything is cleared or written, naming each account and the ids (`--overwrite` included:
+  the account on the core stays as it was). The likely case is an account backed up from SQLite
+  with two live accesses sharing one name, type and device name (an earlier release could store
+  such a pair through `accesses.update`): on the core the backup comes from, rename or delete one
+  access of the pair, back the account up again, and restore that backup. A row repeated in a
+  backup means the backup is damaged: restore another one. See "Fixes: restore onto existing data,
+  cleared account fields, uploads during an erasure" below, which also concerns storage engines
+  maintained outside this repository.
+- **Storage engines maintained outside this repository:** interface versions `baseStorage` 4,
+  `seriesStorage` 2, `fileStorage` 2, `auditStorage` 2; the server refuses to start with an engine
+  declaring another version (`storages/interfaces/README.md` lists what each version carries).
+- **`accesses.update`:** renaming an access onto another live access of the same type answers
+  `409 item-already-exists`, as `accesses.create` does.
+- **After upgrading, on each core whose configuration files set `observability.otlp.headers`:**
+  run `node bin/observability.js show`; a stored header it flags was copied into the platform
+  store by `set-header` of an earlier release: if it is not meant to be shared, run
+  `clear-headers`, then `set-header` again for what is, and rotate that credential at the
+  backend. An installation set up by a scripted run of the install wizard (`--config-from` or
+  `--profile`, without `--non-interactive`) whose log is kept: rotate its secrets.
+- **Platform configuration:** more settings can be written to the platform store (section
+  below). A core using the `gitops` lockdown profile copies `config/lockdown-profiles/gitops.yml`
+  of this release again; on a rollback, put the earlier release's profile back (a core refuses a
+  `readonly` key its release does not know). Let's Encrypt: a core's files are a floor for
+  `letsEncrypt.enabled`; the CA account is now kept per ACME directory (an earlier release keeps
+  reading the account it stored).
+- **Account delegation, an account created on another core:** cores of different releases work
+  together: a core of an earlier release answers the new removal route with 404, and the account
+  stays with its relationship, as before. A refused removal call is logged as a warning on the
+  account's core.
+- One PostgreSQL migration (above) and no dependency change: pull the new image, or check out the
+  tag on a native install.
+
 ### Platform configuration: mail, certificates, OAuth, messaging, delegation, shared secrets, setup
 
 More settings can be written to the platform store (`PUT /system/admin/platform-config/<key>`, `bin/platform-config.js
@@ -56,72 +259,6 @@ recent second factor.
   profile must copy it again, else they are writable through the API there. On a rollback to an earlier release, remove
   them from the profile (a core refuses a `readonly` key its release does not know).
 - **An earlier release** ignores rows of these keys (not a key of its release).
-
-### Operator notices: command-line tools, SQLite users index, rqlite, stream path columns, restore
-
-Each point is detailed in its section below (or in CHANGELOG-v2-back).
-
-- **Command-line tools: usage errors exit 1.** An unknown option of `bin/backup.js`, a `--user`
-  without its value, a flag the command does not take (`bin/dns-records.js`, `bin/bootstrap.js`,
-  `bin/reconcile-user-cores.js`) now stop the tool with exit 1 before it does anything. Some of
-  these exited 0 or were ignored: a script or cron job that passes such an argument now fails;
-  fix the arguments.
-- **Pepper rotation** (`bin/platform-pii-rotate.js up`) now re-keys every platform row an
-  account owns, and DELETES its third-party sign-in (SSO) bindings, which cannot be re-derived
-  under the new pepper. A user links again at the next sign-in when the provider's address is a
-  proved address of the account; otherwise that sign-in is refused until the address is added
-  and proved. Rotating back to the old pepper does not bring deleted bindings back. A backup
-  taken before the rotation holds the platform rows (and a single account's sign-in bindings)
-  under the old pepper: take a new backup after it. `status` (or `up --dry-run`) counts each
-  kind of row first; a wrong `--old-pepper` (an account with no row under it nor under the new
-  pepper) now stops every command with exit 3, nothing written (it ended in "done." with
-  nothing re-keyed).
-- **`bin/check-config.js`** is stricter where the boot refuses (`audit.onUserDelete`,
-  `webhooks`, `managedStorage`, `auth.accessTokensKey`, a `REPLACE` or `${VAR}` placeholder
-  left in a block that is switched on): a configuration it passed may now fail, as the boot
-  would. It only warns where the boot only warns (the Node version, an `oauth.issuer` host
-  that may not resolve): that exited 1 and now exits 0 with a warning. An `oauth.issuer` that
-  can never work (not a URL, a host label the core routes elsewhere) stays a problem (exit 1),
-  stricter than the boot.
-- **`bin/master.js --bootstrap-config-dir`** must resolve to the server's configuration
-  directory (`config/`, `/app/config` in the image); another directory is refused before the
-  bundle is read, and the join token stays unused.
-- **`bin/backup.js --restore` with `--delete-on-success` / `--move-on-success`** keeps the
-  backup unless the restore fully succeeded (every account of the run restored with its unique
-  values, aliases and external ids, the DNS records and retained managed data of the backup
-  restored, erasure records marked, verification green when asked); the output says why it was
-  kept.
-- **SQLite base storage, users index:** a user id is now under one username, as on PostgreSQL. A
-  core whose `user-index.db` lists a user id under two usernames (possible only through an
-  earlier restore or tool) refuses to start, naming each such id and its usernames, with the
-  `sqlite3` command that keeps one username and makes the others aliases (still routed to the
-  account): with the core stopped, run the one for the username the account answers to, then
-  start again. Every tool opening the users index (`bin/backup.js`, `bin/admin.js`, ...) refuses
-  the same way until then.
-- **Multi-core with rqlite (`cluster.discoveryEnabled`):** a voting core whose Raft data dir is
-  empty now joins the platform's cluster (`-join`, through the other cores that `lsc.<domain>` lists)
-  and never bootstraps a cluster of its own: it does not start while none of them is reachable,
-  and says so. Running cores, non-voters and cores holding Raft state (every restart) are not
-  affected. Only for the first start of a NEW multi-core platform's first core, set
-  `storages.engines.rqlite.bootstrapCluster: true` on that core, then remove it (see
-  SINGLE-TO-MULTIPLE.md, "Changing a core's role"). Before, such a core bootstrapped a separate
-  one-node cluster whenever the platform's cluster was unreachable at that moment.
-- **PostgreSQL base storage:** a migration drops two unused stream path columns (`streams.path`,
-  `event_streams.stream_path`, and their managed-store twins). The master runs it at start; with
-  `migrations.autoRunOnStart: false`, run `node bin/migrate.js up` before starting this release (it
-  no longer writes these columns).
-- **Rolling back after the stream path migration:** an earlier release does not start on the migrated
-  database (it creates an index on `streams.path`): first add the columns back with the SQL of
-  INSTALL.md, "Rolling back after a migration", then install the earlier release.
-- **Restore (`bin/backup.js --restore`):** a backup holding what the import refuses is now refused
-  before anything is cleared or written, naming each account and the ids (`--overwrite` included:
-  the account on the core stays as it was). The likely case is an account backed up from SQLite
-  with two live accesses sharing one name, type and device name (an earlier release could store
-  such a pair through `accesses.update`): on the core the backup comes from, rename or delete one
-  access of the pair, back the account up again, and restore that backup. A row repeated in a
-  backup means the backup is damaged: restore another one. See "Fixes: restore onto existing data,
-  cleared account fields, uploads during an erasure" below, which also concerns storage engines
-  maintained outside this repository.
 
 ### Fixes: account delegation, an account created on another core
 
@@ -342,112 +479,6 @@ Each point is detailed in its section below (or in CHANGELOG-v2-back).
   a store value of `letsEncrypt.enabled` a core does not apply is named per core, and "Services set in the files"
   shows, from this core's effective configuration, the services settings the platform store never holds. Contract 1,
   unchanged.
-
-### Account auto-deletion reset and erasure ledger: the account transfer parts
-
-With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:
-
-- A transfer claim window not claimed yet is cancelled as a use of the account would (inactivity
-  schedules; the transfer stays armed unless the setting is removed), the beneficiary is told. A
-  pending claim invite is withdrawn first (on this core; the claimant's core is told best effort, an
-  unreachable one does not block the call). If this core could not remove it (a storage error), the
-  call answers `503 api-unavailable`, nothing changed, and can be repeated. Once the claimant
-  controls the account the transfer is done: completed, answered `409 auto-deletion-transfer-claimed`,
-  and recorded in the account's own trail.
-- The answer gains `transferCancelled`; the trail row records the transfer status before the call.
-- The sweep also reads the transfer record again before a claim window opens, ends or is cancelled:
-  a claim made meanwhile stops that account's pass.
-- The erasure ledger takes the `trigger` value `transfer-fallback` (the fallback deletion at the end
-  of a claim window). Nothing is written for an account transfer (it erases no account).
-
-### Account transfer to a beneficiary
-
-- **Account transfer to a beneficiary (`account.setAutoDeletion` with `action: 'transfer'`).** Instead
-  of being deleted at its date or after its period without use, an account can be handed over to a
-  beneficiary, who then becomes its controller (account delegation). The setting takes `transfer: {
-  email, name?, dateOfBirth?, notifyBeneficiary: 'atSetup' | 'atTrigger', fallback: 'delete' |
-  'keep' }` with `mode: 'date'` or `'inactivity'`; `fallback: 'delete'` is offered only where the
-  holder may delete the account themselves. Setting or changing a transfer (beneficiary, fallback,
-  notice, name or date of birth) needs the account password, like arming a schedule; moving from
-  `transfer` to `delete` counts as bringing the deletion nearer. Name and date of birth are optional,
-  stored encrypted in their own account field (never answered by the API: the setting shows
-  `identityGiven: true`), kept for the same beneficiary, and erased with every version when the
-  beneficiary changes, the action changes, the transfer completes, lapses or is declined, and with
-  the account. `getAutoDeletion` adds `transfer` (the state of the current or last transfer:
-  `status` `named | open | claimed | completed | declined | cancelled | lapsed | fallback-delete`,
-  `email`, `openedAt`, `endsAt`, `claimedBy`, `failedClaims`, `ownerNotifiedAt`, `closedAt`,
-  `closedReason`) and
-  `claimWindowDays`. With `notifyBeneficiary: 'atSetup'` the beneficiary is mailed at once, with a
-  decline link. When the schedule is due the account is not erased: a claim window opens
-  (`account.autoDeletion.transfer.claimWindowDays`, default 90), the beneficiary is mailed a claim
-  link (again 30 and 60 days later, the same link) and the holder is told. Use of the account before
-  a claim cancels the transfer in `inactivity` mode (the clock restarts), up to the moment the
-  fallback would apply; the holder can change or cancel it in the account app at any time (a new
-  date or period not yet due closes an open window). At the window end without a claim the holder's
-  `fallback` applies: `keep` lapses the transfer and leaves the setting at `never` (or the
-  platform's preset, with its full schedule, where opting out is not allowed); `delete` erases the
-  account as a direct deletion would (deletion guards, self-deletion, `maxDeletionsPerPass`).
-  `transfer` appears in `actions` and `features.autoDeletion.actions` where account delegation is
-  on, mail can be sent with the claim mail switched on (`atSetup` also needs the beneficiary-named
-  mail), and `service.account` is set (the claim and decline pages are pages of the
-  account app). The feature is now advertised when `transfer` alone is offered.
-- **New public methods `account.transferClaim` (`POST /{username}/account/auto-deletion/transfer-claim`,
-  `{ appId, token, claimant }`) and `account.transferDecline` (`POST
-  /{username}/account/auto-deletion/transfer-decline`, `{ appId, token }`).** The token of the mailed
-  link is the credential (trusted apps only, never inside a batch call). A claim binds the transfer to
-  the first account that claims it (`claimant`, on any core of the platform), sends that account a
-  delegation invite on the holder's behalf and answers `{ transfer: { status: 'invited', username }
-  }`; the claimant accepts it with `delegations.acceptAttach` on its own core, and the next claim
-  (or the sweep) completes the transfer: `{ status: 'completed' }`, the holder's setting cleared, the
-  identity erased, both parties mailed. A repeat by the same account answers the same; an invite that
-  lapsed inside the window is issued again; a claimant that already controls the account completes it
-  at once. Refusals: `auto-deletion-transfer-invalid-link` (unknown, replaced or closed: one answer),
-  `auto-deletion-transfer-expired` (window ended), `auto-deletion-transfer-claimed` (another account
-  claimed it). A valid link always proceeds; wrong ones are counted for the holder
-  (`transfer.failedClaims`) and refuse nothing else. Failed links also count on the caller's
-  address budget of failed secrets (`auth.passwordAttempts.perIp`, `too-many-attempts`). A decline
-  before the deadline turns the setting into the holder's fallback (`delete` on the same schedule, or
-  `never`); during the window, a claim made meanwhile included (its invite is withdrawn), it applies
-  the fallback at once (`keep`) or at the next pass (`delete`). A claimant who refuses the delegation
-  invite declines the same way; a decline after the claimant accepted is refused
-  (`auto-deletion-transfer-claimed`) and the transfer completes. A use of the account by its holder
-  (inactivity) also cancels a claim not accepted yet. The setting rejects an invalid transfer with `auto-deletion-transfer-invalid`
-  (`data.param`).
-- **Six new mails:** `account-transfer-named`, `-claim`, `-started`, `-cancelled`, `-lapsed`,
-  `-completed` (en, fr), switches `services.email.sendAccountTransfer{Named,Claim,Started,
-  Cancelled,Lapsed,Completed}` and template keys `accountTransfer…Template` (variables in
-  `default-config.yml`). The confirmation and reminder mails say "transferred to" for a transfer
-  (new variables `ACTION_TRANSFER`, `BENEFICIARY`, `FALLBACK_DELETE`, `FALLBACK_KEEP`, ...).
-  **Existing platforms:** the seeder fills an empty template store only: add the six templates (and
-  the updated `account-deletion-scheduled` and `account-deletion-reminder`) with `bin/mail.js
-  templates set`.
-- **With the held-address rule of 2.0.0-rc.72** (no notice to an address another account holds): the
-  owner of a transfer whose stored address another account holds is not marked told of its start (it
-  is tried again at each pass); mails to a transfer beneficiary are unchanged.
-- **A transfer that ended cannot be completed by accepting its old invite.** The owner's core
-  accepts a delegation invite sent for a transfer only while that transfer is still claimed by the
-  invited account, checked before the control access is created and again once the relationship is
-  active; otherwise the accept is refused (`410`) and the invite withdrawn: it leaves the owner's
-  delegate list, and the claimant's core drops it from the claimant's list. This covers a transfer
-  cancelled (the owner using the account again or changing the setting, an administrator's reset),
-  declined or lapsed while the claimant's invite could not be withdrawn. An accept interrupted
-  before it completed is checked the same way when it is repeated. Ordinary delegation invites are
-  not affected.
-- **Delegation invites sent for an account transfer** are outside both pending-invite limits
-  (`delegation.maxPendingInvitesReceived`, `delegation.maxPendingInvitesSent`) and are not counted against them.
-  One not answered within its 30 days stays listed for its owner by `listDelegates` and is not deleted with the
-  expired invites on the owner's account: the transfer withdraws it itself.
-- **Mail templates of the account transfer** (see "Mail templates that carry a one-time secret" in 2.0.0-rc.100):
-  the account transfer mails carry a one-time secret too. The types named by
-  `services.email.accountTransferNamedTemplate` and `accountTransferClaimTemplate`, and their default names, can be
-  written or removed only by an administrator holding `config:security`, with a recent second factor.
-- **BREAKING for a custom template of the account transfer notices to the holder** (`started`, `cancelled`,
-  `lapsed`, `completed`): `CLAIM_LINK` and `DECLINE_LINK` are now always empty there (they are the
-  beneficiary's, and are given to the `claim` and `named` mails only). The shipped templates never printed them.
-- **The claim window in the platform store:** `account.autoDeletion.transfer.claimWindowDays` is a key of
-  `/system/admin/platform-config` (read at use, a whole number of days from 1), owner only (`config:security`
-  with a recent second factor) as every `account.autoDeletion.*` key, and is listed by the `gitops` lockdown
-  profile. Nothing changes until a value is written: the files' value (default 90) applies.
 
 ## 2.0.0-rc.102 - 2026-12-09
 
