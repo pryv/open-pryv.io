@@ -2,8 +2,7 @@
 
 ## Unreleased
 
-### Operator notices: OAuth2, invitation tokens, forced streams, previews, delegation records, inter-worker messages, config order, command-line tools
-### Operator notices: OAuth2, invitation tokens, forced streams, previews, delegation records, inter-worker messages, config order, SQLite users index, rqlite, restore
+### Operator notices: OAuth2, invitation tokens, forced streams, previews, delegation records, inter-worker messages, config order, SQLite users index, rqlite, restore, command-line tools
 
 Each point is detailed in its section below (inter-worker messages and config order in the internal changelog).
 
