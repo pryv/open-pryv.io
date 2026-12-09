@@ -13,7 +13,7 @@ const assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
 const cuid = require('cuid');
 const { produceStorageConnection, produceSeriesConnection } = require('./test-helpers');
-const { databaseFixture, childStorageEngineEnv } = require('test-helpers');
+const { databaseFixture, childStorageEngineEnv, uniqueName } = require('test-helpers');
 const business = require('business');
 const { DataMatrix } = require('business/src/series/data_matrix.ts');
 const { seriesNamespace } = require('business/src/series/namespace.ts');
@@ -61,7 +61,7 @@ describe('[HFGS] gather-former-series tool', function () {
     usersIndex = await require('storage').getUsersLocalIndex();
     username = cuid();
     formerName = 'hfgs' + cuid.slug().toLowerCase();
-    accessAlias = 'r-' + cuid.slug().toLowerCase().slice(0, 8);
+    accessAlias = uniqueName('r-', 10);
     await pryv.user(username, {});
     // An account renamed by an earlier release: its former username is an
     // alias, its series stayed under it.

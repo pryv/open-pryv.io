@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [ADKR] auto-deletion state on the real user-account storage (run on each
@@ -34,7 +35,7 @@ describe('[ADKR] auto-deletion state storage', function () {
   });
 
   async function freshUser () {
-    const username = ('adkr' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('adkr', 20);
     const fu = await getNewFixture().user(username);
     const access = await fu.access({ type: 'personal', token: cuid() });
     await fu.session(access.attrs.token);

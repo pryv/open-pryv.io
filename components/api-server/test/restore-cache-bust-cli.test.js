@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 /**
@@ -68,7 +69,7 @@ describe('[RCBC] restore into a running core invalidates its caches', function (
   });
 
   it('[RCBC1] the restored stream name and the removal of an access created after the backup are seen by the next calls', async function () {
-    const username = ('rcbc' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('rcbc', 20);
     const user = await fixtures.user(username);
     const appToken = cuid();
     await user.access({ type: 'app', name: 'rcbc app', token: appToken, permissions: [{ streamId: '*', level: 'manage' }] });

@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const assert = require('node:assert');
 const cuid = require('cuid');
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 const userLocalDirectory = require('../../../test/helpers').userLocalDirectory;
 const { SqliteStorage: Storage } = require('storages/engines/sqlite/src/userSQLite/Storage.ts');
 
@@ -34,7 +35,7 @@ describe('[SQXS] userSQLite exportAllEventsStreamed', () => {
 
   before(async () => {
     await userLocalDirectory.init();
-    storage = new Storage('audit-test-' + cuid().slice(0, 8));
+    storage = new Storage(uniqueName('audit-test-', 19));
     await storage.init();
     userId = cuid();
     userDb = await storage.forUser(userId);

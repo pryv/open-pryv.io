@@ -15,6 +15,7 @@ const require = createRequire(import.meta.url);
 export default function conformanceTests (getDB) {
   const assert = require('node:assert');
   const cuid = require('cuid');
+  const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
   describe('PlatformDB conformance', () => {
     let db;
@@ -344,7 +345,7 @@ export default function conformanceTests (getDB) {
     describe('setUserCore() / getUserCore()', () => {
       it('must set and retrieve a user-to-core mapping', async () => {
         const username = 'user-' + cuid();
-        const coreId = 'core-' + cuid().slice(0, 6);
+        const coreId = uniqueName('core-', 13);
         await db.setUserCore(username, coreId);
 
         const result = await db.getUserCore(username);
@@ -407,7 +408,7 @@ export default function conformanceTests (getDB) {
     describe('deleteUserCore()', () => {
       it('must remove the user-to-core mapping', async () => {
         const username = 'user-' + cuid();
-        const coreId = 'core-' + cuid().slice(0, 6);
+        const coreId = uniqueName('core-', 13);
         await db.setUserCore(username, coreId);
         assert.strictEqual(await db.getUserCore(username), coreId);
 

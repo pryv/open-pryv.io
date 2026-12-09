@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 /**
@@ -64,7 +65,7 @@ describe('[RSPC] restore refused before anything is cleared or written', functio
   async function backedUpAccount () {
     const fx = getNewFixture();
     fixtures.push(fx);
-    const username = ('rspc' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('rspc', 20);
     const fu = await fx.user(username);
     const streamId = 'rspc-' + cuid().slice(-10);
     const stream = await fu.stream({ id: streamId, name: 'RSPC ' + streamId });

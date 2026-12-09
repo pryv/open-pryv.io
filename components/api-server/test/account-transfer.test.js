@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [ACTR] account transfer to a beneficiary: the setting (validation, password,
@@ -95,7 +96,7 @@ describe('[ACTR] account transfer', function () {
   });
 
   async function freshUser (prefix = 'actr') {
-    const username = (prefix + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName(prefix, 20);
     const fu = await getNewFixture().user(username, { password: PASSWORD, language: 'en', email: username + '@actr.example.com' });
     const token = cuid();
     const access = await fu.access({ type: 'personal', token });

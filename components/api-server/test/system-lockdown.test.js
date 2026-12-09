@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [SYLK] this core's lockdown (`admin.lockdown`) over HTTP: a locked
@@ -285,7 +286,7 @@ describe('[SYLK] /system lockdown', function () {
       fixtureSets.push(fixtures);
       const deletable = { 'user-account': { delete: ['adminToken', 'personalToken'] } };
       const makeUser = async () => {
-        const username = ('sylk' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+        const username = uniqueName('sylk', 20);
         const user = await fixtures.user(username);
         const token = cuid();
         await user.access({ token, type: 'personal' });

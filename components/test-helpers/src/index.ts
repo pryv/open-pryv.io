@@ -21,6 +21,7 @@ const systemStreamFilters = require('./systemStreamFilters.ts');
 const { withInjectedConfig, injectTestConfigSnapshot } = require('./withInjectedConfig.ts');
 const { listeningAgent } = require('./listeningAgent.ts');
 const { pollUntil } = require('./pollUntil.ts');
+const { uniqueName } = require('./uniqueName.ts');
 const portHolder = require('./portHolder.ts');
 const { childStorageEngineEnv } = require('./testStorageEngines.ts');
 
@@ -57,5 +58,6 @@ export {
   injectTestConfigSnapshot,
   listeningAgent,
   pollUntil,
+  uniqueName,
   childStorageEngineEnv
 };

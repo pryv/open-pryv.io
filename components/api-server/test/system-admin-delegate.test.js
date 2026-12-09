@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [ADDG] administrator routes and account delegation.
@@ -29,7 +30,7 @@ const roles = require('business/src/admin/roles.ts');
 const sessions = require('business/src/admin/sessions.ts');
 const { KEYS } = require('business/src/admin/store.ts');
 
-/* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
+/* global initTests, initCore, coreRequest, getNewFixture, assert */
 
 const PASSWORD = 'addg-password-123';
 const APP_ID = 'pryv-test-no-cors';
@@ -92,7 +93,7 @@ describe('[ADDG] administrator routes and account delegation', function () {
   });
 
   async function freshUser () {
-    const username = ('addg' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('addg', 20);
     const fu = await getNewFixture().user(username, { password: PASSWORD });
     usedUsers.push(fu.attrs.id);
     const login = await coreRequest.post('/' + username + '/auth/login').send({ username, password: PASSWORD, appId: APP_ID });

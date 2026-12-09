@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * The managed data of erased accounts.
@@ -99,7 +100,7 @@ describe('[MGD] [MGN] [MGW] [MGK] managed store: the data of erased accounts', f
   async function account (prefix = 'mgd') {
     const fixtures = getNewFixture();
     fixtureSets.push(fixtures);
-    const username = (prefix + cuid()).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 22);
+    const username = uniqueName(prefix, 22);
     const personal = cuid();
     const user = await fixtures.user(username);
     await user.access({ token: personal, type: 'personal' });

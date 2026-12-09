@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [PDX] the data policy held in the platform store, over HTTP: a key read at
@@ -98,7 +99,7 @@ describe('[PDX] data policy in the platform store', function () {
   });
 
   async function session (role, mfaAt = Date.now()) {
-    const userId = 'pdx' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16);
+    const userId = uniqueName('pdx', 19);
     roleUsers.push(userId);
     await roles.grantRole(db, userId, { role, scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() - 1000 });
     const { token } = await sessions.createAdminSession(db, { userId, homeCore: coreId, mfaAt, now: Date.now(), ttlMs: 60 * MIN });
@@ -113,7 +114,7 @@ describe('[PDX] data policy in the platform store', function () {
     return res.body;
   }
   async function user () {
-    const username = 'pdx' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16);
+    const username = uniqueName('pdx', 19);
     const fu = await fixtures.user(username, { password: PASSWORD });
     await fu.stream({ id: 's0', name: 'S0' });
     const login = await coreRequest.post('/' + username + '/auth/login').send({ username, password: PASSWORD, appId: APP_ID });
@@ -153,7 +154,7 @@ describe('[PDX] data policy in the platform store', function () {
     await set('auth.usernameChangeLimit', 0);
     assert.equal(await limit(), 0);
     const refused = await coreRequest.post('/' + username + '/account/change-username').set('authorization', token)
-      .send({ newUsername: 'pdx' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16) });
+      .send({ newUsername: uniqueName('pdx', 19) });
     assert.equal(refused.status, 400, JSON.stringify(refused.body));
     await del('auth.usernameChangeLimit');
     assert.equal(await limit(), before, 'the files\' value back');
