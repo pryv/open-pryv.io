@@ -677,20 +677,30 @@ async function sessionsCommand (ctx, a) {
  * the platform trail (`admin.cli.access.revoked`: account id, access ids and
  * type, never a token nor a name). Personal, platform, account-delegation and
  * consent relationship accesses are refused. `--unused-since`: refused when
- * the access, or one that would go with it, was used after <when>.
+ * the access, or one that would go with it, was used after <when> or was
+ * never used and created after it, and when this platform does not record
+ * the use of accesses (`accessTracking.isActive`).
  * `--dry-run`: what would be revoked, nothing written.
  */
-async function accessesRevokeCommand ({ config }, a) {
+async function accessesRevokeCommand ({ config, db }, a) {
   const unusedSince = a.unusedSince != null ? parseSince(a.unusedSince, Date.now(), '--unused-since') / 1000 : null;
   const { localAccount } = require('../components/api-server/src/methods/helpers/managedStorageAccounts.ts');
-  const { planRevoke, revokeAccess } = require('../components/api-server/src/methods/helpers/operatorAccessRevoke.ts');
+  const { planRevoke, revokeAccess, accessUseRecorded } = require('../components/api-server/src/methods/helpers/operatorAccessRevoke.ts');
+  const { kindOf } = require('../components/api-server/src/methods/helpers/accessWriteAudit.ts');
   const account = await localAccount(a.target);
   if (account == null) {
     console.error('admin: not an account of this core: ' + a.target + ' (run this on the account\'s core).');
     return 1;
   }
+  // Without access tracking no `lastUsed` is written: "never used" would pass every access.
+  if (unusedSince != null && !await accessUseRecorded(config, db)) {
+    console.error('admin: refused, nothing done: --unused-since cannot be checked: accessTracking.isActive is not true on this platform, ' +
+      'so the use of an access is not recorded.');
+    return 1;
+  }
   const plan = await planRevoke(account, a.accessId, unusedSince);
-  const line = (x) => x.id + '  ' + (x.type ?? '?') + '  ' + JSON.stringify(x.name ?? '') +
+  const typeOf = (x) => (x.type ?? '?') + (kindOf(x).kind != null ? ' (' + kindOf(x).kind + ')' : '');
+  const line = (x) => x.id + '  ' + typeOf(x) + '  ' + JSON.stringify(x.name ?? '') +
     '  created ' + (typeof x.created === 'number' ? iso(x.created * 1000) : '?') +
     '  last used ' + (typeof x.lastUsed === 'number' ? iso(x.lastUsed * 1000) : 'never') +
     (typeof x.expires === 'number' && x.expires * 1000 < Date.now() ? '  expired ' + iso(x.expires * 1000) : '');
@@ -702,6 +712,10 @@ async function accessesRevokeCommand ({ config }, a) {
     case 'already-deleted':
       console.error('admin: the access ' + plan.accessId + ' of ' + account.username + ' is already deleted' +
         (typeof plan.deleted === 'number' ? ' (at ' + iso(plan.deleted * 1000) + ')' : '') + '.');
+      return 1;
+    case 'stale-serial':
+      console.error('admin: refused, nothing done: ' + a.accessId + ' is not the current version of the access ' + plan.access.id +
+        ' (' + (plan.current == null ? 'never updated: give its id alone' : 'now ' + plan.access.id + ':' + plan.current) + ').');
       return 1;
     case 'personal':
       console.error('admin: refused, nothing done: ' + plan.access.id + ' is a personal access, a sign-in session of the account: ' +
@@ -720,44 +734,131 @@ async function accessesRevokeCommand ({ config }, a) {
         ' is a consent relationship access: accesses.delete tells the counterparty, which this tool cannot do; withdraw it through the consent.');
       return 1;
     case 'used-since':
-      console.error('admin: refused, nothing done: used after ' + iso(plan.since * 1000) + ' (--unused-since):');
-      for (const x of plan.usedAfter) console.error('  ' + line(x));
+      console.error('admin: refused, nothing done: not unused since ' + iso(plan.since * 1000) + ' (--unused-since):');
+      for (const x of plan.usedAfter) console.error('  used after it:              ' + line(x));
+      for (const x of plan.createdAfter) console.error('  created after it, unused:   ' + line(x));
       return 1;
     default:
       throw new Error('unexpected plan');
   }
   const { access, cascade } = plan;
+  // Checked before anything is written, by the dry run too: the platform
+  // trail (`refusedUnrecorded`) and the account's audit trail, which takes
+  // the record of the deletion (as the route's call row).
+  let trailProblem = null;
+  try {
+    trailProblem = trailRecordPlan(config, 'access.revoked')?.problem ?? null;
+  } catch (err) {
+    trailProblem = (err && err.message) || String(err);
+  }
+  let accountTrail = 'audit-inactive';
+  let auditError = null;
+  if (config.get('audit:active') === true) {
+    try {
+      const audit = require('audit').default;
+      await audit.init();
+      const destinations = audit.filter.isAudited('accesses.deleted');
+      accountTrail = destinations && destinations.storage === true ? 'kept' : 'not-audited';
+    } catch (err) {
+      auditError = (err && err.message) || String(err);
+    }
+  }
+  const accountTrailNote = {
+    kept: 'recorded in the account\'s audit trail (accesses.deleted, cause operator-revoked)',
+    'audit-inactive': 'NOT recorded in the account\'s audit trail: audit.active is not true on this core',
+    'not-audited': 'NOT recorded in the account\'s audit trail: audit.storage.filter does not keep accesses.deleted'
+  };
   if (a.dryRun) {
     console.log('Dry run: nothing revoked, nothing recorded.');
     console.log('  account   ' + account.id + ' (' + account.username + ')');
     console.log('  access    ' + line(access));
     console.log('  with it   ' + (cascade.length === 0 ? 'none (it created no live access)' : cascade.length + ' access(es) it created:'));
     for (const x of cascade) console.log('    ' + line(x));
-    return 0;
-  }
-  if (refusedUnrecorded(config, 'access.revoked')) return 1;
-  // The account's audit trail takes the record of the deletion (as the route's call row).
-  if (config.get('audit:active') === true) {
-    try {
-      await require('audit').default.init();
-    } catch (err) {
-      console.error('admin: refused, nothing done: the audit cannot be opened, the revocation would leave no record in the account\'s audit trail: ' +
-        ((err && err.message) || err));
-      return 1;
+    if (trailProblem == null && auditError == null) {
+      console.log('  record    ' + accountTrailNote[accountTrail]);
+      return 0;
     }
-  }
-  const outcome = await revokeAccess(account, access);
-  if (!outcome.deleted) {
-    console.error('admin: the access ' + access.id + ' of ' + account.username + ' was deleted meanwhile: nothing done.');
+    console.error('admin: the revocation would be refused: ' + (trailProblem != null
+      ? 'its record goes to the platform trail of this core and this process cannot write it: ' + trailProblem
+      : 'the audit cannot be opened: ' + auditError));
     return 1;
   }
-  const recorded = await recordAct(config, 'access.revoked', { target: account.id, accessId: access.id, accessType: access.type ?? null, cascaded: String(outcome.related.length), unusedSince: unusedSince != null ? iso(unusedSince * 1000) : null },
-    outcome.related.length > 0 ? { related: outcome.related } : undefined);
-  console.log('Revoked: the access ' + access.id + ' (' + (access.type ?? '?') + ') of ' + account.username +
-    (outcome.related.length > 0 ? ' and ' + outcome.related.length + ' access(es) it created: ' + outcome.related.join(', ') : '') +
-    '. A running core may still accept a deleted token until its access cache expires (one minute by default).');
+  if (refusedUnrecorded(config, 'access.revoked')) return 1;
+  if (auditError != null) {
+    console.error('admin: refused, nothing done: the audit cannot be opened, the revocation would leave no record in the account\'s audit trail: ' + auditError);
+    return 1;
+  }
+  const outcome = await revokeAccess(account, plan);
+  switch (outcome.status) {
+    case 'gone':
+      console.error('admin: the access ' + access.id + ' of ' + account.username + ' was deleted meanwhile: nothing done.');
+      return 1;
+    case 'not-deleted':
+      console.error('admin: nothing deleted, the access ' + access.id + ' of ' + account.username + ' is still live: ' + outcome.error);
+      return 1;
+    case 'unknown':
+      console.error('admin: the revocation failed, and whether the access ' + access.id + ' is deleted could not be read: ' + outcome.error +
+        '. Run it again with --dry-run to see.');
+      return 1;
+    default: break;
+  }
+  const unfinished = outcome.status === 'unfinished';
+  const recorded = await recordAct(config, 'access.revoked', {
+    target: account.id,
+    accessId: access.id,
+    accessType: access.type ?? null,
+    cascaded: String(outcome.related.length),
+    unusedSince: unusedSince != null ? iso(unusedSince * 1000) : null,
+    partial: unfinished ? 'true' : null,
+    accountTrail: outcome.record === 'written' || outcome.record == null ? null : outcome.record
+  }, outcome.related.length > 0
+    ? { related: outcome.related, ...(outcome.unplanned.length > 0 ? { unplanned: outcome.unplanned } : {}) }
+    : undefined);
+  const told = await runningCoreTold(config);
+  if (unfinished) {
+    console.error('admin: the access ' + access.id + ' of ' + account.username + ' IS deleted' +
+      (outcome.related.length > 0 ? ', with ' + outcome.related.join(', ') : '') +
+      ', but the deletion did not finish: ' + outcome.error + '. What comes after the deletion (an access created meanwhile, ' +
+      'OAuth refresh chains, the release of its alias, the change notifications) may be left undone: check the account\'s accesses and aliases.');
+  } else {
+    console.log('Revoked: the access ' + access.id + ' (' + typeOf(access) + ') of ' + account.username +
+      (outcome.related.length > 0 ? ' and ' + outcome.related.length + ' access(es) it created: ' + outcome.related.join(', ') : '') + '.');
+  }
+  if (outcome.unplanned.length > 0) {
+    console.log('Also deleted, not in the plan (created or come into the chain since it was read): ' + outcome.unplanned.join(', ') + '.');
+  }
+  const recordOk = outcome.record !== 'failed';
+  if (outcome.record === 'failed') {
+    console.error('admin: the access is deleted, but its record in the account\'s audit trail was NOT written (see the log above).');
+  } else {
+    console.log('Record: ' + (outcome.record === 'written' ? accountTrailNote.kept : accountTrailNote[outcome.record ?? accountTrail]) + '.');
+  }
+  console.log(told);
   for (const f of outcome.indexFailures) console.error('admin: the access ' + f.id + ' is deleted, but its breach-scope index row was not marked deleted: ' + f.error);
-  return recorded && outcome.indexFailures.length === 0 ? 0 : 1;
+  return !unfinished && recorded && recordOk && outcome.indexFailures.length === 0 ? 0 : 1;
+}
+
+/**
+ * After a revocation: waits until the pub/sub broker routed what this
+ * process published (the access cache bust, the webhooks stop, the change
+ * notifications) and says what a running core of this host got.
+ */
+async function runningCoreTold (config) {
+  let outcome;
+  try {
+    outcome = await require('messages').pubsub.flushPublished(5000);
+  } catch (_err) {
+    outcome = 'unreachable';
+  }
+  if (outcome === 'routed') return 'Running core: told (its workers drop the access from their cache and stop its webhooks): the token is refused from now on.';
+  const port = config.has('tcpBroker:port') ? config.get('tcpBroker:port') : 4222;
+  const why = outcome === 'alone' ? 'no running core found on the pub/sub broker (port ' + port + ')' : 'the pub/sub broker (port ' + port + ') did not answer';
+  const maxAge = Math.min(Number(config.get('caching:accessMaxAgeSeconds') ?? 60) || 60, 300);
+  const cached = config.get('caching:isActive')
+    ? ' it may accept the deleted token for up to ' + maxAge + ' s (caching.accessMaxAgeSeconds), and'
+    : '';
+  return 'Running core: not told (' + why + '). If this core\'s API is running,' + cached +
+    ' it keeps the access\'s webhooks running until it restarts: restart it to apply the revocation at once.';
 }
 
 /**
@@ -1184,10 +1285,15 @@ function parseArgs (list) {
   if (out.json && out.command !== 'limits' && out.command !== 'cmc') throw new Error('--json is an option of limits report and cmc audit-peers');
   if (out.command !== 'accesses' && out.unusedSince != null) throw new Error('--unused-since is an option of accesses revoke');
   switch (out.command) {
-    case 'accesses':
+    case 'accesses': {
       out.sub = rest.shift() ?? null;
-      if (out.sub === 'revoke' && rest.length === 2 && !out.yes && !out.force && out.before == null) { [out.target, out.accessId] = rest; break; }
+      // Options of other commands are refused, not ignored (a stray `--since 90d` meant as `--unused-since`).
+      const stray = { '--new': out.new, '--hash': out.hash, '--force': out.force, '--yes': out.yes, '--role': out.role, '--scope': out.scope, '--ttl': out.ttl, '--expires': out.expires, '--method': out.method, '--since': out.since, '--until': out.until, '--before': out.before, '--out': out.out, '--limit': out.limit, '--username': out.username, '--account': out.account };
+      const given = Object.keys(stray).filter((k) => stray[k] != null && stray[k] !== false);
+      if (given.length > 0) throw new Error(given.join(', ') + ': not an option of accesses revoke (accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run])');
+      if (out.sub === 'revoke' && rest.length === 2) { [out.target, out.accessId] = rest; break; }
       throw new Error('accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run]');
+    }
     case 'limits':
       out.sub = rest.shift() ?? null;
       if (out.sub === 'report' && rest.length === 0) break;
@@ -1280,8 +1386,13 @@ function printUsage (stream) {
     '                                                audit trail and the platform trail; personal, platform,',
     '                                                account-delegation and consent relationship accesses are',
     '                                                refused; --unused-since: refused when it, or one going with',
-    '                                                it, was used after <when> (as for audit tail); --dry-run:',
-    '                                                what would be revoked, nothing written',
+    '                                                it, was used after <when> (as for audit tail) or was never',
+    '                                                used and created after it, and refused on a platform where',
+    '                                                accessTracking.isActive is not true; last use counts API',
+    '                                                calls made while access tracking is on: high-frequency',
+    '                                                series reads and writes and image previews are not counted;',
+    '                                                --dry-run: what would be revoked and whether it would be',
+    '                                                recorded, nothing written',
     '  node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>]',
     '                                                the last records of this core\'s platform trail (default',
     '                                                20, at most 1000); <when> (here, for audit export and',

@@ -39,11 +39,17 @@
 - New `api-server/src/methods/helpers/operatorAccessRevoke.ts` (`planRevoke`, `revokeAccess`), used by
   `bin/admin.js accesses revoke`: the plan reads the chain with `accessChainIds` (what `deleteAccessChain` would
   delete) and refuses personal, platform, account-delegation (`isPluginOwnedMarker`, as the route's guard) and
-  consent relationship accesses, and an access of the chain used after `--unused-since`; the revocation goes
-  through `deleteAccessChainRecorded` (cause `operator-revoked`, new in `accessWriteAudit.ts`, source
-  `operator-cli`), then marks each deleted access in the breach-scope index again so that a failure is reported.
-  New audit method id `admin.cli.access.revoked` (`audit/src/apiMethods/adminOps.ts`). The tool opens the audit
-  before revoking and refuses when it cannot. Tests `[ADAR1]` to `[ADAR7]`.
+  consent relationship accesses, and an access of the chain used after `--unused-since` or never used and created
+  after it (`accessUseRecorded` reads `accessTracking.isActive` through `platformConfig.readerWith` first); the
+  revocation goes through `deleteAccessChainRecorded` (cause `operator-revoked`, new in `accessWriteAudit.ts`,
+  source `operator-cli`), then marks each deleted access in the breach-scope index again so that a failure is
+  reported. `revokeAccess` never throws: a failure after the rows are deleted (re-read to tell) still gets the
+  index pass and is reported `unfinished`. `recordAccessWrite` now resolves what became of the record
+  (`written`, `audit-inactive`, `not-audited`, `failed`, type `AccessRecordStatus`; callers that ignore it are
+  unchanged), `deleteAccessChainRecorded` takes an optional `onRecorded` and passes the caller's `onDeleted` on,
+  and `kindOf` is exported. The command waits for the broker (`pubsub.flushPublished`) before exiting. New audit
+  method id `admin.cli.access.revoked` (`audit/src/apiMethods/adminOps.ts`). The tool opens the audit before
+  revoking and refuses when it cannot. Tests `[ADAR1]` to `[ADAR10]`.
 
 ### Storage engines, storage, mall and cache: doc comments read against the code, engine parity fixes
 

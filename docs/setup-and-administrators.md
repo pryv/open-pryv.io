@@ -286,10 +286,20 @@ runs on; give the user id for an account of another core (`roles revoke`, `sessi
 recorded in the account's audit trail (`accesses.deleted`, source `operator-cli`, cause `operator-revoked`) and in
 the platform trail (`admin.cli.access.revoked`). A personal access (a sign-in session: it ends at sign-out), a
 platform access of the managed store (`managed-storage root delete`), an access of the account-delegation plugin and
-a consent relationship access (`accesses.delete` tells its counterparty) are refused. `--unused-since <when>`
-refuses when the access, or one going with it, was used after `<when>` (as for `audit tail`: a date-time without
-its zone is refused); `--dry-run` prints the access and the ones that would go with it, and writes nothing. A
-running core may accept the deleted token until its access cache expires (one minute by default).
+a consent relationship access (`accesses.delete` tells its counterparty) are refused, and so is a composite id
+`<id>:<serial>` that is not the access's current version. `--unused-since <when>` refuses when the access, or one
+going with it, was used after `<when>`, or was never used and created after `<when>` (as for `audit tail`: a
+date-time without its zone is refused). It reads the access's last use, which counts the API calls made while
+access tracking is on: it is refused on a platform where `accessTracking.isActive` is not true (the platform
+store's value where it holds one), and high-frequency series reads and writes and image previews are not counted,
+so a token used only for those reads as never used. `--dry-run` prints the access and the ones that would go with
+it, with what each is for (a consent role, a delegation kind, `oauth-grant`, `oauth-session`), and whether the
+deletion would be recorded; it writes nothing. The output says whether the account's audit trail holds the record
+(not when `audit.active` is not true, or when `audit.storage.filter` does not keep `accesses.deleted`; a record
+that could not be written exits 1) and whether a running core of this host was told: then the token is refused at
+once; else it may be accepted until its access cache expires (`caching.accessMaxAgeSeconds`, 60 seconds by
+default, at most 300). A deletion that fails once the access is gone is recorded with `partial` and exits 1; any
+access deleted that was not in the plan (created meanwhile) is printed and recorded (`unplanned`).
 
 ## Configuration
 

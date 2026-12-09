@@ -67,19 +67,30 @@ type NodeCallback = (err: Error | null, result?: unknown) => void;
 
 let uninitialisedLogged = false;
 
+/**
+ * What became of a record: `written` to the account's audit trail; not kept
+ * there by configuration (`audit-inactive`: `audit.active` is not true;
+ * `not-audited`: `audit.storage.filter` does not keep the action, or a
+ * personal access, never recorded here); `failed`: it should be there and
+ * was not written (logged).
+ */
+export type AccessRecordStatus = 'written' | 'audit-inactive' | 'not-audited' | 'failed';
+
 /** Never throws: the write is done, a record that cannot be written is logged (and counted by the audit). */
-export async function recordAccessWrite (userId: string, action: AccessWriteAction, write: AccessWriteRecord): Promise<void> {
-  if (write.access.type === 'personal') return;
+export async function recordAccessWrite (userId: string, action: AccessWriteAction, write: AccessWriteRecord): Promise<AccessRecordStatus> {
+  if (write.access.type === 'personal') return 'not-audited';
   try {
-    if (getConfigSync().get('audit:active') !== true) return;
+    if (getConfigSync().get('audit:active') !== true) return 'audit-inactive';
     // Loaded on demand: the audit singleton must not be pulled in before the
     // storages have initialised it.
     const audit = (await import('audit')).default;
     if (audit.filter == null) {
       if (!uninitialisedLogged) logger.warn('The audit is not initialised in this process: the accesses it writes leave no audit record');
       uninitialisedLogged = true;
-      return;
+      return 'failed';
     }
+    const destinations = audit.filter.isAudited(action);
+    const kept = destinations !== false && typeof destinations === 'object' && destinations.storage === true;
     const accessId = parseAccessRef(write.access.id).base;
     const related = [...new Set((write.related ?? []).map((id) => parseAccessRef(id).base))].filter((id) => id !== accessId);
     const C = audit.CONSTANTS;
@@ -111,33 +122,41 @@ export async function recordAccessWrite (userId: string, action: AccessWriteActi
         }
       }
     }, action);
+    if (!kept) return 'not-audited';
+    // No storage: the audit drops the record (counted, logged once).
+    return audit.storage == null ? 'failed' : 'written';
   } catch (err) {
     logger.error(`Audit record "${action}" of access ${write.access.id} not written for ${userId}`, err);
+    return 'failed';
   }
 }
 
 /**
  * `deleteAccessChain`, recorded: one record naming the access and what went
  * with it. A deletion that fails once the access is gone is recorded too.
+ * `params.onDeleted` is told the deleted ids as the chain deletes them;
+ * `onRecorded` what became of the record (`recordAccessWrite`), when one was
+ * due.
  */
-export async function deleteAccessChainRecorded (user: DeletionUser, params: DeletionParams, write: AccessWrite): Promise<Awaited<ReturnType<typeof deleteAccessChain>>> {
+export async function deleteAccessChainRecorded (user: DeletionUser, params: DeletionParams, write: AccessWrite,
+  onRecorded?: (status: AccessRecordStatus) => void): Promise<Awaited<ReturnType<typeof deleteAccessChain>>> {
   const before = await liveAccess(user, params.id);
   const gone: string[] = [];
   let outcome: Awaited<ReturnType<typeof deleteAccessChain>>;
   try {
-    outcome = await deleteAccessChain(user, { ...params, onDeleted: (ids) => { gone.push(...ids); } });
+    outcome = await deleteAccessChain(user, { ...params, onDeleted: (ids) => { gone.push(...ids); params.onDeleted?.(ids); } });
   } catch (err) {
     if (before != null && (gone.length > 0 || await liveAccess(user, params.id) == null)) {
-      await recordAccessWrite(user.id, 'accesses.deleted', { ...write, access: before, related: gone });
+      onRecorded?.(await recordAccessWrite(user.id, 'accesses.deleted', { ...write, access: before, related: gone }));
     }
     throw err;
   }
   if (outcome.deleted && outcome.accessToDelete != null) {
-    await recordAccessWrite(user.id, 'accesses.deleted', {
+    onRecorded?.(await recordAccessWrite(user.id, 'accesses.deleted', {
       ...write,
       access: outcome.accessToDelete,
       related: outcome.relatedDeletions.map((r) => r.id)
-    });
+    }));
   }
   return outcome;
 }
@@ -153,8 +172,8 @@ async function liveAccess (user: DeletionUser, id: string): Promise<AccessRef | 
   }
 }
 
-/** What the access is for, from the stamps only the server writes. */
-function kindOf (access: AccessRef): { kind?: string } {
+/** What the access is for, from the stamps only the server writes (also shown by `bin/admin.js accesses revoke`). */
+export function kindOf (access: AccessRef): { kind?: string } {
   const clientData = access.clientData as {
     cmc?: { role?: unknown };
     delegation?: { kind?: unknown };
