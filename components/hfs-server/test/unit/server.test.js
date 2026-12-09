@@ -34,8 +34,8 @@ describe('[HFSV] Server', () => {
     beforeEach(async function () {
       await server.start();
     });
-    afterEach(function () {
-      server.stop();
+    afterEach(async function () {
+      await server.stop();
     });
     it('[1VEL] starts a http server on configured port', function () {
       // Now we should have a local server running.

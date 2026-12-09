@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### HFS server start and the spawned test servers
+
+- The HFS server's `start()` rejects when it cannot listen (e.g. `EADDRINUSE`); the failure was an
+  unhandled `'error'` event that ended the process without reaching the caller.
+- Test servers spawned by `test-helpers` (`TestServerContext`): a port probed free can be taken
+  before the child binds it, so a spawn that fails with `EADDRINUSE` is retried once on another
+  port; a call to a child that exits is rejected instead of waiting for the test timeout; the
+  hfs-server tests wait for `server.stop()` before spawning the next server (a CI flake in
+  `[SD34]` / `[GU3M]`).
+
 ### Platform configuration: the services settings, the master's reload hooks
 
 - `platformConfig/schema.ts`: 90 keys (mail, Let's Encrypt, the OAuth remainder, `cmc`, `delegation`, `sharedSecrets`,

@@ -21,8 +21,8 @@ describe('[HFGD] HFS series routes answer every failure', function () {
     server = application.server;
     await server.start();
   });
-  after(() => {
-    server.stop();
+  after(async () => {
+    await server.stop();
     application.context.metadata.close();
   });
 
