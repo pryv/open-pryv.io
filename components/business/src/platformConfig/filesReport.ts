@@ -6,7 +6,7 @@
  */
 import { isDeepStrictEqual } from 'node:util';
 import { keyDef, valueErrors, rowNotApplied, configStoreSettings, isPinnedLocal, NOT_IN_STORE, BOOT_REQUIRED_KEYS } from './index.ts';
-import type { Entry, NotApplied, ScopedConfig } from './index.ts';
+import type { Entry, NotApplied, LocalConfig } from './index.ts';
 import { EXTRA_TOP_LEVEL_KEYS, findRule, matchScore } from '../effectiveConfig/classification.ts';
 import { encodePath } from '../effectiveConfig/snapshot.ts';
 import type { ConfigScope } from '../effectiveConfig/snapshot.ts';
@@ -90,7 +90,7 @@ export type FilesReportInput = {
   /** The platform store's rows, by key. */
   rows: ReadonlyMap<string, Entry>;
   /** This core's configuration (its `platform.configStore`, the keys' local checks). */
-  config: Pick<ScopedConfig, 'get' | 'getLocal'>;
+  config: LocalConfig;
   /** The rows this core does not apply (`notAppliedRows`; without it, the keys' cross-checks are not run). */
   notApplied?: ReadonlyMap<string, NotApplied>;
 };
@@ -139,12 +139,17 @@ export function filesReport ({ scopes, rows, config, notApplied: rowsNotApplied 
     if (row != null && valueErrors(name, row.value) == null) {
       const notApplied = rowsNotApplied != null ? rowsNotApplied.get(name) ?? null : rowNotApplied(config, row, settings);
       if (notApplied != null) return { status: 'floor', reason: 'the platform store row is not applied on this core (' + notApplied.detail + ')' };
+      // A sign-in policy key: the line is also this core's minimum (`KeyDef.floor`).
+      const minimum = keyDef(name)?.floor != null;
       if (isDeepStrictEqual(row.value, value)) {
-        return bootRequired
-          ? { status: 'floor', reason: 'equal to the platform store row, but the boot checks of this release require a local value' }
+        if (bootRequired) return { status: 'floor', reason: 'equal to the platform store row, but the boot checks of this release require a local value' };
+        return minimum
+          ? { status: 'removable', reason: 'equal to the platform store row; the line is also this core\'s minimum: without it a laxer row would apply here' }
           : { status: 'removable', reason: 'equal to the platform store row, which this core applies' };
       }
-      return { status: 'movable', reason: 'the platform store row (another value) applies: this line is used only if the row is removed' };
+      return minimum
+        ? { status: 'movable', reason: 'the platform store row (stricter) applies; the line is this core\'s minimum if the row is loosened or removed' }
+        : { status: 'movable', reason: 'the platform store row (another value) applies: this line is used only if the row is removed' };
     }
     return {
       status: 'movable',

@@ -104,19 +104,20 @@ describe('[PLCS] platform configuration schema', function () {
     }
   });
 
-  it('[PLCS7] an administration or authentication setting (admin.*, auth.*) in the schema is owner-only and step-up, and listed here as a replace-and-pin key (the store scope outranks the files)', () => {
-    // A row replaces the files' value; a core that keeps its own pins the key.
-    // Neither decides who may sign in: the pages the mails link to. A key that
-    // does (trusted applications, password and session policy) needs a floor
-    // order or a lockout guard before it is listed. Nor does how often an
-    // account may change its username.
-    const REPLACE_AND_PIN = ['auth.emailVerificationPageURL', 'auth.passwordResetPageURL', 'auth.usernameChangeLimit'];
-    const keys = Object.keys(SCHEMA).filter((key) => /^(admin|auth)\./.test(key));
-    assert.deepEqual(keys.sort(), REPLACE_AND_PIN);
+  it('[PLCS7] an administration, authentication or second-factor setting (admin.*, auth.*, services.mfa.*) in the schema is owner-only and step-up, and either has a floor order or is listed here as a replace-and-pin key', () => {
+    // A replace-and-pin row replaces the files' value; a core that keeps its
+    // own pins the key. Those that decide who may sign in have a guard: the
+    // trusted applications (the lockout guard of the calling portal). A key
+    // with a floor order: a core's own stricter value stays (`floor`).
+    const REPLACE_AND_PIN = ['auth.emailVerificationPageURL', 'auth.passwordResetPageURL', 'auth.trustedApps', 'auth.usernameChangeLimit'];
+    const keys = Object.keys(SCHEMA).filter((key) => /^(admin\.|auth\.|services\.mfa\.)/.test(key));
+    assert.deepEqual(keys.filter((key) => SCHEMA[key].floor == null).sort(), REPLACE_AND_PIN);
     for (const key of keys) {
       assert.equal(SCHEMA[key].ownerOnly, true, key + ' is owner-only');
       assert.equal(SCHEMA[key].stepUp, true, key + ' needs a recent second factor');
+      if (key.startsWith('services.mfa.')) assert.ok(SCHEMA[key].floor != null, key + ' has a floor order');
     }
+    assert.ok(keys.filter((key) => SCHEMA[key].floor != null).length >= 20, 'the sign-in policy keys');
   });
 
   it('[PLCSA] an allow-list and a page where users sign in or grant is owner-only and step-up; so is a key that decides which origins may administer, with the lockout guard', () => {
@@ -398,6 +399,9 @@ describe('[PLCS] platform configuration schema', function () {
     const gated = [...text.slice(text.indexOf('const REQUIRED_WHEN = ['), text.indexOf('function isNonEmptyString')).matchAll(/path: '([^']+)'/g)].map((m) => m[1].split(':').join('.'));
     assert.ok(gated.includes('auth.adminAccessKey'), 'the table is found');
     required.push(...gated.filter((k) => Object.prototype.hasOwnProperty.call(SCHEMA, k)));
+    // And the trusted applications, required by a check of their own.
+    assert.ok(/function checkTrustedApps[\s\S]{0,600}config\.get\('auth:trustedApps'\)/.test(text), 'the trusted applications are required at boot');
+    required.push('auth.trustedApps');
     assert.deepEqual([...BOOT_REQUIRED_KEYS].sort(), required.sort());
   });
 

@@ -21,6 +21,33 @@ import { DEFAULT_RETENTION_DAYS, describeErasureLedgerConfig } from '../erasureL
 export type LocalReader = { get: (key: string) => unknown; getLocal?: (key: string) => unknown };
 
 /**
+ * The order of a sign-in policy key (`KeyDef.floor`): which of two values is
+ * the stricter one. `higher`: a higher number; `lower`: a lower one, and with
+ * `zeroIsOff` a 0 switches the rule off (the laxest value); `true` / `false`:
+ * that boolean.
+ */
+export type FloorOrder =
+  | { stricter: 'higher' }
+  | { stricter: 'lower'; zeroIsOff?: boolean }
+  | { stricter: true }
+  | { stricter: false };
+
+/**
+ * Rank of `value` under `order`: a higher rank is stricter. null: the value
+ * has no place in the order (another type, a negative or non-finite number).
+ */
+export function floorRank (order: FloorOrder, value: unknown): number | null {
+  if (typeof order.stricter === 'boolean') {
+    if (typeof value !== 'boolean') return null;
+    return value === order.stricter ? 1 : 0;
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+  if (order.stricter === 'higher') return value;
+  if (value === 0 && order.zeroIsOff === true) return -Infinity;
+  return -value;
+}
+
+/**
  * When a change applies: `live`, read at use, at once; `restart`, read by the
  * workers at boot, applied by a restart of the core's workers (one at a time,
  * `POST /system/admin/core/restart-workers`); `host-restart`, read by the
@@ -89,6 +116,24 @@ export type KeyDef = {
    * (`would-lock-out`).
    */
   portalOrigin?: boolean;
+  /**
+   * A sign-in policy key whose value this core's operator may hold as a
+   * minimum: a row laxer than the value the operator set for this core (any
+   * configuration layer but the platform store and the defaults the release
+   * ships) is not applied here (reason `floor`), the core keeps its own; a
+   * row at least as strict applies. `operatorLocal` and `rowNotApplied` in
+   * index.ts. Not the rule of `letsEncrypt.enabled` (its `localCheck`, files
+   * or the default) nor of the erasure ledger's retention (its `localCheck`
+   * and `lengthenOnly`, the default counted as a floor).
+   */
+  floor?: FloorOrder;
+  /**
+   * The value decides whether administrators need a second factor
+   * (`adminMfaRequired`): a change after which this core would require one,
+   * asked by an administrator session that did not pass one, is refused
+   * (`would-lock-out`).
+   */
+  adminMfa?: boolean;
 };
 
 /** The problems of the administration configuration (portal keys), its module loaded at use (no import cycle). */
@@ -890,6 +935,116 @@ const SETUP_KEYS: Record<string, KeyDef> = {
   'setup.registrationWhilePending': DATA({ enum: ['closed', 'open'] }, { ...GUARDED, crossCheck: adminConfigProblems })
 };
 
+/**
+ * Sign-in policy: the password rules, the failed-password limits, the
+ * lifetimes of sessions and password-reset requests, the trusted
+ * applications, the administrator sessions and the second-factor policy.
+ * Read at use (the session and reset lifetimes by the storages at each
+ * session and request, in every worker that authenticates a personal
+ * token): a change applies at once. Owner-only with a recent second factor,
+ * shown in clear.
+ *
+ * Each key but `auth.trustedApps` has a floor order (`KeyDef.floor`): a row
+ * applies on a core unless that core's operator set a stricter value, which
+ * it keeps (the row is listed as not applied there, reason `floor`). The
+ * defaults the release ships are no minimum. A row cannot hold the value that
+ * switches a limiter off (the files can: a core that throttles at the edge
+ * pins the key), nor turn the second factor off: those four switches accept
+ * their strict value only, turning one off stays a line in each core's files
+ * (and the removal of the row).
+ *
+ * `auth.trustedApps` replaces the files' list on every core, whole; a core
+ * that keeps its own list pins the key (`platform.configStore.localOnly`).
+ * Its line stays in the files (the boot requires it). An entry trusting
+ * every origin (`<app>@*`) is refused in a row.
+ *
+ * Lockout guards (`system.platformConfig.set` / `delete`): a trusted-apps
+ * value that would no longer trust the portal calling, and a change that
+ * makes administrators need a second factor asked by a session that did not
+ * pass one (`adminMfa`).
+ */
+async function passwordAgeProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  const min = config.get('auth:passwordAgeMinDays');
+  const max = config.get('auth:passwordAgeMaxDays');
+  const problems: string[] = [];
+  if (typeof min === 'number' && typeof max === 'number' && max > 0 && min >= max) {
+    problems.push(`auth.passwordAgeMinDays (${min}) is not below auth.passwordAgeMaxDays (${max}): a password would expire before it may be changed`);
+  }
+  if (typeof max === 'number' && max > 0) {
+    const { isMailKindSwitchedOnInConfig, isMissingOrSentinel } = await import('../emails/mailCapability.ts');
+    if (!isMailKindSwitchedOnInConfig(config, 'resetPassword') || isMissingOrSentinel(config.get('auth:passwordResetPageURL'))) {
+      problems.push('auth.passwordAgeMaxDays expires passwords while the password-reset mail (and its page) is not on for this core: an expired password could not be replaced');
+    }
+  }
+  return problems;
+}
+
+/** Every entry of `auth.trustedApps` parses, and it holds one at least. */
+async function trustedAppsProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  const { parseTrustedApps } = await import('../auth/trustedApps.ts');
+  const { apps, errors } = parseTrustedApps(config.get('auth:trustedApps'));
+  const problems = errors.map((e) => 'auth.trustedApps entry is invalid: ' + e);
+  if (errors.length === 0 && apps.length === 0) problems.push('auth.trustedApps holds no entry: no application could sign in from a browser');
+  return problems;
+}
+
+/** The problems of `services.mfa` (the boot check), its module loaded at use. */
+async function mfaProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  const { describeMfaConfig } = await import('../mfa/configCheck.ts');
+  return describeMfaConfig(config.get('services:mfa')).problems.map((p) => p.message);
+}
+
+const POLICY = (schema: Record<string, unknown>, floor: FloorOrder | null, extra: Partial<KeyDef> = {}): KeyDef =>
+  ({ schema, appliesAt: 'live', sensitive: false, stepUp: true, ownerOnly: true, capability: 'config', ...(floor != null ? { floor } : {}), ...extra });
+const HIGHER: FloorOrder = Object.freeze({ stricter: 'higher' });
+const LOWER: FloorOrder = Object.freeze({ stricter: 'lower' });
+const LOWER_ZERO_OFF: FloorOrder = Object.freeze({ stricter: 'lower', zeroIsOff: true });
+const ONLY = (value: boolean) => Object.freeze({ enum: [value] });
+// No control character; an entry whose origin pattern is `*` (any origin, none included) is refused.
+const TRUSTED_APPS_VALUE = Object.freeze({
+  type: 'string',
+  minLength: 1,
+  maxLength: 20000,
+  pattern: '^(?!(?:[^,]*,)*\\s*[^,\\s]+\\s*@\\s*\\*\\s*(?:,|$))[^\\u0000-\\u001f\\u007f]*$'
+});
+
+const SIGN_IN_POLICY_KEYS: Record<string, KeyDef> = {
+  // At most what the API accepts as a password (100 characters) and under bcrypt's 72 bytes.
+  'auth.passwordComplexityMinLength': POLICY(INT(0, 64), HIGHER),
+  // Four character categories (users/passwordRules.ts).
+  'auth.passwordComplexityMinCharCategories': POLICY(INT(0, 4), HIGHER),
+  // The storages keep every former password hash.
+  'auth.passwordPreventReuseHistoryLength': POLICY(INT(0, 50), HIGHER),
+  'auth.passwordAgeMinDays': POLICY(INT(0, 365), HIGHER, { crossCheck: passwordAgeProblems }),
+  // 0: no expiry; else 30 days at least, so a row cannot expire every password of the platform the same day.
+  'auth.passwordAgeMaxDays': POLICY({ type: 'integer', minimum: 0, maximum: 3650, not: { minimum: 1, maximum: 29 } }, LOWER_ZERO_OFF, { crossCheck: passwordAgeProblems }),
+  'auth.passwordAttempts.freeFailures': POLICY(INT(0, 100), LOWER),
+  // 0 switches the delay off: not in a row.
+  'auth.passwordAttempts.baseSeconds': POLICY(INT(1, 300), HIGHER),
+  'auth.passwordAttempts.maxSeconds': POLICY(INT(1, 86400), HIGHER),
+  'auth.passwordAttempts.windowSeconds': POLICY(INT(60, 86400), HIGHER),
+  // 0 switches it off: not in a row; 3 at least (every user behind one proxy address shares the budget).
+  'auth.passwordAttempts.perIp.maxFailures': POLICY(INT(3, 100000), LOWER_ZERO_OFF),
+  'auth.passwordAttempts.perIp.windowSeconds': POLICY(INT(60, 86400), HIGHER),
+  // Milliseconds: 5 minutes to 365 days.
+  'auth.sessionMaxAge': POLICY(INT(5 * 60000, 365 * DAY_MS), LOWER),
+  // Milliseconds: 5 minutes to 7 days.
+  'auth.passwordResetRequestMaxAge': POLICY(INT(5 * 60000, 7 * DAY_MS), LOWER),
+  'auth.trustedApps': POLICY(TRUSTED_APPS_VALUE, null, { crossCheck: trustedAppsProblems }),
+  // admin/config.ts LIMITS (the files accept 1 minute).
+  'admin.session.ttlMinutes': POLICY(INT(5, 24 * 60), LOWER, { crossCheck: adminConfigProblems }),
+  'admin.session.stepUpMinutes': POLICY(INT(1, 60), LOWER, { crossCheck: adminConfigProblems }),
+  'admin.session.requireMfa': POLICY(ONLY(true), { stricter: true }, { crossCheck: adminConfigProblems, adminMfa: true }),
+  'services.mfa.active': POLICY(ONLY(true), { stricter: true }, { crossCheck: mfaProblems, adminMfa: true }),
+  'services.mfa.methods.totp.active': POLICY(ONLY(true), { stricter: true }, { crossCheck: mfaProblems }),
+  'services.mfa.allowLoginWhenMethodInactive': POLICY(ONLY(false), { stricter: false }, { crossCheck: mfaProblems }),
+  'services.mfa.attempts.perSession': POLICY(INT(1, 100), LOWER),
+  'services.mfa.attempts.perAccountWindowSeconds': POLICY(INT(60, 86400), HIGHER),
+  'services.mfa.attempts.backoff.freeFailures': POLICY(INT(0, 100), LOWER),
+  'services.mfa.attempts.backoff.baseSeconds': POLICY(INT(1, 300), HIGHER),
+  'services.mfa.attempts.backoff.maxSeconds': POLICY(INT(1, 86400), HIGHER)
+};
+
 export const SCHEMA: SchemaMap = Object.freeze({
   ...SERVICE_KEYS,
   ...SIGN_IN_KEYS,
@@ -903,19 +1058,20 @@ export const SCHEMA: SchemaMap = Object.freeze({
   ...CMC_KEYS,
   ...DELEGATION_KEYS,
   ...SHARED_SECRETS_KEYS,
-  ...SETUP_KEYS
+  ...SETUP_KEYS,
+  ...SIGN_IN_POLICY_KEYS
 });
 
 /**
  * The keys a boot check of this release requires a local value for
- * (config/plugins/config-validation.js: the service fields, and the pages the
- * mails link to, required while those mails are on): a store row does not
- * lift the requirement, so their line stays in the files even when it equals
- * the row (see filesReport.ts).
+ * (config/plugins/config-validation.js: the service fields, the pages the
+ * mails link to, required while those mails are on, and the trusted
+ * applications): a store row does not lift the requirement, so their line
+ * stays in the files even when it equals the row (see filesReport.ts).
  */
 export const BOOT_REQUIRED_KEYS: readonly string[] = Object.freeze([
   'service.name', 'service.home', 'service.support', 'service.terms', 'service.eventTypes',
-  'auth.passwordResetPageURL', 'auth.emailVerificationPageURL'
+  'auth.passwordResetPageURL', 'auth.emailVerificationPageURL', 'auth.trustedApps'
 ]);
 
 /**
@@ -934,7 +1090,10 @@ export function isValidKeyName (key: unknown): key is string {
 
 const SECRET = 'secret: stays in the configuration files (no credential in the platform store)';
 const SERVICE_OTHERS = 'not scheduled: the other service.* values (derived at boot, per core, or not editable yet)';
-const ACCOUNT_POLICY = 'not in the store yet: the account policy needs a per-core floor rule first';
+const YAML_MFA_MODE = 'YAML-only by decision: the legacy SMS-only selector; removing it is a per-core migration';
+const MFA_ENROLMENTS = 'not in the store: a change breaks every enrolled authenticator';
+const MFA_CAPTURED = 'not in the store yet: captured by the cached second-factor service of each worker';
+const MFA_SMS = 'not in the store yet: with the SMS provider settings';
 const LEAF_KEYS = 'held by its leaf keys in the schema (an object row would merge with the local value); its other leaves stay in the files';
 const DNS_SETTINGS = 'not in the store yet: the DNS settings are decided with the DNS records';
 const SYSTEM_STREAMS = 'not in the store yet: custom system streams need their own decision';
@@ -979,14 +1138,17 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [SECRET, ['storages.engines.rqlite.auth.password']],
   [YAML_STORE_ACCESS, ['storages.engines.rqlite.auth.username']],
   [SERVICE_OTHERS, ['service.**']],
-  [ACCOUNT_POLICY, [
-    'auth.passwordComplexityMinCharCategories', 'auth.passwordComplexityMinLength', 'auth.passwordAgeMaxDays',
-    'auth.passwordAgeMinDays', 'auth.passwordPreventReuseHistoryLength', 'auth.passwordAttempts.**',
-    'auth.sessionMaxAge', 'services.mfa.mode'
+  [YAML_MFA_MODE, ['services.mfa.mode']],
+  [MFA_ENROLMENTS, ['services.mfa.methods.totp.digits', 'services.mfa.methods.totp.periodSeconds']],
+  [MFA_CAPTURED, ['services.mfa.methods.totp.issuer', 'services.mfa.methods.totp.driftSteps', 'services.mfa.sessions.**']],
+  [MFA_SMS, [
+    'services.mfa.defaultMethod', 'services.mfa.methods.sms.active', 'services.mfa.methods.sms.mode', 'services.mfa.methods.sms.contentKeys',
+    'services.mfa.methods.sms.codeLength', 'services.mfa.methods.sms.codeTtlSeconds', 'services.mfa.methods.sms.sendLimits.**'
   ]],
   [LEAF_KEYS, [
     'oauth.clientRegistration.**', 'versioning.**', 'uploads.**', 'webhooks.**', 'accessTracking.**', 'user-account.**',
-    'updates.**', 'account.**', 'services.email.*', 'services.email.from.**', 'cmc.**', 'delegation.**', 'sharedSecrets.**'
+    'updates.**', 'account.**', 'services.email.*', 'services.email.from.**', 'cmc.**', 'delegation.**', 'sharedSecrets.**',
+    'auth.passwordAttempts.**', 'services.mfa.attempts.**'
   ]],
   [YAML_EVIDENCE, ['audit.active', 'audit.onUserDelete', 'accountErasure.ledger.enabled']],
   [YAML_PRIVATE_NETWORK, ['webhooks.allowedPrivateHosts', 'cmc.allowedPrivateHosts']],
@@ -1028,13 +1190,6 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [LIST_ITEMS, ['managedStorage.userAccess.permissions.**']],
   [NOT_DECIDED, [
     'reporting.**',
-    'auth.trustedApps', 'auth.passwordResetRequestMaxAge',
-    'services.mfa.active', 'services.mfa.defaultMethod', 'services.mfa.methods.totp.active', 'services.mfa.methods.totp.issuer',
-    'services.mfa.methods.totp.digits', 'services.mfa.methods.totp.periodSeconds', 'services.mfa.methods.totp.driftSteps',
-    'services.mfa.methods.sms.active', 'services.mfa.methods.sms.mode', 'services.mfa.methods.sms.contentKeys',
-    'services.mfa.methods.sms.codeLength', 'services.mfa.methods.sms.codeTtlSeconds', 'services.mfa.methods.sms.sendLimits.**',
-    'services.mfa.sessions.**', 'services.mfa.attempts.**', 'services.mfa.allowLoginWhenMethodInactive',
-    'admin.session.ttlMinutes', 'admin.session.stepUpMinutes', 'admin.session.requireMfa',
     'limits.account.**', 'limits.fields.**', 'limits.accesses.**', 'limits.events.maxAttachments', 'limits.events.maxContentBytes'
   ]]
 ];
