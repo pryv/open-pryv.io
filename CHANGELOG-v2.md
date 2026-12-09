@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+### Platform configuration: mail, certificates, OAuth, messaging, delegation, shared secrets, setup
+
+More settings can be written to the platform store (`PUT /system/admin/platform-config/<key>`, `bin/platform-config.js
+set`): a value there replaces the files' value on every core that does not pin the key
+(`platform.configStore.localOnly`). "Owner only" means the permission `config:security` (role `owner`, the admin key,
+the setup session); "second factor" a recent one for an administrator session.
+
+- **Mail** (`services.email`): `enabled` and each `send<Kind>` switch (second factor; a switch that would turn on a mail
+  whose page (`auth.passwordResetPageURL`, `auth.emailVerificationPageURL`) this core lacks, or turn mail off under the
+  registration gate or auto-deletion, is refused, 400 `platform-config-cross-check`), `maxPerHour` (second factor, at
+  least 1: a row cannot turn the breaker off), each `...Template` name (owner only; letters, digits, `_` and `-`),
+  `templateLinkHosts` (owner only, the boot's host rules) and `from.name` / `from.address` (owner only, after a restart
+  of the workers). The others at once.
+- **Let's Encrypt:** `enabled` and `staging` (owner only), `email` and `renewBeforeDays` (second factor, 1 to 60). No
+  restart: the master starts, stops or rebuilds its certificate orchestrator when they change, at its next check of the
+  store (at once on the core written through). `enabled: true` does not apply on a core whose files hold no usable
+  `letsEncrypt.atRestKey` (`notApplied`).
+- **OAuth** (capability `oauthClients`, second factor): `accessTokenTTL` and `refreshTokenTTL` (owner only),
+  `refreshReuseGraceSeconds`, `refreshRetireGraceSeconds`, `idTokenTTL`, `developerTerms` (one value
+  `{ url, version }`; no terms: remove the row), `clientRegistration.limits.appsPerAccount` / `creationsPerDay`,
+  `clientRegistration.audiences` (owner only), and each `clientMetadataDocuments` setting (owner only), except
+  `client.scope` and `client.allowedAudiences`. A block the metadata documents check refuses is refused at write. A
+  lifetime applies to the tokens issued after the change.
+- **Cross-account messaging** (`cmc`): `trustedPeers` and `allowedPeerHosts` (owner only; "no restriction" is the
+  removal of the row), the six `memberAccess` budgets (at once), `memberAccess.defaultTtl` / `minTtl` / `maxTtl` /
+  `allowNameOnly` (after a restart of the workers; `maxTtl` and `allowNameOnly` with a second factor).
+- **Delegation:** `maxPendingInvitesReceived`, `maxPendingInvitesSent`, `accountCreation.maxPerDay` (second factor),
+  `accountCreation.followRegistrationPolicy` (owner only).
+- **Shared secrets:** `enabled` (owner only; refused while `sso.enabled` is true on the core), `maxTtl` (second
+  factor), `maxSizeBytes`.
+- **Setup:** `setup.codeTtlHours` and `setup.registrationWhilePending` (owner only).
+- **Stay in the files** (a write answers 404 `unknown-resource`): `services.email.method`, `url`, `key`, `smtp.*`,
+  `mergeLanguage`, `defaultLang`, `templatesRootDir`; `letsEncrypt.atRestKey`, `certRenewer`, `tlsDir`, `onRotateScript`,
+  `directoryUrl`; `oauth.issuer`, `perUserIssuer`, `refreshTokenAbsoluteTTL` (it also bounds how long revocations are
+  kept), `dpop.*`, `clientRevokeCheckSeconds`, `extensionHookTimeoutMs`, `grantTypesSupported`, `audienceBoundSessions`,
+  `stateKey`, `signingKeys`, `extensionOptions`; `cmc.allowedPrivateHosts`, `cmc.retryLoop.*`,
+  `cmc.memberAccess.maxInFlightPerMembership` / `sweepIntervalMs`; `delegation.active`; `setup.codeHash`,
+  `setup.printCode`.
+- **Lockdown:** the `gitops` profile (`config/lockdown-profiles/gitops.yml`) lists the new keys read-only: a core on that
+  profile must copy it again, else they are writable through the API there. On a rollback to an earlier release, remove
+  them from the profile (a core refuses a `readonly` key its release does not know).
+- **An earlier release** ignores rows of these keys (not a key of its release).
+
 ### Operator notices: OAuth2, invitation tokens, forced streams
 
 Each point is detailed in its section below.

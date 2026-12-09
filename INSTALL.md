@@ -296,8 +296,10 @@ the sign-in pages and the lists of access requests (`auth.passwordResetPageURL`,
 the portal (`portal.*`), the registration policy below and the data policy (`versioning.*`, `uploads.*`, the webhook
 limits and call timeout, `accessTracking.isActive`, `user-account.delete`,
 `updates.ignoreProtectedFields`, `auth.usernameChangeLimit`, the account policy `account.*` one key per setting,
-`managedStorage.onUserDelete` and `retentionDays`, `accountErasure.ledger.retentionDays`) can be set once for the
-whole platform, through the API (`/system/admin/platform-config`, the portal) or from a core's shell:
+`managedStorage.onUserDelete` and `retentionDays`, `accountErasure.ledger.retentionDays`) and the services (the mail
+switches, template names and sender, Let's Encrypt, the OAuth lifetimes, developer space and client metadata documents,
+the cross-account messaging peers and budgets, the delegation limits, shared secrets, the setup) can be set once for
+the whole platform, through the API (`/system/admin/platform-config`, the portal) or from a core's shell:
 
 ```
 node bin/platform-config.js list
@@ -407,11 +409,32 @@ node bin/platform-config.js seed
   value (its files, or the default of 1825 days); otherwise the core keeps its value (`notApplied`). `inactivity.defaultDays`
   and `managedStorage.retentionDays` take a number of days in the store: "none" is the removal of the row (the files'
   value).
+- The services settings (the comments of `config/default-config.yml` name each key and its gate):
+  - mail (`services.email`): `enabled` and the `send...` switches (a recent second factor; a switch whose mail needs a
+    page this core lacks, or mail off under the registration gate or auto-deletion, is refused), `maxPerHour` (at
+    least 1), the `...Template` names, `templateLinkHosts` and `from.*` (owner only: they decide where the one-time
+    secrets the mails carry go; `from.*` after a restart of the workers);
+  - Let's Encrypt: `enabled` and `staging` (owner only), `email`, `renewBeforeDays`. They need no restart: the master
+    starts, stops or rebuilds its certificate orchestrator at its next check of the store. `enabled: true` does not
+    apply on a core whose files hold no usable `letsEncrypt.atRestKey`; `staging: true` replaces trusted
+    certificates with untrusted ones at their next renewal;
+  - OAuth: the access and refresh token lifetimes (owner only), the refresh graces, `idTokenTTL`, `developerTerms` (one
+    value `{ url, version }`), the developer limits and `clientRegistration.audiences` (owner only), every
+    `clientMetadataDocuments` setting but `client.scope` and `client.allowedAudiences` (owner only);
+  - `cmc.trustedPeers` and `cmc.allowedPeerHosts` (owner only), the member access budgets, and the member access
+    lifetimes and `allowNameOnly` (after a restart of the workers);
+  - the delegation limits (`accountCreation.followRegistrationPolicy` owner only), `sharedSecrets.*` (`enabled` owner
+    only, refused while SSO is on), `setup.codeTtlHours` and `setup.registrationWhilePending` (owner only).
 - Never in the store, whatever the API: `audit.*` (the platform trail's retention and `pruneOnlyExported` included,
   `audit.active`, `audit.onUserDelete`) and `accountErasure.ledger.enabled`, so that an administration session cannot
   weaken the record of its own acts nor the proof of its erasures; `webhooks.allowedPrivateHosts`, which opens a core's
   private network (instance metadata included) to webhook calls and differs from core to core; `integrity.*` and
-  `storages.contentIndexes`, read when the storages start, before the store answers. Set them in each core's files.
+  `storages.contentIndexes`, read when the storages start, before the store answers; the mail transport and its
+  credentials (`services.email.method`, `url`, `key`, `smtp.*`, `mergeLanguage`), `services.email.defaultLang` and
+  `templatesRootDir`; `letsEncrypt.atRestKey` and the per-core certificate settings; `oauth.issuer`, `perUserIssuer`,
+  `refreshTokenAbsoluteTTL`, `dpop.*`, `clientRevokeCheckSeconds`, `extensionHookTimeoutMs`, `grantTypesSupported`,
+  `audienceBoundSessions` and the OAuth keys; `cmc.allowedPrivateHosts` (as for webhooks) and `cmc.retryLoop.*`;
+  `delegation.active` (it wires the delegation guards when the workers start). Set them in each core's files.
 - Slimming a core's files: `node bin/platform-config.js files-report` lists every key set in this core's files,
   environment or command line, with `removable` (its value is the default, or the store value this core applies:
   remove the line), `movable` (the store can hold it: `seed` or the portal, then remove the line) or `floor` (it

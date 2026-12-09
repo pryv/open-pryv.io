@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### Platform configuration: the services settings, the master's reload hooks
+
+- `platformConfig/schema.ts`: 90 keys (mail, Let's Encrypt, the OAuth remainder, `cmc`, `delegation`, `sharedSecrets`,
+  `setup`) with their cross-checks (the mail switches against the pages and the registration gate and auto-deletion,
+  `templateLinkHostsProblems`, `describeDeveloperConfig`, `describeClientMetadataConfig` on the merged block,
+  `describeCmcConfig` with `cluster.allowInsecurePeerUrl`, `describeDelegationLimits`, the SSO need of shared secrets,
+  `describeAdminConfig` for `setup.*`) and a local check for `letsEncrypt.enabled` (this core's at-rest key).
+  `NOT_IN_STORE` gives the reason of each key left in the files; `oauth.developerTerms` is one object key (url and
+  version go together).
+- Reader check: every key is read at use (the senders read `services.email` per call; `clientLifetimes`, `idTokenTTL`,
+  the developer settings, `clientMetadataSettings`, `memberMintLimitsFromConfig`, `delegationLimits`, the shared
+  secrets limits, `describeAdminConfig`), except `services.email.from.*` (given to the in-process mail component at a
+  worker's first send) and `cmc.memberAccess.defaultTtl` / `minTtl` / `maxTtl` / `allowNameOnly` (read when the API
+  methods are registered): `restart`.
+- `platformConfig/index.ts` `onScopeLoaded(listener)`: called after each load of the scope in the process.
+  `platformConfig/master.ts` `onLoad(hook)`: the master's reload hooks.
+- `acme/acmeSwitch.ts` (new): the master starts, stops or rebuilds its certificate orchestrator when
+  `letsEncrypt.enabled`, `email`, `renewBeforeDays` or `staging` change (compared at each load); `bin/master.js` builds
+  the orchestrator in `startAcme()` (placeholder certificate, http-01 listener, which a stop now releases) and asks the
+  switch for the running one (force-renew, shutdown).
+- `bin/master.js`: the `oauth.issuer` host warnings run after the master loads the platform configuration (they read
+  `letsEncrypt.enabled`).
+- Classification: own rules for `services.email.method`, `mergeLanguage`, `defaultLang`, `delegation.active`,
+  `cmc.allowedPrivateHosts`, `cmc.retryLoop.*`, `cmc.memberAccess.maxInFlightPerMembership` / `sweepIntervalMs`
+  (their reasons in `NOT_IN_STORE`), and `oauth.developerTerms`; `[CFC1]` fixture updated.
+- Tests: `[PCS1]` to `[PCS10]` (business), `[PCSX1]` to `[PCSX4]` (api-server); `[PLCS10]`, `[PLCS11]` adjusted.
+
 ### Fixes: forced streams handed down to child accesses
 
 - `AccessLogic.inheritForcedStreams` appends the creator's forced streams to a candidate child once

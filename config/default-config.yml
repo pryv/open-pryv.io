@@ -499,6 +499,13 @@ services:
   # message class to its own `send<Class>` switch below (booleans, all on by
   # default). The former object form (`enabled: { welcome: false, ... }`)
   # refuses the boot: see MIGRATION-services-email-enabled.md.
+  # Platform store (PUT /system/admin/platform-config/<key>): `enabled`, each
+  # `send...` switch and `maxPerHour` (a recent second factor; maxPerHour at
+  # least 1), each `...Template` name, `templateLinkHosts` and `from.*` (owner
+  # only, a recent second factor) can be written there: a value there replaces
+  # this one on every core that does not pin it. They apply at once, `from.*`
+  # after a restart of the workers. `method`, `url`, `key`, `mergeLanguage`,
+  # `defaultLang`, `templatesRootDir` and `smtp` stay in this file.
   email:
     enabled: true
     sendWelcome: true
@@ -1377,6 +1384,8 @@ portal:
 #   setup-code.txt, mode 0600, next to the config file, when possible).
 # - `registrationWhilePending`: PLATFORM-WIDE. `closed`: no account registration until setup
 #   is done, except the first administrator's through the setup session; `open`.
+# `codeTtlHours` and `registrationWhilePending` can be written to the platform store (owner
+# only, a recent second factor); a value there replaces this one, read at use.
 setup:
   codeTtlHours: 24
   codeHash: null
@@ -1572,6 +1581,14 @@ platform:
 # Hostnames + challenge type (http-01 / dns-01) are DERIVED from the topology
 # (dnsLess.publicUrl / core.url / dns.domain) — there is intentionally no
 # `letsEncrypt.hostnames` field so the two can't drift.
+#
+# Platform store: `enabled` and `staging` (owner only), `email` and
+# `renewBeforeDays` (a recent second factor) can be written there; a value
+# there replaces this one on every core that does not pin it. They apply
+# without a restart: the master starts, stops or rebuilds its certificate
+# orchestrator when they change (at its next check of the store). `enabled:
+# true` from the store does not apply on a core whose files hold no usable
+# `atRestKey`.
 letsEncrypt:
   enabled: false                                  # feature off by default — existing deployments unchanged
   email: null                                     # optional ACME account contact (Let's Encrypt no longer sends expiry emails)
@@ -1757,6 +1774,16 @@ oauth:
   # written to the platform store (owner only) replaces this one on every core
   # that has its stateKey.
   consentUrl: ''
+  # Platform store (capability oauthClients, a recent second factor):
+  # `accessTokenTTL`, `refreshTokenTTL` (owner only), the refresh graces,
+  # `idTokenTTL`, `developerTerms` (url and version in one value),
+  # `clientRegistration.limits.*`, `clientRegistration.audiences` (owner only)
+  # and every `clientMetadataDocuments` setting but `client.scope` and
+  # `client.allowedAudiences` (owner only). Read at use: a lifetime applies to
+  # the tokens issued after the change. `issuer`, `perUserIssuer`,
+  # `refreshTokenAbsoluteTTL`, `dpop.*`, `clientRevokeCheckSeconds`,
+  # `extensionHookTimeoutMs`, `grantTypesSupported`, `audienceBoundSessions`
+  # and the keys stay in this file.
   accessTokenTTL: 3600             # seconds (1 hour default)
   refreshTokenTTL: 2592000         # seconds (30 days sliding)
   refreshTokenAbsoluteTTL: 7776000 # seconds (90 days absolute cap)
@@ -1960,6 +1987,8 @@ oauth:
 # by URL query parameter. Inert unless a client calls it: no listener, no
 # background work, so it is on by default and existing deployments see no
 # change until something uses it.
+# Platform store: `enabled` (owner only, refused while sso.enabled is true),
+# `maxTtl` (a recent second factor) and `maxSizeBytes`; read at each call.
 sharedSecrets:
   enabled: true
   maxSizeBytes: 4096               # cap on the serialized `secret` payload
@@ -1970,6 +1999,10 @@ sharedSecrets:
 # unless the plugin writes the namespace; the guards only reject user attempts
 # to reach it, so it is on by default. Set `active: false` to disable the
 # guard wiring entirely.
+# Platform store: the two invite limits, `accountCreation.maxPerDay` (a recent
+# second factor) and `accountCreation.followRegistrationPolicy` (owner only),
+# read at each call. `active` stays in this file (it wires the guards when the
+# workers start).
 delegation:
   active: true
   # Pending invites one account may hold. 0 or below means the default (not
@@ -1986,6 +2019,12 @@ delegation:
     maxPerDay: 20                # accounts one account may create per day (429 delegation-too-many-accounts-created)
 
 # Cross-account messaging and consent (the `:_cmc:` namespace plugin).
+# Platform store: `trustedPeers` and `allowedPeerHosts` (owner only, at once;
+# "no restriction" is the removal of the row), the memberAccess budgets (at
+# once) and `defaultTtl`, `minTtl`, `maxTtl`, `allowNameOnly` (after a restart
+# of the workers; maxTtl and allowNameOnly with a recent second factor).
+# `allowedPrivateHosts`, `retryLoop.*`, `maxInFlightPerMembership` and
+# `sweepIntervalMs` stay in this file.
 cmc:
   # Calls to a counterparty (consent deliveries, chat, revocations, delegation
   # and OAuth notices, OAuth consent offers) go to URLs the other side supplies. Such a call is
