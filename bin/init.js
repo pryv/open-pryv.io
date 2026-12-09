@@ -3143,7 +3143,7 @@ async function main () {
       '# Exit 0 = no problem found (warnings may be printed). Exit 1 = at',
       '# least one problem (printed): what the boot would refuse, and a few',
       '# stricter checks (a topology that cannot route, a missing database',
-      '# setting).',
+      '# setting, an oauth.issuer that can never work).',
       '#',
       '# Overrides:',
 
@@ -3216,10 +3216,12 @@ async function main () {
     console.log(`⚠ --config-from keys no prompt asked for (typo, or not needed on this path): ${unused.join(', ')}`);
     console.log();
   }
-  // Never print secret values that are throwaway (--dry-run) or that would land
-  // in a log (--non-interactive, or output that is not a terminal: a scripted
-  // --config-from / --profile run in CI, `init | tee`); point at the file that
-  // holds them instead. The cluster credentials are generated whatever the
+  // Never print secret values that are throwaway (--dry-run) or that may land
+  // in a log; point at the file that holds them instead. They are printed only
+  // in a fully interactive run: answers typed (no --config-from, no --profile,
+  // no --non-interactive) on a terminal for both input and output. A scripted
+  // run under a pseudo-terminal (`docker run -t` in CI, `script`) and
+  // `init | tee` are not. The cluster credentials are generated whatever the
   // secrets answer.
   const generated = [];
   if (genSecrets) {
@@ -3230,7 +3232,9 @@ async function main () {
   if (rqlitePassword != null) generated.push(['storages.engines.rqlite.auth.password', rqlitePassword]);
   generated.push(['cluster.peerKey', clusterPeerKey]);
   generated.push(['accountErasure.ledger.hmacKey', config.accountErasure.ledger.hmacKey]);
-  if (OPTS.dryRun || OPTS.nonInteractive || !process.stdout.isTTY) {
+  const fullyInteractive = !OPTS.dryRun && !OPTS.nonInteractive && OPTS.configFrom == null && OPTS.profile == null &&
+    process.stdout.isTTY === true && process.stdin.isTTY === true;
+  if (!fullyInteractive) {
     const names = generated.map(([name]) => name).join(', ');
     if (OPTS.dryRun) {
       console.log(`Secrets (${names}) are generated on the real run and written to ${absConfigPath}; back that file up.`);

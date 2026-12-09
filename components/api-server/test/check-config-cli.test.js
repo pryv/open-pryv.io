@@ -850,13 +850,16 @@ oauth:
     }
   });
 
-  it('[CKOI4] a label the core routes elsewhere (reg, a hosted site) is a warning, as at boot (exit 0)', () => {
+  it('[CKOI4] a label the core routes elsewhere (reg, a hosted site), or not a URL, can never work: a problem (exit 1), stricter than the boot', () => {
     const reg = runCheck(withIssuer('https://reg.example.org'));
-    assert.strictEqual(reg.status, 0, reg.stdout + reg.stderr);
-    assert.match(reg.stdout, /oauth\.issuer names reg\.example\.org, whose label reg is served by the register host.*warns at every boot/);
+    assert.strictEqual(reg.status, 1, reg.stdout + reg.stderr);
+    assert.match(reg.stderr, /oauth\.issuer names reg\.example\.org, whose label reg is served by the register host.*warns at every boot, but OAuth cannot work/);
     const site = runCheck(withIssuer('https://sitehome.example.org', 'hostedSites:\n  sitehome:\n    proxy: https://example.github.io/docs/\n'));
-    assert.strictEqual(site.status, 0, site.stdout + site.stderr);
-    assert.match(site.stdout, /whose label sitehome is served by the hosted site sitehome/);
+    assert.strictEqual(site.status, 1, site.stdout + site.stderr);
+    assert.match(site.stderr, /whose label sitehome is served by the hosted site sitehome/);
+    const notUrl = runCheck(withIssuer('auth.example.org'));
+    assert.strictEqual(notUrl.status, 1, notUrl.stdout + notUrl.stderr);
+    assert.match(notUrl.stderr, /oauth\.issuer \("auth\.example\.org"\) is not an absolute http\(s\) URL/);
   });
 });
 

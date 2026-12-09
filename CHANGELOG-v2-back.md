@@ -9,9 +9,12 @@
   checks instead of copies.
 - New `business/src/backup/restoreCleanup.ts` (`restoreSourceKeptReason(report, {
   verifyIncomplete })`): the reason a restore's source backup is kept, null only on a fully
-  successful restore. Tests `[RSCL1]` to `[RSCL4]`.
-- New `platform/src/piiRotation.ts` (`rotateAccountRows`): walks every row an account owns
-  under the old pepper; `accessIndex.ts` `rotateAccessIndexOwners` (compare-and-set per
+  successful restore (it also reads the per-value summaries of the restored accounts: unique
+  values lost, aliases refused, external ids, DNS records, retained managed data). Tests
+  `[RSCL1]` to `[RSCL5]`.
+- New `platform/src/piiRotation.ts` (`rotateAccountRows`, `accountRowsFound`): walks every row
+  an account owns under the old pepper, writes no name -> core row for an account with none
+  under either pepper (counted `userCoreMissing`); `accessIndex.ts` `rotateAccessIndexOwners` (compare-and-set per
   row); `Platform.releaseUniqueValueOfStoredOwner` (compare-and-delete, for
   `sso-link unlink-stale`) and `Platform.getStoredObservabilityHeaders`. The pepper-rotation
   logic tests `[PROT-01]` to `[PROT-03]` call the module instead of a replica of the former
@@ -24,6 +27,15 @@
   `bin/oauth-client.js` exports `runRevokeKey`, `runUnrevokeKey` and `printUsage` for its
   tests. `scripts/docker-entrypoint.sh` prepares `bootstrap-config.yml` whatever
   `--bootstrap-config-dir` says (it can only name the same directory).
+- `business/src/bootstrap/applyBundle.ts`: when the configuration directory is not writable
+  by the server user, the bundle is staged in a private directory (0700) of the system
+  temporary directory and `bootstrap-config.yml` is written in place (0600, truncated,
+  flushed with `fsync`) instead of renamed; the targets are checked before the ack. Stale
+  staging directories are removed only when they belong to the current user.
+  `consumer.ts` logs the path of the file written (it logged `undefined`). Tests `[APBS1]`,
+  `[APBS2]`.
+- `bin/observability.js show` compares the stored headers with this core's local ones
+  (values never printed). Test `[OC14]`.
 
 ### Security (delegation): events.update judged on the updated event
 

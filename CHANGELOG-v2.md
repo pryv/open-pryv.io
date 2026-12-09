@@ -67,34 +67,49 @@ Each point is detailed in its section below (the last two in the internal change
   fix the arguments.
 - **Pepper rotation** (`bin/platform-pii-rotate.js up`) now re-keys every platform row an
   account owns, and DELETES its third-party sign-in (SSO) bindings, which cannot be re-derived
-  under the new pepper: their users link again at their next sign-in. `status` (or
-  `up --dry-run`) counts each kind of row first.
+  under the new pepper. A user links again at the next sign-in when the provider's address is a
+  proved address of the account; otherwise that sign-in is refused until the address is added
+  and proved. Rotating back to the old pepper does not bring deleted bindings back. A backup
+  taken before the rotation holds the platform rows (and a single account's sign-in bindings)
+  under the old pepper: take a new backup after it. `status` (or `up --dry-run`) counts each
+  kind of row first; a wrong `--old-pepper` (an account with no row under it nor under the new
+  pepper) now stops every command with exit 3, nothing written (it ended in "done." with
+  nothing re-keyed).
 - **`bin/check-config.js`** is stricter where the boot refuses (`audit.onUserDelete`,
   `webhooks`, `managedStorage`, `auth.accessTokensKey`, a `REPLACE` or `${VAR}` placeholder
   left in a block that is switched on): a configuration it passed may now fail, as the boot
-  would. It only warns where the boot only warns (the Node version, the `oauth.issuer` host):
-  those exited 1 and now exit 0 with a warning.
+  would. It only warns where the boot only warns (the Node version, an `oauth.issuer` host
+  that may not resolve): that exited 1 and now exits 0 with a warning. An `oauth.issuer` that
+  can never work (not a URL, a host label the core routes elsewhere) stays a problem (exit 1),
+  stricter than the boot.
 - **`bin/master.js --bootstrap-config-dir`** must resolve to the server's configuration
   directory (`config/`, `/app/config` in the image); another directory is refused before the
   bundle is read, and the join token stays unused.
 - **`bin/backup.js --restore` with `--delete-on-success` / `--move-on-success`** keeps the
-  backup unless the restore fully succeeded (every account of the run restored, erasure records
-  marked, verification green when asked); the output says why it was kept.
+  backup unless the restore fully succeeded (every account of the run restored with its unique
+  values, aliases and external ids, the DNS records and retained managed data of the backup
+  restored, erasure records marked, verification green when asked); the output says why it was
+  kept.
 
 ### Security (command-line tools): secrets on a scripted install, observability headers, `--user` without a value
 
 - Install wizard (`init`): a scripted run without `--non-interactive` (`--config-from` or
-  `--profile` with its output piped, as in CI) printed the generated secrets' values
-  (administrator key, files token secret, PII and at-rest keys, rqlite password, ...) into
-  the job log. They are now printed only on an interactive terminal; otherwise only their
-  names and the configuration file holding them are printed. Rotate the secrets of an
-  installation set up that way if its log is kept. Test `[INWR1]`.
+  `--profile`, with its output piped or under a pseudo-terminal such as `docker run -t` in
+  CI) printed the generated secrets' values (administrator key, files token secret, PII and
+  at-rest keys, rqlite password, ...) into the job log. They are now printed only in a fully
+  interactive run (answers typed, no `--config-from` nor `--profile`, input and output on a
+  terminal); otherwise only their names and the configuration file holding them are printed.
+  Rotate the secrets of an installation set up that way if its log is kept. Tests `[INWR1]`,
+  `[INWR8]`.
 - `bin/observability.js set-header` started from the headers in force on the core it ran
   on: on a core whose configuration files set `observability.otlp.headers` (a backend
   credential, typically), it copied them into the cluster-wide platform store, readable by
-  every core. It now starts from the stored headers only. If it was run on such a core,
-  check with `bin/observability.js show` and use `clear-headers` then `set-header` to store
-  only what is meant to be shared. Test `[OC12]`.
+  every core. It now starts from the stored headers only. Headers copied by an earlier run
+  stay in the store: on each core whose configuration files set headers, run
+  `bin/observability.js show`, which now flags a stored header whose value equals the core's
+  local one (values never printed); if it is not meant to be shared, run `clear-headers`,
+  then `set-header` again for what is, and rotate that credential at the backend if the
+  other cores should not have held it. Tests `[OC12]`, `[OC14]`.
 - `--user` given without its value (last, or followed by another option) ran the tool on
   every account of the core instead of one: `hfs-author-scrub` (with `--revoke`, it revoked
   accesses on every account), `cmc-scrub-credentials`, `events-stamp-backfill`,
@@ -118,13 +133,14 @@ Each point is detailed in its section below (the last two in the internal change
   `[INWR2]` to `[INWR5]`.
 - `bin/backup.js`: an unknown option exits 1 with the usage on stderr, nothing done (it
   exited 0, so a mistyped option in a cron job read as a successful backup). The usage
-  describes exit 0 and 3 as the tool decides them. Tests `[BKUA1]`, `[RSCL1]` to `[RSCL4]`.
+  describes exit 0 and 3 as the tool decides them. Tests `[BKUA1]`, `[RSCL1]` to `[RSCL5]`.
 - `bin/check-config.js` runs the boot checks it lacked (`audit.onUserDelete`, `webhooks`,
   `managedStorage.onUserDelete` / `retentionDays`, `auth.accessTokensKey`, the rqlite
   password with any platform engine, the scan for a `REPLACE` or `${VAR}` placeholder) and
   warns where the boot only warns (see the operator notices). Its Docker example mounts the
   file, not a directory over `/app/config` (which hides the image's own configuration
-  files). Tests `[CKBV1]` to `[CKBV5]`, `[CKOI4]`.
+  files). An `oauth.issuer` that can never work stays a problem. Tests `[CKBV1]` to
+  `[CKBV5]`, `[CKOI4]`.
 - `bin/admin.js roles grant --expires` refuses a date-time without its time zone (it was
   read in the host's time zone), as `--since` does; the usage says which commands take an
   account of another core. Test `[ADEXP]`.
@@ -132,9 +148,12 @@ Each point is detailed in its section below (the last two in the internal change
   their routing rows, every address of the emails container, the breach-scope index rows
   and the account's own name reservation, besides the account fields. These rows stayed on
   the retired pepper: an erasure missed the index rows, and a former name or a second
-  address could be taken by another account. Its help no longer says to re-add DNS
-  records (they are left as they are). Tests `[PRKY1]` to `[PRKY5]`, `[PRCL1]` to
-  `[PRCL3]`.
+  address could be taken by another account. A wrong `--old-pepper` is refused (exit 3)
+  before any write, and no name -> core row is written for an account with none under either
+  pepper; a run after a crash between writing a new row and deleting the old one finishes
+  without a conflict. Its help no longer says to re-add DNS records (they are left as they
+  are). Tests `[PRKY1]` to `[PRKY7]`, `[PRKE1]` to `[PRKE3]` (on the platform engine),
+  `[PRCL1]` to `[PRCL4]`.
 - `bin/hfs-author-scrub.js --revoke` deletes an access as `accesses.delete` does (an OAuth
   session's refresh token is ended, webhook copies stopped, the credential URLs of the
   deletion record removed), and records each revocation in the account's audit trail
@@ -160,7 +179,11 @@ Each point is detailed in its section below (the last two in the internal change
   configuration directory is refused before the bundle is read: the server reads
   `bootstrap-config.yml` there only, so such a join spent the token and started without the
   bundle's settings. The Docker entrypoint prepares `/app/config/bootstrap-config.yml` for
-  every `--bootstrap` start. Test `[BQMA1]`.
+  every `--bootstrap` start. A `--bootstrap` join in the Docker image (server user `node`,
+  `/app/config` owned by root) failed on a permission error while staging the bundle: it is
+  now staged in a private temporary directory and `bootstrap-config.yml` is written in place
+  into the file the entrypoint prepares; a target the server user cannot write is refused
+  before the ack (the join token stays unused). Tests `[BQMA1]`, `[APBS1]`, `[APBS2]`.
 - `bin/oauth-client.js`: `revoke`, `revoke-key` and `unrevoke-key` refuse `--yes false`;
   `revoke` of an unknown client id is refused (it wrote a tombstone and printed OK); the
   help lists `--launch-type` among the vetted fields. Test `[BQOC1]`.

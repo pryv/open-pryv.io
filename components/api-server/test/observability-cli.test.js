@@ -171,6 +171,22 @@ describe('[OBCLI] bin/observability.js CLI', () => {
     assert.doesNotMatch(show.stdout, /x-local/);
   });
 
+  it('[OC14] show flags a stored header equal to this core\'s local one (as an earlier set-header copied it), value never printed', () => {
+    const value = 'copied-secret-' + cuid();
+    // stored as the earlier release did: the local value written to the store
+    assert.strictEqual(runCli(['set-header', 'x-local', value]).status, 0);
+    const local = { observability__otlp__headers: JSON.stringify({ 'x-local': value }) };
+    const flagged = runCli(['show'], local);
+    assert.strictEqual(flagged.status, 0, flagged.stderr);
+    assert.match(flagged.stdout, /stored headers equal to this core's local value: x-local/);
+    assert.match(flagged.stdout, /clear-headers/);
+    assert.doesNotMatch(flagged.stdout + flagged.stderr, new RegExp(value));
+    // another local value, or none: no flag
+    const other = runCli(['show'], { observability__otlp__headers: JSON.stringify({ 'x-local': 'another-value' }) });
+    assert.doesNotMatch(other.stdout, /stored headers equal/);
+    assert.doesNotMatch(runCli(['show']).stdout, /stored headers equal/);
+  });
+
   it('[OC13] --config: a missing file is refused, and the file is not taken as the command', () => {
     const missing = runCli(['--config', 'config/no-such-file-oc13.yml', 'show']);
     assert.strictEqual(missing.status, 1);

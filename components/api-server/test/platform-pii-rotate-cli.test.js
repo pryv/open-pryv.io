@@ -16,7 +16,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
  * [PRCL] bin/platform-pii-rotate.js against a booted core (hashed mode, the
  * test pepper as the new one): `status` and `up --dry-run` count every row
  * kind and write nothing; `--config` is taken like the other per-core tools,
- * a missing file refused. The re-keying itself: platform unit suite.
+ * a missing file refused; a wrong `--old-pepper` refused before any write.
+ * The re-keying itself: platform unit suite and `[PRKE]` (on the engine).
  */
 
 const crypto = require('crypto');
@@ -27,10 +28,10 @@ const { childStorageEngineEnv } = require('test-helpers');
 const ROOT = path.resolve(__dirname, '../../../');
 const OLD_PEPPER = crypto.randomBytes(32).toString('base64');
 
-function runCli (args) {
+function runCli (args, extraEnv = {}) {
   const res = spawnSync('node', [path.join(ROOT, 'bin/platform-pii-rotate.js'), ...args], {
     cwd: ROOT,
-    env: { ...process.env, ...childStorageEngineEnv() },
+    env: { ...process.env, ...childStorageEngineEnv(), ...extraEnv },
     encoding: 'utf8',
     timeout: 120000
   });
@@ -39,14 +40,15 @@ function runCli (args) {
 
 describe('[PRCL] bin/platform-pii-rotate.js CLI', function () {
   this.timeout(0);
-  let fixtures, platform;
+  let fixtures, platform, username;
 
   before(async function () {
     await initTests();
     await initCore();
     platform = await require('platform').getPlatform();
     fixtures = getNewFixture();
-    await fixtures.user('prcl' + cuid().toLowerCase().slice(1, 10), { email: cuid() + '@prcl.example.com' });
+    username = 'prcl' + cuid().toLowerCase().slice(1, 10);
+    await fixtures.user(username, { email: cuid() + '@prcl.example.com' });
   });
 
   after(async function () { await fixtures.clean(); });
@@ -73,6 +75,26 @@ describe('[PRCL] bin/platform-pii-rotate.js CLI', function () {
     const res = runCli(['status', '--old-pepper', OLD_PEPPER, '--config', 'config/test-config.yml']);
     assert.strictEqual(res.status, 0, res.stderr);
     assert.doesNotMatch(res.stderr, /Unknown option/);
+  });
+
+  it('[PRCL4] a wrong --old-pepper (rows under neither pepper): refused with exit 3, nothing written, status too', async function () {
+    // The account's rows are under the test pepper (the real outgoing one);
+    // the core is set to a new pepper and given a wrong outgoing one.
+    const newPepper = crypto.randomBytes(32).toString('base64');
+    const owner = platform.hashFor('username', username);
+    const coresBefore = await platform.getAllUserCores();
+    const rowsBefore = await require('storages').platformDB.getAllForUser(owner);
+    assert.ok(rowsBefore.length > 0);
+    for (const args of [['up', '--old-pepper', OLD_PEPPER], ['status', '--old-pepper', OLD_PEPPER], ['up', '--old-pepper', OLD_PEPPER, '--dry-run']]) {
+      const res = runCli(args, { platform__piiHmacKey: newPepper });
+      assert.strictEqual(res.status, 3, args.join(' ') + ': ' + res.stdout + res.stderr);
+      assert.match(res.stderr, /no platform row found under --old-pepper nor under the new pepper for \d+ of \d+ account\(s\): /);
+      assert.match(res.stderr, /Nothing written/);
+      assert.doesNotMatch(res.stdout, /done\.|DRY-RUN/);
+    }
+    assert.deepStrictEqual(await platform.getAllUserCores(), coresBefore);
+    assert.deepStrictEqual(await require('storages').platformDB.getAllForUser(owner), rowsBefore);
+    assert.strictEqual(await require('storages').platformDB.getUserCore(new (require('platform/src/PiiHasher.ts').PiiHasher)(newPepper).hashFor('username', username)), null);
   });
 
   it('[PRCL3] --help says a rotation leaves DNS records as they are', function () {

@@ -18,15 +18,24 @@ export interface RestoreOutcome {
   erasedSince?: ReportedAccount[];
   deleted?: ReportedAccount[];
   restoredStampFailed?: ReportedAccount[];
+  // What a restored account (or the platform) did not get back from it.
+  uniqueValuesLost?: number;
+  aliases?: { refused?: unknown[] };
+  externalIds?: { lost?: number, namespaceMissing?: number, invalid?: number };
+  dnsRecords?: { skipped?: unknown[], differing?: unknown[] };
+  managedRetained?: { skipped?: unknown[] };
 }
 
 /**
  * Why `--delete-on-success` / `--move-on-success` must leave the backup where
  * it is, or null when the restore fully succeeded: at least one account
  * restored, every account of the backup in scope restored, verification (when
- * asked) green, and every erasure record of an account restored with
- * `--restore-erased` marked restored. Anything else may leave the backup the
- * only copy of an account, or the one a rerun needs.
+ * asked) green, every erasure record of an account restored with
+ * `--restore-erased` marked restored, and nothing of the restored accounts
+ * left out (a unique value, an alias or an external id held elsewhere, a DNS
+ * record skipped or kept with another value, retained managed data skipped).
+ * Anything else may leave the backup the only copy of an account or of a
+ * value, or the one a rerun needs.
  */
 export function restoreSourceKeptReason (report: RestoreOutcome, opts: { verifyIncomplete: boolean }): string | null {
   if (opts.verifyIncomplete) return 'integrity verification incomplete or failed';
@@ -39,5 +48,14 @@ export function restoreSourceKeptReason (report: RestoreOutcome, opts: { verifyI
   }
   if (notRestored.size > 0) return `${notRestored.size} account(s) of it not restored (see the report)`;
   if (report.restored.length === 0) return 'nothing was restored';
+  const xid = report.externalIds ?? {};
+  const left = [
+    [report.uniqueValuesLost ?? 0, 'unique value(s)'],
+    [(report.aliases?.refused ?? []).length, 'alias(es)'],
+    [(xid.lost ?? 0) + (xid.namespaceMissing ?? 0) + (xid.invalid ?? 0), 'external id(s)'],
+    [(report.dnsRecords?.skipped ?? []).length + (report.dnsRecords?.differing ?? []).length, 'DNS record(s)'],
+    [(report.managedRetained?.skipped ?? []).length, 'retained managed data set(s)']
+  ].filter(([count]) => (count as number) > 0).map(([count, what]) => `${count} ${what}`);
+  if (left.length > 0) return `${left.join(', ')} of it not restored, of which it may hold the only copy (see the report)`;
   return null;
 }

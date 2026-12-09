@@ -194,6 +194,7 @@ async function runShow (platform) {
   console.log('report interval:  ' + (obs.otlp.flushIntervalSeconds != null
     ? obs.otlp.flushIntervalSeconds + 's'
     : '300s (default)'));
+  await flagStoredLocalHeaders(platform);
   console.log('');
   // What leaves the deployment, restated here so an operator can answer
   // "what does the backend see?" without reading source.
@@ -219,6 +220,28 @@ async function runShow (platform) {
   console.log('platform-config-snapshot:      ' + JSON.stringify(snapshot));
   console.log('');
   console.log('Note: configuration changes require a rolling restart of all cores.');
+}
+
+/**
+ * A `set-header` of an earlier release on a core whose configuration files set
+ * observability.otlp.headers copied those local values into the cluster-wide
+ * store. Flag the stored headers whose value equals this core's local one
+ * (names only, values never printed).
+ */
+async function flagStoredLocalHeaders (platform) {
+  const { getConfig } = require('@pryv/boiler');
+  let local = (await getConfig()).get('observability:otlp:headers');
+  if (typeof local === 'string') {
+    try { local = JSON.parse(local); } catch { local = null; }
+  }
+  if (local == null || typeof local !== 'object') return;
+  const stored = await platform.getStoredObservabilityHeaders();
+  const same = Object.keys(stored).filter((name) => local[name] != null && String(local[name]) === String(stored[name]));
+  if (same.length === 0) return;
+  console.log('! stored headers equal to this core\'s local value: ' + same.join(', '));
+  console.log('  (likely copied into the cluster-wide store by `set-header` of an earlier release; every core');
+  console.log('  can read them. If they are not meant to be shared: `clear-headers`, then `set-header` again');
+  console.log('  for what is, and rotate that credential at the backend if other cores should not have had it)');
 }
 
 async function runEnable (platform) {
@@ -360,6 +383,11 @@ function printUsage (stream) {
   stream.write('or .flushIntervalSeconds keeps that local value over the stored one, and a\n');
   stream.write('local observability.enabled: false always wins; the commands warn when this\n');
   stream.write('core is in that case.\n');
+  stream.write('\n');
+  stream.write('Before this release, set-header on such a core copied its local headers into\n');
+  stream.write('the store, readable by every core: `show` flags a stored header whose value\n');
+  stream.write('equals this core\'s local one. Remove them with clear-headers, set-header again\n');
+  stream.write('what is meant to be shared, and rotate a credential other cores should not hold.\n');
   stream.write('\n');
   stream.write('On a core that layers a host-config file, add --config <file>.\n');
 }

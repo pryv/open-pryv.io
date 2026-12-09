@@ -432,8 +432,8 @@ async function runRestore (args) {
 
   // Post-restore cleanup, on a fully successful restore only (restoreSourceKeptReason):
   // otherwise the source is kept, since for an account not restored, rolled
-  // back or unverified the backup may be the only remaining copy, and a rerun
-  // (exit 4) needs it.
+  // back or unverified, or a value a restored account did not get back, the
+  // backup may be the only remaining copy, and a rerun (exit 4) needs it.
   const verifyIncomplete = args.verifyIntegrity && verifyExitCode !== 0;
   if (args.deleteOnSuccess || args.moveOnSuccess) {
     const { restoreSourceKeptReason } = require('business/src/backup/restoreCleanup.ts');
@@ -966,9 +966,11 @@ Restore:
   --skip-conflicts          Skip users with username/email conflicts, and users
                             the platform routes to another core (multi-core)
   --delete-on-success       Delete backup data after a fully successful restore:
-                            every account of it in scope restored, verified
-                            when --verify-integrity is given, exit 0; otherwise
-                            the backup is kept (and the output says why)
+                            every account of it in scope restored with all its
+                            unique values, aliases and external ids, every DNS
+                            record and retained managed data of it restored,
+                            verified when --verify-integrity is given, exit 0;
+                            otherwise the backup is kept (and the output says why)
   --move-on-success <path>  Move backup data after a fully successful restore
                             (same rule)
   --verify-integrity        Verify integrity hashes after restore. On failure roll

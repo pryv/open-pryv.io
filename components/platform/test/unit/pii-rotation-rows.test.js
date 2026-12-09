@@ -13,7 +13,7 @@ const crypto = require('node:crypto');
 
 const { Platform } = require('../../src/Platform.ts');
 const { PiiHasher, PEPPER_BYTES } = require('../../src/PiiHasher.ts');
-const { rotateAccountRows } = require('../../src/piiRotation.ts');
+const { rotateAccountRows, accountRowsFound, emptyRotation } = require('../../src/piiRotation.ts');
 const { rotateAccessIndexOwners, putAccessIndex, getAccessIndex, deleteAccessIndexForUser } = require('../../src/accessIndex.ts');
 
 /**
@@ -117,7 +117,7 @@ describe('[PRKY] pepper rotation of every platform row of an account', () => {
     const db = makeDB();
     await seedAlice(db);
     const counts = await rotateAccountRows(db, hashers(), ALICE, CORE, false);
-    assert.deepEqual(counts, { userCore: 1, aliasUserCore: 2, unique: 2, aliases: 2, indexed: 1, signInBindings: 1, keptAsIs: 0, conflicts: 0 });
+    assert.deepEqual(counts, { userCore: 1, aliasUserCore: 2, unique: 2, aliases: 2, indexed: 1, signInBindings: 1, keptAsIs: 0, conflicts: 0, userCoreMissing: 0 });
 
     const after = platformWith(db, NEW);
     const own = after.hashFor('username', 'alice');
@@ -153,7 +153,43 @@ describe('[PRKY] pepper rotation of every platform row of an account', () => {
     const done = await rotateAccountRows(db, hashers(), ALICE, CORE, false);
     assert.deepEqual(dry, done);
     const again = await rotateAccountRows(db, hashers(), ALICE, CORE, false);
-    assert.deepEqual(again, { userCore: 0, aliasUserCore: 0, unique: 0, aliases: 0, indexed: 0, signInBindings: 0, keptAsIs: 0, conflicts: 0 });
+    assert.deepEqual(again, emptyRotation());
+  });
+
+  it('[PRKY6] a wrong outgoing pepper: the account is not found and nothing is written', async () => {
+    const db = makeDB();
+    await seedAlice(db);
+    const snapshot = JSON.stringify([...db.kv]);
+    const wrong = { oldHasher: new PiiHasher(crypto.randomBytes(PEPPER_BYTES).toString('base64')), newHasher: new PiiHasher(NEW) };
+    assert.equal(await accountRowsFound(db, wrong, 'alice'), false);
+    assert.equal(await accountRowsFound(db, hashers(), 'alice'), true);
+    const counts = await rotateAccountRows(db, wrong, ALICE, CORE, false);
+    assert.deepEqual(counts, { ...emptyRotation(), userCoreMissing: 1 });
+    assert.equal(JSON.stringify([...db.kv]), snapshot, 'no name -> core row written under the new pepper');
+    // after a finished rotation, the account is found under the new pepper
+    await rotateAccountRows(db, hashers(), ALICE, CORE, false);
+    assert.equal(await accountRowsFound(db, wrong, 'alice'), true);
+  });
+
+  it('[PRKY7] after a crash between "new row written" and "old row deleted", a re-run finishes: no conflict, old rows gone', async () => {
+    const db = makeDB();
+    await seedAlice(db);
+    const after = platformWith(db, NEW);
+    // the state a crash leaves: new rows written, old ones still there
+    await after.setUserCore('alice', CORE);
+    await after.setUserUniqueField('alice', 'email', 'alice@x.test');
+    await after.setUserIndexedField('alice', 'language', 'fr');
+    const counts = await rotateAccountRows(db, hashers(), ALICE, CORE, false);
+    assert.equal(counts.conflicts, 0);
+    assert.equal(counts.userCore, 1);
+    assert.equal(counts.unique, 2);
+    assert.equal(counts.indexed, 1);
+    const oldOwn = new PiiHasher(OLD).hashFor('username', 'alice');
+    assert.deepEqual(await db.getAllForUser(oldOwn), []);
+    assert.equal(await platformWith(db, OLD).getUserCore('alice'), null);
+    assert.equal(await after.getUsersUniqueField('email', 'alice@x.test'), after.hashFor('username', 'alice'));
+    assert.equal(await after.getUserIndexedField('alice', 'language'), 'fr');
+    assert.deepEqual(await rotateAccountRows(db, hashers(), ALICE, CORE, false), emptyRotation());
   });
 
   it('[PRKY4] a unique row with no value in clear moves to the new owner as is; a value held by another account keeps its old row', async () => {

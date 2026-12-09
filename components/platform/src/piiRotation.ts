@@ -22,8 +22,13 @@
  *    row is kept);
  *  - a third-party sign-in binding (`sso-<provider>`): the subject is not held
  *    in clear anywhere, so the row cannot be re-derived and would never match
- *    a sign-in again; it is deleted (the user links again at the next sign-in
- *    through a proved address);
+ *    a sign-in again; it is deleted. The user links again at the next sign-in
+ *    when the provider's address is a proved address of the account; otherwise
+ *    that sign-in is refused until the address is added and proved. Rotating
+ *    back to the outgoing pepper does not bring a deleted binding back;
+ *  - the account's name -> core row is written under the new pepper only when
+ *    one exists under the outgoing or the new pepper (`accountRowsFound` tells
+ *    the caller beforehand when nothing does: a wrong outgoing pepper);
  *  - any other unique row with no value in clear: moved to the new username
  *    token with its value as is (kept, counted, never deleted);
  *  - an indexed row: moved to the new username token (its value is not hashed).
@@ -74,6 +79,27 @@ export interface AccountRotation {
   keptAsIs: number;
   /** Re-derived values already held by another account under the new pepper: old row kept. */
   conflicts: number;
+  /** No name -> core row for the username under either pepper: none written. */
+  userCoreMissing: number;
+}
+
+/**
+ * Whether the account holds any platform row (its name -> core row, a unique
+ * or indexed row) under the outgoing pepper or under the new one. None under
+ * either means the outgoing pepper given is not the one the rows were written
+ * with (or the account has no row at all): a rotation must not go on.
+ */
+export async function accountRowsFound (
+  db: Pick<PlatformDB, 'getUserCore' | 'getAllForUser'>,
+  hashers: { oldHasher: Hasher, newHasher: Hasher },
+  username: string
+): Promise<boolean> {
+  for (const hasher of [hashers.oldHasher, hashers.newHasher]) {
+    const owner = hasher.hashFor(USERNAME_FIELD, username);
+    if (await db.getUserCore(owner) != null) return true;
+    if ((await db.getAllForUser(owner)).some((entry) => entry.username === owner && entry.field != null)) return true;
+  }
+  return false;
 }
 
 /**
@@ -89,19 +115,23 @@ export async function rotateAccountRows (
   dryRun: boolean
 ): Promise<AccountRotation> {
   const { oldHasher, newHasher } = hashers;
-  const counts: AccountRotation = { userCore: 0, aliasUserCore: 0, unique: 0, aliases: 0, indexed: 0, signInBindings: 0, keptAsIs: 0, conflicts: 0 };
+  const counts = emptyRotation();
   const oldOwner = oldHasher.hashFor(USERNAME_FIELD, account.username);
   const newOwner = newHasher.hashFor(USERNAME_FIELD, account.username);
   if (oldOwner === newOwner) return counts;
 
   // Name -> core rows: the username's (pointing at this core), each alias's
-  // (pointing at the core it names).
-  if (await moveUserCore(db, oldOwner, newOwner, coreId, dryRun)) counts.userCore++;
+  // (pointing at the core it names). No row under either pepper: none is
+  // written (a wrong outgoing pepper would otherwise end in a row under the
+  // new one and nothing else).
+  const userCore = await moveUserCore(db, oldOwner, newOwner, coreId, dryRun);
+  if (userCore === 'moved') counts.userCore++;
+  else if (userCore === 'missing') counts.userCoreMissing++;
   for (const alias of new Set(account.aliases)) {
     const from = oldHasher.hashFor(USERNAME_FIELD, alias);
     const aliasCore = await db.getUserCore(from);
     if (aliasCore == null) continue;
-    if (await moveUserCore(db, from, newHasher.hashFor(USERNAME_FIELD, alias), aliasCore, dryRun)) counts.aliasUserCore++;
+    if (await moveUserCore(db, from, newHasher.hashFor(USERNAME_FIELD, alias), aliasCore, dryRun) === 'moved') counts.aliasUserCore++;
   }
 
   // Outgoing-pepper value token -> new-pepper value token, per field.
@@ -153,18 +183,20 @@ function isHeldByAnother (owner: string | null, newOwner: string): boolean {
 }
 
 /**
- * Point `to` at `coreId` and delete `from`. Nothing to do (false) when `from`
- * holds no row and `to` already points at `coreId` (a finished move).
+ * Point `to` at `coreId` and delete `from`. Nothing to do when `from` holds
+ * no row and `to` already points at `coreId` (a finished move: 'done'), nor
+ * when neither holds a row ('missing': nothing written).
  */
-async function moveUserCore (db: RotationDB, from: string, to: string, coreId: string, dryRun: boolean): Promise<boolean> {
+async function moveUserCore (db: RotationDB, from: string, to: string, coreId: string, dryRun: boolean): Promise<'moved' | 'done' | 'missing'> {
   const fromCore = await db.getUserCore(from);
   const toCore = await db.getUserCore(to);
-  if (fromCore == null && toCore === coreId) return false;
+  if (fromCore == null && toCore == null) return 'missing';
+  if (fromCore == null && toCore === coreId) return 'done';
   if (!dryRun) {
     if (toCore !== coreId) await db.setUserCore(to, coreId);
     if (fromCore != null) await db.deleteUserCore(from);
   }
-  return true;
+  return 'moved';
 }
 
 /** Sum of the per-account counts. */
@@ -175,5 +207,5 @@ export function addRotations (total: AccountRotation, one: AccountRotation): Acc
 
 /** An empty count. */
 export function emptyRotation (): AccountRotation {
-  return { userCore: 0, aliasUserCore: 0, unique: 0, aliases: 0, indexed: 0, signInBindings: 0, keptAsIs: 0, conflicts: 0 };
+  return { userCore: 0, aliasUserCore: 0, unique: 0, aliases: 0, indexed: 0, signInBindings: 0, keptAsIs: 0, conflicts: 0, userCoreMissing: 0 };
 }

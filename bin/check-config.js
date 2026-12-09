@@ -12,9 +12,9 @@
 // Not checked here: what needs the database, the site folders or the mounts
 // of the running container (the user data root persistence check of the
 // image). A few checks are stricter than the boot (a topology that cannot
-// route, a missing database setting): they are problems here too. What the
-// boot only warns about (the Node version, the oauth.issuer host) is a
-// warning here.
+// route, a missing database setting, an oauth.issuer that can never work):
+// they are problems here. What else the boot only warns about (the Node
+// version, an oauth.issuer host that may not resolve) is a warning here.
 //
 // Usage:
 //   check-config <file>
@@ -724,13 +724,15 @@ if (!isMissingOrSentinel(get('access.defaultAuthUrl')) && isMissingOrSentinel(ge
 }
 
 // oauth.issuer host: on a platform with the embedded DNS, a name this core
-// answers and holds a certificate for. Same function as the boot warning, and
-// warnings here too, as at boot: an issuer that can never work (not a URL, a
-// label routed elsewhere) included.
+// answers and holds a certificate for. Same function as the boot warning. An
+// issuer that can never work (not a URL, a label routed elsewhere) is a
+// problem here, stricter than the boot (which starts and warns), so a gate on
+// the exit code catches it; a host that may not resolve or be certified is a
+// warning, as at boot.
 {
   const { issuerHostReport } = require('../components/oauth2/src/issuerHostCheck.ts');
   const report = issuerHostReport(configReader);
-  for (const p of report.problems) warnings.push(`${p} (the core boots with it and warns at every boot)`);
+  for (const p of report.problems) problems.push(`${p} (the core boots with it and warns at every boot, but OAuth cannot work)`);
   for (const w of report.warnings) warnings.push(w);
 }
 

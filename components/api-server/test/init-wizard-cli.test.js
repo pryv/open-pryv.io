@@ -932,6 +932,27 @@ describe('[INWR] bin/init.js secrets output, appendix and published ports', func
     assert.match(res.output, /Generated secrets \([^)]*\) were written to/);
   });
 
+  it('[INWR8] a scripted run under a pseudo-terminal (as `docker run -t` in CI) names the secrets but never prints them', () => {
+    // Both streams report a terminal, as under a pty.
+    const preload = path.join(configDir, 'fake-tty.cjs');
+    fs.writeFileSync(preload, 'process.stdout.isTTY = true;\nprocess.stdin.isTTY = true;\n');
+    const env = { NODE_OPTIONS: ((process.env.NODE_OPTIONS || '') + ' --require ' + JSON.stringify(preload)).trim() };
+    const answersFile = path.join(configDir, 'answers.yml');
+    fs.writeFileSync(answersFile, ANSWERS);
+    let res = runCli(configDir, ['--config-from=' + answersFile], env, '\n'.repeat(80));
+    assert.strictEqual(res.status, 0, res.output);
+    let secrets = secretValues(readConfig(configDir));
+    assert.ok(secrets.length >= 7, 'every generated secret found: ' + secrets.length);
+    for (const s of secrets) assert.ok(!res.output.includes(s), 'a secret value is printed');
+    assert.match(res.output, /Generated secrets \(auth\.adminAccessKey, [^)]*\) were written to [^\n]*pryv-config\.yml/);
+
+    res = runCli(configDir, ['--profile=ci', '--force'], env, '\n'.repeat(80));
+    assert.strictEqual(res.status, 0, res.output);
+    secrets = secretValues(readConfig(configDir));
+    for (const s of secrets) assert.ok(!res.output.includes(s), 'a secret value is printed');
+    assert.match(res.output, /Generated secrets \([^)]*\) were written to/);
+  });
+
   it('[INWR2] the appendix eventFiles keys are the ones default-config.yml has, with its defaults', () => {
     const res = runWizard(configDir);
     assert.strictEqual(res.status, 0, res.output);

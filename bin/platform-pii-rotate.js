@@ -23,7 +23,9 @@
 //   1. Distribute the new pepper to every core (bundle reissue or
 //      operator-sync of override-config.yml).
 //   2. Set platform.piiHmacKey to the new value on every core but do NOT
-//      restart yet: the tool needs to read the old rows.
+//      restart yet: the tool needs to read the old rows. Keep the API of
+//      every core stopped (or its writers paused) until step 4: the tool
+//      overwrites rows without checking for a concurrent write.
 //   3. Run `node bin/platform-pii-rotate.js up --old-pepper <BASE64>`
 //      on each core. The --old-pepper is the OUTGOING pepper; the new
 //      one is read from config.
@@ -37,8 +39,13 @@
 // address of its emails container, its aliases (former usernames and minted
 // aliases). Indexed rows, the name -> core rows of the username and of each
 // alias move to the new tokens. Third-party sign-in bindings (`sso-<provider>`)
-// cannot be re-derived (the subject is not held in clear): they are deleted,
-// and the user links again at the next sign-in through a proved address.
+// cannot be re-derived (the subject is not held in clear): they are deleted.
+// The user links again at the next sign-in when the provider's address is a
+// proved address of the account (else that sign-in is refused until it is);
+// rotating back does not bring them back.
+//
+// A wrong --old-pepper finds no row for the accounts: the tool then refuses
+// (exit 3) before any write, in `status` and `--dry-run` too.
 // Other unique rows with no value in clear move to the new username token as
 // they are (`reconcile-user-cores.js --fields` lists them as stale).
 //
@@ -103,7 +110,7 @@ const USERNAME_FIELD = 'username';
 (async () => {
   try {
     const args = parseArgs(process.argv.slice(2));
-    if (args.command == null || args.oldPepper == null) {
+    if (args.command == null || args.oldPepper == null || (args.command !== 'status' && args.command !== 'up')) {
       printUsage(process.stderr);
       await exitOnceWritten(1);
     }
@@ -146,6 +153,23 @@ const USERNAME_FIELD = 'username';
     console.log('  this core: ' + thisCoreId + ' (' + (isSingleCore ? 'single-core' : 'multi-core') + ')');
     console.log('  users on this core: ' + ownedHere.length + ' (of ' + allUsers.length + ' total in repository)');
 
+    // A wrong --old-pepper finds no row: refused before any write (and
+    // reported by `status` / `--dry-run`), else the run would end in "done."
+    // with nothing re-keyed and every lookup gone after the restart.
+    const { rotateAccountRows, addRotations, emptyRotation, accountRowsFound } = require('platform/src/piiRotation.ts');
+    const unfound = [];
+    for (const user of allUsers) {
+      if (!(await accountRowsFound(platformDB, { oldHasher, newHasher }, user.username))) unfound.push(user.username);
+    }
+    if (unfound.length > 0) {
+      console.error('platform-pii-rotate: no platform row found under --old-pepper nor under the new pepper for ' +
+        unfound.length + ' of ' + allUsers.length + ' account(s): ' + unfound.slice(0, 10).join(', ') + (unfound.length > 10 ? ', ...' : ''));
+      console.error('  Check the --old-pepper value: it must be the pepper these rows were written with.');
+      console.error('  If it is right, these accounts hold no platform row under either pepper (a partial deletion or');
+      console.error('  restore): find out why before rotating. Nothing written.');
+      await exitOnceWritten(3);
+    }
+
     // External ids of this core: re-derived from the local table's blinded
     // values (the platform derives with the new pepper from config).
     const refreshExtIds = async (dryRun) => {
@@ -160,7 +184,6 @@ const USERNAME_FIELD = 'username';
     // access-index/* rows.
     const { rotateInvitationConsumers } = require('platform/src/invitationConsumers.ts');
     const { rotateAccessIndexOwners } = require('platform/src/accessIndex.ts');
-    const { rotateAccountRows, addRotations, emptyRotation } = require('platform/src/piiRotation.ts');
     const emailsContainer = require('business/src/emails/container.ts');
     const { UNIQUE_FIELD: EMAIL_FIELD } = require('business/src/emails/constants.ts');
     const ownerRekeys = new Map();
@@ -168,10 +191,6 @@ const USERNAME_FIELD = 'username';
       ownerRekeys.set(oldHasher.hashFor(USERNAME_FIELD, user.username), newHasher.hashFor(USERNAME_FIELD, user.username));
     }
 
-    if (args.command !== 'status' && args.command !== 'up') {
-      printUsage(process.stderr);
-      await exitOnceWritten(1);
-    }
     const dryRun = args.command === 'status' || args.dryRun;
 
     // The values each account holds in clear on this core: its unique account
@@ -205,7 +224,13 @@ const USERNAME_FIELD = 'username';
     if (rows.signInBindings > 0) {
       console.log('  sign-in bindings ' + (dryRun ? 'to delete' : 'deleted') + ':     ' + rows.signInBindings +
         ' (sso-*: the subject is not held in clear, so they cannot be re-derived;');
-      console.log('    each user links again at the next sign-in through a proved address)');
+      console.log('    a user links again at the next sign-in when the provider\'s address is a proved address of the');
+      console.log('    account, else that sign-in is refused until the address is added and proved; rotating back');
+      console.log('    to the old pepper does not bring them back: the backup taken before the rotation holds them)');
+    }
+    if (rows.userCoreMissing > 0) {
+      console.log('  ! ' + rows.userCoreMissing + ' account(s) with no name -> core row under either pepper: none written;');
+      console.log('    run `node bin/reconcile-user-cores.js` after the restart (it recreates them)');
     }
     if (rows.keptAsIs > 0) {
       console.log('  ! ' + rows.keptAsIs + ' unique row(s) with no value in clear on this core, moved to the new username token');
@@ -281,9 +306,18 @@ function printUsage (stream) {
     '(account fields, every address of the emails container, aliases), indexed',
     'rows, breach-scope index rows, invitation consumers; and this core\'s external',
     'ids. Third-party sign-in bindings (sso-*) cannot be re-derived: they are',
-    'deleted, and each user links again at the next sign-in through a proved address.',
+    'deleted. A user links again at the next sign-in when the provider\'s address',
+    'is a proved address of the account; otherwise that sign-in is refused until',
+    'the address is added and proved on the account. Rotating back to the old',
+    'pepper does not bring deleted bindings back (restore them from the backup',
+    'taken before). A backup taken before the rotation holds platform rows (and',
+    'a single account\'s sign-in bindings) under the old pepper: take a new one after.',
     '',
     'DNS records are stored in clear: a rotation leaves them as they are.',
+    '',
+    'Exit codes: 0 done (or nothing to do), 1 usage or error, 2 configuration',
+    'refused, 3 no platform row found under --old-pepper nor under the new pepper',
+    'for some account (a wrong --old-pepper): nothing written.',
     ''
   ].join('\n'));
 }
