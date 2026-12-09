@@ -65,7 +65,7 @@ const SAMPLES = {
   'services.email.templateLinkHosts': ['cdn.example.com'],
   'services.email.from.name': 'Pryv Lab',
   'services.email.from.address': 'noreply@example.com',
-  // `true` applies only where the files hold letsEncrypt.atRestKey ([PCS6]).
+  // `true` applies only where the files hold letsEncrypt.atRestKey ([PSV6]).
   'letsEncrypt.enabled': false,
   'letsEncrypt.email': 'ops@example.com',
   'letsEncrypt.renewBeforeDays': 20,
