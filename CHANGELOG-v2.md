@@ -74,7 +74,7 @@ Each point is detailed in its section below (or in CHANGELOG-v2-back).
   relationship). An account that could not be removed stays with its relationship (the
   answer says it could not be recorded, a warning on the delegate's core names it) and keeps
   its count against `delegation.accountCreation.maxPerDay`. Tests `[DCMW6]`, `[DUCX1]` to
-  `[DUCX3]`.
+  `[DUCX4]`.
 - New controlled-side route `POST /<username>/delegations/controlled-side/undo-creation`
   (`delegations.undoCreation`), authenticated by a delegation control access only, used
   core to core: removes the account a delegate created, as a failed creation is rolled back,
@@ -84,8 +84,9 @@ Each point is detailed in its section below (or in CHANGELOG-v2-back).
   creation left them). Otherwise `403 forbidden` (one message whatever the reason), `410
   delegation-not-active`, or `403 delegation-delegate-mismatch`; `200 { undone: true }` when
   removed. Body: optional `relId` (must be the control access's) and `invitationToken` (given
-  back). The same-core removal goes through the same checks. Tests `[DUCB1]` to `[DUCB4]`,
-  `[DUCC1]` to `[DUCC6]`.
+  back). A refusal is logged as a warning on the account's core (relationship id, account
+  name, refusal id). The same-core removal goes through the same checks. Tests `[DUCB1]` to
+  `[DUCB4]`, `[DUCC1]` to `[DUCC7]`.
 - `delegations.createAccount`: a creation rolled back on the target core whose erasure could
   not start keeps its invitation token consumed (the account stands); it was given back.
   Test `[DUCR1]`.

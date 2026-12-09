@@ -186,9 +186,20 @@ describe('[DUCX] undo of an account created on another core', function () {
 
   const undoCalls = () => peerCalls.filter((c) => c.path.endsWith(UNDO_PATH));
 
-  it('[DUCX1] core A posts controlled-side/undo-creation with the control access: the account and its platform row are gone, no notify access left, 502 "not kept"', async function () {
+  it('[DUCX1] core A posts controlled-side/undo-creation with the control access: the account and its platform row are gone, no notify access left, 502 "not kept", the creation not counted', async function () {
     const parent = await makeParent();
-    const { username, res } = await createOnCoreB(parent);
+    await withInjectedConfig({ delegation: { accountCreation: { maxPerDay: 1 } } }, async () => {
+      const { username, res } = await createOnCoreB(parent);
+      await assertUndone(parent, username, res);
+      // The account is gone: its creation gives its count back.
+      const nextName = 'ducxk-' + cuid().slice(-8);
+      created.push(nextName);
+      const next = await coreRequest.post(parent.delegationsPath + '/controlled').set('Authorization', parent.token).send({ username: nextName, core: CORE_B });
+      assert.strictEqual(next.status, 201, JSON.stringify(next.body));
+    });
+  });
+
+  async function assertUndone (parent, username, res) {
     assert.strictEqual(res.status, 502, JSON.stringify(res.body));
     assert.strictEqual(res.body.error?.id, 'delegation-creation-failed');
     assert.match(res.body.error.message, /not kept/);
@@ -201,7 +212,7 @@ describe('[DUCX] undo of an account created on another core', function () {
     assert.ok(await usersRepository.getUserIdForUsername(username) == null, 'the account is gone');
     assert.strictEqual(await platform.getUserCore(username), null, 'its platform row too');
     assert.deepStrictEqual(await notifyAccessesOf(parent), [], 'no notify access left');
-  });
+  }
 
   it('[DUCX2] core B refuses (403): no retry, the account and the notify access kept, 502 "could not record it", the creation counted', async function () {
     const parent = await makeParent();
@@ -249,12 +260,42 @@ describe('[DUCX] undo of an account created on another core', function () {
     assert.match(down.res.body.error.message, /could not record it/);
     assert.strictEqual(undoCalls().length, 3, 'three attempts');
     assert.ok(await usersRepository.getUserIdForUsername(down.username) != null, 'the account is kept');
-    const stays = warned.filter((w) => w.includes('stays there'));
+    const stays = warned.filter((w) => w.includes('not confirmed removed'));
     assert.strictEqual(stays.length, 1, warned.join('\n'));
     const controlToken = undoCalls()[0].authorization;
     assert.ok(controlToken.length > 0);
     assert.ok(!stays[0].includes(controlToken), 'no token in the warning');
     assert.ok(!stays[0].includes(new URL(undoCalls()[0].url).pathname), 'no endpoint in the warning');
     assert.ok(stays[0].includes(down.username), 'it names the account');
+  });
+
+  it('[DUCX4] the first answer lost and the name lookup failing: not read as gone, "could not record it", the creation counted', async function () {
+    const parent = await makeParent();
+    const getUserCore = platform.getUserCore;
+    let lookups = 0;
+    platform.getUserCore = async function (name, ...rest) {
+      // Only the lookup that follows the undo calls (none in flight: core B's own reads pass).
+      if (undoCalls().length > 0 && undoCalls().every((c) => c.status != null) && String(name).startsWith('ducxk-')) {
+        lookups++;
+        throw new Error('platform read failed');
+      }
+      return getUserCore.call(this, name, ...rest);
+    };
+    await withInjectedConfig({ delegation: { accountCreation: { maxPerDay: 1 } } }, async () => {
+      let lost;
+      try {
+        peerMode = 'lose-first-answer';
+        lost = await createOnCoreB(parent);
+      } finally {
+        platform.getUserCore = getUserCore;
+      }
+      assert.ok(lookups > 0, 'premise: the name lookup was asked and failed');
+      assert.strictEqual(lost.res.status, 502, JSON.stringify(lost.res.body));
+      assert.match(lost.res.body.error.message, /could not record it/);
+      assert.strictEqual(undoCalls()[0].status, 200, 'premise: the first call did it');
+      peerMode = 'deliver';
+      const next = await coreRequest.post(parent.delegationsPath + '/controlled').set('Authorization', parent.token).send({ username: 'ducxk-' + cuid().slice(-8), core: CORE_B });
+      assert.strictEqual(next.status, 429, JSON.stringify(next.body));
+    });
   });
 });

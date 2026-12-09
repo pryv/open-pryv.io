@@ -467,6 +467,13 @@ describe('delegation create-from-delegate', function () {
       await assert.rejects(createAccountMod.handleUndoCreation(deps, params(created.controlAccessId)),
         (e) => { assert.deepEqual([e.id, e.httpStatus], ['delegation-not-active', 410]); return true; });
       assert.deepEqual(record.erased, []);
+      // A relationship that names no delegate matches no caller, not even one naming none.
+      const unnamed = await createdAccount();
+      await store.updateAnchorContent(unnamed.mall, USER_B, unnamed.anchor, { delegate: {} });
+      const unnamedUndo = undoDeps(unnamed.mall);
+      await assert.rejects(createAccountMod.handleUndoCreation(unnamedUndo.deps, params(unnamed.controlAccessId, { delegate: {} })),
+        (e) => { assert.deepEqual([e.id, e.httpStatus], ['delegation-delegate-mismatch', 403]); return true; });
+      assert.deepEqual(unnamedUndo.record.erased, []);
       const other = await createdAccount();
       const failing = undoDeps(other.mall, { untouchedThrows: true });
       await assert.rejects(createAccountMod.handleUndoCreation(failing.deps, params(other.controlAccessId)), /read failed/);

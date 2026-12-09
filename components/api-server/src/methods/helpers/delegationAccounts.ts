@@ -440,6 +440,9 @@ async function eraseCreatedAccountOf (config: LimitsConfig, platform: Invitation
   opts: { invitationToken?: string; confirm?: () => Promise<boolean> }): Promise<boolean> {
   const deletion = new Deletion(null, await getStorageLayer(), config);
   const token = typeof opts.invitationToken === 'string' && delegationLimits(config).followRegistrationPolicy ? opts.invitationToken : null;
+  // Asked only for a new erasure: one that takes over an unfinished record
+  // of this account (stale only after longer than the undo window) is never
+  // asked, and its token then stays consumed.
   const confirm = async (): Promise<boolean> => {
     if (opts.confirm != null && !(await opts.confirm())) return false;
     if (token != null) await platform.releaseInvitationToken(token, username);

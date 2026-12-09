@@ -480,13 +480,16 @@ export default async function produceDelegationsApiMethods (api: { register (...
    * gone. Logs neither the endpoint, nor a token, nor the peer's message.
    */
   async function undoCreatedAccountOnPeer (target: { host?: string }, created: CreatedAccount): Promise<boolean> {
-    const warn = (status: number | null) => logger.warn('createAccount: the new account on another core was not recorded by its delegate and stays there', {
-      relId: created.relId, controlled: created.username, host: target.host ?? null, status,
+    // "Not confirmed removed": an erasure that failed once started on the
+    // other core is completed there later (its record stays).
+    const warn = (status: number | null, reason?: string) => logger.warn('createAccount: the new account on another core was not recorded by its delegate and was not confirmed removed', {
+      relId: created.relId, controlled: created.username, host: target.host ?? null, status, ...(reason != null ? { reason } : {}),
     });
     if (typeof created.controlApiEndpoint !== 'string' || created.controlApiEndpoint === '') {
-      warn(null);
+      warn(null, 'endpoint');
       return false;
     }
+    let reason: string | undefined;
     const body: Record<string, unknown> = { relId: created.relId };
     if (typeof created.invitationToken === 'string') body.invitationToken = created.invitationToken;
     let lastStatus: number | null = null;
@@ -500,8 +503,10 @@ export default async function produceDelegationsApiMethods (api: { register (...
           body,
           deps: { fetch: peerFetch, timeoutMs: UNDO_PEER_TIMEOUT_MS, logger: getLogger('delegations:outbound') },
         });
-      } catch (_e) {
+      } catch (err) {
         // An endpoint that does not parse: nothing to retry.
+        logger.debug('createAccount: the undo call on another core could not be sent', { relId: created.relId, error: err instanceof Error ? err.name : 'unknown' });
+        reason = 'endpoint';
         break;
       }
       lastStatus = r.status;
@@ -516,8 +521,11 @@ export default async function produceDelegationsApiMethods (api: { register (...
     // platform is gone (a lookup that fails is not that answer).
     try {
       if ((await platform.getUserCore(created.username)) == null) return true;
-    } catch (_e) { /* not known: not gone */ }
-    warn(lastStatus);
+    } catch (err) {
+      // Not known: not gone.
+      logger.debug('createAccount: the name of the account on another core could not be read', { relId: created.relId, error: err instanceof Error ? err.name : 'unknown' });
+    }
+    warn(lastStatus, reason);
     return false;
   }
 
@@ -1176,12 +1184,14 @@ export default async function produceDelegationsApiMethods (api: { register (...
   // rolled back. The account acted on is the one the bearer authenticates,
   // never a name from the body; the body adds only an echo of the relId and
   // the invitation token to give back. Audited without the account (as
-  // auth.delete): the account is gone when the call is recorded.
+  // auth.delete): the account is gone when the call is recorded. A refusal
+  // (the account stays) is not in the account's own trail: it is logged
+  // here, for this core's operator.
   api.register('delegations.undoCreation',
     requireMarker('control'),
     async function (context: MethodContext, params: { relId?: unknown; invitationToken?: unknown } | null, result: Record<string, unknown>, next: MethodNext) {
+      const marker = context.access?.clientData?.delegation;
       try {
-        const marker = context.access?.clientData?.delegation;
         const res = await delegation.handleUndoCreation(await buildUndoCreationDeps(), {
           bUserId: String(context.user.id),
           bUsername: context.user.username,
@@ -1193,7 +1203,14 @@ export default async function produceDelegationsApiMethods (api: { register (...
         });
         result.undone = res.undone;
         next();
-      } catch (err) { next(toApiError(err)); }
+      } catch (err) {
+        if (isDelegationErr(err)) {
+          logger.warn('delegations.undoCreation refused: the account stays', {
+            relId: String(marker?.relId ?? ''), username: context.user.username, refusal: err.id,
+          });
+        }
+        next(toApiError(err));
+      }
     });
 
   // An address the account can receive its password reset on: the primary

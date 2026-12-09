@@ -560,8 +560,11 @@ const UNDO_REFUSED = 'This account can no longer be removed by its creation';
  * `UNDO_CREATION_WINDOW_SECONDS` old, no delegate token ever issued, and the
  * account untouched by anyone (see `accountUntouched`). The checks run again
  * once the erasure is recorded as in progress, before anything goes, so a
- * sign-in between the two keeps the account. Every refusal that depends on
- * the account's state answers the same `forbidden`.
+ * sign-in between the two checks keeps the account. Nothing that uses the
+ * account reads that record: an act after the second check (milliseconds
+ * before the erasure's first step) is lost with the account, as for any
+ * erasure (`auth.delete`, the auto-deletion sweep). Every refusal that
+ * depends on the account's state answers the same `forbidden`.
  */
 async function handleUndoCreation (deps: UndoCreationDeps, params: UndoCreationParams): Promise<{ undone: true }> {
   const { mall, now } = deps;
@@ -578,8 +581,11 @@ async function handleUndoCreation (deps: UndoCreationDeps, params: UndoCreationP
     if (content.origin !== C.ORIGIN.CREATED) throw refused();
     if (typeof content.controlAccessId !== 'string' || content.controlAccessId !== params.controlAccessId) throw refused();
     const delegate = content.delegate;
-    if (String(delegate?.username ?? '').toLowerCase() !== String(params.delegate.username ?? '').toLowerCase() ||
-        delegate?.hostSlug !== params.delegate.hostSlug ||
+    const delegateName = String(delegate?.username ?? '').toLowerCase();
+    // Both named: two absent names or hosts are no match.
+    if (delegateName === '' || typeof delegate?.hostSlug !== 'string' || delegate.hostSlug === '' ||
+        delegateName !== String(params.delegate.username ?? '').toLowerCase() ||
+        delegate.hostSlug !== params.delegate.hostSlug ||
         (delegate?.userId != null && params.delegate.userId != null && delegate.userId !== params.delegate.userId)) {
       throw delegationError(DelegationErrorIds.DELEGATE_MISMATCH,
         'The delegate identity does not match this delegation relationship', 403);
