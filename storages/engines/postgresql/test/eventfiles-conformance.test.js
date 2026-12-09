@@ -127,5 +127,28 @@ describe('[PGEF] PostgreSQL EventFiles conformance', function () {
       const rows = await ef.db.query('SELECT 1 FROM attachment_files WHERE user_id = $1 AND event_id = $2', [userId, 'pgef-erased-late']);
       assert.strictEqual(rows.rows.length, 0);
     });
+
+    // An attachment removed while it is read: the stream fails with the
+    // unknown-resource error once the next chunk is missing, never ends short,
+    // and reads one chunk ahead at most.
+    it('[PGEF5] must fail the read stream of an attachment removed after its first chunk with unknown-resource', async () => {
+      const eventId = cuid();
+      const content = Buffer.alloc(4 * CHUNK, 3);
+      const fileId = await ef.saveAttachmentFromStream(Readable.from([content]), userId, eventId);
+      const stream = await ef.getAttachmentStream(userId, eventId, fileId);
+      const iterator = stream[Symbol.asyncIterator]();
+      const first = await iterator.next();
+      assert.strictEqual(first.value.length, CHUNK);
+      await ef.removeAttachment(userId, eventId, fileId);
+      let received = first.value.length;
+      await assert.rejects((async () => {
+        for (;;) {
+          const { value, done } = await iterator.next();
+          if (done) break;
+          received += value.length;
+        }
+      })(), (err) => err.id === 'unknown-resource');
+      assert.ok(received <= 2 * CHUNK, 'read ' + received + ' bytes of ' + content.length + ': more than one chunk ahead');
+    });
   });
 });

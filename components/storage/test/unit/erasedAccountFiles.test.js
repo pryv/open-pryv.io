@@ -78,4 +78,35 @@ describe('[ERAF] erased-account check of the file engines', function () {
     await userLocalDirectory.refuseErasedAccount(id);
     await userLocalDirectory.deleteUserDirectory(id);
   });
+
+  it('[ERAF5] an erasure started and withdrawn before the account\'s removal: the account stays indexed, its uploads pass', async function () {
+    const id = newId();
+    const username = 'eraf' + cuid().slice(-8);
+    await index.addUser(username, id);
+    userLocalDirectory.markErasing(id);
+    // withdrawn: the account is never removed from the index
+    await userLocalDirectory.refuseErasedAccount(id);
+    const fileId = await eventFiles.saveAttachmentFromStream(Readable.from([Buffer.from('still the account\'s')]), id, 'erafevent');
+    assert.ok(fileId != null);
+    assert.ok(await eventFiles.getFileStorageInfos(id) > 0);
+    await eventFiles.removeAllForUser(id);
+    await index.deleteById(id);
+    userLocalDirectory.forgetErasedTestOnly(id);
+  });
+
+  it('[ERAF6] the mark of an erasure started holds while other erasures start, up to the bound of marks kept: a mark then evicted no longer refuses', async function () {
+    // The marks are told to the other workers: not 10 000 times here.
+    const emit = require('sinon').stub(require('messages').pubsub.cache, 'emit');
+    try {
+      const id = newId();
+      userLocalDirectory.markErasing(id);
+      for (let i = 0; i < 100; i++) userLocalDirectory.markErasing(newId());
+      await assert.rejects(userLocalDirectory.refuseErasedAccount(id), refused, 'held among the latest marks');
+      for (let i = 0; i < 10000; i++) userLocalDirectory.markErasing(newId());
+      await userLocalDirectory.refuseErasedAccount(id); // evicted: the bound of 10 000 marks
+    } finally {
+      emit.restore();
+      userLocalDirectory.clearErasedTestOnly();
+    }
+  });
 });

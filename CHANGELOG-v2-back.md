@@ -269,6 +269,12 @@
   purges the account's files once more after the directory wipe (step `deleteAttachmentsAgain`,
   after `deleteAuditData`). Tests `[PGEF4]`, `[S3ER2]`, `[FSEF2]`, `[ERUR3]` (PostgreSQL: a save
   committed after the whole erasure leaves no row), `[ERUR4]`.
+- Tests pinning what their titles claim: `[PGEF5]` (PostgreSQL file storage: an attachment removed
+  after its first chunk fails the read with `unknown-resource`, one chunk read ahead at most),
+  `[ERAF5]` (an erasure withdrawn before the account's removal: the account stays indexed and its
+  uploads pass), `[ERAF6]` (the erasing mark holds among the latest marks and is lost past the
+  bound of 10 000 kept); `[PRGC1]` says that an engine whose writes run one at a time (SQLite)
+  passes it by construction.
 - Account erasure run by a process that is not a worker of the core (`bin/erasures.js --replay
   --apply`): its erasing mark is per process and reaches the workers over the pub/sub broker,
   which nothing waited for. Once the mark is set, and again once the account's directory is wiped

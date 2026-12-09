@@ -95,7 +95,9 @@ export default function conformanceTests (getStore, cleanupFn) {
       });
     });
 
-    it('[PRGC1] concurrent generate() calls for one username leave exactly one live request', async () => {
+    // Pins the PostgreSQL engine (concurrent transactions); the SQLite engine
+    // runs every write under one lock, so it passes there by construction.
+    it('[PRGC1] concurrent generate() calls for one username leave exactly one live request (an engine whose writes run one at a time passes by construction)', async () => {
       const name = 'test-user-reset-concurrent';
       const generate = () => new Promise((resolve, reject) => {
         store.generate(name, (err, token) => err ? reject(err) : resolve(token));
