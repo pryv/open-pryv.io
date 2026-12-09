@@ -415,15 +415,23 @@ node bin/platform-config.js seed
     page this core lacks, or mail off under the registration gate or auto-deletion, is refused), `maxPerHour` (at
     least 1), the `...Template` names, `templateLinkHosts` and `from.*` (owner only: they decide where the one-time
     secrets the mails carry go; `from.*` after a restart of the workers);
-  - Let's Encrypt: `enabled` and `staging` (owner only), `email`, `renewBeforeDays`. They need no restart: the master
-    starts, stops or rebuilds its certificate orchestrator at its next check of the store. `enabled: true` does not
-    apply on a core whose files hold no usable `letsEncrypt.atRestKey`; `staging: true` replaces trusted
-    certificates with untrusted ones at their next renewal;
+  - Let's Encrypt: `enabled` and `staging` (owner only), `email`, `renewBeforeDays` (7 to 60). They need no restart:
+    the master starts, stops or rebuilds its certificate orchestrator at its next check of the store. The files are a
+    floor for `enabled`: `true` does not apply on a core whose files hold no usable `letsEncrypt.atRestKey`, and
+    `false` does not apply on a core whose files say `true` (that core keeps renewing; its platform-config view shows
+    the files' value as effective and why the row is not applied). `enabled: true` issues nothing unless one core's
+    files set `letsEncrypt.certRenewer: true`. The CA account is kept per ACME directory: staging and production each
+    have their own (an account created by an earlier release stays with the directory its URL belongs to, production
+    when that cannot be told), so flipping `staging` needs no clean-up; a change of `email` updates the account's
+    contact at the CA when the orchestrator restarts on the `certRenewer` core. `staging: true` replaces trusted
+    certificates with untrusted ones at their next renewal, and `staging: false` keeps a staging certificate until
+    its renewal window: force a renewal (`POST /system/admin/certs/force-renew`) to replace it at once;
   - OAuth: the access and refresh token lifetimes (owner only), the refresh graces, `idTokenTTL`, `developerTerms` (one
     value `{ url, version }`), the developer limits and `clientRegistration.audiences` (owner only), every
     `clientMetadataDocuments` setting but `client.scope` and `client.allowedAudiences` (owner only);
   - `cmc.trustedPeers` and `cmc.allowedPeerHosts` (owner only), the member access budgets, and the member access
-    lifetimes and `allowNameOnly` (after a restart of the workers);
+    lifetimes and `allowNameOnly` (after a restart of the workers; `minTtl`, `maxTtl` and `allowNameOnly` with a recent
+    second factor; a `minTtl` above the `maxTtl` in force is refused);
   - the delegation limits (`accountCreation.followRegistrationPolicy` owner only), `sharedSecrets.*` (`enabled` owner
     only, refused while SSO is on), `setup.codeTtlHours` and `setup.registrationWhilePending` (owner only).
 - Never in the store, whatever the API: `audit.*` (the platform trail's retention and `pruneOnlyExported` included,

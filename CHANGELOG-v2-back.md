@@ -19,15 +19,30 @@
 - `platformConfig/index.ts` `onScopeLoaded(listener)`: called after each load of the scope in the process.
   `platformConfig/master.ts` `onLoad(hook)`: the master's reload hooks.
 - `acme/acmeSwitch.ts` (new): the master starts, stops or rebuilds its certificate orchestrator when
-  `letsEncrypt.enabled`, `email`, `renewBeforeDays` or `staging` change (compared at each load); `bin/master.js` builds
-  the orchestrator in `startAcme()` (placeholder certificate, http-01 listener, which a stop now releases) and asks the
-  switch for the running one (force-renew, shutdown).
+  `letsEncrypt.enabled`, `email`, `renewBeforeDays` or `staging` change (compared at each load). A rebuild waits (up to
+  5 minutes) for an issuance in progress before it releases the http-01 listener; a failed start is logged and tried
+  again at the next change; after `stop()` an apply does nothing. `acme/masterAcme.ts` (new): the start
+  (`createMasterAcmeStart`: placeholder certificate, http-01 listener, which a stop releases, orchestrator) and the
+  wiring to the master's reload hooks (`wireMasterAcme`, whose stop removes the hook), used by `bin/master.js`.
+- `acme/CertRenewer.ts`: the ACME account row holds one account per directory URL (`directories`, each key bound to its
+  directory in its envelope); the top-level account of earlier releases is kept as written and taken over by the
+  directory of its URL's origin (production when unknown and staging is not in use). `ensureAccount` updates the
+  contact at the CA when `letsEncrypt.email` differs (`AcmeClient.updateAccountContact`); `reconcileAccount` (run by the
+  orchestrator's start on the renewer core, through its single-flight) does so without creating an account.
+  `AcmeOrchestrator`: `stop()` makes later renew checks no-ops, `whenIdle()`. `Http01Server.closeAsync` also closes the
+  open connections.
+- `platformConfig/schema.ts`: `letsEncrypt.enabled` local check also refuses `false` on a core whose files say `true`;
+  `letsEncrypt.renewBeforeDays` from 7; `cmc.memberAccess.minTtl` asks a second factor, and `minTtl` / `maxTtl` are
+  cross-checked (`minTtl` not above `maxTtl`); the reasons of the keys left in the files no longer name a schedule.
 - `bin/master.js`: the `oauth.issuer` host warnings run after the master loads the platform configuration (they read
   `letsEncrypt.enabled`).
 - Classification: own rules for `services.email.method`, `mergeLanguage`, `defaultLang`, `delegation.active`,
   `cmc.allowedPrivateHosts`, `cmc.retryLoop.*`, `cmc.memberAccess.maxInFlightPerMembership` / `sweepIntervalMs`
   (their reasons in `NOT_IN_STORE`), and `oauth.developerTerms`; `[CFC1]` fixture updated.
-- Tests: `[PCS1]` to `[PCS10]` (business), `[PCSX1]` to `[PCSX4]` (api-server); `[PLCS10]`, `[PLCS11]` adjusted.
+- Tests: `[PCS1]` to `[PCS12]` (business; `[PCS10]` runs the master's wiring with a real http-01 listener), `[PCSX1]`
+  to `[PCSX5]` (api-server), `[CRDIR]` to `[CRDI4]` (accounts per directory), `[ACMK1]` to `[ACMK3]` (the real
+  acme-client against two mock ACME servers: an account refused by the other directory, issuance on both, the contact
+  update); `[PLCS10]`, `[PLCS11]`, `[AREV2]` adjusted.
 
 ### Security (delegation): events.update judged on the updated event
 

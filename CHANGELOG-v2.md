@@ -7,7 +7,8 @@
 More settings can be written to the platform store (`PUT /system/admin/platform-config/<key>`, `bin/platform-config.js
 set`): a value there replaces the files' value on every core that does not pin the key
 (`platform.configStore.localOnly`). "Owner only" means the permission `config:security` (role `owner`, the admin key,
-the setup session); "second factor" a recent one for an administrator session.
+the setup session); "second factor" a recent one for an administrator session. Every owner-only key below also asks a
+recent second factor.
 
 - **Mail** (`services.email`): `enabled` and each `send<Kind>` switch (second factor; a switch that would turn on a mail
   whose page (`auth.passwordResetPageURL`, `auth.emailVerificationPageURL`) this core lacks, or turn mail off under the
@@ -15,10 +16,20 @@ the setup session); "second factor" a recent one for an administrator session.
   least 1: a row cannot turn the breaker off), each `...Template` name (owner only; letters, digits, `_` and `-`),
   `templateLinkHosts` (owner only, the boot's host rules) and `from.name` / `from.address` (owner only, after a restart
   of the workers). The others at once.
-- **Let's Encrypt:** `enabled` and `staging` (owner only), `email` and `renewBeforeDays` (second factor, 1 to 60). No
+- **Let's Encrypt:** `enabled` and `staging` (owner only), `email` and `renewBeforeDays` (second factor, 7 to 60). No
   restart: the master starts, stops or rebuilds its certificate orchestrator when they change, at its next check of the
-  store (at once on the core written through). `enabled: true` does not apply on a core whose files hold no usable
-  `letsEncrypt.atRestKey` (`notApplied`).
+  store (at once on the core written through). The files are a floor for `enabled`: `true` does not apply on a core
+  whose files hold no usable `letsEncrypt.atRestKey`, and `false` does not apply on a core whose files say `true`
+  (that core keeps renewing, each of its processes logs a warning once for the row, and its platform-config view lists
+  the row as `notApplied`, with why, and the files' value as effective).
+  `enabled: true` issues nothing unless one core's files set `letsEncrypt.certRenewer: true`.
+- **Let's Encrypt CA account per ACME directory:** the account is now kept per directory (staging and production each
+  have their own, both kept), so flipping `staging` no longer orders with the other directory's account. An account
+  stored by an earlier release stays with the directory its URL belongs to (production when that cannot be told and
+  staging is off). A change of `letsEncrypt.email` updates the account's contact at the CA (ACME account update) when
+  the orchestrator restarts on the `certRenewer` core; before, the contact given at creation stayed. Turning `staging`
+  off keeps a staging certificate until its renewal window: force a renewal to replace it at once. An earlier release
+  keeps reading the account it stored.
 - **OAuth** (capability `oauthClients`, second factor): `accessTokenTTL` and `refreshTokenTTL` (owner only),
   `refreshReuseGraceSeconds`, `refreshRetireGraceSeconds`, `idTokenTTL`, `developerTerms` (one value
   `{ url, version }`; no terms: remove the row), `clientRegistration.limits.appsPerAccount` / `creationsPerDay`,
@@ -27,8 +38,9 @@ the setup session); "second factor" a recent one for an administrator session.
   lifetime applies to the tokens issued after the change.
 - **Cross-account messaging** (`cmc`): `trustedPeers` and `allowedPeerHosts` (owner only; "no restriction" is the
   removal of the row), the six `memberAccess` budgets (at once), `memberAccess.defaultTtl` / `minTtl` / `maxTtl` /
-  `allowNameOnly` (after a restart of the workers; `maxTtl` and `allowNameOnly` with a second factor).
-- **Delegation:** `maxPendingInvitesReceived`, `maxPendingInvitesSent`, `accountCreation.maxPerDay` (second factor),
+  `allowNameOnly` (after a restart of the workers; `minTtl`, `maxTtl` and `allowNameOnly` with a second factor; a
+  `minTtl` above the `maxTtl` in force is refused at write, 400 `platform-config-cross-check`, and not applied at load).
+- **Delegation:** `maxPendingInvitesReceived` and `maxPendingInvitesSent`, `accountCreation.maxPerDay` (second factor),
   `accountCreation.followRegistrationPolicy` (owner only).
 - **Shared secrets:** `enabled` (owner only; refused while `sso.enabled` is true on the core), `maxTtl` (second
   factor), `maxSizeBytes`.

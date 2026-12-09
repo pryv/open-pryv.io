@@ -1585,18 +1585,30 @@ platform:
 # `letsEncrypt.hostnames` field so the two can't drift.
 #
 # Platform store: `enabled` and `staging` (owner only), `email` and
-# `renewBeforeDays` (a recent second factor) can be written there; a value
-# there replaces this one on every core that does not pin it. They apply
+# `renewBeforeDays` (a recent second factor, 7 to 60) can be written there; a
+# value there replaces this one on every core that does not pin it. They apply
 # without a restart: the master starts, stops or rebuilds its certificate
-# orchestrator when they change (at its next check of the store). `enabled:
-# true` from the store does not apply on a core whose files hold no usable
-# `atRestKey`.
+# orchestrator when they change (at its next check of the store).
+# The files are a floor for `enabled`: `true` from the store does not apply on
+# a core whose files hold no usable `atRestKey`, and `false` from the store
+# does not apply on a core whose files say `true` (that core keeps renewing;
+# the row is listed as not applied there). `enabled: true` issues nothing
+# unless one core's files set `certRenewer: true`; the others only write the
+# stored certificate to disk.
+# The CA account is kept per ACME directory: `staging` true and false each use
+# their own account (created at the first issuance on that directory; an
+# account created by an earlier release is kept for the directory its URL
+# belongs to, or for production when that cannot be told). A change of `email`
+# updates the contact of the account at the CA when the orchestrator restarts
+# on the `certRenewer` core. Turning `staging` off does not replace a staging
+# certificate before its renewal window: force a renewal
+# (`POST /system/admin/certs/force-renew`).
 letsEncrypt:
   enabled: false                                  # feature off by default — existing deployments unchanged
   email: null                                     # optional ACME account contact (Let's Encrypt no longer sends expiry emails)
   atRestKey: 'REPLACE ME'                         # base64 of 32 random bytes; encrypts cert + account keys at rest in rqlite
   renewBeforeDays: 30
-  staging: false                                  # use Let's Encrypt staging (testing only)
+  staging: false                                  # use Let's Encrypt staging (testing only; its own CA account)
   tlsDir: var-pryv/tls                            # per-hostname dirs live under this root
   certRenewer: false                              # set true on exactly ONE core — typically the cluster CA holder
   onRotateScript: null                            # optional absolute path; invoked after every successful rotation on this core
@@ -2024,7 +2036,9 @@ delegation:
 # Platform store: `trustedPeers` and `allowedPeerHosts` (owner only, at once;
 # "no restriction" is the removal of the row), the memberAccess budgets (at
 # once) and `defaultTtl`, `minTtl`, `maxTtl`, `allowNameOnly` (after a restart
-# of the workers; maxTtl and allowNameOnly with a recent second factor).
+# of the workers; minTtl, maxTtl and allowNameOnly with a recent second factor;
+# a minTtl above the maxTtl in force is refused, and not applied on a core where
+# it would be).
 # `allowedPrivateHosts`, `retryLoop.*`, `maxInFlightPerMembership` and
 # `sweepIntervalMs` stay in this file.
 cmc:
