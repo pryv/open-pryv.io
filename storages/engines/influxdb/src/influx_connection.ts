@@ -32,6 +32,9 @@ interface InfluxQueryOptions {
   [k: string]: unknown;
 }
 
+/** `<target>.rename-keep.<ms>`: the target's points saved aside during a rename (see `renameDatabase`). */
+const RENAME_KEEP_INFIX = '.rename-keep.';
+
 type InfluxQueryRow = Record<string, unknown>;
 type InfluxQueryResult = InfluxQueryRow[];
 
@@ -64,9 +67,26 @@ class InfluxConnection {
     return this.conn.createDatabase(name);
   }
 
-  dropDatabase (name: string): Promise<void> {
+  /**
+   * Drops `name` and the copies of its points a rename into it left behind
+   * (`<name>.rename-keep.<ms>`, see `renameDatabase`): an erasure that drops an
+   * account's namespace drops them too.
+   */
+  async dropDatabase (name: string): Promise<void> {
     this.logger.debug(`Dropping database ${name}.`);
-    return this.conn.dropDatabase(name);
+    await this.conn.dropDatabase(name);
+    await this.dropRenameLeftovers(name);
+  }
+
+  /** Drops the `<name>.rename-keep.<ms>` databases an interrupted rename into `name` left. */
+  async dropRenameLeftovers (name: string): Promise<void> {
+    const prefix = name + RENAME_KEEP_INFIX;
+    for (const db of await this.conn.getDatabaseNames()) {
+      if (db.startsWith(prefix) && /^[0-9]+$/.test(db.slice(prefix.length))) {
+        this.logger.warn(`Dropping ${db}, left by an interrupted rename into ${name}.`);
+        await this.conn.dropDatabase(db);
+      }
+    }
   }
 
   /**
@@ -81,6 +101,10 @@ class InfluxConnection {
    */
   async renameDatabase (from: string, to: string): Promise<void> {
     if (from === to) return;
+    // A copy an earlier rename into `to` saved and could not drop (the
+    // process died in between): never read again, and holding points under a
+    // name no erasure would know without `dropDatabase` above.
+    await this.dropRenameLeftovers(to);
     const names = await this.conn.getDatabaseNames();
     if (!names.includes(from)) return;
     const sourceMeasurements = await this.conn.query('SHOW MEASUREMENTS', { database: from });
@@ -100,14 +124,22 @@ class InfluxConnection {
       await this.conn.createDatabase(to);
       await copy(from, to);
     } else {
-      const keep = `${to}.rename-keep.${Date.now()}`;
+      // A point written into `to` between the first and the last copy, at a
+      // time the saved copy also holds, is overwritten by the saved value.
+      const keep = `${to}${RENAME_KEEP_INFIX}${Date.now()}`;
       await this.conn.createDatabase(keep);
       try {
         await copy(to, keep);
         await copy(from, to);
         await copy(keep, to);
       } finally {
-        await this.conn.dropDatabase(keep);
+        try {
+          await this.conn.dropDatabase(keep);
+        } catch (err: unknown) {
+          // Logged, never in place of the copy's own error: the next rename
+          // into `to`, or the drop of `to`, removes it.
+          this.logger.error(`Could not drop ${keep} after a rename into ${to}: ${(err as Error)?.message ?? String(err)}`);
+        }
       }
     }
     await this.conn.dropDatabase(from);

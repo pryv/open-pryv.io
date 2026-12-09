@@ -269,6 +269,13 @@
   purges the account's files once more after the directory wipe (step `deleteAttachmentsAgain`,
   after `deleteAuditData`). Tests `[PGEF4]`, `[S3ER2]`, `[FSEF2]`, `[ERUR3]` (PostgreSQL: a save
   committed after the whole erasure leaves no row), `[ERUR4]`.
+- InfluxDB `renameDatabase`: a `<target>.rename-keep.<ms>` copy of the target's points that an
+  interrupted rename left (the process died before the `finally`) held points under a name no
+  erasure drops; it is now dropped by the next rename into that target and by `dropDatabase` of the
+  target (what the erasure calls for each namespace). A failed drop of the copy is logged instead of
+  replacing the copy's own error. The comment says that a point written into the target during the
+  rename at a time the saved copy holds is overwritten by the saved value. Tests `[IFRK1]` to
+  `[IFRK3]` (storages, on a fake driver: no influxd needed).
 - SQLite accesses import (`_importAllSync`, a restore and the fixtures' `insertMany`): the stored
   live rows are read once into maps of their token and name keys, each imported row checked
   against them and added, one insert statement prepared. It read and parsed every stored live row
