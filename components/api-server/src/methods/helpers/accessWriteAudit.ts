@@ -142,21 +142,23 @@ export async function deleteAccessChainRecorded (user: DeletionUser, params: Del
   onRecorded?: (status: AccessRecordStatus) => void): Promise<Awaited<ReturnType<typeof deleteAccessChain>>> {
   const before = await liveAccess(user, params.id);
   const gone: string[] = [];
+  // Written whether or not the caller asks what became of it: an optional
+  // call (`onRecorded?.(await …)`) would skip its argument, the write itself.
+  const record = async (access: AccessRef, related: string[]): Promise<void> => {
+    const status = await recordAccessWrite(user.id, 'accesses.deleted', { ...write, access, related });
+    if (onRecorded != null) onRecorded(status);
+  };
   let outcome: Awaited<ReturnType<typeof deleteAccessChain>>;
   try {
     outcome = await deleteAccessChain(user, { ...params, onDeleted: (ids) => { gone.push(...ids); params.onDeleted?.(ids); } });
   } catch (err) {
     if (before != null && (gone.length > 0 || await liveAccess(user, params.id) == null)) {
-      onRecorded?.(await recordAccessWrite(user.id, 'accesses.deleted', { ...write, access: before, related: gone }));
+      await record(before, gone);
     }
     throw err;
   }
   if (outcome.deleted && outcome.accessToDelete != null) {
-    onRecorded?.(await recordAccessWrite(user.id, 'accesses.deleted', {
-      ...write,
-      access: outcome.accessToDelete,
-      related: outcome.relatedDeletions.map((r) => r.id)
-    }));
+    await record(outcome.accessToDelete, outcome.relatedDeletions.map((r) => r.id));
   }
   return outcome;
 }
