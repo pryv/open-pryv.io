@@ -269,6 +269,12 @@
   purges the account's files once more after the directory wipe (step `deleteAttachmentsAgain`,
   after `deleteAuditData`). Tests `[PGEF4]`, `[S3ER2]`, `[FSEF2]`, `[ERUR3]` (PostgreSQL: a save
   committed after the whole erasure leaves no row), `[ERUR4]`.
+- `storeKeyValuesAsValues` refuses a `storeKeyValuesFormat` other than absent (an earlier release)
+  or the current one (a later release's export, or a damaged one): its values would have been
+  stored as the current format, silently. The restore pre-check reports it for the account,
+  nothing written. Its doc says that an earlier SQLite text such as `"42"`, `"true"` or `"null"`
+  becomes that number, boolean or no entry (what `get` answered on the source engine). Test
+  `[BKKV4]`.
 - SQLite users index refusal at start: the message gives, for each user id under several usernames
   and each username that may be kept, the `sqlite3 -bail` command (one transaction) that keeps it
   and makes the others aliases; the error is `bootFatal`: the master opens the index (storages

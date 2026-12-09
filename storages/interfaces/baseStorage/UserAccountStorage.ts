@@ -160,12 +160,21 @@ function createUserAccountStorage (implementation: Partial<UserAccountStorage>):
  * (`sourceEngine`, the backup manifest's `config.engine`). Only an export
  * without the marker whose source is not PostgreSQL changes: its string
  * values are JSON text, parsed (a text that does not parse, a row its own
- * engine could not read either, is kept as a string). Returns a new object;
- * `data` is not modified.
+ * engine could not read either, is kept as a string; a text such as `"42"`,
+ * `"true"` or `"null"` becomes that number, boolean or no entry, which is
+ * what `get` answered on the source engine). Returns a new object; `data` is
+ * not modified. Throws on a marker this release does not know (an export of
+ * a later release, or a damaged one): its values would be stored wrong.
  */
 function storeKeyValuesAsValues<T extends { storeKeyValues?: Array<{ value: unknown }>, storeKeyValuesFormat?: number }> (data: T, sourceEngine: string | null | undefined): T {
-  if (data == null || !Array.isArray(data.storeKeyValues)) return data;
-  if (data.storeKeyValuesFormat != null || sourceEngine === 'postgresql') return data;
+  if (data == null) return data;
+  const format = (data as { storeKeyValuesFormat?: unknown }).storeKeyValuesFormat;
+  if (format !== undefined && format !== STORE_KEY_VALUES_FORMAT) {
+    throw new Error(`Account data: store key-values in format ${JSON.stringify(format)}, which this release does not know ` +
+      `(it reads format ${STORE_KEY_VALUES_FORMAT}, and exports without a format from earlier releases): written by a later release, or damaged`);
+  }
+  if (!Array.isArray(data.storeKeyValues)) return data;
+  if (format != null || sourceEngine === 'postgresql') return data;
   const storeKeyValues = data.storeKeyValues.map((kv) => {
     if (typeof kv.value !== 'string') return kv;
     try {

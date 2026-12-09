@@ -99,4 +99,13 @@ describe('[BKKV] restore: store key-values of an account', function () {
     await o.restoreAllUsers(makeReader({ storeKeyValues: [{ storeId: 's', key: 'k', value: '{"a":1}' }] }, { engine: 'postgresql' }), { skipPlatform: true });
     assert.deepStrictEqual(valuesOf(imported[0]), { k: '{"a":1}' });
   });
+
+  it('[BKKV4] a backup whose store key-values carry a format this release does not know is refused, nothing imported', async function () {
+    for (const format of [3, 1, 'x', null]) {
+      const { o, imported } = makeOrchestrator();
+      await assert.rejects(o.restoreAllUsers(makeReader({ storeKeyValuesFormat: format, storeKeyValues: rows(VALUES, false) }, { engine: 'sqlite' }), { skipPlatform: true }),
+        /store key-values in format .* which this release does not know/, JSON.stringify(format));
+      assert.strictEqual(imported.length, 0, JSON.stringify(format));
+    }
+  });
 });
