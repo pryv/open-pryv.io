@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### events.get: merge of several stores
+
+- `eventsGetUtils.findEventsFromStore`: when a call reads several stores (the account and local
+  stores counting as one), `readStoresMerged` asks every store for its first `skip + limit` events
+  from offset 0, collects the stores' decorated streams (account and local merged by
+  `mergeSortedInto` as before, an account-only read sorted in memory, then the other stores in
+  query order) and publishes one stream built by the new `mergeSortedStreams`: a pull-based k-way
+  merge on `time` (lowest source index first on a tie) that drops the first `skip` events, ends
+  after `limit`, destroys every unfinished source when it ends early or is destroyed, and fails
+  with the error of a failing source. The delivered-record counter of the audit row now sits after
+  the merge (it counts what is delivered, not what each store read); the audit read slot is
+  released when the audit source is done (end, error or destroy). A store failing to open destroys
+  the sources already opened. A call reading one store keeps the previous path unchanged.
+  `addEventsStreamFromStore` is split into `decorate` and `publish`. A source already failed or
+  closed when the merge is built (a store failing while the next one opens) fails the merged
+  stream at once and destroys the others, instead of leaving the call waiting; the sources are
+  released as soon as the limit is reached, without waiting for the consumer's next read.
+  Tests `[XS01]` to `[XS07]`, `[XS13]` to `[XS19]` (unit, `test/unit/events.get-merge.test.js`),
+  `[XS08]` to `[XS11]`, `[XS20]` (`test/events.get-cross-store.test.js`).
+- Custom datastores: the merge relies on each store's order. `events.getStreamed` must return its
+  events sorted by `time` (numeric) in the requested direction; a store that does not gives a
+  merged list out of order, and an event without a numeric `time` fails the call with an
+  unexpected error (the previous concatenation passed it through). Noted in `AGENTS.md`.
+- Test helper `customExpand` of `events.get-streams-query.test.js` is store aware (it passed a
+  stream id in the store position), and `[ZUTR]` (query items of two stores, each expanded in its
+  own store) runs again with a real assertion.
+
 ### Operator command: accesses revoke
 
 - New `api-server/src/methods/helpers/operatorAccessRevoke.ts` (`planRevoke`, `revokeAccess`), used by
