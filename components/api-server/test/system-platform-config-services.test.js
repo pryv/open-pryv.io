@@ -13,13 +13,14 @@ const require = createRequire(import.meta.url);
  * key is written and applied on this core (a key read when the workers start
  * asks their restart, and is what their start reads); shared secrets follow
  * the rows at once; the owner gate and the second factor; the keys that stay
- * in the files cannot be written.
+ * in the files cannot be written; the files are a floor for Let's Encrypt.
  */
 
 const roles = require('business/src/admin/roles.ts');
 const sessions = require('business/src/admin/sessions.ts');
 const platformConfig = require('business/src/platformConfig/index.ts');
 const { memberAccessOptionsFromConfig } = require('cmc/src/handleMemberAccess.ts');
+const { injectTestConfigSnapshot } = require('test-helpers');
 
 /* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
 
@@ -263,6 +264,7 @@ describe('[PCSX] services settings in the platform store', function () {
       'delegation.accountCreation.maxPerDay': 5,
       'sharedSecrets.maxTtl': 7200,
       'cmc.memberAccess.maxTtl': 3600,
+      'cmc.memberAccess.minTtl': 120,
       'cmc.memberAccess.allowNameOnly': true
     };
     const staleOperator = await session('operator', Date.now() - 60 * MIN);
@@ -305,5 +307,28 @@ describe('[PCSX] services settings in the platform store', function () {
       assert.equal(res.body.error.id, 'unknown-resource', key);
     }
     assert.deepEqual(await platformConfig.listEntries(db), [], 'nothing written');
+  });
+
+  it('[PCSX5] a core whose files turn Let\'s Encrypt on keeps it on (the row is listed as not applied there, with why); a shortest member access lifetime above the longest is refused', async () => {
+    const restore = injectTestConfigSnapshot({ letsEncrypt: { enabled: true, atRestKey: Buffer.alloc(32, 3).toString('base64') } });
+    try {
+      const res = await put('letsEncrypt.enabled', false);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(res.body.entry.source, 'local', JSON.stringify(res.body.entry));
+      assert.equal(res.body.entry.effective, true, 'the files\' value is effective on this core');
+      assert.match(res.body.entry.notApplied, /true in the files of this core.*keeps renewing/);
+      assert.equal(config.get('letsEncrypt:enabled'), true);
+      const read = await coreRequest.get(BASE + '/letsEncrypt.enabled').set('authorization', adminKey);
+      assert.equal(read.status, 200, JSON.stringify(read.body));
+      assert.equal(read.body.entry.effective, true);
+      assert.match(read.body.entry.notApplied, /in the files of this core/);
+    } finally {
+      restore();
+    }
+    assert.equal((await put('cmc.memberAccess.maxTtl', 3600)).status, 200);
+    const wider = await put('cmc.memberAccess.minTtl', 7200);
+    assert.equal(wider.status, 400, JSON.stringify(wider.body));
+    assert.equal(wider.body.error.id, 'platform-config-cross-check', JSON.stringify(wider.body));
+    assert.equal((await put('cmc.memberAccess.minTtl', 3600)).status, 200);
   });
 });

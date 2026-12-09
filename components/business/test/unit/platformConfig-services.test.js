@@ -99,6 +99,18 @@ function files (extra = {}) {
   return out;
 }
 
+/** GET on 127.0.0.1:port without keep-alive: the body, or the connection error. */
+function httpGet (port, urlPath) {
+  return new Promise((resolve, reject) => {
+    const req = require('node:http').get({ host: '127.0.0.1', port, path: urlPath, agent: false }, (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => resolve(body));
+    });
+    req.on('error', reject);
+  });
+}
+
 const PAGES = { auth: { passwordResetPageURL: 'https://auth.example.com/reset', emailVerificationPageURL: 'https://auth.example.com/verify' } };
 
 // key: [appliesAt, flags (stepUp, ownerOnly), capability]
@@ -140,7 +152,7 @@ const KEYS = {
   'cmc.memberAccess.chatRatePerMinute': [L, []],
   'cmc.memberAccess.chatBurst': [L, []],
   'cmc.memberAccess.defaultTtl': [R, []],
-  'cmc.memberAccess.minTtl': [R, []],
+  'cmc.memberAccess.minTtl': [R, STEP],
   'cmc.memberAccess.maxTtl': [R, STEP],
   'cmc.memberAccess.allowNameOnly': [R, STEP],
   'delegation.maxPendingInvitesReceived': [L, []],
@@ -201,7 +213,8 @@ describe('[PCS] services settings in the platform store', function () {
     assert.ok(!ok('services.email.from.name', 'Pryv <x@y>'));
     assert.ok(ok('services.email.templateLinkHosts', ['cdn.example.com', '*.example.com']));
     assert.ok(!ok('services.email.templateLinkHosts', ['https://cdn.example.com']));
-    assert.ok(ok('letsEncrypt.renewBeforeDays', 60) && !ok('letsEncrypt.renewBeforeDays', 61) && !ok('letsEncrypt.renewBeforeDays', 0));
+    // A week at least: one day of margin would let certificates expire after one failed day.
+    assert.ok(ok('letsEncrypt.renewBeforeDays', 60) && ok('letsEncrypt.renewBeforeDays', 7) && !ok('letsEncrypt.renewBeforeDays', 61) && !ok('letsEncrypt.renewBeforeDays', 6));
     assert.ok(ok('letsEncrypt.email', 'ops@example.com') && !ok('letsEncrypt.email', 'REPLACE ME'));
     // OAuth: the bounds of the readers.
     assert.ok(ok('oauth.idTokenTTL', MAX_ID_TOKEN_TTL) && !ok('oauth.idTokenTTL', MAX_ID_TOKEN_TTL + 1));
@@ -307,7 +320,7 @@ describe('[PCS] services settings in the platform store', function () {
     assert.match(notApplied.get('services.email.sendResetPassword').detail, /passwordResetPageURL/);
   });
 
-  it('[PCS6] Let\'s Encrypt: on a core with its at-rest key only; the master\'s orchestrator starts, is rebuilt and stops with the rows', async () => {
+  it('[PCS6] Let\'s Encrypt: on a core with its at-rest key only; the master\'s orchestrator starts, is rebuilt and stops with the rows, its listener released each time', async () => {
     const withKey = files({ letsEncrypt: { atRestKey: AT_REST_KEY } });
     {
       const { keys, notApplied } = await load(files(), { 'letsEncrypt.enabled': true });
@@ -318,9 +331,13 @@ describe('[PCS] services settings in the platform store', function () {
     const config = fakeConfig(withKey);
     const started = [];
     let stopped = 0;
+    let closed = 0;
     const sw = createAcmeSwitch({
       config,
-      start: async () => { started.push(acmeSettings(config)); return { orchestrator: { stop: () => { stopped++; } } }; },
+      start: async () => {
+        started.push(acmeSettings(config));
+        return { orchestrator: { stop: () => { stopped++; } }, close: async () => { closed++; } };
+      },
       log: () => {}
     });
     const off = pc.onScopeLoaded(() => sw.apply());
@@ -346,10 +363,12 @@ describe('[PCS] services settings in the platform store', function () {
       }
       assert.equal(started.length, 4);
       assert.equal(stopped, 3, 'the previous one stopped each time');
+      assert.equal(closed, 3, 'and its listener released');
       await db.deletePlatformKv(pc.ROW_PREFIX + 'letsEncrypt.enabled');
       await pc.loadScope(config, db, 'core-pcs');
       await sw.apply();
       assert.equal(stopped, 4, 'turned off by the removal of the row');
+      assert.equal(closed, 4);
       assert.equal(sw.current(), null);
     } finally {
       off();
@@ -357,35 +376,201 @@ describe('[PCS] services settings in the platform store', function () {
     }
   });
 
-  it('[PCS10] the master calls its reload hooks after each load, and bin/master.js runs its certificate orchestrator through the switch', async () => {
+  it('[PCS12] Let\'s Encrypt: the files are a floor; a row turning certificates off does not apply where the files turn them on, a row turning them on does where they do not', async () => {
+    const onInFiles = files({ letsEncrypt: { enabled: true, atRestKey: AT_REST_KEY } });
+    const db = memoryKv();
+    const { config, keys, notApplied } = await load(onInFiles, { 'letsEncrypt.enabled': false }, db);
+    assert.deepEqual(keys, [], 'not loaded on this core');
+    assert.equal(notApplied.get('letsEncrypt.enabled').reason, 'not-applicable');
+    assert.match(notApplied.get('letsEncrypt.enabled').detail, /true in the files of this core.*keeps renewing/);
+    assert.equal(config.get('letsEncrypt:enabled'), true, 'the files\' value is effective here');
+    assert.ok(offeredCapabilities(config).includes('certs'));
+    // The switch keeps the orchestrator running on this core.
+    let starts = 0;
+    let stops = 0;
+    const sw = createAcmeSwitch({ config, start: async () => { starts++; return { orchestrator: { stop: () => { stops++; } } }; }, log: () => {} });
+    try {
+      await sw.apply();
+      await pc.loadScope(config, db, 'core-pcs');
+      await sw.apply();
+      assert.deepEqual([starts, stops], [1, 0], 'still renewing');
+    } finally {
+      await sw.stop();
+    }
+    // The other cores (files off) load the row.
+    const other = await load(files({ letsEncrypt: { atRestKey: AT_REST_KEY } }), { 'letsEncrypt.enabled': false });
+    assert.deepEqual(other.keys, ['letsEncrypt.enabled']);
+    // On, from the store, where the files are off (with the at-rest key).
+    const on = await load(files({ letsEncrypt: { atRestKey: AT_REST_KEY } }), { 'letsEncrypt.enabled': true });
+    assert.deepEqual(on.keys, ['letsEncrypt.enabled']);
+    assert.equal(on.config.get('letsEncrypt:enabled'), true);
+    // The local check, as the write and the views run it.
+    assert.match(pc.rowNotApplied(fakeConfig(onInFiles), { key: 'letsEncrypt.enabled', value: false }).detail, /in the files of this core/);
+    assert.equal(pc.rowNotApplied(fakeConfig(onInFiles), { key: 'letsEncrypt.enabled', value: true }), null);
+  });
+
+  it('[PCS11] the switch: applies one at a time, survives a failed start (tried again at a change only), waits for an issuance in progress before releasing the listener, and does nothing after its stop', async () => {
+    const local = files({ letsEncrypt: { atRestKey: AT_REST_KEY } });
+    const config = fakeConfig(local);
+    const db = memoryKv();
+    const events = [];
+    let failNext = null;
+    let issuance = null;
+    const sw = createAcmeSwitch({
+      config,
+      idleWaitMs: 2000,
+      log: (m) => events.push('log ' + m),
+      start: async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        if (failNext === 'throw') { failNext = null; throw new Error('boom'); }
+        if (failNext === 'null') { failNext = null; return null; }
+        const n = events.filter((e) => e.startsWith('start')).length + 1;
+        events.push('start ' + n);
+        return {
+          orchestrator: {
+            stop: () => events.push('stop ' + n),
+            whenIdle: async () => {
+              if (issuance == null) return;
+              await issuance;
+              events.push('idle ' + n);
+            }
+          },
+          close: async () => { events.push('close ' + n); }
+        };
+      }
+    });
+    const set = async (key, value) => {
+      await db.setPlatformKv(pc.ROW_PREFIX + key, row(key, value));
+      await pc.loadScope(config, db, 'core-pcs');
+    };
+    const starts = () => events.filter((e) => e.startsWith('start')).length;
+    try {
+      await set('letsEncrypt.enabled', true);
+      // Two applies fired together: one start.
+      await Promise.all([sw.apply(), sw.apply()]);
+      assert.equal(starts(), 1);
+
+      // A rebuild while an issuance runs: the listener is released after it ends, then the new one starts.
+      let release;
+      issuance = new Promise((resolve) => { release = resolve; });
+      await set('letsEncrypt.renewBeforeDays', 20);
+      const rebuilt = sw.apply();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.deepEqual(events.filter((e) => /^(stop|idle|close|start)/.test(e)), ['start 1', 'stop 1'], 'waiting for the issuance');
+      release();
+      await rebuilt;
+      issuance = null;
+      assert.deepEqual(events.filter((e) => /^(stop|idle|close|start)/.test(e)), ['start 1', 'stop 1', 'idle 1', 'close 1', 'start 2']);
+
+      // A start that throws, then one that answers null: logged, the chain goes on; no retry at a load without a change.
+      failNext = 'throw';
+      await set('letsEncrypt.renewBeforeDays', 21);
+      await sw.apply();
+      assert.equal(sw.current(), null);
+      assert.ok(events.some((e) => /starting the certificate orchestrator failed: boom/.test(e)));
+      assert.ok(events.some((e) => /not running: a change of the Let's Encrypt settings or a restart of the service tries again/.test(e)));
+      await pc.loadScope(config, db, 'core-pcs');
+      await sw.apply();
+      assert.equal(starts(), 2, 'not retried without a change');
+      failNext = 'null';
+      await set('letsEncrypt.renewBeforeDays', 22);
+      await sw.apply();
+      assert.equal(sw.current(), null);
+      await set('letsEncrypt.renewBeforeDays', 23);
+      await sw.apply();
+      assert.equal(starts(), 3, 'retried at the next change');
+      assert.ok(sw.current() != null);
+
+      // Stopped: the listener released, and a later apply (a load landing during the shutdown) starts nothing.
+      await sw.stop();
+      assert.ok(events.includes('close 3'));
+      await set('letsEncrypt.renewBeforeDays', 24);
+      await sw.apply();
+      assert.equal(starts(), 3);
+      assert.equal(sw.current(), null);
+    } finally {
+      await sw.stop();
+    }
+  });
+
+  it('[PCS10] the master\'s wiring: its reload hooks run after each load; the start binds the http-01 listener and the switch releases it when the row turns certificates off, and after the stop nothing starts', async () => {
     const { startMasterPlatformConfig } = require('business/src/platformConfig/master.ts');
     const { stopPlatformConfigPolling } = require('business/src/platformConfig/boot.ts');
+    const { createMasterAcmeStart, wireMasterAcme } = require('business/src/acme/masterAcme.ts');
     const db = memoryKv();
-    const config = fakeConfig(files());
+    const local = files({ letsEncrypt: { atRestKey: AT_REST_KEY }, dnsLess: { isActive: true, publicUrl: 'https://core.example.com/' } });
+    const config = fakeConfig(local);
     const master = await startMasterPlatformConfig({ config, db, logger: { info: () => {}, warn: () => {} } });
     let calls = 0;
-    const off = master.onLoad(() => { calls++; });
+    const offCount = master.onLoad(() => { calls++; });
+    const built = [];
+    const lines = [];
+    const start = createMasterAcmeStart({
+      config,
+      log: (m) => lines.push(m),
+      platformDB: async () => ({ fake: 'platformDB' }),
+      http01Port: 0,
+      http01Host: '127.0.0.1',
+      ensurePlaceholder: () => ({}),
+      build: (opts) => {
+        const orchestrator = { started: false, stopped: false, opts, start () { this.started = true; }, stop () { this.stopped = true; }, async whenIdle () {} };
+        built.push(orchestrator);
+        return orchestrator;
+      }
+    });
+    const wired = await wireMasterAcme({ config, start, log: (m) => lines.push(m), onLoad: master.onLoad });
     try {
       await master.reload();
       assert.equal(calls, 1, 'after a reload relayed from a worker');
       await pc.loadScope(config, db, 'core-pcs');
       assert.equal(calls, 2, 'after a check');
-      off();
+      assert.equal(built.length, 0, 'off in the files');
+
+      await db.setPlatformKv(pc.ROW_PREFIX + 'letsEncrypt.enabled', row('letsEncrypt.enabled', true));
       await master.reload();
-      assert.equal(calls, 2, 'removed');
+      await wired.acmeSwitch.apply();
+      assert.equal(built.length, 1, 'started by the hook after the reload');
+      const running = built[0];
+      assert.ok(running.started);
+      assert.deepEqual(running.opts.platformDB, { fake: 'platformDB' });
+      assert.ok(Buffer.isBuffer(running.opts.atRestKey) && running.opts.atRestKey.length === 32);
+      assert.equal(wired.acmeSwitch.current(), running);
+      // The http-01 listener the start bound answers the challenges.
+      const addr = lines.find((l) => /http-01 challenge server listening/.test(l));
+      assert.ok(addr, lines.join('\n'));
+      const { Http01ChallengeStore } = require('business/src/acme/Http01ChallengeStore.ts');
+      assert.ok(running.opts.http01Store instanceof Http01ChallengeStore);
+      running.opts.http01Store.set('tok', 'tok.ka');
+      const port = Number(addr.match(/:(\d+)$/)[1]);
+      assert.ok(port > 0);
+      const body = await httpGet(port, '/.well-known/acme-challenge/tok');
+      assert.equal(body, 'tok.ka');
+
+      await db.deletePlatformKv(pc.ROW_PREFIX + 'letsEncrypt.enabled');
+      await master.reload();
+      await wired.acmeSwitch.apply();
+      assert.ok(running.stopped, 'stopped by the removal of the row');
+      assert.equal(wired.acmeSwitch.current(), null);
+      await assert.rejects(httpGet(port, '/.well-known/acme-challenge/tok'), /ECONNREFUSED/, 'the listener is released');
+
+      // After the master's stop: the hook is removed and an apply starts nothing.
+      await db.setPlatformKv(pc.ROW_PREFIX + 'letsEncrypt.enabled', row('letsEncrypt.enabled', true));
+      await wired.stop();
+      await master.reload();
+      await wired.acmeSwitch.apply();
+      assert.equal(built.length, 1);
     } finally {
-      off();
+      offCount();
+      await wired.stop();
       master.stop();
       stopPlatformConfigPolling();
     }
+    // bin/master.js runs its orchestrator through this wiring (and only there).
     const text = fs.readFileSync(path.join(ROOT, 'bin/master.js'), 'utf8');
-    const loadAt = text.indexOf('.startMasterPlatformConfig(');
-    const switchAt = text.indexOf('createAcmeSwitch(');
-    assert.ok(loadAt > 0 && switchAt > loadAt, 'the switch is built after the master loads the platform configuration');
-    assert.match(text.slice(switchAt), /await acmeSwitch\.apply\(\);\s*\n[\s\S]{0,200}masterPlatformConfig\.onLoad\(\(\) => acmeSwitch\.apply\(\)\)/, 'started through the switch and applied again at each load');
-    assert.equal(text.match(/buildAcmeOrchestrator\(/g).length, 1, 'one place builds the orchestrator');
-    assert.ok(text.indexOf('buildAcmeOrchestrator(') > text.indexOf('async function startAcme ()') && text.indexOf('buildAcmeOrchestrator(') < switchAt, 'inside the start the switch calls');
-    assert.match(text, /acmeSwitch\.current\(\)/, 'force-renew asks the running one');
+    assert.ok(text.indexOf('wireMasterAcme(') > text.indexOf('.startMasterPlatformConfig('), 'wired after the master loads the platform configuration');
+    assert.match(text, /wireMasterAcme\(\{[^}]*onLoad: masterPlatformConfig\.onLoad/);
+    assert.match(text, /await masterAcme\.stop\(\)/, 'stopped at shutdown');
+    assert.equal((text.match(/buildAcmeOrchestrator\(/g) || []).length, 0, 'no other place builds an orchestrator');
   });
 
   it('[PCS7] OAuth: the lifetimes, the graces, the developer space and each metadata documents leaf, as the readers give them', async () => {
@@ -477,6 +662,17 @@ describe('[PCS] services settings in the platform store', function () {
     assert.deepEqual([limits.mint, limits.ask, limits.chat], [{ burst: 20, perMinute: 10 }, { burst: 40, perMinute: 30 }, { burst: 6, perMinute: 5 }]);
     // Read when the API methods are registered (a restart of the workers).
     assert.deepEqual(memberAccessOptionsFromConfig(config), { defaultTtl: 7200, minTtl: 120, maxTtl: 86400, allowNameOnly: false });
+    // The shortest lifetime may not exceed the longest (the reader would raise the longest to it): refused at write and at load.
+    {
+      const lowered = fakeConfig(files({ cmc: { memberAccess: { maxTtl: 3600 } } }));
+      assert.match((await pc.crossCheckProblems(lowered, 'cmc.memberAccess.minTtl', 7200)).join(), /minTtl \(7200\) exceeds cmc\.memberAccess\.maxTtl \(3600\)/);
+      assert.deepEqual(await pc.crossCheckProblems(lowered, 'cmc.memberAccess.minTtl', 3600), []);
+      assert.match((await pc.crossCheckProblems(fakeConfig(files({ cmc: { memberAccess: { minTtl: 7200 } } })), 'cmc.memberAccess.maxTtl', 3600)).join(), /exceeds/);
+      const both = await load(files(), { 'cmc.memberAccess.maxTtl': 3600, 'cmc.memberAccess.minTtl': 7200 });
+      assert.deepEqual(both.keys, ['cmc.memberAccess.maxTtl'], 'the row that would widen it is not applied');
+      assert.match(both.notApplied.get('cmc.memberAccess.minTtl').detail, /exceeds/);
+      assert.deepEqual(memberAccessOptionsFromConfig(both.config).maxTtl, 3600);
+    }
     // A pinned peer the cmc check refuses (http without cluster.allowInsecurePeerUrl) is refused at write.
     const http = [{ host: 'health.example.org', api: 'http://api.example.org/pryv/{username}/' }];
     assert.ok((await pc.crossCheckProblems(fakeConfig(files()), 'cmc.trustedPeers', http)).length > 0);

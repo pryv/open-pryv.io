@@ -631,20 +631,35 @@ const MAIL_KEYS: Record<string, KeyDef> = {
  * account contact, when to renew and whether the staging CA is used. The
  * master builds its certificate orchestrator from them and builds it again
  * when one changes (`acme/acmeSwitch.ts`, on each load of the scope): a
- * change applies at once on every core (each at its next check). The other
- * readers (the `certs` capability, the CAA guard of the DNS records, the
- * generated SOA) read at use.
+ * change applies on every core at its next check. The other readers (the
+ * `certs` capability, the CAA guard of the DNS records, the generated SOA)
+ * read at use.
+ *
+ * The CA account is kept per ACME directory (staging and production each
+ * have their own): flipping `staging` uses, or creates, the account of the
+ * other directory. A change of `email` updates the contact of the account at
+ * the CA when the orchestrator is rebuilt on the core that renews
+ * (`letsEncrypt.certRenewer: true`). Nothing is issued unless one core's
+ * files set `certRenewer: true`; the other cores only write to disk the
+ * certificate it stores.
  *
  * Left in the files: `atRestKey` (secret), `certRenewer`, `tlsDir`,
  * `onRotateScript`, `directoryUrl` (per core).
  *
  * `enabled` and `staging` (a staging certificate is not trusted by browsers)
- * are owner-only with a recent second factor; `enabled: true` does not apply
- * on a core whose files hold no usable `letsEncrypt.atRestKey`.
+ * are owner-only with a recent second factor. The files are a floor for
+ * `enabled`: `true` does not apply on a core whose files hold no usable
+ * `letsEncrypt.atRestKey`, and `false` does not apply on a core whose files
+ * say `true` (that core keeps its certificates renewed).
  */
-function atRestKeyCheck (config: LocalReader, value: unknown): string | null {
-  if (value !== true) return null;
+function enabledCheck (config: LocalReader, value: unknown): string | null {
   const read = typeof config.getLocal === 'function' ? config.getLocal.bind(config) : config.get.bind(config);
+  if (value === false) {
+    return read('letsEncrypt:enabled') === true
+      ? 'letsEncrypt.enabled is true in the files of this core: a row may turn certificates on, not off, where the files turn them on (this core keeps renewing them)'
+      : null;
+  }
+  if (value !== true) return null;
   const key = read('letsEncrypt:atRestKey');
   if (typeof key !== 'string' || key === '' || key === 'REPLACE ME' || Buffer.from(key, 'base64').length !== 32) {
     return 'letsEncrypt.atRestKey (base64 of 32 bytes) is not set in the files of this core: certificates cannot be stored here';
@@ -655,10 +670,10 @@ function atRestKeyCheck (config: LocalReader, value: unknown): string | null {
 const CERTS = (schema: Record<string, unknown>, extra: Partial<KeyDef> = {}): KeyDef =>
   ({ schema, appliesAt: 'live', sensitive: false, stepUp: true, capability: 'config', ...extra });
 const LETS_ENCRYPT_KEYS: Record<string, KeyDef> = {
-  'letsEncrypt.enabled': CERTS(BOOL, { ownerOnly: true, localCheck: atRestKeyCheck }),
+  'letsEncrypt.enabled': CERTS(BOOL, { ownerOnly: true, localCheck: enabledCheck }),
   'letsEncrypt.email': CERTS({ type: 'string', maxLength: 254, pattern: '^[^\\s' + CONTROL + '<>"@]+@[^\\s' + CONTROL + '<>"@]+$' }),
-  // Let's Encrypt certificates last 90 days.
-  'letsEncrypt.renewBeforeDays': CERTS(INT(1, 60)),
+  // Let's Encrypt certificates last 90 days; a week at least leaves time for failed attempts (the files may set less).
+  'letsEncrypt.renewBeforeDays': CERTS(INT(7, 60)),
   'letsEncrypt.staging': CERTS(BOOL, { ownerOnly: true })
 };
 
@@ -760,7 +775,9 @@ const OAUTH_REMAINDER_KEYS: Record<string, KeyDef> = {
  * identity is trusted and which platforms are reached). The budgets of a
  * group's member accesses, read at each call. The member accesses' lifetimes
  * and name-only fallback, read when the API methods are registered (after a
- * restart of the workers).
+ * restart of the workers); `minTtl`, `maxTtl` and `allowNameOnly` with a
+ * recent second factor, and `minTtl` may not exceed `maxTtl` (checked at a
+ * write and at each load).
  *
  * Left in the files: `allowedPrivateHosts` (opens a core's private network,
  * as for webhooks), `retryLoop.*` (the retry loop's process scheduling),
@@ -770,6 +787,18 @@ const OAUTH_REMAINDER_KEYS: Record<string, KeyDef> = {
 async function cmcProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
   const { describeCmcConfig } = await import('../outbound/peerFetch.ts');
   return describeCmcConfig(config.get('cmc'), config.get('cluster:allowInsecurePeerUrl') === true).problems.map((p) => p.message);
+}
+
+/**
+ * The member access lifetimes: the shortest may not exceed the longest (the
+ * reader would raise the longest to it, `handleMemberAccess.ts`).
+ */
+async function memberAccessTtlProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  const min = config.get('cmc:memberAccess:minTtl');
+  const max = config.get('cmc:memberAccess:maxTtl');
+  return typeof min === 'number' && typeof max === 'number' && min > max
+    ? [`cmc.memberAccess.minTtl (${min}) exceeds cmc.memberAccess.maxTtl (${max}): the longest lifetime of a member access would be raised to it`]
+    : [];
 }
 
 const CMC = (schema: Record<string, unknown>, extra: Partial<KeyDef> = {}): KeyDef =>
@@ -797,9 +826,10 @@ const CMC_KEYS: Record<string, KeyDef> = {
   'cmc.memberAccess.chatRatePerMinute': CMC(INT(1, 100000)),
   'cmc.memberAccess.chatBurst': CMC(INT(1, 100000)),
   'cmc.memberAccess.defaultTtl': CMC(INT(60, 30 * DAY_MS / 1000), { appliesAt: 'restart' }),
-  'cmc.memberAccess.minTtl': CMC(INT(1, DAY_MS / 1000), { appliesAt: 'restart' }),
+  // The reader raises the longest lifetime to the shortest: a shortest above the longest would widen it.
+  'cmc.memberAccess.minTtl': CMC(INT(1, DAY_MS / 1000), { appliesAt: 'restart', stepUp: true, crossCheck: memberAccessTtlProblems }),
   // How long a member access on a patient's account may live.
-  'cmc.memberAccess.maxTtl': CMC(INT(60, 30 * DAY_MS / 1000), { appliesAt: 'restart', stepUp: true }),
+  'cmc.memberAccess.maxTtl': CMC(INT(60, 30 * DAY_MS / 1000), { appliesAt: 'restart', stepUp: true, crossCheck: memberAccessTtlProblems }),
   // A member access that names the member only (weaker attribution).
   'cmc.memberAccess.allowNameOnly': CMC(BOOL, { appliesAt: 'restart', stepUp: true })
 };
@@ -904,17 +934,17 @@ export function isValidKeyName (key: unknown): key is string {
 
 const SECRET = 'secret: stays in the configuration files (no credential in the platform store)';
 const SERVICE_OTHERS = 'not scheduled: the other service.* values (derived at boot, per core, or not editable yet)';
-const BATCH_2 = 'later batch 2 (account policy): needs a per-core floor rule first';
+const ACCOUNT_POLICY = 'not in the store yet: the account policy needs a per-core floor rule first';
 const LEAF_KEYS = 'held by its leaf keys in the schema (an object row would merge with the local value); its other leaves stay in the files';
-const BATCH_4 = 'later batch 4 (dns): decided with its batch';
-const BATCH_5 = 'later batch 5 (custom.systemStreams): own decision';
-const HOSTINGS = 'later: hostings, once the role scopes computed on it are released';
-const UNSCHEDULED = 'not scheduled: no batch decided yet';
+const DNS_SETTINGS = 'not in the store yet: the DNS settings are decided with the DNS records';
+const SYSTEM_STREAMS = 'not in the store yet: custom system streams need their own decision';
+const HOSTINGS = 'not in the store yet: hostings, once the role scopes computed on it are released';
+const NOT_DECIDED = 'not in the store yet: not decided';
 const YAML_MAIL_TRANSPORT = 'YAML-only by decision: selects or tunes the mail transport, whose address and credentials are set per core';
-const MAIL_LANGUAGE = 'not in the store: captured by the mail component at the first send of each worker and read by the master\'s boot check (later)';
+const MAIL_LANGUAGE = 'not in the store: captured by the mail component at the first send of each worker and read by the master\'s boot check (not yet)';
 const YAML_ISSUER = 'YAML-only by decision: the OAuth issuer; a change ends refresh chains and the discovery document keeps the value read when the routes mount';
 const REVOCATION_HORIZON = 'not in the store: also how long client and key revocations are kept (lowering it could make a revoked client work again); needs a lengthen-only rule first';
-const READ_ONCE_ELSEWHERE = 'not in the store: read at each request by the API workers but once by the HFS worker and the socket server (later)';
+const READ_ONCE_ELSEWHERE = 'not in the store: read at each request by the API workers but once by the HFS worker and the socket server (not yet)';
 const BEFORE_STORE_ROUTES = 'not in the store: read when the OAuth routes mount, before the platform store answers';
 const NOT_READ = 'not in the store: no longer read (a boot warning only)';
 const ADVERTISED = 'not in the store: advertised in the discovery document only, no check of the grants a core serves';
@@ -935,7 +965,7 @@ const YAML_MOUNT = 'YAML-only by decision: mounts the managed store at boot, on 
 const YAML_EVIDENCE = 'YAML-only by decision: governs the record of the administrators\' own acts or the proof of erasures; a row written by an administration session could weaken it on every core';
 const YAML_PRIVATE_NETWORK = 'YAML-only by decision: opens a core\'s private network (instance metadata included) to the calls the core makes; each core\'s network differs, and a row written by an administration session would open it on every core';
 const YAML_REHASH = 'YAML-only by decision: changes how every stored checksum is computed (needs a migration), set on every core alike';
-const BEFORE_STORE = 'not in the store: read when the storages start, before the platform store answers (needs the boot cache, later)';
+const BEFORE_STORE = 'not in the store: read when the storages start, before the platform store answers (needs the boot cache, not yet)';
 const LIST_ITEMS = 'held by the list key in the schema: its items are written with it, never one by one';
 
 const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
@@ -949,7 +979,7 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [SECRET, ['storages.engines.rqlite.auth.password']],
   [YAML_STORE_ACCESS, ['storages.engines.rqlite.auth.username']],
   [SERVICE_OTHERS, ['service.**']],
-  [BATCH_2, [
+  [ACCOUNT_POLICY, [
     'auth.passwordComplexityMinCharCategories', 'auth.passwordComplexityMinLength', 'auth.passwordAgeMaxDays',
     'auth.passwordAgeMinDays', 'auth.passwordPreventReuseHistoryLength', 'auth.passwordAttempts.**',
     'auth.sessionMaxAge', 'services.mfa.mode'
@@ -977,8 +1007,8 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
     'cmc.retryLoop.enabled', 'cmc.retryLoop.startScheduler', 'cmc.retryLoop.intervalMs', 'cmc.retryLoop.perUserLimit',
     'cmc.memberAccess.maxInFlightPerMembership', 'cmc.memberAccess.sweepIntervalMs'
   ]],
-  [BATCH_4, ['dns.domain', 'dns.staticEntries.**']],
-  [BATCH_5, ['custom.systemStreams.**']],
+  [DNS_SETTINGS, ['dns.domain', 'dns.staticEntries.**']],
+  [SYSTEM_STREAMS, ['custom.systemStreams.**']],
   [HOSTINGS, ['hostings.**']],
   [YAML_TOPOLOGY, ['dnsLess.**']],
   [YAML_PII, ['platform.piiMode', 'platform.piiAlgorithm']],
@@ -996,7 +1026,7 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [YAML_SOURCE, ['serviceInfoUrl']],
   [YAML_MOUNT, ['managedStorage.active']],
   [LIST_ITEMS, ['managedStorage.userAccess.permissions.**']],
-  [UNSCHEDULED, [
+  [NOT_DECIDED, [
     'reporting.**',
     'auth.trustedApps', 'auth.passwordResetRequestMaxAge',
     'services.mfa.active', 'services.mfa.defaultMethod', 'services.mfa.methods.totp.active', 'services.mfa.methods.totp.issuer',
