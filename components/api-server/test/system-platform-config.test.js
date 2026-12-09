@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [SYPC] platform-wide configuration held in the platform store, over HTTP:
@@ -24,7 +25,7 @@ const roles = require('business/src/admin/roles.ts');
 const sessions = require('business/src/admin/sessions.ts');
 const platformConfig = require('business/src/platformConfig/index.ts');
 
-/* global initTests, initCore, coreRequest, assert, cuid */
+/* global initTests, initCore, coreRequest, assert */
 
 const MIN = 60 * 1000;
 const TEST_SCHEMA = Object.freeze({
@@ -83,7 +84,7 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
   });
 
   async function roleSession (role, mfaAt) {
-    const userId = 'sypc' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16);
+    const userId = uniqueName('sypc', 20);
     roleUsers.push(userId);
     await roles.grantRole(db, userId, { role, scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() - 1000 });
     return (await sessions.createAdminSession(db, { userId, homeCore: coreId, mfaAt, now: Date.now(), ttlMs: 60 * MIN })).token;
@@ -254,7 +255,7 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
 
   it('[SYPC9] a session whose role gives no configuration permission gets 404 on every route', async () => {
     // Roles other than owner arrive with role management; an unknown role grants nothing.
-    const userId = 'sypcnone' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
+    const userId = uniqueName('sypcnone', 20);
     roleUsers.push(userId);
     await db.setPlatformKv('admin-role/' + userId, JSON.stringify({ grants: [{ role: 'support', scope: 'platform', grantedAt: Date.now() - 1000, grantedBy: 'test', via: 'grant' }], updatedAt: Date.now() - 1000 }));
     const { token } = await sessions.createAdminSession(db, { userId, homeCore: coreId, mfaAt: Date.now(), now: Date.now(), ttlMs: 60 * MIN });
@@ -344,7 +345,7 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     const scopes = require('business/src/admin/scopes.ts');
     const hosting = scopes.hostingOf(config);
     await withInjectedConfig({ hostings: { regions: { 'sypc-eu': { zones: { 'sypc-eu-1': { hostings: { [hosting]: {} } } } } } } }, async () => {
-      const userId = 'sypcreg' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
+      const userId = uniqueName('sypcreg', 19);
       roleUsers.push(userId);
       const now = Date.now() - 1000;
       await roles.grantRole(db, userId, { role: 'operator', scope: 'platform', grantedBy: 'test', via: 'grant', now });

@@ -8,7 +8,7 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const assert = require('node:assert');
-const cuid = require('cuid');
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 const userLocalDirectory = require('../../../test/helpers').userLocalDirectory;
 const { SqliteStorage: Storage } = require('storages/engines/sqlite/src/userSQLite/Storage.ts');
 
@@ -42,7 +42,7 @@ describe('[SQIR] userSQLite streamed reads release their statement iterator', fu
 
   let storage;
   let userDb;
-  const userId = 'sqir-' + cuid().slice(0, 8);
+  const userId = uniqueName('sqir-', 13);
 
   function auditEvent (i) {
     return {
@@ -59,7 +59,7 @@ describe('[SQIR] userSQLite streamed reads release their statement iterator', fu
 
   before(async function () {
     await userLocalDirectory.init();
-    storage = new Storage('audit-sqir-' + cuid().slice(0, 8));
+    storage = new Storage(uniqueName('audit-sqir-', 19));
     await storage.init();
     userDb = await storage.forUser(userId);
     // Many more rows than the reader will take, so the iterator is provably

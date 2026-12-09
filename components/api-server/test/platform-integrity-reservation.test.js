@@ -7,7 +7,8 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-/* global initTests, initCore, coreRequest, assert, config, cuid */
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
+/* global initTests, initCore, coreRequest, assert, config */
 
 /**
  * [PIRV] an admin pre-registration (`POST /system/users/validate`) reserves
@@ -33,7 +34,7 @@ describe('[PIRV] platform integrity: username reservation of a pre-registered ac
     platform._setDependenciesForTests(platformDB, originalHasher);
   });
 
-  const freshName = (prefix) => (prefix + cuid()).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
+  const freshName = (prefix) => uniqueName(prefix, 20);
 
   function validate (username, email) {
     return coreRequest.post('/system/users/validate').set('Authorization', config.get('auth:adminAccessKey'))

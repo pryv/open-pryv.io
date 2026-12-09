@@ -7,8 +7,9 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
-/* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
+/* global initTests, initCore, coreRequest, getNewFixture, assert */
 
 /**
  * [PCLM] Password checks run in a bounded number of per-worker slots. While
@@ -27,7 +28,7 @@ const PASSWORD = 'pclm-password-1';
 const APP_ID = 'pryv-test-no-cors'; // trusted for any origin in test-config
 
 function freshName () {
-  return ('pclm' + cuid()).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
+  return uniqueName('pclm', 20);
 }
 
 async function freshUser () {

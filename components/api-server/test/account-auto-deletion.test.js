@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [ACST] account.getAutoDeletion / account.setAutoDeletion: the holder's
@@ -52,7 +53,7 @@ describe('[ACST] account auto-deletion setting', function () {
   });
 
   async function freshUser (opts = {}) {
-    const username = ('acst' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('acst', 20);
     const attrs = { password: PASSWORD, language: 'en' };
     attrs.email = opts.email === false ? null : username + '@acst.example.com';
     const fu = await getNewFixture().user(username, attrs);

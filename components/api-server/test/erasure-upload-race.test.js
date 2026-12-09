@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [ERUR] a file upload landing while the account is being erased, after the
@@ -54,7 +55,7 @@ describe('[ERUR] a late file upload racing an account erasure', function () {
   async function newAccount () {
     const fx = getNewFixture();
     fixtures.push(fx);
-    const username = ('erur' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('erur', 20);
     const fu = await fx.user(username);
     await fu.stream({ id: 'erur-' + cuid().slice(-10), name: 'ERUR ' + username });
     return { id: fu.attrs.id, username };

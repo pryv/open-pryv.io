@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [ADMR] role management over HTTP: granting a role at a scope (admin key or
@@ -73,7 +74,7 @@ describe('[ADMR] role management', function () {
   });
 
   async function freshUser () {
-    const username = ('admr' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('admr', 20);
     const fu = await getNewFixture().user(username, { password: PASSWORD });
     usedUsers.push(fu.attrs.id);
     const login = await coreRequest.post('/' + username + '/auth/login').send({ username, password: PASSWORD, appId: APP_ID });

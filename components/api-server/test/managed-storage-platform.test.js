@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 /**
@@ -82,7 +83,7 @@ describe('[MGR] [MGC] [MGV] [MGS] [MGI] managed store: platform accesses and the
   async function account (prefix = 'mg') {
     const fixtures = getNewFixture();
     fixtureSets.push(fixtures);
-    const username = (prefix + cuid()).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 22);
+    const username = uniqueName(prefix, 22);
     const personal = cuid();
     const user = await fixtures.user(username);
     await user.access({ token: personal, type: 'personal' });

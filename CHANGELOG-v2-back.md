@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Tests: unique names from the random end of a cuid
+
+- Test usernames, user ids, core ids and store names were built from the START of a cuid
+  (`(prefix + cuid()).slice(0, 20)` and similar). A cuid starts with a timestamp, a per-process
+  counter and a host fingerprint: two names made in the same millisecond by two processes could be
+  equal, and a short head (`cuid().slice(0, 8)`) was the same for every name made within the same
+  minute. A CI run failed on such a collision. `test-helpers` now exports `uniqueName(prefix,
+  maxLength)` (the prefix and the random end of a cuid, length-capped, at least 6 random
+  characters); every test that cut a cuid from its start uses it (api-server, hfs-server, platform
+  conformance, SQLite engine tests).
+
 ### Command-line tools: shared helpers, exports for tests, help texts
 
 - `config/plugins/config-validation.js` exports `checkWebhooks`, `checkIncompleteFields`

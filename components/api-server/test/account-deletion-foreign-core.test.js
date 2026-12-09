@@ -21,6 +21,7 @@ const require = createRequire(import.meta.url);
 /* global initTests, initCore, getNewFixture, assert */
 
 const cuid = require('cuid');
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 const { getUsersRepository } = require('business/src/users/index.ts');
 
 const SLUG = cuid.slug().toLowerCase();
@@ -62,7 +63,7 @@ describe('[DXCR] account deletion of a name routed to another core', function ()
   async function account () {
     const fx = getNewFixture();
     fixtures.push(fx);
-    const username = ('dxcr' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('dxcr', 20);
     const fu = await fx.user(username);
     return { id: fu.attrs.id, username, token: realPlatform.hashFor('username', username) };
   }

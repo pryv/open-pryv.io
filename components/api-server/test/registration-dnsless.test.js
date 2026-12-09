@@ -8,7 +8,7 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const assert = require('node:assert');
-const { listeningAgent } = require('test-helpers');
+const { listeningAgent, uniqueName } = require('test-helpers');
 const charlatan = require('charlatan');
 const { promisify } = require('util');
 const cuid = require('cuid');
@@ -238,7 +238,7 @@ describe('[BMM2] registration: DNS-less', () => {
 
     describe('[RSVN] reserved username shapes', () => {
       it('[RSVN1] an IDNA-reserved label (xn--, ??--) or the shape of a minted alias is refused as a new username', async function () {
-        const suffix = cuid.slug().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 6).padEnd(6, '0');
+        const suffix = uniqueName('', 6);
         for (const username of ['xn--reg' + suffix, 'ab--reg' + suffix, 'r-' + suffix + 'xy']) {
           const registerData = generateRegisterBody();
           registerData.username = username;
@@ -251,7 +251,7 @@ describe('[BMM2] registration: DNS-less', () => {
       });
 
       it('[RSVN2] names that only resemble those shapes are not reserved', async function () {
-        const suffix = cuid.slug().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 6).padEnd(6, '0');
+        const suffix = uniqueName('', 6);
         for (const username of ['xnreg' + suffix, 'abc--reg' + suffix, 'r-' + suffix + 'xyz', 'r-' + suffix]) {
           const checked = await request.get(`/reg/${username}/check_username`);
           assert.strictEqual(checked.status, 200, username + ': ' + JSON.stringify(checked.body));

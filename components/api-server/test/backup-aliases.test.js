@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 /* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
 
 const fs = require('node:fs');
@@ -50,7 +51,7 @@ describe('[BKAL] backup + restore carry the alias index', function () {
   });
 
   function freshName (prefix) {
-    return (prefix + cuid()).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
+    return uniqueName(prefix, 20);
   }
 
   it('[BKAL1] the aliased access and the former username route again after a restore, and the former name stays held', async function () {

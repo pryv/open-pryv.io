@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 /* global initTests, initCore, assert, cuid */
 
 /**
@@ -42,7 +43,7 @@ describe('[RCFD] platform field rows reconcile', function () {
   });
 
   function freshName (prefix) {
-    return (prefix + cuid()).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20);
+    return uniqueName(prefix, 20);
   }
 
   async function account (prefix) {

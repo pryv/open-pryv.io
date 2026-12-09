@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [LGLU] a completed login records activity on the personal access.
@@ -21,7 +22,7 @@ const { getStorageLayer } = require('storage');
 const { getLastActivity } = require('business/src/accesses/accountActivity.ts');
 const { withInjectedConfig } = require('test-helpers');
 
-/* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
+/* global initTests, initCore, coreRequest, getNewFixture, assert */
 
 describe('[LGLU] login records lastUsed', function () {
   this.timeout(20000);
@@ -38,7 +39,7 @@ describe('[LGLU] login records lastUsed', function () {
   });
 
   async function freshUser () {
-    const username = ('lglu' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const username = uniqueName('lglu', 20);
     const fu = await getNewFixture().user(username, { password: PASSWORD });
     return { username, user: { id: fu.attrs.id, username } };
   }

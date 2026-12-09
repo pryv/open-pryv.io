@@ -7,6 +7,7 @@
 
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
+const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /**
  * [PCX] the sign-in pages, allow-lists and portal addresses held in the
@@ -85,7 +86,7 @@ describe('[PCX] sign-in pages, allow-lists and portal addresses in the platform 
   });
 
   async function session (role, mfaAt = Date.now()) {
-    const userId = 'pcx' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16);
+    const userId = uniqueName('pcx', 19);
     roleUsers.push(userId);
     await roles.grantRole(db, userId, { role, scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() - 1000 });
     const { token } = await sessions.createAdminSession(db, { userId, homeCore: coreId, mfaAt, now: Date.now(), ttlMs: 60 * MIN });
