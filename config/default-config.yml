@@ -157,6 +157,13 @@ storages:
                                       # With one specific non-loopback address, point `url` at it as well.
       dataDir: var-pryv/rqlite-data   # rqlite data directory (relative to service-core root)
       binPath: bin-ext/rqlited        # rqlited binary path (Docker: /app/bin-ext/rqlited)
+      bootstrapCluster: false         # multi-core (cluster.discoveryEnabled) only. false = a voting core whose
+                                      # Raft data dir is empty joins the platform's cluster (-join, the other
+                                      # cores listed in lsc.<domain>) and never bootstraps one of its own: it
+                                      # does not start while none of them is reachable.
+                                      # true = it may bootstrap the cluster: set it on the first core of a NEW
+                                      # multi-core platform for its first start only, then remove it. A core
+                                      # holding Raft state (any restart) or a non-voter is not affected.
       external: false                 # false = master spawns and owns the rqlited process.
                                       # true = an rqlited is already running at `url` and master
                                       # only waits for it (multi-core deployments sharing one

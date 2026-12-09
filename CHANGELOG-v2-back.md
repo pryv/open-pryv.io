@@ -269,6 +269,16 @@
   purges the account's files once more after the directory wipe (step `deleteAttachmentsAgain`,
   after `deleteAuditData`). Tests `[PGEF4]`, `[S3ER2]`, `[FSEF2]`, `[ERUR3]` (PostgreSQL: a save
   committed after the whole erasure leaves no row), `[ERUR4]`.
+- rqlite process start (`rqliteProcess.start`): the start mode is decided by `raftStartMode`
+  (pure): `standalone` without DNS discovery; the discovery flags (`-disco-mode dns`, with
+  `-bootstrap-expect 1` for a voter) for a non-voter, a node holding Raft state (`raft.db` in its
+  data dir, rqlite's own test) or a core allowed to bootstrap the cluster
+  (`storages.engines.rqlite.bootstrapCluster`, default false, read from the configuration when the
+  caller does not pass it, so `bin/master.js` is unchanged); otherwise `join`: `lsc.<domain>` is
+  resolved, this core's `core.ip` left out, and rqlited gets `-join <ip>:<raftPort>,...` and no
+  discovery flag, so it exits when the join fails instead of bootstrapping a separate cluster. No
+  other core listed, or the name not resolved: the start is refused before rqlited is spawned,
+  with a message naming the setting. Tests `[RQJN1]` to `[RQJN5]`.
 - Streams: the stored path is dropped on both engines. PostgreSQL: `streams.path`,
   `event_streams.stream_path` and their managed-store twins, with `idx_stream_path`, `idx_es_path`,
   `idx_mstream_path`, `idx_mes_path`, are gone from the schema and dropped from existing databases

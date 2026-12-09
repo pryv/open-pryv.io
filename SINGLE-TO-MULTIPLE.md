@@ -292,6 +292,8 @@ curl -s -XDELETE "http://127.0.0.1:4001/remove" -d '{"id":"core-b"}'
 #   - the platform DB re-replicates from the leader on rejoin; user data is untouched
 ```
 
+A voting core whose Raft data dir is empty (a promoted core, a voter joining with `--bootstrap-as-voter`, a voter whose data dir was cleared) joins the cluster with `-join`, through the other cores' Raft addresses that `lsc.<domain>` lists, and never bootstraps a cluster of its own: when none of them can be reached, rqlited exits after its join attempts and the core does not start (the message says so). Start it once the cluster is reachable through `lsc.<domain>`. Only the first start of a **new** multi-core platform's first core, with an empty data dir, may bootstrap the cluster: set `storages.engines.rqlite.bootstrapCluster: true` on that core for that start, and remove it afterwards (a first core whose data dir is cleared later must join the running cluster, not form a second one). A core moved from single-core to multi-core already holds Raft state and needs nothing.
+
 Before promoting a non-voter to voter, confirm it is reachable (`GET /nodes?nonvoters` on the leader) and fully caught up. `node bin/bootstrap.js promote-core <coreId>` does both checks: run `node bin/bootstrap.js applied-index` on the target first (each core's rqlite HTTP API listens on loopback, so the leader cannot read the target's index), then pass the printed value with `--target-applied-index <n>` on the leader. **Do not promote into a two-voter configuration** — that re-creates the 2-of-2 trap.
 
 ### Health checks can strand an unreachable voter

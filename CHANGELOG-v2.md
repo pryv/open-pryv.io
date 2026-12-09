@@ -32,6 +32,14 @@ Each point is detailed in its section below.
   core whose `user-index.db` lists a user id under two usernames (possible only through an
   earlier restore or tool) refuses to start, naming each such id and its usernames: keep one
   username per id (the others can be added back as aliases), then start again.
+- **Multi-core with rqlite (`cluster.discoveryEnabled`):** a voting core whose Raft data dir is
+  empty now joins the platform's cluster (`-join`, through the other cores that `lsc.<domain>` lists)
+  and never bootstraps a cluster of its own: it does not start while none of them is reachable,
+  and says so. Running cores, non-voters and cores holding Raft state (every restart) are not
+  affected. Only for the first start of a NEW multi-core platform's first core, set
+  `storages.engines.rqlite.bootstrapCluster: true` on that core, then remove it (see
+  SINGLE-TO-MULTIPLE.md, "Changing a core's role"). Before, such a core bootstrapped a separate
+  one-node cluster whenever the platform's cluster was unreachable at that moment.
 - **PostgreSQL base storage:** a migration drops two unused stream path columns (`streams.path`,
   `event_streams.stream_path`, and their managed-store twins). The master runs it at start; with
   `migrations.autoRunOnStart: false`, run `node bin/migrate.js up` before starting this release (it
