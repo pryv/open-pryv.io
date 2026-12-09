@@ -64,7 +64,7 @@ class HttpServer extends EventEmitter {
    * @returns {Promise<void>}
    */
   async listen (port) {
-    // express's app.listen() returns the http.Server SYNCHRONOUSLY — it
+    // express's app.listen() returns the http.Server SYNCHRONOUSLY; it
     // may not be actively listening yet. Wait for the 'listening' event
     // (or surface 'error' like EADDRINUSE immediately) so callers can
     // POST to the URL right after listen() resolves.
@@ -85,7 +85,7 @@ class HttpServer extends EventEmitter {
   }
 
   /**
-   * @returns {string[]}
+   * @returns {object[]} the `meta` objects of the received bodies
    */
   getMetas () {
     return this.metas;

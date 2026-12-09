@@ -12,8 +12,9 @@ const require = createRequire(import.meta.url);
  * [PLATCFG] the platform-wide configuration rows (business/src/platformConfig)
  * on a real platform engine: schema checks, compare-and-set writes and the
  * revision under concurrency, the scope load (invalid rows skipped), local
- * overrides, cores behind, the explicit seed and the periodic check. Run by
- * each engine's PlatformDB conformance suite.
+ * overrides, cores behind, the explicit seed, the periodic check, the change
+ * history and the revisions a restart must reach. Run by each engine's
+ * PlatformDB conformance suite.
  * @param {Function} getDB - async function returning an initialized PlatformDB instance
  */
 export default function platformConfigConformance (getDB) {

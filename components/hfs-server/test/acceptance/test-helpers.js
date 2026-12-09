@@ -13,7 +13,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const path = require('path');
 
 // Pre-seed per-worker env vars BEFORE boiler.init below. Mirrors the
-// block in `test-helpers/src/helpers-base.ts` — hfs-server tests
+// block in `test-helpers/src/helpers-base.ts`: hfs-server tests
 // bypass that file (they call boiler.init directly) so the mirror
 // needs to be replicated here. Same gates: parallel-only,
 // worker-only.
@@ -60,7 +60,8 @@ async function produceSeriesConnection () {
 export { produceSeriesConnection };
 /**
  * Extract deltaTime in seconds from a connection.query() time field.
- * InfluxDB returns INanoDate; PG returns delta_time * 1000.
+ * InfluxDB returns an INanoDate; PostgreSQL and SQLite return milliseconds
+ * (the stored nanosecond `delta_time` / 1e6).
  * @param {any} time
  * @returns {number}
  */
