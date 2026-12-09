@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 
 // A bearer secret: from node:crypto, not an id library.
 const { secureToken } = require('../../../interfaces/_shared/secureToken.ts');
-const { matchableCriteria, importedSessionExpiry } = require('../../../interfaces/baseStorage/Sessions.ts');
+const { matchableCriteria, criteriaProblem, importedSessionExpiry } = require('../../../interfaces/baseStorage/Sessions.ts');
 type SessionPgRow = { id?: string; data?: SessionData; expires?: Date | string; id_enc?: string | null; [k: string]: unknown };
 type PgQueryResult = { rows: SessionPgRow[]; rowCount?: number };
 type PgDbLike = { query: (sql: string, params?: unknown[]) => Promise<PgQueryResult> };
@@ -74,7 +74,10 @@ class SessionsPG {
   getMatching (data: Record<string, unknown>, callback: (err: Error | null, id?: string | null) => void): void {
     // No criteria, or an `undefined` or `null` one, match no session: JSON
     // drops `undefined` values, `@> '{}'` would match every account's, and
-    // `@> '{"k":null}'` would match where SQLite does not.
+    // `@> '{"k":null}'` would match where SQLite does not. A criterion that is
+    // not a string or a number is an error, as on SQLite.
+    const problem = criteriaProblem(data);
+    if (problem != null) return callback(new Error(problem));
     if (!matchableCriteria(data)) return callback(null, null);
     this.db.query('SELECT id, id_enc, expires FROM sessions WHERE data @> $1 ORDER BY expires DESC, id LIMIT 1', [JSON.stringify(data)])
       .then((res: PgQueryResult) => {

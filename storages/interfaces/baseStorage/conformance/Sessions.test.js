@@ -135,6 +135,22 @@ export default function conformanceTests (getSessions, cleanupFn) {
       });
     });
 
+    it('[SEGM4] getMatching() refuses a boolean, object or array criterion and a key that is not plain with an error; a number criterion matches', async () => {
+      const getMatching = (data) => new Promise((resolve, reject) => sessions.getMatching(data, (err, id) => err ? reject(err) : resolve(id)));
+      const ownId = await new Promise((resolve, reject) => sessions.generate({ username: 'match-scalar', flag: true, n: 5 }, null, (err, id) => err ? reject(err) : resolve(id)));
+      try {
+        for (const value of [true, false, { a: 1 }, ['x']]) {
+          await assert.rejects(getMatching({ username: 'match-scalar', flag: value }), /must be a string or a finite number/, JSON.stringify(value));
+        }
+        await assert.rejects(getMatching({ username: 'match-scalar', 'a.b': 'x' }), /not a plain key/);
+        await assert.rejects(getMatching({ "x') OR 1=1 --": 'x' }), /not a plain key/);
+        assert.strictEqual(await getMatching({ username: 'match-scalar', n: 5 }), ownId);
+        assert.strictEqual(await getMatching({ username: 'match-scalar', n: 6 }), null);
+      } finally {
+        await new Promise((resolve) => sessions.destroy(ownId, resolve));
+      }
+    });
+
     it('[SE08] destroy() must remove the session', (done) => {
       sessions.destroy(sessionId, (err) => {
         if (err) return done(err);

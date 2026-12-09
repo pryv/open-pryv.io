@@ -25,7 +25,9 @@ export interface Sessions {
   get (id: string, callback: Callback<SessionData | null>): void;
   /** Id of the live session whose data holds every criterion, or null. No
    *  criteria, or a criterion valued `undefined` or `null`, match no session
-   *  (see {@link matchableCriteria}). */
+   *  (see {@link matchableCriteria}); a criterion that is not a string or a
+   *  finite number, or a key that is not plain, is an error (see
+   *  {@link criteriaProblem}). */
   getMatching (data: SessionData, callback: Callback<string | null>): void;
   generate (data: SessionData, options: Record<string, unknown> | null, callback: Callback<string>): void;
   // touch/destroy/clearAll/expireNow/remove payloads are engine-specific
@@ -56,6 +58,25 @@ function matchableCriteria (data: Record<string, unknown> | null | undefined): b
   if (data == null) return false;
   const keys = Object.keys(data);
   return keys.length > 0 && keys.every((k) => data[k] != null);
+}
+
+/**
+ * Why `getMatching` criteria are refused (an error to the caller), or null.
+ * One rule on both engines: a criterion is a string or a finite number under
+ * a plain key (letters, digits, `_`). A boolean, an object or an array is
+ * refused: PostgreSQL containment would match it, SQLite's comparison
+ * cannot bind it. (`undefined` and `null` are not refused: they match no
+ * session, see {@link matchableCriteria}.)
+ */
+function criteriaProblem (data: Record<string, unknown> | null | undefined): string | null {
+  if (data == null) return null;
+  for (const [key, value] of Object.entries(data)) {
+    if (!/^[A-Za-z0-9_]+$/.test(key)) return `Sessions.getMatching: criterion key ${JSON.stringify(key)} is not a plain key (letters, digits, _)`;
+    if (value == null || typeof value === 'string') continue;
+    if (typeof value === 'number' && Number.isFinite(value)) continue;
+    return `Sessions.getMatching: criterion ${JSON.stringify(key)} must be a string or a finite number, not ${Array.isArray(value) ? 'an array' : typeof value}`;
+  }
+  return null;
 }
 
 /**
@@ -97,4 +118,4 @@ function validateSessions (instance: unknown): Sessions {
   return inst as unknown as Sessions;
 }
 
-export { validateSessions, matchableCriteria, importedSessionExpiry, REQUIRED_METHODS };
+export { validateSessions, matchableCriteria, criteriaProblem, importedSessionExpiry, REQUIRED_METHODS };

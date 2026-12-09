@@ -269,6 +269,12 @@
   purges the account's files once more after the directory wipe (step `deleteAttachmentsAgain`,
   after `deleteAuditData`). Tests `[PGEF4]`, `[S3ER2]`, `[FSEF2]`, `[ERUR3]` (PostgreSQL: a save
   committed after the whole erasure leaves no row), `[ERUR4]`.
+- Sessions `getMatching`: one rule for the criteria on both engines (`criteriaProblem`,
+  `interfaces/baseStorage/Sessions.ts`): a string or a finite number under a plain key (letters,
+  digits, `_`); a boolean, object or array criterion, or another key, is an error (PostgreSQL
+  containment matched a boolean or an object, SQLite could not bind them, and SQLite wrote the key
+  into its JSON path). `undefined` and `null` still match no session. No caller passes another
+  kind (login and delegation pass three strings). Conformance `[SEGM4]`.
 - rqlite process start (`rqliteProcess.start`): the start mode is decided by `raftStartMode`
   (pure): `standalone` without DNS discovery; the discovery flags (`-disco-mode dns`, with
   `-bootstrap-expect 1` for a voter) for a non-voter, a node holding Raft state (`raft.db` in its

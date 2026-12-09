@@ -16,7 +16,7 @@ const require = createRequire(import.meta.url);
 
 // A bearer secret: from node:crypto, not an id library.
 const { secureToken } = require('../../../interfaces/_shared/secureToken.ts');
-const { matchableCriteria, importedSessionExpiry } = require('../../../interfaces/baseStorage/Sessions.ts');
+const { matchableCriteria, criteriaProblem, importedSessionExpiry } = require('../../../interfaces/baseStorage/Sessions.ts');
 
 const concurrentSafeWrite = require('./concurrentSafeWrite.ts');
 // `sessions` table row (queries select subsets of these columns)
@@ -81,7 +81,11 @@ class SessionsSQLite {
 
   getMatching (data: Record<string, unknown>, callback: (err: Error | null, id?: string | null) => void): void {
     try {
-      // No criteria, or an `undefined` or `null` one, match no session (as on PostgreSQL).
+      // No criteria, or an `undefined` or `null` one, match no session (as on
+      // PostgreSQL); a criterion that is not a string or a number, or a key
+      // that is not plain (it is written into the JSON path), is an error.
+      const problem = criteriaProblem(data);
+      if (problem != null) return callback(new Error(problem));
       if (!matchableCriteria(data)) return callback(null, null);
       const keys = Object.keys(data);
       const where = keys.map((k) => `json_extract(data, '$.${k}') = ?`).join(' AND ');
