@@ -132,6 +132,10 @@ Each point is detailed in its section below (inter-worker messages and config or
   it works; a block whose top-level key the file already holds says to merge it (a repeated
   key stops the core at boot); the `core:` example is shown in dnsLess only. Tests
   `[INWR2]` to `[INWR5]`.
+- Install wizard configuration appendix: lists `storages.engines.rqlite.bootstrapCluster`
+  with its default and meaning, and says that a core set up by the wizard needs none (it
+  runs without `cluster.discoveryEnabled` and bootstraps its own one-node cluster, which the
+  cores added later join). Test `[INWR9]`.
 - `bin/backup.js`: an unknown option exits 1 with the usage on stderr, nothing done (it
   exited 0, so a mistyped option in a cron job read as a successful backup). The usage
   describes exit 0 and 3 as the tool decides them. Tests `[BKUA1]`, `[RSCL1]` to `[RSCL5]`.

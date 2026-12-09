@@ -1105,6 +1105,40 @@ describe('[INWR] bin/init.js secrets output, appendix and published ports', func
     assert.match(out, new RegExp(`${httpPort}/tcp`), out);
     assert.doesNotMatch(out, port80, out);
   });
+
+  it('[INWR9] the appendix lists storages.engines.rqlite.bootstrapCluster as default-config.yml does; the wizard writes none, its cores bootstrap their own cluster', () => {
+    const defaults = yaml.load(fs.readFileSync(path.join(REPO_ROOT, 'config/default-config.yml'), 'utf8'));
+    assert.strictEqual(defaults.storages.engines.rqlite.bootstrapCluster, false);
+    const { raftStartMode } = createRequire(import.meta.url)(path.join(REPO_ROOT, 'storages/engines/rqlite/src/rqliteProcess.ts'));
+    const cases = [['dnsless', ANSWERS], ['new platform', DNS_ACTIVE_ANSWERS + 'cluster.mode: new\n']];
+    for (const [name, answers] of cases) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'init-wizard-'));
+      try {
+        const res = runWizard(dir, [], answers);
+        assert.strictEqual(res.status, 0, name + ': ' + res.output);
+        const text = fs.readFileSync(path.join(dir, 'pryv-config.yml'), 'utf8');
+        const m = /((?:^# # .*\n)+?)# # storages:\n# # {3}engines:\n# # {5}rqlite:\n# # {7}bootstrapCluster: (.*)\n/m.exec(text);
+        assert.ok(m != null, name + ': the bootstrapCluster block is listed');
+        assert.strictEqual(yaml.load(m[2]), defaults.storages.engines.rqlite.bootstrapCluster, name + ': its default');
+        const about = m[1].replace(/^# # /gm, '').replace(/\n/g, ' ');
+        assert.match(about, /multi-core \(cluster\.discoveryEnabled\) only/);
+        assert.match(about, /set it on the first core of a NEW multi-core platform for its first start only, then remove it/);
+        // The written config: no bootstrapCluster, and its rqlite starts without
+        // discovery, so an empty Raft data dir bootstraps a one-node cluster.
+        const config = readConfig(dir);
+        assert.strictEqual(config.storages.engines.rqlite.bootstrapCluster, undefined, name);
+        assert.strictEqual(raftStartMode({
+          dnsDomain: config.dns?.domain ?? null,
+          discoveryEnabled: config.cluster?.discoveryEnabled === true,
+          nonVoter: config.core?.nonVoter === true,
+          hasRaftState: false,
+          bootstrapCluster: config.storages.engines.rqlite.bootstrapCluster === true
+        }), 'standalone', name);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
 });
 
 /** A TCP port free at the time of the call. */

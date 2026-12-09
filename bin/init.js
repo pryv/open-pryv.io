@@ -1564,6 +1564,21 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # cluster:
 # #   discoveryEnabled: false
 
+# # storages.engines.rqlite.bootstrapCluster: multi-core
+# # (cluster.discoveryEnabled) only. false (default) = a voting core whose
+# # Raft data dir is empty joins the platform's cluster (-join, the other
+# # cores listed in lsc.<domain>) and never bootstraps one of its own: it does
+# # not start while none of them is reachable. true = it may bootstrap the
+# # cluster: set it on the first core of a NEW multi-core platform for its
+# # first start only, then remove it. A core holding Raft state (any restart)
+# # or a non-voter is not affected. A core set up by this wizard needs none:
+# # without cluster.discoveryEnabled it bootstraps its own one-node cluster on
+# # its first start, and the cores added later join it (SINGLE-TO-MULTIPLE.md).
+# # storages:
+# #   engines:
+# #     rqlite:
+# #       bootstrapCluster: false
+
 # # cluster.clockSkewSeconds: tolerance (seconds) when checking that the local
 # # clock falls inside a TLS certificate's validity window; a certificate
 # # outside it is not materialized nor hot-swapped. 0 disables. Keep the host
