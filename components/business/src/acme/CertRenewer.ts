@@ -27,9 +27,12 @@ const AcmeClient = require('./AcmeClient.ts');
 
 const AT_REST_PURPOSE = 'pryv-at-rest-tls-v1';
 
+type AccountEntry = { accountKey: string; accountUrl: string; email: string | null };
+/** The stored row: the top-level account of earlier releases, and the account of each directory. */
+type AccountRow = AccountEntry & { directories?: Record<string, AccountEntry> };
 type PlatformDB = {
-  getAcmeAccount (): Promise<{ accountKey: string; accountUrl: string; email: string | null } | null>;
-  setAcmeAccount (acc: { accountKey: string; accountUrl: string; email: string | null }): Promise<unknown>;
+  getAcmeAccount (): Promise<AccountRow | null>;
+  setAcmeAccount (acc: AccountRow): Promise<unknown>;
   getCertificate (hostname: string): Promise<{ certPem: string; chainPem?: string; keyPem: string; issuedAt: number; expiresAt: number } | null>;
   setCertificate (hostname: string, cert: { certPem: string; chainPem?: string; keyPem: string; issuedAt: number; expiresAt: number }): Promise<unknown>;
   listCertificates? (): Promise<unknown[]>;
@@ -44,7 +47,32 @@ type AcmeChallenge = { type: string; token: string; [k: string]: unknown };
 
 /** The rows the ACME account key and a TLS key are bound to (authenticated with their envelope). */
 const ACCOUNT_CONTEXT = 'acme-account';
+const directoryContext = (directoryUrl: string): string => ACCOUNT_CONTEXT + ':' + directoryUrl;
 const certContext = (hostname: string): string => 'tls-cert:' + hostname;
+
+function originOf (url: string): string | null {
+  try { return new URL(url).origin; } catch { return null; }
+}
+
+/**
+ * The ACME directory the top-level account of a row written by an earlier
+ * release (one account for every directory, its directory not recorded) was
+ * created on, judged from the account URL, which a CA serves from the origin
+ * of its directory (Let's Encrypt, Pebble): the directory in use when the
+ * origins match, else the Let's Encrypt directory of that origin. When the
+ * origin says nothing, the account is taken as the production directory's,
+ * unless the staging directory is in use (null: not attributed, the staging
+ * directory gets an account of its own).
+ */
+function legacyAccountDirectory (accountUrl: string, directoryUrl: string): string | null {
+  const account = originOf(accountUrl);
+  if (account != null) {
+    if (account === originOf(directoryUrl)) return directoryUrl;
+    if (account === originOf(AcmeClient.DIRECTORY_PRODUCTION)) return AcmeClient.DIRECTORY_PRODUCTION;
+    if (account === originOf(AcmeClient.DIRECTORY_STAGING)) return AcmeClient.DIRECTORY_STAGING;
+  }
+  return directoryUrl === AcmeClient.DIRECTORY_STAGING ? null : AcmeClient.DIRECTORY_PRODUCTION;
+}
 
 class CertRenewer {
   #platformDB: PlatformDB;
@@ -88,21 +116,58 @@ class CertRenewer {
   }
 
   /**
-   * Retrieve the stored ACME account (decrypted) or null. Not on the
-   * issuance path: ensureAccount() reads PlatformDB itself.
+   * Retrieve the stored ACME account of this renewer's directory (decrypted)
+   * or null. Not on the issuance path: ensureAccount() reads PlatformDB itself.
    */
   async getAccount () {
-    const stored = await this.#platformDB.getAcmeAccount();
-    if (!stored) return null;
-    return this.#decryptAccount(stored);
+    const row = await this.#platformDB.getAcmeAccount();
+    const found = row ? this.#accountOf(row) : null;
+    return found ? this.#decryptAccount(found.entry, found.context) : null;
   }
 
-  #decryptAccount (stored: { accountKey: string; accountUrl: string; email: string | null }) {
+  #decryptAccount (stored: AccountEntry, context: string): AccountEntry {
     return {
-      accountKey: this.#decrypt(stored.accountKey, ACCOUNT_CONTEXT).toString('utf8'),
+      accountKey: this.#decrypt(stored.accountKey, context).toString('utf8'),
       accountUrl: stored.accountUrl,
       email: stored.email
     };
+  }
+
+  /**
+   * The stored account of this renewer's directory: its own entry, else the
+   * top-level account of an earlier release when it was created on this
+   * directory (`legacyAccountDirectory`) and no entry holds it yet.
+   */
+  #accountOf (row: AccountRow): { entry: AccountEntry; context: string; legacy: boolean } | null {
+    const own = row.directories?.[this.#directoryUrl];
+    if (own != null) return { entry: own, context: directoryContext(this.#directoryUrl), legacy: false };
+    if (!row.accountKey || !row.accountUrl) return null;
+    const migrated = Object.values(row.directories ?? {}).some((e) => e.accountUrl === row.accountUrl);
+    if (migrated || legacyAccountDirectory(row.accountUrl, this.#directoryUrl) !== this.#directoryUrl) return null;
+    return { entry: row, context: ACCOUNT_CONTEXT, legacy: true };
+  }
+
+  /**
+   * Writes `account` as the entry of this renewer's directory. The top-level
+   * account (read by earlier releases) is set when the row has none, and
+   * follows the contact of the same account; it is rewritten in the current
+   * envelope when it is still in the first one.
+   */
+  async #storeAccount (row: AccountRow | null, account: AccountEntry): Promise<void> {
+    const entry = { accountKey: this.#encrypt(account.accountKey, directoryContext(this.#directoryUrl)), accountUrl: account.accountUrl, email: account.email };
+    const top = { accountKey: this.#encrypt(account.accountKey, ACCOUNT_CONTEXT), accountUrl: account.accountUrl, email: account.email };
+    let next: AccountRow;
+    if (row == null || !row.accountKey || !row.accountUrl) {
+      next = { ...(row ?? {}), ...top };
+    } else if (row.accountUrl === account.accountUrl) {
+      const rewrap = this.#envelopeVersion === AtRestEncryption.ENVELOPE_VERSION &&
+        AtRestEncryption.envelopeVersion(row.accountKey) === AtRestEncryption.LEGACY_ENVELOPE_VERSION;
+      next = { ...row, email: account.email, ...(rewrap ? { accountKey: top.accountKey } : {}) };
+    } else {
+      next = { ...row };
+    }
+    next.directories = { ...(row?.directories ?? {}), [this.#directoryUrl]: entry };
+    await this.#platformDB.setAcmeAccount(next);
   }
 
   /** An envelope of version 1 under the configured key, of version 2 under the derived key and bound to `context`. */
@@ -119,46 +184,67 @@ class CertRenewer {
   }
 
   /**
-   * Idempotent: returns an ACME account, creating a fresh one the first
-   * time this is called. The account key is encrypted at rest before
-   * being handed to PlatformDB. When version-2 envelopes are written, an
-   * account stored in a version-1 envelope is written back once (best
-   * effort: a failed rewrite is logged and the account still returned).
+   * Idempotent: returns the ACME account of this renewer's directory,
+   * creating one (with the configured contact) the first time this is called
+   * for the directory. Each directory has its own account (an account exists
+   * at one CA only); the account of an earlier release is taken over by the
+   * directory it was created on. When the configured contact differs from the
+   * stored one, the account is updated at the CA (best effort: a refusal is
+   * logged and the account still returned). The account key is encrypted at
+   * rest before being handed to PlatformDB; when version-2 envelopes are
+   * written, an account in a version-1 envelope is written back once (a
+   * failed write is logged and the account still returned).
+   *
+   * @param [opts.create=true] - false: null when the directory has no account yet
    */
-  async ensureAccount () {
-    const stored = await this.#platformDB.getAcmeAccount();
-    const existing = stored ? this.#decryptAccount(stored) : null;
-    if (existing) {
-      if (this.#envelopeVersion === AtRestEncryption.ENVELOPE_VERSION &&
-          AtRestEncryption.envelopeVersion(stored!.accountKey) === AtRestEncryption.LEGACY_ENVELOPE_VERSION) {
+  async ensureAccount ({ create = true }: { create?: boolean } = {}): Promise<AccountEntry | null> {
+    const row = await this.#platformDB.getAcmeAccount();
+    const found = row ? this.#accountOf(row) : null;
+    if (found != null) {
+      let account = this.#decryptAccount(found.entry, found.context);
+      let rewrite = found.legacy ||
+        (this.#envelopeVersion === AtRestEncryption.ENVELOPE_VERSION &&
+          AtRestEncryption.envelopeVersion(found.entry.accountKey) === AtRestEncryption.LEGACY_ENVELOPE_VERSION);
+      if (account.email !== this.#email) {
         try {
-          await this.#platformDB.setAcmeAccount({
-            accountKey: this.#encrypt(existing.accountKey, ACCOUNT_CONTEXT),
-            accountUrl: existing.accountUrl,
-            email: existing.email
-          });
+          await AcmeClient.updateAccountContact({ account, email: this.#email, directoryUrl: this.#directoryUrl, acmeLib: this.#acmeLib });
+          this.#log(`[acme] contact of the ACME account of ${this.#directoryUrl} updated (${this.#email == null ? 'none' : 'the configured letsEncrypt.email'})`);
+          account = { ...account, email: this.#email };
+          rewrite = true;
         } catch (err) {
-          this.#log('[acme] could not rewrite the ACME account key in the current envelope (kept as is): ' + (err instanceof Error ? err.message : String(err)));
+          this.#log('[acme] could not update the contact of the ACME account at the CA (kept as it was, tried again at the next issuance): ' + (err instanceof Error ? err.message : String(err)));
         }
       }
-      return existing;
+      if (rewrite) {
+        try {
+          await this.#storeAccount(row, account);
+        } catch (err) {
+          this.#log('[acme] could not rewrite the ACME account (kept as is): ' + (err instanceof Error ? err.message : String(err)));
+        }
+      }
+      return account;
     }
+    if (!create) return null;
 
     const fresh = await AcmeClient.createAccount({
       email: this.#email,
       directoryUrl: this.#directoryUrl,
       acmeLib: this.#acmeLib
     });
-    await this.#platformDB.setAcmeAccount({
-      accountKey: this.#encrypt(fresh.accountKey, ACCOUNT_CONTEXT),
-      accountUrl: fresh.accountUrl,
-      email: fresh.email
-    });
-    return {
-      accountKey: fresh.accountKey,
-      accountUrl: fresh.accountUrl,
-      email: fresh.email
-    };
+    const account = { accountKey: fresh.accountKey, accountUrl: fresh.accountUrl, email: fresh.email };
+    await this.#storeAccount(row, account);
+    return account;
+  }
+
+  /**
+   * Brings the stored account of this renewer's directory in line with the
+   * configuration (contact, envelope, the account of an earlier release taken
+   * over) without creating one: run when the orchestrator starts on the core
+   * that renews. Null when the directory has no account yet (it is created,
+   * with the configured contact, at the first issuance).
+   */
+  async reconcileAccount (): Promise<AccountEntry | null> {
+    return this.ensureAccount({ create: false });
   }
 
   /**
@@ -185,7 +271,7 @@ class CertRenewer {
       throw new Error('CertRenewer.renew: at least one of dnsWriter / http01Store is required');
     }
 
-    const account = await this.ensureAccount();
+    const account = (await this.ensureAccount()) as AccountEntry;
     const result = await AcmeClient.issueCert({
       commonName: hostname,
       altNames,
@@ -330,4 +416,4 @@ function acmeChallengeName (_identifierValue: string): string {
   return '_acme-challenge';
 }
 
-export { AT_REST_PURPOSE, CertRenewer, PlatformDBDnsWriter, acmeChallengeName };
+export { AT_REST_PURPOSE, CertRenewer, PlatformDBDnsWriter, acmeChallengeName, legacyAccountDirectory };

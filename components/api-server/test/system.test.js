@@ -515,7 +515,13 @@ describe('[SYER] system (ex-register)', function () {
             level: 'debug',
             maxsize: 500000,
             maxFiles: 50,
-            json: false
+            json: false,
+            // One file at this exact path: with rotation (the default) the
+            // log goes to a dated file and this test would read whatever
+            // another test file left at the path.
+            rotation: {
+              isActive: false
+            }
           }
         };
         server.ensureStarted(settings, stepDone);
@@ -584,7 +590,12 @@ describe('[SYER] system (ex-register)', function () {
             return callback(err);
           }
           assert.strictEqual(data.indexOf(newUserDataExpected.passwordHash), -1);
-          if (/passwordHash/.test(data)) { assert.ok(data.indexOf('(hidden password)') >= 0); }
+          // Every logged passwordHash value is a mask: `(hidden password)` for a
+          // logged object, `passwordHash=(hidden)` for a body logged as text
+          // (boiler's two masking paths). The word alone (a field name in a
+          // message) is not a value.
+          const unmasked = data.split('\n').filter((line) => /passwordHash['"]?\s*[:=]\s*(?!['"]?\(hidden)/.test(line));
+          assert.deepStrictEqual(unmasked, [], 'passwordHash logged with an unmasked value');
           callback();
         });
       }

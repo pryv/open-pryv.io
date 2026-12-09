@@ -12,11 +12,22 @@ export interface PlatformEntry {
   value: string;
 }
 
-export interface AcmeAccount {
+/** One ACME account: its key (encrypted at rest by the caller), its URL at the CA and its contact. */
+export interface AcmeAccountEntry {
   accountKey: string;
   accountUrl: string;
   /** ACME contact; null when the account was registered without one */
   email: string | null;
+}
+
+/**
+ * The stored ACME account row. The top-level fields are the account of the
+ * releases that kept one account for every directory (kept as written, so
+ * such a release still finds it); `directories` holds the account of each
+ * ACME directory, keyed by the directory URL.
+ */
+export interface AcmeAccount extends AcmeAccountEntry {
+  directories?: Record<string, AcmeAccountEntry>;
 }
 
 export interface TlsCertificate {

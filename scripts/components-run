@@ -90,6 +90,31 @@ if (fs.existsSync(enginesDir)) {
   }
 }
 
+// `components-run --list`: print the components a `mocha` run over all of them
+// would test (one per line, in run order), honouring STORAGE_ENGINE, and exit.
+if (args[0] === '--list') {
+  for (const { name, dir } of entries) {
+    if (fs.existsSync(path.join(dir, 'test'))) console.log(name);
+  }
+  process.exit(0);
+}
+
+// COMPONENT_EXCLUDE (comma-separated names, with COMPONENT=all only): leave
+// these components out of the run. CI uses it for the shard that runs every
+// component the other shards do not (scripts/ci-test-shard).
+const excluded = (process.env.COMPONENT_EXCLUDE || '').split(',').map((s) => s.trim()).filter((s) => s !== '');
+if (excluded.length > 0) {
+  if (singleComponent) {
+    logError('COMPONENT_EXCLUDE only applies to COMPONENT=all');
+    process.exit(1);
+  }
+  const unknown = excluded.filter((name) => !entries.some((e) => e.name === name));
+  if (unknown.length > 0) {
+    logError(`COMPONENT_EXCLUDE names unknown components: ${unknown.join(', ')}`);
+    process.exit(1);
+  }
+}
+
 // A named component this run does not have: say so and fail, rather than run
 // nothing and exit 0 (e.g. `just test storages:sqlite`, whose engine only runs
 // under the SQLite recipe).
@@ -128,6 +153,9 @@ for (const { name, dir: subPath } of entries) {
   }
 
   if (singleComponent && singleComponent != name) {
+    continue;
+  }
+  if (excluded.includes(name)) {
     continue;
   }
 

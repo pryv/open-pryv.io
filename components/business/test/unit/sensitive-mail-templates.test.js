@@ -102,7 +102,9 @@ describe('[MTRU] what the configuration says about mail templates', () => {
     const related = (a, b) => a === b || a.startsWith(b + ':') || b.startsWith(a + ':');
     const stored = Object.keys(SCHEMA).filter((key) => [...read].some((path) => related(configPath(key), path)));
     // The language in the store, if ever, is not such a decision.
-    assert.deepStrictEqual(stored.sort(), ['auth.emailVerificationPageURL', 'auth.passwordResetPageURL', 'portal.url', 'service.account']);
+    const { MAIL_TEMPLATE_KEYS } = require('business/src/platformConfig/schema.ts');
+    assert.deepStrictEqual(stored.sort(), ['auth.emailVerificationPageURL', 'auth.passwordResetPageURL', 'portal.url', 'service.account',
+      ...MAIL_TEMPLATE_KEYS.map((k) => 'services.email.' + k), 'services.email.templateLinkHosts'].sort());
     for (const key of stored) assert.ok(SCHEMA[key].ownerOnly === true && SCHEMA[key].stepUp === true, key);
     // A value in every other key of the store, whatever its form, adds no host.
     for (const value of ['https://evil.example/', 'evil.example', ['evil.example'], ['https://evil.example/']]) {

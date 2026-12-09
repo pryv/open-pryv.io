@@ -93,9 +93,13 @@ export function createHttp01Server (opts: Http01ServerOpts): http.Server & { lis
     });
   };
 
+  // Stops listening and drops the open connections (a slow or idle client
+  // would otherwise hold the close, and with it the next start, for up to
+  // the request timeout).
   augmented.closeAsync = function closeAsync (): Promise<void> {
     return new Promise((resolve, reject) => {
       server.close((err?: Error) => (err ? reject(err) : resolve()));
+      server.closeAllConnections();
     });
   };
 
