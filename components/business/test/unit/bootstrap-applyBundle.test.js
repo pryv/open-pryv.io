@@ -176,7 +176,7 @@ describe('[APPLYBUNDLE] applyBundle', function () {
 
   // The Docker image: the configuration directory stays root-owned, the
   // server runs as `node`, the entrypoint prepares bootstrap-config.yml.
-  it('[APBS1] a config directory this user cannot write: staged elsewhere (0700), the prepared file written in place', async function () {
+  it('[APBF1] a config directory this user cannot write: staged elsewhere (0700), the prepared file written in place', async function () {
     if (typeof process.getuid === 'function' && process.getuid() === 0) this.skip(); // root writes anywhere
     const armored = makeArmoredBundle(path.join(tmp, 'issuer-ca-ro'));
     const configDir = path.join(tmp, 'config-ro');
@@ -204,7 +204,7 @@ describe('[APPLYBUNDLE] applyBundle', function () {
     }
   });
 
-  it('[APBS2] a config directory this user cannot write and no prepared file: refused before anything is staged', async function () {
+  it('[APBF2] a config directory this user cannot write and no prepared file: refused before anything is staged', async function () {
     if (typeof process.getuid === 'function' && process.getuid() === 0) this.skip();
     const armored = makeArmoredBundle(path.join(tmp, 'issuer-ca-ro2'));
     const configDir = path.join(tmp, 'config-ro2');

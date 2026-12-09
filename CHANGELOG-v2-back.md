@@ -32,8 +32,8 @@
   temporary directory and `bootstrap-config.yml` is written in place (0600, truncated,
   flushed with `fsync`) instead of renamed; the targets are checked before the ack. Stale
   staging directories are removed only when they belong to the current user.
-  `consumer.ts` logs the path of the file written (it logged `undefined`). Tests `[APBS1]`,
-  `[APBS2]`.
+  `consumer.ts` logs the path of the file written (it logged `undefined`). Tests `[APBF1]`,
+  `[APBF2]`.
 - `bin/observability.js show` compares the stored headers with this core's local ones
   (values never printed). Test `[OC14]`.
 

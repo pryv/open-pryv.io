@@ -183,7 +183,7 @@ Each point is detailed in its section below (the last two in the internal change
   `/app/config` owned by root) failed on a permission error while staging the bundle: it is
   now staged in a private temporary directory and `bootstrap-config.yml` is written in place
   into the file the entrypoint prepares; a target the server user cannot write is refused
-  before the ack (the join token stays unused). Tests `[BQMA1]`, `[APBS1]`, `[APBS2]`.
+  before the ack (the join token stays unused). Tests `[BQMA1]`, `[APBF1]`, `[APBF2]`.
 - `bin/oauth-client.js`: `revoke`, `revoke-key` and `unrevoke-key` refuse `--yes false`;
   `revoke` of an unknown client id is refused (it wrote a tombstone and printed OK); the
   help lists `--launch-type` among the vetted fields. Test `[BQOC1]`.
