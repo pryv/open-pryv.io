@@ -36,6 +36,14 @@
   `[APBF2]`.
 - `bin/observability.js show` compares the stored headers with this core's local ones
   (values never printed). Test `[OC14]`.
+- New `api-server/src/methods/helpers/operatorAccessRevoke.ts` (`planRevoke`, `revokeAccess`), used by
+  `bin/admin.js accesses revoke`: the plan reads the chain with `accessChainIds` (what `deleteAccessChain` would
+  delete) and refuses personal, platform, account-delegation (`isPluginOwnedMarker`, as the route's guard) and
+  consent relationship accesses, and an access of the chain used after `--unused-since`; the revocation goes
+  through `deleteAccessChainRecorded` (cause `operator-revoked`, new in `accessWriteAudit.ts`, source
+  `operator-cli`), then marks each deleted access in the breach-scope index again so that a failure is reported.
+  New audit method id `admin.cli.access.revoked` (`audit/src/apiMethods/adminOps.ts`). The tool opens the audit
+  before revoking and refuses when it cannot. Tests `[ADAR1]` to `[ADAR7]`.
 
 ### Storage engines, storage, mall and cache: doc comments read against the code, engine parity fixes
 

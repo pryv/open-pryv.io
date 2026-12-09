@@ -354,6 +354,20 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   with a recent second factor) as every `account.autoDeletion.*` key, and is listed by the `gitops` lockdown
   profile. Nothing changes until a value is written: the files' value (default 90) applies.
 
+### Operator command: revoke one access of an account
+
+- **`node bin/admin.js accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run]`** deletes one
+  access of an account of this core without the owner's token, as `accesses.delete` deletes it: the accesses it
+  created go with it (listed), its webhooks, its alias and its breach-scope index row follow, and it is recorded in
+  the account's audit trail (`accesses.deleted`, source `operator-cli`, cause `operator-revoked`) and in the core's
+  platform trail (`admin.cli.access.revoked`: account id, access ids and type, never a token nor a name). Personal
+  accesses (sign-in sessions), platform accesses of the managed store (`managed-storage root delete`),
+  account-delegation accesses and consent relationship accesses (whose counterparty `accesses.delete` tells) are
+  refused. `--unused-since` refuses when the access, or one going with it, was used after `<when>` (a date, an ISO
+  8601 date-time with its zone, or `30d` ago; a date-time without a zone is refused). `--dry-run` prints what would
+  be revoked and writes nothing. A running core may accept the deleted token until its access cache expires (one
+  minute by default). Tests `[ADAR1]` to `[ADAR7]`.
+
 ## 2.0.0-rc.102 - 2026-12-09
 
 ### Operator notices for this release

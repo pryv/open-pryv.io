@@ -41,6 +41,8 @@ export type AccessWriteCause =
   'client-purged' | 'address-alias-deleted' |
   // an operator tool revoked it: its token was found stored where other accesses could read it
   'credential-exposed' |
+  // the operator revoked it by hand from a core's shell (`bin/admin.js accesses revoke`)
+  'operator-revoked' |
   // a write of the CMC or delegation plugin: `kind` says what the access is for
   'plugin';
 

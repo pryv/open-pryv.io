@@ -265,8 +265,8 @@ describe('[AUG] accesses usage for the owner', function () {
       'system.managedStorage.lookupRetained', 'admin.managedStorage.retentionExpired', 'admin.managedStorage.orphanAdopted',
       // the platform trail's retention pass and its export by the shell tool
       'admin.platformTrail.pruned', 'admin.cli.trail.exported',
-      // the consent relationships checked by the shell tool
-      'admin.cli.cmc.peersAudited',
+      // the consent relationships checked by the shell tool, an access revoked by it
+      'admin.cli.cmc.peersAudited', 'admin.cli.access.revoked',
       // the erasure ledger's retention shortened by the shell tool
       'admin.cli.platformConfig.ledgerRetentionShortened',
       // app review acts over /system/admin/oauth

@@ -272,13 +272,24 @@ node bin/admin.js claim-code [--role owner] [--scope platform] [--ttl 15m]
 node bin/admin.js roles list
 node bin/admin.js roles revoke <userId|username> [--role <r>] [--scope <s>] [--force]
 node bin/admin.js sessions revoke <userId|username>
+node bin/admin.js accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run]
 node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>]
 node bin/admin.js audit export --out <file> [--since <when>] [--until <when>]
 node bin/admin.js audit prune --before <when> --dry-run | --yes
 ```
 
 `--config <file>` layers a host-config file as for `bin/master.js`. A username is looked up on the core the tool
-runs on; give the user id for an account of another core.
+runs on; give the user id for an account of another core (`roles revoke`, `sessions revoke`).
+
+`accesses revoke` deletes one access of an account of the core it runs on, without the owner's token, as
+`accesses.delete` deletes it: the accesses it created go with it (listed in the output), and the deletion is
+recorded in the account's audit trail (`accesses.deleted`, source `operator-cli`, cause `operator-revoked`) and in
+the platform trail (`admin.cli.access.revoked`). A personal access (a sign-in session: it ends at sign-out), a
+platform access of the managed store (`managed-storage root delete`), an access of the account-delegation plugin and
+a consent relationship access (`accesses.delete` tells its counterparty) are refused. `--unused-since <when>`
+refuses when the access, or one going with it, was used after `<when>` (as for `audit tail`: a date-time without
+its zone is refused); `--dry-run` prints the access and the ones that would go with it, and writes nothing. A
+running core may accept the deleted token until its access cache expires (one minute by default).
 
 ## Configuration
 
@@ -329,7 +340,8 @@ claim code minted, role claimed or revoked) is recorded with the audit's "withou
 subject, the administrator's id and a short session id; never a code or a token), and in the acting
 administrator's own trail when the account is on the core. Reads are not audited. Each `bin/admin.js` act
 (code replaced, setup finished, claim code minted, role granted or revoked, sessions revoked, a managed store root
-access created or deleted, the platform trail exported or pruned, the consent counterparties audited) writes one line, never a code, to the tool's log and,
+access created or deleted, the platform trail exported or pruned, the consent counterparties audited, an access
+revoked) writes one line, never a code, to the tool's log and,
 when `audit.syslog.active`, to the audit syslog channel (notice level): the act, the role and scope, the target
 account id, the operating-system user and the core id; and one record in the core's platform trail
 (`admin.cli.*`, subject `cli` with the operating-system user; a removal by `audit prune` is recorded as
