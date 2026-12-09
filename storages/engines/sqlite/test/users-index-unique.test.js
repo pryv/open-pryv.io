@@ -51,8 +51,9 @@ describe('[SQUI] SQLite users index: one username per user id', function () {
     writeLegacyFile([['alice', 'id-a'], ['alice-old', 'id-a'], ['bob', 'id-b']]);
     const index = new DBIndex();
     await assert.rejects(index.init(), (err) => {
-      assert.match(err.message, /user id "id-a" under (alice, alice-old|alice-old, alice)/);
+      assert.match(err.message, /user id "id-a" is listed under "alice", "alice-old"/);
       assert.doesNotMatch(err.message, /id-b/);
+      assert.strictEqual(err.bootFatal, true, 'one clear line at start');
       return true;
     });
     index.db.close();
@@ -60,6 +61,30 @@ describe('[SQUI] SQLite users index: one username per user id', function () {
     assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM id4name').get().n, 3);
     assert.strictEqual(db.prepare('SELECT name FROM sqlite_master WHERE name = \'id4name_userId_unique\'').get(), undefined);
     db.close();
+  });
+
+  it('[SQUI3] the command the refusal gives fixes the file: the username kept, the other an alias of the account, the next start passes', async function () {
+    writeLegacyFile([['alice', 'id-a'], ['alice-old', 'id-a'], ['bob', 'id-b']]);
+    const refused = new DBIndex();
+    let message;
+    await assert.rejects(refused.init(), (err) => { message = err.message; return true; });
+    refused.db.close();
+    const line = message.split('\n').find((l) => l.includes('to keep "alice":'));
+    const [, file, sql] = /sqlite3 -bail '([^']+)' "(.*)"$/.exec(line);
+    assert.strictEqual(file, path.join(dir, 'user-index.db'));
+    const db = new SQLite3(file);
+    db.exec(sql);
+    db.close();
+    const index = new DBIndex();
+    await index.init();
+    try {
+      assert.strictEqual(await index.getNameForId('id-a'), 'alice');
+      assert.strictEqual(await index.getIdForName('alice-old'), undefined);
+      assert.strictEqual(index.queryGetIdForAlias.get('alice-old')?.userId, 'id-a');
+      assert.strictEqual(index.db.prepare('SELECT name FROM sqlite_master WHERE name = \'id4name_id\'').get(), undefined, 'the non-unique index is dropped');
+    } finally {
+      index.db.close();
+    }
   });
 
   it('[SQUI2] a clean file gets the unique index: a second username for a user id is refused', async function () {

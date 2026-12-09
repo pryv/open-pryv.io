@@ -30,8 +30,11 @@ Each point is detailed in its section below.
   wrote. A proxy that overwrites these headers is unaffected; one that appends to them is now safe.
 - **SQLite base storage, users index:** a user id is now under one username, as on PostgreSQL. A
   core whose `user-index.db` lists a user id under two usernames (possible only through an
-  earlier restore or tool) refuses to start, naming each such id and its usernames: keep one
-  username per id (the others can be added back as aliases), then start again.
+  earlier restore or tool) refuses to start, naming each such id and its usernames, with the
+  `sqlite3` command that keeps one username and makes the others aliases (still routed to the
+  account): with the core stopped, run the one for the username the account answers to, then
+  start again. Every tool opening the users index (`bin/backup.js`, `bin/admin.js`, ...) refuses
+  the same way until then.
 - **Multi-core with rqlite (`cluster.discoveryEnabled`):** a voting core whose Raft data dir is
   empty now joins the platform's cluster (`-join`, through the other cores that `lsc.<domain>` lists)
   and never bootstraps a cluster of its own: it does not start while none of them is reachable,

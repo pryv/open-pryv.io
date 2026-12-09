@@ -16,6 +16,35 @@ const concurrentSafeWrite = require('./concurrentSafeWrite.ts');
 
 const { _internals } = require('./_internals.ts');
 
+/** An SQL string literal. */
+function sqlText (value: string): string {
+  return "'" + value.replace(/'/g, "''") + "'";
+}
+
+/**
+ * The refusal of a users index listing a user id under several usernames: each
+ * such id with its usernames, and for each username that may be kept, the
+ * `sqlite3` command that keeps it and moves the others to aliases (the core
+ * stopped). Marked `bootFatal`: one clear line at start, no stack.
+ */
+function duplicateUserIdsError (filePath: string, rows: Array<{ userId: string, username: string }>): Error {
+  const byId = new Map<string, string[]>();
+  for (const { userId, username } of rows) byId.set(userId, [...(byId.get(userId) ?? []), username]);
+  const lines: string[] = [];
+  for (const [userId, usernames] of byId) {
+    lines.push(`user id "${userId}" is listed under ${usernames.map((u) => `"${u}"`).join(', ')}:`);
+    for (const keep of usernames) {
+      const statements = usernames.filter((u) => u !== keep).map((u) =>
+        `DELETE FROM id4name WHERE username = ${sqlText(u)}; INSERT INTO alias4id (alias, userId) VALUES (${sqlText(u)}, ${sqlText(userId)});`);
+      lines.push(`  to keep "${keep}": sqlite3 -bail '${filePath}' "BEGIN; ${statements.join(' ')} COMMIT;"`);
+    }
+  }
+  const message = `Users index (${filePath}): ${byId.size} user id(s) listed under several usernames, which the index refuses from this release on. ` +
+    'With the core stopped, keep for each id the username the account answers to (the one its sign-in and the platform route to this core; ' +
+    'the others are earlier names) and make the others aliases, which keeps them routed to the account, then start again:\n' + lines.join('\n');
+  return Object.assign(new Error(message), { bootFatal: true });
+}
+
 class DBIndex {
   db!: SqliteDb;
   queryGetIdForName!: SqliteStmt;
@@ -42,18 +71,16 @@ class DBIndex {
     await concurrentSafeWrite.execute(() => {
       this.db.prepare('CREATE TABLE IF NOT EXISTS id4name (username TEXT PRIMARY KEY, userId TEXT NOT NULL);').run();
     });
-    await concurrentSafeWrite.execute(() => {
-      this.db.prepare('CREATE INDEX IF NOT EXISTS id4name_id ON id4name(userId);').run();
-    });
-    await this.ensureUniqueUserIds();
     // Alias index (many aliases : one userId), kept apart from id4name so the
-    // 1:1 username<->userId mapping stays canonical.
+    // 1:1 username<->userId mapping stays canonical. Created before the check
+    // below, whose message moves usernames into it.
     await concurrentSafeWrite.execute(() => {
       this.db.prepare('CREATE TABLE IF NOT EXISTS alias4id (alias TEXT PRIMARY KEY, userId TEXT NOT NULL);').run();
     });
     await concurrentSafeWrite.execute(() => {
       this.db.prepare('CREATE INDEX IF NOT EXISTS alias4id_id ON alias4id(userId);').run();
     });
+    await this.ensureUniqueUserIds(basePath + '/user-index.db');
 
     this.queryGetIdForName = this.db.prepare('SELECT userId FROM id4name WHERE username = ?');
     this.queryGetNameForId = this.db.prepare('SELECT username FROM id4name WHERE userId = ?');
@@ -75,23 +102,23 @@ class DBIndex {
    * The username map is 1:1, as on PostgreSQL (`users_index.user_id UNIQUE`):
    * a user id is under one username. A file written before this index existed
    * may list a user id under several usernames: the index is then not
-   * created, and the start is refused with the rows to fix by hand (keep the
-   * canonical username of each id; the others can become aliases).
+   * created, and the start is refused (`bootFatal`: the master, which opens
+   * the index before it starts any worker, exits once with the message) with
+   * the statements that fix the file: for each such id, keep the username the
+   * account answers to and move the others to aliases. The non-unique index
+   * the unique one replaces (`id4name_id`) is dropped.
    */
-  async ensureUniqueUserIds (): Promise<void> {
+  async ensureUniqueUserIds (filePath: string = 'user-index.db'): Promise<void> {
     await concurrentSafeWrite.execute(() => {
       this.db.transaction(() => {
         const exists = this.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'index\' AND name = \'id4name_userId_unique\'').get();
-        if (exists != null) return;
-        const duplicates = this.db.prepare('SELECT userId, group_concat(username, \', \') AS usernames FROM id4name GROUP BY userId HAVING COUNT(*) > 1')
-          .all() as Array<{ userId: string, usernames: string }>;
-        if (duplicates.length > 0) {
-          throw new Error('Users index (user-index.db): ' + duplicates.length + ' user id(s) listed under several usernames, ' +
-            'which the index refuses from this release on: ' +
-            duplicates.map((d) => `user id "${d.userId}" under ${d.usernames}`).join('; ') +
-            '. Keep one username per user id (the others can be added back as aliases), then start again.');
+        if (exists == null) {
+          const rows = this.db.prepare('SELECT userId, username FROM id4name WHERE userId IN (SELECT userId FROM id4name GROUP BY userId HAVING COUNT(*) > 1) ORDER BY userId, username')
+            .all() as Array<{ userId: string, username: string }>;
+          if (rows.length > 0) throw duplicateUserIdsError(filePath, rows);
+          this.db.prepare('CREATE UNIQUE INDEX id4name_userId_unique ON id4name(userId)').run();
         }
-        this.db.prepare('CREATE UNIQUE INDEX id4name_userId_unique ON id4name(userId)').run();
+        this.db.prepare('DROP INDEX IF EXISTS id4name_id').run();
       }).immediate();
     });
   }

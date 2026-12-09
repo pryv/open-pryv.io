@@ -269,6 +269,13 @@
   purges the account's files once more after the directory wipe (step `deleteAttachmentsAgain`,
   after `deleteAuditData`). Tests `[PGEF4]`, `[S3ER2]`, `[FSEF2]`, `[ERUR3]` (PostgreSQL: a save
   committed after the whole erasure leaves no row), `[ERUR4]`.
+- SQLite users index refusal at start: the message gives, for each user id under several usernames
+  and each username that may be kept, the `sqlite3 -bail` command (one transaction) that keeps it
+  and makes the others aliases; the error is `bootFatal`: the master opens the index (storages
+  barrel init) before it forks any worker, so it logs one `FATAL:` line and exits once, no worker
+  respawn loop. The `alias4id` table is created before the check (the command writes into it), and
+  the non-unique `id4name_id` index is dropped once the unique one exists. Tests `[SQUI1]`,
+  `[SQUI3]` (the command given fixes the file, the next start passes).
 - InfluxDB `renameDatabase`: a `<target>.rename-keep.<ms>` copy of the target's points that an
   interrupted rename left (the process died before the `finally`) held points under a name no
   erasure drops; it is now dropped by the next rename into that target and by `dropDatabase` of the
