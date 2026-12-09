@@ -59,6 +59,13 @@
   (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
   `system-platform-config-services.test.js` samples them.
 
+### check-config: default-config.yml as an argument, placeholder attribution
+
+- `bin/check-config.js` drops an argument that is the shipped `config/default-config.yml` (same real path or
+  byte-identical content) with a note, and names a placeholder's layer from the value's own key over every boot layer
+  (`bootLayers`, default paths included) instead of the boot scan's payload, which resolves the parent block. Tests
+  `[CKDA1]` to `[CKDA3]`, `[CKAT1]`; `[CKBV5]` asserts the new layer names.
+
 ## 2.0.0-rc.103 - 2026-12-09
 
 ### Account delegation: removal of an account created on another core
