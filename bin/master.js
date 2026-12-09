@@ -132,13 +132,6 @@ if (cluster.isPrimary) {
         '(security fixes of 2026-11-10): upgrade Node and run `npm rebuild`, see INSTALL.md "Node major bumps".');
     }
 
-    {
-      // oauth.issuer host vs dns.domain and the TLS this core terminates
-      // (bin/check-config.js runs the same check). Never blocks.
-      const { issuerHostWarnings } = require('../components/oauth2/src/issuerHostCheck.ts');
-      for (const issuerMessage of issuerHostWarnings(config)) warn(`[oauth] ${issuerMessage}`);
-    }
-
     // Start rqlited when rqlite is the platform engine — master.js owns the lifecycle.
     // When `storages.engines.rqlite.external` is true, skip spawning and connect to an
     // already-running instance (useful for multi-core deployments sharing one rqlited).
@@ -238,6 +231,13 @@ if (cluster.isPrimary) {
       const { consentUrlWarning } = require('../components/oauth2/src/consentUrlCheck.ts');
       const message = consentUrlWarning(config);
       if (message != null) warn(`[oauth] ${message}`);
+    }
+    {
+      // oauth.issuer host vs dns.domain and the TLS this core terminates
+      // (letsEncrypt.enabled may come from the platform store; bin/check-config.js
+      // runs the same check). Never blocks.
+      const { issuerHostWarnings } = require('../components/oauth2/src/issuerHostCheck.ts');
+      for (const issuerMessage of issuerHostWarnings(config)) warn(`[oauth] ${issuerMessage}`);
     }
 
     // Account quotas this core's data store cannot count: said once, here. A
@@ -712,10 +712,16 @@ if (cluster.isPrimary) {
     // tlsDir/<host>/ on disk, invoke letsEncrypt.onRotateScript if set.
     // On the CA-holder (letsEncrypt.certRenewer: true) additionally runs
     // the daily ACME renewal loop (initial issuance + renew-when-expiring).
-    let acmeOrchestrator = null;
-    if (config.get('letsEncrypt:enabled') && dnsBootstrapFatal) {
-      log('[acme] skipping orchestrator start — dns-active bootstrap FATAL above means DNS-01 cannot succeed.');
-    } else if (config.get('letsEncrypt:enabled')) {
+    //
+    // `letsEncrypt.enabled`, `email`, `renewBeforeDays` and `staging` may come
+    // from the platform store: the switch (acme/acmeSwitch.ts) starts, stops
+    // or rebuilds the orchestrator when they change, at each load of the
+    // platform configuration in this process.
+    async function startAcme () {
+      if (dnsBootstrapFatal) {
+        log('[acme] skipping orchestrator start: the dns-active bootstrap FATAL above means DNS-01 cannot succeed.');
+        return null;
+      }
       // First-boot race: workers do `fs.readFileSync(http.ssl.keyFile)` at
       // boot. If ACME hasn't issued yet, that ENOENTs and the cluster
       // restart-loops. Pre-stage a 1-day self-signed cert at the configured
@@ -733,6 +739,7 @@ if (cluster.isPrimary) {
         log('[acme] placeholder cert generation FAILED: ' + err.message + ' (workers may crash on first boot until ACME completes)');
         if (process.env.DEBUG) console.error(err.stack);
       }
+      let http01Server = null;
       try {
         const { getPlatform } = require('../components/platform/src/index.ts');
         const platform = await getPlatform();
@@ -759,7 +766,7 @@ if (cluster.isPrimary) {
         const http01Store = new Http01ChallengeStore();
         if (http01ListenerNeeded(config)) {
           try {
-            const http01Server = createHttp01Server({
+            http01Server = createHttp01Server({
               store: http01Store,
               port: 80,
               host: '0.0.0.0',
@@ -768,6 +775,7 @@ if (cluster.isPrimary) {
             await http01Server.listenAsync();
             log('[acme] http-01 challenge server listening on :80');
           } catch (err) {
+            http01Server = null;
             log('[acme] http-01 server failed to bind :80: ' + err.message);
             log('[acme]   (http-01 challenges will fail until port 80 is free for this process)');
           }
@@ -775,7 +783,7 @@ if (cluster.isPrimary) {
           log('[acme] dns-01 challenge: port 80 not bound (no http-01 challenge server needed)');
         }
 
-        acmeOrchestrator = buildAcmeOrchestrator({
+        const acmeOrchestrator = buildAcmeOrchestrator({
           config,
           platformDB: platform._db || require('../storages/index.ts').platformDB,
           atRestKey,
@@ -822,13 +830,22 @@ if (cluster.isPrimary) {
         });
         acmeOrchestrator.start();
         log('Let\'s Encrypt orchestrator started');
+        const listener = http01Server;
+        return { orchestrator: acmeOrchestrator, close: listener == null ? undefined : () => listener.closeAsync() };
       } catch (err) {
         log('Let\'s Encrypt orchestrator FAILED to start: ' + err.message);
         if (process.env.DEBUG) console.error(err.stack);
-        // Intentionally do NOT exit the master — operators can run with a
+        if (http01Server != null) http01Server.closeAsync().catch(() => {});
+        // Intentionally do NOT exit the master: operators can run with a
         // misconfigured letsEncrypt block and fix it without restart.
+        return null;
       }
     }
+    const acmeSwitch = require('business/src/acme/acmeSwitch.ts').createAcmeSwitch({ config, start: startAcme, log });
+    await acmeSwitch.apply();
+    // Reload hooks of what the master owns: after each load of the platform
+    // configuration (a check, or a change relayed from a worker).
+    masterPlatformConfig.onLoad(() => acmeSwitch.apply());
 
     // Track worker types for targeted restart
     const workerTypes = new Map(); // worker.id → 'api' | 'hfs' | 'previews'
@@ -1058,6 +1075,7 @@ if (cluster.isPrimary) {
       if (!msg || msg.type !== 'acme:force-renew') return;
       const reply = { type: 'acme:force-renew:reply', requestId: msg.requestId };
       try {
+        const acmeOrchestrator = acmeSwitch.current();
         if (acmeOrchestrator == null) {
           worker.send({ ...reply, ok: false, error: 'letsEncrypt orchestrator not running on this core' });
           return;
@@ -1097,8 +1115,8 @@ if (cluster.isPrimary) {
         platformIntegrityMonitor.stop();
         require('../components/business/src/platformConfig/boot.ts').stopPlatformConfigPolling();
         masterPlatformConfig.stop();
-        // Stop ACME orchestrator (clears intervals)
-        if (acmeOrchestrator) acmeOrchestrator.stop();
+        // Stop ACME orchestrator (clears intervals, releases :80)
+        await acmeSwitch.stop();
         if (dnsServer) await dnsServer.stop();
         require('../components/platform/src/index.ts').platform.stopCoreUrlRefresh();
       },
