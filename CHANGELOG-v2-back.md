@@ -46,6 +46,48 @@
   cannot start no longer frees the token of an account that stands. It answers whether the
   account was erased. Test `[DUCR1]`.
 
+### Platform configuration: the services settings, the master's reload hooks
+
+- `platformConfig/schema.ts`: 90 keys (mail, Let's Encrypt, the OAuth remainder, `cmc`, `delegation`, `sharedSecrets`,
+  `setup`) with their cross-checks (the mail switches against the pages and the registration gate and auto-deletion,
+  `templateLinkHostsProblems`, `describeDeveloperConfig`, `describeClientMetadataConfig` on the merged block,
+  `describeCmcConfig` with `cluster.allowInsecurePeerUrl`, `describeDelegationLimits`, the SSO need of shared secrets,
+  `describeAdminConfig` for `setup.*`) and a local check for `letsEncrypt.enabled` (this core's at-rest key).
+  `NOT_IN_STORE` gives the reason of each key left in the files; `oauth.developerTerms` is one object key (url and
+  version go together).
+- Reader check: every key is read at use (the senders read `services.email` per call; `clientLifetimes`, `idTokenTTL`,
+  the developer settings, `clientMetadataSettings`, `memberMintLimitsFromConfig`, `delegationLimits`, the shared
+  secrets limits, `describeAdminConfig`), except `services.email.from.*` (given to the in-process mail component at a
+  worker's first send) and `cmc.memberAccess.defaultTtl` / `minTtl` / `maxTtl` / `allowNameOnly` (read when the API
+  methods are registered): `restart`.
+- `platformConfig/index.ts` `onScopeLoaded(listener)`: called after each load of the scope in the process.
+  `platformConfig/master.ts` `onLoad(hook)`: the master's reload hooks.
+- `acme/acmeSwitch.ts` (new): the master starts, stops or rebuilds its certificate orchestrator when
+  `letsEncrypt.enabled`, `email`, `renewBeforeDays` or `staging` change (compared at each load). A rebuild waits (up to
+  5 minutes) for an issuance in progress before it releases the http-01 listener; a failed start is logged and tried
+  again at the next change; after `stop()` an apply does nothing. `acme/masterAcme.ts` (new): the start
+  (`createMasterAcmeStart`: placeholder certificate, http-01 listener, which a stop releases, orchestrator) and the
+  wiring to the master's reload hooks (`wireMasterAcme`, whose stop removes the hook), used by `bin/master.js`.
+- `acme/CertRenewer.ts`: the ACME account row holds one account per directory URL (`directories`, each key bound to its
+  directory in its envelope); the top-level account of earlier releases is kept as written and taken over by the
+  directory of its URL's origin (production when unknown and staging is not in use). `ensureAccount` updates the
+  contact at the CA when `letsEncrypt.email` differs (`AcmeClient.updateAccountContact`); `reconcileAccount` (run by the
+  orchestrator's start on the renewer core, through its single-flight) does so without creating an account.
+  `AcmeOrchestrator`: `stop()` makes later renew checks no-ops, `whenIdle()`. `Http01Server.closeAsync` also closes the
+  open connections.
+- `platformConfig/schema.ts`: `letsEncrypt.enabled` local check also refuses `false` on a core whose files say `true`;
+  `letsEncrypt.renewBeforeDays` from 7; `cmc.memberAccess.minTtl` asks a second factor, and `minTtl` / `maxTtl` are
+  cross-checked (`minTtl` not above `maxTtl`); the reasons of the keys left in the files no longer name a schedule.
+- `bin/master.js`: the `oauth.issuer` host warnings run after the master loads the platform configuration (they read
+  `letsEncrypt.enabled`).
+- Classification: own rules for `services.email.method`, `mergeLanguage`, `defaultLang`, `delegation.active`,
+  `cmc.allowedPrivateHosts`, `cmc.retryLoop.*`, `cmc.memberAccess.maxInFlightPerMembership` / `sweepIntervalMs`
+  (their reasons in `NOT_IN_STORE`), and `oauth.developerTerms`; `[CFC1]` fixture updated.
+- Tests: `[PCS1]` to `[PCS12]` (business; `[PCS10]` runs the master's wiring with a real http-01 listener), `[PCSX1]`
+  to `[PCSX5]` (api-server), `[CRDIR]` to `[CRDI4]` (accounts per directory), `[ACMK1]` to `[ACMK3]` (the real
+  acme-client against two mock ACME servers: an account refused by the other directory, issuance on both, the contact
+  update); `[PLCS10]`, `[PLCS11]`, `[AREV2]` adjusted.
+
 ### CI: the PostgreSQL matrix runs in 4 parallel jobs
 
 - The `test-postgres` CI job is a 4-shard matrix (`scripts/ci-test-shard`, `just test-ci-shard k/n`):
