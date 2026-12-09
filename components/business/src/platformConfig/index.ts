@@ -871,6 +871,31 @@ export function loadedState (): { rev: number; keys: string[] } | null {
   return loaded;
 }
 
+type LoadListener = (state: { rev: number; keys: string[] }) => unknown;
+const loadListeners = new Set<LoadListener>();
+
+/**
+ * Calls `listener` after each load of the scope in this process (boot,
+ * periodic check, reload after a change), for a component that built
+ * something once from store-backed keys and must follow them (the master's
+ * certificate orchestrator). A listener compares the values itself: a load
+ * does not mean a change. Its failure is logged. Answers the removal.
+ */
+export function onScopeLoaded (listener: LoadListener): () => void {
+  loadListeners.add(listener);
+  return () => { loadListeners.delete(listener); };
+}
+
+function notifyLoaded (state: { rev: number; keys: string[] }): void {
+  for (const listener of loadListeners) {
+    try {
+      Promise.resolve(listener(state)).catch((err: Error) => logger.warn('a listener of the platform configuration load failed: ' + err.message));
+    } catch (err) {
+      logger.warn('a listener of the platform configuration load failed: ' + (err as Error).message);
+    }
+  }
+}
+
 /**
  * Fills the `platform-store` scope of the configuration with the valid rows
  * this core applies (an unknown or invalid row is skipped with a warning,
@@ -901,7 +926,9 @@ export async function loadScope (config: ScopedConfig, db: KvStore, coreId: stri
     return { rev, keys };
   });
   reloadChain = run.catch(() => {});
-  return await run;
+  const state = await run;
+  notifyLoaded(state);
+  return state;
 }
 
 /** `platform.configPollSeconds`, within 1 to 3600 (default 15). */

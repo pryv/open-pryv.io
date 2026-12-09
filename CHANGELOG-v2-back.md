@@ -13,6 +13,92 @@
   characters); every test that cut a cuid from its start uses it (api-server, hfs-server, platform
   conformance, SQLite engine tests).
 
+### Account delegation: removal of an account created on another core
+
+- Account delegation: on a second mirror-write failure, `undoCreatedAccount(target, {
+  username, relId, controlApiEndpoint, invitationToken })` removes the created account on
+  either core (the control endpoint the target answered is held in memory only: the mirror
+  that would keep it was not written). Both paths go through the plugin's new
+  `handleUndoCreation(deps, { bUserId, bUsername, relId, delegate, controlAccessId,
+  requestedRelId?, invitationToken? })`: the anchor of `relId` active (else `410
+  NOT_ACTIVE`), `origin: created`, `controlAccessId` the caller's, its delegate the caller's
+  (username any case, hostSlug, userId when both known; an anchor naming no delegate
+  username or hostSlug matches no caller; else `DELEGATE_MISMATCH`), no
+  `lastTokenIssuedAt` / `patAccessId`, the account's only anchor, `activatedAt` at most
+  `UNDO_CREATION_WINDOW_SECONDS` (600, `constants.ts`) old and not ahead, and the host's
+  `accountUntouched(userId, { controlAccessId, activatedAt })`; every other refusal is one
+  `403 forbidden`. The erasure (`eraseCreatedAccount`) passes a `confirm` to
+  `Deletion.eraseAccount` that runs the same checks again once the erasure is recorded as
+  in progress. On this core `methods/delegations.ts` calls it directly (the control access
+  id read from the anchor, the delegate the caller; up to 2.0.0-rc.102 the same-core undo
+  compared the delegate by username only); on another core it posts
+  `controlled-side/undo-creation` with that endpoint through `peerFetch` (10 s timeout, 3
+  attempts, pauses 1 s and 3 s, retried on a transport failure or a 5xx only), then treats
+  the name free on the platform (`getUserCore` null) as gone, whatever the answers;
+  otherwise one warning, "not confirmed removed" (relId, account name, target host, last
+  status, `reason: 'endpoint'` when the call could not be sent; never the endpoint, a token
+  nor the peer's message): an erasure that failed on the other core once started is
+  completed there by the sweep, which completes unfinished erasures whatever
+  `account.autoDeletion.enabled` says. `delegations.undoCreation` (route, method behind
+  `requireMarker('control')`, `audit/src/ApiMethods.ts`, in `WITHOUT_USER_METHODS` as
+  `auth.delete`: the account is gone when the call is recorded; so a refused call is not in
+  the account's own trail either: the method logs one warning per refusal on the account's
+  core, with the relId, the account name and the refusal id, never a token). Host deps in
+  `methods/helpers/delegationAccounts.ts` `buildUndoCreationDeps()`: `accountUntouched`
+  reads the account's accesses (exactly one live, the control access, and no deletion
+  record), its current password time (at most `activatedAt + 1`), and its email entries
+  (none proved after it was recorded: the creation records a proved address already
+  proved); `eraseCreatedAccount` also checks the name no longer resolves to the account. A
+  creation whose account could not be removed keeps its count against the daily limit
+  (`createdAndKept`).
+- Account delegation: `rollbackAccount` (and the undo) gives the invitation token back from
+  the erasure's `confirm` (once it is recorded as in progress, before its first step: the
+  steps re-assign a deleted account's tokens), no longer before the erasure: an erasure that
+  cannot start no longer frees the token of an account that stands. It answers whether the
+  account was erased. Test `[DUCR1]`.
+
+### Platform configuration: the services settings, the master's reload hooks
+
+- `platformConfig/schema.ts`: 90 keys (mail, Let's Encrypt, the OAuth remainder, `cmc`, `delegation`, `sharedSecrets`,
+  `setup`) with their cross-checks (the mail switches against the pages and the registration gate and auto-deletion,
+  `templateLinkHostsProblems`, `describeDeveloperConfig`, `describeClientMetadataConfig` on the merged block,
+  `describeCmcConfig` with `cluster.allowInsecurePeerUrl`, `describeDelegationLimits`, the SSO need of shared secrets,
+  `describeAdminConfig` for `setup.*`) and a local check for `letsEncrypt.enabled` (this core's at-rest key).
+  `NOT_IN_STORE` gives the reason of each key left in the files; `oauth.developerTerms` is one object key (url and
+  version go together).
+- Reader check: every key is read at use (the senders read `services.email` per call; `clientLifetimes`, `idTokenTTL`,
+  the developer settings, `clientMetadataSettings`, `memberMintLimitsFromConfig`, `delegationLimits`, the shared
+  secrets limits, `describeAdminConfig`), except `services.email.from.*` (given to the in-process mail component at a
+  worker's first send) and `cmc.memberAccess.defaultTtl` / `minTtl` / `maxTtl` / `allowNameOnly` (read when the API
+  methods are registered): `restart`.
+- `platformConfig/index.ts` `onScopeLoaded(listener)`: called after each load of the scope in the process.
+  `platformConfig/master.ts` `onLoad(hook)`: the master's reload hooks.
+- `acme/acmeSwitch.ts` (new): the master starts, stops or rebuilds its certificate orchestrator when
+  `letsEncrypt.enabled`, `email`, `renewBeforeDays` or `staging` change (compared at each load). A rebuild waits (up to
+  5 minutes) for an issuance in progress before it releases the http-01 listener; a failed start is logged and tried
+  again at the next change; after `stop()` an apply does nothing. `acme/masterAcme.ts` (new): the start
+  (`createMasterAcmeStart`: placeholder certificate, http-01 listener, which a stop releases, orchestrator) and the
+  wiring to the master's reload hooks (`wireMasterAcme`, whose stop removes the hook), used by `bin/master.js`.
+- `acme/CertRenewer.ts`: the ACME account row holds one account per directory URL (`directories`, each key bound to its
+  directory in its envelope); the top-level account of earlier releases is kept as written and taken over by the
+  directory of its URL's origin (production when unknown and staging is not in use). `ensureAccount` updates the
+  contact at the CA when `letsEncrypt.email` differs (`AcmeClient.updateAccountContact`); `reconcileAccount` (run by the
+  orchestrator's start on the renewer core, through its single-flight) does so without creating an account.
+  `AcmeOrchestrator`: `stop()` makes later renew checks no-ops, `whenIdle()`. `Http01Server.closeAsync` also closes the
+  open connections.
+- `platformConfig/schema.ts`: `letsEncrypt.enabled` local check also refuses `false` on a core whose files say `true`;
+  `letsEncrypt.renewBeforeDays` from 7; `cmc.memberAccess.minTtl` asks a second factor, and `minTtl` / `maxTtl` are
+  cross-checked (`minTtl` not above `maxTtl`); the reasons of the keys left in the files no longer name a schedule.
+- `bin/master.js`: the `oauth.issuer` host warnings run after the master loads the platform configuration (they read
+  `letsEncrypt.enabled`).
+- Classification: own rules for `services.email.method`, `mergeLanguage`, `defaultLang`, `delegation.active`,
+  `cmc.allowedPrivateHosts`, `cmc.retryLoop.*`, `cmc.memberAccess.maxInFlightPerMembership` / `sweepIntervalMs`
+  (their reasons in `NOT_IN_STORE`), and `oauth.developerTerms`; `[CFC1]` fixture updated.
+- Tests: `[PCS1]` to `[PCS12]` (business; `[PCS10]` runs the master's wiring with a real http-01 listener), `[PCSX1]`
+  to `[PCSX5]` (api-server), `[CRDIR]` to `[CRDI4]` (accounts per directory), `[ACMK1]` to `[ACMK3]` (the real
+  acme-client against two mock ACME servers: an account refused by the other directory, issuance on both, the contact
+  update); `[PLCS10]`, `[PLCS11]`, `[AREV2]` adjusted.
+
 ### CI: the PostgreSQL matrix runs in 4 parallel jobs
 
 - The `test-postgres` CI job is a 4-shard matrix (`scripts/ci-test-shard`, `just test-ci-shard k/n`):
@@ -279,6 +365,11 @@
   `overwrite`, rows already stored under the backup's ids, read only where reading creates no file:
   not an erased account's kept directory, and on SQLite an existing user directory). The import's
   own refusal stays as the backstop. Tests `[RSPC1]` to `[RSPC4]`, both engines.
+
+### Portal default version 0.9.0
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.9.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
 
 ### Password reset and notices: auto-deletion notices, transfer claim mails
 

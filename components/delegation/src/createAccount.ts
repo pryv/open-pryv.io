@@ -34,6 +34,11 @@
  *     (release the claim + delete the user) so a half-created account never
  *     lingers; a failure inside the creation is undone by the creation itself.
  *
+ *   handleUndoCreation: runs on the TARGET core too, reached with the control
+ *     access the creation minted (or in-process on the same core), when A
+ *     could not record the account it created: erases that account while it
+ *     is still exactly what the creation left (see the function).
+ *
  * Pure module: the account provisioning (platform claim + repository insert), its
  * rollback, all storage, and the cross-core delivery arrive via injected deps, so
  * the whole flow is unit-testable with fakes and no api-server / business imports.
@@ -129,12 +134,17 @@ type CreateAccountDeps = {
   callCreateAccount: (target: CoreResolution, payload: CreateAccountPayload) => Promise<PeerResult>;
   /**
    * Remove the account the target core created, when this account could not
-   * record it (its mirror write failed twice). Answers true once the account
-   * is gone, false when it is not removed (it then stays with its
+   * record it (its mirror write failed twice). `controlApiEndpoint` is the
+   * control endpoint the target core answered: held in memory only, the
+   * mirror that would have kept it was not written. Answers true once the
+   * account is gone, false when it is not removed (it then stays with its
    * relationship). A throw counts as false. Absent: nothing is removed.
    */
-  undoCreatedAccount?: (target: CoreResolution, created: { username: string; relId: string; invitationToken?: string }) => Promise<boolean>;
+  undoCreatedAccount?: (target: CoreResolution, created: CreatedAccount) => Promise<boolean>;
 };
+
+/** The account a creation made on the target core, as the delegate's core knows it. */
+type CreatedAccount = { username: string; relId: string; controlApiEndpoint: string; invitationToken?: string };
 
 type SystemCreateAccountDeps = {
   mall: MallLike;
@@ -153,10 +163,10 @@ type SystemCreateAccountDeps = {
   /**
    * Roll a just-created account fully back (release the platform username claim
    * AND delete the user's data) when a post-creation step (anchor/control mint)
-   * fails, and give back the invitation token it consumed. Best-effort; never
-   * throws through the caller's error.
+   * fails, and give back the invitation token it consumed once its erasure
+   * has started. Best-effort; never throws through the caller's error.
    */
-  rollbackAccount: (username: string, userId: string, opts?: { invitationToken?: string }) => Promise<void>;
+  rollbackAccount: (username: string, userId: string, opts?: { invitationToken?: string }) => Promise<unknown>;
   /**
    * Record an unexpected failure of the provisioning (its detail is not
    * answered to the calling core). The host removes credentials before logging.
@@ -290,7 +300,12 @@ async function createAccount (deps: CreateAccountDeps, params: {
   try {
     await writeMirror(mall, params.aUserId, mirrorContent, now);
   } catch (err) {
-    const created = { username, relId, ...(typeof params.invitationToken === 'string' ? { invitationToken: params.invitationToken } : {}) };
+    const created: CreatedAccount = {
+      username,
+      relId,
+      controlApiEndpoint: body.controlApiEndpoint,
+      ...(typeof params.invitationToken === 'string' ? { invitationToken: params.invitationToken } : {}),
+    };
     if (!(await undoCreated(deps, target, created))) throw err;
     // The account is gone: the notify access its anchor named serves nothing.
     try { await sweepNotify(mall, params.aUserId, relId); } catch (_e) { /* found by no relationship, harmless */ }
@@ -336,7 +351,7 @@ async function writeMirror (mall: MallLike, aUserId: string, content: MirrorCont
 }
 
 /** Whether the host removed the created account; a throw counts as not removed. */
-async function undoCreated (deps: CreateAccountDeps, target: CoreResolution, created: { username: string; relId: string; invitationToken?: string }): Promise<boolean> {
+async function undoCreated (deps: CreateAccountDeps, target: CoreResolution, created: CreatedAccount): Promise<boolean> {
   if (deps.undoCreatedAccount == null) return false;
   try {
     return (await deps.undoCreatedAccount(target, created)) === true;
@@ -493,9 +508,134 @@ async function handleSystemCreateAccount (deps: SystemCreateAccountDeps, payload
   return { controlApiEndpoint, relId, controlledHostSlug: self.hostSlug, ...emailOutcome({ ...provisioned, ...committed }) };
 }
 
-export { createAccount, handleSystemCreateAccount };
+// ================================================ target core: undo creation
+
+type UndoCreationDeps = {
+  mall: MallLike;
+  now: () => number;
+  /**
+   * Whether the account is exactly what its creation left: no access but the
+   * control access `controlAccessId` ever (deleted ones included), its
+   * password as set by the creation (not changed after `activatedAt`), no
+   * address proved by its holder. A read that fails throws: never "untouched".
+   */
+  accountUntouched: (bUserId: string, facts: { controlAccessId: string; activatedAt: number }) => Promise<boolean>;
+  /**
+   * Erase the account as a rolled-back creation is erased, asking `confirm`
+   * once the erasure is recorded as in progress, before its first step (the
+   * invitation token the creation consumed is given back only once `confirm`
+   * agreed). Answers true once the account is gone, false when `confirm`
+   * refused (nothing erased). Throws when the erasure fails or the account
+   * still stands after it.
+   */
+  eraseCreatedAccount: (bUsername: string, bUserId: string, opts: { invitationToken?: string; confirm: () => Promise<boolean> }) => Promise<boolean>;
+  logger?: { info?: (msg: string, ...rest: unknown[]) => void };
+};
+
+type UndoCreationParams = {
+  bUserId: string;
+  bUsername: string;
+  /** The relationship id of the calling control access's marker. */
+  relId: string;
+  /** The delegate the calling control access names (its marker), or the caller on the same core. */
+  delegate: { username?: string; hostSlug?: string; userId?: string };
+  /** The id of the calling control access (on the same core: the one the anchor names). */
+  controlAccessId: string;
+  /** The relationship id the caller names, when it does: must be the marker's. */
+  requestedRelId?: unknown;
+  /** The invitation token the creation consumed, given back with the account. */
+  invitationToken?: unknown;
+};
+
+/** One answer for every refusal that depends on what the account's holder did. */
+const UNDO_REFUSED = 'This account can no longer be removed by its creation';
+
+/**
+ * handleUndoCreation: runs on the controlled account's core, called with the
+ * control access a creation minted, when the delegate's core could not record
+ * the account it created. The account is erased, as a creation rolled back,
+ * only while it is exactly what the creation left: its relationship active,
+ * made by that creation (`origin: created`, this control access, this
+ * delegate), the only one of the account, at most
+ * `UNDO_CREATION_WINDOW_SECONDS` old, no delegate token ever issued, and the
+ * account untouched by anyone (see `accountUntouched`). The checks run again
+ * once the erasure is recorded as in progress, before anything goes, so a
+ * sign-in between the two checks keeps the account. Nothing that uses the
+ * account reads that record: an act after the second check (milliseconds
+ * before the erasure's first step) is lost with the account, as for any
+ * erasure (`auth.delete`, the auto-deletion sweep). Every refusal that
+ * depends on the account's state answers the same `forbidden`.
+ */
+async function handleUndoCreation (deps: UndoCreationDeps, params: UndoCreationParams): Promise<{ undone: true }> {
+  const { mall, now } = deps;
+  const refused = () => delegationError(FORBIDDEN, UNDO_REFUSED, 403);
+  const relId = String(params.relId || '');
+  if (relId === '' || (params.requestedRelId != null && params.requestedRelId !== relId)) throw refused();
+
+  async function check (): Promise<void> {
+    const anchor = await store.findAnchorByRelId(mall, params.bUserId, relId);
+    const content = anchor?.content as AnchorContent | undefined;
+    if (anchor == null || content == null || content.status !== C.STATUS.ACTIVE) {
+      throw delegationError(DelegationErrorIds.NOT_ACTIVE, 'This delegation relationship is not active', 410);
+    }
+    if (content.origin !== C.ORIGIN.CREATED) throw refused();
+    if (typeof content.controlAccessId !== 'string' || content.controlAccessId !== params.controlAccessId) throw refused();
+    const delegate = content.delegate;
+    const delegateName = String(delegate?.username ?? '').toLowerCase();
+    // Both named: two absent names or hosts are no match.
+    if (delegateName === '' || typeof delegate?.hostSlug !== 'string' || delegate.hostSlug === '' ||
+        delegateName !== String(params.delegate.username ?? '').toLowerCase() ||
+        delegate.hostSlug !== params.delegate.hostSlug ||
+        (delegate?.userId != null && params.delegate.userId != null && delegate.userId !== params.delegate.userId)) {
+      throw delegationError(DelegationErrorIds.DELEGATE_MISMATCH,
+        'The delegate identity does not match this delegation relationship', 403);
+    }
+    // No delegate token was ever issued (each issue records both).
+    if (content.lastTokenIssuedAt != null || content.patAccessId != null) throw refused();
+    // The account's only relationship.
+    const anchors = await store.listAnchorsStored(mall, params.bUserId, { limit: 2 });
+    if (anchors.length !== 1 || anchors[0].id !== anchor.id) throw refused();
+    const activatedAt = content.activatedAt;
+    if (typeof activatedAt !== 'number' || !Number.isFinite(activatedAt)) throw refused();
+    const age = now() - activatedAt;
+    if (age < 0 || age > C.UNDO_CREATION_WINDOW_SECONDS) throw refused();
+    if (!(await deps.accountUntouched(params.bUserId, { controlAccessId: content.controlAccessId, activatedAt }))) throw refused();
+  }
+
+  await check();
+  // Checked again once the erasure is recorded as in progress: what refuses
+  // then keeps the account, and is answered.
+  let recheckFailure: unknown = null;
+  const erased = await deps.eraseCreatedAccount(params.bUsername, params.bUserId, {
+    ...(typeof params.invitationToken === 'string' ? { invitationToken: params.invitationToken } : {}),
+    confirm: async () => {
+      try {
+        await check();
+        return true;
+      } catch (err) {
+        recheckFailure = err;
+        return false;
+      }
+    },
+  });
+  if (!erased) {
+    if (recheckFailure != null) throw recheckFailure;
+    throw new Error('the created account was not erased');
+  }
+  try {
+    deps.logger?.info?.('delegation: creation undone at its delegate\'s request', {
+      relId, username: params.bUsername, delegate: String(params.delegate.username) + '@' + String(params.delegate.hostSlug),
+    });
+  } catch (_e) { /* the account is gone */ }
+  return { undone: true };
+}
+
+export { createAccount, handleSystemCreateAccount, handleUndoCreation };
 export type {
   CreateAccountDeps,
+  CreatedAccount,
+  UndoCreationDeps,
+  UndoCreationParams,
   SystemCreateAccountDeps,
   CreateAccountPayload,
   CreateAccountResponse,

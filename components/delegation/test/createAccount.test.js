@@ -306,7 +306,7 @@ describe('delegation create-from-delegate', function () {
           return true;
         });
       assert.equal(undone.length, 1);
-      assert.deepEqual(undone[0], { isSelf: true, username: NAME_B, relId: undone[0].relId, invitationToken: 'inv-1' });
+      assert.deepEqual(undone[0], { isSelf: true, username: NAME_B, relId: undone[0].relId, controlApiEndpoint: undone[0].controlApiEndpoint, invitationToken: 'inv-1' });
       const anchor = await store.findAnchorByRelId(mall, USER_B, undone[0].relId);
       assert.ok(anchor, 'the relId handed over is the one of the created relationship');
       const notify = (await mall.accesses.get(USER_A)).filter((a) => a.clientData?.delegation?.kind === C.CLIENTDATA_KIND.NOTIFY);
@@ -342,6 +342,155 @@ describe('delegation create-from-delegate', function () {
       const res = await createAccountMod.createAccount(deps, { aUserId: USER_A, aUsername: NAME_A, username: NAME_B });
       assert.equal(res.delegation.status, C.STATUS.ACTIVE);
       assert.equal(asked, 0);
+    });
+
+    it('[DCMW6] the host is given the control endpoint of the created account, with its name and relationship', async function () {
+      const mall = makeFakeMall();
+      failMirrorWrites(mall, 2);
+      const { systemDeps } = makeProvisioning(mall);
+      const deps = createDeps(mall, systemDeps);
+      const undone = [];
+      deps.undoCreatedAccount = async (_target, created) => { undone.push(created); return false; };
+      await assert.rejects(createAccountMod.createAccount(deps, { aUserId: USER_A, aUsername: NAME_A, username: NAME_B }));
+      assert.equal(undone.length, 1);
+      const control = await store.findMarkerAccess(mall, USER_B, undone[0].relId, C.CLIENTDATA_KIND.CONTROL);
+      assert.ok(control?.apiEndpoint, 'premise: the created account has its control access');
+      assert.deepEqual(undone[0], { username: NAME_B, relId: undone[0].relId, controlApiEndpoint: control.apiEndpoint });
+    });
+  });
+
+  describe('[DUCB] handleUndoCreation: a created account undone on its core', function () {
+    const REL = 'rel-u';
+    const UNDO_REFUSED = /can no longer be removed by its creation/;
+
+    async function createdAccount () {
+      const mall = makeFakeMall();
+      const { systemDeps } = makeProvisioning(mall);
+      await createAccountMod.handleSystemCreateAccount(systemDeps, {
+        relId: REL, username: NAME_B, delegate: { username: NAME_A, hostSlug: HOST_SLUG, userId: USER_A }, notifyApiEndpoint: 'https://ntf@' + HOST + '/' + NAME_A + '/',
+      });
+      const anchor = await store.findAnchorByRelId(mall, USER_B, REL);
+      return { mall, anchor, controlAccessId: anchor.content.controlAccessId };
+    }
+
+    function undoDeps (mall, opts = {}) {
+      const record = { erased: [], tokensGivenBack: [], untouchedAsked: [] };
+      let untouched = opts.untouched ?? true;
+      const deps = {
+        mall,
+        now: opts.now ?? nowSeconds,
+        accountUntouched: async (userId, facts) => {
+          record.untouchedAsked.push({ userId, ...facts });
+          if (opts.untouchedThrows) throw new Error('read failed');
+          return untouched;
+        },
+        eraseCreatedAccount: async (username, userId, eraseOpts) => {
+          if (opts.betweenCheckAndErasure != null) await opts.betweenCheckAndErasure({ setUntouched: (v) => { untouched = v; } });
+          if (!(await eraseOpts.confirm())) return false;
+          record.erased.push({ username, userId });
+          if (eraseOpts.invitationToken != null) record.tokensGivenBack.push(eraseOpts.invitationToken);
+          return true;
+        },
+      };
+      return { deps, record };
+    }
+
+    function params (controlAccessId, extra = {}) {
+      return { bUserId: USER_B, bUsername: NAME_B, relId: REL, delegate: { username: NAME_A, hostSlug: HOST_SLUG }, controlAccessId, ...extra };
+    }
+
+    async function assertRefused (promise, record) {
+      await assert.rejects(promise, (e) => {
+        assert.deepEqual([e.id, e.httpStatus], ['forbidden', 403]);
+        assert.match(e.message, UNDO_REFUSED);
+        assert.equal(e.data, undefined);
+        return true;
+      });
+      assert.deepEqual(record.erased, [], 'nothing erased');
+    }
+
+    it('[DUCB1] erases the account through the injected erasure when its relationship is active, created, names this control access and delegate, in the window, untouched', async function () {
+      const { mall, anchor, controlAccessId } = await createdAccount();
+      const { deps, record } = undoDeps(mall);
+      const res = await createAccountMod.handleUndoCreation(deps, params(controlAccessId, { requestedRelId: REL, invitationToken: 'inv-1' }));
+      assert.deepEqual(res, { undone: true });
+      assert.deepEqual(record.erased, [{ username: NAME_B, userId: USER_B }]);
+      assert.deepEqual(record.tokensGivenBack, ['inv-1']);
+      assert.deepEqual(record.untouchedAsked[0], { userId: USER_B, controlAccessId, activatedAt: anchor.content.activatedAt });
+      // The delegate's account id, when known, must be the recorded one.
+      const again = await createdAccount();
+      const { deps: d2, record: r2 } = undoDeps(again.mall);
+      await createAccountMod.handleUndoCreation(d2, params(again.controlAccessId, { delegate: { username: NAME_A.toUpperCase(), hostSlug: HOST_SLUG, userId: USER_A } }));
+      assert.equal(r2.erased.length, 1);
+    });
+
+    it('[DUCB2] refused (forbidden, one message, nothing erased) unless the account is exactly what its creation left', async function () {
+      const cases = [
+        ['origin attached', async ({ mall, anchor }) => store.updateAnchorContent(mall, USER_B, anchor, { origin: C.ORIGIN.ATTACHED })],
+        ['origin absent', async ({ mall, anchor }) => store.updateAnchorContent(mall, USER_B, anchor, { origin: undefined })],
+        ['another control access', async () => ({ controlAccessId: 'acc-other' })],
+        ['a delegate token issued', async ({ mall, anchor }) => store.updateAnchorContent(mall, USER_B, anchor, { lastTokenIssuedAt: nowSeconds() })],
+        ['a delegate token recorded', async ({ mall, anchor }) => store.updateAnchorContent(mall, USER_B, anchor, { patAccessId: 'acc-pat' })],
+        ['a second relationship', async ({ mall }) => store.createAnchor(mall, USER_B, { relId: 'rel-2', delegate: { username: 'bob', hostSlug: HOST_SLUG }, status: C.STATUS.INVITE, requestedAt: nowSeconds() }, nowSeconds)],
+        ['another relId named', async () => ({ requestedRelId: 'rel-other' })],
+        ['window passed', async () => ({ now: () => nowSeconds() + C.UNDO_CREATION_WINDOW_SECONDS + 1 })],
+        ['negative age', async () => ({ now: () => nowSeconds() - 1 })],
+        ['account used', async () => ({ untouched: false })],
+      ];
+      for (const [name, arrange] of cases) {
+        const created = await createdAccount();
+        const out = (await arrange(created)) ?? {};
+        const opts = { ...(out.now != null ? { now: out.now } : {}), ...(out.untouched != null ? { untouched: out.untouched } : {}) };
+        const { deps, record } = undoDeps(created.mall, opts);
+        const p = params(out.controlAccessId ?? created.controlAccessId, out.requestedRelId != null ? { requestedRelId: out.requestedRelId } : {});
+        try {
+          await assertRefused(createAccountMod.handleUndoCreation(deps, p), record);
+        } catch (err) { err.message = name + ': ' + err.message; throw err; }
+      }
+      // Just inside the window: erased.
+      const created = await createdAccount();
+      const { deps, record } = undoDeps(created.mall, { now: () => nowSeconds() + C.UNDO_CREATION_WINDOW_SECONDS });
+      await createAccountMod.handleUndoCreation(deps, params(created.controlAccessId));
+      assert.equal(record.erased.length, 1);
+    });
+
+    it('[DUCB3] no relationship or one not active answers delegation-not-active; another delegate delegation-delegate-mismatch; a failed read erases nothing', async function () {
+      const created = await createdAccount();
+      const { deps, record } = undoDeps(created.mall);
+      await assert.rejects(createAccountMod.handleUndoCreation(deps, params(created.controlAccessId, { relId: 'rel-none' })),
+        (e) => { assert.deepEqual([e.id, e.httpStatus], ['delegation-not-active', 410]); return true; });
+      for (const delegate of [{ username: 'mallory', hostSlug: HOST_SLUG }, { username: NAME_A, hostSlug: 'other-host' }, { username: NAME_A, hostSlug: HOST_SLUG, userId: 'another-id' }]) {
+        await assert.rejects(createAccountMod.handleUndoCreation(deps, params(created.controlAccessId, { delegate })),
+          (e) => { assert.deepEqual([e.id, e.httpStatus], ['delegation-delegate-mismatch', 403]); return true; });
+      }
+      await store.updateAnchorContent(created.mall, USER_B, created.anchor, { status: C.STATUS.STALE });
+      await assert.rejects(createAccountMod.handleUndoCreation(deps, params(created.controlAccessId)),
+        (e) => { assert.deepEqual([e.id, e.httpStatus], ['delegation-not-active', 410]); return true; });
+      assert.deepEqual(record.erased, []);
+      // A relationship that names no delegate matches no caller, not even one naming none.
+      const unnamed = await createdAccount();
+      await store.updateAnchorContent(unnamed.mall, USER_B, unnamed.anchor, { delegate: {} });
+      const unnamedUndo = undoDeps(unnamed.mall);
+      await assert.rejects(createAccountMod.handleUndoCreation(unnamedUndo.deps, params(unnamed.controlAccessId, { delegate: {} })),
+        (e) => { assert.deepEqual([e.id, e.httpStatus], ['delegation-delegate-mismatch', 403]); return true; });
+      assert.deepEqual(unnamedUndo.record.erased, []);
+      const other = await createdAccount();
+      const failing = undoDeps(other.mall, { untouchedThrows: true });
+      await assert.rejects(createAccountMod.handleUndoCreation(failing.deps, params(other.controlAccessId)), /read failed/);
+      assert.deepEqual(failing.record.erased, []);
+    });
+
+    it('[DUCB4] the checks run again once the erasure is recorded: an account used in between is kept, its invitation token not given back', async function () {
+      const used = await createdAccount();
+      const { deps, record } = undoDeps(used.mall, { betweenCheckAndErasure: async ({ setUntouched }) => setUntouched(false) });
+      await assertRefused(createAccountMod.handleUndoCreation(deps, params(used.controlAccessId, { invitationToken: 'inv-1' })), record);
+      assert.deepEqual(record.tokensGivenBack, []);
+      assert.equal(record.untouchedAsked.length, 2, 'asked before, and again in confirm');
+      const tokenTaken = await createdAccount();
+      const second = undoDeps(tokenTaken.mall, {
+        betweenCheckAndErasure: async () => store.updateAnchorContent(tokenTaken.mall, USER_B, tokenTaken.anchor, { lastTokenIssuedAt: nowSeconds() }),
+      });
+      await assertRefused(createAccountMod.handleUndoCreation(second.deps, params(tokenTaken.controlAccessId)), second.record);
     });
   });
 

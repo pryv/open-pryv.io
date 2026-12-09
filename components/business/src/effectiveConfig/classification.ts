@@ -161,6 +161,9 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['services.mfa.allowLoginWhenMethodInactive', P, p],
   ['services.email.*', P, p],
   ['services.email.from.**', P, p],
+  ['services.email.method', P, p],
+  ['services.email.mergeLanguage', P, p],
+  ['services.email.defaultLang', P, p],
   ['services.email.url', U, c],
   ['services.email.key', S, c],
   ['services.email.templatesRootDir', P, c],
@@ -331,6 +334,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['oauth.clientRegistration.limits.appsPerAccount', P, p],
   ['oauth.clientRegistration.limits.creationsPerDay', P, p],
   ['oauth.clientRegistration.audiences', P, p],
+  ['oauth.developerTerms', P, p],
   ['oauth.developerTerms.url', P, p],
   ['oauth.developerTerms.version', P, p],
   ['oauth.logoHosts', P, p],
@@ -370,7 +374,15 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
 
   ['sharedSecrets.**', P, p],
   ['delegation.**', P, p],
+  ['delegation.active', P, p],
   ['cmc.**', P, p],
+  ['cmc.allowedPrivateHosts', P, p],
+  ['cmc.retryLoop.enabled', P, p],
+  ['cmc.retryLoop.startScheduler', P, p],
+  ['cmc.retryLoop.intervalMs', P, p],
+  ['cmc.retryLoop.perUserLimit', P, p],
+  ['cmc.memberAccess.maxInFlightPerMembership', P, p],
+  ['cmc.memberAccess.sweepIntervalMs', P, p],
 
   ['service.**', P, p],
   ['serviceInfoUrl', U, p]

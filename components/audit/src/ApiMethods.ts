@@ -101,6 +101,7 @@ const ALL_METHODS = [
   'delegations.notifyDetach',
   'delegations.releaseControl',
   'delegations.controlledStatus',
+  'delegations.undoCreation',
   'system.checkPlatformIntegrity',
   'system.createUser',
   'system.deactivateMfa',
@@ -291,6 +292,8 @@ const WITHOUT_USER_METHODS = [
   'auth.emailChallenge',
   'auth.emailChallengeVerify',
   'auth.delete',
+  // The created account it undoes is gone when the call is recorded.
+  'delegations.undoCreation',
   'system.createUser',
   'system.deactivateMfa',
   'system.extIdNamespaces.set',

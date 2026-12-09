@@ -61,7 +61,9 @@ describe('[ADSM] administration seams: inert until filled', function () {
       'oauth.clientRegistration.limits.creationsPerDay': 'platform',
       'oauth.clientRegistration.audiences': 'platform'
     };
-    const IN_STORE = ['portal.customCapabilities'];
+    // The developer space's terms (one object key), limits and audiences: [PCS1].
+    const IN_STORE = ['portal.customCapabilities', 'oauth.developerTerms.url', 'oauth.developerTerms.version',
+      'oauth.clientRegistration.limits.appsPerAccount', 'oauth.clientRegistration.limits.creationsPerDay', 'oauth.clientRegistration.audiences'];
     for (const [key, scope] of Object.entries(expected)) {
       assert.equal(findRule(key.split('.'))?.scope, scope, key);
       assert.equal(findRule(key.split('.'))?.class, 'public', key);

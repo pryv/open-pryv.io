@@ -9,8 +9,9 @@ import { isPlatformNoAnswer } from 'storages/interfaces/platformStorage/noAnswer
 const require = createRequire(import.meta.url);
 /**
  * Runtime orchestrator for the Let's Encrypt integration. One of these is
- * built by `bin/master.js` (through `build()`) when `letsEncrypt.enabled: true`
- * and lives for the life of the master process.
+ * built by the master (through `build()`, see `masterAcme.ts`) while
+ * `letsEncrypt.enabled` is true, and built again when the Let's Encrypt
+ * settings change (`acmeSwitch.ts`).
  *
  * Responsibilities:
  *   1. File materialization: every core (renewer or not) polls
@@ -50,6 +51,8 @@ type LogLine = (msg: string) => void;
 type CertRenewerLike = {
   renew: (opts: { hostname: string; altNames: string[]; dnsWriter?: unknown; http01Store?: unknown; challengePriority?: string[] }) => Promise<{ hostname: string; expiresAt: number; [k: string]: unknown }>;
   getCertificate: (hostname: string) => Promise<{ expiresAt: number; [k: string]: unknown } | null>;
+  /** Brings the stored CA account in line with the configuration (contact) without creating one. */
+  reconcileAccount?: () => Promise<unknown>;
 };
 type FileMaterializerLike = {
   checkOnce: () => Promise<{ rotated: boolean; reason?: string; [k: string]: unknown }>;
@@ -90,6 +93,7 @@ class AcmeOrchestrator {
   #currentRenewIntervalMs = 0;
   #renewInFlight = false;
   #issuing: Promise<unknown> | null = null;
+  #stopped = false;
   // Counts the issuances started, so a tick can tell that one started (or ran
   // to its end) while it read the stored cert.
   #issuesStarted = 0;
@@ -179,7 +183,20 @@ class AcmeOrchestrator {
       // (either because issuance just succeeded or because a previous boot
       // already obtained one).
       this.#armRenewTimer(this.#initialRetryIntervalMs);
-      this.triggerRenewCheck().catch(err => this.#logRenewError('initial renew', err));
+      // The CA account first (its contact follows letsEncrypt.email), through
+      // the single-flight: a forced renew waits for it, a tick skips.
+      const first = typeof this.#certRenewer.reconcileAccount === 'function'
+        ? this.#withInFlight(() => this.#reconcileAccount()).then(() => this.triggerRenewCheck())
+        : this.triggerRenewCheck();
+      first.catch(err => this.#logRenewError('initial renew', err));
+    }
+  }
+
+  async #reconcileAccount () {
+    try {
+      await this.#certRenewer.reconcileAccount!();
+    } catch (err) {
+      this.#log('could not check the CA account (tried again at the next issuance): ' + (err instanceof Error ? err.message : String(err)));
     }
   }
 
@@ -248,9 +265,26 @@ class AcmeOrchestrator {
     }
   }
 
+  /**
+   * Clears the timers; a renew check that has not started its issuance yet
+   * does nothing afterwards. An issuance in progress runs to its end
+   * (`whenIdle`).
+   */
   stop () {
+    this.#stopped = true;
     if (this.#renewTimer) { clearInterval(this.#renewTimer); this.#renewTimer = null; }
     if (this.#materializeTimer) { clearInterval(this.#materializeTimer); this.#materializeTimer = null; }
+  }
+
+  /**
+   * Resolves once no issuance (nor account check) is in progress on this
+   * instance, whatever its outcome: what a rebuild waits for before the
+   * challenge listener is released and the next orchestrator orders.
+   */
+  async whenIdle (): Promise<void> {
+    while (this.#issuing != null) {
+      try { await this.#issuing; } catch { /* its caller reports it */ }
+    }
   }
 
   /**
@@ -310,6 +344,7 @@ class AcmeOrchestrator {
    */
   async triggerRenewCheck ({ now = Date.now() } = {}) {
     if (!this.#isRenewer) return { skipped: true, reason: 'not-renewer' };
+    if (this.#stopped) return { skipped: true, reason: 'stopped' };
     // Single-flight: the initial-retry cadence (60s) can fire a tick
     // while the immediate start()-side issuance is still walking the
     // LE order; without this guard two issuances run concurrently,
@@ -326,6 +361,7 @@ class AcmeOrchestrator {
     if (this.#renewInFlight || this.#issuesStarted !== issuesBefore) {
       return { skipped: true, reason: 'in-flight' };
     }
+    if (this.#stopped) return { skipped: true, reason: 'stopped' };
 
     if (stored == null) {
       this.#log(`no cert for ${hostname} — issuing initial`);

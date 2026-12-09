@@ -4,7 +4,7 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
-import { loadScope, recordBootRevs, pollSeconds } from './index.ts';
+import { loadScope, recordBootRevs, pollSeconds, onScopeLoaded } from './index.ts';
 import type { ScopedConfig, KvStore } from './index.ts';
 import { runPlatformConfigBoot, coreIdOf } from './boot.ts';
 
@@ -24,6 +24,8 @@ import { runPlatformConfigBoot, coreIdOf } from './boot.ts';
  *
  * - `reload`: on a change made through this core (the `platform-config:invalidate`
  *   message a worker sends, which the master relays to the others).
+ * - `onLoad`: the reload hooks of what the master owns, called after each load
+ *   (the certificate orchestrator, `acme/acmeSwitch.ts`).
  * - `beforeWorkersRestart` / `afterWorkersRestart`: around a rolling restart of
  *   the workers: the master reloads, then records the revision the new
  *   workers start on once all are replaced, if the store still answers then
@@ -35,6 +37,12 @@ type LoggerLike = { info: (msg: string) => void; warn: (msg: string) => void };
 
 export type MasterPlatformConfig = {
   reload: () => Promise<void>;
+  /**
+   * A reload hook of what the master owns (built once from store-backed
+   * keys): called after each load of the scope in the master, by a check or
+   * a change relayed from a worker. Answers the removal.
+   */
+  onLoad: (hook: () => unknown) => () => void;
   beforeWorkersRestart: () => Promise<void>;
   afterWorkersRestart: () => Promise<void>;
   stop: () => void;
@@ -88,6 +96,9 @@ export async function startMasterPlatformConfig ({ config, db, logger }: { confi
       } catch (err) {
         logger.warn(`[platform-config] reload after a change on this core failed (the next check retries): ${(err as Error).message}`);
       }
+    },
+    onLoad (hook) {
+      return onScopeLoaded(() => hook());
     },
     async beforeWorkersRestart () {
       revBeforeRestart = (await loadScope(config, db, coreId)).rev;

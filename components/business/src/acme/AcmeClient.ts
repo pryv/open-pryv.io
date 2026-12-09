@@ -32,6 +32,7 @@ type AcmeAuthz = { identifier: { value: string }; [k: string]: unknown };
 type ChallengeFn = (authz: AcmeAuthz, challenge: AcmeChallenge, keyAuthorization: string) => Promise<unknown>;
 type AcmeClientInstance = {
   createAccount: (opts: { termsOfServiceAgreed: boolean; contact?: string[] }) => Promise<unknown>;
+  updateAccount: (opts: { contact: string[] }) => Promise<unknown>;
   getAccountUrl: () => string;
   auto: (opts: { csr: Buffer | string; challengePriority: string[]; challengeCreateFn: ChallengeFn; challengeRemoveFn: ChallengeFn }) => Promise<string>;
 };
@@ -45,9 +46,9 @@ type AcmeLibLike = {
 type AcmeAccountLike = { accountKey: Buffer | string; accountUrl: string; [k: string]: unknown };
 
 /**
- * Create a new ACME account. Runs ONCE per cluster: the returned
- * `{accountKey, accountUrl}` pair is persisted (PlatformDB in our
- * case) and reused on every subsequent cert issuance. Fresh accounts
+ * Create a new ACME account. Runs once per cluster and ACME directory: the
+ * returned `{accountKey, accountUrl}` pair is persisted (PlatformDB in our
+ * case) and reused on every subsequent cert issuance on that directory. Fresh accounts
  * burn rate-limit quota. Returns { accountKey (PEM string), accountUrl,
  * email, directoryUrl }.
  *
@@ -73,6 +74,30 @@ async function createAccount ({ email, directoryUrl, acmeLib }: { email?: string
     email: email || null,
     directoryUrl: url
   };
+}
+
+/**
+ * Replace the contact of an existing ACME account (RFC 8555 section 7.3.2):
+ * `mailto:<email>`, or none when `email` is null. Throws when the CA refuses
+ * (for instance an account unknown to this directory).
+ *
+ * @param opts.account       - { accountKey, accountUrl } of an account of `directoryUrl`
+ * @param opts.email         - the new contact, or null for none
+ * @param [opts.directoryUrl] - default: LE production
+ * @param [opts.acmeLib]      - default: require('acme-client'); injectable for tests
+ */
+async function updateAccountContact ({ account, email, directoryUrl, acmeLib }: { account?: AcmeAccountLike; email?: string | null; directoryUrl?: string; acmeLib?: AcmeLibLike } = {}) {
+  if (!account || !account.accountKey || !account.accountUrl) {
+    throw new Error('AcmeClient.updateAccountContact: account {accountKey, accountUrl} is required');
+  }
+  const lib = acmeLib || require('acme-client');
+  const client = new lib.Client({
+    directoryUrl: directoryUrl || DIRECTORY_PRODUCTION,
+    accountKey: account.accountKey,
+    accountUrl: account.accountUrl
+  });
+  await client.updateAccount({ contact: email ? ['mailto:' + email] : [] });
+  return { email: email || null };
 }
 
 /**
@@ -151,4 +176,4 @@ async function issueCert (opts: {
   };
 }
 
-export { DIRECTORY_STAGING, DIRECTORY_PRODUCTION, createAccount, issueCert };
+export { DIRECTORY_STAGING, DIRECTORY_PRODUCTION, createAccount, updateAccountContact, issueCert };
