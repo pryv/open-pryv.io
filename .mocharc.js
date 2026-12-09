@@ -11,6 +11,9 @@
  * Environment variables:
  * - MOCHA_PARALLEL=1: Enable parallel test execution
  * - MOCHA_NON_PARALLEL=1: Run only tests excluded from parallel mode
+ * - MOCHA_SHARD=k/n: Run only the k-th of n disjoint slices of the test files
+ *   (1-based; files sorted by path, file i goes to slice (i mod n) + 1). CI uses
+ *   it to split the largest component over several jobs (scripts/ci-test-shard).
  *
  * Usage in component .mocharc.js:
  *   const { createConfig } = require('../../.mocharc.js');
@@ -87,7 +90,51 @@ function createConfig (options = {}) {
     }
   }
 
+  const shard = parseShard(process.env.MOCHA_SHARD);
+  if (shard != null) {
+    config.spec = shardFiles(expandSpec(config.spec), shard.index, shard.total);
+  }
+
   return config;
+}
+
+/**
+ * Parse a `k/n` shard value; null when unset or empty.
+ * @param {string|undefined} value
+ * @returns {{ index: number, total: number } | null}
+ */
+function parseShard (value) {
+  if (value == null || value === '') return null;
+  const m = /^(\d+)\/(\d+)$/.exec(value);
+  const index = m ? parseInt(m[1], 10) : NaN;
+  const total = m ? parseInt(m[2], 10) : NaN;
+  if (!(total >= 1 && index >= 1 && index <= total)) {
+    throw new Error(`MOCHA_SHARD must be "k/n" with 1 <= k <= n, got "${value}"`);
+  }
+  return { index, total };
+}
+
+/**
+ * The test files a spec (glob or list of globs / paths) matches, relative to
+ * the current directory, sorted and without duplicates.
+ * @param {string|string[]} spec
+ * @returns {string[]}
+ */
+function expandSpec (spec) {
+  const glob = require('glob');
+  const files = [].concat(spec).flatMap((pattern) => glob.sync(pattern));
+  return [...new Set(files)].sort();
+}
+
+/**
+ * The k-th (1-based) of n disjoint slices of a sorted file list.
+ * @param {string[]} files
+ * @param {number} index
+ * @param {number} total
+ * @returns {string[]}
+ */
+function shardFiles (files, index, total) {
+  return files.filter((file, i) => i % total === index - 1);
 }
 
 // Export both the base config (for direct use) and the factory function

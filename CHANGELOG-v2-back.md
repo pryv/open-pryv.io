@@ -46,6 +46,14 @@
   cannot start no longer frees the token of an account that stands. It answers whether the
   account was erased. Test `[DUCR1]`.
 
+### CI: the PostgreSQL matrix runs in 4 parallel jobs
+
+- The `test-postgres` CI job is a 4-shard matrix (`scripts/ci-test-shard`, `just test-ci-shard k/n`):
+  one shard runs every component but api-server plus the audit / SQLite engine suites, three
+  shards each run a third of api-server's test files (new `MOCHA_SHARD=k/n` in `.mocharc.js`,
+  `COMPONENT_EXCLUDE` and `--list` in `scripts/components-run`). Each shard first checks that the
+  shards cover every component and api-server test file exactly once. Local `just test all` is unchanged.
+
 ### Command-line tools: shared helpers, exports for tests, help texts
 
 - `config/plugins/config-validation.js` exports `checkWebhooks`, `checkIncompleteFields`
