@@ -19,6 +19,7 @@ const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 /* global initTests, initCore, getNewFixture, coreRequest, assert, cuid */
 
+const { AsyncLocalStorage } = require('node:async_hooks');
 const sinon = require('sinon');
 const { getConfig } = require('@pryv/boiler');
 const { getStorageLayer, Size } = require('storage');
@@ -85,24 +86,28 @@ describe('[MNSC] maintenance scope on long legitimate work', function () {
   // The steps' own statements, however deep (callback-style storage calls,
   // parallel deletes, the heartbeat): each pool choice is made in the scope,
   // which is what sends it to the unlimited pool of a limited process.
+  // Only the statements of the erasure under test are counted: they are the
+  // ones issued from its own async context, marked below. Work left running by
+  // earlier tests of the same process (their requests, sweeps, audit writes)
+  // issues statements meanwhile, outside any scope, and is not the erasure's.
   it('[MNSC4] every statement of a real erasure is issued in the maintenance scope, through eraseAccount and auth.delete', async function () {
     const { DatabasePG } = require('storages/engines/postgresql/src/DatabasePG.ts');
     const { databasePG } = require('storages');
     if (databasePG == null) return this.skip(); // PostgreSQL only
     const adminKey = config.get('auth:adminAccessKey');
+    const ofThisErasure = new AsyncLocalStorage();
     const choices = [];
     const writes = [];
     const originalChoice = DatabasePG.prototype._poolForCall;
     sinon.stub(DatabasePG.prototype, '_poolForCall').callsFake(function () {
-      choices.push(isInMaintenance());
+      if (ofThisErasure.getStore() === true) choices.push(isInMaintenance());
       return originalChoice.call(this);
     });
-    // Statements issued outside the scope, named in the failure message: tells
-    // an erasure statement from unrelated traffic of the same process.
+    // Statements issued outside the scope, named in the failure message.
     const outside = [];
     const originalQuery = DatabasePG.prototype.query;
     sinon.stub(DatabasePG.prototype, 'query').callsFake(function (text, params) {
-      if (/^\s*(DELETE|DROP)\b/i.test(text)) {
+      if (ofThisErasure.getStore() === true && /^\s*(DELETE|DROP)\b/i.test(text)) {
         const inScope = isInMaintenance();
         writes.push(inScope);
         if (!inScope) outside.push(String(text).replace(/\s+/g, ' ').slice(0, 120));
@@ -118,13 +123,21 @@ describe('[MNSC] maintenance scope on long legitimate work', function () {
     };
     const direct = await makeUser('mnsd');
     const viaRoute = await makeUser('mnsr');
-    choices.length = 0;
-    await new Deletion(null, storageLayer, config).eraseAccount({ id: direct.user.attrs.id, username: direct.username }, { teardown: false });
+    await ofThisErasure.run(true, () => new Deletion(null, storageLayer, config).eraseAccount({ id: direct.user.attrs.id, username: direct.username }, { teardown: false }));
     assert.ok(choices.length > 0, 'the erasure issued statements');
     assert.ok(choices.every((v) => v === true), choices.filter((v) => !v).length + ' of ' + choices.length + ' pool choices made outside the scope');
 
     writes.length = 0;
     outside.length = 0;
+    // The route's request is served from the server's own async context: mark
+    // its method call, the whole auth.delete chain of this one account.
+    const api = global.app.api;
+    const originalCall = api.call;
+    sinon.stub(api, 'call').callsFake(function (context, params, callback) {
+      const call = () => originalCall.call(this, context, params, callback);
+      const ours = context?.methodId === 'auth.delete' && context.user?.username === viaRoute.username;
+      return ours ? ofThisErasure.run(true, call) : call();
+    });
     const res = await coreRequest.delete('/users/' + viaRoute.username).set('Authorization', adminKey);
     assert.strictEqual(res.status, 200, JSON.stringify(res.body));
     assert.ok(writes.length > 0, 'the route erased through DatabasePG.query');

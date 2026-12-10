@@ -46,8 +46,11 @@ describe('[XSAC] events.get across stores (Pattern C)', function () {
     appToken = cuid();
     await user.access({ type: 'app', name: 'xs app ' + cuid(), token: appToken, permissions: [{ streamId: localStreamId, level: 'read' }] });
 
-    // Three audit records of a method this file calls nowhere else.
+    // Three audit records of a method this file calls nowhere else, at three
+    // distinct times: the tests read "after t2", which two records written in
+    // the same millisecond would leave empty.
     for (let i = 0; i < 3; i++) {
+      if (i > 0) await new Promise((resolve) => setTimeout(resolve, 20));
       const res = await coreRequest.get(`/${username}/streams`).set('Authorization', token);
       assert.strictEqual(res.status, 200, JSON.stringify(res.body));
     }
@@ -58,6 +61,7 @@ describe('[XSAC] events.get across stores (Pattern C)', function () {
     assert.strictEqual(rows.length, 3, 'three audit records: ' + JSON.stringify(rows));
     auditTimes = rows.map((e) => e.time).sort((a, b) => a - b);
     const [t1, t2, t3] = auditTimes;
+    assert.ok(t1 < t2 && t2 < t3, 'three distinct audit record times: ' + JSON.stringify(auditTimes));
 
     // Local events before, between, at (exactly t2) and after the records.
     const times = [t1 - 10, (t1 + t2) / 2, t2, (t2 + t3) / 2, t3 + 1];
