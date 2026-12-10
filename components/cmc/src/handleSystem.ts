@@ -357,6 +357,9 @@ type ScopeUpdateDeps = {
   accessLogicFor?: (userId: string, row: AccessLike) => unknown;
   // Set by the retry loop: what the previous attempt reported.
   retryContext?: RetryContext;
+  // Told of the events this handler stamps (the answered request, the
+  // trigger's outcome before delivery), as the dispatch's own stamps are.
+  notifyEventChanged?: (userId: string, event: { id?: string }) => void;
 };
 
 type ScopeUpdateParams = {
@@ -615,6 +618,7 @@ async function stampScopeRequest (
       modified: Date.now() / 1000,
       modifiedBy: C.SYSTEM_ACCESS_ID,
     }));
+    try { deps.notifyEventChanged?.(userId, { id: requestEvent.id }); } catch (_e) { /* notify is best-effort */ }
   } catch (err: unknown) {
     deps.logger?.warn?.('cmc/handleSystemScopeUpdate: failed to stamp the scope request', {
       scopeRequestEventId: requestEvent.id,
@@ -650,6 +654,7 @@ async function persistTriggerOutcome (
       modified: Date.now() / 1000,
       modifiedBy: C.SYSTEM_ACCESS_ID,
     }));
+    try { deps.notifyEventChanged?.(userId, { id: triggerEvent.id }); } catch (_e) { /* notify is best-effort */ }
   } catch (err: unknown) {
     deps.logger?.warn?.('cmc/handleSystemScopeUpdate: failed to record the outcome before delivery', {
       eventId: triggerEvent.id,

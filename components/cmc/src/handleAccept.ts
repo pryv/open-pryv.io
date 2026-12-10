@@ -170,7 +170,7 @@ async function handleAccept (params: {
   userId: string;
   triggerEvent: { id?: string; type: string; content: Record<string, unknown>; streamIds?: string[]; createdBy?: string };
   selfIdentity: { username: string; host: string };
-  deps: { mall: MallLike; retryContext?: RetryContext } & OutboundDeps & DelegationDeps & VerifiedEmailDeps & MemberIdDeps & WriterDeps;
+  deps: { mall: MallLike; retryContext?: RetryContext; notifyEventChanged?: (userId: string, event: { id?: string }) => void } & OutboundDeps & DelegationDeps & VerifiedEmailDeps & MemberIdDeps & WriterDeps;
 }): Promise<AcceptHandlerResult> {
   const { userId, triggerEvent, selfIdentity, deps } = params;
   const { mall } = deps;
@@ -671,7 +671,7 @@ async function handleAccept (params: {
             accessId: dataGrantAccess.id,
             access: own ?? dataGrantAccess,
             replacedBy,
-            deps: { mall, logger: deps.logger },
+            deps: { mall, logger: deps.logger, notifyEventChanged: deps.notifyEventChanged },
           });
         }
         deps.logger?.info?.('cmc/handleAccept: a replayed accept was replaced by a newer one of the same relationship; not delivered', {

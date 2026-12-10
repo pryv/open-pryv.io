@@ -52,6 +52,7 @@ import { setDeletionTeardownStep } from 'business/src/auth/deletionTeardown.ts';
 import { createId } from '@paralleldrive/cuid2';
 import { purgeClientGrants } from './helpers/oauthGrantPurge.ts';
 import { ensureDeveloperStream } from './helpers/oauthReviewNotice.ts';
+import { createMallEventChangeNotifier } from './helpers/eventChangeNotifications.ts';
 
 type Api = { register: (...args: unknown[]) => void };
 type MethodContext = BaseMethodContext & {
@@ -126,6 +127,7 @@ function actorOf (context: MethodContext): DeveloperActor {
 export default async function (api: Api): Promise<void> {
   const config = await ready();
   const logger = getLogger('methods:oauthApps');
+  const notifyStoredEventChange = createMallEventChangeNotifier(logger);
   const platform = (): PlatformDB => storages.platformDB as PlatformDB;
   const deps = () => ({ platform: platform(), config });
 
@@ -159,8 +161,9 @@ export default async function (api: Api): Promise<void> {
         throw new Error('the account has no :_cmc:apps stream');
       }
       const terms = developerTerms(config);
+      const eventId = createId();
       await mall.events.create(userId, {
-        id: createId(),
+        id: eventId,
         streamIds: [PUBLISHER_STREAM_ID],
         type: AGREEMENT_EVENT_TYPE,
         time: seconds,
@@ -170,6 +173,8 @@ export default async function (api: Api): Promise<void> {
         modified: seconds,
         modifiedBy: accessId,
       });
+      // Written by the method, not by events.create: its listeners are told here.
+      notifyStoredEventChange({ id: userId, username: context.user.username as string }, eventId); // never rejects
     } catch (err) {
       logger.warn('developer terms accepted, but their record in the publisher account was not written', { error: String((err as Error)?.message ?? err) });
     }

@@ -10,7 +10,9 @@ import { getMall } from 'mall';
 import * as S from 'shared-secrets';
 import type { ItemsMall } from 'shared-secrets/src/expiry.ts';
 import { SYSTEM_USER_ACCESS_ID } from 'business/src/users/UserRepositoryOptions.ts';
+import { getUsersRepository } from 'business/src/users/index.ts';
 import { cmcLoopUserIds } from './cmcMall.ts';
+import { createStoredEventChangeNotifier, notifierByUserId } from './eventChangeNotifications.ts';
 
 /**
  * The scrub of expired shared secrets on this core. Expiry is decided when an
@@ -30,6 +32,11 @@ export async function scrubExpiredSharedSecrets (options: { now?: number; limit?
   const limit = options.limit ?? MAX_SCRUBBED_PER_PASS;
   // Accounts whose erasure is under way (or stopped half way) are left to it.
   const userIds = options.userIds ?? await cmcLoopUserIds();
+  // A scrubbed item's listeners are told as an events write would tell them.
+  const usersRepository = await getUsersRepository();
+  const notifyEventChanged = notifierByUserId(
+    createStoredEventChangeNotifier((userId: string, eventId: string) => mall.events.getOne(userId, eventId), logger),
+    (userId: string) => usersRepository.getUsernameForUserId(userId));
   let scrubbed = 0;
   let accounts = 0;
   let failed = 0;
@@ -37,7 +44,8 @@ export async function scrubExpiredSharedSecrets (options: { now?: number; limit?
     if (scrubbed >= limit) break;
     try {
       const now = options.now ?? timestamp.now();
-      const r = await S.scrubExpiredItems({ mall, userId, now, limit: limit - scrubbed, modifiedBy: SYSTEM_USER_ACCESS_ID });
+      const onScrubbed = (eventId: string) => notifyEventChanged(userId, { id: eventId });
+      const r = await S.scrubExpiredItems({ mall, userId, now, limit: limit - scrubbed, modifiedBy: SYSTEM_USER_ACCESS_ID, onScrubbed });
       if (r.scrubbed > 0) accounts++;
       scrubbed += r.scrubbed;
     } catch (err: unknown) {

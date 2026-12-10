@@ -8,6 +8,7 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { pubsub } = require('messages');
+const { getMall } = require('mall');
 const sharedSecrets = require('shared-secrets');
 
 /** The fields of a changed event a scoped notification is matched on. */
@@ -97,6 +98,14 @@ function createStoredEventChangeNotifier (readStoredEvent: ReadStoredEvent, logg
 }
 
 /**
+ * A stored-event notifier reading the row back through the mall, for a
+ * method or helper that writes an event and holds no notifier of its own.
+ */
+function createMallEventChangeNotifier (logger?: NotifierLogger): StoredEventChangeNotifier {
+  return createStoredEventChangeNotifier(async (userId: string, eventId: string) => (await getMall()).events.getOne(userId, eventId), logger);
+}
+
+/**
  * The same, for a write with no request to name the account (the retry loop,
  * the member sweep): the username is looked up from the user id. Never throws.
  */
@@ -111,5 +120,5 @@ function notifierByUserId (notifyStored: StoredEventChangeNotifier, usernameFor:
   };
 }
 
-export { notifyEventChange, createStoredEventChangeNotifier, notifierByUserId };
+export { notifyEventChange, createStoredEventChangeNotifier, createMallEventChangeNotifier, notifierByUserId };
 export type { NotifiedEvent };

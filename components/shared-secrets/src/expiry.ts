@@ -96,8 +96,10 @@ async function scrubExpiredItems (params: {
   now: number;
   limit: number;
   modifiedBy: string;
+  // Told of each item scrubbed, once it is written (its listeners are notified there).
+  onScrubbed?: (eventId: string) => void;
 }): Promise<{ scrubbed: number }> {
-  const { mall, userId, now, limit, modifiedBy } = params;
+  const { mall, userId, now, limit, modifiedBy, onScrubbed } = params;
   // The namespace's streams (a store query does not expand children): the
   // root and one substream per creating access. None: nothing to scrub.
   const roots = await mall.streams.get(userId, { id: C.NS, childrenDepth: 1, includeTrashed: true });
@@ -126,7 +128,10 @@ async function scrubExpiredItems (params: {
       if (!isNamespaceItem(item) || !isPending(item.content as ItemContent)) continue;
       if (!isExpired({ time: item.time ?? 0, duration: item.duration }, now)) continue;
       const done = await transitionItem({ mall, userId, eventId: item.id, status: C.STATUS_DISCARDED, info: C.INFO_EXPIRED, now, modifiedBy });
-      if (done) { scrubbed++; scrubbedHere++; }
+      if (done) {
+        scrubbed++; scrubbedHere++;
+        try { onScrubbed?.(item.id); } catch (_e) { /* notify is best-effort */ }
+      }
     }
     if (list.length < SCRUB_PAGE_SIZE) break;
     skip += list.length - scrubbedHere;

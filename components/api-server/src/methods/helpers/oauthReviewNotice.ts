@@ -14,6 +14,7 @@ import { getUsersRepository } from 'business/src/users/index.ts';
 import { isStoredEmailHeldElsewhere } from 'business/src/emails/heldAddress.ts';
 import { appStreamId, PORTAL_APP_ID } from 'oauth2/src/developer/apps.ts';
 import { sendmail, isLoggedMailFailure } from './mailing.ts';
+import { createMallEventChangeNotifier } from './eventChangeNotifications.ts';
 
 /**
  * What a reviewer's decision about a developer's application, or about a
@@ -42,6 +43,7 @@ import { sendmail, isLoggedMailFailure } from './mailing.ts';
  */
 
 const logger = getLogger('methods:oauthReviewNotice');
+const notifyStoredEventChange = createMallEventChangeNotifier(logger);
 
 export const APP_DECISION_EVENT_TYPE = 'oauth-app/decision';
 export const PUBLISHER_DECISION_EVENT_TYPE = 'oauth-publisher/decision';
@@ -146,7 +148,8 @@ export function decisionFlags (notice: ReviewNotice): Record<string, string> {
  * The decision event in the account (its streams created when absent); false when it is not written
  * (the account has no `:_cmc:apps` stream, or a write failed), logged.
  */
-async function writeNoticeEvent (userId: string, notice: ReviewNotice, now: number): Promise<boolean> {
+async function writeNoticeEvent (user: { id: string; username: string }, notice: ReviewNotice, now: number): Promise<boolean> {
+  const userId = user.id;
   try {
     if (!await ensureDeveloperStream(userId, DEVELOPER_SPACE_STREAM_ID, ':_cmc:apps', 'Developer space', 'system', now)) {
       logger.warn('review decision taken, but the developer\'s account has no :_cmc:apps stream: no notice event written');
@@ -159,8 +162,9 @@ async function writeNoticeEvent (userId: string, notice: ReviewNotice, now: numb
     }
     const seconds = now / 1000;
     const mall = await getMall();
+    const eventId = cuid();
     await mall.events.create(userId, {
-      id: cuid(),
+      id: eventId,
       streamIds: [streamId],
       type: notice.subject === 'app' ? APP_DECISION_EVENT_TYPE : PUBLISHER_DECISION_EVENT_TYPE,
       time: seconds,
@@ -178,6 +182,9 @@ async function writeNoticeEvent (userId: string, notice: ReviewNotice, now: numb
       modified: seconds,
       modifiedBy: 'system'
     });
+    // No API call announces it: the account's listeners (the team's scoped
+    // subscriptions and webhooks on the app stream included) are told here.
+    notifyStoredEventChange(user, eventId); // never rejects
     return true;
   } catch (err) {
     logger.warn('review decision taken, but its notice in the developer\'s account was not written', { error: String((err as Error)?.message ?? err) });
@@ -247,7 +254,7 @@ export async function noticeDecision (config: ConfigLike, userId: string | undef
   }
   if (username == null) return { event: false, mail: false };
   const now = deps.now ?? Date.now();
-  const event = await writeNoticeEvent(userId as string, notice, now);
+  const event = await writeNoticeEvent({ id: userId as string, username }, notice, now);
   const sending = mailNotice(config, { id: userId as string, username }, notice, deps);
   let timer: NodeJS.Timeout | undefined;
   const waited = await Promise.race([

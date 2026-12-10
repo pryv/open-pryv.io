@@ -173,6 +173,8 @@ type GateDeps = {
   options: MemberAccessOptions;
   logger?: CmcLogger;
   now?: () => number;
+  // Told of the relationship record the gate marks `ended` (a stale one).
+  notifyEventChanged?: (userId: string, event: { id?: string }) => void;
 };
 
 /** Seconds the membership still lives, or null when it carries no expiry. */
@@ -262,7 +264,7 @@ async function resolveMintTarget (params: {
       scopeStreamId: askedScope ?? triggerScope,
       counterparty: { username: patientUsername, host: patient.host },
       endedBy: 'unknown',
-      deps: { mall: deps.mall, logger: deps.logger, now: deps.now },
+      deps: { mall: deps.mall, logger: deps.logger, now: deps.now, notifyEventChanged: deps.notifyEventChanged },
     });
     return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_RELATIONSHIP_NOT_FOUND, detail: { scopeStreamId: askedScope ?? triggerScope } };
   }
@@ -455,6 +457,7 @@ type HandlerDeps = OutboundDeps & {
   target?: MintTarget;
   mintBudget?: MintBudgetHandle;
   now?: () => number;
+  notifyEventChanged?: (userId: string, event: { id?: string }) => void;
 };
 
 function accessIdOf (createdBy: unknown): string | null {
@@ -534,7 +537,7 @@ async function handleMemberAccess (params: {
       membershipAccess,
       triggerStreamIds: triggerEvent.streamIds,
       content: triggerEvent.content as MintContent,
-      deps: { mall, options: deps.memberAccess, logger: deps.logger, now },
+      deps: { mall, options: deps.memberAccess, logger: deps.logger, now, notifyEventChanged: deps.notifyEventChanged },
     });
     if (!gate.ok) return gate;
     t = gate.target;

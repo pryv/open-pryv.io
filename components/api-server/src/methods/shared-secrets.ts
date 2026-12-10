@@ -27,6 +27,7 @@ import { createId as cuid } from '@paralleldrive/cuid2';
 
 import * as S from 'shared-secrets';
 import { refuseGenericDispatch } from './helpers/commonFunctions.ts';
+import { createStoredEventChangeNotifier } from './helpers/eventChangeNotifications.ts';
 import { SYSTEM_USER_ACCESS_ID } from 'business/src/users/UserRepositoryOptions.ts';
 
 import type {
@@ -36,7 +37,7 @@ import type {
 type MethodNext = (err?: unknown) => void;
 type ContextAccess = { id: string; isPersonal (): boolean; canCreateSharedSecrets (): boolean };
 type Context = {
-  user: { id: string };
+  user: { id: string; username?: string };
   access?: ContextAccess;
 };
 type Result = Record<string, unknown>;
@@ -72,6 +73,16 @@ export default async function produceSharedSecretsApiMethods (api: { register: (
     maxTtl: (config.get('sharedSecrets:maxTtl') as number) ?? 2592000
   });
   const isEnabled = () => config.get('sharedSecrets:enabled') !== false;
+
+  // The items are written by these methods, not by events.create: their
+  // listeners (coarse and scoped) are told as an events write would tell them,
+  // from the row as stored (whose read redacts the payload).
+  const notifyStoredEventChange = createStoredEventChangeNotifier(
+    (userId: string, eventId: string) => mall.events.getOne(userId, eventId), logger);
+  function notifyItemChanged (context: Context, eventId: string): void {
+    const { id, username } = context.user;
+    if (typeof username === 'string') notifyStoredEventChange({ id, username }, eventId); // never rejects
+  }
 
   function checkEnabled (context: Context, params: unknown, result: Result, next: MethodNext) {
     if (!isEnabled()) {
@@ -144,6 +155,7 @@ export default async function produceSharedSecretsApiMethods (api: { register: (
         created: now,
         modified: now
       });
+      notifyItemChanged(context, event.id);
 
       const view = S.toPublicView({ id: event.id, time: now, duration: params.ttl as number, content });
       if (minted != null) view.key = minted.key;
@@ -180,7 +192,7 @@ export default async function produceSharedSecretsApiMethods (api: { register: (
 
       const now = timestamp.now();
       if (S.key.isExpired({ time: event.time ?? 0, duration: event.duration }, now)) {
-        await transition(userId, event, content, S.STATUS_DISCARDED, S.INFO_EXPIRED, now);
+        await transition(context, event, content, S.STATUS_DISCARDED, S.INFO_EXPIRED, now);
         return next(unavailable(content));
       }
 
@@ -192,13 +204,13 @@ export default async function produceSharedSecretsApiMethods (api: { register: (
           return next(unavailable(content));
         }
         if (!S.key.verifySignature(content.signature, given, params.key as string)) {
-          await transition(userId, event, content, S.STATUS_DISCARDED, S.INFO_SIGNATURE_MISMATCH, now);
+          await transition(context, event, content, S.STATUS_DISCARDED, S.INFO_SIGNATURE_MISMATCH, now);
           return next(unavailable(content));
         }
       }
 
       // One-shot: the consume must win exactly once under concurrency.
-      const consumed = await transition(userId, event, content, S.STATUS_CONSUMED, undefined, now);
+      const consumed = await transition(context, event, content, S.STATUS_CONSUMED, undefined, now);
       if (!consumed) return next(unavailable(content));
 
       result.secret = content.secret;
@@ -248,13 +260,15 @@ export default async function produceSharedSecretsApiMethods (api: { register: (
    * records the change as its own (`modifiedBy` the reserved access id).
    */
   async function transition (
-    userId: string,
+    context: Context,
     event: { id: string; streamIds?: string[] },
     content: ItemContent,
     status: string,
     info: string | undefined,
     now: number
   ): Promise<boolean> {
-    return await S.transitionItem({ mall, userId, eventId: event.id, status, info, now, modifiedBy: SYSTEM_USER_ACCESS_ID });
+    const written = await S.transitionItem({ mall, userId: context.user.id, eventId: event.id, status, info, now, modifiedBy: SYSTEM_USER_ACCESS_ID });
+    if (written) notifyItemChanged(context, event.id);
+    return written;
   }
 }

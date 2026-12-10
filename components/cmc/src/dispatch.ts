@@ -149,7 +149,7 @@ type DispatchDeps = {
   // trigger event (status transitions). Lets the api-server emit
   // pubsub.USERNAME_BASED_EVENTS_CHANGED so the app's socket.io
   // subscription sees the status flip. No-op if undefined.
-  notifyEventChanged?: (userId: string, event: CmcEvent) => void;
+  notifyEventChanged?: (userId: string, event: { id?: string }) => void;
   // The AccessLogic instance of the access that wrote the trigger event
   // (carried over from context.access in the per-request deps closure).
   // handleAccept uses this to call canCreateAccess(payload) before
@@ -558,6 +558,7 @@ async function dispatch (params: {
             triggerAccess: deps.triggerAccess as { id?: string } | undefined,
             target: deps.memberMintTarget,
             mintBudget: deps.memberMintBudget,
+            notifyEventChanged: deps.notifyEventChanged,
           },
         });
         break;

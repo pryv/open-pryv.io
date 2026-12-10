@@ -967,6 +967,24 @@ describe('[CMCHS] cmc/handleSystem', () => {
       assert.equal(requestWrites[0].content.responseEventId, 'ans-1');
     });
 
+    it('[HSNT1] the request stamped answered and the outcome recorded on the trigger before delivery each notify once, by their id, in write order', async () => {
+      for (const accept of [true, false]) {
+        const trigger = answer({ scopeRequestEventId: 'req-1', accept });
+        const mall = mallWith([GRANT_A, GRANT_B], [request(), structuredClone(trigger)]);
+        const notified = [];
+        const { fetch } = fakeFetch({ status: 201, body: { event: { id: 'r-1' } } });
+        const r = await handleSystemScopeUpdate({
+          userId: 'u1',
+          triggerEvent: trigger,
+          selfIdentity: SELF,
+          deps: { mall, fetch, notifyEventChanged: (userId, event) => notified.push([userId, event.id]) },
+        });
+        assert.equal(r.ok, true, JSON.stringify(r));
+        assert.equal(mall.calls.eventsUpdated.filter((e) => e.id === 'req-1')[0].content.status, accept ? 'accepted' : 'refused');
+        assert.deepEqual(notified, [['u1', 'req-1'], ['u1', 'ans-1']], 'accept ' + accept);
+      }
+    });
+
     it('[HS33] refuses a request written by a non-counterparty access (e.g. the user) with cmc-scope-request-not-from-peer', async () => {
       const mall = mallWith([GRANT_A, PERSONAL], [request({ createdBy: 'acc-personal' })]);
       const { r, calls } = await run(answer({ scopeRequestEventId: 'req-1', accept: true }), mall);

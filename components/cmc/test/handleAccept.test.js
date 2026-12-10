@@ -1686,6 +1686,22 @@ describe('[CMCHA] cmc/handleAccept', () => {
       assert.equal(r.ok, true, JSON.stringify(r));
     });
 
+    it('[CSAN1] the accept marked replaced notifies its listeners once, by its id', async () => {
+      const own = grant('g-1', 1000, { acceptEventId: TRIGGER.id });
+      const mall = replayMall({ accesses: [own, grant('g-2', 2000)] });
+      const notified = [];
+      const { fetch } = fakeFetch([{ status: 200, body: { events: [OFFER] } }, { status: 201, body: { event: { id: 'r1' } } }]);
+      const r = await handleAccept({
+        userId: 'u1',
+        triggerEvent: TRIGGER,
+        selfIdentity: { username: 'alice', host: 'recipient.example.com' },
+        deps: { mall, fetch, retryContext: RETRY, notifyEventChanged: (userId, event) => notified.push([userId, event?.id]) },
+      });
+      assert.equal(r.reason, CmcErrorIds.ACCEPT_WITHDRAWN);
+      assert.equal(mall.store.get(TRIGGER.id).content.withdrawal?.by, 'replaced');
+      assert.deepEqual(notified, [['u1', TRIGGER.id]]);
+    });
+
     it('[CSA41] a replayed accept the person has replaced since (a newer grant of the same relationship) is refused; its own grant, never paired, is ended and its accept marked replaced; a paired one is left to the newer grant', async () => {
       // Own grant g-1 (made by this accept, never paired), a newer g-2 of the same relationship.
       const own = grant('g-1', 1000, { acceptEventId: TRIGGER.id });

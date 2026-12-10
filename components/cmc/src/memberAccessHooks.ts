@@ -73,6 +73,8 @@ type GateHookDeps = {
   options: MemberAccessOptions;
   registry: MemberMintRegistry;
   logger?: CmcLogger;
+  // Told of the stale relationship record the gate marks `ended`.
+  notifyEventChanged?: (userId: string, event: { id?: string }) => void;
 };
 
 function createMemberAccessGateHook (deps: GateHookDeps): Middleware {
@@ -101,7 +103,7 @@ function createMemberAccessGateHook (deps: GateHookDeps): Middleware {
         membershipAccess: access,
         triggerStreamIds: event.streamIds,
         content: isPlainObject(event.content) ? event.content : null,
-        deps: { mall: deps.mall, options: deps.options, logger: deps.logger },
+        deps: { mall: deps.mall, options: deps.options, logger: deps.logger, notifyEventChanged: deps.notifyEventChanged },
       });
     } catch (err: unknown) {
       deps.logger?.warn?.('cmc/memberAccessGate: the gate threw', { error: String((err as Error)?.message || err) });

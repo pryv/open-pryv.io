@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### Scoped notifications: more events the core writes itself reach scoped subscribers and webhooks
+
+- These writes, made outside the events API methods, now notify the account's scoped listeners
+  (socket.io `subscribe` + `notificationsChanged`, and webhooks with `scopes`) like an events write of
+  the same row: once per write, a scope that covers the event's stream is told, and one that does not
+  (or is bound to an access that cannot read it) is not.
+  - Shared secrets: an item created (`sharedSecrets.create`), consumed or discarded by a retrieval
+    (`sharedSecrets.retrieve`), and an expired item scrubbed by the core's background pass. Until now
+    none of them notified at all; they now also send the coarse `eventsChanged`. The payload of an item
+    is never part of a notification (a scope reads it as an events read returns it).
+  - `events.deleteAttachment`: it sent the coarse `eventsChanged` only; scoped listeners of the
+    event's stream are now told too.
+  - The developer space (`:_cmc:apps:pryv-platform-portal` and its app streams): the record of the
+    developer terms accepted with `oauthPublisher.request`, and the notice of a reviewer's decision on
+    an application or a publisher. Until now neither notified at all; both now also send
+    `eventsChanged`.
+  - CMC: a scope request marked `accepted` or `refused` when it is answered, the outcome of a scope
+    update recorded on its trigger before the delivery to the peer, an accept marked replaced when a
+    retried delivery finds a newer one, and a group's stale relationship record marked `ended` when a
+    member asks for an access to a patient the group no longer has a relationship with.
+- Unscoped socket.io listeners and unscoped webhooks get `eventsChanged` for the writes listed above
+  that sent nothing before.
+- Tests `[CWSN1]` to `[CWSN4]`, `[HSNT1]`, `[CSAN1]`, `[HMAN1]`, `[HMAN2]`.
+
 ### Platform configuration: sign-in policy, with each core's own minimum
 
 Not BREAKING: nothing changes on a core until a value of these keys is written to the platform store.

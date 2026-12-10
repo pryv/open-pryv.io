@@ -497,6 +497,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     options: cmcMemberAccessOptions,
     registry: cmcMemberMintRegistry,
     logger: getLogger('cmc:member-access-gate'),
+    notifyEventChanged: notifierByUserId(notifyStoredEventChange, (userId: string) => usersRepository.getUsernameForUserId(userId)),
   });
   // The gate holds the pair's lock and a mint token until the dispatch
   // settles them. A step between the gate and the dispatch that fails (the
@@ -1689,7 +1690,8 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // approximately update account storage size
     storagedUsed.attachedFiles -= deletedAtt.size!;
     await usersRepository.updateOne(context.user, storagedUsed, 'system');
-    pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
+    // Coarse and scoped, as every other events write of this file.
+    notifyEventChange(context.user.username, newEvent as NotifiedEvent, 'change');
     next();
   }
   /**

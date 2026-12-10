@@ -221,6 +221,28 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
       assert.equal(r.reason, CmcErrorIds.MEMBER_ACCESS_RELATIONSHIP_NOT_FOUND);
     });
 
+    it('[HMAN1] a stale live relationship record marked ended (no relationship left) notifies its listeners once, by its id, from the gate and from the handler; an ended one is neither written nor notified', async () => {
+      const { recordIdOf } = require('../src/relationshipRecord.ts');
+      const recordId = recordIdOf(TEAM, PATIENT);
+      const staleRecord = () => ({ id: recordId, type: C.ET_RELATIONSHIP, streamIds: [TEAM], time: 1, content: { counterparty: PATIENT, scopeStreamId: TEAM, appCode: 'practice', state: 'live', acceptedAt: 1 } });
+      let mall = fakeMall({ accesses: [MEMBERSHIP], events: [INVITE, staleRecord()] });
+      const notified = [];
+      const notifyEventChanged = (userId, event) => notified.push([userId, event?.id]);
+      let r = await resolveMintTarget({ userId: 'group', membershipAccess: MEMBERSHIP, triggerStreamIds: [TEAM], content: { counterparty: PATIENT }, deps: { mall, options: OPTIONS, notifyEventChanged } });
+      assert.equal(r.reason, CmcErrorIds.MEMBER_ACCESS_RELATIONSHIP_NOT_FOUND);
+      assert.equal(mall.eventsMap.get(recordId).content.state, 'ended');
+      assert.deepEqual(notified, [['group', recordId]]);
+      r = await resolveMintTarget({ userId: 'group', membershipAccess: MEMBERSHIP, triggerStreamIds: [TEAM], content: { counterparty: PATIENT }, deps: { mall, options: OPTIONS, notifyEventChanged } });
+      assert.equal(r.reason, CmcErrorIds.MEMBER_ACCESS_RELATIONSHIP_NOT_FOUND);
+      assert.deepEqual(notified, [['group', recordId]], 'already ended: nothing written, nothing notified');
+      // The handler (no target from the gate) forwards its notifier to the gate.
+      notified.length = 0;
+      mall = fakeMall({ accesses: [MEMBERSHIP], events: [INVITE, staleRecord()] });
+      r = await mint(mall, fakePatientCore([]), {}, { notifyEventChanged });
+      assert.equal(r.reason, CmcErrorIds.MEMBER_ACCESS_RELATIONSHIP_NOT_FOUND);
+      assert.deepEqual(notified, [['group', recordId]]);
+    });
+
     it('[HMA04] the permissions default to the offered data streams at read; the channel streams are never delegated', async () => {
       const r = await gate();
       assert.equal(r.ok, true, JSON.stringify(r));
@@ -1308,6 +1330,33 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
       invalidOperation (message, details) { const e = new Error(message); e.details = details; return e; },
       tooManyAttempts (retryAfterSeconds, options) { const e = new Error(options?.message); e.httpStatus = 429; e.details = options?.data; return e; },
     };
+
+    it('[HMAN2] the write-time gate hook and the dispatch forward their notifier: a stale relationship record marked ended is notified once', async () => {
+      const { recordIdOf } = require('../src/relationshipRecord.ts');
+      const recordId = recordIdOf(TEAM, PATIENT);
+      const staleRecord = () => ({ id: recordId, type: C.ET_RELATIONSHIP, streamIds: [TEAM], time: 1, content: { counterparty: PATIENT, scopeStreamId: TEAM, appCode: 'practice', state: 'live', acceptedAt: 1 } });
+      const notified = [];
+      const notifyEventChanged = (userId, event) => notified.push([userId, event?.id]);
+      // The gate hook, as events.create runs it.
+      let mall = fakeMall({ accesses: [MEMBERSHIP], events: [INVITE, staleRecord()] });
+      const gate = createMemberAccessGateHook({ errors: gateErrors, mall, options: OPTIONS, registry: registryOf(), notifyEventChanged });
+      const ctx = { user: { id: 'group' }, newEvent: { type: C.ET_MEMBER_ACCESS, streamIds: [TEAM], content: { counterparty: PATIENT } }, access: MEMBERSHIP };
+      const err = await new Promise((resolve) => gate(ctx, {}, {}, (e) => resolve(e)));
+      assert.equal(err?.details?.id, CmcErrorIds.MEMBER_ACCESS_RELATIONSHIP_NOT_FOUND);
+      assert.deepEqual(notified, [['group', recordId]]);
+      // The dispatch of a trigger the gate did not resolve (its handler runs the gate).
+      notified.length = 0;
+      mall = fakeMall({ accesses: [MEMBERSHIP], events: [INVITE, staleRecord()] });
+      const ev = trigger();
+      mall.eventsMap.set(ev.id, structuredClone(ev));
+      const disp = dispatchMod.createDispatchMiddleware({
+        mall, fetch: fakePatientCore([]).fetch, selfIdentityFor: () => GROUP, memberAccess: OPTIONS, notifyEventChanged,
+      }, () => ({ triggerAccess: { id: 'acc-membership' } }));
+      const result = { event: structuredClone(ev) };
+      await new Promise((resolve) => disp({ user: { id: 'group' } }, {}, result, resolve));
+      assert.equal(result.event.content.status, 'failed');
+      assert.deepEqual(notified.filter(([, id]) => id === recordId), [['group', recordId]], JSON.stringify(notified));
+    });
 
     /** The gate then the synchronous dispatch, as events.create chains them. */
     function pipeline (mall, registry, core, worker = 'w') {

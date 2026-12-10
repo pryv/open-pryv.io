@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Event change notifications: the remaining writes outside the events API wired to the shared notifier
+
+- `helpers/eventChangeNotifications.ts`: `createMallEventChangeNotifier(logger)`, a stored-event
+  notifier reading the row back through the mall, for a method or helper with no notifier of its own.
+- Wired: `sharedSecrets.create` and the retrieval's transitions (`shared-secrets.ts`, only when the
+  compare-and-set wrote); the expiry scrub (`scrubExpiredItems` takes an optional `onScrubbed(eventId)`,
+  `helpers/sharedSecretsExpiry.ts` passes a `notifierByUserId`); `events.deleteAttachment` uses
+  `notifyEventChange` instead of the coarse signal alone; the agreement record of
+  `oauthPublisher.request` (`oauthApps.ts`) and the decision notice (`helpers/oauthReviewNotice.ts`,
+  `writeNoticeEvent` now takes `{ id, username }`).
+- CMC: `handleSystemScopeUpdate` notifies the request it stamps answered and the outcome it records on
+  the trigger before delivery (`ScopeUpdateDeps.notifyEventChanged`); `handleAccept` forwards its
+  notifier to `stampWithdrawalOnAccept` (accept replaced); the member access gate (`resolveMintTarget`,
+  its `GateDeps`, the write-time hook's `GateHookDeps`, the handler's deps and the dispatch's member
+  access deps) forwards it to `relationshipRecord.endRecord`. `DispatchDeps.notifyEventChanged` takes
+  `{ id?: string }` (only the id is read).
+- Left without a notifier, on purpose: writes to plugin-internal streams no access reads (the retry
+  queue, the member ledger and pseudonym keys, the delegation records), the capability offer (written
+  before the capability access exists, in an internal stream), the member sweep record's creation and
+  its outcome stamp, and the member revoke outcome (each followed by a dispatch status stamp that
+  notifies, read back by id), the HF series duration flush (series data writes do not notify events
+  listeners) and the offline duration repair tool.
+
 ### Platform configuration: sign-in policy keys and the floor rule
 
 - The storages read the session and password-reset lifetimes at each use: `StorageLayer.init` hands the engines
