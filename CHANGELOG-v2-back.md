@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Auto-deletion suspension: where the lock and the state live
+
+- The state is a `suspended` field (`at`, `eraseAt`, `notifiedAt`, `finalNoticeAt`) of the account's
+  schedule row (`business/src/autoDeletion/state.ts`, key-value store `:_autoDeletion`); no account
+  field, no platform row.
+- The lock is `MethodContext.checkAccountNotSuspended`, in `retrieveExpandedAccess` after the session
+  check and before the custom auth step, so it covers every transport that expands an access. It
+  reads `business/src/autoDeletion/suspensionGate.ts`: one key-value read per account, cached in a
+  new cache namespace (`ACCOUNT_SUSPENSION`, negative answers too), busted by `cache.unsetUserData`
+  (so in every process through the existing synchro) and fenced by the access-logic epoch. Writers
+  bust it: the sweep (dependency `onSuspensionChange`), `account.reactivate`, the admin reset.
+  What a suspended account may call is decided by `mayCallWhileSuspended` (method id, HTTP source,
+  no generic dispatch; the third-party sign-in hand-off); deny by default.
+- The sweep (`business/src/autoDeletion/sweep.ts`) branches on a suspended row before evaluating the
+  schedule (`runSuspended`, pure decision in `suspension.ts`), suspends at the due point after the
+  guards (`suspendAccount`), and keeps every check before the erasure (cap, guards, `checkUnchanged`,
+  the `confirm` of `eraseAccount`). New dependencies: `sendSuspended`, `sendReactivated`,
+  `onSuspensionChange`, `recordSuspension`; `PassResult` gains `suspended`, `reactivated`,
+  `wouldSuspend`.
+- The reg access loader counts `account-suspended` as a token failure (not a storage error).
+
 ### rqlite credentials test: cluster members wait
 
 - `[RQAU5]`-`[RQAU7]` (a CI flake): the two-node cluster's member wait bounds each `/nodes` probe

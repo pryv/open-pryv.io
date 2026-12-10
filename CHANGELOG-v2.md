@@ -2,6 +2,59 @@
 
 ## Unreleased
 
+### Auto-deletion: an account can be suspended before its erasure (opt-in)
+
+- New setting `account.autoDeletion.suspension.graceDays` (per core, 0 to 365, default `0`: no
+  change, accounts are erased at their deadline). Above 0, a due `delete` schedule (a date the holder
+  chose, an inactivity period, the operator's preset) suspends the account instead of erasing it,
+  after the same checks (activity read again, deletion guards, the last look); the account is erased
+  `graceDays` later unless reactivated. The erasure date is fixed at the suspension: a later change of
+  the setting does not move it. Transfers are never suspended (their claim window and fallback are
+  unchanged). A recommended value is 30; state it in the privacy notice, as data is kept that much
+  longer than the deadline announced.
+- A suspended account answers every call made with one of its accesses (personal, delegate, app,
+  shared, OAuth session, attachment read token) with the new error `account-suspended` (403), on every
+  transport (HTTP, batch, socket.io, series, in-process deliveries). `data.eraseAt` (when the account
+  is erased) is given to personal accesses only. An unknown token or an expired session keeps its own
+  answer. Live sockets are dropped at their next re-validation (`oauth.clientRevokeCheckSeconds`), a
+  series read within its cache lifetime. Still answered: `auth.login` (and MFA, third-party sign-in),
+  `auth.logout`, `account.getAutoDeletion` and `account.reactivate` on their own HTTP routes (never in
+  a batch nor over socket.io), the public methods (password reset, email verification).
+- New method `account.reactivate` (`POST /{username}/account/auto-deletion/reactivate`, personal
+  token, no parameter, no password): lifts the suspension and answers the `getAutoDeletion` view. An
+  inactivity schedule restarts from now with its full reminders; a date the holder chose has passed,
+  so that setting is removed (`reactivated.dateCleared: true`; the platform's policy then applies
+  afresh). A delegate may reactivate an inactivity schedule, not a date the holder chose
+  (`auto-deletion-delegate-refused`). Refused with `invalid-operation` (`data.reason`:
+  `not-suspended`, or `erasure-in-progress` once the erasure started). Confirmed by mail
+  (`account-deletion-scheduled` with `REACTIVATED`, and `DATE_CLEARED`).
+- `account.getAutoDeletion` adds `suspended` (boolean), `suspendedAt` and `eraseAt`; while suspended
+  the schedule shown is the stored one. `service/info` `features.autoDeletion.suspensionGraceDays`
+  is present when the grace is above 0. `account.setAutoDeletion` is refused while suspended
+  (reactivate first). To download the data of a suspended account, reactivate it first.
+- New mail template `account-suspended` (en, fr; `services.email.accountSuspendedTemplate` names
+  another): sent at the suspension and, for a grace of 2 days or more, once the day before the
+  erasure (`FINAL_NOTICE`), with `ERASE_DATE`, `DAYS_LEFT`, `GRACE_DAYS`; copied to the account's other
+  proved addresses; under the reminders' switch (`services.email.sendAccountDeletionReminder`). Best
+  effort: a send refused or failed is retried at the next passes and never moves the erasure date.
+  `account-deletion-scheduled` and `account-deletion-reminder` gain `SUSPENSION`, `GRACE_DAYS` and
+  `ERASE_DATE` (their bundled texts say "suspended on the deadline, erased later unless reactivated").
+  Platforms whose templates are in the platform store: run `bin/mail.js templates set` (or `seed` on
+  an empty store) to get the new and updated templates.
+- `maxDeletionsPerPass` also caps the suspensions a pass starts (same number, its own count). The
+  dry run logs the accounts it would suspend and does not erase a suspended account. A deletion guard
+  objecting at the deadline holds the account (not suspended); one objecting at the end of the grace
+  holds the erasure, the account stays suspended and the guard is asked again at every pass.
+- The operator lifts a suspension with `system.autoDeletion.reset` (its result gains
+  `was.suspended`), or by changing or removing the policy that set it (the sweep then restarts the
+  schedule and mails the holder). With `account.autoDeletion.enabled: false` nothing is locked.
+- Audit: `account.reactivate` is audited as any call; the sweep records
+  `account.autoDeletion.suspend` and `account.autoDeletion.reactivateByPolicy` in the account's own
+  trail; the erasure record gains `suspendedAt`.
+- Rollback warning: a version without this feature ignores the suspension and erases a suspended
+  account at its next pass. Before downgrading, set `account.autoDeletion.dryRun: true` or reset the
+  suspended accounts.
+
 ### Auto-deletion reminders are copied to the account's other proved addresses
 
 - A reminder before an auto-deletion now also goes to each of the account's other addresses whose
