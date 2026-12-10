@@ -763,8 +763,34 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       assert.deepEqual(mall.invite.content.acceptedBy, { username: 'alice', host: 'pryv.me' });
       assert.equal(typeof mall.invite.content.acceptedAt, 'number');
       assert.equal(mall.invite.content.backChannelAccessId, 'acc-back-1');
-      assert.deepEqual(mall.calls.notified, ['invite-1']);
+      // The invite stamp, then the inbox copy.
+      assert.deepEqual(mall.calls.notified, ['invite-1', 'mirror-1']);
       assert.equal(mall.capability.clientData.cmc.capability.state, 'consumed');
+    });
+
+    it('[HIAN1] the inbox copy the core writes is notified once, by the id it was stored under; a copy that could not be written is not', async () => {
+      const mall = inviteMall('open-link');
+      const notified = [];
+      const r = await handleIncomingAccept({
+        userId: 'u1',
+        acceptEvent: acceptThroughCapability,
+        selfIdentity: SELF,
+        deps: { mall, notifyEventChanged: (u, e) => notified.push([u, e.id]) },
+      });
+      assert.equal(r.ok, true);
+      assert.deepEqual(notified, [['u1', 'mirror-1']]);
+
+      const failing = inviteMall('open-link');
+      failing.events.create = async () => { throw new Error('mirror-fail'); };
+      const notifiedOnFailure = [];
+      const r2 = await handleIncomingAccept({
+        userId: 'u1',
+        acceptEvent: acceptThroughCapability,
+        selfIdentity: SELF,
+        deps: { mall: failing, notifyEventChanged: (u, e) => notifiedOnFailure.push(e.id) },
+      });
+      assert.equal(r2.ok, true, 'the copy is best-effort');
+      assert.deepEqual(notifiedOnFailure, []);
     });
 
     it('[IA14B] a single-use link is consumed before the invite reads accepted, so an answer sent on seeing accepted meets a consumed link', async () => {

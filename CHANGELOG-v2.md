@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### CMC: scoped subscribers and webhooks are notified of the events the core writes itself
+
+- When a person accepts a CMC request, the requester's core writes the accept copy into its
+  `:_cmc:inbox` itself. That write now notifies the scoped listeners of the account (socket.io
+  `subscribe` + `notificationsChanged`, and webhooks with `scopes`) like an API write of the same
+  event: a scope covering `:_cmc:inbox` is told, once, and a scope that does not cover it (or is
+  bound to an access without a permission on it) is not. Until now no notification at all went out
+  for that write: scoped consumers of the inbox missed accepts, and an unscoped listener only saw the
+  `eventsChanged` of the status updates that followed.
+- The other events the core writes or stamps outside an API call (the status of a CMC trigger, an
+  invite marked accepted or revoked, a relationship record, the local record of a relationship's
+  scope update, a revoke arrival enriched) now also notify scoped listeners; they sent the coarse
+  `eventsChanged` only. `eventsChanged` is sent as before. A notification carries the scope keys
+  that matched, never the event.
+- Tests `[CISN1]`, `[CISN2]`, `[HIAN1]`, `[AUHN1]`.
+
 ### Erasure ledger: a delegated account creation rolled back or undone is recorded
 
 - The erasure of an account a delegate created, rolled back in the same request (its pending

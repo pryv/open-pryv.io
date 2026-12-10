@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Event change notifications: one helper for API writes and the core's own writes
+
+- `api-server/src/methods/helpers/eventChangeNotifications.ts`: `notifyEventChange` emits the coarse
+  `eventsChanged` and the scoped `pubsub.scopedNotifications` signal (shared-secret items redacted);
+  `events.create` / `update` / `delete` use it. `createStoredEventChangeNotifier` serves the writes
+  the core makes outside an API call: the coarse signal at once, the scoped one from the row read
+  back by id (`mall.events.getOne`), so it carries what an API write of that row carries and never a
+  token held only in memory. A row gone meanwhile leaves the coarse signal alone.
+- Wired as the CMC dispatch's per-request `notifyEventChanged`, the accesses delete and update
+  post-hooks (the update hook takes a per-call notifier, fourth argument, for its local record), and
+  the retry loop (`startRetryLoopIfEnabled` forwards `notifyEventChanged` to its dispatch; the
+  username is looked up from the user id). `handleIncomingAccept` notifies the inbox copy it writes.
+
 ### rqlite credentials test: cluster members wait
 
 - `[RQAU5]`-`[RQAU7]` (a CI flake): the two-node cluster's member wait bounds each `/nodes` probe
