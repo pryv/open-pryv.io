@@ -16,7 +16,9 @@ const require = createRequire(import.meta.url);
  * (`clampedBy`, `localFloor`, `floor`, `wouldApplyHere`); the owner gate and
  * the second factor; the trusted applications (replace, pin, the lockout
  * guard of the calling portal, warnings); the lockout guard of the
- * administrators' second factor; the values a row cannot hold; the history.
+ * administrators' second factor; both guards at the seed; the values a row
+ * cannot hold; the history and the audit record; `secondFactor` on the
+ * administrator session.
  */
 
 const crypto = require('node:crypto');
@@ -338,8 +340,16 @@ describe('[SYPF] sign-in policy in the platform store', function () {
     // The removal: checked on this core's files, which do not trust the portal from this origin.
     const removal = await del('auth.trustedApps', owner.auth, OWN_ORIGIN);
     assert.equal(removal.status, 409, JSON.stringify(removal.body));
-    const removed = await del('auth.trustedApps');
-    assert.equal(removed.status, 200);
+    // Files that trust it: the removal is accepted.
+    const trusting = injectTestConfigSnapshot({ auth: { trustedApps: '*@' + OWN_ORIGIN + ', pryv-test@' + TRUSTED_ORIGIN } });
+    let removed;
+    try {
+      removed = await del('auth.trustedApps', owner.auth, OWN_ORIGIN);
+    } finally {
+      trusting();
+    }
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    assert.equal(removed.body.deleted, true);
     assert.ok(removed.body.warnings?.length === 1 && /its own files/.test(removed.body.warnings[0]), JSON.stringify(removed.body));
     // Warnings: a sign-in page this core links to whose origin no entry trusts.
     const pages = injectTestConfigSnapshot({ service: { account: 'https://account.example.com/' } });
@@ -422,9 +432,14 @@ describe('[SYPF] sign-in policy in the platform store', function () {
     } finally {
       mfaOff();
     }
-    // Where administrators already need one, a session without may still write it (no change).
+    // Where this core already requires one, a session without may not write it either (its row requires
+    // one on every core that applies it, the home core included); the removal is accepted.
     const noFactor = await session('owner', { secondFactor: false });
-    assert.equal((await put('admin.session.requireMfa', true, noFactor.auth)).status, 200);
+    const again = await put('admin.session.requireMfa', true, noFactor.auth);
+    assert.equal(again.status, 409, JSON.stringify(again.body));
+    assert.deepEqual(again.body.error.data, { key: 'admin.session.requireMfa', secondFactor: false });
+    assert.equal((await put('admin.session.requireMfa', true)).status, 200, 'the admin key');
+    assert.equal((await del('admin.session.requireMfa', noFactor.auth)).status, 200, 'the removal');
   });
 
   it('[SYPF12] what a row cannot say: a limiter off, the second factor off, an expiry within 30 days', async () => {
@@ -450,14 +465,91 @@ describe('[SYPF] sign-in policy in the platform store', function () {
     assert.deepEqual(await platformConfig.listEntries(db), [], 'nothing written');
   });
 
-  it('[SYPF13] the history keeps the values in clear, and a change is reverted with the same checks', async () => {
-    assert.equal((await put('auth.passwordComplexityMinLength', 10)).status, 200);
-    assert.equal((await put('auth.passwordComplexityMinLength', 12)).status, 200);
+  it('[SYPF13] the history and the audit record keep the values in clear, and a change is reverted with the same checks', async () => {
+    const audited = config.get('audit:active') === true;
+    const audit = require('audit').default;
+    const original = audit.validApiCall;
+    const records = [];
+    audit.validApiCall = async function (context, result) {
+      if (context.methodId === 'system.platformConfig.set' && audit.filter.isAudited(context.methodId)) records.push(context.auditIntegrityPayload);
+      return await original.call(this, context, result);
+    };
+    try {
+      assert.equal((await put('auth.passwordComplexityMinLength', 10)).status, 200);
+      assert.equal((await put('auth.passwordComplexityMinLength', 12)).status, 200);
+      const expected = audited ? 2 : 0;
+      for (let i = 0; i < 20 && records.length < expected; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    } finally {
+      audit.validApiCall = original;
+    }
+    if (audited) {
+      assert.equal(records.length, 2, JSON.stringify(records));
+      const { key, before, after, changed } = records[1];
+      assert.deepEqual({ key, before, after, changed }, { key: 'auth.passwordComplexityMinLength', before: 10, after: 12, changed: true }, 'in clear');
+    }
     const history = await coreRequest.get(BASE + '/history').set('authorization', adminKey);
     assert.equal(history.status, 200);
     const last = history.body.entries[0].changes[0];
     assert.deepEqual(last, { key: 'auth.passwordComplexityMinLength', before: { value: 10 }, after: { value: 12 }, revertible: true });
     assert.equal((await put('auth.passwordComplexityMinLength', last.before.value)).status, 200);
     assert.equal(config.get('auth:passwordComplexityMinLength'), 10);
+  });
+
+  it('[SYPF14] the seed runs the guards that speak for the other cores: the trusted apps it would copy must trust the calling portal; a session without a second factor may not seed the second-factor policy', async () => {
+    restoreAfter = injectTestConfigSnapshot({ portal: { cors: { allowedOrigins: [OWN_ORIGIN] } } });
+    const seed = (keys, auth, origin = null) => {
+      const req = coreRequest.post(BASE + '/seed').set('authorization', auth);
+      return (origin != null ? req.set('Origin', origin) : req).send({ keys });
+    };
+    const owner = await session('owner');
+    // This core's files do not trust the portal from the calling origin: the seed would lock it out on the other cores.
+    const untrusting = injectTestConfigSnapshot({ auth: { trustedApps: 'pryv-test@' + TRUSTED_ORIGIN } });
+    try {
+      const locked = await seed(['auth.trustedApps'], owner.auth, OWN_ORIGIN);
+      assert.equal(locked.status, 409, JSON.stringify(locked.body));
+      assert.equal(locked.body.error.id, 'would-lock-out');
+      assert.deepEqual(locked.body.error.data, { key: 'auth.trustedApps', origin: OWN_ORIGIN, appId: 'pryv-platform-portal' });
+      assert.deepEqual(await platformConfig.listEntries(db), [], 'nothing written');
+    } finally {
+      untrusting();
+    }
+    const trusting = injectTestConfigSnapshot({ auth: { trustedApps: '*@' + OWN_ORIGIN + ', pryv-test@' + TRUSTED_ORIGIN } });
+    try {
+      const seeded = await seed(['auth.trustedApps'], owner.auth, OWN_ORIGIN);
+      assert.equal(seeded.status, 200, JSON.stringify(seeded.body));
+      assert.deepEqual(seeded.body.written, ['auth.trustedApps']);
+    } finally {
+      trusting();
+    }
+    await reset();
+    // The administrators' second factor: a seed writes its strict value, as a PUT does.
+    const required = injectTestConfigSnapshot({ admin: { session: { requireMfa: true } } });
+    try {
+      const noFactor = await session('owner', { secondFactor: false });
+      const refused = await seed(['admin.session.requireMfa'], noFactor.auth);
+      assert.equal(refused.status, 409, JSON.stringify(refused.body));
+      assert.deepEqual(refused.body.error.data, { key: 'admin.session.requireMfa', secondFactor: false });
+      assert.deepEqual(await platformConfig.listEntries(db), [], 'nothing written');
+      const withFactor = await seed(['admin.session.requireMfa'], owner.auth);
+      assert.equal(withFactor.status, 200, JSON.stringify(withFactor.body));
+      assert.deepEqual(withFactor.body.written, ['admin.session.requireMfa']);
+    } finally {
+      required();
+    }
+  });
+
+  it('[SYPF15] a limiter row laxer than the shipped default and a near-any trusted app are refused; the administrator session answers whether its sign-in passed a second factor', async () => {
+    for (const [key, value] of [['auth.passwordAttempts.freeFailures', 6], ['auth.passwordAttempts.maxSeconds', 299], ['auth.passwordAttempts.perIp.maxFailures', 31],
+      ['services.mfa.attempts.perSession', 6], ['services.mfa.attempts.backoff.maxSeconds', 299], ['auth.trustedApps', '*@https://*.com']]) {
+      const res = await put(key, value);
+      assert.equal(res.status, 400, key + ': ' + JSON.stringify(res.body));
+    }
+    assert.equal((await put('auth.passwordAttempts.freeFailures', 5)).status, 200, 'the shipped default');
+    for (const secondFactor of [false, true]) {
+      const s = await session('owner', { secondFactor });
+      const res = await coreRequest.get('/system/admin/session').set('authorization', s.auth);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(res.body.adminSession.secondFactor, secondFactor);
+    }
   });
 });

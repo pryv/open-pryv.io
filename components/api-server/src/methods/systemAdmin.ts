@@ -312,6 +312,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         createdAt: s.createdAt,
         expiresAt: s.expiresAt,
         stepUpFresh: isStepUpFresh(s, now, readAdminConfig(config).session.stepUpMs),
+        // Whether the sign-in behind the session passed a second factor (writing the second-factor policy needs it).
+        secondFactor: s.secondFactor === true,
         // On this core: what the grants give here, what they do not and why.
         permissions: [...subject.permissions],
         denied: subject.denied,
