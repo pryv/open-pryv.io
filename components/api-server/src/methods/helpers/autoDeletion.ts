@@ -245,14 +245,15 @@ export type AutoDeletionMail = keyof typeof AUTO_DELETION_MAILS;
 export type MailOutcome = 'sent' | 'off' | 'rejected' | 'failed';
 
 /**
- * Send one auto-deletion mail to the account's address. `off`: the mail is
+ * Send one auto-deletion mail to the account's address (or to `to`: another
+ * proved address of the account, a reminder's copy). `off`: the mail is
  * switched off, or the account cannot receive mail. `rejected`: the mail
  * server refused (or deferred) this recipient, or the account's own address
  * is held by another account. `failed`: any other failure, the transport's.
  * Never throws: a failure is logged.
  */
 export async function sendAutoDeletionMail (config: ConfigLike, kind: AutoDeletionMail, user: UserRef, facts: AccountFacts,
-  substitutionsFor: (lang: string) => Record<string, string>): Promise<MailOutcome> {
+  substitutionsFor: (lang: string) => Record<string, string>, to?: { email: string }): Promise<MailOutcome> {
   const mail = AUTO_DELETION_MAILS[kind];
   try {
     const emailSettings = config.get('services:email') as EmailSettings | null | undefined;
@@ -263,15 +264,17 @@ export async function sendAutoDeletionMail (config: ConfigLike, kind: AutoDeleti
     // sweep). A failed lookup is a failed send, retried. The live lookup runs
     // after the switched-off cases, so a mail that would not be sent anyway
     // does not read the platform.
-    if (facts.emailHeld === true) return 'rejected';
-    if (!facts.notifiable || facts.email == null) return 'off';
+    if (to == null && facts.emailHeld === true) return 'rejected';
+    if (to == null && (!facts.notifiable || facts.email == null)) return 'off';
+    if (to != null && (facts.mail === 'not-configured' || to.email === '')) return 'off';
     if (!isMailKindSwitchedOn(emailSettings, mail.flag)) return 'off';
-    if (await isStoredEmailHeldElsewhere(user.username, facts.email, `auto-deletion ${kind} mail`, logger)) return 'rejected';
+    if (to == null && await isStoredEmailHeldElsewhere(user.username, facts.email, `auto-deletion ${kind} mail`, logger)) return 'rejected';
     const lang = facts.language || emailSettings.defaultLang || 'en';
     const configured = (emailSettings as Record<string, unknown>)[mail.templateKey];
     const template = typeof configured === 'string' && configured !== '' ? configured : mail.template;
+    const recipient = to != null ? { email: to.email, name: to.email, type: 'to' } : { email: facts.email as string, name: user.username, type: 'to' };
     await new Promise<void>((resolve, reject) => {
-      sendmail(emailSettings, template, { email: facts.email as string, name: user.username, type: 'to' }, substitutionsFor(lang), lang,
+      sendmail(emailSettings, template, recipient, substitutionsFor(lang), lang,
         (err?: Error | null) => (err != null ? reject(err) : resolve()));
     });
     return 'sent';
@@ -287,8 +290,7 @@ export async function sendAutoDeletionMail (config: ConfigLike, kind: AutoDeleti
  * The account's other addresses a reminder is copied to: those whose
  * ownership was proved (a mailed link or code, or the operator), never a
  * pending or a merely asserted one, nor the primary (`primary`, in any case),
- * nor an address in `exclude` (a transfer's beneficiary: told at the trigger,
- * never by a reminder).
+ * nor an address in `exclude` (addresses never copied).
  */
 export async function reminderCopyAddresses (userId: string, primary: string | null, exclude: Array<string | null | undefined> = []): Promise<string[]> {
   const seen = new Set<string>();

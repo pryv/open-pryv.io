@@ -17,7 +17,7 @@ import { getActivity } from 'business/src/accesses/accountActivity.ts';
 import type { ActivityAccessesRepo } from 'business/src/accesses/accountActivity.ts';
 import { createAutoDeletionSweep } from 'business/src/autoDeletion/sweep.ts';
 import type { SweepDeps, AutoDeletionSweep, Notice, SweepAccount, ErasureRecord } from 'business/src/autoDeletion/sweep.ts';
-import { getState, loadAccountFacts, confirmationSubstitutions, sendAutoDeletionMail } from './autoDeletion.ts';
+import { getState, loadAccountFacts, confirmationSubstitutions, sendAutoDeletionMail, sendReminderCopies } from './autoDeletion.ts';
 import type { AccountFacts } from './autoDeletion.ts';
 import { autoDeletionConfig } from './autoDeletionPolicy.ts';
 import { Deletion } from 'business/src/auth/deletion.ts';
@@ -59,6 +59,19 @@ function reminderSubstitutions (config: ConfigLike, user: SweepAccount, notice: 
     POLICY_OPERATOR: notice.policy.source === 'operator' ? 'true' : '',
     ...blockedSubstitutions(notice.bookkeeping.blocked)
   };
+}
+
+/**
+ * A reminder, also copied to the account's other proved addresses, only when
+ * the primary's went out: a reminder retried after a failed send is not
+ * copied twice (one repeated after a crash or a concurrent change is, primary
+ * included).
+ */
+async function sendReminderMail (config: ConfigLike, account: SweepAccount, facts: AccountFacts, notice: Notice) {
+  const substitutionsFor = (lang: string) => reminderSubstitutions(config, account, notice, lang);
+  const outcome = await sendAutoDeletionMail(config, 'reminder', account, facts, substitutionsFor);
+  if (outcome === 'sent') await sendReminderCopies(config, account, facts, substitutionsFor);
+  return outcome;
 }
 
 /**
@@ -153,8 +166,7 @@ export async function createAccountAutoDeletionSweep (config: ConfigLike, overri
     loadFacts: passFacts.loadFacts,
     beginPass: passFacts.beginPass,
     readActivity: (account) => getActivity(storageLayer.accesses as unknown as ActivityAccessesRepo, account, now(), { countApps: autoDeletionConfig(config).inactivity.countAppUse }),
-    sendReminder: (account, facts, notice) => sendAutoDeletionMail(config, 'reminder', account, facts,
-      (lang) => reminderSubstitutions(config, account, notice, lang)),
+    sendReminder: (account, facts, notice) => sendReminderMail(config, account, facts, notice),
     sendBlocked: (account, facts, notice) => sendAutoDeletionMail(config, 'blocked', account, facts,
       (lang) => reminderSubstitutions(config, account, notice, lang)),
     checkErasable: async (account) => {

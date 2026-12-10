@@ -1331,7 +1331,7 @@ describe('[ADSW] account auto-deletion sweep', function () {
           assert.deepEqual(varsOf(copy), varsOf(captured[0]), 'the same reminder');
         }
         assert.deepEqual((await state.getBookkeeping(u.id)).reminders.sent.map((x) => x.leadDays), [60]);
-        // A transfer's beneficiary (any case) is never copied (the held check comes at the send).
+        // An excluded address (any case) is never copied (the held check comes at the send).
         const { reminderCopyAddresses } = require('api-server/src/methods/helpers/autoDeletion.ts');
         const listed = await reminderCopyAddresses(u.id, primary, [proved.toUpperCase(), null]);
         assert.deepEqual(listed.sort(), [byOperator, other.username + '@acsw.example.com'].sort());
