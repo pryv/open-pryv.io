@@ -11,6 +11,8 @@ import type { SessionData } from '../../../interfaces/_shared/domain.ts';
 import type { SessionImportDoc } from '../../../interfaces/baseStorage/Sessions.ts';
 import type { TokenProtection } from '../../../interfaces/_shared/tokenProtection.ts';
 import { keyIdPrefixLength, keyIdPrefixesForeign } from '../../../interfaces/_shared/tokenProtection.ts';
+import { resolveMaxAge } from '../../../interfaces/_shared/maxAge.ts';
+import type { MaxAgeOption } from '../../../interfaces/_shared/maxAge.ts';
 const require = createRequire(import.meta.url);
 
 // A bearer secret: from node:crypto, not an id library.
@@ -32,10 +34,11 @@ const DEFAULT_MAX_AGE = 14 * 24 * 60 * 60 * 1000; // 14 days
  */
 class SessionsPG {
   db: PgDbLike; // DatabasePG: the query slice modelled here
-  options: { maxAge: number };
+  /** The lifetime: a number, or a function read at each use (see `MaxAgeOption`). */
+  options: { maxAge: MaxAgeOption };
   tokenProtection: TokenProtection;
 
-  constructor (db: PgDbLike, options: { maxAge?: number } | undefined, tokenProtection: TokenProtection) {
+  constructor (db: PgDbLike, options: { maxAge?: MaxAgeOption } | undefined, tokenProtection: TokenProtection) {
     this.db = db;
     this.options = { maxAge: (options && options.maxAge) || DEFAULT_MAX_AGE };
     if (tokenProtection == null) {
@@ -170,7 +173,7 @@ class SessionsPG {
   }
 
   getNewExpirationDate (): Date {
-    return new Date(Date.now() + this.options.maxAge);
+    return new Date(Date.now() + resolveMaxAge(this.options.maxAge, DEFAULT_MAX_AGE));
   }
 
   // -- Migration methods --

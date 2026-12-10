@@ -33,7 +33,7 @@ type UserInfoStats = {
 type AccessRow = { id?: string; type?: string; name?: string; lastUsed?: number; calls?: Record<string, number> };
 type StoredMfa = { content?: Record<string, unknown>; recoveryCodes?: string[]; method?: string; totp?: unknown };
 const commonFns = require('./helpers/commonFunctions.ts');
-const { notifyMfaChange, auditMfaChange } = require('./helpers/mfaChange.ts');
+const { notifyMfaChange, auditMfaChange, forgetSecondFactor } = require('./helpers/mfaChange.ts');
 const { notifyExternalIdReleased, auditExternalIdReleased } = require('./helpers/externalIdRelease.ts');
 const { resetAutoDeletion } = require('./helpers/autoDeletionAdminReset.ts');
 const { recordAccountCreatedStep } = require('./helpers/accountCreationAudit.ts');
@@ -775,6 +775,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     await auditMfaChange(config, user.id, 'mfa.deactivatedByAdmin',
       wasEnrolled != null ? { enrolled: true, method: wasEnrolled.method } : { enrolled: false });
     if (wasEnrolled != null) {
+      await forgetSecondFactor(user.id);
       // The path may name an alias of the account: the notice names the
       // account by its own username, as the account's own MFA changes do.
       let username = user.username;

@@ -71,7 +71,9 @@ class Server {
     this.config = config;
     // Password-check (bcrypt) slots of this worker. Only an API worker of the
     // clustered server applies them: command-line tools, the master and the
-    // single-process entry points stay unlimited.
+    // single-process entry points stay unlimited. Read before the platform
+    // store is loaded: `passwordCheckConcurrency` and `passwordCheckQueue` are
+    // per core, never store keys (the `auth` keys the store holds are read at use).
     if (isRequestServingProcess()) {
       const limit = describePasswordCheckLimit(config.get('auth')).settings;
       encryption.configureBcryptLimit(limit);

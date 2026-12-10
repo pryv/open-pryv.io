@@ -66,6 +66,8 @@ export type RoleRow = {
   updatedAt: number;
   /** Admin sessions created before this time are refused (sessions cannot be listed to delete them). */
   sessionsRevokedAt?: number | null;
+  /** The account removed its second factor at this time: its admin sessions whose factor was proven before read `secondFactor: false`. */
+  secondFactorClearedAt?: number | null;
 };
 
 export type ClaimCodeRow = { role: string; scope: string; mintedBy: string; mintedAt: number };
@@ -251,6 +253,20 @@ export async function revokeSessionsOf (db: AdminStore, userId: string, now: num
     const current = parseRow(raw);
     if (current == null) return null;
     return { next: JSON.stringify({ ...current, sessionsRevokedAt: now, updatedAt: now }), result: true };
+  });
+  return done != null;
+}
+
+/**
+ * The account removed its second factor: its admin sessions whose factor was
+ * proven up to `now` no longer read as having passed one (sessions cannot be
+ * listed to rewrite them). False when it holds no role.
+ */
+export async function clearSecondFactorOf (db: AdminStore, userId: string, now: number): Promise<boolean> {
+  const done = await updatePlatformKv(db, roleKey(userId), (raw) => {
+    const current = parseRow(raw);
+    if (current == null) return null;
+    return { next: JSON.stringify({ ...current, secondFactorClearedAt: now }), result: true };
   });
   return done != null;
 }

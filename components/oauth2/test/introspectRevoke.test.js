@@ -23,6 +23,7 @@ import { buildDiscoveryDocument } from '../src/wellKnown.ts';
 import { persistClient, getClient } from '../src/clientRegistry.ts';
 import { mintSecret } from '../src/clientSecret.ts';
 import { setSessionIndex, setRefresh, getRefresh, getRefreshConsumed, getSessionIndex, hashSecret, setClient, deleteClient } from '../src/storage.ts';
+import { _resetClientSecretCacheForTests, clientSecretCacheStats } from '../src/clientSecretCache.ts';
 
 const ISSUER = 'https://core.example.com';
 const CORE_ID = 'core-a';
@@ -339,6 +340,42 @@ describe('[OXINT] OAuth2: token introspection and revocation', () => {
       userId: USER_ID, accessId: 'session-f', clientId: 'reg-app', coreId: CORE_ID, expiresAt: Date.now() + 1e6,
     });
     assert.equal((await introspect(other, { token: 'fresh-token' })).body.active, true);
+  });
+
+  it('[OXI11] the caller\'s secret remembered once checked: a suspension, a rotation, a revoke still apply at the very next call', async () => {
+    _resetClientSecretCacheForTests();
+    const platform = await seeded();
+    assert.equal((await introspect(platform)).body.active, true);
+    assert.equal((await introspect(platform)).body.active, true);
+    assert.equal(clientSecretCacheStats().hits, 1, 'the second call ran no bcrypt comparison');
+    const row = await getClient(platform, 'resource-srv');
+    await setClient(platform, { ...row, status: 'suspended' });
+    assert.equal((await introspect(platform)).statusCode, 401, 'suspended');
+    await setClient(platform, row);
+    assert.equal((await introspect(platform)).body.active, true);
+    const next = await mintSecret();
+    await setClient(platform, { ...row, clientSecretHash: next.hash });
+    assert.equal((await introspect(platform)).statusCode, 401, 'rotated: the old secret at once');
+    const withNext = { auth: basic('resource-srv', next.plaintext) };
+    assert.equal((await introspect(platform, withNext)).body.active, true);
+    assert.equal((await introspect(platform, withNext)).body.active, true);
+    await deleteClient(platform, 'resource-srv');
+    assert.equal((await introspect(platform, withNext)).statusCode, 401, 'revoked');
+  });
+
+  it('[OXI12] a lagging copy: the old secret passes exactly while the copy holds the old row (as without the cache), then is refused', async () => {
+    _resetClientSecretCacheForTests();
+    const live = await seeded();
+    const platform = lagging(live);
+    assert.equal((await introspect(platform)).body.active, true);
+    const next = await mintSecret();
+    await setClient(live, { ...(await getClient(live, 'resource-srv')), clientSecretHash: next.hash });
+    const withNext = { auth: basic('resource-srv', next.plaintext) };
+    assert.equal((await introspect(platform)).body.active, true, 'not replicated yet: the copy\'s row, the old secret');
+    assert.equal((await introspect(platform, withNext)).statusCode, 401, 'the copy does not hold the new secret yet');
+    platform.catchUp();
+    assert.equal((await introspect(platform)).statusCode, 401, 'replicated: the old secret refused at once');
+    assert.equal((await introspect(platform, withNext)).body.active, true);
   });
 
   it('[OXI04] a session indexed by another core answers 421 with that core\'s URL, without one when it has no usable URL', async () => {

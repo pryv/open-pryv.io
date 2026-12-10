@@ -12,13 +12,17 @@ import { auditAs, wrap } from './helpers/adminAudit.ts';
 import {
   schema, keyDef, configPath, isValidKeyName, valueErrors, listEntries, getEntry, setEntry, unsetEntry, currentRev, coresBehind,
   notAppliedRows, configStoreSettings, isPinnedLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL,
-  restartPending, listHistory, revertProblem, crossCheckProblems, readerWith, seed, LengthenOnlyError, lengthenOnlyRefusal
+  restartPending, listHistory, revertProblem, crossCheckProblems, readerWith, seed, seedCandidate, LengthenOnlyError, lengthenOnlyRefusal,
+  operatorLocal, rowNotApplied
 } from 'business/src/platformConfig/index.ts';
-import type { ScopedConfig, Entry, KeyDef, KvStore, NotApplied, UpdatedBy, WriteOptions } from 'business/src/platformConfig/index.ts';
+import type { ScopedConfig, Entry, KeyDef, KvStore, NotApplied, UpdatedBy, WriteOptions, FloorOrder } from 'business/src/platformConfig/index.ts';
 import { askMaster } from './helpers/workersRestart.ts';
 import { holdsPlatformPermission, isStepUpMissing, STEP_UP_MESSAGE } from './helpers/ownerGate.ts';
 import { reloadAfterWrite, coreIdOf } from 'business/src/platformConfig/boot.ts';
 import { isPermission } from 'business/src/admin/permissions.ts';
+import { PORTAL_APP_ID } from 'business/src/admin/portalDefaults.ts';
+import { parseTrustedApps, isTrustedApp } from 'business/src/auth/trustedApps.ts';
+import { normalizeMfaConfig } from 'business/src/mfa/index.ts';
 import { lockdownView, lockdownRefusal, lockdownKeyRefusal } from 'business/src/admin/lockdown.ts';
 import { fingerprint, fingerprintKey } from 'business/src/effectiveConfig/redact.ts';
 import { factory as errors, APIError } from 'errors';
@@ -76,6 +80,24 @@ import { platform } from 'platform';
  * the origin the request itself comes from. Not for the admin key (bound to
  * no origin) nor a page of this core's own origin (always accepted). It
  * speaks for this core: another core accepts by its own files and rows.
+ * Two more cases answer `would-lock-out`: a value of `auth.trustedApps` that
+ * no longer trusts the portal from the origin of the request (a session or a
+ * setup session; the removal of the row: checked on this core's own files),
+ * and a write of `admin.session.requireMfa` or `services.mfa.active` (whose
+ * row requires a second factor of administrators wherever it applies) by an
+ * administrator session whose sign-in did not pass one. These guards keep an
+ * administrator from locking themselves out; they are no barrier against an
+ * owner session in other hands (a request without an `Origin` header skips
+ * the first): the owner permission, the second factor, the audit and the
+ * history are.
+ *
+ * Sign-in policy keys (`floor` in the answer): a row laxer than the value
+ * this core's operator set is not applied here (`notApplied`, `clampedBy:
+ * { local }`); `localFloor` is that value, row or not. A write is not
+ * refused for it: the row is valid for the other cores. The dry run says
+ * whether this core would apply the value (`wouldApplyHere`). A write of
+ * `auth.trustedApps` answers `warnings` for the sign-in pages it no longer
+ * trusts.
  *
  * A key that only lengthens (`lengthenOnly`, the erasure ledger's
  * retention): a write that lowers its row in force, or the removal of the
@@ -88,8 +110,12 @@ import { platform } from 'platform';
  * local values of the keys into the store where no row exists, under the
  * lockdown, permission, owner and pin refusals of a write of each key and
  * always a recent second factor; nothing is written when one key is refused.
- * The cross-checks and the lockout guard are not run: what this core reads
- * does not change (what the other cores read can). A value the schema
+ * The cross-checks and the lockout guard of the portal's origins are not
+ * run: what this core reads does not change. The two guards that speak for
+ * the other cores are: the value of `auth.trustedApps` the seed would write
+ * must trust the portal calling, and a session without a second factor may
+ * not seed an `adminMfa` key (409 `would-lock-out`, nothing written); a
+ * trusted-apps value written answers its `warnings`. A value the schema
  * refuses, or the default of the release, is skipped.
  *
  * `restartPending` / `hostRestartPending` (list): the cores to restart for a
@@ -160,18 +186,29 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       locked: lockedOf(key, def),
       pinnedLocal: isPinnedLocal(settings, key)
     };
+    // A sign-in policy key: which way is stricter, and this core's own minimum (its operator's value).
+    if (def.floor != null) {
+      out.floor = floorView(def.floor);
+      const local = operatorLocal(config, path);
+      if (local !== undefined) out.localFloor = { value: local };
+    }
     if (entry != null && loadable) {
       out.value = entry.value;
       out.updatedAt = entry.updatedAt;
       out.updatedBy = entry.updatedBy;
       if (notApplied != null) {
         out.notApplied = notApplied.detail;
+        if (notApplied.reason === 'floor') out.clampedBy = { local: notApplied.local };
       } else {
         const local = config.getLocal(path);
         if (local !== undefined && !isDeepStrictEqual(local, entry.value)) out.localOverride = { value: local };
       }
     }
     return out;
+  }
+
+  function floorView (order: FloorOrder): Record<string, unknown> {
+    return order.stricter === 'lower' && order.zeroIsOff === true ? { stricter: 'lower', zeroIsOff: true } : { stricter: order.stricter };
   }
 
   /**
@@ -231,6 +268,110 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       `This request comes from ${origin}, which the portal's settings would no longer accept with this change of "${keys.join('", "')}": ` +
       'first add it to portal.cors.allowedOrigins, or open the portal from an address that stays accepted, then repeat the request.',
       { httpStatus: 409, data: { key: keys[0], origin } });
+  }
+
+  /**
+   * Lockout guard of the trusted applications: a write of `auth.trustedApps`
+   * by an administrator session (or a setup session) whose request carries an
+   * origin is refused when the value no longer trusts the portal from that
+   * origin. Checked on the value written itself, not on what this core reads
+   * (the row is for every core, and the administrator's next sign-in is on
+   * their home core); the removal of the row, on this core's own value (its
+   * files). Not for the admin key (bound to no origin).
+   */
+  function trustedAppsRefusal (subject: AdminSubject | undefined, changes: ReadonlyMap<string, unknown>) {
+    const key = 'auth.trustedApps';
+    if (!changes.has(key)) return null;
+    const origin = subject?.requestOrigin;
+    if (origin == null || (subject?.kind !== 'session' && subject?.kind !== 'setup')) return null;
+    const candidate = changes.get(key);
+    const value = candidate === undefined ? config.getLocal(configPath(key)) : candidate;
+    if (isTrustedApp(parseTrustedApps(value).apps, PORTAL_APP_ID, origin)) return null;
+    return new APIError('would-lock-out',
+      `This portal (${PORTAL_APP_ID} from ${origin}) would no longer be allowed to sign in with this change of "${key}": ` +
+      'keep an entry for it, then repeat the request.',
+      { httpStatus: 409, data: { key, origin, appId: PORTAL_APP_ID } });
+  }
+
+  /**
+   * Lockout guard of the administrators' second factor: a write of a key
+   * marked `adminMfa` (a row holds its strict value only: it turns the
+   * requirement on wherever it applies, the administrator's home core
+   * included, whatever this core reads) by an administrator session whose
+   * sign-in did not pass a second factor (`secondFactor` false, or a session
+   * opened before the field was recorded) is refused. The removal of the row
+   * is not (it never requires more). Not for the admin key nor a setup session.
+   * One exception, `services.mfa.active` turned on through the session's home
+   * core where the second factor is off (`turnsOnOwnSecondFactor`): there the
+   * caller could not have passed one, and the value is what lets them enrol.
+   */
+  function secondFactorRefusal (subject: AdminSubject | undefined, changes: ReadonlyMap<string, unknown>) {
+    const keys = [...changes].filter(([key, value]) => value !== undefined && keyDef(key)?.adminMfa === true && !turnsOnOwnSecondFactor(subject, key))
+      .map(([key]) => key);
+    if (keys.length === 0 || subject?.kind !== 'session' || subject.session?.secondFactor === true) return null;
+    return new APIError('would-lock-out',
+      `With this value of "${keys.join('", "')}" administrators need a second factor on the cores that apply it, and the sign-in behind this session did not pass one: ` +
+      'sign in again with your second factor (set one up in the account app first), then repeat the request.',
+      { httpStatus: 409, data: { key: keys[0], secondFactor: false } });
+  }
+
+  /**
+   * Whether a write of `key` by `subject` turns the second factor on through
+   * the session's home core while that core reads it off: `services.mfa.active`
+   * by an administrator session without a second factor, whose home core is
+   * this core, where the second factor is not active (neither for the
+   * second-factor methods nor for the administrators' requirement). A read
+   * that fails answers false (the refusal stays).
+   */
+  function turnsOnOwnSecondFactor (subject: AdminSubject | undefined, key: string): boolean {
+    if (key !== 'services.mfa.active' || subject?.kind !== 'session' || subject.session == null || subject.session.secondFactor === true) return false;
+    try {
+      if (subject.session.homeCore !== coreIdOf(config)) return false;
+      const raw = config.get('services:mfa') as { active?: unknown } | null | undefined;
+      return raw?.active !== true && raw?.active !== 'true' && normalizeMfaConfig(raw as Parameters<typeof normalizeMfaConfig>[0]).active !== true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The warning of a write accepted by `turnsOnOwnSecondFactor`. */
+  function secondFactorWarnings (subject: AdminSubject | undefined, changes: ReadonlyMap<string, unknown>): string[] {
+    const turnsOn = [...changes].some(([key, value]) => value !== undefined && turnsOnOwnSecondFactor(subject, key));
+    return turnsOn
+      ? ['administrators will need a second factor where admin.session.requireMfa holds, and this session did not pass one: enrol one in the account app before your next sign-in']
+      : [];
+  }
+
+  /**
+   * Non-blocking warnings of a write of `auth.trustedApps`: the origins of the
+   * sign-in pages this core links to (`service.account`,
+   * `access.defaultAuthUrl`, `auth.passwordResetPageURL`) that no entry's
+   * origin pattern matches. Not a refusal: the app id those pages use is the
+   * deployment's choice, and an operator may be retiring one. Also one per
+   * wildcard entry (`https://*.example.com`): the near-any check refuses the
+   * obvious cases only, so the answer names every host pattern trusted.
+   */
+  function trustedAppsWarnings (key: string, value: unknown): string[] {
+    if (key !== 'auth.trustedApps') return [];
+    const { apps } = parseTrustedApps(value);
+    const out: string[] = [];
+    for (const app of apps) {
+      if (app.origin.any || !app.origin.subdomainsOf) continue;
+      out.push(`the entry of ${app.appId} trusts every host under ${app.origin.host} (${app.origin.protocol}//*.${app.origin.host}): check that each of them is yours`);
+    }
+    for (const path of ['service:account', 'access:defaultAuthUrl', 'auth:passwordResetPageURL']) {
+      const page = config.get(path);
+      if (typeof page !== 'string' || page === '') continue;
+      let origin: string;
+      try {
+        origin = new URL(page).origin;
+      } catch {
+        continue;
+      }
+      if (origin === 'null' || apps.some((app) => isTrustedApp([app], app.appId, origin))) continue;
+      out.push(`no entry trusts ${origin} (${path.split(':').join('.')} on this core): users of ${origin} could no longer sign in`);
+    }
+    return [...new Set(out)];
   }
 
   /** `ifRev` of the request: absent, or a revision (a non-negative integer, also as text from a query string). */
@@ -407,10 +548,13 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         `The value of "${key}" would make this core's configuration invalid: ${problems.join('; ')}`,
         { httpStatus: 400, data: { key, problems } });
     }
-    const lockedOut = await lockoutRefusal(context.adminSubject, new Map([[key, params.value]]));
+    const changes = new Map([[key, params.value]]);
+    const lockedOut = await lockoutRefusal(context.adminSubject, changes) ?? trustedAppsRefusal(context.adminSubject, changes) ??
+      secondFactorRefusal(context.adminSubject, changes);
     if (lockedOut != null) return lockedOut;
     const shortens = await lengthenOnlyCheck(key, params.value);
     if (shortens != null) return shortens;
+    const warnings = [...trustedAppsWarnings(key, params.value), ...secondFactorWarnings(context.adminSubject, changes)];
     if (dryRun) {
       if (rev.ifRev != null) {
         const now = await currentRev(db());
@@ -420,6 +564,14 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       result.key = key;
       result.appliesAt = def.appliesAt;
       result.stepUp = def.sensitive || def.stepUp === true;
+      // Whether this core would apply the value (a core's own minimum, its switch, the key's local check).
+      const notHere = rowNotApplied(config, { key, value: params.value });
+      result.wouldApplyHere = notHere == null;
+      if (notHere != null) {
+        result.notApplied = notHere.detail;
+        if (notHere.reason === 'floor') result.clampedBy = { local: notHere.local };
+      }
+      if (warnings.length > 0) result.warnings = warnings;
       return;
     }
     if (stepUpMissing(def, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
@@ -439,6 +591,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     result.entry = entryView(key, def, written.after, await notAppliedQuietly());
     result.appliesAt = def.appliesAt;
     result.rev = written.rev;
+    if (warnings.length > 0) result.warnings = warnings;
   });
 
   systemAPI.register('system.platformConfig.set', auditAs('subject'), putKey(false));
@@ -462,7 +615,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (locked != null) return locked;
       const notHeld = capabilityRefusal(key, def ?? UNKNOWN_KEY_DEF, context.adminSubject);
       if (notHeld != null) return notHeld;
-      const lockedOut = await lockoutRefusal(context.adminSubject, new Map([[key, undefined]]));
+      const changes = new Map([[key, undefined]]);
+      const lockedOut = await lockoutRefusal(context.adminSubject, changes) ?? trustedAppsRefusal(context.adminSubject, changes) ??
+        secondFactorRefusal(context.adminSubject, changes);
       if (lockedOut != null) return lockedOut;
       const shortens = await lengthenOnlyCheck(key, undefined);
       if (shortens != null) return shortens;
@@ -484,6 +639,10 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       result.deleted = removed.before != null;
       if (def != null) result.entry = entryView(key, def, null, new Map());
       result.rev = removed.rev;
+      // A list that replaced every core's own: each one goes back to its files.
+      if (key === 'auth.trustedApps' && removed.before != null) {
+        result.warnings = ['each core goes back to the trusted applications of its own files (auth.trustedApps): check the portal and the sign-in pages are listed there'];
+      }
     }));
 
   systemAPI.register('system.platformConfig.seed',
@@ -503,6 +662,16 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
           capabilityRefusal(key, def, context.adminSubject) ?? pinnedRefusal(key);
         if (refusal != null) return refusal;
       }
+      // What the seed would write (where no row is): the row becomes every core's value, so the
+      // guards that speak for the other cores run on it (trusted apps, the administrators' second factor).
+      const seeded = new Map<string, unknown>();
+      for (const key of keys as string[]) {
+        if (key !== 'auth.trustedApps' && keyDef(key)?.adminMfa !== true) continue;
+        const candidate = seedCandidate(config, key);
+        if ('value' in candidate && await getEntry(db(), key) == null) seeded.set(key, candidate.value);
+      }
+      const lockedOut = trustedAppsRefusal(context.adminSubject, seeded) ?? secondFactorRefusal(context.adminSubject, seeded);
+      if (lockedOut != null) return lockedOut;
       if (stepUpMissing(SEED_DEF, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
       const done = await seed(config, db(), updatedByOf(context.adminSubject), keys, writeOptions());
       // The rows landed: record them first, nothing after this fails the call.
@@ -524,6 +693,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       result.skipped = done.skipped;
       result.entries = [...keys].sort().map((key) => entryView(key, schema()[key], rows.get(key) ?? null, notApplied));
       result.rev = done.rev;
+      const apps = done.entries.find((e) => e.key === 'auth.trustedApps');
+      const warnings = apps != null ? trustedAppsWarnings(apps.key, apps.value) : [];
+      if (warnings.length > 0) result.warnings = warnings;
     }));
 
   systemAPI.register('system.platformConfig.history',

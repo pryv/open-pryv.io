@@ -23,6 +23,7 @@ import { createRequire } from 'node:module';
 
 import type { Logger } from '@pryv/boiler';
 import type { UserOrId } from '../../../interfaces/_shared/types.ts';
+import type { MaxAgeOption } from '../../../interfaces/_shared/maxAge.ts';
 const require = createRequire(import.meta.url);
 
 const { _internals } = require('./_internals.ts');
@@ -47,8 +48,9 @@ interface StorageLayerLike {
 }
 
 interface InitOptions {
-  sessionMaxAge?: number;
-  passwordResetRequestMaxAge?: number;
+  /** Lifetimes (ms): a number, or a function read at each use. */
+  sessionMaxAge?: MaxAgeOption;
+  passwordResetRequestMaxAge?: MaxAgeOption;
   integrityAccesses?: unknown;
   tokenProtection?: unknown;
   [k: string]: unknown;

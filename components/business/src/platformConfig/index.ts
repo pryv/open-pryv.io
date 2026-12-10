@@ -9,13 +9,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { getLogger, PLATFORM_STORE_SCOPE } from '@pryv/boiler';
 import { createValidator } from 'utils/src/jsonValidator.ts';
 import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
-import { SCHEMA, isValidKeyName } from './schema.ts';
+import { SCHEMA, isValidKeyName, floorRank, operatorValue } from './schema.ts';
 import type { KeyDef, SchemaMap } from './schema.ts';
 import { configStoreSettings, isPinnedLocal } from './localSwitch.ts';
 import type { ConfigStoreSettings } from './localSwitch.ts';
 
-export { SCHEMA, NOT_IN_STORE, APPLIES_AT, BOOT_REQUIRED_KEYS, isValidKeyName } from './schema.ts';
-export type { KeyDef, SchemaMap, AppliesAt } from './schema.ts';
+export { SCHEMA, NOT_IN_STORE, APPLIES_AT, BOOT_REQUIRED_KEYS, SHIPPED_POLICY_DEFAULTS, isValidKeyName, floorRank, operatorValue, nearAnyOriginProblem } from './schema.ts';
+export type { KeyDef, SchemaMap, AppliesAt, FloorOrder } from './schema.ts';
 export { configStoreSettings, isPinnedLocal } from './localSwitch.ts';
 export type { ConfigStoreSettings } from './localSwitch.ts';
 
@@ -190,8 +190,9 @@ export function valueErrors (key: string, value: unknown): unknown[] | null {
   const def = keyDef(key);
   if (def == null) throw new UnknownKeyError(key);
   if (value === undefined) return [{ code: 'VALUE_MISSING', message: 'a value is required', path: '#' }];
-  if (validator.validate(value, def.schema) === true) return null;
-  return validator.getLastErrors() ?? [];
+  if (validator.validate(value, def.schema) !== true) return validator.getLastErrors() ?? [];
+  const problem = def.valueCheck?.(value) ?? null;
+  return problem == null ? null : [{ code: 'VALUE_REFUSED', message: problem, path: '#' }];
 }
 
 function checkUpdatedBy (by: UpdatedBy): UpdatedBy {
@@ -650,6 +651,20 @@ export async function unsetEntry (db: KvStore, key: string, by: UpdatedBy, opts:
 const SHIPPED_SCOPES: ReadonlySet<string> = new Set(['defaults', 'default-file', 'service-defaults']);
 
 /**
+ * The value `seed` would copy for `key` from this core (where no row exists),
+ * or why it skips the key: no local value (the empty text included), the
+ * default the release ships, or a value the schema refuses.
+ */
+export function seedCandidate (config: Pick<ScopedConfig, 'getLocal' | 'getScopeAndValue'>, key: string): { value: unknown } | { skip: string } {
+  const value = config.getLocal(configPath(key));
+  if (value == null || value === '') return { skip: 'no local value' };
+  const from = config.getScopeAndValue?.(configPath(key), PLATFORM_STORE_SCOPE)?.scope;
+  if (from != null && SHIPPED_SCOPES.has(from)) return { skip: 'default value: nothing to take over' };
+  if (valueErrors(key, value) != null) return { skip: 'the local value does not match the schema' };
+  return { value };
+}
+
+/**
  * Copies this core's current values of `keys` (default: every schema key)
  * into the store, only where no row exists (insert-if-absent). A key without
  * a local value (the empty text included: not set), whose local value is the
@@ -672,11 +687,9 @@ export async function seed (config: ScopedConfig, db: KvStore, by: UpdatedBy, ke
   }
   for (const key of names) {
     if (failure != null) { skipped.push({ key, reason: failure }); continue; }
-    const value = config.getLocal(configPath(key));
-    if (value == null || value === '') { skipped.push({ key, reason: 'no local value' }); continue; }
-    const from = config.getScopeAndValue?.(configPath(key), PLATFORM_STORE_SCOPE)?.scope;
-    if (from != null && SHIPPED_SCOPES.has(from)) { skipped.push({ key, reason: 'default value: nothing to take over' }); continue; }
-    if (valueErrors(key, value) != null) { skipped.push({ key, reason: 'the local value does not match the schema' }); continue; }
+    const candidate = seedCandidate(config, key);
+    if ('skip' in candidate) { skipped.push({ key, reason: candidate.skip }); continue; }
+    const value = candidate.value;
     const entry: Entry = { key, value, updatedAt: Date.now(), updatedBy: checkedBy };
     try {
       if (await db.setPlatformKvIfAbsent(ROW_PREFIX + key, serialize(entry))) {
@@ -720,18 +733,82 @@ function setPath (tree: Record<string, unknown>, key: string, value: unknown): v
 /** Skipped rows already reported by this process (`<key>|<reason>`): once each. */
 const reportedRows = new Set<string>();
 
-export type NotApplied = { reason: 'ignored' | 'pinned' | 'not-applicable'; detail: string };
+export type NotApplied =
+  | { reason: 'ignored' | 'pinned' | 'not-applicable'; detail: string }
+  /** A sign-in policy row laxer than the value this core's operator set (`local`), which the core keeps. */
+  | { reason: 'floor'; detail: string; local: unknown };
+
+/** What `rowNotApplied` and the readers built on it read of this core's configuration. */
+export type LocalConfig = Pick<ScopedConfig, 'get' | 'getLocal' | 'getScopeAndValue'>;
+
+/**
+ * The value this core's operator set for `path` (a configuration path, `a:b`):
+ * any layer but the platform store and the defaults the release ships
+ * (`SHIPPED_SCOPES`), or undefined when only those define it. A deny-list on
+ * purpose: a layer an allow-list missed would silently lose a core its floor,
+ * while a value wrongly taken for a floor shows as a row "not applied" with
+ * its reason. The `test` and `memory` scopes count as the operator's. Without
+ * `getScopeAndValue` (partial readers): the local value, the strict side.
+ */
+export function operatorLocal (config: Pick<ScopedConfig, 'getLocal' | 'getScopeAndValue'>, path: string): unknown {
+  if (typeof config.getScopeAndValue !== 'function') return config.getLocal(path);
+  const found = config.getScopeAndValue(path, PLATFORM_STORE_SCOPE);
+  if (found == null || SHIPPED_SCOPES.has(found.scope)) return undefined;
+  return config.getLocal(path);
+}
+
+/**
+ * Why a row of a key with a floor order is not applied on this core, or
+ * null: the operator's own value is stricter than the row. The operator's
+ * value is compared as the readers read it (`operatorValue`: a number
+ * written as text is that number, a lifetime of 0 the engine's default); one
+ * that still has no rank fails closed: no row is applied here (reason
+ * `floor`, "file value not comparable"), the core keeps its own value. A row
+ * holding the strict value of a switch (the only one a row may hold) applies
+ * whatever the operator wrote.
+ */
+function floorNotApplied (config: Pick<ScopedConfig, 'getLocal' | 'getScopeAndValue'>, key: string, value: unknown): NotApplied | null {
+  const def = keyDef(key);
+  const order = def?.floor;
+  if (order == null) return null;
+  const rowRank = floorRank(order, value);
+  if (rowRank == null) return null;
+  if (typeof order.stricter === 'boolean' && rowRank === 1) return null;
+  const local = operatorLocal(config, configPath(key));
+  if (local === undefined) return null;
+  const read = operatorValue(order, local, def?.floorRead);
+  const localRank = floorRank(order, read);
+  const keeps = 'this core keeps its value (a row applies here only when it is at least as strict; to loosen it here, change or remove the line in this core\'s files)';
+  if (localRank == null) {
+    return {
+      reason: 'floor',
+      local,
+      detail: `${key} is ${JSON.stringify(local)} in the files of this core: file value not comparable with ${JSON.stringify(value)} ` +
+        `(not a value of the key's order), so no row applies here; ${keeps}`
+    };
+  }
+  if (rowRank >= localRank) return null;
+  const readAs = isDeepStrictEqual(read, local) ? '' : ` (read as ${JSON.stringify(read)})`;
+  return {
+    reason: 'floor',
+    local,
+    detail: `${key} is ${JSON.stringify(local)}${readAs} in the files of this core, stricter than ${JSON.stringify(value)}: ${keeps}`
+  };
+}
 
 /**
  * Why a row the schema accepts is not loaded on this core, or null: the core
- * ignores the store, pins the key to its files, or the key's `localCheck`
- * refuses the value here. The key's `crossCheck`, which also depends on the
- * other rows, is the second step (`applyRows`, `notAppliedRows`).
+ * ignores the store, pins the key to its files, its operator set a stricter
+ * value of a sign-in policy key (`floor`), or the key's `localCheck` refuses
+ * the value here. The key's `crossCheck`, which also depends on the other
+ * rows, is the second step (`applyRows`, `notAppliedRows`).
  */
-export function rowNotApplied (config: Pick<ScopedConfig, 'get' | 'getLocal'>, entry: Pick<Entry, 'key' | 'value'>,
+export function rowNotApplied (config: LocalConfig, entry: Pick<Entry, 'key' | 'value'>,
   settings: ConfigStoreSettings = configStoreSettings(config)): NotApplied | null {
   if (settings.ignore) return { reason: 'ignored', detail: 'this core loads no value from the platform store (platform.configStore.ignore)' };
   if (isPinnedLocal(settings, entry.key)) return { reason: 'pinned', detail: 'this core takes the key from its own files (platform.configStore.localOnly)' };
+  const floor = floorNotApplied(config, entry.key, entry.value);
+  if (floor != null) return floor;
   const check = keyDef(entry.key)?.localCheck;
   let why: string | null = null;
   try {
@@ -745,7 +822,8 @@ export function rowNotApplied (config: Pick<ScopedConfig, 'get' | 'getLocal'>, e
 const NOT_APPLIED_TAG: Record<NotApplied['reason'], string> = {
   ignored: 'platform-config-ignored',
   pinned: 'platform-config-pinned',
-  'not-applicable': 'platform-config-not-applicable'
+  'not-applicable': 'platform-config-not-applicable',
+  floor: 'platform-config-floor'
 };
 
 type ConfigReader = { get: (key: string) => unknown };
@@ -768,7 +846,7 @@ async function rowCrossProblem (reader: ConfigReader, entry: Entry): Promise<str
  * as long as one more applies (a value that needs another row's value). So
  * the configuration a core loads has no problem its files do not have.
  */
-async function applyRows (config: Pick<ScopedConfig, 'get' | 'getLocal'>, entries: Entry[]): Promise<{ applied: Entry[]; notApplied: Map<string, NotApplied>; reader: ConfigReader }> {
+async function applyRows (config: LocalConfig, entries: Entry[]): Promise<{ applied: Entry[]; notApplied: Map<string, NotApplied>; reader: ConfigReader }> {
   const settings = configStoreSettings(config);
   const applied: Entry[] = [];
   const notApplied = new Map<string, NotApplied>();
@@ -799,7 +877,7 @@ async function applyRows (config: Pick<ScopedConfig, 'get' | 'getLocal'>, entrie
 }
 
 /** The loadable rows this core does not apply, with why. */
-export async function notAppliedRows (config: Pick<ScopedConfig, 'get' | 'getLocal'>, db: KvStore): Promise<Map<string, NotApplied>> {
+export async function notAppliedRows (config: LocalConfig, db: KvStore): Promise<Map<string, NotApplied>> {
   return (await applyRows(config, await loadableEntries(db, false))).notApplied;
 }
 
@@ -808,7 +886,7 @@ export async function notAppliedRows (config: Pick<ScopedConfig, 'get' | 'getLoc
  * value of the schema, or undefined: the row removed); without changes, what
  * a process that did not load the scope should read (the command-line tools).
  */
-export async function readerWith (config: Pick<ScopedConfig, 'get' | 'getLocal'>, db: KvStore, changes: ReadonlyMap<string, unknown> = new Map()): Promise<ConfigReader> {
+export async function readerWith (config: LocalConfig, db: KvStore, changes: ReadonlyMap<string, unknown> = new Map()): Promise<ConfigReader> {
   const entries = (await loadableEntries(db, false)).filter((e) => !changes.has(e.key));
   for (const [key, value] of changes) {
     if (value !== undefined) entries.push({ key, value, updatedAt: 0, updatedBy: { ...UNKNOWN_WRITER } });
@@ -817,7 +895,7 @@ export async function readerWith (config: Pick<ScopedConfig, 'get' | 'getLocal'>
 }
 
 /** The loadable rows this core applies (ignored, pinned and not-applicable rows left out, warned once each). */
-async function appliedEntries (config: Pick<ScopedConfig, 'get' | 'getLocal'>, db: KvStore, warn: boolean): Promise<Entry[]> {
+async function appliedEntries (config: LocalConfig, db: KvStore, warn: boolean): Promise<Entry[]> {
   if (configStoreSettings(config).ignore) return [];
   const entries = await loadableEntries(db, warn);
   const { applied, notApplied } = await applyRows(config, entries);

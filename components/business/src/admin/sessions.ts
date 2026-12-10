@@ -22,7 +22,7 @@ import type { AdminPermission } from './permissions.ts';
  * - Setup session (`setup-session/<sha256>`, 2 h): what a redeemed setup code
  *   gives; it can create the first administrator and finish setup.
  * - Admin session (`admin-session/<sha256>`): issued by the account's home
- *   core from a personal access, `{ userId, homeCore, mfaAt, createdAt }`.
+ *   core from a personal access, `{ userId, homeCore, mfaAt, createdAt, secondFactor }`.
  *   Every request reads `admin-role/<userId>` too: deleting the role row (or
  *   setting its `sessionsRevokedAt`) ends the sessions everywhere on the next
  *   request. No write per request: the portal does the idle lock.
@@ -46,7 +46,14 @@ export const SETUP_SESSION_TTL_MS = 2 * 3600 * 1000;
 
 export type SetupSession = { createdAt: number; coreId: string; expiresAt: number };
 
-export type AdminSessionRow = { userId: string; homeCore: string; mfaAt: number | null; createdAt: number };
+/**
+ * `mfaAt`: when the sign-in behind the session (or its last step-up) proved
+ * its factor: the second-factor stamp when administrators need one, else the
+ * password sign-in. `secondFactor`: whether that sign-in passed a second
+ * factor, whatever the configuration requires (a row written before the
+ * field existed reads false).
+ */
+export type AdminSessionRow = { userId: string; homeCore: string; mfaAt: number | null; createdAt: number; secondFactor?: boolean };
 export type AdminSession = AdminSessionRow & { expiresAt: number };
 
 export type ResolvedAdminSession = { session: AdminSession; role: RoleRow; permissions: Set<AdminPermission>; denied: DeniedPermission[] };
@@ -84,7 +91,7 @@ export async function endSetupSession (db: AdminStore, token: unknown): Promise<
 // --- Admin sessions --- //
 
 export async function createAdminSession (db: AdminStore, opts: {
-  userId: string; homeCore: string; mfaAt: number | null; now: number; ttlMs: number;
+  userId: string; homeCore: string; mfaAt: number | null; now: number; ttlMs: number; secondFactor?: boolean;
 }): Promise<IssuedToken> {
   if (!(opts.ttlMs > 0)) throw new Error('createAdminSession: ttlMs must be positive');
   const token = generateToken();
@@ -92,7 +99,8 @@ export async function createAdminSession (db: AdminStore, opts: {
     userId: checkKeyId('user id', opts.userId),
     homeCore: checkKeyId('core id', opts.homeCore),
     mfaAt: opts.mfaAt ?? null,
-    createdAt: opts.now
+    createdAt: opts.now,
+    secondFactor: opts.secondFactor === true
   };
   const expiresAt = opts.now + opts.ttlMs;
   await db.setAccessState(KEYS.adminSessionPrefix + hashToken(token), row, expiresAt);
@@ -169,15 +177,16 @@ export async function readAdminSession (db: AdminStore, token: unknown): Promise
   const v = entry.value as AdminSessionRow;
   if (typeof v.userId !== 'string') return null;
   if (await isEnded(db, token)) return null;
-  return { userId: v.userId, homeCore: v.homeCore, mfaAt: v.mfaAt ?? null, createdAt: v.createdAt, expiresAt: entry.expiresAt };
+  return { userId: v.userId, homeCore: v.homeCore, mfaAt: v.mfaAt ?? null, createdAt: v.createdAt, secondFactor: v.secondFactor === true, expiresAt: entry.expiresAt };
 }
 
 /**
- * Extend a session to `now + ttlMs` (and record a fresh second factor when
- * `mfaAt` is given). Answers the new expiry, or null when the session is gone
- * or was ended, even by an end racing this renewal.
+ * Extend a session to `now + ttlMs` (and record a fresh sign-in when `mfaAt`
+ * is given, with whether it passed a second factor, `secondFactor`). Answers
+ * the new expiry, or null when the session is gone or was ended, even by an
+ * end racing this renewal.
  */
-export async function renewAdminSession (db: AdminStore, token: unknown, opts: { now: number; ttlMs: number; mfaAt?: number }): Promise<number | null> {
+export async function renewAdminSession (db: AdminStore, token: unknown, opts: { now: number; ttlMs: number; mfaAt?: number; secondFactor?: boolean }): Promise<number | null> {
   const key = keyOf(KEYS.adminSessionPrefix, token);
   if (key == null || !(opts.ttlMs > 0)) return null;
   if (await isEnded(db, token)) return null;
@@ -188,6 +197,7 @@ export async function renewAdminSession (db: AdminStore, token: unknown, opts: {
   if (entry == null || !isPlainObject(entry.value)) return null;
   const row = { ...(entry.value as AdminSessionRow) };
   if (opts.mfaAt != null) row.mfaAt = opts.mfaAt;
+  if (opts.secondFactor != null) row.secondFactor = opts.secondFactor;
   const expiresAt = opts.now + opts.ttlMs;
   await db.setAccessState(key, row, expiresAt);
   // An end that landed after the check above found no row to delete, or
@@ -225,6 +235,9 @@ export async function resolveAdminSession (db: AdminStore, token: unknown, now: 
   if (role == null) return null;
   if (role.sessionsRevokedAt != null && session.createdAt <= role.sessionsRevokedAt) return null;
   if (!hasActiveGrant(role, now)) return null;
+  // The account removed its second factor after the sign-in that proved it.
+  if (session.secondFactor === true && role.secondFactorClearedAt != null &&
+      !(session.mfaAt != null && session.mfaAt > role.secondFactorClearedAt)) session.secondFactor = false;
   const { permissions, denied } = effectivePermissions(role, now, { core: null, ...ctx, userId: session.userId });
   return { session, role, permissions, denied };
 }
@@ -262,12 +275,38 @@ export async function recordMfaSignIn (kv: LocalKv, opts: { token: string; userI
     { ttlMs: opts.ttlMs, ifUnderPrefix: { prefix: MFA_SIGN_IN_PREFIX, max: MFA_SIGN_IN_MAX } });
 }
 
-/** When the sign-in that released `token` passed its second factor, if this core recorded it as the account's latest. */
-export async function mfaSignInAt (kv: LocalKv, opts: { token: string; userId: string }): Promise<number | null> {
+/**
+ * When the sign-in that released `token` passed its second factor, if this
+ * core recorded it as the account's latest. `lastSignInAt` (ms): the last
+ * completed sign-in of the access holding the token. A stamp older than it
+ * is not that sign-in's: a later sign-in with the password only got the same
+ * token back (a live session is reused), and it passed no second factor.
+ * No recorded sign-in (`lastSignInAt` null): the stamp stands. That is right
+ * only because every path that releases a token records `lastLogin` on the
+ * access (`auth.login` and `auth.ssoLogin` in `login.ts`, `mfa.verify`): a new
+ * token-releasing path must record it too, or this check opens for it. The
+ * comparison is strict: a password-only sign-in recorded in the very
+ * millisecond of the stamp, or after the home core's clock stepped back past
+ * it, keeps the stamp (both values come from the home core's clock).
+ */
+export async function mfaSignInAt (kv: LocalKv, opts: { token: string; userId: string; lastSignInAt?: number | null }): Promise<number | null> {
   if (typeof opts.token !== 'string' || opts.token.length === 0 || typeof opts.userId !== 'string') return null;
   const value = await kv.get(MFA_SIGN_IN_PREFIX + opts.userId);
   if (!isPlainObject(value) || value.token !== tokenDigest(opts.token) || typeof value.at !== 'number') return null;
+  // mfa.verify records the sign-in, then stamps it: the stamp is never older than its own sign-in.
+  if (opts.lastSignInAt != null && value.at < opts.lastSignInAt) return null;
   return value.at;
+}
+
+/** Drop the account's second-factor stamp (the second factor was removed). True when one was dropped. */
+export async function clearMfaSignIn (kv: LocalKv, opts: { userId: string }): Promise<boolean> {
+  if (typeof opts.userId !== 'string') return false;
+  const key = MFA_SIGN_IN_PREFIX + opts.userId;
+  const value = await kv.get(key);
+  if (!isPlainObject(value)) return false;
+  // LocalKv has no delete: an entry that expires at once reads as none. Only
+  // over the stamp read above, so a newer sign-in's stamp is never dropped.
+  return await kv.set(key, null, { ttlMs: 1, ifEquals: value });
 }
 
 function tokenDigest (token: string): string {

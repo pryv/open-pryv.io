@@ -82,6 +82,10 @@ type BootDeps = {
   // The single-use link claim, forwarded to the dispatch: a retried incoming
   // accept takes it like a delivered one (handleIncomingAccept).
   claimAccept?: (userId: string, capabilityId: string, accepter: string) => Promise<boolean>;
+  // Forwarded to the dispatch: the events a re-dispatch writes (status
+  // stamps, the inbox copy of a resumed accept) notify the account's
+  // listeners like a live dispatch's.
+  notifyEventChanged?: (userId: string, event: { id?: string }) => void;
 };
 
 /**
@@ -216,6 +220,7 @@ function startRetryLoopIfEnabled (deps: BootDeps): unknown {
       primaryEmailProved: deps.primaryEmailProved,
       memberSweep: deps.memberSweep,
       claimAccept: deps.claimAccept,
+      notifyEventChanged: deps.notifyEventChanged,
       // The retry loop OWNS the retry lifecycle: processRetryEvent
       // reschedules (or retires) the very event it is re-dispatching. The
       // dispatch it calls must therefore NOT also auto-enqueue a fresh retry

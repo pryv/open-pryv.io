@@ -58,9 +58,10 @@ async function start () {
   const customAuthStepExt = loadCustomAuthStepFn(config.get('customExtensions'));
   const logger = getLogger('server');
   const storageLayer = await storage.getStorageLayer();
-  // The platform store over the files, as the API and series servers apply
-  // it: the access checks read settings of it (the auto-deletion lock).
-  await require('business/src/platformConfig/boot.ts').runPlatformConfigBoot({ config, logger: getLogger('platform-config'), poll: false });
+  // Platform-wide values held in the platform store (the session lifetime,
+  // read at each use of a personal token; the auto-deletion lock), loaded
+  // before it serves and checked every platform.configPollSeconds.
+  await require('business/src/platformConfig/boot.ts').runPlatformConfigBoot({ config, logger: getLogger('platform-config') });
   const initContextMiddleware = middleware.initContext(storageLayer, customAuthStepExt && customAuthStepExt.fn);
   const loadAccessMiddleware = middleware.loadAccess(storageLayer);
   const { expressApp, routesDefined } = require('./expressApp.ts').default(await middleware.commonHeaders(), require('./middleware/errors.ts').default(logger), middleware.requestTrace(null, logger));

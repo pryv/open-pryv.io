@@ -11,6 +11,12 @@ import timestamp from 'unix-timestamp';
 import { describeMailCapability, isMailKindSwitchedOn } from 'business/src/emails/mailCapability.ts';
 import { getUsersRepository } from 'business/src/users/index.ts';
 import { isStoredEmailHeldElsewhere } from 'business/src/emails/heldAddress.ts';
+import { clearMfaSignIn } from 'business/src/admin/sessions.ts';
+import type { LocalKv } from 'business/src/admin/sessions.ts';
+import { clearSecondFactorOf, revokeSessionsOf } from 'business/src/admin/roles.ts';
+import type { AdminStore } from 'business/src/admin/store.ts';
+import * as storages from 'storages';
+import { clientFor as clusterKvClientFor } from 'messages/src/cluster_kv.ts';
 import { sendmail, isLoggedMailFailure } from './mailing.ts';
 
 /**
@@ -69,6 +75,35 @@ async function sendMfaChangeNotice (config: ConfigLike, user: UserRef, change: M
       { email, name: user.username, type: 'to' }, substitutions, lang,
       (err?: Error | null) => (err != null ? reject(err) : resolve()));
   });
+}
+
+/**
+ * The account's second factor was removed (mfa.deactivate, mfa.recover,
+ * system.deactivateMfa): the sign-ins it proved count no more. The stamp of
+ * its latest second-factor sign-in on this core is dropped, its open
+ * administrator sessions end (the role row's `sessionsRevokedAt`, as
+ * `bin/admin.js` revokes them), and a session opened from an earlier stamp
+ * reads no second factor (`secondFactorClearedAt`). Best-effort: a failure is
+ * logged, never surfaced.
+ */
+export async function forgetSecondFactor (userId: string): Promise<void> {
+  try {
+    await clearMfaSignIn(clusterKvClientFor() as LocalKv, { userId });
+  } catch (err) {
+    logger.warn(`second-factor stamp of user id "${userId}" not cleared: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const db = storages.platformDB as AdminStore;
+  const now = Date.now();
+  try {
+    await clearSecondFactorOf(db, userId, now);
+  } catch (err) {
+    logger.warn(`administrator sessions of user id "${userId}" not marked without a second factor: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  try {
+    await revokeSessionsOf(db, userId, now);
+  } catch (err) {
+    logger.warn(`administrator sessions of user id "${userId}" not ended: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 /** Audit actions of MFA changes made outside the account's own session. */

@@ -936,14 +936,28 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       assert.strictEqual(record.content.endedBy, 'self');
     });
 
-    it('[GA22] a plain accesses.delete of the membership sweeps; a deletion record stays, readable with includeDeletions', async function () {
+    it('[GA22] a plain accesses.delete of the membership sweeps, the sweep record\'s stamps notify the group\'s scoped listeners; a deletion record stays, readable with includeDeletions', async function () {
       const m = await joinGroup('team-del');
       const p = await invitePatient(m.teamStream, m.membershipToken);
       const child = await liveChild(m, p);
-      const del = await coreRequest.delete(group.accessesPath + '/' + m.membershipAccess.id).set('Authorization', group.token);
-      assert.strictEqual(del.status, 200, JSON.stringify(del.body));
-      await pollTokenDead(patient, child.token, 'GA22');
-      const sweep = await sweepRecordFor(m.membershipAccess.id, 'accesses.delete');
+      const { pubsub } = require('messages');
+      const signals = [];
+      const off = pubsub.scopedNotifications.onAndGetRemovable(group.username, (payload) => { signals.push(payload); });
+      let sweep;
+      try {
+        const del = await coreRequest.delete(group.accessesPath + '/' + m.membershipAccess.id).set('Authorization', group.token);
+        assert.strictEqual(del.status, 200, JSON.stringify(del.body));
+        await pollTokenDead(patient, child.token, 'GA22');
+        sweep = await sweepRecordFor(m.membershipAccess.id, 'accesses.delete');
+        // The sweep is dispatched outside any request: its stamps are notified like an API write of the record.
+        await pollUntil('the sweep record signalled completed', async () =>
+          signals.some((s) => s.event?.id === sweep.id && s.event?.content?.status === 'completed'));
+      } finally {
+        off();
+      }
+      const forSweep = signals.filter((s) => s.event?.id === sweep.id);
+      assert.ok(forSweep.every((s) => s.kind === 'events' && s.changeType === 'change' && s.event.type === 'consent/member-revoke-cmc'), JSON.stringify(forSweep));
+      assert.deepStrictEqual(forSweep[0].event.streamIds, sweep.streamIds);
       assert.deepStrictEqual(sweep.content.outcome, [{ childAccessId: child.accessId, result: 'deleted' }]);
       const { accessDeletions } = await accessesOf(group, group.token, { includeDeletions: true });
       const record = accessDeletions.find((d) => d.id === m.membershipAccess.id);

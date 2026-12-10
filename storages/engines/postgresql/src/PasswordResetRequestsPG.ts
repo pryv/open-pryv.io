@@ -7,6 +7,8 @@
 
 import { createRequire } from 'node:module';
 import type { PasswordResetDoc as ResetDoc, PasswordResetImportDoc as ImportDoc } from '../../../interfaces/baseStorage/PasswordResetRequests.ts';
+import { resolveMaxAge } from '../../../interfaces/_shared/maxAge.ts';
+import type { MaxAgeOption } from '../../../interfaces/_shared/maxAge.ts';
 const require = createRequire(import.meta.url);
 
 // A bearer secret: from node:crypto, not an id library.
@@ -32,9 +34,10 @@ type Cb<T = unknown> = (err: Error | null, result?: T) => void;
  */
 class PasswordResetRequestsPG {
   db: PgDb;
-  options: { maxAge: number };
+  /** The lifetime: a number, or a function read at each use (see `MaxAgeOption`). */
+  options: { maxAge: MaxAgeOption };
 
-  constructor (db: PgDb, options?: { maxAge?: number }) {
+  constructor (db: PgDb, options?: { maxAge?: MaxAgeOption }) {
     this.db = db;
     this.options = { maxAge: (options && options.maxAge) || DEFAULT_MAX_AGE };
   }
@@ -146,7 +149,7 @@ class PasswordResetRequestsPG {
   }
 
   getNewExpirationDate (): Date {
-    return new Date(Date.now() + this.options.maxAge);
+    return new Date(Date.now() + resolveMaxAge(this.options.maxAge, DEFAULT_MAX_AGE));
   }
 
   // -- Migration methods --

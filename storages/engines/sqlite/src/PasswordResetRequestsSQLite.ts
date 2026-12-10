@@ -9,6 +9,8 @@ import { createRequire } from 'node:module';
 
 import type { SqliteDb } from './types.ts';
 import type { PasswordResetDoc as ResetDoc, PasswordResetImportDoc as ImportDoc } from '../../../interfaces/baseStorage/PasswordResetRequests.ts';
+import { resolveMaxAge } from '../../../interfaces/_shared/maxAge.ts';
+import type { MaxAgeOption } from '../../../interfaces/_shared/maxAge.ts';
 const require = createRequire(import.meta.url);
 
 // A bearer secret: from node:crypto, not an id library.
@@ -28,9 +30,10 @@ type ResetRow = { id: string; username: string; expires: number };
  */
 class PasswordResetRequestsSQLite {
   db: SqliteDb;
-  options: { maxAge: number };
+  /** The lifetime: a number, or a function read at each use (see `MaxAgeOption`). */
+  options: { maxAge: MaxAgeOption };
 
-  constructor (database: { getDb: () => SqliteDb }, options?: { maxAge?: number }) {
+  constructor (database: { getDb: () => SqliteDb }, options?: { maxAge?: MaxAgeOption }) {
     this.db = database.getDb();
     this.options = { maxAge: (options && options.maxAge) || DEFAULT_MAX_AGE };
   }
@@ -53,7 +56,7 @@ class PasswordResetRequestsSQLite {
   generate (username: string, callback: Cb<string>): void {
     const token = secureToken();
     const now = Date.now();
-    const expires = now + this.options.maxAge;
+    const expires = now + resolveMaxAge(this.options.maxAge, DEFAULT_MAX_AGE);
     concurrentSafeWrite.execute(() => {
       this.db.transaction(() => {
         this.db.prepare('DELETE FROM password_resets WHERE username = ? OR expires <= ?').run(username, now);

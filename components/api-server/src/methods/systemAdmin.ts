@@ -118,8 +118,32 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
    * the access's last sign-in.
    */
   async function factorTimeOf (personal: AdminPersonal): Promise<number | null> {
-    if (adminMfaRequired(config)) return await mfaSignInAt(localKv(), { token: personal.token, userId: personal.userId });
+    if (adminMfaRequired(config)) return await secondFactorAt(personal);
+    return lastSignInAt(personal);
+  }
+
+  function lastSignInAt (personal: AdminPersonal): number | null {
     return personal.lastLogin != null ? Math.round(personal.lastLogin * 1000) : null;
+  }
+
+  /** The stamp of the second factor of the sign-in behind a personal token: none when a later sign-in got the token back without one. */
+  async function secondFactorAt (personal: AdminPersonal): Promise<number | null> {
+    return await mfaSignInAt(localKv(), { token: personal.token, userId: personal.userId, lastSignInAt: lastSignInAt(personal) });
+  }
+
+  /**
+   * Whether the sign-in behind a personal token passed a second factor (its
+   * stamp of `mfa.verify` on this core), whatever the configuration requires:
+   * recorded on the administrator session, which the lockout guard of the
+   * platform configuration reads. A failure to read reads false.
+   */
+  async function passedSecondFactor (personal: AdminPersonal): Promise<boolean> {
+    try {
+      return await secondFactorAt(personal) != null;
+    } catch (err) {
+      logger.warn('second-factor stamp not readable: ' + (err as Error).message);
+      return false;
+    }
   }
 
   function mfaMissing () {
@@ -269,7 +293,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       const factorAt = await factorTimeOf(personal);
       if (adminMfaRequired(config) && factorAt == null) return mfaMissing();
       const cfg = readAdminConfig(config);
-      const session = await createAdminSession(db, { userId: personal.userId, homeCore: coreId(), mfaAt: factorAt, now, ttlMs: cfg.session.ttlMs });
+      const secondFactor = await passedSecondFactor(personal);
+      const session = await createAdminSession(db, { userId: personal.userId, homeCore: coreId(), mfaAt: factorAt, now, ttlMs: cfg.session.ttlMs, secondFactor });
       result.adminSession = {
         token: session.token,
         expiresAt: session.expiresAt,
@@ -296,6 +321,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         createdAt: s.createdAt,
         expiresAt: s.expiresAt,
         stepUpFresh: isStepUpFresh(s, now, readAdminConfig(config).session.stepUpMs),
+        // Whether the sign-in behind the session passed a second factor (writing the second-factor policy needs it).
+        secondFactor: s.secondFactor === true,
         // On this core: what the grants give here, what they do not and why.
         permissions: [...subject.permissions],
         denied: subject.denied,
@@ -321,6 +348,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     const cfg = readAdminConfig(config);
     const now = Date.now();
     let mfaAt: number | undefined;
+    let secondFactor: boolean | undefined;
     if (stepUp) {
       const factorAt = await factorTimeOf(personal);
       if (factorAt == null || !isStepUpFresh({ mfaAt: factorAt }, now, cfg.session.stepUpMs)) {
@@ -328,8 +356,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
           (adminMfaRequired(config) ? ' with the second factor' : '') + ', then repeat the request.', { stepUp: true });
       }
       mfaAt = factorAt;
+      secondFactor = await passedSecondFactor(personal);
     }
-    const expiresAt = await renewAdminSession(store(), subject.token, { now, ttlMs: cfg.session.ttlMs, mfaAt });
+    const expiresAt = await renewAdminSession(store(), subject.token, { now, ttlMs: cfg.session.ttlMs, mfaAt, secondFactor });
     if (expiresAt == null) return errors.unknownResource();
     result.adminSession = { expiresAt, mfaAt: mfaAt ?? subject.session?.mfaAt ?? null };
     if (stepUp) await auditAdminAct(subject.userId, 'admin.session.updatedSecondFactor', {});

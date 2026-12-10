@@ -32,14 +32,117 @@
   `lastUsed` after the suspension can only come from a time the lock was not in force (the sweep then
   lifts it). A peer `events.create` is held to its notices by `suspendedPeerWriteGuard` (first step
   of the method). The in-process delivery sets its method id before the access expansion.
-- previews-server now applies the platform store at boot (`runPlatformConfigBoot`, no polling, as
-  hfs-server), so it judges the lock on the same settings as the API workers.
+- previews-server applies the platform store (`runPlatformConfigBoot`), so it judges the lock on the
+  same settings as the API workers.
 - OAuth: `isAccountSuspended` dependency of the oauth2 routes (refresh, token exchange,
   introspection), wired to the lock in `routes/oauth2.ts`.
 - `account.reactivate` writes the holder's setting (date mode) before the row, busts the cache right
   after the row (also when the write fails), then looks at the row again after 500 ms and writes over
   a suspended row a sweep pass wrote back meanwhile. The admin reset busts the cache whatever row it
   read.
+### Platform configuration: sign-in policy keys and the floor rule
+
+- The storages read the session and password-reset lifetimes at each use: `StorageLayer.init` hands the engines
+  functions (`() => config.get('auth:sessionMaxAge')`), the four storage classes (`SessionsPG`, `SessionsSQLite`,
+  `PasswordResetRequestsPG`, `PasswordResetRequestsSQLite`) take `number | (() => unknown)` and resolve it with
+  `storages/interfaces/_shared/maxAge.ts` `resolveMaxAge` (a value that is not a positive number reads as the
+  engine's default, as before). They were captured when the storages started, before the platform store loads.
+- The HFS worker now checks the platform store every `platform.configPollSeconds` (it loaded it once), and the
+  previews worker loads it before it serves and checks it: both extend sessions at each use of a personal token.
+- `platformConfig/schema.ts`: `FloorOrder`, `floorRank`, `KeyDef.floor`, `KeyDef.adminMfa`; the 25 keys
+  (`SIGN_IN_POLICY_KEYS`) with cross-checks `passwordAgeProblems`, `trustedAppsProblems`, `mfaProblems`;
+  `auth.trustedApps` in `BOOT_REQUIRED_KEYS`; `NOT_IN_STORE` reasons for the second-factor keys left in the files.
+  `platformConfig/index.ts`: `operatorLocal` (any scope but the platform store and `SHIPPED_SCOPES`), the `floor`
+  reason of `NotApplied` (with `local`) checked by `rowNotApplied` after ignore and pin and before the key's local
+  check, log tag `[platform-config-floor]`, `LocalConfig` type for the readers built on it. The operator's value is
+  read as the readers read it before it is ranked (`operatorValue`, `KeyDef.floorRead` for the limiters, the
+  lifetimes and the administrator session minutes, `SHIPPED_POLICY_DEFAULTS` as their fallbacks); one that still
+  has no rank fails closed (reason `floor`). The limiter keys' schemas are bounded on the lax side by
+  `SHIPPED_POLICY_DEFAULTS`. `KeyDef.valueCheck` joins `valueErrors` (write, load, seed): `nearAnyOriginProblem`
+  for `auth.trustedApps`. `seedCandidate` (what a seed would copy for a key), used by `seed` and by the seed
+  route's guards. `filesReport.ts`: a line of a `floor` key is `floor`, never `removable`.
+- Administrator session rows carry `secondFactor` (whether the sign-in passed a second factor, set at creation and
+  at step-up from the core's second-factor stamp, whatever the configuration requires; a row without it reads
+  false). The admin subject carries `requestOrigin` (the request's `Origin`, this core's own included). The
+  second-factor guard of `systemPlatformConfig.ts` refuses a write of an `adminMfa` key by a session without a
+  second factor, except `services.mfa.active` written through the session's home core while that core reads the
+  second factor off (`turnsOnOwnSecondFactor`: the raw `services.mfa.active` and `normalizeMfaConfig` both off; a
+  read that throws keeps the refusal), answered with a `warnings` entry (`secondFactorWarnings`). The write and dry
+  run of `auth.trustedApps` also warn for each wildcard entry. `nearAnyOriginProblem` also refuses the well-known
+  hosting domains (`emails/sensitiveTemplates.ts` `HOSTING_DOMAINS`, now exported and shared with the mail
+  templates' link hosts) and more registry second levels (`me`, `asso`, `gouv`, `tm`, ...).
+- The second-factor stamp of a sign-in (`admin-mfa-sign-in/<userId>`, core-local) counts only for the token's last
+  sign-in: `sessions.ts` `mfaSignInAt` takes `lastSignInAt` (the personal access's `lastLogin`, which a password-only
+  sign-in reusing the token moves past the stamp), passed by `systemAdmin.ts` when it opens or steps up an
+  administrator session; the personal token of those routes is read from storage, not the access cache
+  (`system-setup.ts` `verifyPersonal`, `bypassAccessCache`), since a sign-in writes `lastLogin` without invalidating
+  it. A sign-in that adopts the token already on the access writes its `lastLogin` on the row while it holds that
+  token (`login.ts` `adopt`). Removing the second factor (`mfa.deactivate`,
+  `mfa.recover`, `system.deactivateMfa`) runs `helpers/mfaChange.ts` `forgetSecondFactor`: the stamp is dropped
+  (`sessions.ts` `clearMfaSignIn`, a compare-and-set over the stamp read) and the role row gets
+  `secondFactorClearedAt` (`roles.ts` `clearSecondFactorOf`; session rows cannot be listed); `resolveAdminSession`
+  reads `secondFactor: false` for a session whose factor (`mfaAt`) is not later than it. It also ends the account's
+  administrator sessions (`roles.ts` `revokeSessionsOf`, the role row's `sessionsRevokedAt`, as `bin/admin.js`
+  does). All best-effort, logged. Comments in `sessions.ts` `mfaSignInAt` and `login.ts`: every path that releases a
+  token must record `lastLogin`, or the stamp of an earlier sign-in stands.
+- `api-server/src/server.ts`: a comment on why `auth.passwordCheckConcurrency` / `passwordCheckQueue` may be read
+  before the platform store loads (per core, never store keys).
+
+### OAuth: token exchange read levels, cache of successful client-secret checks
+
+- `grants/token_exchange.ts`: the caller's row, the subject's index row and the subject's client
+  row are read at `localHit`; the two revoke epochs stay default (leader) reads, made together with
+  `Promise.all` after the subject session re-read, so a refusal before that pays no leader read.
+  When the caller's epoch is set, its row is read again at the leader and, from there on, used as
+  the caller's row (role, status, `allowedAudiences` matched again, lifetimes, `actor` of the
+  response hooks): gone, `401 invalid_client`; other credentials, the presented secret is checked
+  against the leader's row (cache or bcrypt) and refused `401` only when it does not verify (an
+  assertion is refused outright: its `jti` is burnt); no longer entitled, `unauthorized_client`;
+  audiences no longer matching, `invalid_target`. A secret that does not verify against the local
+  row is checked against the leader's row when that row holds other credentials (a rotation not
+  yet replicated), so a correct secret is never answered `invalid_client`; a wrong secret costs
+  one leader read more, as before this change. Closes "a revoked resource server still exchanges
+  on a lagging copy" whatever `localReadFreshnessMs`. Residual, within the replication delay (at
+  most `localReadFreshnessMs`): a change of a never-revoked resource server's `canExchange` or
+  `allowedAudiences`, or of the subject client's role, is not seen yet, and a session derived
+  meanwhile lasts until its expiry (the data API checks revoke epochs and status, not those
+  fields); a suspension ends it at its next request.
+- New `components/oauth2/src/clientSecretCache.ts`, used by `authenticateClient`
+  (`clientSecret.ts`): per process, successes only, key `HMAC-SHA256(random process key,
+  length-prefixed client id, length-prefixed stored bcrypt hash, presented secret)`, value the end
+  of validity, fixed lifetime from the check (`oauth:clientSecretCacheSeconds`, read in
+  `registerRoutes`), at most 1000 entries (oldest dropped first). The previous secret of a rotation
+  window is looked up only while it is valid, and its entry ends with the window. A capacity
+  refusal on a miss is thrown as before, nothing remembered. Counts only in
+  `clientSecretCacheStats`.
+- Configuration: `oauth.clientSecretCacheSeconds` in `default-config.yml`, classified public / per
+  core (`effectiveConfig/classification.ts`, plus a name exception: its name looks secret, its
+  value is not), checked at boot by `config-validation.js` (`checkClientSecretCache`).
+- Docs: `components/oauth2/INTERNALS.md` (exchange read levels, client-secret checks),
+  `IMPLEMENTERS-GUIDE.md` (cost of each client authentication method), `docs/oauth2.md` (cost of
+  introspection and exchange, health probes).
+- Tests: `[OSK1]` to `[OSK11]` (oauth2 `clientSecret.test.js`), `[OXI11]`, `[OXI12]`, `[OTX30]` to
+  `[OTX32]`, `[OCAK26]`, `[CVSC1]` (api-server).
+
+### Event change notifications: one helper for API writes and the core's own writes
+
+- `api-server/src/methods/helpers/eventChangeNotifications.ts`: `notifyEventChange` emits the coarse
+  `eventsChanged` and the scoped `pubsub.scopedNotifications` signal (shared-secret items redacted);
+  `events.create` / `update` / `delete` use it. `createStoredEventChangeNotifier` serves the writes
+  the core makes outside an API call: the coarse signal at once, the scoped one from the row read
+  back by id (`mall.events.getOne`), so it carries what an API write of that row carries and never a
+  token held only in memory. A row gone meanwhile leaves the coarse signal alone; a failed read is
+  logged at `warn`.
+- Wired as the CMC dispatch's per-request `notifyEventChanged`, the accesses delete and update
+  post-hooks (the update hook takes a per-call notifier, fourth argument, for its local record), the
+  retry loop (`startRetryLoopIfEnabled` forwards `notifyEventChanged` to its dispatch) and the
+  member sweep's dispatch (`helpers/cmcMemberSweep.ts`); for the last two `notifierByUserId` looks
+  the username up from the user id. `handleIncomingAccept` notifies the inbox copy it writes (not
+  a copy an earlier run of the same accept left).
+- The scoped payload is the row at read time, not at write time: two quick stamps on one event may
+  both carry the later content.
+- At most once across a crash: a process stopped between a write and its scoped signal does not
+  send it on resume (the resumed accept keeps the copy and does not notify it again).
 
 ### rqlite credentials test: cluster members wait
 

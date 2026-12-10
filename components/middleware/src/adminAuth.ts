@@ -80,6 +80,12 @@ export type AdminSubject = {
    * configuration accepts it.
    */
   portalOrigin?: string;
+  /**
+   * Session or setup session: the `Origin` of the request (lower case)
+   * whenever it carries one, this core's own origins included (a portal
+   * served by this core signs in through the trusted applications too).
+   */
+  requestOrigin?: string;
 };
 
 /**
@@ -314,7 +320,9 @@ export default function adminAuth (opts: AdminAuthOptions): RequestHandler {
       if (req.headers.origin != null) setPortalCors(req, res);
       if (rule.auth !== 'admin') return next();
       const origin = req.headers.origin;
-      const fromPortal = typeof origin === 'string' && !isOwnOrigin(config, req, origin) ? { portalOrigin: origin.toLowerCase() } : {};
+      const fromPortal: { portalOrigin?: string; requestOrigin?: string } = typeof origin === 'string' && origin !== ''
+        ? { requestOrigin: origin.toLowerCase(), ...(!isOwnOrigin(config, req, origin) ? { portalOrigin: origin.toLowerCase() } : {}) }
+        : {};
 
       const store = opts.store();
       if (credential.kind === 'session') {

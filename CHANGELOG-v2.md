@@ -85,6 +85,143 @@
 - Rollback warning: a version without this feature ignores the suspension and erases a suspended
   account at its next pass. Before downgrading, set `account.autoDeletion.dryRun: true` or reset the
   suspended accounts.
+### Platform configuration: sign-in policy, with each core's own minimum
+
+Not BREAKING: nothing changes on a core until a value of these keys is written to the platform store.
+
+- **25 keys join the platform store** (`/system/admin/platform-config`, `bin/platform-config.js`), all owner-only
+  (`config:security`) with a recent second factor, shown in clear, read at use: the password rules
+  (`auth.passwordComplexityMinLength` 0 to 64, `auth.passwordComplexityMinCharCategories` 0 to 4,
+  `auth.passwordPreventReuseHistoryLength` 0 to 50, `auth.passwordAgeMinDays` 0 to 365, `auth.passwordAgeMaxDays` 0
+  or 30 to 3650); the failed-password limits (`auth.passwordAttempts.freeFailures`, `.baseSeconds`, `.maxSeconds`,
+  `.windowSeconds`, `.perIp.maxFailures`, `.perIp.windowSeconds`); the lifetimes `auth.sessionMaxAge` (5 minutes to
+  365 days) and `auth.passwordResetRequestMaxAge` (5 minutes to 7 days); `auth.trustedApps`; the administrator
+  sessions (`admin.session.ttlMinutes` 5 to 1440, `admin.session.stepUpMinutes` 1 to 60, `admin.session.requireMfa`);
+  the second-factor policy (`services.mfa.active`, `services.mfa.methods.totp.active`,
+  `services.mfa.allowLoginWhenMethodInactive`, `services.mfa.attempts.perSession`, `.perAccountWindowSeconds`,
+  `.backoff.freeFailures`, `.backoff.baseSeconds`, `.backoff.maxSeconds`). The session lifetime applies to every
+  worker that extends a session (API, HFS, previews), at the session's next use.
+- **A core's own minimum.** Every key but `auth.trustedApps` has an order (which value is stricter). A store value
+  laxer than the value a core's operator set (its files, its environment: any layer but the platform store and the
+  defaults the release ships) is not applied on that core, which keeps its own; a store value at least as strict
+  applies. Example: a core whose file says `auth.passwordComplexityMinLength: 12` keeps 12 when the platform value
+  is 8, and applies 14. The defaults are no minimum. To loosen a core, change or remove the line in its files.
+  A core's value is compared as the core reads it: a number written as text (`'12'`) is that number, `'true'` /
+  `'false'` the boolean, a lifetime that is not a positive number (0 included) the default the core uses (14 days,
+  1 hour); a value that still cannot be compared keeps every store value of the key out on that core (listed not
+  applied, "file value not comparable"). Values a bootstrap bundle wrote into a joining core's files count as that
+  core's own.
+- **The minimum is per key.** A core that tunes a failed-attempt limiter (`auth.passwordAttempts`,
+  `services.mfa.attempts`) writes every key of the block in its files: a store value of a key it left out applies
+  there.
+- **What a store value cannot say:** a limiter laxer than the default the release ships (`freeFailures` 5 at most,
+  `baseSeconds` 2, `maxSeconds` 300, `windowSeconds` and `perIp.windowSeconds` 900 at least, `perIp.maxFailures` 3
+  to 30; second factor: `perSession` 1 to 5, `perAccountWindowSeconds` 900, `backoff.freeFailures` 3 at most,
+  `backoff.baseSeconds` 2, `backoff.maxSeconds` 300 at least), so no combination of store values weakens a limiter
+  below the defaults; the second factor off (`services.mfa.active`, `services.mfa.methods.totp.active` and
+  `admin.session.requireMfa` accept `true` only, `services.mfa.allowLoginWhenMethodInactive` `false` only);
+  passwords expiring within 30 days; an expiry while the password-reset mail (and its page) is off on the core
+  written through; a trusted-apps entry trusting every origin (`<appId>@*`) or, for the obvious cases, every host
+  under a top-level domain, a public second level or a well-known hosting domain (`*@https://*.com`,
+  `a@https://*.co.uk`, `a@https://*.me.uk`, `a@https://*.github.io`, `*.vercel.app`, `*.pages.dev` and the like:
+  a short list, not a public-suffix list). These are refused at the write, skipped at
+  the seed and not loaded from the store. The files may still say so on their own core; a core that throttles at
+  the edge sets 0 and pins the key (`platform.configStore.localOnly`).
+- **`auth.trustedApps`** (one string of `<appId>@<origin>` entries, as in the files): a store value replaces each
+  core's list whole; a core that keeps its own pins the key. The line stays in each core's file (the boot requires
+  it, and the core reads it again when the store value is removed). Every entry must parse.
+- **New answer fields** of the list, get, write and seed answers, for these keys: `floor` (`{ stricter: 'higher' |
+  'lower' | true | false, zeroIsOff? }`), `localFloor` (`{ value }`: this core's own value, row or not), `clampedBy`
+  (`{ local }`, beside `notApplied`, when the row is not applied here for this core's own stricter value). The dry
+  run (`validateOnly`) answers `wouldApplyHere` and, when false, `notApplied` and `clampedBy`; a write is never
+  refused because the core written through holds a stricter value (the value is for the other cores). A write or
+  dry run of `auth.trustedApps` answers `warnings` for the sign-in pages of the core (`service.account`,
+  `access.defaultAuthUrl`, `auth.passwordResetPageURL`) whose origin no entry trusts, and one for each wildcard entry
+  it accepts ("the entry of `<appId>` trusts every host under `<domain>`"); its removal answers a warning that each
+  core goes back to its own list.
+- **Two more `409 would-lock-out` cases:** a value of `auth.trustedApps` that no longer trusts the portal
+  (`pryv-platform-portal`) from the origin of the request (an administrator or setup session; the removal of the
+  value is checked against the core's own files; a seed of the key checks the core's list it would copy); a write
+  or seed of `admin.session.requireMfa` or `services.mfa.active` by an administrator session whose sign-in did not
+  pass a second factor ("sign in again with your second factor"), whatever the core written through requires. One
+  exception: such a session may write `services.mfa.active: true` through its home core when the second factor is
+  off there (no sign-in there could pass one, and the value is what lets the administrator enrol); the answer then
+  carries a `warnings` entry (enrol a second factor in the account app before the next sign-in), and a core that
+  cannot read its own setting keeps the refusal. The removal of those rows is not refused. Neither applies to the
+  admin key. These guards keep administrators from
+  locking themselves out; the owner permission, the second factor, the audit and the history are the controls.
+- `GET /system/admin/session` answers `secondFactor` (whether the sign-in behind the session passed a second
+  factor).
+- The files report (`GET /system/admin/config/effective`, `bin/platform-config.js files-report`) reports a line of
+  these keys (but `auth.trustedApps`) `floor`, never `removable`: it is the core's minimum, and removing it drops
+  that minimum, even when it equals the default or the store value.
+- Write these keys once every core runs this release: a core of an earlier release ignores them and keeps its files.
+- The `gitops` lockdown profile lists the 25 keys read-only. Left in the files: `services.mfa.mode` (legacy
+  selector), the TOTP `digits` and `periodSeconds` (a change breaks enrolled authenticators), `issuer`,
+  `driftSteps` and `services.mfa.sessions.*` (captured by each worker's second-factor service), `defaultMethod` and
+  the SMS settings (with the SMS provider settings). Tests `[PCF1]` to `[PCF14]`, `[SYPF1]` to `[SYPF15]`,
+  `[SMXA1]` to `[SMXA4]`.
+
+### Fix: an administrator's second factor no longer outlives the sign-in or the enrolment
+
+- A sign-in made with the password only no longer counts as having passed a second factor when it gets back the
+  token of an earlier sign-in that did (the session of an app is reused while it lives). Before, an
+  administrator session opened from that token, within `admin.session.ttlMinutes` of the earlier sign-in, met
+  `admin.session.requireMfa`.
+- A sign-in that gets back the token already on the app's personal access (another sign-in of the app holds it, or
+  its session was opened before sessions recorded the account) now records `lastLogin` too; it was left at the
+  earlier sign-in's time.
+- Removing an account's second factor (`mfa.deactivate`, `mfa.recover`, the operator's reset of an account's
+  second factor) drops what the account's earlier sign-ins with it proved, and **ends the account's open
+  administrator sessions** on every core (as `bin/admin.js` revokes them): a new administrator session needs a
+  second factor again where administrators need one. Tests `[SYPF16]`, `[SYPF17]`.
+
+### OAuth: faster token exchange on cores that are not the platform leader; client secrets checked once per 5 minutes
+
+- **Token exchange** (`grant_type=urn:ietf:params:oauth:grant-type:token-exchange`): the client
+  records and the subject token's index are now read from the answering core's own copy of the
+  platform data, as introspection does (`storages.engines.rqlite.localReadFreshnessMs`). A successful
+  exchange on a core that is not the platform leader now waits for one round trip of reads to the
+  leader (the two revocation reads, made together) instead of five. Revocations are still read at the
+  leader before anything is issued, and a resource server that was ever revoked is decided on its
+  record as the leader holds it, so a revoke of either client stops the exchange without waiting
+  for replication. Other changes to a client's record reach such a core after the replication
+  delay (milliseconds; at most `localReadFreshnessMs`), as for introspection. A suspension made
+  meanwhile ends a session exchanged in that delay at its next request (the API checks both
+  clients' status); a change of a resource server's role (`canExchange`) or allowed audiences, or
+  of the subject client's role, does not end a session already exchanged: it lasts until its
+  expiry, at most the resource server's access-token lifetime. To cut a resource server off at
+  once, revoke or suspend it. A secret a rotation has not yet replicated to that core is checked
+  against the leader's record before the exchange is refused.
+- **New configuration key `oauth.clientSecretCacheSeconds`** (per core, default `300`, `0` turns it
+  off, at most `3600`; the boot refuses another value): a client secret (`client_secret_basic` /
+  `client_secret_post`) checked successfully at the token, introspection or revocation endpoint or
+  at a token exchange is not checked by bcrypt again (about 80 ms and a password-check slot) for
+  that long in the same worker. The cache does not delay a rotation, a revoke or a suspension: they
+  apply as soon as the answering core reads the changed record (the remembered check is keyed by
+  the stored secret hash); a wrong secret is always checked and
+  never remembered; no secret is kept. `private_key_jwt` and public clients are unchanged.
+
+### CMC: scoped subscribers and webhooks are notified of the events the core writes itself
+
+- When a person accepts a CMC request, the requester's core writes the accept copy into its
+  `:_cmc:inbox` itself. That write now notifies the scoped listeners of the account (socket.io
+  `subscribe` + `notificationsChanged`, and webhooks with `scopes`) like an API write of the same
+  event: a scope covering `:_cmc:inbox` is told, once, and a scope that does not cover it (or is
+  bound to an access without a permission on it) is not. Until now no notification at all went out
+  for that write: scoped consumers of the inbox missed accepts, and an unscoped listener only saw the
+  `eventsChanged` of the status updates that followed.
+- The other events the core writes or stamps outside an API call (the status of a CMC trigger, an
+  invite marked accepted or revoked, a relationship record, a revoke arrival enriched, the status of
+  a group's member-sweep record) now also notify scoped listeners. Those of a live dispatch and of an
+  access deletion sent the coarse `eventsChanged` only. Some sent nothing at all and now send
+  `eventsChanged` as well as the scoped notification, so unscoped socket.io listeners and unscoped
+  webhooks get more `eventsChanged` than before: the local record of a relationship's scope update,
+  the events written by a delivery the core retries, and the group's member-sweep record.
+- A trigger is notified once per status stamp (delivered, then completed or failed), so one request
+  can yield two or three `notificationsChanged` (or webhook calls) for the same scope. A
+  notification carries the scope keys that matched, never the event.
+- Tests `[CISN1]`, `[CISN2]`, `[HIAN1]`, `[HIAN2]`, `[AUHN1]`, `[ECNT]`, `[GA22]`.
 
 ### Auto-deletion reminders are copied to the account's other proved addresses
 

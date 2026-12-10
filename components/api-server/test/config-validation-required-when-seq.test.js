@@ -1137,3 +1137,25 @@ describe('[CVRL] revocation-lag settings', () => {
     }
   });
 });
+
+describe('[CVSC] client-secret check cache setting', () => {
+  let checkClientSecretCache;
+  before(() => {
+    ({ checkClientSecretCache } = require('../../../config/plugins/config-validation.js'));
+  });
+  const problemsWith = (value) => {
+    const problems = [];
+    checkClientSecretCache({ get: (key) => (key === 'oauth:clientSecretCacheSeconds' ? value : undefined) }, problems);
+    return problems;
+  };
+
+  it('[CVSC1] unset, or an integer from 0 to 3600, passes; anything else is a boot problem on oauth.clientSecretCacheSeconds', () => {
+    for (const value of [undefined, 0, 300, 3600, '120']) assert.deepStrictEqual(problemsWith(value), [], JSON.stringify(value));
+    for (const value of [-1, 3601, 2.5, 'five minutes']) {
+      const problems = problemsWith(value);
+      assert.strictEqual(problems.length, 1, JSON.stringify(value));
+      assert.deepStrictEqual(problems[0].path, ['oauth', 'clientSecretCacheSeconds']);
+      assert.match(problems[0].message, /from 0 \(off\) to 3600/);
+    }
+  });
+});

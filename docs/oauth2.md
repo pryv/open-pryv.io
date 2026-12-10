@@ -72,6 +72,20 @@ also the `sub`) and, for a registry client's session, `permissions`
 the core enforces them). The extension's `introspectionClaims` hook may add
 members of its own (not the reserved ones).
 
+**Cost of introspection and token exchange.** Both read the client records
+and the token index from the answering core's own copy of the platform data
+(`storages.engines.rqlite.localReadFreshnessMs`); the token exchange still
+reads the two revocations at the leader before it issues anything. A client
+secret (`client_secret_basic` / `client_secret_post`) checked successfully is
+not checked again by bcrypt (about 80 ms) for `oauth.clientSecretCacheSeconds`
+(default 300, 0 = off) in the same worker: the cache does not delay a
+rotation, a revoke or a suspension (they apply as soon as the answering core
+reads the changed record), and a wrong secret is always checked. `private_key_jwt` burns each assertion's `jti` (a platform write, so a
+round trip to the leader on another core). A token this core's copy does not
+hold is looked up at the leader (it may have been issued a moment ago
+elsewhere): a health probe should call without credentials (the uniform `401`)
+or with one fixed token, rather than with a random one.
+
 **Revocation.** The client authenticates as at the token endpoint (a public
 client names itself with `client_id`); `token_type_hint` is a hint only.
 Revoking either token of a refresh chain ends that chain (its session and its

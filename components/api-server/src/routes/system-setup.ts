@@ -132,6 +132,10 @@ export default function systemSetup (expressApp: Application, app: AppLike) {
     const source = { name: 'http', ip: (req.context as { source?: { ip?: string } } | undefined)?.source?.ip ?? '' };
     const custom = app.getCustomAuthFunction?.('system-admin') ?? null;
     const ctx = new MethodContext(source, username, token, custom, req.headers, {}, null);
+    // Read from storage, not the access cache: `lastLogin` (the token's last
+    // sign-in, which a second-factor stamp must not predate) is written by each
+    // sign-in without invalidating the cache.
+    ctx.bypassAccessCache = true;
     try {
       await ctx.init();
       await ctx.retrieveExpandedAccess(app.storageLayer, { touchSession: false });
