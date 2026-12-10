@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+### Hostings hierarchy in the platform store; a core opened or closed to new accounts from the administration API
+
+- New platform configuration key `hostings` (`PUT /system/admin/platform-config/hostings`, body
+  `{ value }`): the regions > zones > hostings hierarchy that `/reg/hostings` lists and that the
+  `region:`, `zone:` and `hosting:` scopes of administrator grants and the regions of OAuth clients
+  and publishers are matched against. Owner only (`config:security` at scope platform) with a recent
+  second factor; read at use (`appliesAt: live`). The stored value replaces the files' whole
+  `hostings` value on every core, it is never merged with it: a region the row leaves out is gone.
+  Removing the row gives each core its files' value back. The schema is closed and bounded: `regions`
+  required (1 to 32), zones and hostings (0 to 32 each), keys of 1 to 64 of `A-Z a-z 0-9 . _ -`
+  (starting with a letter or digit), `name` / `description` texts, `localizedName` /
+  `localizedDescription` by language code, a hosting `url`; `available` and `availableCore` are
+  accepted and ignored (`/reg/hostings` computes them). A zone key listed in two regions, or a hosting
+  key in two zones, is refused (400). The `gitops` lockdown profile lists the key read-only.
+- A write of `hostings`, its dry run (`validateOnly`), the removal of its row or a seed that would leave
+  a core's hosting (`core.hosting`, `default` when unset) or an active administrator grant's scope out
+  of the hierarchy is refused: 409 `platform-config-in-use`, `data: { key, cores: [{ id, hosting }],
+  coresTotal, grants: [{ userId, role, scope }], grantsTotal }` (20 of each at most). A first hierarchy
+  must list every core's hosting, `default` included; a core already outside the hierarchy does not
+  block other changes. OAuth clients and publishers restricted to a region the new hierarchy drops are
+  not refused: the answer's `warnings` counts them. `bin/platform-config.js` refuses the same writes
+  (`set`, `unset`, `seed`, `import`, `revert`) unless `--allow-orphans`, recorded in the core's
+  platform trail (`admin.cli.platformConfig.orphansAllowed`, new audit method id).
+- New route `PUT /system/admin/cores/:coreId/availability`, body `{ available: true | false }`
+  (method `system.cores.setAvailability`, audited, `cores:write`, recent second factor, refused by the
+  lockdown of `cores`; the `gitops` profile now makes `cores` read-only, which also refuses
+  `POST /system/admin/core/restart-workers`): closes a core to new accounts, or opens it again, from
+  any core. The closure is kept over the core's restarts. `core.available: false` in a core's files
+  still wins: opening such a core answers 409 `core-closed-in-files`; opening a core that did not join
+  yet answers 409 `core-not-joined` (its join acknowledgement opens it, and no longer opens a core an
+  administrator closed). Answer: `{ core: { id, available, closed, closedAt?, closedBy?, closedInFiles,
+  joined } }`.
+- `GET /system/admin/cores` lists per core `closed` (an administrator closed it), `closedInFiles`,
+  `joined`, `place` (`{ region, zone }` in the hierarchy the answering core reads, or null) and
+  `hierarchy` (whether there is one), so a hosting the hierarchy does not list is told from no
+  hierarchy at all. `core.hosting` stays a key of each core's files.
+- Tests `[PCH1]` to `[PCH7]`, `[PCHA1]` to `[PCHA5]`, `[PLCS17]`, `[PLCS18]`, `[ACKCL]`.
+
 ### Scoped notifications: more events the core writes itself reach scoped subscribers and webhooks
 
 - These writes, made outside the events API methods, now notify the account's scoped listeners
