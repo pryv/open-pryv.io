@@ -29,6 +29,16 @@
 - The expiry scrub reaches the users repository per notification, inside the notifier (which never
   throws): a repository failure costs a scrubbed item its signal, never the scrub pass. Test `[SSXS3]`.
 
+### Dependency security update: `css-what` 8.1.0
+
+- Root `package.json` `overrides` pins `css-what` to `^8.1.0` (was 6.2.2), fixing three moderate
+  advisories (GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff). It ships at runtime
+  through `email-templates` > `juice` > `cheerio` > `cheerio-select` / `css-select`; `email-templates`
+  stays on 13.x (the audit's suggested fix was a breaking downgrade). `css-what` 8 is ESM-only:
+  `css-select` 5's CommonJS build loads it through Node 24's `require()` of ES modules, and the API it
+  uses (`parse`, `isTraversal`, `SelectorType`, `AttributeAction`) is unchanged. `npm audit --omit=dev`
+  now reports 0 vulnerabilities.
+
 ### Auto-deletion suspension: where the lock and the state live
 
 - The state is a `suspended` field (`at`, `eraseAt`, `notifiedAt`, `finalNoticeAt`) of the account's
