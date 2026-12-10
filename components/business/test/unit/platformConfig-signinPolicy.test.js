@@ -503,6 +503,12 @@ describe('[PCF] sign-in policy in the platform store, and a core\'s own minimum'
     const near = layered({ defaults: { auth: { trustedApps: 'a@https://a.example.com' } } });
     assert.deepEqual((await load(near, { 'auth.trustedApps': '*@https://*.com' })).keys, [], 'near any origin');
     assert.equal(near.get('auth:trustedApps'), 'a@https://a.example.com');
+    // Shared hosting suffixes and registry second levels: refused; a domain of one's own, or under them, is not.
+    for (const host of ['github.io', 'pages.dev', 'vercel.app', 'netlify.app', 'herokuapp.com', 'azurewebsites.net', 'cloudfront.net', 'appspot.com',
+      'web.app', 'firebaseapp.com', 'onrender.com', 'fly.dev', 'workers.dev', 'me.uk', 'asso.fr', 'gouv.fr', 'co.uk']) {
+      assert.match(pc.nearAnyOriginProblem('a@https://*.' + host) ?? '', /trusts every host under/, host);
+    }
+    for (const host of ['example.com', 'pryv.me', 'myorg.github.io', 'example.co.uk']) assert.equal(pc.nearAnyOriginProblem('a@https://*.' + host), null, host);
   });
 
   it('[PCF14] the shipped defaults of the limiters, lifetimes and administrator sessions equal default-config.yml and the readers\' fallbacks; a lifetime of 0 or text in the files reads as the default; the seed skips a file value laxer than the default', async () => {

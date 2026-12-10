@@ -17,6 +17,7 @@
 
 import { DEFAULT_RETENTION_DAYS, describeErasureLedgerConfig } from '../erasureLedger/config.ts';
 import { parseTrustedApps } from '../auth/trustedApps.ts';
+import { HOSTING_DOMAINS } from '../emails/sensitiveTemplates.ts';
 
 /** What a key's `localCheck` reads: this core's own values (files, environment). */
 export type LocalReader = { get: (key: string) => unknown; getLocal?: (key: string) => unknown };
@@ -1040,12 +1041,15 @@ const SETUP_KEYS: Record<string, KeyDef> = {
  * `auth.trustedApps` replaces the files' list on every core, whole; a core
  * that keeps its own list pins the key (`platform.configStore.localOnly`).
  * Its line stays in the files (the boot requires it). An entry trusting
- * every origin (`<app>@*`), or every host under a top-level domain or a
- * public second level (`*.com`, `*.co.uk`), is refused in a row.
+ * every origin (`<app>@*`), or every host under a top-level domain, a public
+ * second level or a shared hosting suffix (`*.com`, `*.co.uk`, `*.github.io`),
+ * is refused in a row.
  *
  * Lockout guards (`system.platformConfig.set` / `delete` / `seed`): a
  * trusted-apps value that would no longer trust the portal calling, and a
- * write of an `adminMfa` key by a session that did not pass a second factor.
+ * write of an `adminMfa` key by a session that did not pass a second factor
+ * (but `services.mfa.active` turned on through the session's home core where
+ * the second factor is off).
  * They keep an administrator from locking themselves out; they are no
  * barrier against an owner session in other hands (a client chooses its
  * headers): the owner permission, the step-up, the audit and the history are.
@@ -1101,18 +1105,21 @@ const TRUSTED_APPS_VALUE = Object.freeze({
  * public-suffix list: a heuristic for the obvious cases, the files may
  * still say anything.
  */
-const PUBLIC_SECOND_LEVELS = new Set(['ac', 'biz', 'co', 'com', 'edu', 'go', 'gob', 'gov', 'gv', 'info', 'int', 'ltd', 'mil', 'ne', 'net', 'nom', 'or', 'org', 'plc', 'sch']);
+const PUBLIC_SECOND_LEVELS = new Set(['ac', 'ad', 'asso', 'biz', 'co', 'com', 'ed', 'edu', 'firm', 'gen', 'go', 'gob', 'gouv', 'gov', 'gr',
+  'gv', 'ind', 'info', 'int', 'lg', 'ltd', 'me', 'mil', 'ne', 'net', 'nhs', 'nom', 'or', 'org', 'plc', 'police', 'sch', 'tm']);
 
 /**
  * An entry of `auth.trustedApps` whose host pattern trusts every host under a
- * top-level domain or a public second level (`*.com`, `*.co.uk`,
- * `*.localhost`): near any origin, refused in a row like `<app>@*`.
+ * top-level domain, a public second level or a shared hosting suffix (`*.com`,
+ * `*.co.uk`, `*.localhost`, `*.github.io`): near any origin, refused in a row
+ * like `<app>@*`. The hosting suffixes (where anyone gets a host of their
+ * own) are the well-known ones the mail templates' link hosts refuse too.
  */
 export function nearAnyOriginProblem (value: unknown): string | null {
   for (const app of parseTrustedApps(value).apps) {
     if (app.origin.any || !app.origin.subdomainsOf) continue;
-    const labels = app.origin.host.split('.').filter((l) => l !== '');
-    if (labels.length < 2 || (labels.length === 2 && PUBLIC_SECOND_LEVELS.has(labels[0]))) {
+    const labels = app.origin.host.toLowerCase().split('.').filter((l) => l !== '');
+    if (labels.length < 2 || (labels.length === 2 && PUBLIC_SECOND_LEVELS.has(labels[0])) || HOSTING_DOMAINS.has(labels.join('.'))) {
       return `the entry of ${app.appId} trusts every host under "${app.origin.host}": name a domain of your own (a row may not trust near any origin; a core's files may, with the key pinned)`;
     }
   }

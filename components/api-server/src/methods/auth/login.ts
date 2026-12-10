@@ -268,6 +268,11 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
       // `auth_time` of a consent made with this access), recorded whatever the
       // tracking setting. With MFA pending it is recorded by mfa.verify instead,
       // once the second factor is checked.
+      // Every sign-in that releases a token must record `lastLogin` (here, in
+      // `adopt` below, in mfa.verify): it is what voids the second-factor stamp
+      // of an earlier sign-in that released the same token (business
+      // `admin/sessions.ts` `mfaSignInAt`), and a missing value leaves the stamp
+      // standing.
       if ((context.mfaLogin as MfaLoginState | undefined)?.mfaToken == null) {
         const now = timestamp.now();
         accessData.lastLogin = now;

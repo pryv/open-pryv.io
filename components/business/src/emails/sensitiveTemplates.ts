@@ -61,9 +61,10 @@ const HOST_NAME = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
 // Domains under which others get names: a wildcard on one would allow hosts
 // that are not the platform's. A short guard against a slip, not a list of
 // public suffixes: a top-level domain, the common second-level ones
-// (`*.co.uk`), and well-known hosting domains (`*.github.io`).
+// (`*.co.uk`), and well-known hosting domains (`*.github.io`, also read by
+// the near-any check of `auth.trustedApps` in the platform store).
 const PUBLIC_SECOND_LEVEL = /^(ac|co|com|edu|go|gov|gouv|mil|ne|net|or|org)\.[a-z]{2}$/;
-const HOSTING_DOMAINS = new Set(['github.io', 'gitlab.io', 'herokuapp.com', 'netlify.app', 'vercel.app', 'pages.dev', 'workers.dev', 'web.app',
+export const HOSTING_DOMAINS: ReadonlySet<string> = new Set(['github.io', 'gitlab.io', 'herokuapp.com', 'netlify.app', 'vercel.app', 'pages.dev', 'workers.dev', 'web.app',
   'firebaseapp.com', 'appspot.com', 'azurewebsites.net', 'cloudfront.net', 'amazonaws.com', 's3.amazonaws.com', 'blogspot.com', 'onrender.com', 'fly.dev']);
 
 /**

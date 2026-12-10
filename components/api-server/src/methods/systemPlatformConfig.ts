@@ -22,6 +22,7 @@ import { reloadAfterWrite, coreIdOf } from 'business/src/platformConfig/boot.ts'
 import { isPermission } from 'business/src/admin/permissions.ts';
 import { PORTAL_APP_ID } from 'business/src/admin/portalDefaults.ts';
 import { parseTrustedApps, isTrustedApp } from 'business/src/auth/trustedApps.ts';
+import { normalizeMfaConfig } from 'business/src/mfa/index.ts';
 import { lockdownView, lockdownRefusal, lockdownKeyRefusal } from 'business/src/admin/lockdown.ts';
 import { fingerprint, fingerprintKey } from 'business/src/effectiveConfig/redact.ts';
 import { factory as errors, APIError } from 'errors';
@@ -300,10 +301,13 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
    * sign-in did not pass a second factor (`secondFactor` false, or a session
    * opened before the field was recorded) is refused. The removal of the row
    * is not (it never requires more). Not for the admin key nor a setup session.
-   * Reads nothing of the configuration, so it cannot fail open.
+   * One exception, `services.mfa.active` turned on through the session's home
+   * core where the second factor is off (`turnsOnOwnSecondFactor`): there the
+   * caller could not have passed one, and the value is what lets them enrol.
    */
   function secondFactorRefusal (subject: AdminSubject | undefined, changes: ReadonlyMap<string, unknown>) {
-    const keys = [...changes].filter(([key, value]) => value !== undefined && keyDef(key)?.adminMfa === true).map(([key]) => key);
+    const keys = [...changes].filter(([key, value]) => value !== undefined && keyDef(key)?.adminMfa === true && !turnsOnOwnSecondFactor(subject, key))
+      .map(([key]) => key);
     if (keys.length === 0 || subject?.kind !== 'session' || subject.session?.secondFactor === true) return null;
     return new APIError('would-lock-out',
       `With this value of "${keys.join('", "')}" administrators need a second factor on the cores that apply it, and the sign-in behind this session did not pass one: ` +
@@ -312,16 +316,49 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   }
 
   /**
+   * Whether a write of `key` by `subject` turns the second factor on through
+   * the session's home core while that core reads it off: `services.mfa.active`
+   * by an administrator session without a second factor, whose home core is
+   * this core, where the second factor is not active (neither for the
+   * second-factor methods nor for the administrators' requirement). A read
+   * that fails answers false (the refusal stays).
+   */
+  function turnsOnOwnSecondFactor (subject: AdminSubject | undefined, key: string): boolean {
+    if (key !== 'services.mfa.active' || subject?.kind !== 'session' || subject.session == null || subject.session.secondFactor === true) return false;
+    try {
+      if (subject.session.homeCore !== coreIdOf(config)) return false;
+      const raw = config.get('services:mfa') as { active?: unknown } | null | undefined;
+      return raw?.active !== true && raw?.active !== 'true' && normalizeMfaConfig(raw as Parameters<typeof normalizeMfaConfig>[0]).active !== true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The warning of a write accepted by `turnsOnOwnSecondFactor`. */
+  function secondFactorWarnings (subject: AdminSubject | undefined, changes: ReadonlyMap<string, unknown>): string[] {
+    const turnsOn = [...changes].some(([key, value]) => value !== undefined && turnsOnOwnSecondFactor(subject, key));
+    return turnsOn
+      ? ['administrators will need a second factor where admin.session.requireMfa holds, and this session did not pass one: enrol one in the account app before your next sign-in']
+      : [];
+  }
+
+  /**
    * Non-blocking warnings of a write of `auth.trustedApps`: the origins of the
    * sign-in pages this core links to (`service.account`,
    * `access.defaultAuthUrl`, `auth.passwordResetPageURL`) that no entry's
    * origin pattern matches. Not a refusal: the app id those pages use is the
-   * deployment's choice, and an operator may be retiring one.
+   * deployment's choice, and an operator may be retiring one. Also one per
+   * wildcard entry (`https://*.example.com`): the near-any check refuses the
+   * obvious cases only, so the answer names every host pattern trusted.
    */
   function trustedAppsWarnings (key: string, value: unknown): string[] {
     if (key !== 'auth.trustedApps') return [];
     const { apps } = parseTrustedApps(value);
     const out: string[] = [];
+    for (const app of apps) {
+      if (app.origin.any || !app.origin.subdomainsOf) continue;
+      out.push(`the entry of ${app.appId} trusts every host under ${app.origin.host} (${app.origin.protocol}//*.${app.origin.host}): check that each of them is yours`);
+    }
     for (const path of ['service:account', 'access:defaultAuthUrl', 'auth:passwordResetPageURL']) {
       const page = config.get(path);
       if (typeof page !== 'string' || page === '') continue;
@@ -517,7 +554,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     if (lockedOut != null) return lockedOut;
     const shortens = await lengthenOnlyCheck(key, params.value);
     if (shortens != null) return shortens;
-    const warnings = trustedAppsWarnings(key, params.value);
+    const warnings = [...trustedAppsWarnings(key, params.value), ...secondFactorWarnings(context.adminSubject, changes)];
     if (dryRun) {
       if (rev.ifRev != null) {
         const now = await currentRev(db());

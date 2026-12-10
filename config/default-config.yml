@@ -349,8 +349,11 @@ auth:
   # core's list whole (owner only); the line stays (the boot requires it, and
   # the core reads it again when the store value is removed). A core that keeps
   # its own list pins the key (platform.configStore.localOnly). A store value
-  # cannot trust every origin ('<appId>@*'), nor drop the entry of the portal
-  # it is written from.
+  # cannot trust every origin ('<appId>@*') nor, for the obvious cases, every
+  # host under a top-level domain, a common second level or a well-known
+  # hosting domain ('*.com', '*.co.uk', '*.github.io'), nor drop the entry of
+  # the portal it is written from. A write answers a warning for each wildcard
+  # entry it accepts.
 
 # === Third-party sign-in (Pryv as an OpenID Connect relying party) ===
 # Inert unless a provider is configured: no routes mount and no network calls

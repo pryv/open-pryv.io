@@ -281,6 +281,13 @@ export async function recordMfaSignIn (kv: LocalKv, opts: { token: string; userI
  * completed sign-in of the access holding the token. A stamp older than it
  * is not that sign-in's: a later sign-in with the password only got the same
  * token back (a live session is reused), and it passed no second factor.
+ * No recorded sign-in (`lastSignInAt` null): the stamp stands. That is right
+ * only because every path that releases a token records `lastLogin` on the
+ * access (`auth.login` and `auth.ssoLogin` in `login.ts`, `mfa.verify`): a new
+ * token-releasing path must record it too, or this check opens for it. The
+ * comparison is strict: a password-only sign-in recorded in the very
+ * millisecond of the stamp, or after the home core's clock stepped back past
+ * it, keeps the stamp (both values come from the home core's clock).
  */
 export async function mfaSignInAt (kv: LocalKv, opts: { token: string; userId: string; lastSignInAt?: number | null }): Promise<number | null> {
   if (typeof opts.token !== 'string' || opts.token.length === 0 || typeof opts.userId !== 'string') return null;

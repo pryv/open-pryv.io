@@ -38,8 +38,10 @@ Not BREAKING: nothing changes on a core until a value of these keys is written t
   below the defaults; the second factor off (`services.mfa.active`, `services.mfa.methods.totp.active` and
   `admin.session.requireMfa` accept `true` only, `services.mfa.allowLoginWhenMethodInactive` `false` only);
   passwords expiring within 30 days; an expiry while the password-reset mail (and its page) is off on the core
-  written through; a trusted-apps entry trusting every origin (`<appId>@*`) or every host under a top-level domain
-  or a public second level (`*@https://*.com`, `a@https://*.co.uk`). These are refused at the write, skipped at
+  written through; a trusted-apps entry trusting every origin (`<appId>@*`) or, for the obvious cases, every host
+  under a top-level domain, a public second level or a well-known hosting domain (`*@https://*.com`,
+  `a@https://*.co.uk`, `a@https://*.me.uk`, `a@https://*.github.io`, `*.vercel.app`, `*.pages.dev` and the like:
+  a short list, not a public-suffix list). These are refused at the write, skipped at
   the seed and not loaded from the store. The files may still say so on their own core; a core that throttles at
   the edge sets 0 and pins the key (`platform.configStore.localOnly`).
 - **`auth.trustedApps`** (one string of `<appId>@<origin>` entries, as in the files): a store value replaces each
@@ -51,14 +53,19 @@ Not BREAKING: nothing changes on a core until a value of these keys is written t
   run (`validateOnly`) answers `wouldApplyHere` and, when false, `notApplied` and `clampedBy`; a write is never
   refused because the core written through holds a stricter value (the value is for the other cores). A write or
   dry run of `auth.trustedApps` answers `warnings` for the sign-in pages of the core (`service.account`,
-  `access.defaultAuthUrl`, `auth.passwordResetPageURL`) whose origin no entry trusts; its removal answers a warning
-  that each core goes back to its own list.
+  `access.defaultAuthUrl`, `auth.passwordResetPageURL`) whose origin no entry trusts, and one for each wildcard entry
+  it accepts ("the entry of `<appId>` trusts every host under `<domain>`"); its removal answers a warning that each
+  core goes back to its own list.
 - **Two more `409 would-lock-out` cases:** a value of `auth.trustedApps` that no longer trusts the portal
   (`pryv-platform-portal`) from the origin of the request (an administrator or setup session; the removal of the
   value is checked against the core's own files; a seed of the key checks the core's list it would copy); a write
   or seed of `admin.session.requireMfa` or `services.mfa.active` by an administrator session whose sign-in did not
-  pass a second factor ("sign in again with your second factor"), whatever the core written through requires. The
-  removal of those rows is not refused. Neither applies to the admin key. These guards keep administrators from
+  pass a second factor ("sign in again with your second factor"), whatever the core written through requires. One
+  exception: such a session may write `services.mfa.active: true` through its home core when the second factor is
+  off there (no sign-in there could pass one, and the value is what lets the administrator enrol); the answer then
+  carries a `warnings` entry (enrol a second factor in the account app before the next sign-in), and a core that
+  cannot read its own setting keeps the refusal. The removal of those rows is not refused. Neither applies to the
+  admin key. These guards keep administrators from
   locking themselves out; the owner permission, the second factor, the audit and the history are the controls.
 - `GET /system/admin/session` answers `secondFactor` (whether the sign-in behind the session passed a second
   factor).
@@ -81,10 +88,10 @@ Not BREAKING: nothing changes on a core until a value of these keys is written t
 - A sign-in that gets back the token already on the app's personal access (another sign-in of the app holds it, or
   its session was opened before sessions recorded the account) now records `lastLogin` too; it was left at the
   earlier sign-in's time.
-- Switching the second factor off (`mfa.deactivate`, `mfa.recover`, the operator's reset of an account's second
-  factor) drops what the account's earlier sign-ins with it proved: a new administrator session needs a second
-  factor again where administrators need one, and the account's open administrator sessions answer
-  `secondFactor: false`. Tests `[SYPF16]`, `[SYPF17]`.
+- Removing an account's second factor (`mfa.deactivate`, `mfa.recover`, the operator's reset of an account's
+  second factor) drops what the account's earlier sign-ins with it proved, and **ends the account's open
+  administrator sessions** on every core (as `bin/admin.js` revokes them): a new administrator session needs a
+  second factor again where administrators need one. Tests `[SYPF16]`, `[SYPF17]`.
 
 ### Operator command: revoke one access of an account
 

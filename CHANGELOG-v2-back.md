@@ -26,8 +26,13 @@
 - Administrator session rows carry `secondFactor` (whether the sign-in passed a second factor, set at creation and
   at step-up from the core's second-factor stamp, whatever the configuration requires; a row without it reads
   false). The admin subject carries `requestOrigin` (the request's `Origin`, this core's own included). The
-  second-factor guard of `systemPlatformConfig.ts` reads no configuration (a write of an `adminMfa` key by a session
-  without a second factor is refused), so it cannot fail open.
+  second-factor guard of `systemPlatformConfig.ts` refuses a write of an `adminMfa` key by a session without a
+  second factor, except `services.mfa.active` written through the session's home core while that core reads the
+  second factor off (`turnsOnOwnSecondFactor`: the raw `services.mfa.active` and `normalizeMfaConfig` both off; a
+  read that throws keeps the refusal), answered with a `warnings` entry (`secondFactorWarnings`). The write and dry
+  run of `auth.trustedApps` also warn for each wildcard entry. `nearAnyOriginProblem` also refuses the well-known
+  hosting domains (`emails/sensitiveTemplates.ts` `HOSTING_DOMAINS`, now exported and shared with the mail
+  templates' link hosts) and more registry second levels (`me`, `asso`, `gouv`, `tm`, ...).
 - The second-factor stamp of a sign-in (`admin-mfa-sign-in/<userId>`, core-local) counts only for the token's last
   sign-in: `sessions.ts` `mfaSignInAt` takes `lastSignInAt` (the personal access's `lastLogin`, which a password-only
   sign-in reusing the token moves past the stamp), passed by `systemAdmin.ts` when it opens or steps up an
@@ -38,7 +43,10 @@
   `mfa.recover`, `system.deactivateMfa`) runs `helpers/mfaChange.ts` `forgetSecondFactor`: the stamp is dropped
   (`sessions.ts` `clearMfaSignIn`, a compare-and-set over the stamp read) and the role row gets
   `secondFactorClearedAt` (`roles.ts` `clearSecondFactorOf`; session rows cannot be listed); `resolveAdminSession`
-  reads `secondFactor: false` for a session whose factor (`mfaAt`) is not later than it. Both best-effort, logged.
+  reads `secondFactor: false` for a session whose factor (`mfaAt`) is not later than it. It also ends the account's
+  administrator sessions (`roles.ts` `revokeSessionsOf`, the role row's `sessionsRevokedAt`, as `bin/admin.js`
+  does). All best-effort, logged. Comments in `sessions.ts` `mfaSignInAt` and `login.ts`: every path that releases a
+  token must record `lastLogin`, or the stamp of an earlier sign-in stands.
 - `api-server/src/server.ts`: a comment on why `auth.passwordCheckConcurrency` / `passwordCheckQueue` may be read
   before the platform store loads (per core, never store keys).
 
