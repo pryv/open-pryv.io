@@ -14,17 +14,23 @@
     told of it; a scope that can still see the deleted stream (`state: 'all'` or `'trashed'`) is told
     of each deleted event and, once, that events left it alive (moved or detached).
   - Above 100 events in one call, the remaining ones are announced by ONE notification to every scope
-    covering one of the affected streams (the deleted ones, and the streams the remaining events
-    hold), whatever the scope's `types`, `content` or `clientData` conditions. It carries no event,
-    as every notification: a key means "re-read this scope" (`events.get` with `modifiedSince` and
-    `includeDeletions`), never one key per event. A scope bound to an access that reads none of these
-    streams is not told.
+    covering the affected streams (the deleted ones, and the streams the remaining events hold),
+    whatever the scope's `types`, `content` or `clientData` conditions. It carries no event, as every
+    notification: a key means "re-read this scope" (`events.get` with `modifiedSince` and
+    `includeDeletions`), never one key per event. A scope is covered when the notification names one of
+    the streams of its `any` part (those its access may read) AND one of each of its `all` entries and
+    forced streams: a scope bound to an access that reads none of these streams is not told, whatever
+    its `all` part names.
+- Scoped subscriptions written as stream query objects (`{ any, all, not }`) are no longer dropped at the
+  first stream or access change of the account: preparing a scope rewrote its query in place, and
+  preparing it again then failed. `getSubscriptions` lists such a scope as it was written.
 - `events.update`: a scope the updated event leaves (other streams, type, content or clientData) is now
   told of the update, as well as a scope it enters or still matches. Until now only the scopes
   matching the event after the update were told.
 - `streams.delete` without merge now lowers the account's `storageUsed.attachedFiles` by the files of
   the events it deletes, as `events.delete` does (the figure is recomputed by the storage-size job
-  anyway), and a deleted HF series event now has its series points dropped (a moved or detached one
+  anyway; `events.delete` and `events.deleteAttachment` no longer take a stale figure below 0), and a
+  deleted HF series event now has its series points dropped (a moved or detached one
   has its cached HF metadata refreshed), as through `events.delete` / `events.update`.
 
 ### Scoped notifications: more events the core writes itself reach scoped subscribers and webhooks

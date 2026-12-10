@@ -92,24 +92,32 @@ function touchesManagedStore (payload: ScopedSignal): boolean {
 }
 
 /**
- * The `bulk` rule: an events scope is told when one of `streamIds` is in an
- * `any` condition of its prepared stream query, whatever its types, content
- * or clientData conditions and its `not` conditions. A prepared query lists
- * only streams its access may read (forced streams included, `*` expanded),
- * so the scope is woken for streams it could query; it may be woken for an
- * event it could not have read (one also in a stream it may not read). It
- * learns no id, stream nor content, which is no more than the coarse
- * `eventsChanged` every access of the account can already listen to.
- * A query without stream conditions covers every stream.
+ * The `bulk` rule: an events scope is told when one of its prepared stream
+ * groups has EVERY `any` condition holding one of `streamIds`, whatever its
+ * types, content or clientData conditions and its `not` conditions.
+ * Every `any` condition, not one: a group holds the query's own `any`
+ * (permission-checked, `*` expanded to the readable streams, forbidden
+ * subtrees pruned) and one more `any` per `all` entry and per forced stream,
+ * which are never permission-checked (they only narrow a per-event match).
+ * Matching on one of them alone would tell an access of a stream it may not
+ * read. So the scope is woken only when the signal also names a stream its
+ * access may read; it may be woken for an event it could not have read (one
+ * also in a stream it may not read). It learns no id, stream nor content,
+ * which is no more than the coarse `eventsChanged` every access of the account
+ * can already listen to. Known cost: a scope with an `all` entry or forced
+ * streams is told by a bulk signal only when it names a stream of each
+ * condition (past the cap the signal names every stream of the untold events,
+ * so an event in all of them still wakes it).
+ * A query without stream conditions covers nothing (fail closed; a prepared
+ * events scope always has one).
  */
 function coversStream (streamIds: string[], query: EventMatchQuery): boolean {
   const groups = query.streams;
-  if (groups == null || groups.length === 0) return true;
+  if (groups == null || groups.length === 0) return false;
   const ids = new Set(streamIds);
   for (const group of groups) {
-    for (const condition of Array.isArray(group) ? group : [group]) {
-      if (condition.any?.some((id) => ids.has(id))) return true;
-    }
+    const anyConditions = (Array.isArray(group) ? group : [group]).filter((condition) => condition.any != null);
+    if (anyConditions.length > 0 && anyConditions.every((condition) => condition.any!.some((id) => ids.has(id)))) return true;
   }
   return false;
 }

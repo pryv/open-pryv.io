@@ -16,13 +16,18 @@
   `previous` (matchable fields only, redacted as a read) when it differs. `events.update`'s `notify`
   step passes the event as read before the update.
 - `NotificationEngine`: `ScopedSignal` gets `bulk` and `previous`. A `bulk` events signal matches a
-  scope when one of its `event.streamIds` is in an `any` condition of the prepared stream query
-  (`coversStream`, exported; types, content, clientData and `not` are not evaluated); a signal with
+  scope when a group of its prepared stream query has EVERY `any` condition holding one of its
+  `event.streamIds` (`coversStream`, exported; the `all` entries and forced streams become `any`
+  conditions that are never permission-checked, so one of them alone must not match; types, content,
+  clientData and `not` are not evaluated; a query without stream groups matches nothing); a signal with
   `previous` matches a scope either version matches. `touchesManagedStore` and
   `accessAdmitsManagedSignal` read the previous streams too.
 - `streams.delete` without merge deducts the deleted events' attachment sizes from
   `storageUsed.attachedFiles` (one write per call, never below 0, logged on failure), as
-  `events.delete` does per event.
+  `events.delete` does per event; `events.delete` and `events.deleteAttachment` now clamp at 0 too.
+- `prepareScopeQuery` (`helpers/scopeQueryUtils.ts`) runs the stream steps on a copy of the raw
+  `streams`: the steps rewrite stream query objects in place, so a scope written as an object failed
+  validation when prepared again (every stream or access change) and was dropped.
 
 ### Event change notifications: the remaining writes outside the events API wired to the shared notifier
 

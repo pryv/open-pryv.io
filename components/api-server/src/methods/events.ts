@@ -1639,9 +1639,10 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
       await mall.events.delete(context.user.id, context.oldEvent);
       result.eventDeletion = { id: params.id };
       const storagedUsed = await usersRepository.getStorageUsedByUserId(context.user.id);
-      // If needed, approximately update account storage size
+      // If needed, approximately update account storage size (never below 0:
+      // the stored figure may be stale until the storage-size job's next pass)
       if (storagedUsed && storagedUsed.attachedFiles) {
-        storagedUsed.attachedFiles -= getTotalAttachmentsSize(context.event!.attachments);
+        storagedUsed.attachedFiles = Math.max(0, storagedUsed.attachedFiles - getTotalAttachmentsSize(context.event!.attachments));
         await usersRepository.updateOne(context.user, storagedUsed, 'system');
       }
       next();
@@ -1695,8 +1696,8 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     result.event = newEvent;
     result.event!.attachments = setFileReadToken(context.access, result.event!.attachments as Array<{ id: string; readToken?: string }> | undefined);
     const storagedUsed = await usersRepository.getStorageUsedByUserId(context.user.id);
-    // approximately update account storage size
-    storagedUsed.attachedFiles -= deletedAtt.size!;
+    // approximately update account storage size (never below 0, as events.delete)
+    storagedUsed.attachedFiles = Math.max(0, (storagedUsed.attachedFiles ?? 0) - (deletedAtt.size ?? 0));
     await usersRepository.updateOne(context.user, storagedUsed, 'system');
     // Coarse and scoped, as every other events write of this file.
     notifyEventChange(context.user.username, newEvent as NotifiedEvent, 'change');

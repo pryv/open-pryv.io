@@ -164,10 +164,37 @@ describe('[SNEN] NotificationEngine', function () {
       engine.onSignal('alice', { kind: 'events', changeType: 'bulk', bulk: true, event: { streamIds: ['child', 'parent'] } });
       assert.deepEqual(sub.deliveries, [['typed', 'content']]);
       const { coversStream } = require('../../src/notifications/NotificationEngine.ts');
-      assert.equal(coversStream(['x'], {}), true, 'a query without stream conditions covers every stream');
+      assert.equal(coversStream(['x'], {}), false, 'a query without stream conditions covers nothing (fail closed)');
+      assert.equal(coversStream(['x'], { streams: [] }), false, 'nor one with an empty stream list');
       // the same streams as a per-event signal: types and conditions apply
       engine.onSignal('alice', { kind: 'events', changeType: 'change', event: { id: 'e1', streamIds: ['child', 'parent'], type: 'note/txt', content: {} } });
       assert.deepEqual(sub.deliveries, [['typed', 'content']]);
+    });
+
+    it('[SNED14] a bulk signal covers a group only when every `any` condition of it holds one of its streams: an `all` entry or a forced stream (never permission-checked) alone covers nothing', function () {
+      const { coversStream } = require('../../src/notifications/NotificationEngine.ts');
+      // { any: [mine], all: [child] } is prepared as two `any` conditions
+      const allOnChild = { streams: [[{ any: ['mine'] }, { any: ['child'] }]] };
+      assert.equal(coversStream(['child', 'parent'], allOnChild), false, 'the `all` part alone');
+      assert.equal(coversStream(['mine'], allOnChild), false, 'the `any` part alone');
+      assert.equal(coversStream(['mine', 'child'], allOnChild), true, 'both');
+      // a forced stream is one more `any` condition of the group
+      const forced = { streams: [[{ any: ['diary'] }, { any: ['forced'] }, { not: ['hidden'] }]] };
+      assert.equal(coversStream(['forced'], forced), false, 'the forced stream alone');
+      assert.equal(coversStream(['diary', 'forced'], forced), true);
+      assert.equal(coversStream(['parent'], { streams: [[{ not: ['parent'] }]] }), false, 'a group of `not` only');
+      assert.equal(coversStream(['child'], { streams: [[{ any: ['mine'] }, { any: ['child'] }], [{ any: ['child'] }]] }), true, 'groups are alternatives: one is enough');
+      assert.equal(coversStream(['child'], { streams: [{ any: ['child'] }] }), true, 'a group written as a single condition');
+      const engine = new NotificationEngine();
+      const sub = fakeSubscriber('s1', [
+        { key: 'allOnChild', kind: 'events', query: allOnChild },
+        { key: 'mine', kind: 'events', query: { streams: [{ any: ['mine'] }] } }
+      ]);
+      engine.register('alice', sub);
+      engine.onSignal('alice', { kind: 'events', changeType: 'bulk', bulk: true, event: { streamIds: ['child', 'parent'] } });
+      assert.deepEqual(sub.deliveries, []);
+      engine.onSignal('alice', { kind: 'events', changeType: 'bulk', bulk: true, event: { streamIds: ['mine', 'child'] } });
+      assert.deepEqual(sub.deliveries, [['allOnChild', 'mine']]);
     });
 
     it('[SNED12] an update signal matches a scope its event matched before (`previous`), as well as one it matches now', function () {

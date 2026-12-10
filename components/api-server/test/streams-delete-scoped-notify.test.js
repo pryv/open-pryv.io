@@ -18,6 +18,7 @@ const require = createRequire(import.meta.url);
  * none of these streams, is told nothing. Series events send their series
  * message; the account's `storageUsed.attachedFiles` loses the deleted files.
  * [EUPS] events.update tells a scope the updated event leaves.
+ * [EDSU] events.delete / events.deleteAttachment never take storageUsed.attachedFiles below 0.
  * Pattern C, in-process socket.io as [CISN].
  */
 
@@ -101,7 +102,7 @@ describe('[SDSN] streams.delete: scoped notifications of the events it moves or 
     const conn = ioClient.connect(`http://127.0.0.1:${port}/${alice.username}?auth=${token}`,
       { forceNew: true, transports: ['websocket'], reconnection: false });
     conns.push(conn);
-    const seen = { keys: [] };
+    const seen = { keys: [], conn };
     conn.on('notificationsChanged', (payload) => seen.keys.push(...(payload?.keys ?? [])));
     const err = await new Promise((resolve) => {
       conn.once('connect', () => resolve(undefined));
@@ -111,6 +112,12 @@ describe('[SDSN] streams.delete: scoped notifications of the events it moves or 
     const ack = await new Promise((resolve, reject) => conn.emit('subscribe', scope, (e, r) => (e ? reject(new Error(JSON.stringify(e))) : resolve(r))));
     assert.deepStrictEqual(ack.keys, [scope.key]);
     return seen;
+  }
+
+  /** The scopes a connection holds now, as it lists them. */
+  async function subscriptions (seen) {
+    const res = await new Promise((resolve, reject) => seen.conn.emit('getSubscriptions', {}, (e, r) => (e ? reject(new Error(JSON.stringify(e))) : resolve(r))));
+    return res.scopes;
   }
 
   /** A stored scoped webhook of alice's, listening, its sends recorded instead of made. */
@@ -230,6 +237,12 @@ describe('[SDSN] streams.delete: scoped notifications of the events it moves or 
     const hookApp = await appToken([{ streamId: ids.p, level: 'read' }]);
     const hook = await listeningWebhook(hookApp, { mass: { kind: 'events', query: { streams: [ids.p], types: ['mass/kg'] } } });
     const otherHook = await listeningWebhook(app, { star: { kind: 'events', query: { streams: ['*'] } } });
+    // Matched on the permission-filtered stream set: a forbidden subtree is
+    // pruned from the scope's streams, a readable parent of a forbidden child stays.
+    const starNoneOnParent = await connect({ key: 'star-none', kind: 'events', query: { streams: ['*'] } },
+      await appToken([{ streamId: '*', level: 'read' }, { streamId: ids.p, level: 'none' }]));
+    const parentNoneOnChild = await connect({ key: 'parent-none', kind: 'events', query: { streams: [ids.p], types: ['mass/kg'] } },
+      await appToken([{ streamId: ids.p, level: 'read' }, { streamId: ids.c, level: 'none' }]));
     streamDeleteNotifyLimits.maxScopedEventSignals = cap;
     const signals = listen();
     try {
@@ -252,6 +265,8 @@ describe('[SDSN] streams.delete: scoped notifications of the events it moves or 
     assert.deepStrictEqual(onOther.keys, []);
     assert.deepStrictEqual(appStar.keys, []);
     assert.deepStrictEqual(otherHook.sent, []);
+    assert.deepStrictEqual(starNoneOnParent.keys, [], 'level none on the parent: neither stream is in its scope');
+    assert.deepStrictEqual(parentNoneOnChild.keys, ['parent-none'], 'reads the parent, not the child: told once, by the bulk');
     // The events did move (the deletion is unchanged).
     const read = await coreRequest.get(alice.eventsPath).set('Authorization', alice.token).query({ streams: [ids.p], limit: 100 });
     assert.strictEqual(read.body.events.length, cap + 5);
@@ -295,6 +310,7 @@ describe('[SDSN] streams.delete: scoped notifications of the events it moves or 
     }
     assert.strictEqual(signals.perEvent(events.map((e) => e.id)).length, 2);
     assert.strictEqual(signals.bulk().length, 0);
+    assert.strictEqual(defaultCap, 100, 'the cap');
   });
 
   it('[SDSN6] series events: a deleted one sends the series delete message, a moved one the series update message', async function () {
@@ -334,6 +350,100 @@ describe('[SDSN] streams.delete: scoped notifications of the events it moves or 
     await deleteStream(ids.c, false);
     await pollUntil(async () => (await usersRepository.getStorageUsedByUserId(alice.id)).attachedFiles, (n) => n !== 100_000, { timeoutMs: 5_000 }).catch(() => null);
     assert.strictEqual((await usersRepository.getStorageUsedByUserId(alice.id)).attachedFiles, 100_000 - size);
+  });
+
+  it('[SDSN8] an app reading one stream, its scope adding an `all` entry on a stream it may not read, is not told by the bulk signal naming that stream', async function () {
+    const ids = await tree('sdsn8');
+    await post([ids.c]);
+    await post([ids.c]);
+    const app = await appToken([{ streamId: ids.u, level: 'read' }]);
+    // Accepted: only the `any` part of a stream query is permission-checked.
+    const allOnChild = await connect({ key: 'all-c', kind: 'events', query: { streams: [{ any: [ids.u], all: [ids.c] }], state: 'all' } }, app);
+    const allOnParent = await connect({ key: 'all-p', kind: 'events', query: { streams: [{ any: [ids.u], all: [ids.p] }], state: 'all' } }, app);
+    const onDeleted = await connect({ key: 'deleted', kind: 'events', query: { streams: [ids.c], state: 'all' } });
+    const signals = listen();
+    try {
+      const trash = await coreRequest.delete(alice.streamsPath + '/' + ids.c).set('Authorization', alice.token);
+      assert.strictEqual(trash.status, 200, JSON.stringify(trash.body));
+      await sleep(300);
+      // Both scopes are still held when the bulk signal goes (not vacuous).
+      assert.deepStrictEqual(Object.keys(await subscriptions(allOnChild)), ['all-c']);
+      assert.deepStrictEqual(Object.keys(await subscriptions(allOnParent)), ['all-p']);
+      const res = await coreRequest.delete(alice.streamsPath + '/' + ids.c).query({ mergeEventsWithParent: true }).set('Authorization', alice.token);
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      await pollUntil(async () => onDeleted.keys.length, (n) => n > 0, { timeoutMs: 10_000 });
+      await sleep(500);
+    } finally {
+      signals.off();
+    }
+    assert.strictEqual(signals.bulk().length, 1, 'the bulk signal was sent');
+    assert.deepStrictEqual(onDeleted.keys, ['deleted']);
+    assert.deepStrictEqual(allOnChild.keys, [], 'the `all` entry alone does not let the bulk signal through');
+    assert.deepStrictEqual(allOnParent.keys, [], 'nor one on the parent of the deleted stream');
+  });
+
+  it('[SDSN10] a scope written as a stream query object survives the re-preparation a stream change triggers, and is listed as written', async function () {
+    const ids = await tree('sdsn10');
+    const query = { streams: [{ any: [ids.o], not: [ids.u] }] };
+    const onObject = await connect({ key: 'obj', kind: 'events', query });
+    await stream('sdsn10-new'); // a stream change: every scope is prepared again
+    await sleep(300);
+    assert.deepStrictEqual(await subscriptions(onObject), { obj: { kind: 'events', query } }, 'held, as written');
+    await post([ids.o]);
+    await pollUntil(async () => onObject.keys.length, (n) => n > 0, { timeoutMs: 10_000 });
+    assert.deepStrictEqual(onObject.keys, ['obj']);
+  });
+
+  it('[SDSN9] a failing notification never fails the deletion: each failure is logged, the events and the streams still go', async function () {
+    const { createStreamDeleteNotifier } = require('../src/methods/helpers/streamDeleteNotifications.ts');
+    const ids = await tree('sdsn9');
+    const gone = await post([ids.c], 'series:mass/kg');
+    const kept = await post([ids.c, ids.o]);
+    const moved = await tree('sdsn9m');
+    const merged = await post([moved.c]);
+    const restore = [];
+    function stub (target, name, fn) {
+      const own = Object.prototype.hasOwnProperty.call(target, name);
+      const original = target[name];
+      target[name] = function (...args) { return fn.call(this, original, ...args); };
+      restore.push(() => { if (own) target[name] = original; else delete target[name]; });
+    }
+    // Only the events signals and the series messages fail: the stream
+    // signals of the deletion are not the notifier's.
+    stub(pubsub.scopedNotifications, 'emit', function (original, username, payload) {
+      if (payload?.kind === 'events') throw new Error('sdsn9 scoped');
+      return original.call(this, username, payload);
+    });
+    stub(pubsub.series, 'emit', function () { throw new Error('sdsn9 series'); });
+    try {
+      const warned = [];
+      streamDeleteNotifyLimits.maxScopedEventSignals = 2;
+      const notifier = createStreamDeleteNotifier(alice.username, ['x'], { warn: (msg) => warned.push(msg) });
+      assert.doesNotThrow(() => {
+        for (let i = 0; i < 3; i++) notifier.event({ id: 'e' + i, streamIds: ['x', 'y'], type: 'series:mass/kg' }, 'change');
+        notifier.finish();
+      });
+      assert.deepStrictEqual(warned.map((m) => m.replace(/^stream deletion: (\w+) notification failed$/, '$1')),
+        ['series', 'event', 'series', 'event', 'series', 'bulk']);
+
+      streamDeleteNotifyLimits.maxScopedEventSignals = 1;
+      const body = await deleteStream(ids.c, false);
+      assert.deepStrictEqual(body.updatedEvents.map((u) => u.action).sort(), ['deleted', 'updatedStreamIds']);
+      const mergedBody = await deleteStream(moved.c, true);
+      assert.deepStrictEqual(mergedBody.updatedEvents.map((u) => u.action), ['mergedToParent']);
+      const readGone = await coreRequest.get(alice.eventsPath + '/' + gone.id).set('Authorization', alice.token);
+      assert.ok(readGone.body.event?.deleted != null, 'a deletion record: ' + JSON.stringify(readGone.body));
+      const readKept = await coreRequest.get(alice.eventsPath + '/' + kept.id).set('Authorization', alice.token);
+      assert.deepStrictEqual(readKept.body.event?.streamIds, [ids.o]);
+      const readMerged = await coreRequest.get(alice.eventsPath + '/' + merged.id).set('Authorization', alice.token);
+      assert.deepStrictEqual(readMerged.body.event?.streamIds, [moved.p]);
+      for (const id of [ids.c, moved.c]) {
+        const read = await coreRequest.get(alice.streamsPath).set('Authorization', alice.token).query({ state: 'all' });
+        assert.ok(!JSON.stringify(read.body.streams).includes('"' + id + '"'), id + ' is deleted');
+      }
+    } finally {
+      for (const undo of restore.reverse()) undo();
+    }
   });
 });
 
@@ -411,5 +521,57 @@ describe('[EUPS] events.update: a scope the event leaves is told', function () {
     assert.deepStrictEqual(onB.keys, ['b', 'b'], 'the scope it entered, then its content change');
     assert.deepStrictEqual(unread.keys, ['unread', 'unread'], 'matched before and after the move, then left by the content change');
     assert.deepStrictEqual(onU.keys, []);
+  });
+});
+
+describe('[EDSU] events.delete and events.deleteAttachment: storageUsed.attachedFiles never goes below 0', function () {
+  this.timeout(60_000);
+  let fixtures, alice, usersRepository;
+
+  before(async function () {
+    await initTests();
+    await initCore();
+    fixtures = getNewFixture();
+    const username = 'edsu' + cuid.slug().toLowerCase();
+    const token = cuid();
+    const u = await fixtures.user(username);
+    await u.access({ token, type: 'personal' });
+    await u.session(token);
+    alice = { id: u.attrs.id, token, eventsPath: '/' + username + '/events' };
+    const res = await coreRequest.post('/' + username + '/streams').set('Authorization', token).send({ id: 'edsu-s', name: 'edsu-s' });
+    assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+    usersRepository = await require('business/src/users/index.ts').getUsersRepository();
+  });
+
+  after(async function () {
+    if (fixtures != null) await fixtures.clean();
+  });
+
+  /** An event with one attachment, then the account's figure set (stale) below its size. */
+  async function eventWithFileAndStaleFigure (label) {
+    const created = await coreRequest.post(alice.eventsPath).set('Authorization', alice.token)
+      .field('event', JSON.stringify({ streamIds: ['edsu-s'], type: 'file/attached' }))
+      .attach('file', Buffer.from(label + ' attachment bytes'), { filename: label + '.txt', contentType: 'text/plain' });
+    assert.strictEqual(created.status, 201, JSON.stringify(created.body));
+    const event = created.body.event;
+    assert.ok(event.attachments[0].size > 1);
+    await usersRepository.updateOne(await usersRepository.getUserById(alice.id), { attachedFiles: 1, dbDocuments: 10 }, 'system');
+    return event;
+  }
+
+  it('[EDSU1] events.delete of an event whose files exceed the stored figure: the figure is 0, not negative', async function () {
+    const event = await eventWithFileAndStaleFigure('edsu1');
+    for (let i = 0; i < 2; i++) { // trash, then delete
+      const res = await coreRequest.delete(alice.eventsPath + '/' + event.id).set('Authorization', alice.token);
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+    }
+    assert.strictEqual((await usersRepository.getStorageUsedByUserId(alice.id)).attachedFiles, 0);
+  });
+
+  it('[EDSU2] events.deleteAttachment of a file larger than the stored figure: the figure is 0, not negative', async function () {
+    const event = await eventWithFileAndStaleFigure('edsu2');
+    const res = await coreRequest.delete(alice.eventsPath + '/' + event.id + '/' + event.attachments[0].id).set('Authorization', alice.token);
+    assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+    assert.strictEqual((await usersRepository.getStorageUsedByUserId(alice.id)).attachedFiles, 0);
   });
 });

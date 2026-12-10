@@ -33,9 +33,12 @@ reading the scope again (`events.get` with `modifiedSince` and `includeDeletions
 An events signal normally describes one event (and, for an update, the version it
 replaced, so a scope the event leaves is told too). A `streams.delete` sends one
 per event up to 100, then a single **bulk** signal matched at stream level: a scope
-is told when one of the affected streams is in an `any` condition of its prepared
-query, whatever its types, content or `not` conditions. A prepared query only lists
-streams its access may read, and the signal carries no id nor content, so it tells a
+is told when a group of its prepared query has every `any` condition holding one of
+the affected streams, whatever its types, content or `not` conditions. Every one, not
+one: the query's own `any` lists only streams its access may read, but each `all`
+entry and forced stream adds an `any` condition that is never permission-checked (it
+only narrows a per-event match). So the signal reaches a scope only when it names a
+stream the scope's access may read, and it carries no id nor content: it tells a
 scope no more than the coarse `eventsChanged` its access can already listen to.
 
 ## Problem
