@@ -156,7 +156,15 @@ export async function handleTokenExchange (deps: TokenExchangeDeps, params: Toke
   const unauthenticated: Refusal = { ok: false, status: 401, error: 'invalid_client', description: 'client authentication failed' };
   const clientId = typeof params.client_id === 'string' ? params.client_id : '';
   if (clientId === '' || (params.basic != null && params.basic.client_id !== clientId)) return unauthenticated;
-  const caller = await getClient(deps.platform, clientId);
+  // The client rows and the subject's index row are read from this core's own
+  // copy of the platform data (`localHit`: a row not found there is confirmed
+  // at the leader). What a lagging copy could let through: a change of the
+  // caller's or the subject client's role, status or secret reaches this core
+  // after the replication delay, and a session derived meanwhile dies at the
+  // next status check. A revoke does not wait: both revoke epochs are read at
+  // the leader before anything is minted (step 6), and a revoked caller's row
+  // is read again there.
+  const caller = await getClient(deps.platform, clientId, 'localHit');
   if (caller == null || !isConfidentialClient(caller)) return unauthenticated;
   const auth = await authenticateClient({
     client: caller,
@@ -191,7 +199,11 @@ export async function handleTokenExchange (deps: TokenExchangeDeps, params: Toke
   const subjectToken = params.subject_token as string;
 
   // 4. The subject's index row: where it lives, whose it is, its audience.
-  const row: OAuthSessionIndex | null = await storage.getSessionIndex(deps.platform, subjectToken);
+  //    Read locally: the fields copied into the derived row (`userId`,
+  //    `accessId`, `dataGrantAccessId`, `grammarTokens`) and the audience
+  //    never change on an index row, and a session ended since is found by the
+  //    home core's own re-read (step 6).
+  const row: OAuthSessionIndex | null = await storage.getSessionIndex(deps.platform, subjectToken, 'localHit');
   // A derived token is never a subject (no chaining); a token issued for no
   // resource server is not exchangeable (and is usable at the API as is).
   if (row == null || row.exchange != null || row.audience == null) {
@@ -249,16 +261,32 @@ export async function handleTokenExchange (deps: TokenExchangeDeps, params: Toke
   if (matched.label != null && !labelNamesAccount(matched.label, subject, deps.isPlatformRoutedLabel)) {
     return await refuse(AUDIENCE_ACCOUNT_MISMATCH, { ok: false, status: 400, error: 'invalid_grant', description: NOT_ACTIVE });
   }
-  const subjectClient: OAuthClient | null = await getClient(deps.platform, row.clientId);
+  const subjectClient: OAuthClient | null = await getClient(deps.platform, row.clientId, 'localHit');
   // The scope echo and the derived permissions are the grant's: a registry
   // client's session only.
   if (subjectClient != null && !isRegistryClient(subjectClient)) {
     return await refuse('subject-inactive', { ok: false, status: 400, error: 'invalid_grant', description: NOT_ACTIVE });
   }
-  const revokedAt = await storage.getRevokedAt(deps.platform, row.clientId);
+  // The revoke epochs of the subject's client and of the caller gate the
+  // mint: read at the leader (never from a lagging copy), both at once, and
+  // only on a path about to mint.
+  const [revokedAt, notBefore] = await Promise.all([
+    storage.getRevokedAt(deps.platform, row.clientId),
+    storage.getRevokedAt(deps.platform, clientId),
+  ]);
   if (subjectClient == null || storage.issuedBeforeClientRevoke(subject.created * 1000, revokedAt) ||
       clientUnavailable(subjectClient, deps.config) != null) {
     return await refuse('subject-client-unavailable', { ok: false, status: 400, error: 'invalid_grant', description: CLIENT_NOT_AVAILABLE });
+  }
+  // A caller that was ever revoked: its row as the leader holds it, so a
+  // revoke this core's copy has not seen yet (the row deleted, or registered
+  // again with other credentials) is refused whatever the replication delay.
+  if (notBefore != null) {
+    const current = await getClient(deps.platform, clientId);
+    if (current == null || credentialsOf(current) !== credentialsOf(caller)) return unauthenticated;
+    if (!isRegistryClient(current) || current.canExchange !== true || clientUnavailable(current, null) != null) {
+      return await refuse('not-entitled', { ok: false, status: 400, error: 'unauthorized_client', description: 'client is not registered for token exchange' });
+    }
   }
 
   // 7. The lifetime first: never longer than the subject session, nor than
@@ -295,10 +323,10 @@ export async function handleTokenExchange (deps: TokenExchangeDeps, params: Toke
     return { ok: false, status: 500, error: 'server_error', description: 'failed to issue the derived token' };
   }
 
-  // A derived session made before the resource server's revoke epoch (an id
-  // revoked and registered again keeps its tombstone) is refused at the data
-  // API: it is replaced, never handed out again.
-  const notBefore = await storage.getRevokedAt(deps.platform, clientId);
+  // A derived session made before the resource server's revoke epoch
+  // (`notBefore`, read in step 6: an id revoked and registered again keeps its
+  // tombstone) is refused at the data API: it is replaced, never handed out
+  // again.
   let issued: { accessId: string; accessToken: string; expires: number; reused: boolean };
   try {
     issued = await deps.issueDerivedSession({
@@ -353,6 +381,14 @@ export async function handleTokenExchange (deps: TokenExchangeDeps, params: Toke
       api_base: subject.apiBase,
     },
   };
+}
+
+/** The credentials on a client row a caller authenticates with, as one comparable string. */
+function credentialsOf (client: OAuthClient): string {
+  return JSON.stringify([
+    client.tokenEndpointAuthMethod ?? null, client.clientSecretHash ?? null, client.previousSecretHash ?? null,
+    client.previousSecretExpiresAt ?? null, client.jwks ?? null, client.jwksUri ?? null,
+  ]);
 }
 
 /** The request parameters (RFC 8693 § 2.1) this server accepts, or the refusal. */

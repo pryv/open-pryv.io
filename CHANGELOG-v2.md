@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### OAuth: faster token exchange on cores that are not the platform leader; client secrets checked once per 5 minutes
+
+- **Token exchange** (`grant_type=urn:ietf:params:oauth:grant-type:token-exchange`): the client
+  records and the subject token's index are now read from the answering core's own copy of the
+  platform data, as introspection does (`storages.engines.rqlite.localReadFreshnessMs`). A successful
+  exchange on a core that is not the platform leader now waits for one round trip to the leader
+  (the two revocation reads, made together) instead of five. Revocations are still read at the
+  leader before anything is issued, and a resource server that was ever revoked has its record read
+  there too, so an operator's `revoke` is never delayed by replication. A change of a client's role,
+  status or secret reaches such a core after the replication delay (milliseconds), as for
+  introspection; a session exchanged meanwhile is refused at its next status check.
+- **New configuration key `oauth.clientSecretCacheSeconds`** (per core, default `300`, `0` turns it
+  off, at most `3600`; the boot refuses another value): a client secret (`client_secret_basic` /
+  `client_secret_post`) checked successfully at the token, introspection or revocation endpoint or
+  at a token exchange is not checked by bcrypt again (about 80 ms and a password-check slot) for
+  that long in the same worker. A rotation, a revoke or a suspension applies at the next request
+  (the remembered check is keyed by the stored secret hash); a wrong secret is always checked and
+  never remembered; no secret is kept. `private_key_jwt` and public clients are unchanged.
+
 ### Erasure ledger: a delegated account creation rolled back or undone is recorded
 
 - The erasure of an account a delegate created, rolled back in the same request (its pending

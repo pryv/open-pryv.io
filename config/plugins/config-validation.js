@@ -624,6 +624,15 @@ function checkDeveloperConfig (config, problems) {
   }
 }
 
+// oauth.clientSecretCacheSeconds: an integer from 0 (off) to 3600. A typo must
+// not silently keep successful client-secret checks longer than meant.
+function checkClientSecretCache (config, problems) {
+  const { clientSecretCacheProblem } = require('../../components/oauth2/src/clientSecretCache.ts');
+  const value = config.get('oauth:clientSecretCacheSeconds');
+  const message = clientSecretCacheProblem(value);
+  if (message != null) problems.push({ message, path: ['oauth', 'clientSecretCacheSeconds'], payload: { value } });
+}
+
 // http.trustedProxies: every entry must compile (IP, CIDR or a proxy-addr name).
 function checkTrustedProxies (config, problems) {
   const { checkTrustedProxiesConfig } = require('../../components/middleware/src/clientIp.ts');
@@ -949,6 +958,7 @@ async function validate (config) {
   checkPerUserIssuer(config, problems);
   checkClientMetadataDocuments(config, problems);
   checkDeveloperConfig(config, problems);
+  checkClientSecretCache(config, problems);
 
   return problems;
 }
@@ -1349,6 +1359,7 @@ module.exports = {
   checkAdapterRoutes,
   checkClientMetadataDocuments,
   checkDeveloperConfig,
+  checkClientSecretCache,
   checkTrustedProxies,
   checkWebhooks,
   checkIncompleteFields,

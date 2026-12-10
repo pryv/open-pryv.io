@@ -21,6 +21,7 @@ const { handleToken: rawHandleToken } = require('../src/routes/token.ts');
 const { setCode, setRefresh, getRefresh, getClient: storedClient } = require('../src/storage.ts');
 const { persistClient } = require('../src/clientRegistry.ts');
 const { authenticateClient, mintSecret } = require('../src/clientSecret.ts');
+const { _resetClientSecretCacheForTests, clientSecretCacheStats } = require('../src/clientSecretCache.ts');
 const { verifyClientAssertion, CLIENT_ASSERTION_TYPE } = require('../src/clientAssertion.ts');
 const { validatePublicJwk, validatePublicJwkSet, computeThumbprint } = require('../src/jwks.ts');
 const { getClientJwks, resetJwksCacheForTests, JwksFetchError, JWKS_CACHE_TTL_MS, JWKS_FAILURE_TTL_MS, MAX_JWKS_RESPONSE_BYTES } = require('../src/jwksUri.ts');
@@ -448,6 +449,23 @@ describe('[OCAK] client authentication keys, rotation and lifetimes', function (
       assert.equal((await withSecret(oldSecret.plaintext, expiresAt + 1)).ok, false, 'after the window');
       assert.equal((await withSecret(newSecret.plaintext, expiresAt + 1)).ok, true);
       assert.equal((await withSecret('wrong')).ok, false);
+    });
+
+    it('[OCAK26] an assertion is never remembered: two assertions, two jti burns, the secret cache untouched', async () => {
+      _resetClientSecretCacheForTests();
+      const key = makeKey('ES256', 'k-cache');
+      const platform = fakePlatform();
+      const burns = [];
+      const setIfAbsent = platform.setAccessStateIfAbsent;
+      platform.setAccessStateIfAbsent = async (k, v, exp) => { burns.push(k); return await setIfAbsent(k, v, exp); };
+      await persistClient(platform, { ...base, jwks: { keys: [key.publicJwk] } });
+      const client = await storedClient(platform, CLIENT_ID);
+      const first = assertion(key);
+      assert.equal((await auth(platform, client, first)).ok, true);
+      assert.equal((await auth(platform, client, assertion(key))).ok, true);
+      assert.equal(burns.length, 2, 'one jti burn per assertion');
+      assert.equal((await auth(platform, client, first)).ok, false, 'a replay is still refused');
+      assert.deepEqual(clientSecretCacheStats(), { entries: 0, hits: 0, misses: 0, ttlSeconds: 300, maxEntries: 1000 });
     });
 
     it('[OCAK15] registration rules: a previous secret needs an expiry, a current secret and a window of 30 days at most', async () => {
