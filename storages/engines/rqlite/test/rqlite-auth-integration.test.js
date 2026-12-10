@@ -41,12 +41,15 @@ const { requireRqlited } = require('test-helpers/src/requireRqlited.ts');
 
 const RQLITED_BIN = path.resolve(__dirname, '../../../../bin-ext/rqlited');
 const BOOT_TIMEOUT_MS = 30_000;
+// Sized for a loaded CI runner: a join seen by every member takes well under a second otherwise.
+const MEMBERS_TIMEOUT_MS = 60_000;
+const NODES_PROBE_TIMEOUT = '2s';
 
 const AUTH = { username: 'pryv', password: 'integration-password-0123456789abcdef', enforce: true };
 const WRONG = { username: 'pryv', password: 'another-password-0123456789abcdef' };
 
 describe('[RQAU] rqlite HTTP API credentials (real rqlited)', function () {
-  this.timeout(120_000);
+  this.timeout(180_000);
 
   let tmpDir;
   const procs = [];
@@ -170,6 +173,12 @@ describe('[RQAU] rqlite HTTP API credentials (real rqlited)', function () {
   // A two-node cluster, both nodes requiring the credentials.
   async function enforcedCluster () {
     if (joined) return;
+    // A test that failed half-way may have left nodes running: a second
+    // rqlited on their ports and data dirs would leave the old ones answering
+    // in its place. Start from scratch instead.
+    await stopProc(nodeB);
+    await stopProc(nodeA);
+    for (const name of ['node-a', 'node-b']) fs.rmSync(path.join(tmpDir, name + '-data'), { recursive: true, force: true });
     await startA(true);
     await startB(true, true);
     await waitForMembers('http://127.0.0.1:' + ports.aHttp, ['node-a', 'node-b']);
@@ -264,13 +273,29 @@ describe('[RQAU] rqlite HTTP API credentials (real rqlited)', function () {
     throw new Error(`${proc._name} not ready (exit ${proc.exitCode}):\n${proc._logs.slice(-20).join('\n')}`);
   }
 
+  // `/nodes` probes every member and, by default, waits up to 30 s for one
+  // that does not answer: a single slow probe could use up the whole wait.
+  // Each poll bounds its probes instead, and a failure reports what the
+  // leader last answered (each member's reachability, leadership and probe
+  // error) and the nodes' last log lines.
   async function waitForMembers (url, names) {
-    await waitFor(async () => {
-      const res = await fetch(url + '/nodes?nonvoters', withAuth({}, AUTH));
-      if (!res.ok) return false;
-      const nodes = await res.json();
-      return names.every((n) => nodes[n]?.reachable === true);
-    }, BOOT_TIMEOUT_MS, 'cluster members ' + names.join(', '));
+    let polls = 0;
+    let last = 'no answer';
+    try {
+      await waitFor(async () => {
+        polls++;
+        const res = await fetch(url + `/nodes?nonvoters&timeout=${NODES_PROBE_TIMEOUT}`, withAuth({}, AUTH));
+        const body = await res.text();
+        last = `HTTP ${res.status} ${body}`;
+        if (!res.ok) return false;
+        const nodes = JSON.parse(body);
+        return names.every((n) => nodes[n]?.reachable === true);
+      }, MEMBERS_TIMEOUT_MS, 'cluster members ' + names.join(', '));
+    } catch (err) {
+      const logs = [nodeA, nodeB].filter((p) => p != null).flatMap((p) => p._logs.slice(-15));
+      err.message += ` (${polls} polls)\nlast /nodes answer: ${last}\n${logs.join('\n')}`;
+      throw err;
+    }
   }
 });
 

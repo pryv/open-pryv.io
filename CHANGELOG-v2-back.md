@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### rqlite credentials test: cluster members wait
+
+- `[RQAU5]`-`[RQAU7]` (a CI flake): the two-node cluster's member wait bounds each `/nodes` probe
+  (2 s, rqlited's default is 30 s), waits up to 60 s, and on a timeout reports the leader's last
+  `/nodes` answer and both nodes' last log lines. A test that failed half-way no longer leaves its
+  nodes running under the next test: the shared cluster is restarted from empty data dirs.
+
 ### Erasure ledger: the trigger `creation-undone`
 
 - The erasure of a created account (`eraseCreatedAccountOf` in
