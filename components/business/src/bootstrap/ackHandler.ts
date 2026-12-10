@@ -5,6 +5,7 @@
  * Refer to LICENSE file
  */
 import type {} from 'node:fs';
+import { availableFrom } from '../admin/coreAvailability.ts';
 
 /**
  * POST /system/admin/cores/ack handler.
@@ -14,7 +15,9 @@ import type {} from 'node:fs';
  * runs before the token is burned: token valid, token minted for this
  * coreId, core pre-registered, node certificate fingerprint equal to the
  * one recorded at issuance. Only then is the token consumed, the core's
- * `available` bit flipped to true and a cluster snapshot returned.
+ * `available` bit flipped to true (unless its files or an administrator
+ * closed it: `closed` / `availableFile`, admin/coreAvailability.ts) and a
+ * cluster snapshot returned.
  *
  * Every refusal gets the same 401 body; the reason goes to `log` only.
  *
@@ -86,7 +89,8 @@ function makeHandler ({ tokenStore, platformDB, log = () => {} }: { tokenStore: 
     const consumed: TokenVerdict = tokenStore.consume(token, { consumerIp });
     if (!consumed.ok) return refuse('token ' + consumed.reason);
 
-    const updated = { ...existing, available: true };
+    // Opened by its acknowledgement, unless its files or an administrator closed it meanwhile.
+    const updated = { ...existing, available: availableFrom(existing) };
     await platformDB.setCoreInfo(coreId, updated);
 
     const allCores = typeof platformDB.getAllCoreInfos === 'function'

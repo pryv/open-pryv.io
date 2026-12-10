@@ -23,6 +23,7 @@ import { contentType, setMethodId } from 'middleware';
  *   POST   /system/admin/platform-config/seed     config:write (step-up), body { keys }: copy this core's local values where no row exists
  *   GET    /system/admin/core/restart-workers     cores:read, the state of this core's last workers restart
  *   POST   /system/admin/core/restart-workers     cores:write (step-up): replace this core's workers one at a time
+ *   PUT    /system/admin/cores/:coreId/availability  cores:write (step-up), body { available }: open or close a core to new accounts
  *
  * A write of a key marked sensitive or stepUp needs a recent second factor;
  * a key of another capability than `config` needs `<capability>:write` too,
@@ -81,5 +82,9 @@ export default function systemAdminConfig (expressApp: Application, app: { syste
   });
   expressApp.post(restart, setMethodId('system.coreWorkers.restart'), (req: PryvRequest, res: Response, next: NextFunction) => {
     call(req, res, next, {});
+  });
+
+  expressApp.put(Paths.System + '/admin/cores/:coreId/availability', contentType.json, setMethodId('system.cores.setAvailability'), (req: PryvRequest, res: Response, next: NextFunction) => {
+    call(req, res, next, Object.assign({}, body(req), { coreId: req.params.coreId }));
   });
 }

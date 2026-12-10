@@ -1330,7 +1330,9 @@ core:
   ipv6: null            # AAAA record
   cname: null            # CNAME record (used if no ip/ipv6)
   hosting: null          # hosting key this core belongs to (null = default)
-  available: true        # false = not accepting new registrations
+  available: true        # false = not accepting new registrations; false here
+                         # cannot be opened from the portal (an administrator
+                         # may close the core there, kept over its restarts)
   nonVoter: false        # true = join Raft as a non-voting (read-only) core:
                          # replicates the platform DB + forwards writes to the
                          # leader, but never counts toward quorum. Recommended
@@ -1548,8 +1550,11 @@ adapterRoutes: {}
 # --- Hostings (regions/zones/providers) ---
 # Structure matches legacy /reg/hostings response for backward compatibility.
 # In single-core mode, a default hosting is auto-generated.
-# Availability bits (`available`, `availableCore`) already live in PlatformDB;
-# a future release should move the hierarchy itself there too.
+# Availability bits (`available`, `availableCore`) are computed from the cores
+# at each read of /reg/hostings (a value written here is ignored).
+# A value written to the platform store (key `hostings`, the portal or
+# bin/platform-config.js) replaces this whole block on every core; removing it
+# from the store gives this block back.
 hostings: null           # null = auto-generate; or { regions: { ... } }
 
 # === PER-CORE: process tuning + bootstrap CLI paths ===

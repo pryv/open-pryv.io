@@ -20,8 +20,16 @@
  * with `subject: { via: 'cli', osUser }`, the key, the values before and
  * after and `shortening: true`.
  */
+/**
+ * `admin.cli.platformConfig.orphansAllowed`: a write of
+ * `bin/platform-config.js` with `--allow-orphans` that left a core's hosting
+ * or an active administrator grant's scope out of the `hostings` hierarchy
+ * (which the API refuses), recorded the same way with the cores and grants
+ * it left out.
+ */
 export const CLI_ACTS: readonly string[] = Object.freeze([
-  'admin.cli.platformConfig.ledgerRetentionShortened'
+  'admin.cli.platformConfig.ledgerRetentionShortened',
+  'admin.cli.platformConfig.orphansAllowed'
 ]);
 export const all: readonly string[] = Object.freeze([
   'system.platformConfig.list',
@@ -36,6 +44,8 @@ export const all: readonly string[] = Object.freeze([
   // the restart of this core's workers (applies the keys read at boot)
   'system.coreWorkers.get',
   'system.coreWorkers.restart',
+  // a core opened or closed to new accounts (its core-info row)
+  'system.cores.setAvailability',
   ...CLI_ACTS
 ]);
 export const notAudited: readonly string[] = Object.freeze([
@@ -50,5 +60,6 @@ export const withoutUser: readonly string[] = Object.freeze([
   'system.platformConfig.delete',
   'system.platformConfig.seed',
   'system.coreWorkers.restart',
+  'system.cores.setAvailability',
   ...CLI_ACTS
 ]);

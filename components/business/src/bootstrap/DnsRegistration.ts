@@ -84,6 +84,8 @@ type RequireOpts = { platformDB: PlatformDBLike | null | undefined; coreId: stri
 async function registerNewCore ({ platformDB, coreId, ip, url = null, hosting = null, replacedIp = null }: RegisterOpts): Promise<{ coreInfo: CoreInfo; perCoreAAdded: boolean; lscIpsAfter: string[] }> {
   requireInput({ platformDB, coreId, ip });
 
+  // A fresh row: an administrator's closure of a former row (`closed`) is not
+  // kept; the core stays unavailable until its join acknowledgement anyway.
   const coreInfo = {
     id: coreId,
     ip,

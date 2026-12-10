@@ -45,6 +45,10 @@ function boundedSchemaProblems (schema, path = '#') {
       if (['__proto__', 'constructor', 'prototype'].includes(name)) problems.push(path + ': property ' + name);
       else problems.push(...boundedSchemaProblems(sub, path + '/' + name));
     }
+    // Keys by pattern: bounded in number, each value bounded too.
+    const patterns = Object.entries(schema.patternProperties ?? {});
+    if (patterns.length > 0 && typeof schema.maxProperties !== 'number') problems.push(path + ': patternProperties without maxProperties');
+    for (const [pattern, sub] of patterns) problems.push(...boundedSchemaProblems(sub, path + '/~' + pattern));
   }
   return problems;
 }
@@ -403,6 +407,86 @@ describe('[PLCS] platform configuration schema', function () {
     assert.ok(/function checkTrustedApps[\s\S]{0,600}config\.get\('auth:trustedApps'\)/.test(text), 'the trusted applications are required at boot');
     required.push('auth.trustedApps');
     assert.deepEqual([...BOOT_REQUIRED_KEYS].sort(), required.sort());
+  });
+
+  it('[PLCS17] hostings: one object row, owner-only, step-up, live, replacing the files\' value; the values it accepts and refuses', () => {
+    const pc = require('business/src/platformConfig/index.ts');
+    const def = SCHEMA.hostings;
+    assert.deepEqual({ appliesAt: def.appliesAt, sensitive: def.sensitive, stepUp: def.stepUp, ownerOnly: def.ownerOnly, capability: def.capability, replaces: def.replaces },
+      { appliesAt: 'live', sensitive: false, stepUp: true, ownerOnly: true, capability: 'config', replaces: true });
+    assert.equal(Object.values(SCHEMA).filter((d) => d.replaces === true).length, 1, 'the only key that replaces the files\' value whole');
+    assert.equal(NOT_IN_STORE['hostings.**'].startsWith('held by the object key in the schema (hostings)'), true);
+    const region = (zones) => ({ name: 'Europe', localizedName: { fr: 'Europe', 'de-CH': 'Europa' }, zones });
+    const zone = (hostings) => ({ name: 'Zone', hostings });
+    const ok = {
+      regions: {
+        eu: region({ 'eu-1': zone({ 'aws.eu_1-a': { name: 'AWS', description: 'Frankfurt', localizedDescription: { fr: 'Francfort' }, url: 'https://eu.example.com/', available: true, availableCore: '' } }) }),
+        us: region({ 'us-1': zone({}) }),
+        empty: { zones: {} }
+      }
+    };
+    assert.equal(pc.valueErrors('hostings', ok), null, JSON.stringify(pc.valueErrors('hostings', ok)));
+    const many = (n, make) => Object.fromEntries(Array.from({ length: n }, (_, i) => ['k' + i, make(i)]));
+    assert.equal(pc.valueErrors('hostings', { regions: many(32, () => ({ zones: {} })) }), null, '32 regions');
+    const refused = {
+      'no regions': {},
+      'empty regions': { regions: {} },
+      'unknown field': { regions: { eu: { zones: {}, extra: 1 } } },
+      'zone without hostings': { regions: { eu: { zones: { z: {} } } } },
+      'unknown hosting field': { regions: { eu: { zones: { z: { hostings: { h: { ip: '1.2.3.4' } } } } } } },
+      'bad region key': { regions: { 'e u': { zones: {} } } },
+      'key starting with a dot': { regions: { '.eu': { zones: {} } } },
+      'key too long': { regions: { ['a'.repeat(65)]: { zones: {} } } },
+      '33 regions': { regions: many(33, () => ({ zones: {} })) },
+      '33 hostings': { regions: { eu: { zones: { z: { hostings: many(33, () => ({})) } } } } },
+      'control character': { regions: { eu: { name: 'a\nb', zones: {} } } },
+      'bad language': { regions: { eu: { localizedName: { FR: 'x' }, zones: {} } } },
+      'bad url': { regions: { eu: { zones: { z: { hostings: { h: { url: 'javascript:alert(1)' } } } } } } },
+      'duplicate zone key': { regions: { eu: { zones: { z: zone({}) } }, us: { zones: { z: zone({}) } } } },
+      'duplicate hosting key': { regions: { eu: { zones: { z1: zone({ h: {} }), z2: zone({ h: {} }) } } } },
+      'not an object': 'eu'
+    };
+    for (const [why, value] of Object.entries(refused)) assert.notEqual(pc.valueErrors('hostings', value), null, why);
+    assert.match(pc.valueErrors('hostings', refused['duplicate zone key'])[0].message, /zone key 'z'/);
+  });
+
+  it('[PLCS18] the in-use guard of the hostings hierarchy: cores and grants it would orphan; OAuth region lists naming a dropped region', () => {
+    const g = require('business/src/platformConfig/hostingsGuard.ts');
+    const H = (tree) => ({ regions: Object.fromEntries(Object.entries(tree).map(([r, zones]) => [r, { zones: Object.fromEntries(Object.entries(zones).map(([z, hs]) => [z, { hostings: Object.fromEntries(hs.map((h) => [h, {}])) }])) }])) });
+    const before = H({ eu: { 'eu-1': ['default', 'h1'] }, us: { 'us-1': ['h2'] } });
+    const cores = [{ id: 'a', hosting: 'default' }, { id: 'b', hosting: 'h1' }, { id: 'c', hosting: 'h2' }, { id: 'd', hosting: 'outside' }];
+    const grants = [
+      { userId: 'u1', role: 'operator', scope: 'region:us' },
+      { userId: 'u2', role: 'operator', scope: 'zone:us-1' },
+      { userId: 'u3', role: 'operator', scope: 'hosting:h2' },
+      { userId: 'u4', role: 'operator', scope: 'platform' },
+      { userId: 'u5', role: 'operator', scope: 'core:c' },
+      { userId: 'u6', role: 'operator', scope: 'region:gone-already' }
+    ];
+    const ids = ['a', 'b', 'c', 'd'];
+    // Dropping region us: core c and the three grants naming it; core d was already outside, the orphan grant too.
+    const dropped = g.hostingsInUse(before, H({ eu: { 'eu-1': ['default', 'h1'] } }), cores, grants, ids);
+    assert.deepEqual(dropped.cores, [{ id: 'c', hosting: 'h2' }]);
+    assert.deepEqual(dropped.grants.map((x) => x.scope), ['region:us', 'zone:us-1', 'hosting:h2']);
+    assert.match(g.inUseMessage(dropped), /1 core\(s\).*3 active administrator grant\(s\)/);
+    // Moving h2 to another zone of region us: only the zone grant.
+    const moved = g.hostingsInUse(before, H({ eu: { 'eu-1': ['default', 'h1'] }, us: { 'us-2': ['h2'] } }), cores, grants, ids);
+    assert.deepEqual(moved, { cores: [], grants: [{ userId: 'u2', role: 'operator', scope: 'zone:us-1' }] });
+    // No hierarchy after (the row removed, files without one): no core counted, the scoped grants are.
+    const none = g.hostingsInUse(before, null, cores, grants, ids);
+    assert.deepEqual(none.cores, []);
+    assert.equal(none.grants.length, 3);
+    // A first hierarchy: every core's hosting, `default` included, and `hosting:default`.
+    const first = g.hostingsInUse(null, H({ eu: { 'eu-1': ['h1'] } }), cores, [{ userId: 'u7', role: 'operator', scope: 'hosting:default' }], ids);
+    assert.deepEqual(first.cores.map((c) => c.id), ['a', 'c', 'd']);
+    assert.deepEqual(first.grants.map((x) => x.scope), ['hosting:default']);
+    assert.equal(g.inUseMessage(g.hostingsInUse(before, before, cores, grants, ids)), null, 'no change, nothing in use');
+    assert.equal(g.hostingKeyOfRow({ hosting: '' }), 'default');
+    // The warning of OAuth clients and publishers: their region lists naming a dropped region.
+    assert.deepEqual(g.droppedRegions(before, H({ eu: { 'eu-1': [] } })), ['us']);
+    assert.deepEqual(g.droppedRegions(before, null), ['eu', 'us']);
+    assert.equal(g.namingDropped([['us'], ['eu', 'us'], ['eu'], [], null, undefined], ['us']), 2);
+    assert.equal(g.namingDropped([['us']], []), 0);
   });
 
   it('[PLCS4] key names: dots, letters, digits and dashes only', () => {

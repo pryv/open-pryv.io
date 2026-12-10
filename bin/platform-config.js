@@ -30,7 +30,11 @@
 // ledger's retention) refuses a lower value or the removal of its row,
 // `--force` or not, as the API does; `set` / `unset` of that key alone with
 // `--shorten-ledger-retention` lower or remove it (from a core's shell only:
-// the trust of its files), recorded in this core's platform trail.
+// the trust of its files), recorded in this core's platform trail. A write of
+// the `hostings` hierarchy (set, unset, seed, import, revert) that would
+// leave a core's hosting or an active administrator grant's scope out of it
+// is refused, as the API does, unless `--allow-orphans` (recorded in this
+// core's platform trail).
 
 const path = require('path');
 const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
@@ -47,6 +51,11 @@ const SHORTEN_HINT = '\n(--force does not lift it; --shorten-ledger-retention do
 // import and revert check the rule before their first write; only set / unset of the key take the option.
 const SHORTEN_ELSEWHERE_HINT = '\n(--force does not lift it; `set` or `unset` of ' + SHORTEN_KEY +
   ' with --shorten-ledger-retention does, recorded in this core\'s platform trail.)';
+// --allow-orphans: the one way to write a `hostings` hierarchy that leaves a
+// core's hosting or an active administrator grant's scope out (the API
+// refuses it); recorded in this core's platform trail like a shortening.
+const ACT_ORPHANS = 'admin.cli.platformConfig.orphansAllowed';
+const ORPHANS_HINT = '\n(--force does not lift it; --allow-orphans does, recorded in this core\'s platform trail.)';
 // Exit status when the write was done but its platform-trail record could not be written.
 const EXIT_RECORD_MISSING = 3;
 let recordsMissing = 0;
@@ -105,13 +114,13 @@ require('@pryv/boiler').init({
     switch (args.command) {
       case 'list': status = await listCommand(ctx); break;
       case 'get': status = await getCommand(ctx, args.key); break;
-      case 'set': status = await setCommand(ctx, args.key, args.value, args.force, args.shortenLedgerRetention); break;
-      case 'unset': status = await unsetCommand(ctx, args.key, args.shortenLedgerRetention); break;
-      case 'seed': status = await seedCommand(ctx, args.keys); break;
+      case 'set': status = await setCommand(ctx, args.key, args.value, args.force, args.shortenLedgerRetention, args.allowOrphans); break;
+      case 'unset': status = await unsetCommand(ctx, args.key, args.shortenLedgerRetention, args.allowOrphans); break;
+      case 'seed': status = await seedCommand(ctx, args.keys, args.allowOrphans); break;
       case 'export': status = await exportCommand(ctx); break;
-      case 'import': status = await importCommand(ctx, args.file, args.force); break;
+      case 'import': status = await importCommand(ctx, args.file, args.force, args.allowOrphans); break;
       case 'history': status = await historyCommand(ctx); break;
-      case 'revert': status = await revertCommand(ctx, args.rev, args.force); break;
+      case 'revert': status = await revertCommand(ctx, args.rev, args.force, args.allowOrphans); break;
       case 'files-report': status = await filesReportCommand(ctx); break;
       default: throw new Error('unknown command');
     }
@@ -247,14 +256,17 @@ function crossCheckRefused (problems, force) {
   return true;
 }
 
-async function setCommand ({ config, db, pc }, key, raw, force, shorten) {
+async function setCommand ({ config, db, pc }, key, raw, force, shorten, allowOrphans) {
   const value = parseValue(raw);
   if (crossCheckRefused((await crossCheck(config, pc, key, value)).map((p) => key + ': ' + p), force)) return 1;
   if (shorten) refuseUnrecordedShortening(config);
+  const orphans = pc.valueErrors(key, value) == null ? await orphansGate({ config, db, pc }, new Map([[key, value]]), allowOrphans) : { ok: true, change: null };
+  if (!orphans.ok) return 1;
   try {
     const { before, rev } = await pc.setEntry(db, key, value, by(config), { ...writeOptions(config), allowShortening: shorten === true });
     if (shorten) await recordShortening(config, pc, key, before, value);
-    log(config, 'set ' + key + (shorten ? ' --shorten-ledger-retention' : ''));
+    await recordOrphans(config, orphans.change);
+    log(config, 'set ' + key + (shorten ? ' --shorten-ledger-retention' : '') + (orphans.change != null ? ' --allow-orphans' : ''));
     console.log(key + ' = ' + JSON.stringify(value) + ' in the platform store (revision ' + rev + '). Running cores read it within platform.configPollSeconds' +
       whenApplied(pc, key));
     return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
@@ -271,8 +283,13 @@ async function setCommand ({ config, db, pc }, key, raw, force, shorten) {
   }
 }
 
-async function unsetCommand ({ config, db, pc }, key, shorten) {
+async function unsetCommand ({ config, db, pc }, key, shorten, allowOrphans) {
   if (shorten) refuseUnrecordedShortening(config);
+  // Removing a row that does not exist changes nothing: no check.
+  const orphans = pc.isValidKeyName(key) && await pc.getEntry(db, key) != null
+    ? await orphansGate({ config, db, pc }, new Map([[key, undefined]]), allowOrphans)
+    : { ok: true, change: null };
+  if (!orphans.ok) return 1;
   let removed;
   try {
     removed = await pc.unsetEntry(db, key, by(config), { ...writeOptions(config), allowShortening: shorten === true });
@@ -289,18 +306,28 @@ async function unsetCommand ({ config, db, pc }, key, shorten) {
     return 0;
   }
   if (shorten) await recordShortening(config, pc, key, before, undefined);
-  log(config, 'unset ' + key + (shorten ? ' --shorten-ledger-retention' : ''));
+  await recordOrphans(config, orphans.change);
+  log(config, 'unset ' + key + (shorten ? ' --shorten-ledger-retention' : '') + (orphans.change != null ? ' --allow-orphans' : ''));
   console.log(key + ' removed from the platform store (revision ' + rev + '): each core reads its configuration files again.');
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
 }
 
-async function seedCommand ({ config, db, pc }, keys) {
+async function seedCommand ({ config, db, pc }, keys, allowOrphans) {
+  // What the seed would write for the hostings hierarchy (where no row is): checked first.
+  const seeded = new Map();
+  if (keys == null || keys.includes('hostings')) {
+    const candidate = pc.keyDef('hostings') != null ? pc.seedCandidate(config, 'hostings') : {};
+    if ('value' in candidate && await pc.getEntry(db, 'hostings') == null) seeded.set('hostings', candidate.value);
+  }
+  const orphans = await orphansGate({ config, db, pc }, seeded, allowOrphans);
+  if (!orphans.ok) return 1;
   const out = await pc.seed(config, db, by(config), keys ?? undefined, writeOptions(config));
   for (const key of out.written) console.log('written  ' + key);
   for (const s of out.skipped) console.log('skipped  ' + s.key + ' (' + s.reason + ')');
+  if (out.written.includes('hostings')) await recordOrphans(config, orphans.change);
   if (out.written.length > 0) log(config, 'seed ' + out.written.join(','));
   console.log(out.written.length + ' key(s) written (revision ' + out.rev + ').');
-  return 0;
+  return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
 }
 
 /** Rows of this release's keys under `entries`; rows of other keys apart, under `otherKeys` (import leaves them out). */
@@ -320,7 +347,7 @@ async function exportCommand ({ db, pc }) {
  * written one by one: if the store fails part way, the keys already written
  * stay, and both lists are printed.
  */
-async function importCommand ({ config, db, pc }, file, force) {
+async function importCommand ({ config, db, pc }, file, force, allowOrphans) {
   const doc = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), file), 'utf8'));
   const entries = doc != null && typeof doc.entries === 'object' && doc.entries != null ? doc.entries : doc;
   if (entries == null || typeof entries !== 'object' || Array.isArray(entries)) throw new Error('the file must hold { "entries": { key: value } } or { key: value }');
@@ -343,6 +370,11 @@ async function importCommand ({ config, db, pc }, file, force) {
     console.error('platform-config: nothing imported.');
     return 1;
   }
+  const orphans = await orphansGate({ config, db, pc }, new Map(Object.keys(entries).includes('hostings') ? [['hostings', entries.hostings]] : []), allowOrphans);
+  if (!orphans.ok) {
+    console.error('platform-config: nothing imported.');
+    return 1;
+  }
   const keys = Object.keys(entries);
   const written = [];
   let rev = await pc.currentRev(db);
@@ -350,6 +382,7 @@ async function importCommand ({ config, db, pc }, file, force) {
     for (const key of keys) {
       rev = (await pc.setEntry(db, key, entries[key], by(config), writeOptions(config))).rev;
       written.push(key);
+      if (key === 'hostings') await recordOrphans(config, orphans.change);
     }
   } catch (err) {
     if (written.length > 0) log(config, 'import (partial) ' + written.join(','));
@@ -358,9 +391,9 @@ async function importCommand ({ config, db, pc }, file, force) {
     console.error('  not written: ' + keys.filter((k) => !written.includes(k)).join(', '));
     return 1;
   }
-  log(config, 'import ' + keys.join(','));
+  log(config, 'import ' + keys.join(',') + (orphans.change != null ? ' --allow-orphans' : ''));
   console.log(keys.length + ' key(s) imported (revision ' + rev + ').');
-  return 0;
+  return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
 }
 
 function shownHistoryValue (v) {
@@ -388,7 +421,7 @@ async function historyCommand ({ db, pc }) {
  * (or the previous write) saw: a change landing meanwhile stops the revert,
  * and the keys reverted so far and those not are printed.
  */
-async function revertCommand ({ config, db, pc }, rawRev, force) {
+async function revertCommand ({ config, db, pc }, rawRev, force, allowOrphans) {
   const rev = Number(rawRev);
   const entry = /^\d{1,15}$/.test(String(rawRev)) ? await pc.getHistory(db, rev) : null;
   if (entry == null) {
@@ -416,6 +449,13 @@ async function revertCommand ({ config, db, pc }, rawRev, force) {
     console.error('platform-config: nothing reverted.');
     return 1;
   }
+  const hostingsChange = entry.changes.find((c) => c.key === 'hostings');
+  const orphans = await orphansGate({ config, db, pc },
+    new Map(hostingsChange != null ? [['hostings', hostingsChange.before == null ? undefined : hostingsChange.before.value]] : []), allowOrphans);
+  if (!orphans.ok) {
+    console.error('platform-config: nothing reverted.');
+    return 1;
+  }
   const reverted = [];
   try {
     for (const c of entry.changes) {
@@ -424,6 +464,7 @@ async function revertCommand ({ config, db, pc }, rawRev, force) {
         ? (await pc.unsetEntry(db, c.key, by(config), opts)).rev
         : (await pc.setEntry(db, c.key, c.before.value, by(config), opts)).rev;
       reverted.push(c.key);
+      if (c.key === 'hostings') await recordOrphans(config, orphans.change);
       console.log('reverted ' + c.key + ' to ' + shownHistoryValue(c.before) + whenApplied(pc, c.key));
     }
   } catch (err) {
@@ -435,7 +476,7 @@ async function revertCommand ({ config, db, pc }, rawRev, force) {
   }
   log(config, 'revert ' + rev + ' ' + entry.changes.map((c) => c.key).join(','));
   console.log('revision ' + rev + ' reverted (now revision ' + last + ').');
-  return 0;
+  return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
 }
 
 /** What each line of this core's own configuration (files, environment, command line) does now; no value printed. */
@@ -506,6 +547,58 @@ async function recordShortening (config, pc, key, before, after) {
   }
 }
 
+/**
+ * The in-use check of a change of the `hostings` row (`changes`: key to value,
+ * undefined: the row removed; nothing to check without `hostings`), as the
+ * API runs it: prints its warnings; refused (`{ ok: false }`, the reason
+ * printed) when it would leave a core's hosting or an active grant's scope out
+ * of the hierarchy, unless `allow` (--allow-orphans), which then needs the
+ * platform trail to take its record (throws, nothing done, otherwise).
+ * `change`: what to record after the write (null: nothing left out).
+ */
+async function orphansGate ({ config, db }, changes, allow) {
+  if (!changes.has('hostings')) return { ok: true, change: null };
+  const { hostingsChange } = require('../components/api-server/src/methods/helpers/hostingsChange.ts');
+  const change = await hostingsChange(config, db, changes, String(config.get('core:id') || 'single'));
+  for (const w of change.warnings) console.log('Warning: ' + w);
+  if (change.message == null) return { ok: true, change: null };
+  if (allow !== true) {
+    console.error('platform-config: refused, ' + change.message + ORPHANS_HINT);
+    return { ok: false, change: null };
+  }
+  let plan;
+  try {
+    plan = shellTrail().shellTrailPlan(config, ACT_ORPHANS);
+  } catch (err) {
+    plan = { problem: (err && err.message) || String(err) };
+  }
+  if (plan?.problem != null) {
+    throw new Error('refused, nothing done: a hierarchy written with --allow-orphans is recorded in the platform trail of this core and this process cannot write it: ' +
+      plan.problem + '. Run this tool as the OS user the server runs as (with docker: docker exec --user <that user> ...).');
+  }
+  console.log('Written with --allow-orphans, although: ' + change.message);
+  return { ok: true, change };
+}
+
+/** The platform-trail record of a write made with --allow-orphans that left cores or grants out (nothing when none). */
+async function recordOrphans (config, change) {
+  if (change == null) return;
+  try {
+    const plan = shellTrail().shellTrailPlan(config, ACT_ORPHANS);
+    if (plan == null) return;
+    if (plan.problem != null) throw new Error(plan.problem);
+    const { inUseData } = require('../components/api-server/src/methods/helpers/hostingsChange.ts');
+    const data = inUseData(change.inUse);
+    await shellTrail().writeShellRecord(plan, 'platform-config-cli', {
+      target: { key: 'hostings' },
+      orphans: { cores: data.cores, coresTotal: data.coresTotal, grants: data.grants, grantsTotal: data.grantsTotal }
+    });
+  } catch (err) {
+    recordsMissing++;
+    console.error('platform-config: the platform-trail record of --allow-orphans was not written: ' + ((err && err.message) || err));
+  }
+}
+
 /** One line per write in the tool's log (the row records `updatedBy: cli` too). */
 function log (config, act) {
   let osUser = 'unknown';
@@ -514,7 +607,7 @@ function log (config, act) {
 }
 
 function parseArgs (list) {
-  const out = { command: null, key: null, value: null, file: null, keys: null, config: null, rev: null, force: false, shortenLedgerRetention: false };
+  const out = { command: null, key: null, value: null, file: null, keys: null, config: null, rev: null, force: false, shortenLedgerRetention: false, allowOrphans: false };
   const rest = [];
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
@@ -527,6 +620,7 @@ function parseArgs (list) {
     else if (a === '--config') out.config = value();
     else if (a === '--force') out.force = true;
     else if (a === '--shorten-ledger-retention') out.shortenLedgerRetention = true;
+    else if (a === '--allow-orphans') out.allowOrphans = true;
     else if (a.startsWith('--')) throw new Error('unknown option ' + a);
     else rest.push(a);
   }
@@ -545,6 +639,9 @@ function parseArgs (list) {
   if (out.force && !['set', 'import', 'revert'].includes(out.command)) throw new Error('--force goes with set, import or revert');
   if (out.shortenLedgerRetention && (!['set', 'unset'].includes(out.command) || out.key !== SHORTEN_KEY)) {
     throw new Error('--shorten-ledger-retention goes with set or unset of ' + SHORTEN_KEY + ' only');
+  }
+  if (out.allowOrphans && !['set', 'unset', 'seed', 'import', 'revert'].includes(out.command)) {
+    throw new Error('--allow-orphans goes with set, unset, seed, import or revert');
   }
   return out;
 }
@@ -585,6 +682,10 @@ function printUsage (stream) {
     '                    refuse it). From a core\'s shell only; recorded in this core\'s platform trail',
     '                    (admin.cli.platformConfig.ledgerRetentionShortened); the next pass of the sweep',
     '                    then purges the erasure records past the shorter retention',
+    '  --allow-orphans   set, unset, seed, import, revert: write a hostings hierarchy that leaves a core\'s',
+    '                    hosting or an active administrator grant\'s scope out of it (the API, the portal',
+    '                    and --force refuse it). Recorded in this core\'s platform trail',
+    '                    (admin.cli.platformConfig.orphansAllowed)',
     ''
   ].join('\n'));
 }

@@ -80,6 +80,11 @@ function leaves (node: unknown, segments: string[], depth: number, out: string[]
     if (node !== undefined) out.push(segments);
     return;
   }
+  // A key whose row replaces the files' value whole (`hostings`): one line, compared whole.
+  if (keyDef(segments.join('.'))?.replaces === true) {
+    if (node !== undefined) out.push(segments);
+    return;
+  }
   if (isPlainObject(node) && depth < MAX_DEPTH) {
     for (const k of Object.keys(node)) leaves(node[k], [...segments, k], depth + 1, out);
     return;

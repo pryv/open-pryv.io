@@ -5,7 +5,10 @@
 # platform-wide settings must keep coming from the files: none is written to the platform
 # store through the API, so no store value ever hides a file value.
 # So: bootstrap is not shown, and every platform configuration key the platform store can
-# hold in this release is read-only through the API (reads still work).
+# hold in this release is read-only through the API (reads still work), the hostings
+# hierarchy included. The cores are read-only too: a core is not closed to new accounts
+# through the API (core.available in its files decides), and its workers are not restarted
+# through the API (the pipeline restarts a core after a change of its files).
 # The DNS zone the files define is kept the same way: the acts of the permission dns:zone are
 # refused through the API (the bare domain's row "@", which replaces dns.records.root type by
 # type, written or deleted; a static entry of the files moved to the store), and so is a new
@@ -32,6 +35,7 @@ admin:
   lockdown:
     capabilities:
       bootstrap: hidden
+      cores: readonly
     platformConfig:
       readonly:
         - access.defaultAuthUrl
@@ -106,6 +110,7 @@ admin:
         - delegation.accountCreation.maxPerDay
         - delegation.maxPendingInvitesReceived
         - delegation.maxPendingInvitesSent
+        - hostings
         - letsEncrypt.email
         - letsEncrypt.enabled
         - letsEncrypt.renewBeforeDays

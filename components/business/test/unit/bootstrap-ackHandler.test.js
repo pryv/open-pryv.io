@@ -105,6 +105,25 @@ describe('[ACKHANDLER] ackHandler', function () {
       assert.equal(entries[0].consumerIp, '203.0.113.7');
       assert.ok(entries[0].consumedAt > 0);
     });
+
+    it('[ACKCL] does not open a core an administrator closed, nor one its files close; the fields are kept', async () => {
+      const closed = { at: 1, by: 'admin-key' };
+      const db = makeFakeDB({
+        cores: {
+          'core-b': { id: 'core-b', available: false, closed },
+          'core-c': { id: 'core-c', available: false, availableFile: false }
+        }
+      });
+      const handle = ackHandler.makeHandler({ tokenStore, platformDB: db });
+      for (const coreId of ['core-b', 'core-c']) {
+        const { token } = tokenStore.mint({ coreId });
+        const res = await handle({ body: { coreId, token } });
+        assert.equal(res.statusCode, 200, coreId);
+        assert.equal(db._cores.get(coreId).available, false, coreId + ' stays closed');
+      }
+      assert.deepEqual(db._cores.get('core-b').closed, closed);
+      assert.equal(db._cores.get('core-c').availableFile, false);
+    });
   });
 
   describe('error cases', () => {

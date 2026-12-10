@@ -836,7 +836,7 @@ function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite'
 # #             aws-eu-west-1:
 # #               name: AWS Frankfurt
 # #               url: ${dnsLess ? 'https://eu.example.com' : 'https://core.eu.example.com'}
-# #               available: true`
+# # A value written to the platform store (key hostings) replaces this whole block.`
     : `# # hostings — declares regions/zones surfaced via /reg/hostings so the SDK
 # # picks the closest core per user. Auto-generated when unset; for multi-
 # # region deployments, declare explicitly:
@@ -851,7 +851,6 @@ function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite'
 # #             aws-us-east-1:
 # #               name: AWS Virginia
 # #               url: https://core-use1.example.com
-# #               available: true
 # #     europe:
 # #       name: Europe
 # #       zones:
@@ -861,7 +860,7 @@ function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite'
 # #             aws-eu-central-1:
 # #               name: AWS Frankfurt
 # #               url: https://core-euc1.example.com
-# #               available: true`;
+# # A value written to the platform store (key hostings) replaces this whole block.`;
 
   const text = `
 # ─────────────────────────────────────────────────────────────────────

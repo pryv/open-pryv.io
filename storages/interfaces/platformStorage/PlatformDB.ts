@@ -50,7 +50,15 @@ export interface CoreInfo {
   ipv6?: string;
   cname?: string;
   hosting?: string;
+  /**
+   * Whether the core accepts new accounts: the bit every reader reads, set
+   * from `availableFile` and `closed` (business/src/admin/coreAvailability.ts).
+   */
   available?: boolean;
+  /** `false` when the core's files say `core.available: false` (written by the core at each start): the floor. */
+  availableFile?: false;
+  /** An administrator closed the core to new accounts (`system.cores.setAvailability`): kept over the core's restarts. */
+  closed?: { at: number; by: string };
   /**
    * The core's public base URL, written by `Platform.registerSelf()` only when
    * that core has an explicit `core.url` configured. Absent on a deployment

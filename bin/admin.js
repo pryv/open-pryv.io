@@ -257,8 +257,8 @@ async function rolesCommand (ctx, a) {
       return 0;
     }
     const now = Date.now();
-    const { hostingsOf, scopeState } = require('../components/business/src/admin/scopes.ts');
-    const hostings = hostingsOf(ctx.config);
+    const { scopeState } = require('../components/business/src/admin/scopes.ts');
+    const hostings = await storeHostings(ctx);
     const coreIds = await knownCoreIds(ctx);
     for (const { userId, row } of rows) {
       const username = await localUsername(userId);
@@ -316,8 +316,8 @@ async function grantCommand (ctx, a, roles) {
     throw err;
   }
   await recordAct(ctx.config, 'role.granted', { target: userId, role: a.role, scope: a.scope, expiresAt: expiresAt != null ? iso(expiresAt) : null, force: a.force ? 'yes' : null });
-  const { hostingsOf, scopeState } = require('../components/business/src/admin/scopes.ts');
-  const orphan = scopeState(a.scope, hostingsOf(ctx.config), await knownCoreIds(ctx)) === 'orphan';
+  const { scopeState } = require('../components/business/src/admin/scopes.ts');
+  const orphan = scopeState(a.scope, await storeHostings(ctx), await knownCoreIds(ctx)) === 'orphan';
   console.log('Granted: ' + a.role + ' @ ' + a.scope + ' to ' + userId + (expiresAt != null ? ', until ' + iso(expiresAt) : '') + '.');
   if (orphan) console.log('Note: ' + a.scope + ' names no region, zone, hosting or core this platform knows: the grant gives nothing until it does.');
   if (a.scope !== roles.SCOPE_PLATFORM) console.log('Role management, claim codes and the other platform-wide writes need a grant at scope platform.');
@@ -1064,6 +1064,17 @@ async function localUsername (userId) {
 }
 
 const SCOPE_GRAMMAR = 'platform, region:<id>, zone:<id>, hosting:<id> or core:<id> (an id is 1 to 128 of A-Z a-z 0-9 . _ -)';
+
+/**
+ * The `hostings` hierarchy as a running core reads it: the platform store's
+ * row where this core applies one (it replaces the files' value), else the
+ * files'. This process does not load the store's scope.
+ */
+async function storeHostings ({ config, db }) {
+  const { hostingsOf } = require('../components/business/src/admin/scopes.ts');
+  const { readerWith } = require('../components/business/src/platformConfig/index.ts');
+  return hostingsOf(await readerWith(config, db));
+}
 
 /** The core ids the platform store lists, this core's included. */
 async function knownCoreIds ({ config, db }) {
