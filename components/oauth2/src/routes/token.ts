@@ -39,6 +39,7 @@ import { clientKeyOf } from '../clientMetadataId.ts';
 import { reportClientAuthRefusal } from '../clientMetadata.ts';
 import type { PerUserIssuerOf } from '../perUserIssuer.ts';
 import { requestIssuer } from '../perUserIssuer.ts';
+import type { AccountSuspendedCheck } from '../introspection.ts';
 
 export type TokenDeps = {
   config: { get (key: string): unknown };
@@ -84,6 +85,8 @@ export type TokenDeps = {
   isPlatformRoutedLabel?: (label: string) => boolean;
   /** The per-user issuer of a request on an account's host (`oauth:perUserIssuer`). */
   perUserIssuerOf?: PerUserIssuerOf;
+  /** A suspended account's sessions are not refreshed nor exchanged. */
+  isAccountSuspended?: AccountSuspendedCheck;
 };
 
 type TokenOutcome =
@@ -204,6 +207,7 @@ export function handleToken (deps: TokenDeps) {
             ...(deps.resolveAccess != null ? { resolveAccess: deps.resolveAccess } : {}),
             ...(deps.revokeAccessLocal != null ? { revokeAccessLocal: deps.revokeAccessLocal } : {}),
             ...(deps.resolveGrantSubject != null ? { resolveGrantSubject: deps.resolveGrantSubject } : {}),
+            ...(deps.isAccountSuspended != null ? { isAccountSuspended: deps.isAccountSuspended } : {}),
             resolveUsername: deps.resolveUsername,
           },
           { ...body, basic },
@@ -228,6 +232,7 @@ export function handleToken (deps: TokenDeps) {
             ...(deps.revokeChain != null ? { revokeChain: deps.revokeChain } : {}),
             ...(deps.retireSession != null ? { retireSession: deps.retireSession } : {}),
             ...(deps.revokeAccessLocal != null ? { revokeAccessLocal: deps.revokeAccessLocal } : {}),
+            ...(deps.isAccountSuspended != null ? { isAccountSuspended: deps.isAccountSuspended } : {}),
             resolveUsername: deps.resolveUsername,
           },
           { ...body, basic },
@@ -272,6 +277,7 @@ export function handleToken (deps: TokenDeps) {
             issueDerivedSession: deps.issueDerivedSession,
             ...(deps.coreUrlFor != null ? { coreUrlFor: deps.coreUrlFor } : {}),
             ...(deps.isPlatformRoutedLabel != null ? { isPlatformRoutedLabel: deps.isPlatformRoutedLabel } : {}),
+            ...(deps.isAccountSuspended != null ? { isAccountSuspended: deps.isAccountSuspended } : {}),
           },
           { ...body, basic }
         );

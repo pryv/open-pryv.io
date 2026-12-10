@@ -70,7 +70,9 @@ const TOKEN_FAILURE_IDS = new Set([
   'invalid-access-token',
   'unknown-resource',
   'forbidden',
-  'invalid-request-structure'
+  'invalid-request-structure',
+  // the account is suspended before its erasure: its tokens are unusable
+  'account-suspended'
 ]);
 
 /**

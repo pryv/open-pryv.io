@@ -143,6 +143,14 @@ class MethodContext {
   genericDispatch?: 'batch' | 'socket.io';
 
   /**
+   * Set when the account is suspended before its erasure and this call is one
+   * it still answers (`autoDeletion/suspensionGate.ts`): `holder`, `sign-in`
+   * or `peer-write`. Such a call is not use of the account (no `lastUsed`),
+   * and a peer write is held to its notices. Null otherwise.
+   */
+  allowedWhileSuspended?: 'holder' | 'sign-in' | 'peer-write' | null;
+
+  /**
    * Most items one result stream may drain into memory for this call, below
    * the API-wide ceiling. Set by callBatch to what remains of its total budget.
    */
@@ -283,6 +291,11 @@ class MethodContext {
       this.checkAudienceBinding();
       // Check if the session is valid.
       await this.checkSessionValid(storage);
+      // An account suspended before its erasure: locked for every access,
+      // on every transport. Once the credential is known valid (an unknown
+      // or expired token keeps its own answer), before the custom step and
+      // the session touch (a refused call neither runs nor extends them).
+      await this.checkAccountNotSuspended();
       // Perform the custom auth step.
       const customAuthStep = this.customAuthStepFn;
       if (customAuthStep != null) { await this.performCustomAuthStep(customAuthStep); }
@@ -645,6 +658,30 @@ class MethodContext {
     throw errors.invalidAccessToken(status === 'suspended'
       ? 'The application access is suspended.'
       : 'The application access is under review.', 403);
+  }
+
+  /**
+   * Refuse (`account-suspended`, 403) any call of an account suspended before
+   * its erasure (`autoDeletion/suspensionGate.ts`), except the few methods its
+   * holder needs to reactivate it, on their own HTTP route, and the notices
+   * and tear-downs other accounts send it. A call let through is marked
+   * (`allowedWhileSuspended`): it is not use of the account. The erasure
+   * date is given to the account's personal accesses only. A failed read of
+   * the state fails the call.
+   */
+  async checkAccountNotSuspended () {
+    this.allowedWhileSuspended = null;
+    const userId = this.user?.id;
+    if (userId == null) throw errors.unexpectedError(new Error('access expansion without an account'));
+    const { suspensionOf, suspendedCallKind } = require('./autoDeletion/suspensionGate.ts');
+    const suspension = await suspensionOf(userId);
+    if (suspension == null) return;
+    const kind = suspendedCallKind(this);
+    if (kind != null) {
+      this.allowedWhileSuspended = kind;
+      return;
+    }
+    throw errors.accountSuspended(this.access?.type === ACCESS_TYPE_PERSONAL ? suspension.eraseAt : undefined);
   }
 
   /**

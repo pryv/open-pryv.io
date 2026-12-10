@@ -2,6 +2,10 @@ p Hi #{USERNAME},
 if BY_OPERATOR
   p The support of your platform changed the auto-deletion of your account: #{OPERATOR_REASON}
   p The reminders you received before this change no longer apply.
+if REACTIVATED
+  p Your account was reactivated: it is no longer suspended and it will not be erased on the date you were told.
+  if DATE_CLEARED
+    p The deletion date you had chosen has passed, so it was removed. You can set a new one on your account page.
 if TRIGGER_DATE
   if ACTION_TRANSFER
     p Your account is now set to be transferred to #{BENEFICIARY} on #{DEADLINE}, in #{DAYS_LEFT} days.
@@ -24,6 +28,8 @@ if SCHEDULED
     else if FALLBACK_KEEP
       p If #{BENEFICIARY} does not accept it in time, your account stays as it is.
     p You will get reminders before that date.
+  else if SUSPENSION
+    p On that date your account will be suspended: it stops working until you sign in and reactivate it. Unless you do, it will be erased #{GRACE_DAYS} days later, around #{ERASE_DATE}, with all its data, and this cannot be undone. You will get reminders before that date.
   else
     p All the data of the account will then be erased, and this cannot be undone. You will get reminders before that date.
   if EXPORT_URL

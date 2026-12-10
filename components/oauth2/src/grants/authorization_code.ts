@@ -100,6 +100,8 @@ export type AuthCodeDeps = {
   resolveGrantSubject?: GrantSubjectResolver;
   /** The issuer the token request is served by (a per-user one); absent: the configured issuer. */
   requestIssuer?: string;
+  /** A code of an account suspended since its consent mints nothing. */
+  isAccountSuspended?: (userId: string) => Promise<boolean>;
 };
 
 /**
@@ -275,6 +277,12 @@ export async function handleAuthorizationCode (
     // issued for; a refusal consumes the code like the other bindings.
     const resourceRefusal = checkTokenResource(params.resource, row.audience);
     if (resourceRefusal != null) return resourceRefusal;
+    // An account suspended since the consent: nothing is minted (the code is
+    // spent and its access revoked below; a consent is made again once the
+    // account is reactivated).
+    if (deps.isAccountSuspended != null && await deps.isAccountSuspended(row.userId)) {
+      return { ok: false, status: 400, error: 'invalid_grant', description: 'the account is suspended' };
+    }
 
     // Confidential-client authentication (RFC 6749 §4.1.3): a client that
     // has a client_secret or a key set on file MUST authenticate with it.

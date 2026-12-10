@@ -25,7 +25,7 @@ import type { PlatformDB } from '../../../storages/interfaces/platformStorage/Pl
 import type { AuthCodeAccessResolver, AuthCodeAccessRevoker, UsernameResolver, GrantSubjectResolver } from './grants/authorization_code.ts';
 import type { OAuthExtension } from './extension.ts';
 import type { RevokeChain, RetireSession } from './grants/refresh_token.ts';
-import type { IntrospectAccess } from './introspection.ts';
+import type { IntrospectAccess, AccountSuspendedCheck } from './introspection.ts';
 import type { RevokeSession } from './revocation.ts';
 import type { ReadSubjectSession, IssueDerivedSession } from './grants/token_exchange.ts';
 import type { PlatformRoutedLabel } from './audienceAccount.ts';
@@ -188,6 +188,11 @@ export type Deps = {
   revokeSession?: RevokeSession;
   /** Re-read a session for /oauth2/introspect; the route mounts only with it. */
   introspectAccess?: IntrospectAccess;
+  /**
+   * Whether an account of this core is suspended before its erasure: its
+   * sessions are then not refreshed nor exchanged, and introspect as inactive.
+   */
+  isAccountSuspended?: AccountSuspendedCheck;
   /** Public URL of a core (wrong-core answer of /introspect and /revoke); null when it has no usable one. */
   coreUrlFor?: (coreId: string) => string | null | Promise<string | null>;
   /**
@@ -413,6 +418,7 @@ export function registerRoutes (app: { get?: Function; post?: Function; use?: Fu
       ...(deps.issueDerivedSession != null ? { issueDerivedSession: deps.issueDerivedSession } : {}),
       ...(deps.coreUrlFor != null ? { coreUrlFor: deps.coreUrlFor } : {}),
       ...(deps.isPlatformRoutedLabel != null ? { isPlatformRoutedLabel: deps.isPlatformRoutedLabel } : {}),
+      ...(deps.isAccountSuspended != null ? { isAccountSuspended: deps.isAccountSuspended } : {}),
       ...perUser,
     })));
 
@@ -422,6 +428,7 @@ export function registerRoutes (app: { get?: Function; post?: Function; use?: Fu
         config: deps.config,
         platform: deps.platform,
         introspectAccess: deps.introspectAccess!,
+        ...(deps.isAccountSuspended != null ? { isAccountSuspended: deps.isAccountSuspended } : {}),
         ...(deps.coreUrlFor != null ? { coreUrlFor: deps.coreUrlFor } : {}),
         ...perUser,
       })));

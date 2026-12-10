@@ -137,6 +137,9 @@ export type Schedule = { policy: Policy | null; evaluation: Evaluation };
 
 export function computeSchedule (config: AutoDeletionConfig, setting: Setting | null, facts: AccountFacts, prev: Bookkeeping | null, now: number): Schedule {
   const policy = effectivePolicy(setting, config, facts.presetApplies);
+  // Suspended: the schedule is the stored one (use of the account no longer
+  // moves it; only a reactivation, which recomputes it from scratch, does).
+  if (prev?.suspended != null) return { policy, evaluation: { bookkeeping: prev, reminder: null, due: false } };
   const evaluation = evaluate({
     policy,
     activity: facts.activity,
@@ -161,6 +164,8 @@ export function buildView (opts: {
   now: number;
   transfer?: TransferRecord | null;
   failedClaims?: FailedClaims | null;
+  /** The account's own username (the view is answered to its own sessions). */
+  username?: string;
 }): Record<string, unknown> {
   const { config, adConfig, setting, facts, prev, schedule, now } = opts;
   const { policy } = schedule;
@@ -175,6 +180,7 @@ export function buildView (opts: {
   const at = facts.activity.at;
   const max = at == null ? floor : (floor == null ? at : Math.max(floor, at));
   return {
+    ...(opts.username != null ? { username: opts.username } : {}),
     effective,
     setting,
     lastActivity: {
@@ -196,7 +202,11 @@ export function buildView (opts: {
     allowUserOptOut: adConfig.allowUserOptOut,
     actions: availableActions(config),
     transfer: transferView(opts.transfer ?? null, opts.failedClaims ?? null),
-    claimWindowDays: adConfig.transfer.claimWindowDays
+    claimWindowDays: adConfig.transfer.claimWindowDays,
+    // Suspended before its erasure: locked until `eraseAt` unless reactivated.
+    suspended: prev?.suspended != null,
+    suspendedAt: prev?.suspended?.at ?? null,
+    eraseAt: prev?.suspended?.eraseAt ?? null
   };
 }
 
@@ -204,7 +214,7 @@ function joinUrl (base: string, path: string): string {
   return base.endsWith('/') ? base + path : base + '/' + path;
 }
 
-function formatInstant (seconds: number, lang: string): string {
+export function formatInstant (seconds: number, lang: string): string {
   const locale = lang === 'fr' ? 'fr-FR' : 'en-GB';
   return new Date(seconds * 1000).toLocaleString(locale, {
     year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC', timeZoneName: 'short'
@@ -223,9 +233,20 @@ export function confirmationSubstitutions (config: ConfigLike, user: UserRef, sc
   const trigger = scheduled ? policy.mode : 'none';
   const accountApp = config.get('service:account');
   const accountAppUrl = typeof accountApp === 'string' ? accountApp : '';
+  // A deletion with a grace: the account is suspended at the deadline and
+  // erased `graceDays` later (the date shown is from the deadline: a pass
+  // suspends it at the deadline or shortly after).
+  const graceDays = autoDeletionConfig(config).suspension.graceDays;
+  const suspension = scheduled && policy.action === 'delete' && graceDays > 0;
   return {
     USERNAME: user.username,
     DEADLINE: deleteAt != null ? formatInstant(deleteAt, lang) : '',
+    SUSPENSION: suspension ? 'true' : '',
+    GRACE_DAYS: suspension ? String(graceDays) : '',
+    ERASE_DATE: suspension && deleteAt != null ? formatInstant(deleteAt + graceDays * DAY_SECONDS, lang) : '',
+    // A suspension lifted (`account.reactivate`, or a change of policy); `DATE_CLEARED`: the holder's past date removed.
+    REACTIVATED: '',
+    DATE_CLEARED: '',
     DAYS_LEFT: deleteAt != null ? String(Math.max(0, Math.ceil((deleteAt - now) / DAY_SECONDS))) : '',
     TRIGGER: trigger,
     SCHEDULED: scheduled ? 'true' : '',
@@ -247,6 +268,8 @@ export const AUTO_DELETION_MAILS = Object.freeze({
   scheduled: { flag: 'accountDeletionScheduled', templateKey: 'accountDeletionScheduledTemplate', template: 'account-deletion-scheduled' },
   reminder: { flag: 'accountDeletionReminder', templateKey: 'accountDeletionReminderTemplate', template: 'account-deletion-reminder' },
   blocked: { flag: 'accountDeletionBlocked', templateKey: 'accountDeletionBlockedTemplate', template: 'account-deletion-blocked' },
+  // The account suspended before its erasure, then the day before it.
+  suspended: { flag: 'accountSuspended', templateKey: 'accountSuspendedTemplate', template: 'account-suspended' },
   transferNamed: { flag: 'accountTransferNamed', templateKey: 'accountTransferNamedTemplate', template: 'account-transfer-named' },
   transferClaim: { flag: 'accountTransferClaim', templateKey: 'accountTransferClaimTemplate', template: 'account-transfer-claim' },
   transferStarted: { flag: 'accountTransferStarted', templateKey: 'accountTransferStartedTemplate', template: 'account-transfer-started' },
@@ -331,7 +354,8 @@ export async function reminderCopyAddresses (userId: string, primary: string | n
  * `reminderCopyAddresses`).
  */
 export async function sendReminderCopies (config: ConfigLike, user: UserRef, facts: AccountFacts,
-  substitutionsFor: (lang: string) => Record<string, string>, exclude: Array<string | null | undefined> = []): Promise<number> {
+  substitutionsFor: (lang: string) => Record<string, string>, exclude: Array<string | null | undefined> = [],
+  kind: 'reminder' | 'suspended' = 'reminder'): Promise<number> {
   let addresses: string[];
   try {
     addresses = await reminderCopyAddresses(user.id, facts.email, exclude);
@@ -347,7 +371,7 @@ export async function sendReminderCopies (config: ConfigLike, user: UserRef, fac
       logger.warn(`auto-deletion reminder copy for user "${user.username}" not sent: ${err instanceof Error ? err.message : String(err)}`);
       continue;
     }
-    const outcome = await sendAutoDeletionMail(config, 'reminder', user, facts, substitutionsFor, { email });
+    const outcome = await sendAutoDeletionMail(config, kind, user, facts, substitutionsFor, { email });
     if (outcome === 'sent') sent++;
     // Not reported to the sweep: the pass's mail-down state is the primary
     // mails' (the next account's primary finds a failed transport itself).

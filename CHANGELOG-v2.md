@@ -26,6 +26,243 @@
   that sent nothing before.
 - Tests `[CWSN1]` to `[CWSN4]`, `[HSNT1]`, `[CSAN1]`, `[HMAN1]`, `[HMAN2]`.
 
+### Auto-deletion: an account can be suspended before its erasure (opt-in)
+
+- New setting `account.autoDeletion.suspension.graceDays` (per core, 0 to 365, default `0`: no
+  change, accounts are erased at their deadline; in the files or the platform store, locked by the
+  `gitops` lockdown profile). Above 0, a due `delete` schedule (a date the holder
+  chose, an inactivity period, the operator's preset) suspends the account instead of erasing it,
+  after the same checks (activity read again, deletion guards, the last look); the account is erased
+  `graceDays` later unless reactivated. The erasure date is fixed at the suspension: a later change of
+  the setting does not move it. Transfers are never suspended (their claim window and fallback are
+  unchanged). A recommended value is 30; state it in the privacy notice, as data is kept that much
+  longer than the deadline announced.
+- A suspended account answers every call made with one of its accesses (personal, delegate, app,
+  shared, OAuth session, attachment read token) with the new error `account-suspended` (403), on every
+  transport (HTTP, batch, socket.io, series, event previews, in-process deliveries). `data.eraseAt`
+  (when the account is erased) is given to personal accesses only. An unknown token or an expired
+  session keeps its own answer. The lock reaches an HTTP call at once in the process that suspended
+  the account, in the others within one cache-bust message (at most `caching.accessMaxAgeSeconds`
+  when one is lost); live sockets are dropped at their next re-validation
+  (`oauth.clientRevokeCheckSeconds`), a series read within its cache lifetime.
+- Still answered by the holder: `auth.login` (and MFA, third-party sign-in), `auth.logout`,
+  `account.getAutoDeletion` and `account.reactivate` on their own HTTP routes (never in a batch nor
+  over socket.io), the public methods (password reset, email verification). Refused while suspended:
+  the personal-token MFA methods, the administrator / setup portal sign-in and the credential
+  hand-off of an app access request. None of the calls let through counts as use of the account
+  (no `lastUsed` written, a sign-in included), except a successful `account.reactivate`.
+- Still answered for other accounts (on this core or another), write-only, none of them answering
+  data of the account: a notice delivered by a CMC relationship access (`events.create` of a
+  `consent/revoke-cmc` or `consent/back-channel-cmc` into `:_cmc:inbox`; any other event refused), the
+  deletion by such an access of the access it holds (`accesses.delete`), and the delegation calls that end a relationship
+  or an invite (`controlled-side/release`, `undo-creation`, `detach-notify`, `refuse-response`,
+  `accept-complete`). `controlled-side/token`, `status` and `accept-response` stay refused. So a
+  counterparty's revocation, a member leaving a group or another account's deletion still tears its
+  relationships with a suspended account down. Webhooks are not gated (they carry change notices of
+  an account that does not change while locked).
+- OAuth: the sessions of a suspended account are not refreshed (`invalid_grant`, the refresh token is
+  kept: the chain goes on once the account is reactivated) nor exchanged (`invalid_grant`), and
+  introspect as `{ active: false }`; the consent pages refuse its sign-in, and an authorization code
+  issued before the suspension mints nothing (`invalid_grant`; consent again once reactivated).
+- The lock is in force while the feature is on and the grace above 0. Set back to 0, or with
+  `account.autoDeletion.enabled: false`, suspended accounts are unlocked (every access of them works
+  again, other parties' included); the sweep then lifts the suspension of an account used meanwhile
+  (its schedule restarts) and erases one left unused at its stored date. Before switching the feature
+  on again (or raising the grace), run a pass with `dryRun: true` and reset the accounts to keep
+  (`system.autoDeletion.reset`). More generally, any use of a suspended account after its suspension
+  (personal and delegate accesses, app accesses with `inactivity.countAppUse`) proves it was
+  unlocked and its holder active: the sweep lifts the suspension and never erases it. A use within
+  300 seconds of the suspension (or `platform.configPollSeconds`, when larger: the time the lock
+  takes to reach every process) does not count. Use is seen only with `accessTracking.isActive`:
+  without it nothing but a reactivation or a reset lifts a suspension, so on such a platform reset
+  the accounts to keep before unlocking them.
+- New method `account.reactivate` (`POST /{username}/account/auto-deletion/reactivate`, personal
+  token, no parameter, no password): lifts the suspension and answers the `getAutoDeletion` view. An
+  inactivity schedule restarts from now with its full reminders; a date the holder chose has passed,
+  so that setting is removed (`reactivated.dateCleared: true`; the platform's policy then applies
+  afresh). A delegate may reactivate an inactivity schedule, not a date the holder chose
+  (`auto-deletion-delegate-refused`). It answers after about half a second (more when an erasure
+  record exists): show it as pending. A successful reactivation is use of the account
+  (`lastUsed`). Refused with `invalid-operation` (`data.reason`:
+  `not-suspended`, or `erasure-in-progress` once the erasure started). Confirmed by mail
+  (`account-deletion-scheduled` with `REACTIVATED`, and `DATE_CLEARED`).
+- `account.getAutoDeletion` adds `username` (the account's own name), `suspended` (boolean),
+  `suspendedAt` and `eraseAt`; while suspended the schedule shown is the stored one. `service/info` `features.autoDeletion.suspensionGraceDays`
+  is present when the grace is above 0. `account.setAutoDeletion` is refused while suspended
+  (reactivate first). To download the data of a suspended account, reactivate it first.
+- New mail template `account-suspended` (en, fr; `services.email.accountSuspendedTemplate` names
+  another, its switch is `services.email.sendAccountSuspended`, on by default; both also in the
+  platform store): sent at the suspension and, for a grace of 2 days or more, once the day before the
+  erasure (`FINAL_NOTICE`), with `ERASE_DATE`, `DAYS_LEFT`, `GRACE_DAYS`; copied to the account's other
+  proved addresses. Best effort (off, the account is still suspended and erased on its date): a send
+  refused or failed is retried at the next passes and never moves the erasure date.
+  `account-deletion-scheduled` and `account-deletion-reminder` gain `SUSPENSION`, `GRACE_DAYS` and
+  `ERASE_DATE` (their bundled texts say "suspended on the deadline, erased later unless reactivated").
+  Platforms whose templates are in the platform store: run `bin/mail.js templates set` (or `seed` on
+  an empty store) to get the new and updated templates.
+- `maxDeletionsPerPass` also caps the suspensions a pass starts (same number, its own count). The
+  dry run logs the accounts it would suspend and does not erase a suspended account. A deletion guard
+  objecting at the deadline holds the account (not suspended); one objecting at the end of the grace
+  holds the erasure, the account stays suspended and the guard is asked again at every pass; its
+  on-hold mail (`account-deletion-blocked`, new variable `SUSPENDED`) says the account stays locked
+  until reactivated.
+- The operator lifts a suspension with `system.autoDeletion.reset` (its result gains
+  `was.suspended`), or by changing or removing the policy that set it (the sweep then restarts the
+  schedule and mails the holder). A preset stops applying to an account when the core can no longer
+  mail it: its suspension is lifted then too (as a pending schedule goes), and the confirmation mail
+  of that lift is logged as not sent.
+- Audit: `account.reactivate` is audited as any call; the sweep records
+  `account.autoDeletion.suspend` and `account.autoDeletion.reactivateByPolicy` (with `reason`:
+  `policy` or `use`) in the account's own trail; the erasure record gains `suspendedAt`.
+- Rollback warning: a version without this feature ignores the suspension and erases a suspended
+  account at its next pass. Before downgrading, set `account.autoDeletion.dryRun: true` or reset the
+  suspended accounts.
+### Account auto-deletion reset and erasure ledger: the account transfer parts
+
+With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:
+
+- A transfer claim window not claimed yet is cancelled as a use of the account would (inactivity
+  schedules; the transfer stays armed unless the setting is removed), the beneficiary is told. A
+  pending claim invite is withdrawn first (on this core; the claimant's core is told best effort, an
+  unreachable one does not block the call). If this core could not remove it (a storage error), the
+  call answers `503 api-unavailable`, nothing changed, and can be repeated. Once the claimant
+  controls the account the transfer is done: completed, answered `409 auto-deletion-transfer-claimed`,
+  and recorded in the account's own trail.
+- The answer gains `transferCancelled`; the trail row records the transfer status before the call.
+- The sweep also reads the transfer record again before a claim window opens, ends or is cancelled:
+  a claim made meanwhile stops that account's pass.
+- The erasure ledger takes the `trigger` value `transfer-fallback` (the fallback deletion at the end
+  of a claim window). Nothing is written for an account transfer (it erases no account).
+
+### Account transfer to a beneficiary
+
+- **Account transfer to a beneficiary (`account.setAutoDeletion` with `action: 'transfer'`).** Instead
+  of being deleted at its date or after its period without use, an account can be handed over to a
+  beneficiary, who then becomes its controller (account delegation). The setting takes `transfer: {
+  email, name?, dateOfBirth?, notifyBeneficiary: 'atSetup' | 'atTrigger', fallback: 'delete' |
+  'keep' }` with `mode: 'date'` or `'inactivity'`; `fallback: 'delete'` is offered only where the
+  holder may delete the account themselves. Setting or changing a transfer (beneficiary, fallback,
+  notice, name or date of birth) needs the account password, like arming a schedule; moving from
+  `transfer` to `delete` counts as bringing the deletion nearer. Name and date of birth are optional,
+  stored encrypted in their own account field (never answered by the API: the setting shows
+  `identityGiven: true`), kept for the same beneficiary, and erased with every version when the
+  beneficiary changes, the action changes, the transfer completes, lapses or is declined, and with
+  the account. `getAutoDeletion` adds `transfer` (the state of the current or last transfer:
+  `status` `named | open | claimed | completed | declined | cancelled | lapsed | fallback-delete`,
+  `email`, `openedAt`, `endsAt`, `claimedBy`, `failedClaims`, `ownerNotifiedAt`, `closedAt`,
+  `closedReason`) and
+  `claimWindowDays`. With `notifyBeneficiary: 'atSetup'` the beneficiary is mailed at once, with a
+  decline link. When the schedule is due the account is not erased: a claim window opens
+  (`account.autoDeletion.transfer.claimWindowDays`, default 90), the beneficiary is mailed a claim
+  link (again 30 and 60 days later, the same link) and the holder is told. Use of the account before
+  a claim cancels the transfer in `inactivity` mode (the clock restarts), up to the moment the
+  fallback would apply; the holder can change or cancel it in the account app at any time (a new
+  date or period not yet due closes an open window). At the window end without a claim the holder's
+  `fallback` applies: `keep` lapses the transfer and leaves the setting at `never` (or the
+  platform's preset, with its full schedule, where opting out is not allowed); `delete` erases the
+  account as a direct deletion would (deletion guards, self-deletion, `maxDeletionsPerPass`).
+  `transfer` appears in `actions` and `features.autoDeletion.actions` where account delegation is
+  on, mail can be sent with the claim mail switched on (`atSetup` also needs the beneficiary-named
+  mail), and `service.account` is set (the claim and decline pages are pages of the
+  account app). The feature is now advertised when `transfer` alone is offered.
+- **New public methods `account.transferClaim` (`POST /{username}/account/auto-deletion/transfer-claim`,
+  `{ appId, token, claimant }`) and `account.transferDecline` (`POST
+  /{username}/account/auto-deletion/transfer-decline`, `{ appId, token }`).** The token of the mailed
+  link is the credential (trusted apps only, never inside a batch call). A claim binds the transfer to
+  the first account that claims it (`claimant`, on any core of the platform), sends that account a
+  delegation invite on the holder's behalf and answers `{ transfer: { status: 'invited', username }
+  }`; the claimant accepts it with `delegations.acceptAttach` on its own core, and the next claim
+  (or the sweep) completes the transfer: `{ status: 'completed' }`, the holder's setting cleared, the
+  identity erased, both parties mailed. A repeat by the same account answers the same; an invite that
+  lapsed inside the window is issued again; a claimant that already controls the account completes it
+  at once. Refusals: `auto-deletion-transfer-invalid-link` (unknown, replaced or closed: one answer),
+  `auto-deletion-transfer-expired` (window ended), `auto-deletion-transfer-claimed` (another account
+  claimed it). A valid link always proceeds; wrong ones are counted for the holder
+  (`transfer.failedClaims`) and refuse nothing else. Failed links also count on the caller's
+  address budget of failed secrets (`auth.passwordAttempts.perIp`, `too-many-attempts`). A decline
+  before the deadline turns the setting into the holder's fallback (`delete` on the same schedule, or
+  `never`); during the window, a claim made meanwhile included (its invite is withdrawn), it applies
+  the fallback at once (`keep`) or at the next pass (`delete`). A claimant who refuses the delegation
+  invite declines the same way; a decline after the claimant accepted is refused
+  (`auto-deletion-transfer-claimed`) and the transfer completes. A use of the account by its holder
+  (inactivity) also cancels a claim not accepted yet. The setting rejects an invalid transfer with `auto-deletion-transfer-invalid`
+  (`data.param`).
+- **Six new mails:** `account-transfer-named`, `-claim`, `-started`, `-cancelled`, `-lapsed`,
+  `-completed` (en, fr), switches `services.email.sendAccountTransfer{Named,Claim,Started,
+  Cancelled,Lapsed,Completed}` and template keys `accountTransfer…Template` (variables in
+  `default-config.yml`). The confirmation and reminder mails say "transferred to" for a transfer
+  (new variables `ACTION_TRANSFER`, `BENEFICIARY`, `FALLBACK_DELETE`, `FALLBACK_KEEP`, ...).
+  **Existing platforms:** the seeder fills an empty template store only: add the six templates (and
+  the updated `account-deletion-scheduled` and `account-deletion-reminder`) with `bin/mail.js
+  templates set`.
+- **With the held-address rule of 2.0.0-rc.72** (no notice to an address another account holds): the
+  owner of a transfer whose stored address another account holds is not marked told of its start (it
+  is tried again at each pass); mails to a transfer beneficiary are unchanged.
+- **A transfer that ended cannot be completed by accepting its old invite.** The owner's core
+  accepts a delegation invite sent for a transfer only while that transfer is still claimed by the
+  invited account, checked before the control access is created and again once the relationship is
+  active; otherwise the accept is refused (`410`) and the invite withdrawn: it leaves the owner's
+  delegate list, and the claimant's core drops it from the claimant's list. This covers a transfer
+  cancelled (the owner using the account again or changing the setting, an administrator's reset),
+  declined or lapsed while the claimant's invite could not be withdrawn. An accept interrupted
+  before it completed is checked the same way when it is repeated. Ordinary delegation invites are
+  not affected.
+- **Delegation invites sent for an account transfer** are outside both pending-invite limits
+  (`delegation.maxPendingInvitesReceived`, `delegation.maxPendingInvitesSent`) and are not counted against them.
+  One not answered within its 30 days stays listed for its owner by `listDelegates` and is not deleted with the
+  expired invites on the owner's account: the transfer withdraws it itself.
+- **Mail templates of the account transfer** (see "Mail templates that carry a one-time secret" in 2.0.0-rc.100):
+  the account transfer mails carry a one-time secret too. The types named by
+  `services.email.accountTransferNamedTemplate` and `accountTransferClaimTemplate`, and their default names, can be
+  written or removed only by an administrator holding `config:security`, with a recent second factor.
+- **BREAKING for a custom template of the account transfer notices to the holder** (`started`, `cancelled`,
+  `lapsed`, `completed`): `CLAIM_LINK` and `DECLINE_LINK` are now always empty there (they are the
+  beneficiary's, and are given to the `claim` and `named` mails only). The shipped templates never printed them.
+- **The claim window in the platform store:** `account.autoDeletion.transfer.claimWindowDays` is a key of
+  `/system/admin/platform-config` (read at use, a whole number of days from 1), owner only (`config:security`
+  with a recent second factor) as every `account.autoDeletion.*` key, and is listed by the `gitops` lockdown
+  profile. Nothing changes until a value is written: the files' value (default 90) applies.
+- **The account transfer mails in the platform store:** the six `services.email.sendAccountTransfer…` switches and
+  the six `accountTransfer…Template` names are keys of `/system/admin/platform-config` as the other mail keys (see
+  "Platform configuration: mail, certificates, OAuth, messaging, delegation, shared secrets, setup" in
+  2.0.0-rc.103), and are listed by the `gitops` lockdown profile.
+- **Auto-deletion reminder copies** (2.0.0-rc.104): the beneficiary of a transfer gets no copy of a reminder (told at
+  the trigger).
+
+## 2.0.0-rc.104 - 2026-12-10
+
+### Operator notices for this release
+
+Each point is detailed in its section below (or in CHANGELOG-v2-back).
+
+- **Behaviour change, `events.get` over several stores:** a call reading several stores (local and `:_audit:`
+  streams, or the default query of an app access holding permissions in another store) answers one list sorted by
+  time, with `skip` and `limit` applied to that list; before, each store applied them on its own. Clients that read
+  several stores in one call check the points of that section (`limit` is the size of the whole answer).
+- **Sign-in policy in the platform store:** write these keys only once every core runs this release (an earlier
+  core ignores them). A value of these keys in a core's own files (or environment) is that core's minimum from this
+  release: a laxer platform value is not applied there; the files report lists such lines as `floor`. A core using
+  the `gitops` lockdown profile copies this release's profile again (it lists the 25 keys); on a rollback, put the
+  earlier release's profile back.
+- **Administrator sessions:** removing an account's second factor (`mfa.deactivate`, `mfa.recover`, the
+  operator's reset) now ends its administrator sessions on every core. A session opened before the upgrade counts
+  as opened without a second factor: sign in again with it before writing `admin.session.requireMfa` or
+  `services.mfa.active`.
+- **New configuration key `oauth.clientSecretCacheSeconds`** (per core, default `300`, `0` turns the cache
+  off, at most `3600`; the boot refuses another value).
+- **New operator command `node bin/admin.js accesses revoke`:** deletes one access of an account of the core,
+  recorded in the account's audit trail and the platform trail; `--unused-since` needs `accessTracking.isActive`.
+- **Restore:** a backup taken before the rollback or the undo of a delegated account creation no longer
+  restores that account unasked: `bin/backup.js --restore` refuses it as erased after the backup, as any erased
+  account, and `--restore-erased` restores it.
+- **`bin/check-config.js`:** `config/default-config.yml` given as an argument is left out with a note; pass
+  only your own files. A placeholder problem names the layer that sets the value.
+- **Custom datastores:** `events.getStreamed` must return its events sorted by `time` in the requested direction
+  (a call over several stores merges them by time); a store implementing `get` only is now read by `events.get`.
+- **Cross-account messaging notifications:** unscoped socket.io listeners and unscoped webhooks may receive more
+  `eventsChanged` than before (writes the core makes itself now notify).
+- No migration and no dependency change: pull the new image, or check out the tag on a native install.
+
 ### Platform configuration: sign-in policy, with each core's own minimum
 
 Not BREAKING: nothing changes on a core until a value of these keys is written to the platform store.
@@ -169,8 +406,7 @@ Not BREAKING: nothing changes on a core until a value of these keys is written t
 - A reminder before an auto-deletion now also goes to each of the account's other addresses whose
   ownership was proved (a mailed link or code, or the operator), one copy per address, so the
   warning reaches the holder wherever they still read mail. A pending address, one only asserted
-  (`registration`, `legacy`), one another account holds and the beneficiary of a transfer (told at
-  the trigger, as before) get nothing.
+  (`registration`, `legacy`) and one another account holds get nothing.
 - The primary address still carries the notice: a copy goes out only once the primary's reminder
   did, so a reminder retried at a later pass is not copied twice; a copy not sent is logged and not
   retried. The confirmation and the blocked mail still go to the primary address only.
@@ -261,116 +497,6 @@ Not BREAKING: nothing changes on a core until a value of these keys is written t
   key is stricter, names the cores that keep their own stricter value, asks every core before a change, edits the
   trusted apps one entry per row (this portal's own entry kept), and "Account policy set in the files" shows what
   stays in each core's files. Contract 1, unchanged.
-
-### Account auto-deletion reset and erasure ledger: the account transfer parts
-
-With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:
-
-- A transfer claim window not claimed yet is cancelled as a use of the account would (inactivity
-  schedules; the transfer stays armed unless the setting is removed), the beneficiary is told. A
-  pending claim invite is withdrawn first (on this core; the claimant's core is told best effort, an
-  unreachable one does not block the call). If this core could not remove it (a storage error), the
-  call answers `503 api-unavailable`, nothing changed, and can be repeated. Once the claimant
-  controls the account the transfer is done: completed, answered `409 auto-deletion-transfer-claimed`,
-  and recorded in the account's own trail.
-- The answer gains `transferCancelled`; the trail row records the transfer status before the call.
-- The sweep also reads the transfer record again before a claim window opens, ends or is cancelled:
-  a claim made meanwhile stops that account's pass.
-- The erasure ledger takes the `trigger` value `transfer-fallback` (the fallback deletion at the end
-  of a claim window). Nothing is written for an account transfer (it erases no account).
-
-### Account transfer to a beneficiary
-
-- **Account transfer to a beneficiary (`account.setAutoDeletion` with `action: 'transfer'`).** Instead
-  of being deleted at its date or after its period without use, an account can be handed over to a
-  beneficiary, who then becomes its controller (account delegation). The setting takes `transfer: {
-  email, name?, dateOfBirth?, notifyBeneficiary: 'atSetup' | 'atTrigger', fallback: 'delete' |
-  'keep' }` with `mode: 'date'` or `'inactivity'`; `fallback: 'delete'` is offered only where the
-  holder may delete the account themselves. Setting or changing a transfer (beneficiary, fallback,
-  notice, name or date of birth) needs the account password, like arming a schedule; moving from
-  `transfer` to `delete` counts as bringing the deletion nearer. Name and date of birth are optional,
-  stored encrypted in their own account field (never answered by the API: the setting shows
-  `identityGiven: true`), kept for the same beneficiary, and erased with every version when the
-  beneficiary changes, the action changes, the transfer completes, lapses or is declined, and with
-  the account. `getAutoDeletion` adds `transfer` (the state of the current or last transfer:
-  `status` `named | open | claimed | completed | declined | cancelled | lapsed | fallback-delete`,
-  `email`, `openedAt`, `endsAt`, `claimedBy`, `failedClaims`, `ownerNotifiedAt`, `closedAt`,
-  `closedReason`) and
-  `claimWindowDays`. With `notifyBeneficiary: 'atSetup'` the beneficiary is mailed at once, with a
-  decline link. When the schedule is due the account is not erased: a claim window opens
-  (`account.autoDeletion.transfer.claimWindowDays`, default 90), the beneficiary is mailed a claim
-  link (again 30 and 60 days later, the same link) and the holder is told. Use of the account before
-  a claim cancels the transfer in `inactivity` mode (the clock restarts), up to the moment the
-  fallback would apply; the holder can change or cancel it in the account app at any time (a new
-  date or period not yet due closes an open window). At the window end without a claim the holder's
-  `fallback` applies: `keep` lapses the transfer and leaves the setting at `never` (or the
-  platform's preset, with its full schedule, where opting out is not allowed); `delete` erases the
-  account as a direct deletion would (deletion guards, self-deletion, `maxDeletionsPerPass`).
-  `transfer` appears in `actions` and `features.autoDeletion.actions` where account delegation is
-  on, mail can be sent with the claim mail switched on (`atSetup` also needs the beneficiary-named
-  mail), and `service.account` is set (the claim and decline pages are pages of the
-  account app). The feature is now advertised when `transfer` alone is offered.
-- **New public methods `account.transferClaim` (`POST /{username}/account/auto-deletion/transfer-claim`,
-  `{ appId, token, claimant }`) and `account.transferDecline` (`POST
-  /{username}/account/auto-deletion/transfer-decline`, `{ appId, token }`).** The token of the mailed
-  link is the credential (trusted apps only, never inside a batch call). A claim binds the transfer to
-  the first account that claims it (`claimant`, on any core of the platform), sends that account a
-  delegation invite on the holder's behalf and answers `{ transfer: { status: 'invited', username }
-  }`; the claimant accepts it with `delegations.acceptAttach` on its own core, and the next claim
-  (or the sweep) completes the transfer: `{ status: 'completed' }`, the holder's setting cleared, the
-  identity erased, both parties mailed. A repeat by the same account answers the same; an invite that
-  lapsed inside the window is issued again; a claimant that already controls the account completes it
-  at once. Refusals: `auto-deletion-transfer-invalid-link` (unknown, replaced or closed: one answer),
-  `auto-deletion-transfer-expired` (window ended), `auto-deletion-transfer-claimed` (another account
-  claimed it). A valid link always proceeds; wrong ones are counted for the holder
-  (`transfer.failedClaims`) and refuse nothing else. Failed links also count on the caller's
-  address budget of failed secrets (`auth.passwordAttempts.perIp`, `too-many-attempts`). A decline
-  before the deadline turns the setting into the holder's fallback (`delete` on the same schedule, or
-  `never`); during the window, a claim made meanwhile included (its invite is withdrawn), it applies
-  the fallback at once (`keep`) or at the next pass (`delete`). A claimant who refuses the delegation
-  invite declines the same way; a decline after the claimant accepted is refused
-  (`auto-deletion-transfer-claimed`) and the transfer completes. A use of the account by its holder
-  (inactivity) also cancels a claim not accepted yet. The setting rejects an invalid transfer with `auto-deletion-transfer-invalid`
-  (`data.param`).
-- **Six new mails:** `account-transfer-named`, `-claim`, `-started`, `-cancelled`, `-lapsed`,
-  `-completed` (en, fr), switches `services.email.sendAccountTransfer{Named,Claim,Started,
-  Cancelled,Lapsed,Completed}` and template keys `accountTransfer…Template` (variables in
-  `default-config.yml`). The confirmation and reminder mails say "transferred to" for a transfer
-  (new variables `ACTION_TRANSFER`, `BENEFICIARY`, `FALLBACK_DELETE`, `FALLBACK_KEEP`, ...).
-  **Existing platforms:** the seeder fills an empty template store only: add the six templates (and
-  the updated `account-deletion-scheduled` and `account-deletion-reminder`) with `bin/mail.js
-  templates set`.
-- **With the held-address rule of 2.0.0-rc.72** (no notice to an address another account holds): the
-  owner of a transfer whose stored address another account holds is not marked told of its start (it
-  is tried again at each pass); mails to a transfer beneficiary are unchanged.
-- **A transfer that ended cannot be completed by accepting its old invite.** The owner's core
-  accepts a delegation invite sent for a transfer only while that transfer is still claimed by the
-  invited account, checked before the control access is created and again once the relationship is
-  active; otherwise the accept is refused (`410`) and the invite withdrawn: it leaves the owner's
-  delegate list, and the claimant's core drops it from the claimant's list. This covers a transfer
-  cancelled (the owner using the account again or changing the setting, an administrator's reset),
-  declined or lapsed while the claimant's invite could not be withdrawn. An accept interrupted
-  before it completed is checked the same way when it is repeated. Ordinary delegation invites are
-  not affected.
-- **Delegation invites sent for an account transfer** are outside both pending-invite limits
-  (`delegation.maxPendingInvitesReceived`, `delegation.maxPendingInvitesSent`) and are not counted against them.
-  One not answered within its 30 days stays listed for its owner by `listDelegates` and is not deleted with the
-  expired invites on the owner's account: the transfer withdraws it itself.
-- **Mail templates of the account transfer** (see "Mail templates that carry a one-time secret" in 2.0.0-rc.100):
-  the account transfer mails carry a one-time secret too. The types named by
-  `services.email.accountTransferNamedTemplate` and `accountTransferClaimTemplate`, and their default names, can be
-  written or removed only by an administrator holding `config:security`, with a recent second factor.
-- **BREAKING for a custom template of the account transfer notices to the holder** (`started`, `cancelled`,
-  `lapsed`, `completed`): `CLAIM_LINK` and `DECLINE_LINK` are now always empty there (they are the
-  beneficiary's, and are given to the `claim` and `named` mails only). The shipped templates never printed them.
-- **The claim window in the platform store:** `account.autoDeletion.transfer.claimWindowDays` is a key of
-  `/system/admin/platform-config` (read at use, a whole number of days from 1), owner only (`config:security`
-  with a recent second factor) as every `account.autoDeletion.*` key, and is listed by the `gitops` lockdown
-  profile. Nothing changes until a value is written: the files' value (default 90) applies.
-- **The account transfer mails in the platform store:** the six `services.email.sendAccountTransfer…` switches and
-  the six `accountTransfer…Template` names are keys of `/system/admin/platform-config` as the other mail keys (see
-  "Platform configuration: mail, certificates, OAuth, messaging, delegation, shared secrets, setup" in
-  2.0.0-rc.103), and are listed by the `gitops` lockdown profile.
 
 ### Fixes
 

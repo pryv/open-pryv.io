@@ -161,6 +161,7 @@ export const MAIL_KINDS = {
   accountDeletionScheduled: 'auto-deletion confirmation',
   accountDeletionReminder: 'auto-deletion reminder',
   accountDeletionBlocked: 'auto-deletion on-hold',
+  accountSuspended: 'auto-deletion suspension',
   accountTransferNamed: 'transfer beneficiary named',
   accountTransferClaim: 'transfer claim link',
   accountTransferStarted: 'transfer started',

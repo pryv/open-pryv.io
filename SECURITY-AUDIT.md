@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 40 (2026-12-09), covering releases 2.0.0-rc.40 to 2.0.0-rc.103.
+**Report revision:** 41 (2026-12-10), covering releases 2.0.0-rc.40 to 2.0.0-rc.104.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -77,7 +77,8 @@ added the six fixed in 2.0.0-rc.100, and a check of the documentation of the acc
 consent, OAuth2, platform and other components against the code, with the reviews of its fixes,
 made in December 2026, added the four fixed in 2.0.0-rc.102, and a check of the documentation of the
 command-line tools against the code, with the review of its fixes, made in December 2026, added the
-two fixed in 2.0.0-rc.103; they were
+two fixed in 2.0.0-rc.103, and a review of how an administrator session records a second factor, made in
+December 2026 alongside the work on the sign-in policy settings, added the one fixed in 2.0.0-rc.104; they were
 fixed under the same rules (tests that fail without the fix, independent
 review before merge).
 
@@ -89,7 +90,7 @@ tests on both storage engines and an independent review before every merge.
 observations triaged at the end (section 4.2). Every finding has a released fix, and every fix is
 deployed on the platforms the maintainers operate.
 
-The review and its follow-ups recorded 103 findings, each rated and described individually in
+The review and its follow-ups recorded 104 findings, each rated and described individually in
 section 4 and counted below; the further lower-severity fixes listed under each release, and the
 items reported through the public issue tracker or privately, are described but not counted:
 
@@ -98,8 +99,8 @@ items reported through the public issue tracker or privately, are described but 
 | Critical | 6 | 0 | 0 |
 | High | 30 | 0 | 0 |
 | Medium | 53 | 0 | 0 |
-| Low | 14 | 0 | 0 |
-| **Total** | **103** | **0** | **0** |
+| Low | 15 | 0 | 0 |
+| **Total** | **104** | **0** | **0** |
 
 Six of the fixed findings have a second, longer-term step planned for a later major version
 (section 5); the second step of a seventh, the 2.0.0-rc.51 backup finding, shipped in
@@ -178,6 +179,7 @@ its applicability is stated with it.
 | 2.0.0-rc.101 | 2026-12-08 | no counted finding; lower-severity fixes (an accept retried by the consent retry loop could open a second relationship on a single-use invite link; a socket.io subscription to access changes was told of the account's other accesses once its scopes were resolved again; multi-core answers and redirects could point back to the core itself or to an empty address; a registration in forced external-id mode could create an unlinked account); new administration surface, reviewed before release (the data policy settings in the platform store, owner-only); the operator tool for legacy collector records reaches every field of a record and the copies that accesses hold in their client data; operator action: platforms that ran the legacy collector rewrite of 2.0.0-rc.100 run it again, then take a new full backup and restart the workers; with the `gitops` lockdown profile, copy it again; pull the new image, or check out the tag and run `npm install` on a native install (dependency update: `pg` 8.22.0) | yes (2026-12-08) |
 | 2.0.0-rc.102 | 2026-12-09 | 1 High (delegation records could be forged through `events.update`), 3 Medium (relationship accesses could write consent decisions, and an invite's app scope could be chosen by its writer or its accepter; OAuth2 `client_credentials` access tokens could not be revoked; child accesses of an access holding forced streams could read outside those streams); lower-severity fixes (consent steps run again by the retry loop checked against their writer; a DPoP-bound refresh token presented without its key no longer spent; invitation rows replicated to every core without the plain username in hashed mode; more credential forms masked in logs; a cancelled delegation request no longer leaves the delegate's token); hardening: forwarding headers from a trusted proxy read from their last entry; operator action: list the delegation records written before this release with the query of its notes and review them with the account owners; run `bin/access-scope-audit.js` on each core and recreate or update the children it lists; in hashed mode, once every core runs this release, run `bin/platform-pii-migrate.js up` once; behind a chain of proxies that append to `X-Forwarded-Host` / `X-Forwarded-Proto`, have the edge proxy overwrite them (see that release below); pull the new image, or check out the tag on a native install (no dependency change) | yes (2026-12-09) |
 | 2.0.0-rc.103 | 2026-12-09 | 1 Medium (`bin/observability.js set-header` copied a core's local telemetry headers into the cluster-wide store), 1 Low (the install wizard printed the secrets it generated in a scripted run); lower-severity fixes (a `--user` given without its value no longer runs a command-line tool on every account; the pepper rotation re-keys every platform row of an account; an upload landing during an account erasure leaves no file; a restore checks every account before writing; a run of an encrypted backup decrypted alone stays bound to its run; exact case-sensitive platform store prefix scans; an empty voting rqlite core no longer bootstraps a cluster of its own); new administration surface reviewed before release (mail, Let's Encrypt, OAuth, cross-account messaging, delegation, shared secrets and setup settings in the platform store, owner-only where they decide where secrets go or who is trusted); operator action: on each core whose files set telemetry headers, run `bin/observability.js show` and clear and rotate a flagged header not meant to be shared; rotate the secrets of an installation set up by a scripted wizard run whose log is kept; one PostgreSQL migration at the first start (with `migrations.autoRunOnStart: false`, run `node bin/migrate.js up` before starting this release); pull the new image, or check out the tag on a native install (no dependency change) | yes (2026-12-09) |
+| 2.0.0-rc.104 | 2026-12-10 | 1 Low (a password-only sign-in could inherit the second factor of an earlier sign-in); lower-severity fixes and hardening (the OAuth2 token exchange decides on the leader's record of a resource server that was ever revoked and checks a secret not yet replicated against it, and successful client-secret checks are remembered per worker for a bounded time; the erasure of an account created by a delegate and rolled back or undone is recorded in the erasure ledger, so a restore no longer brings it back unasked; removing an account's second factor ends its administrator sessions; a configuration placeholder is reported with its value only); new administration surface reviewed before release (the sign-in policy in the platform store, a core's own value a minimum; an operator command that revokes one access); operator action: none for the finding; write the sign-in policy keys only once every core runs this release, and copy the `gitops` lockdown profile of this release again where it is used; pull the new image, or check out the tag on a native install (no migration, no dependency change) | yes (2026-12-10) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -4307,6 +4309,63 @@ platform store).
   turn it on). The mail transport and its credentials, `letsEncrypt.atRestKey`, the OAuth issuer, signing and state
   keys, and `delegation.active` are never store keys. The Let's Encrypt CA account is kept per ACME directory.
 
+### Fixed in 2.0.0-rc.104 (deployed)
+
+2.0.0-rc.104 fixes one counted finding (Low). It was found by the review of how an administrator session records a
+second factor, made in December 2026 alongside the work on the sign-in policy settings. The release also ships
+lower-severity fixes and hardening, part of them following a performance report on the OAuth2 token exchange made
+through the public issue tracker, and new administration surface reviewed before release (the sign-in policy held in
+the platform store; an operator command that revokes one access).
+
+#### A password-only sign-in could inherit the second factor of an earlier sign-in
+
+- **Severity:** Low (counted). Strength of the administrators' sign-in; precondition: the password of an account
+  holding an administrator role, a sign-in of that account with its second factor less than
+  `admin.session.ttlMinutes` earlier from the same app, and the account's second factor removed in between (or
+  `services.mfa.allowLoginWhenMethodInactive` set).
+- **What could happen:** the server records which sign-in passed a second factor against the token it released. A
+  later sign-in of the same app gets the same token back while its session lives. When that later sign-in was made
+  with the password only, an administrator session opened from the token still met `admin.session.requireMfa`,
+  until the record of the earlier sign-in expired. Acts that need a recent second factor stayed limited to
+  `admin.session.stepUpMinutes` after the earlier sign-in.
+- **Affected:** 2.0.0-rc.91 to 2.0.0-rc.103, on platforms where administrators need a second factor (the default).
+- **What changed:** from this release a second factor counts only for the sign-in that passed it: a later sign-in
+  without one voids the record, every completed sign-in is recorded on the access, and removing an account's second
+  factor (`mfa.deactivate`, `mfa.recover`, an operator reset) drops the record, marks the account's open
+  administrator sessions as opened without a second factor and ends them.
+- **Operator action:** none. In the platform trail, an `admin.session.created` record of an account shortly after
+  that account's second factor was removed is worth a look.
+
+#### Lower-severity fixes and hardening in this release (not counted)
+
+- **OAuth2 token exchange:** the client records and the subject token's index are read from the answering core's own
+  copy of the platform data, as for introspection (same freshness bound and residual). Both revocation records are
+  still read at the leader before a derived session is issued, and a resource server that was ever revoked is
+  decided on its record as the leader holds it, so a revoke of either client stops the exchange without waiting for
+  replication (introspection keeps its documented lag). A secret that does not verify against the local record is
+  checked against the leader's record when that record holds other credentials (a rotation not yet replicated).
+  Client-secret checks: a successful `client_secret_basic` / `client_secret_post` check is remembered per worker for
+  `oauth.clientSecretCacheSeconds` (default 300 s, 0 = off), keyed by an HMAC under a per-process random key of the
+  client id, the stored secret hash and the presented secret; the cache does not delay a rotation, a revoke or a
+  suspension: they apply as soon as the answering core reads the changed record. A wrong secret is always checked by
+  bcrypt and never remembered, and no secret is kept. The residuals are in section 5.
+- **Erasure ledger:** the erasure of an account created by a delegate and rolled back in the same request, or undone
+  by the delegate, is recorded in the erasure ledger (trigger `creation-undone`); nothing was written for it, so a
+  restore from a backup taken before that erasure brought the account back unasked. A restore now refuses it as
+  erased after the backup unless `--restore-erased` is given.
+- **Configuration checks:** a placeholder left in the configuration is reported with the value and the layer that
+  sets it only; the report carried the whole block holding it, whose other keys can be credentials set elsewhere.
+- **Sign-in policy in the platform store** (new administration surface, reviewed before release): the password
+  rules, the failed-password limits, the session and password-reset lifetimes, `auth.trustedApps`, the administrator
+  session settings and the second-factor policy can be held in the platform store, owner-only (`config:security`)
+  with a recent second factor. A value laxer than the one a core's operator set in that core's own configuration is
+  not applied there. A stored value cannot make a failed-attempt limiter laxer than the default the release ships,
+  turn the second factor off, expire passwords within 30 days, or trust every origin; values that would lock the
+  calling administrator out are refused.
+- **Operator command `bin/admin.js accesses revoke`** (new operator surface): deletes one access of an account as
+  `accesses.delete` does, records it in the account's audit trail and in the platform trail, and refuses personal
+  sessions, platform accesses of the managed store, account-delegation accesses and consent relationship accesses.
+
 ---
 
 ## 5. Known residual risks and planned work
@@ -4355,6 +4414,16 @@ on a per-peer stream created before that release, the first identity that relate
 **Platform trail retention.** Anyone with shell access to a core can shorten the retention in its files or remove
 trail records, `bin/admin.js audit prune` included; each removal made by the server or by that command is recorded
 in the trail first. Keep an export outside the core where the trail must be kept.
+
+**OAuth2 token exchange on a core that is not the leader.** Since 2.0.0-rc.104 the exchange reads the client
+records from the answering core's copy of the platform data. A change of a resource server's role or allowed
+audiences, or of the subject client's role, reaches such a core after the replication delay (at most
+`storages.engines.rqlite.localReadFreshnessMs`), and does not end a session already derived: it lasts until its
+expiry, at most the resource server's access-token lifetime. To cut a resource server off at once, revoke or
+suspend it (a suspension ends a derived session at its next request). Successful client-secret checks are
+remembered in each worker's memory: a heap dump of a worker allows offline guessing at HMAC speed instead of
+bcrypt speed against the remembered entries; client secrets are 256-bit values minted by the server, and
+`oauth.clientSecretCacheSeconds: 0` turns the cache off.
 
 **Telemetry headers copied before 2.0.0-rc.103.** Headers that `bin/observability.js set-header` of an earlier
 release copied from a core's configuration files into the platform store stay there until an operator removes
@@ -4484,3 +4553,4 @@ This report is updated with every release that carries a security fix:
 | 38 | 2026-12-08 | 2.0.0-rc.40 to 2.0.0-rc.101 | Adds 2.0.0-rc.101: no counted finding, counts unchanged (97); lower-severity fixes (an accept retried by the consent retry loop could open a second relationship on a single-use invite link; notification scopes of access changes; multi-core addresses that pointed back to the core itself; forced external-id registration); the data policy settings in the platform store reviewed before release with no counted finding; the legacy collector tool reaches every field of a record and the copies held by accesses; the 2.0.0-rc.78 single-use link item and the 2.0.0-rc.100 operator tool item updated; sections 3.2, 3.3 and 5 updated. Deployed on the maintainers' platforms (2026-12-08). |
 | 39 | 2026-12-09 | 2.0.0-rc.40 to 2.0.0-rc.102 | Adds 2.0.0-rc.102: four counted findings (High: delegation records could be forged through `events.update`; Medium: relationship accesses could write consent decisions, and an invite's app scope could be chosen by its writer or its accepter; OAuth2 `client_credentials` access tokens could not be revoked; child accesses of an access holding forced streams could read outside those streams), counts 101 (30 High, 52 Medium); lower-severity fixes and hardening (consent re-runs, delegation cancels, OAuth2 refresh and client authentication, forwarding headers, invitation rows in hashed mode, log masking); section 5 adds the delegation records written before the release and updates the child access item. Deployed on the maintainers' platforms (2026-12-09). |
 | 40 | 2026-12-09 | 2.0.0-rc.40 to 2.0.0-rc.103 | Adds 2.0.0-rc.103: two counted findings (Medium: `bin/observability.js set-header` copied a core's local telemetry headers into the cluster-wide store; Low: the install wizard printed the secrets it generated in a scripted run), counts 103 (53 Medium, 14 Low); lower-severity fixes and hardening (command-line tools, account erasure uploads, restore, encrypted backups, platform store scans, rqlite joins, the platform configuration services); section 5 adds the telemetry headers copied before the release. Deployed on the maintainers' platforms (2026-12-09). |
+| 41 | 2026-12-10 | 2.0.0-rc.40 to 2.0.0-rc.104 | Adds 2.0.0-rc.104: one counted finding (Low: a password-only sign-in could inherit the second factor of an earlier sign-in), counts 104 (15 Low); lower-severity fixes and hardening (OAuth2 token exchange and client-secret checks, erasure ledger records of undone account creations, administrator sessions ended with the second factor, configuration placeholder reports, the sign-in policy in the platform store, the access revocation command); section 5 adds the OAuth2 token exchange on a core that is not the leader. Deployed on the maintainers' platforms (2026-12-10). |

@@ -1,0 +1,21 @@
+p Hi #{USERNAME},
+if FINAL_NOTICE
+  p This is the last notice: your account is suspended and will be erased on #{ERASE_DATE}, in less than a day, unless you reactivate it before.
+else
+  if TRIGGER_INACTIVITY
+    if POLICY_OPERATOR
+      p Under the policy of this platform, accounts are deleted after #{INACTIVITY_DAYS} days without use. Your account was not used in time: it is now suspended.
+    else
+      p Your account was set to be deleted after #{INACTIVITY_DAYS} days without use. It was not used in time: it is now suspended.
+  else
+    p Your account was set to be deleted on #{DEADLINE}. That date has come: your account is now suspended.
+  p A suspended account no longer works: its apps and shared accesses are refused. Unless you reactivate it, it will be erased on #{ERASE_DATE}, in #{DAYS_LEFT} days, with all its data, and this cannot be undone.
+if ACCOUNT_APP_URL
+  p
+    | To keep your account, sign in to your account page and reactivate it:
+    |
+    a(href=ACCOUNT_APP_URL target="_blank" rel="noopener") #{ACCOUNT_APP_URL}
+else
+  p To keep your account, sign in to your account page and reactivate it.
+p To keep a copy of your data, reactivate the account first, then download it from your account page.
+p If you want the account to be erased, you have nothing to do.

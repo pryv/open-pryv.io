@@ -56,6 +56,8 @@ function localFirstFetch (api: Api, storageLayer: unknown, networkFetch: Network
     let authenticated = false;
     try {
       await context.init();
+      // The call it is: what a suspended account still answers depends on it.
+      context.methodId = 'events.create';
       await context.retrieveExpandedAccess(storageLayer as Parameters<MethodContext['retrieveExpandedAccess']>[0]);
       authenticated = true;
       let params: unknown;

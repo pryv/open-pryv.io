@@ -116,7 +116,16 @@ export type Bookkeeping = {
   reminders: { deadlineDay: number | null; sent: Array<{ leadDays: number; at: number; skipped?: boolean }> };
   /** `notifiedAt`: the holder was mailed about this block (once); `guard`: the deletion guard that refused. */
   blocked?: { reason: string; at: number; notifiedAt?: number; guard?: string };
+  /**
+   * The account is suspended (locked) since `at`, erased at `eraseAt` (fixed
+   * at the suspension: a later change of the grace never moves it) unless
+   * reactivated. `notifiedAt`: the suspension mail went out; `finalNoticeAt`:
+   * the notice of the day before the erasure went out.
+   */
+  suspended?: Suspension;
 };
+
+export type Suspension = { at: number; eraseAt: number; notifiedAt?: number; finalNoticeAt?: number };
 
 export type Identity = { name?: string; dateOfBirth?: string };
 
@@ -202,6 +211,20 @@ function stableJson (value: unknown): string {
   return JSON.stringify(value, (key, v) => (v != null && typeof v === 'object' && !Array.isArray(v))
     ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, (v as Record<string, unknown>)[k]]))
     : v);
+}
+
+/**
+ * A store key-value of a restored account, with a suspension before erasure
+ * dropped from its schedule row: a restored account is not locked by the
+ * state it had when it was saved; the sweep judges its schedule again (and
+ * suspends it again, with a fresh grace, when it is due).
+ */
+export function withoutSuspension<T extends { storeId?: unknown; store_id?: unknown; key?: unknown; value?: unknown }> (entry: T): T {
+  const storeId = entry.storeId ?? entry.store_id;
+  const value = entry.value as Bookkeeping | null | undefined;
+  if (storeId !== BOOKKEEPING_STORE_ID || entry.key !== BOOKKEEPING_KEY || value?.suspended == null) return entry;
+  const { suspended: _suspended, ...rest } = value;
+  return { ...entry, value: rest };
 }
 
 /** The account an identity envelope is bound to (authenticated with it): it does not decrypt as another account's. */

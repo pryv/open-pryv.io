@@ -903,10 +903,12 @@ function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite'
 #     # external ids.
 #     sendExternalIdReleased: true
 #     # Account auto-deletion: confirmation of a schedule, reminders before
-#     # the deletion, notice of a deletion that could not be done.
+#     # the deletion, notice of a deletion that could not be done, notice of
+#     # a suspension before the erasure (and its final notice).
 #     sendAccountDeletionScheduled: true
 #     sendAccountDeletionReminder: true
 #     sendAccountDeletionBlocked: true
+#     sendAccountSuspended: true
 #     # Account transfer to a beneficiary: the named and claim mails are how
 #     # a transfer reaches its beneficiary, keep them on where transfers are
 #     # offered.
@@ -1434,6 +1436,11 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #     transfer:
 # #       claimWindowDays: 90
 # #       identitySecretsKey: null
+# #     # Days a due account stays suspended (locked, its holder can
+# #     # reactivate it) before its erasure; 0 = erased at the deadline. 30 is
+# #     # a sensible value: say it in the privacy notice.
+# #     suspension:
+# #       graceDays: 0
 
 # # accountErasure.ledger: a durable record of each erased account (keyed
 # # hashes of its id and name, when, why, which core), kept retentionDays

@@ -300,6 +300,87 @@ describe('[OIR] OAuth sessions: introspection, revocation, chain end, retirement
     assert.equal(r.body.scope, t.body.scope);
   });
 
+  it('[ASUO1] an account suspended before its erasure: no consent, no refresh (the chain kept), its session introspects as inactive', async () => {
+    const { createAutoDeletionState } = await import('business/src/autoDeletion/state.ts');
+    const cache = (await import('cache')).default;
+    const state = createAutoDeletionState(storages.userAccountStorage);
+    const who = await newUser();
+    const t = await consentAndToken(who);
+    const now = Math.floor(Date.now() / 1000);
+    await withInjectedConfig({ account: { autoDeletion: { suspension: { graceDays: 30 } } } }, async () => {
+      await state.saveBookkeeping(who.userId, null, {
+        appliedPolicy: { source: 'user', mode: 'inactivity', inactivityDays: 100 },
+        policyAppliedAt: now - 200 * 86400,
+        lastActivity: { personal: null, app: null, delegate: null, max: null, by: null },
+        deadline: now,
+        deleteAt: now,
+        reminders: { deadlineDay: null, sent: [] },
+        suspended: { at: now, eraseAt: now + 30 * 86400, notifiedAt: now }
+      });
+      cache.unsetUserData(who.userId);
+      const r = await refresh(t.refresh_token);
+      assert.equal(r.status, 400, JSON.stringify(r.body));
+      assert.equal(r.body.error, 'invalid_grant');
+      assert.ok(await storage.getRefresh(platformDB, coreId(), t.refresh_token) != null, 'the refresh token is not consumed');
+      assert.deepEqual((await introspect(t.access_token)).body, { active: false });
+      // The consent page signs in with the account's own token: refused.
+      const { challenge } = pkce();
+      const authorize = await coreRequest.get('/oauth2/authorize').query({
+        client_id: appId,
+        redirect_uri: REDIRECT_URI,
+        response_type: 'code',
+        state: 'csrf-' + cuid(),
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        scope: 'read/a',
+        aud: AUD,
+      });
+      const state2 = new URL(authorize.headers.location).searchParams.get('state');
+      const offer = await coreRequest.post('/oauth2/authorize/offer').send({ state: state2, username: who.username, userToken: who.token });
+      assert.equal(offer.status, 200, JSON.stringify(offer.body));
+      const granted = offer.body.offer.permissions.map(({ currentlyGranted: _c, currentLevel: _l, ...p }) => p);
+      const accept = await coreRequest.post('/oauth2/authorize/accept')
+        .send({ state: state2, username: who.username, userToken: who.token, grantedPermissions: granted, shownDigest: offer.body.shownDigest });
+      assert.notEqual(accept.status, 200, JSON.stringify(accept.body));
+      assert.ok(accept.body.redirectTo == null, 'no code issued');
+      // Reactivated: the same chain goes on.
+      await state.saveBookkeeping(who.userId, await state.getBookkeeping(who.userId), null);
+      cache.unsetUserData(who.userId);
+      assert.equal((await refresh(t.refresh_token)).status, 200);
+    });
+  });
+
+  it('[ASUO2] an authorization code issued before the suspension mints nothing once the account is suspended', async () => {
+    const { createAutoDeletionState } = await import('business/src/autoDeletion/state.ts');
+    const cache = (await import('cache')).default;
+    const state = createAutoDeletionState(storages.userAccountStorage);
+    const who = await newUser();
+    const flow = await consent(who, 'read/a');
+    const now = Math.floor(Date.now() / 1000);
+    await withInjectedConfig({ account: { autoDeletion: { suspension: { graceDays: 30 } } } }, async () => {
+      await state.saveBookkeeping(who.userId, null, {
+        appliedPolicy: { source: 'user', mode: 'inactivity', inactivityDays: 100 },
+        policyAppliedAt: now - 200 * 86400,
+        lastActivity: { personal: null, app: null, delegate: null, max: null, by: null },
+        deadline: now,
+        deleteAt: now,
+        reminders: { deadlineDay: null, sent: [] },
+        suspended: { at: now, eraseAt: now + 30 * 86400, notifiedAt: now }
+      });
+      cache.unsetUserData(who.userId);
+      try {
+        const t = await exchange(flow);
+        assert.equal(t.status, 400, JSON.stringify(t.body));
+        assert.equal(t.body.error, 'invalid_grant');
+        assert.equal(t.body.access_token, undefined);
+      } finally {
+        await state.saveBookkeeping(who.userId, await state.getBookkeeping(who.userId), null);
+        cache.unsetUserData(who.userId);
+      }
+    });
+    assert.deepEqual((await sessions(who)).map((s) => s.id), [], 'the access pre-minted at the consent is revoked');
+  });
+
   it('[OIR5] deleting a session ends its refresh chain (the grant stays); a session indexed without its refresh token deletes without error', async () => {
     const who = await newUser();
     const t = await consentAndToken(who);

@@ -106,7 +106,8 @@ const KEYS = {
   'account.autoDeletion.reminders.minNoticeDays': [L, OWNER],
   'account.autoDeletion.sweepIntervalMs': [R, OWNER],
   'account.autoDeletion.maxDeletionsPerPass': [L, OWNER],
-  'account.autoDeletion.transfer.claimWindowDays': [L, OWNER]
+  'account.autoDeletion.transfer.claimWindowDays': [L, OWNER],
+  'account.autoDeletion.suspension.graceDays': [L, OWNER]
 };
 const FAMILIES = /^(versioning|integrity|uploads|webhooks|accessTracking|user-account|updates|audit|managedStorage|account|accountErasure|storages\.contentIndexes)\.|^auth\.usernameChangeLimit$/;
 
@@ -151,6 +152,8 @@ describe('[PCD] data policy in the platform store', function () {
     assert.ok(ok('account.autoDeletion.reminders.leadDays', [60, 30, 7, 1]));
     for (const bad of [[], [0], ['7'], Array.from({ length: 21 }, (_, i) => 100 - i)]) assert.ok(!ok('account.autoDeletion.reminders.leadDays', bad), JSON.stringify(bad));
     assert.ok(!ok('account.autoDeletion.sweepIntervalMs', 59999), 'the sweep runs at most once a minute');
+    for (const good of [0, 30, 365]) assert.ok(ok('account.autoDeletion.suspension.graceDays', good), String(good));
+    for (const bad of [-1, 366, 1.5, '30']) assert.ok(!ok('account.autoDeletion.suspension.graceDays', bad), String(bad));
     assert.ok(!ok('account.maxEmails', 21), 'the hard ceiling of emails');
   });
 

@@ -36,6 +36,20 @@ describe('[ACCF] account.autoDeletion config', function () {
     assert.deepEqual(describeAutoDeletionConfig(block, OK_ENV), { problems: [], warnings: [] });
   });
 
+  it('[ASUC1] suspension.graceDays: 0 by default, 0..365 accepted, anything else a problem and the default', function () {
+    assert.equal(AUTO_DELETION_DEFAULTS.suspension.graceDays, 0);
+    assert.equal(normalizeAutoDeletionConfig({}).suspension.graceDays, 0);
+    for (const ok of [0, 1, 30, 365]) {
+      assert.equal(normalizeAutoDeletionConfig({ suspension: { graceDays: ok } }).suspension.graceDays, ok);
+      assert.deepEqual(describeAutoDeletionConfig({ suspension: { graceDays: ok } }, OK_ENV).problems, [], String(ok));
+    }
+    for (const bad of [-1, 366, 1.5, '30', null]) {
+      assert.equal(normalizeAutoDeletionConfig({ suspension: { graceDays: bad } }).suspension.graceDays, 0, String(bad));
+      assert.deepEqual(paths(describeAutoDeletionConfig({ suspension: { graceDays: bad } }, OK_ENV)), ['account.autoDeletion.suspension.graceDays'], String(bad));
+    }
+    assert.deepEqual(paths(describeAutoDeletionConfig({ suspension: 30 }, OK_ENV)), ['account.autoDeletion.suspension']);
+  });
+
   it('[ACCF2] normalize fills defaults and replaces invalid values without throwing', function () {
     assert.deepEqual(normalizeAutoDeletionConfig(undefined), AUTO_DELETION_DEFAULTS);
     assert.deepEqual(normalizeAutoDeletionConfig('junk'), AUTO_DELETION_DEFAULTS);

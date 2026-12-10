@@ -31,7 +31,15 @@ export type AutoDeletionConfig = {
   sweepIntervalMs: number;
   maxDeletionsPerPass: number;
   transfer: { claimWindowDays: number; identitySecretsKey: string | null };
+  /**
+   * Days an account stays suspended (locked, its holder can reactivate it)
+   * between its deadline and its erasure. 0: erased at the deadline.
+   */
+  suspension: { graceDays: number };
 };
+
+/** Longest grace between the suspension of an account and its erasure. */
+export const MAX_GRACE_DAYS = 365;
 
 export const AUTO_DELETION_DEFAULTS: AutoDeletionConfig = Object.freeze({
   enabled: true,
@@ -43,7 +51,8 @@ export const AUTO_DELETION_DEFAULTS: AutoDeletionConfig = Object.freeze({
   reminders: { leadDays: [60, 30, 7, 1], minNoticeDays: 7 },
   sweepIntervalMs: 6 * 60 * 60 * 1000,
   maxDeletionsPerPass: 20,
-  transfer: { claimWindowDays: 90, identitySecretsKey: null }
+  transfer: { claimWindowDays: 90, identitySecretsKey: null },
+  suspension: { graceDays: 0 }
 }) as AutoDeletionConfig;
 
 /** Below this, a sweep interval is a typo (milliseconds read as seconds). */
@@ -53,6 +62,7 @@ const IDENTITY_KEY_BYTES = 32;
 const obj = (v: unknown): Raw => (v != null && typeof v === 'object' && !Array.isArray(v)) ? v as Raw : {};
 const isPosInt = (v: unknown): v is number => Number.isInteger(v) && (v as number) > 0;
 const isNonNegInt = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0;
+const isGraceDays = (v: unknown): v is number => isNonNegInt(v) && v <= MAX_GRACE_DAYS;
 
 function pick<T> (value: unknown, valid: (v: unknown) => boolean, fallback: T): T {
   return value !== undefined && valid(value) ? value as T : fallback;
@@ -74,6 +84,7 @@ export function normalizeAutoDeletionConfig (rawBlock: unknown): AutoDeletionCon
   const date = obj(raw.date);
   const reminders = obj(raw.reminders);
   const transfer = obj(raw.transfer);
+  const suspension = obj(raw.suspension);
   return {
     enabled: pick(raw.enabled, (v) => typeof v === 'boolean', d.enabled),
     dryRun: pick(raw.dryRun, (v) => typeof v === 'boolean', d.dryRun),
@@ -95,7 +106,8 @@ export function normalizeAutoDeletionConfig (rawBlock: unknown): AutoDeletionCon
     transfer: {
       claimWindowDays: pick(transfer.claimWindowDays, isPosInt, d.transfer.claimWindowDays),
       identitySecretsKey: pick(transfer.identitySecretsKey, isIdentityKey, d.transfer.identitySecretsKey)
-    }
+    },
+    suspension: { graceDays: pick(suspension.graceDays, isGraceDays, d.suspension.graceDays) }
   };
 }
 
@@ -133,6 +145,7 @@ export function describeAutoDeletionConfig (rawBlock: unknown, env: AutoDeletion
   const date = obj(raw.date);
   const reminders = obj(raw.reminders);
   const transfer = obj(raw.transfer);
+  const suspension = obj(raw.suspension);
   const bad = (path: string[], message: string) => problems.push({ message, path: [...base, ...path] });
   const has = (o: Raw, k: string) => o[k] !== undefined;
 
@@ -158,6 +171,11 @@ export function describeAutoDeletionConfig (rawBlock: unknown, env: AutoDeletion
   if (has(transfer, 'claimWindowDays') && !isPosInt(transfer.claimWindowDays)) bad(['transfer', 'claimWindowDays'], 'must be a positive number of days.');
   if (has(transfer, 'identitySecretsKey') && !isIdentityKey(transfer.identitySecretsKey)) {
     bad(['transfer', 'identitySecretsKey'], `must be null or ${IDENTITY_KEY_BYTES} bytes in base64.`);
+  }
+  if (raw.suspension != null && (typeof raw.suspension !== 'object' || Array.isArray(raw.suspension))) {
+    bad(['suspension'], 'must be a map of settings.');
+  } else if (has(suspension, 'graceDays') && !isGraceDays(suspension.graceDays)) {
+    bad(['suspension', 'graceDays'], `must be a whole number of days from 0 (erased at the deadline) to ${MAX_GRACE_DAYS}.`);
   }
   if (problems.length > 0) return { problems, warnings };
 

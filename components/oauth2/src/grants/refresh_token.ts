@@ -175,6 +175,8 @@ export type RefreshTokenDeps = {
   revokeAccessLocal?: AuthCodeAccessRevoker;
   /** The issuer the token request is served by (a per-user one); absent: the configured issuer. */
   requestIssuer?: string;
+  /** A suspended account's chain is not refreshed (and kept: it works again once the account is reactivated). */
+  isAccountSuspended?: (userId: string) => Promise<boolean>;
 };
 
 export type RefreshGrantParams = {
@@ -298,6 +300,11 @@ export async function handleRefreshToken (
   const peek = await storage.getRefresh(deps.platform, coreId, params.refresh_token);
   if (peek != null && peek.clientId !== params.client_id) {
     return { ok: false, status: 400, error: 'invalid_grant', description: 'client_id mismatch' };
+  }
+  // A suspended account: nothing is minted, and the token is not consumed
+  // (the chain works again once the account is reactivated).
+  if (peek != null && deps.isAccountSuspended != null && await deps.isAccountSuspended(peek.userId)) {
+    return { ok: false, status: 400, error: 'invalid_grant', description: 'the account is suspended' };
   }
   // RFC 8707 § 2.2: a resource named here must be the one the chain was
   // granted for (one per chain: there is nothing to narrow to). Refused on

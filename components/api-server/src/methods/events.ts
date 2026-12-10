@@ -15,6 +15,7 @@ import type { NotifiedEvent } from './helpers/eventChangeNotifications.ts';
 import { eventTypesSources } from 'business/src/platformConfig/index.ts';
 import type { EventTypesSource } from 'business/src/platformConfig/index.ts';
 import { clientFor as clusterKvClientFor } from 'messages/src/cluster_kv.ts';
+import { peerWriteRefusal } from 'business/src/autoDeletion/suspensionGate.ts';
 
 import type { MethodNext } from './_types.ts';
 import type { MethodContext as BaseMethodContext, UploadedFile } from 'business/src/MethodContext.ts';
@@ -804,6 +805,11 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   api.register(
     'events.create',
     commonFns.getParamsValidation(methodsSchema.create.params),
+    // A suspended account takes a peer's notices only (see suspensionGate.ts).
+    function suspendedPeerWriteGuard (context: MethodContext, params: Record<string, unknown>, _result: unknown, next: MethodNext) {
+      if (context.allowedWhileSuspended === 'peer-write' && peerWriteRefusal(params)) return next(errors.accountSuspended());
+      next();
+    },
     checkEventSizesForCreate,
     canonicalizeEventStreamIds,
     sharedSecretsCreateGuard,

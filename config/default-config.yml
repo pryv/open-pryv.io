@@ -602,6 +602,11 @@ services:
     # user-account.delete no longer allows. The sweep tries again at every
     # pass, silently.
     sendAccountDeletionBlocked: true
+    # Notice that an account is suspended before its erasure
+    # (account.autoDeletion.suspension.graceDays above 0), and its final
+    # notice the day before the erasure. Best effort: off, the account is
+    # still suspended and erased on its date (it had its reminders).
+    sendAccountSuspended: true
     # Account transfer to a beneficiary (account.autoDeletion with action
     # transfer). Off, a transfer cannot reach its beneficiary: keep the
     # named and claim mails on wherever transfers are offered.
@@ -691,6 +696,11 @@ services:
     # BLOCKED_SELF_DELETION ('true' or '').
     accountDeletionReminderTemplate: account-deletion-reminder
     accountDeletionBlockedTemplate: account-deletion-blocked
+    # Sent when an account is suspended before its erasure (see
+    # account.autoDeletion.suspension and sendAccountSuspended), and once the
+    # day before the erasure (FINAL_NOTICE 'true'). Gets the variables of the
+    # reminder, ERASE_DATE, DAYS_LEFT (to the erasure) and GRACE_DAYS.
+    accountSuspendedTemplate: account-suspended
     # With a transfer (ACTION_TRANSFER 'true'), these three also get
     # BENEFICIARY (the name the holder gave, else the address),
     # BENEFICIARY_EMAIL, BENEFICIARY_NAME, the flags FALLBACK_DELETE,
@@ -930,7 +940,13 @@ account:
   autoDeletion:
     # false hides the feature; nothing is scheduled or deleted by it. The
     # sweep then only completes account erasures left unfinished (a failed
-    # step, a crash), whatever started them.
+    # step, a crash), whatever started them. Suspended accounts (see
+    # suspension) are unlocked meanwhile. Before setting it back to true, run
+    # a pass with dryRun: true and reset (system.autoDeletion.reset) the
+    # accounts to keep: a suspended account used meanwhile has its suspension
+    # lifted, one left unused is erased at its stored date. Use is seen only
+    # with accessTracking.isActive: without it nothing but a reactivation or a
+    # reset lifts a suspension, so reset the accounts to keep first.
     enabled: true
     # true: the sweep logs the reminders it would send and the accounts it
     # would delete, and does neither. Use it to see the numbers before
@@ -986,6 +1002,24 @@ account:
       # bytes; YAML only, like other secrets). null = derived from
       # auth.adminAccessKey.
       identitySecretsKey: null
+    suspension:
+      # Days an account stays suspended between its deadline and its erasure
+      # (0 to 365). A suspended account answers every API call with
+      # `account-suspended` (403), on every transport, except reading its
+      # schedule, `account.reactivate` and signing out, which its holder (or,
+      # for an inactivity schedule, a delegate) calls after signing in, and
+      # the notices and tear-downs other accounts send it. The holder is
+      # mailed at the suspension and the day before the erasure. Not for
+      # transfers. 0 (default) = erased at the deadline; 30 is a sensible
+      # value. State it in the privacy notice: data is kept that much longer
+      # than the deadline announced. Set back to 0, accounts already
+      # suspended are unlocked (every access of them works again, other
+      # parties' included): one used meanwhile has its suspension lifted, one
+      # left unused is erased at its stored date. Use is seen only with
+      # accessTracking.isActive (without it, reset the accounts to keep
+      # first), and only once the lock had time to reach every process:
+      # 300 seconds, or platform.configPollSeconds when larger.
+      graceDays: 0
 
 # === PLATFORM-WIDE policy: set the same values on every core ===
 accountErasure:

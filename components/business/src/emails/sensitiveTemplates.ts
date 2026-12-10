@@ -29,6 +29,7 @@ const OTHER_TEMPLATES: Readonly<Record<string, string>> = Object.freeze({
   accountDeletionScheduledTemplate: 'account-deletion-scheduled',
   accountDeletionReminderTemplate: 'account-deletion-reminder',
   accountDeletionBlockedTemplate: 'account-deletion-blocked',
+  accountSuspendedTemplate: 'account-suspended',
   accountTransferStartedTemplate: 'account-transfer-started',
   accountTransferCancelledTemplate: 'account-transfer-cancelled',
   accountTransferLapsedTemplate: 'account-transfer-lapsed',

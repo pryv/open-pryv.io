@@ -50,6 +50,7 @@ admin:
         - account.autoDeletion.maxDeletionsPerPass
         - account.autoDeletion.reminders.leadDays
         - account.autoDeletion.reminders.minNoticeDays
+        - account.autoDeletion.suspension.graceDays
         - account.autoDeletion.sweepIntervalMs
         - account.autoDeletion.transfer.claimWindowDays
         - account.autoDeletion.userOverride
@@ -171,6 +172,7 @@ admin:
         - services.email.accountDeletionBlockedTemplate
         - services.email.accountDeletionReminderTemplate
         - services.email.accountDeletionScheduledTemplate
+        - services.email.accountSuspendedTemplate
         - services.email.accountTransferCancelledTemplate
         - services.email.accountTransferClaimTemplate
         - services.email.accountTransferCompletedTemplate
@@ -189,6 +191,7 @@ admin:
         - services.email.sendAccountDeletionBlocked
         - services.email.sendAccountDeletionReminder
         - services.email.sendAccountDeletionScheduled
+        - services.email.sendAccountSuspended
         - services.email.sendAccountTransferCancelled
         - services.email.sendAccountTransferClaim
         - services.email.sendAccountTransferCompleted

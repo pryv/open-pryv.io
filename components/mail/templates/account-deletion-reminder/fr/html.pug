@@ -17,7 +17,10 @@ else
       p Votre compte est réglé pour être supprimé après #{INACTIVITY_DAYS} jours sans utilisation. Il n'a pas été utilisé depuis un moment : s'il n'est pas utilisé d'ici là, il sera supprimé le #{DEADLINE}, dans #{DAYS_LEFT} jours.
   else
     p Votre compte sera supprimé le #{DEADLINE}, dans #{DAYS_LEFT} jours.
-  p Toutes les données du compte seront alors effacées, et cela ne peut pas être annulé.
+  if SUSPENSION
+    p À cette date, votre compte sera suspendu : il ne fonctionnera plus jusqu'à ce que vous vous connectiez pour le réactiver. Sans cela, il sera effacé #{GRACE_DAYS} jours plus tard, vers le #{ERASE_DATE}, avec toutes ses données, et cela ne pourra pas être annulé.
+  else
+    p Toutes les données du compte seront alors effacées, et cela ne peut pas être annulé.
 if EXPORT_URL
   p
     | Pour garder une copie de vos données, téléchargez-les avant cette date :
