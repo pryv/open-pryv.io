@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Scoped notifications: stream deletions and updates that take an event out of a scope
+
+- `streams.delete` (the final deletion of a trashed stream) now tells the account's scoped listeners
+  (socket.io `subscribe` + `notificationsChanged`, webhooks with `scopes`) of the events it changes,
+  as an events write does: those it moves to the parent stream (`mergeEventsWithParent=true`), those
+  it detaches from the deleted streams (kept on their other streams) and those it deletes. Until now
+  only the coarse `eventsChanged` was sent, so a scope covering the parent or the deleted stream was
+  never told.
+  - A scope on the parent is told of each moved event; a scope on another stream an event keeps is
+    told of it; a scope that can still see the deleted stream (`state: 'all'` or `'trashed'`) is told
+    of each deleted event and, once, that events left it alive (moved or detached).
+  - Above 100 events in one call, the remaining ones are announced by ONE notification to every scope
+    covering one of the affected streams (the deleted ones, and the streams the remaining events
+    hold), whatever the scope's `types`, `content` or `clientData` conditions. It carries no event,
+    as every notification: a key means "re-read this scope" (`events.get` with `modifiedSince` and
+    `includeDeletions`), never one key per event. A scope bound to an access that reads none of these
+    streams is not told.
+- `events.update`: a scope the updated event leaves (other streams, type, content or clientData) is now
+  told of the update, as well as a scope it enters or still matches. Until now only the scopes
+  matching the event after the update were told.
+- `streams.delete` without merge now lowers the account's `storageUsed.attachedFiles` by the files of
+  the events it deletes, as `events.delete` does (the figure is recomputed by the storage-size job
+  anyway), and a deleted HF series event now has its series points dropped (a moved or detached one
+  has its cached HF metadata refreshed), as through `events.delete` / `events.update`.
+
 ### Scoped notifications: more events the core writes itself reach scoped subscribers and webhooks
 
 - These writes, made outside the events API methods, now notify the account's scoped listeners

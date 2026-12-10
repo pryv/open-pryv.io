@@ -59,19 +59,58 @@ type Subscriber = {
   admit?: (payload: ScopedSignal) => Promise<boolean>;
 };
 
-/** Structured payload carried on `pubsub.scopedNotifications`. */
+type SignalledEvent = { id?: string; streamIds: string[]; type?: string; content?: unknown; clientData?: unknown };
+
+/**
+ * Structured payload carried on `pubsub.scopedNotifications`.
+ * Events kind:
+ *   - `previous`: the event as it was before an update; a scope matching
+ *     either version is told (an update can take an event out of a scope);
+ *   - `bulk`: many events of `event.streamIds` changed (a stream deletion past
+ *     its per-event signals). Matched at stream level only, see `coversStream`.
+ */
 type ScopedSignal = {
   kind: ScopeKind;
   changeType?: string;
-  event?: { id?: string; streamIds: string[]; type?: string; content?: unknown; clientData?: unknown };
+  bulk?: boolean;
+  event?: SignalledEvent;
+  previous?: SignalledEvent;
   stream?: { id: string; parentId?: string | null };
   access?: { id: string; type?: string; streamIds?: string[] };
 };
 
+/** The stream ids an events signal names: the event's, and its previous ones. */
+function signalledStreamIds (payload: ScopedSignal): string[] {
+  return [...(payload.event?.streamIds ?? []), ...(payload.previous?.streamIds ?? [])];
+}
+
 /** Whether a change signal concerns the managed store (an event or a stream of it). */
 function touchesManagedStore (payload: ScopedSignal): boolean {
-  if (payload.kind === 'events') return (payload.event?.streamIds ?? []).some((s) => isManagedStream(s));
+  if (payload.kind === 'events') return signalledStreamIds(payload).some((s) => isManagedStream(s));
   if (payload.kind === 'streams') return isManagedStream(payload.stream?.id) || isManagedStream(payload.stream?.parentId);
+  return false;
+}
+
+/**
+ * The `bulk` rule: an events scope is told when one of `streamIds` is in an
+ * `any` condition of its prepared stream query, whatever its types, content
+ * or clientData conditions and its `not` conditions. A prepared query lists
+ * only streams its access may read (forced streams included, `*` expanded),
+ * so the scope is woken for streams it could query; it may be woken for an
+ * event it could not have read (one also in a stream it may not read). It
+ * learns no id, stream nor content, which is no more than the coarse
+ * `eventsChanged` every access of the account can already listen to.
+ * A query without stream conditions covers every stream.
+ */
+function coversStream (streamIds: string[], query: EventMatchQuery): boolean {
+  const groups = query.streams;
+  if (groups == null || groups.length === 0) return true;
+  const ids = new Set(streamIds);
+  for (const group of groups) {
+    for (const condition of Array.isArray(group) ? group : [group]) {
+      if (condition.any?.some((id) => ids.has(id))) return true;
+    }
+  }
   return false;
 }
 
@@ -84,7 +123,7 @@ function touchesManagedStore (payload: ScopedSignal): boolean {
 async function accessAdmitsManagedSignal (access: ManagedSignalAccess | null | undefined, payload: ScopedSignal): Promise<boolean> {
   if (access == null) return false;
   if (payload.kind === 'events') {
-    for (const streamId of payload.event?.streamIds ?? []) {
+    for (const streamId of signalledStreamIds(payload)) {
       const inStoreId = managedInStoreId(streamId);
       if (inStoreId == null) continue;
       if (await access.canGetEventsOnStream(inStoreId, MANAGED_STORE_ID)) return true;
@@ -173,7 +212,10 @@ class NotificationEngine {
   private scopeMatches (scope: Scope, payload: ScopedSignal): boolean {
     switch (scope.kind) {
       case 'events':
-        return payload.event != null && eventMatchesQuery(payload.event, scope.query);
+        if (payload.event == null) return false;
+        if (payload.bulk === true) return coversStream(payload.event.streamIds, scope.query);
+        return eventMatchesQuery(payload.event, scope.query) ||
+          (payload.previous != null && eventMatchesQuery(payload.previous, scope.query));
       case 'streams': {
         // A changed stream matches if it (or its parent) falls within the
         // scope's (already access-bound, recursively-expanded) stream set. Using
@@ -195,5 +237,5 @@ class NotificationEngine {
 const notificationEngine = new NotificationEngine();
 
 export default notificationEngine;
-export { NotificationEngine, touchesManagedStore, accessAdmitsManagedSignal };
+export { NotificationEngine, touchesManagedStore, accessAdmitsManagedSignal, coversStream };
 export type { Subscriber, Scope, ScopeKind, ScopedSignal, ManagedSignalAccess };

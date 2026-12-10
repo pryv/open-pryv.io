@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Scoped notifications of a stream deletion; the previous version of an updated event
+
+- `helpers/streamDeleteNotifications.ts`: `createStreamDeleteNotifier(username, deletedStreamIds,
+  logger)`, used by `streams.delete` (`deleteWithData`) for each event it moves, detaches or deletes,
+  then `finish()` before the streams are deleted (a scope naming one is dropped when prepared again).
+  Per-event scoped signals up to `streamDeleteNotifyLimits.maxScopedEventSignals` (100, a code
+  constant in an object so tests can lower it), then one bulk signal; the bulk signal is also sent
+  below the cap when an event left the deleted streams alive. Never throws. It also sends the
+  `pubsub.series` delete / update message of a series event, as `events.delete` / `events.update`.
+- `helpers/eventChangeNotifications.ts`: `emitScopedEventChange` and `emitBulkEventsChange` exported;
+  `notifyEventChange` / `emitScopedEventChange` take an optional `previous` event, carried as
+  `previous` (matchable fields only, redacted as a read) when it differs. `events.update`'s `notify`
+  step passes the event as read before the update.
+- `NotificationEngine`: `ScopedSignal` gets `bulk` and `previous`. A `bulk` events signal matches a
+  scope when one of its `event.streamIds` is in an `any` condition of the prepared stream query
+  (`coversStream`, exported; types, content, clientData and `not` are not evaluated); a signal with
+  `previous` matches a scope either version matches. `touchesManagedStore` and
+  `accessAdmitsManagedSignal` read the previous streams too.
+- `streams.delete` without merge deducts the deleted events' attachment sizes from
+  `storageUsed.attachedFiles` (one write per call, never below 0, logged on failure), as
+  `events.delete` does per event.
+
 ### Event change notifications: the remaining writes outside the events API wired to the shared notifier
 
 - `helpers/eventChangeNotifications.ts`: `createMallEventChangeNotifier(logger)`, a stored-event

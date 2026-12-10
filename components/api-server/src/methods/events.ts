@@ -1414,8 +1414,10 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // matchable fields (a shared-secret item redacted: on a delete,
     // `context.event` is the stored pending row with its secret). The writes
     // the core makes itself go through the same helper.
+    // An update also names the event as it was, so a scope it leaves is told.
+    const previous = (params as { update?: unknown }).update != null ? context.oldEvent as NotifiedEvent | undefined : undefined;
     notifyEventChange(context.user.username, (notifiedEvent ?? result.eventDeletion) as NotifiedEvent | null | undefined,
-      result.eventDeletion != null ? 'delete' : 'change');
+      result.eventDeletion != null ? 'delete' : 'change', previous);
     if (notifiedEvent != null && isSeriesEvent(notifiedEvent)) {
       const isDelete = !!result.eventDeletion;
       // if event is a deletion 'id' is given by result.eventDeletion

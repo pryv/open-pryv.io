@@ -150,6 +150,62 @@ describe('[SNEN] NotificationEngine', function () {
       assert.equal(touchesManagedStore({ kind: 'streams', stream: { id: 'x', parentId: ':_managed:' } }), true);
     });
 
+    it('[SNED11] a bulk signal matches a scope listing one of its streams in an `any` condition, whatever its types, content and `not` conditions; no other', function () {
+      const engine = new NotificationEngine();
+      const sub = fakeSubscriber('s1', [
+        { key: 'typed', kind: 'events', query: { streams: [[{ any: ['parent', 'other'] }, { not: ['child'] }]], types: ['mass/kg'] } },
+        { key: 'content', kind: 'events', query: { streams: [{ any: ['child'] }], content: [{ field: 'content', path: ['status'], op: 'eq', value: 'unread' }] } },
+        { key: 'notOnly', kind: 'events', query: { streams: [[{ any: ['elsewhere'] }, { not: ['parent'] }]] } },
+        { key: 'unrelated', kind: 'events', query: { streams: [{ any: ['health'] }] } },
+        { key: 'emptied', kind: 'events', query: { streams: [[{ any: [] }]] } },
+        { key: 'streamScope', kind: 'streams', query: { streams: [{ any: ['parent'] }] } }
+      ]);
+      engine.register('alice', sub);
+      engine.onSignal('alice', { kind: 'events', changeType: 'bulk', bulk: true, event: { streamIds: ['child', 'parent'] } });
+      assert.deepEqual(sub.deliveries, [['typed', 'content']]);
+      const { coversStream } = require('../../src/notifications/NotificationEngine.ts');
+      assert.equal(coversStream(['x'], {}), true, 'a query without stream conditions covers every stream');
+      // the same streams as a per-event signal: types and conditions apply
+      engine.onSignal('alice', { kind: 'events', changeType: 'change', event: { id: 'e1', streamIds: ['child', 'parent'], type: 'note/txt', content: {} } });
+      assert.deepEqual(sub.deliveries, [['typed', 'content']]);
+    });
+
+    it('[SNED12] an update signal matches a scope its event matched before (`previous`), as well as one it matches now', function () {
+      const engine = new NotificationEngine();
+      const sub = fakeSubscriber('s1', [
+        { key: 'left', kind: 'events', query: { streams: [{ any: ['diary'] }] } },
+        { key: 'entered', kind: 'events', query: { streams: [{ any: ['health'] }] } },
+        { key: 'unread', kind: 'events', query: { content: [{ field: 'content', path: ['status'], op: 'eq', value: 'unread' }] } },
+        { key: 'unrelated', kind: 'events', query: { streams: [{ any: ['other'] }] } }
+      ]);
+      engine.register('alice', sub);
+      engine.onSignal('alice', {
+        kind: 'events',
+        changeType: 'change',
+        event: { id: 'e1', streamIds: ['health'], type: 'note/txt', content: { status: 'read' } },
+        previous: { streamIds: ['diary'], type: 'note/txt', content: { status: 'unread' } }
+      });
+      assert.deepEqual(sub.deliveries, [['left', 'entered', 'unread']]);
+    });
+
+    it('[SNED13] a bulk or update signal touching the managed store goes through admission, on its streams and its previous ones', async function () {
+      const ticks = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve)); };
+      const { touchesManagedStore, accessAdmitsManagedSignal } = require('../../src/notifications/NotificationEngine.ts');
+      const engine = new NotificationEngine();
+      const asked = [];
+      const sub = fakeSubscriber('s1', [{ key: 'm', kind: 'events', query: { streams: [{ any: [':_managed:usage', 'diary'] }] } }]);
+      sub.admit = async (payload) => { asked.push(payload.changeType); return payload.changeType === 'change'; };
+      engine.register('alice', sub);
+      engine.onSignal('alice', { kind: 'events', changeType: 'bulk', bulk: true, event: { streamIds: [':_managed:usage'] } });
+      engine.onSignal('alice', { kind: 'events', changeType: 'change', event: { id: 'e', streamIds: ['diary'], type: 'note/txt' }, previous: { streamIds: [':_managed:usage'], type: 'note/txt' } });
+      await ticks();
+      assert.deepEqual(asked, ['bulk', 'change']);
+      assert.deepEqual(sub.deliveries, [['m']], 'the bulk refused, the update admitted');
+      assert.equal(touchesManagedStore({ kind: 'events', event: { streamIds: ['diary'] }, previous: { streamIds: [':_managed:usage'] } }), true);
+      const access = { canGetEventsOnStream: async (id) => id === 'usage', canListStream: async () => false };
+      assert.equal(await accessAdmitsManagedSignal(access, { kind: 'events', event: { streamIds: ['diary'] }, previous: { streamIds: [':_managed:usage'] } }), true, 'admitted on its previous streams');
+    });
+
     it('[SNED5] ignores signals for other usernames', function () {
       const engine = new NotificationEngine();
       const sub = fakeSubscriber('s1', [{ key: 'd', kind: 'events', query: { streams: [{ any: ['diary'] }] } }]);

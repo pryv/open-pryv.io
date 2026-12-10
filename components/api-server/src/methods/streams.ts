@@ -8,7 +8,10 @@ import { createRequire } from 'node:module';
 
 import type { MethodNext } from './_types.ts';
 import type { MethodContext as BaseMethodContext } from 'business/src/MethodContext.ts';
+import { createStreamDeleteNotifier } from './helpers/streamDeleteNotifications.ts';
+import type { NotifiedEvent } from './helpers/eventChangeNotifications.ts';
 const require = createRequire(import.meta.url);
+const { getUsersRepository } = require('business/src/users/index.ts');
 const errors = require('errors').factory;
 const cmc = require('cmc');
 const delegation = require('delegation');
@@ -671,6 +674,24 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
       return next(errors.unexpectedError(err));
     }
   }
+  function attachmentsSize (attachments: Array<{ size?: number }> | null | undefined): number {
+    return (attachments ?? []).reduce((total: number, att) => total + (att?.size ?? 0), 0);
+  }
+  // The account's `storageUsed.attachedFiles`, approximately, as events.delete
+  // keeps it between two passes of the storage-size job. Logged, never raised.
+  async function deductAttachedFiles (context: MethodContext, bytes: number): Promise<void> {
+    if (bytes <= 0) return;
+    try {
+      const usersRepository = await getUsersRepository();
+      const storageUsed = await usersRepository.getStorageUsedByUserId(context.user.id);
+      if (storageUsed?.attachedFiles) {
+        storageUsed.attachedFiles = Math.max(0, storageUsed.attachedFiles - bytes);
+        await usersRepository.updateOne(context.user, storageUsed, 'system');
+      }
+    } catch (err) {
+      logger.warn('stream deletion: storageUsed not updated: ' + (err as Error).message);
+    }
+  }
   async function deleteWithData (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) {
     const [storeId, storeStreamId] = storeDataUtils.parseStoreIdAndStoreItemId(params.id);
     // Load stream and chlidren (context.stream does not have expanded children tree)
@@ -734,6 +755,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     next(); // <== call next here to avoid await blocking
 
     if (hasLinkedEvents) {
+      // Scoped listeners are told of each event (up to a cap, then once in
+      // bulk), before the streams go: a scope naming one is dropped then.
+      const notifier = createStreamDeleteNotifier(context.user.username, streamAndDescendantIds, logger);
       if (params.mergeEventsWithParent) {
         // -- Case 1 -- Merge events with parent
         // add parent stream Id if needed and remove deleted stream ids
@@ -748,23 +772,30 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
         }, function (event: { streamIds?: string[]; [k: string]: unknown }) {
           if (event == null) return;
           updatedEventsStream.add({ action: 'mergedToParent', id: event.id });
+          notifier.event(event as NotifiedEvent, 'change');
         });
       } else {
         // case  mergeEventsWithParent = false
+        let deletedAttachmentBytes = 0;
         const eventsStream = await mall.events.getStreamedWithParamsByStore(context.user.id, { [storeId]: { streams: [{ any: cleanDescendantIds }] } });
         for await (const event of eventsStream) {
           const remaningStreamsIds = event.streamIds!.filter((id: string) => !streamAndDescendantIds.includes(id));
           if (remaningStreamsIds.length === 0) { // no more streams deleted event
             await mall.events.delete(context.user.id, event);
             updatedEventsStream.add({ action: 'deleted', id: event.id });
+            notifier.event(event, 'delete');
+            deletedAttachmentBytes += attachmentsSize(event.attachments);
           } else { // update event without these streams
             event.streamIds = remaningStreamsIds;
             context.updateTrackingProperties(event);
-            await mall.events.update(context.user.id, event);
+            const updated = await mall.events.update(context.user.id, event);
             updatedEventsStream.add({ action: 'updatedStreamIds', id: event.id });
+            notifier.event(updated ?? event, 'change');
           }
         }
+        await deductAttachedFiles(context, deletedAttachmentBytes);
       }
+      notifier.finish();
       pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
     }
     updatedEventsStream.add(null); // close stream

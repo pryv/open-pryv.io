@@ -28,6 +28,16 @@ broadcast above. Matching runs worker-local in
 `pubsub.scopedNotifications` channel (the coarse `notifications` channel is
 untouched). See the API CHANGELOG entry "Scoped notifications".
 
+A key means "re-read this scope", never "one event": a client reacts to any key by
+reading the scope again (`events.get` with `modifiedSince` and `includeDeletions`).
+An events signal normally describes one event (and, for an update, the version it
+replaced, so a scope the event leaves is told too). A `streams.delete` sends one
+per event up to 100, then a single **bulk** signal matched at stream level: a scope
+is told when one of the affected streams is in an `any` condition of its prepared
+query, whatever its types, content or `not` conditions. A prepared query only lists
+streams its access may read, and the signal carries no id nor content, so it tells a
+scope no more than the coarse `eventsChanged` its access can already listen to.
+
 ## Problem
 
 Engine.IO (the transport layer under socket.io) opens with HTTP long-polling
