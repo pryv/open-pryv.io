@@ -132,7 +132,9 @@ function notifierByUserId (notifyStored: StoredEventChangeNotifier, usernameFor:
  * deleted one from the event as it was, as `events.delete` tells it. The
  * username is looked up from the user id. The scoped signal only, one per
  * write: the method that made the writes sends the coarse one, once, as an
- * events API call does. Never throws.
+ * events API call does. Never throws. The signals of one entry are not
+ * ordered between a write and a deletion (the deletion's path does no read
+ * back): harmless, a subscriber gets scope keys and reads again.
  */
 function coreEventChangeNotifier (usernameFor: (userId: string) => Promise<string | null | undefined>, logger?: NotifierLogger) {
   const notifyWritten = notifierByUserId(createMallEventChangeNotifier(logger, { coarse: false }), usernameFor);

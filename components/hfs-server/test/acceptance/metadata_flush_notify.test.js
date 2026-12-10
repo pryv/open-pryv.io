@@ -78,13 +78,21 @@ describe('[HFSN] series metadata flush: change notifications', function () {
 
   it('[HFSN2] a notification that fails does not fail the flush', async function () {
     const channels = [pubsub.notifications, pubsub.scopedNotifications];
-    for (const c of channels) c.emit = () => { throw new Error('broker down'); };
+    const thrown = [];
+    for (const c of channels) {
+      c.emit = (key, payload) => {
+        if (key === username) thrown.push(c === pubsub.notifications ? 'coarse' : 'scoped');
+        throw new Error('broker down');
+      };
+    }
     try {
       await flush(request(4e9, 1791362393));
-      await sleep(200);
+      // The notifier runs detached from the flush: both throwing emits are reached.
+      await pollUntil(async () => thrown.length, (n) => n >= 2, { timeoutMs: 10_000 });
     } finally {
       for (const c of channels) delete c.emit; // back to the class method
     }
+    assert.deepStrictEqual(thrown.sort(), ['coarse', 'scoped']);
     assert.strictEqual((await mall.events.getOne(username, eventId)).duration, 4);
   });
 });

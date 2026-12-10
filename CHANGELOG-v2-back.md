@@ -16,15 +16,30 @@
   field; `account.update` names each field it wrote.
 - `helpers/eventChangeNotifications.ts`: `coreEventChangeNotifier(usernameFor, logger)`, the installed
   notifier: scoped signal only, read back by id for a write, from the event as it was for a deletion;
-  the account methods send the coarse signal once per call (`account.verifyEmail` and
-  `account.update` as before; the `emails` operations now once per call, in a `finally`).
+  the account methods send the coarse signal (`account.verifyEmail` as before).
   `createStoredEventChangeNotifier` and `createMallEventChangeNotifier` take `{ coarse: false }`.
+- `account.update` sends the coarse signal once per call, after its last write: after the fields, or,
+  when the call also carries `emails` operations, after those (a call writing both sent two). The
+  `emails` operations send it only when they wrote (`countCoreEventWrites`, an async-local tally of the
+  seam's calls): an `add` refused midway wrote and rolled back, so it is sent; an operation refused
+  before any write (a `resend` inside the cooldown, an unknown address, an unverified `setPrimary`)
+  sends none.
 - `hfs-server/src/metadata_updater.ts`: `flush` notifies through `notifierByUserId` +
   `createMallEventChangeNotifier` (coarse and scoped) when `updateWithMerge` wrote, once per flush; a
   declined merge notifies nothing, a notification failure never fails the flush. The HFS worker
   publishes on the keyed `notifications` / `scopedNotifications` channels; the TCP pub/sub broker routes
-  them to the API workers holding the socket.io connections and webhooks.
-- Tests `[CWSN6]` to `[CWSN8]` (api-server), `[HFSN1]`, `[HFSN2]` (hfs-server).
+  them to the API workers holding the socket.io connections and webhooks (`[CWSN11]`: a flush in a
+  spawned HFS process reaches a socket.io subscription of the test's API server).
+- Left out: account fields written elsewhere than `account.update` and the email swap. The storage
+  accounting fields (`:_system:dbDocuments`, `:_system:attachedFiles`, written by `updateOne` from the
+  attachment paths of `events.ts` and from `storage/src/Size.ts` at every pass of the storage-used job
+  over every account): a volume decision (each pass would cost a lookup, read-backs and publishes per
+  account for values mostly unchanged), and the attachment writes already notify the event itself.
+  Registration seeding and restore (`setAccountField` / `_importAll`): the account has no listener yet,
+  or is imported as a whole, silent like the rest of a restore. The username change, the
+  auto-deletion settings, the group settings and the username change count are stored beside the
+  account fields but are not account streams: no scope can name them.
+- Tests `[CWSN6]` to `[CWSN11]` (api-server), `[HFSN1]`, `[HFSN2]` (hfs-server).
 
 ### Event change notifications: the remaining writes outside the events API wired to the shared notifier
 

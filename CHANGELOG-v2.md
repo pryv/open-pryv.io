@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### Scoped notifications: account fields, the emails container and series durations
+### Scoped notifications: account fields written by `account.update`, the emails container and series durations
 
 - These writes now notify the account's scoped listeners (socket.io `subscribe` +
   `notificationsChanged`, and webhooks with `scopes`) like an events write of the same row: once per
@@ -15,13 +15,19 @@
   - The emails container (`:_emails:`, nameable in a scope by the personal token only): every entry
     created, updated or deleted by the `emails` operations of `account.update` (`add`, `setPrimary`,
     `remove`, `resend`), by `account.verifyEmail`, and by the core (registration, verification mails).
-    A removed address is told as a deletion (`changeType: 'delete'`). The `add`, `remove` and `resend`
-    operations now also send one coarse `eventsChanged` per call (they sent none).
+    A removed address is told as a deletion (`changeType: 'delete'`).
   - HF series: the event's `duration`, extended by the server as series points arrive (at most once
     per 10 s without new points, or once per 5 min of continuous writes), now notifies as
     `events.update` would: one coarse `eventsChanged` and the scoped signal, for each extension. A
     series data write itself still notifies nothing.
-- Tests `[CWSN6]` to `[CWSN8]`, `[HFSN1]`, `[HFSN2]`.
+- The coarse `eventsChanged` of `account.update`: once per call that wrote, after its last write (a
+  call carrying both fields and `emails` operations sent two); the `add`, `remove` and `resend`
+  operations now send it too (they sent none). An `emails` operation refused before writing anything
+  (a `resend` inside the cooldown, an unknown address, an unverified address made primary) sends none.
+- Still not notified: the storage accounting fields (`:_system:dbDocuments`,
+  `:_system:attachedFiles`, recomputed by the server in the background; the attachment writes that
+  move them notify their own event).
+- Tests `[CWSN6]` to `[CWSN11]`, `[HFSN1]`, `[HFSN2]`.
 
 ### Scoped notifications: more events the core writes itself reach scoped subscribers and webhooks
 

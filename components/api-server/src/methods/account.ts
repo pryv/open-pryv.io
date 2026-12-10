@@ -10,7 +10,7 @@ import type { MethodContext as BaseMethodContext } from 'business/src/MethodCont
 import * as storages from 'storages';
 import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
 import { renameTesterEverywhere } from 'oauth2/src/developer/lifecycle.ts';
-import { setCoreEventChangeObserver, coreEventChanged } from 'business/src/notifications/coreEventChanges.ts';
+import { setCoreEventChangeObserver, coreEventChanged, countCoreEventWrites } from 'business/src/notifications/coreEventChanges.ts';
 import { coreEventChangeNotifier } from './helpers/eventChangeNotifications.ts';
 import type { NotifiedEvent } from './helpers/eventChangeNotifications.ts';
 
@@ -39,6 +39,8 @@ type MethodContext = BaseMethodContext & {
   // Multi-email scratchpad, populated mid-chain by account.update.
   emailsOperations?: { add?: string[]; remove?: string[]; setPrimary?: string; resend?: string[] };
   previousEmail?: string | null;
+  // account.update wrote fields and leaves the coarse signal to its `emails` operations (one per call).
+  eventsChangedPending?: boolean;
 };
 
 type EmailsUserContext = {
@@ -643,13 +645,16 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
   // the lock the other ones take.
   async function writeAccountFields (context: MethodContext, params: { update: Record<string, unknown> }, _result: ResultBag, next: Next) {
     if (Object.keys(params.update).length === 0) return next();
+    let written = false;
     const write = async (assertHeld: () => void) => {
       const prepared = await platformOperations(context, params);
       assertHeld();
       await platform.updateUser(context.user.username, prepared);
       await updateAccount(context, params);
+      written = true;
       await syncLegacyEmailToContainer(context, params);
     };
+    let failure: unknown = null;
     try {
       if (Object.prototype.hasOwnProperty.call(params.update, 'email')) {
         await emailsOperations.withPrimaryLock(context.user.id as string, write);
@@ -657,8 +662,15 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
         await write(() => {});
       }
     } catch (err) {
-      return next(err);
+      failure = err;
     }
+    // The coarse signal goes once per call, after the call's last write: here,
+    // unless the `emails` operations of the same call write next (they send it).
+    if (written) {
+      if (failure == null && context.emailsOperations != null) context.eventsChangedPending = true;
+      else pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
+    }
+    if (failure != null) return next(failure);
     next();
   }
 
@@ -688,11 +700,10 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     await usersRepository.updateOne(context.user, params.update, accessId);
     pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_ACCOUNT_CHANGED);
     // Account fields are events too, one per field (its id is the field
-    // name): the scoped signal per field, the coarse one once. A new
-    // primary's `verification/email` event is told by the emails container
-    // write that follows.
+    // name): the scoped signal per field here, the coarse one once per call
+    // (see writeAccountFields). A new primary's `verification/email` event is
+    // told by the emails container write that follows.
     for (const field of Object.keys(params.update)) coreEventChanged(context.user.id as string, { id: field });
-    pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
   }
 
   // A completed reset leaves no previously issued personal credential valid:
@@ -769,39 +780,48 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
   async function applyEmailsOperations (context: MethodContext, _params: unknown, _result: ResultBag, next: Next) {
     const ops = context.emailsOperations;
     if (ops == null) return next();
+    // Each write of the container's events sent its scoped signal; the writes
+    // are counted for the coarse one.
+    const tally = { writes: 0 };
+    let failure: unknown = null;
     try {
-      const ctx = await emailsContext(context);
-      const deps = { errors, usersRepository };
-      if (Array.isArray(ops.add) && ops.add.length > 0) {
-        const minted = await emailsOperations.addEmails(deps, ctx, ops.add);
-        await sendVerificationMails(context, minted, false);
-      }
-      if (ops.setPrimary != null) {
-        const changed = await emailsOperations.setPrimary(deps, ctx, ops.setPrimary);
-        if (changed) {
-          // Keep the loaded user coherent so the result reflects the new primary.
-          (context.user as Record<string, unknown>).email = ops.setPrimary;
-          pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_ACCOUNT_CHANGED);
+      await countCoreEventWrites(tally, async () => {
+        const ctx = await emailsContext(context);
+        const deps = { errors, usersRepository };
+        if (Array.isArray(ops.add) && ops.add.length > 0) {
+          const minted = await emailsOperations.addEmails(deps, ctx, ops.add);
+          await sendVerificationMails(context, minted, false);
         }
-      }
-      if (Array.isArray(ops.remove) && ops.remove.length > 0) {
-        await emailsOperations.removeEmails(deps, ctx, ops.remove);
-      }
-      if (Array.isArray(ops.resend) && ops.resend.length > 0) {
-        const minted = [];
-        for (const value of ops.resend) {
-          minted.push(await emailsOperations.resendVerification(deps, ctx, value));
+        if (ops.setPrimary != null) {
+          const changed = await emailsOperations.setPrimary(deps, ctx, ops.setPrimary);
+          if (changed) {
+            // Keep the loaded user coherent so the result reflects the new primary.
+            (context.user as Record<string, unknown>).email = ops.setPrimary;
+            pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_ACCOUNT_CHANGED);
+          }
         }
-        await sendVerificationMails(context, minted, true);
-      }
+        if (Array.isArray(ops.remove) && ops.remove.length > 0) {
+          await emailsOperations.removeEmails(deps, ctx, ops.remove);
+        }
+        if (Array.isArray(ops.resend) && ops.resend.length > 0) {
+          const minted = [];
+          for (const value of ops.resend) {
+            minted.push(await emailsOperations.resendVerification(deps, ctx, value));
+          }
+          await sendVerificationMails(context, minted, true);
+        }
+      });
     } catch (err) {
-      return next(err);
-    } finally {
-      // Every operation writes the container's events (an add refused midway
-      // rolls back what it wrote): each write sent its scoped signal, the
-      // coarse one goes once per call.
+      failure = err;
+    }
+    // The coarse signal, once per call and after its last write: when this
+    // call wrote (an `add` refused midway wrote, then rolled back) or its
+    // fields were written before; none for an operation refused before any
+    // write (a resend inside the cooldown, an unknown address).
+    if (tally.writes > 0 || context.eventsChangedPending === true) {
       pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
     }
+    if (failure != null) return next(failure);
     next();
   }
 

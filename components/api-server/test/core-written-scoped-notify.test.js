@@ -23,7 +23,8 @@ const require = createRequire(import.meta.url);
  *   - the account fields and the emails container (account.update and the
  *     emails operations), and the read-only verification event of the
  *     account email;
- *   - a series event's duration, extended by the series metadata flush.
+ *   - a series event's duration, extended by the series metadata flush, here
+ *     and in a spawned HFS server (through the broker).
  * Pattern C, in-process socket.io as [CISN], the CMC fetch shim.
  */
 
@@ -503,5 +504,125 @@ describe('[CWSN] events the core writes outside the events API: scoped notificat
     assert.strictEqual(coarse.list.length, 1);
     assert.deepStrictEqual(onVitals.keys, ['vitals']);
     assert.deepStrictEqual(onOther.keys, []);
+  });
+
+  /**
+   * Seeds `u`'s container with the founding address and adds `extra` (pending),
+   * before the scopes of a test are prepared; returns once the scoped signals
+   * of these writes landed, so none reaches the test's own listeners.
+   */
+  async function seedEmails (u, extra) {
+    const seeding = listen(u);
+    try {
+      await updateAccount(u, { emails: { add: [extra] } });
+      await pollUntil(async () => seeding.list.length, (n) => n >= 3, { timeoutMs: 10_000 }); // the founding entry; the added one created, then stamped
+      await sleep(500);
+    } finally {
+      seeding.off();
+    }
+  }
+
+  it('[CWSN9] account.update { email } (the legacy field): the field, the container entries it writes and the verification event each notify once, with one coarse signal; an app reading the account email hears of it, one reading `*` or a scope elsewhere hears nothing', async function () {
+    const container = require('business/src/emails/container.ts');
+    const u = await makeEmailActor();
+    await seedEmails(u, cuid() + '@cwsn-seed.example.com');
+    const founding = (await container.getRawEvents(u.id)).find((e) => e.content.value === u.email);
+    assert.ok(founding?.content?.primary === true, 'the founding address is the primary entry');
+    const replacement = cuid() + '@cwsn-legacy.example.com';
+    const onEmails = await connect(u, { key: 'emails', kind: 'events', query: { streams: [EMAILS_CONTAINER] } });
+    const onEmailApp = await connect(u, { key: 'email', kind: 'events', query: { streams: [ACCOUNT_EMAIL] } }, u.emailToken);
+    const onStar = await connect(u, { key: 'star', kind: 'events', query: { streams: ['*'] } }, u.starToken);
+    const onOther = await connect(u, { key: 'other', kind: 'events', query: { streams: [OTHER] } });
+    const signals = listen(u);
+    const coarse = listenCoarse(u);
+    const shape = (id) => signals.of(id).map((s) => [s.changeType, s.event.streamIds]);
+    let created;
+    try {
+      await updateAccount(u, { email: replacement });
+      created = (await container.getRawEvents(u.id)).find((e) => e.content.value === replacement);
+      assert.ok(created?.content?.primary === true, 'the new address is the primary entry');
+      await pollUntil(async () => signals.of(ACCOUNT_EMAIL_VERIFICATION).length + signals.of(created.id).length + signals.of(founding.id).length,
+        (n) => n >= 3, { timeoutMs: 10_000 });
+      await pollUntil(async () => onEmailApp.keys.length, (n) => n > 0, { timeoutMs: 10_000 });
+      await sleep(500); // a second signal would land by now
+    } finally {
+      signals.off();
+      coarse.off();
+    }
+    assert.deepStrictEqual(signals.of(ACCOUNT_EMAIL).map((s) => [s.changeType, s.event.streamIds, s.event.content]), [['change', [ACCOUNT_EMAIL], replacement]]);
+    assert.deepStrictEqual(signals.of(ACCOUNT_EMAIL_VERIFICATION).map((s) => s.event.type), ['verification/email']);
+    assert.deepStrictEqual(shape(created.id), [['change', [EMAILS_CONTAINER]]], 'the new primary entry created');
+    assert.deepStrictEqual(shape(founding.id), [['change', [EMAILS_CONTAINER]]], 'the former primary demoted');
+    assert.strictEqual(coarse.list.length, 1, 'one coarse signal per call');
+    assert.ok(onEmails.keys.length > 0 && onEmails.keys.every((k) => k === 'emails'), JSON.stringify(onEmails.keys));
+    assert.ok(onEmailApp.keys.every((k) => k === 'email'), JSON.stringify(onEmailApp.keys));
+    assert.deepStrictEqual([onStar.keys, onOther.keys], [[], []]);
+  });
+
+  it('[CWSN10] account.update: one coarse signal for a call writing both fields and `emails` operations, after the operations; none for an `emails` operation refused before any write', async function () {
+    const u = await makeEmailActor();
+    const pending = cuid() + '@cwsn10-pending.example.com';
+    // The pending address's verification mail was just sent: its resend is inside the cooldown.
+    await seedEmails(u, pending);
+    const refused = async (emails) => {
+      const res = await coreRequest.put(u.base + '/account').set('Authorization', u.token).send({ emails });
+      assert.strictEqual(res.status, 400, JSON.stringify(emails) + ': ' + JSON.stringify(res.body));
+    };
+    const coarse = listenCoarse(u);
+    const signals = listen(u);
+    let afterMixed, scopedAfterMixed;
+    try {
+      const added = cuid() + '@cwsn10-added.example.com';
+      await updateAccount(u, { language: 'cx', emails: { add: [added] } });
+      await pollUntil(async () => signals.list.length, (n) => n >= 3, { timeoutMs: 10_000 }); // the field, the entry created and stamped
+      await sleep(300);
+      afterMixed = coarse.list.length;
+      scopedAfterMixed = signals.list.length;
+      await refused({ resend: [pending] }); // inside the cooldown
+      await refused({ remove: [cuid() + '@cwsn10-unknown.example.com'] });
+      await refused({ setPrimary: pending }); // not verified
+      await sleep(500); // a stray signal would land by now
+    } finally {
+      coarse.off();
+      signals.off();
+    }
+    assert.strictEqual(afterMixed, 1, 'one coarse signal for a call writing fields and emails');
+    assert.strictEqual(scopedAfterMixed, 3, JSON.stringify(signals.list.map((s) => s.event.id)));
+    assert.strictEqual(coarse.list.length, 1, 'no coarse signal for the refused operations');
+    assert.strictEqual(signals.list.length, 3, 'nor any scoped one');
+  });
+
+  it('[CWSN11] series: a duration flush made in another process (an HFS server) reaches a socket.io subscription of this API server through the broker, once', async function () {
+    const { TestServerContext } = require('test-helpers');
+    const created = await coreRequest.post(alice.eventsPath).set('Authorization', alice.token).send({ streamIds: ['vitals'], type: 'series:mass/kg' });
+    assert.strictEqual(created.status, 201, JSON.stringify(created.body));
+    const series = created.body.event;
+    const onVitals = await connect(alice, { key: 'vitals', kind: 'events', query: { streams: ['vitals'] } });
+    const onOther = await connect(alice, { key: 'other', kind: 'events', query: { streams: [OTHER] } });
+    const signals = listen(alice);
+    const coarse = listenCoarse(alice);
+    // Messages another process publishes reach this one once the broker confirmed its subscriptions.
+    const subscribed = await pollUntil(async () => pubsub.scopedNotifications.isSubscribed(alice.username) && pubsub.notifications.isSubscribed(alice.username),
+      (ok) => ok, { timeoutMs: 10_000 });
+    assert.ok(subscribed, 'this process subscribed to the account\'s channels on the broker');
+    const hfs = new TestServerContext(require.resolve('hfs-server/test/support/child_process.js'), 'hfsPort');
+    try {
+      const server = await hfs.spawn();
+      assert.ok(server.process.childProcess.pid !== process.pid);
+      await server.process.sendToChild('flushSeriesMetadata',
+        { userId: alice.username, eventId: series.id, authorId: 'cwsn11', timestamp: Date.now() / 1000, dataExtent: { from: 0, to: 5e9 } });
+      await pollUntil(async () => onVitals.keys.length, (n) => n > 0, { timeoutMs: 15_000 });
+      await sleep(500); // a second signal would land by now
+    } finally {
+      signals.off();
+      coarse.off();
+      await hfs.shutdown();
+    }
+    assert.deepStrictEqual(onVitals.keys, ['vitals']);
+    assert.deepStrictEqual(signals.of(series.id).map((s) => [s.changeType, s.event.streamIds, s.event.type]), [['change', ['vitals'], 'series:mass/kg']]);
+    assert.strictEqual(coarse.list.length, 1);
+    assert.deepStrictEqual(onOther.keys, []);
+    const stored = (await coreRequest.get(alice.eventsPath + '/' + series.id).set('Authorization', alice.token)).body.event;
+    assert.strictEqual(stored.duration, 5, 'written by the other process');
   });
 });

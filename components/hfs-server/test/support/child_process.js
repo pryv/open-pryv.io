@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const bluebird = require('bluebird');
 const Application = require('../../src/application.ts').default;
+const { flush } = require('../../src/metadata_updater.ts');
 const { SeriesRowType, TypeRepository } = require('business').types;
 const ChildProcess = require('test-helpers').child_process;
 const { getConfig } = require('@pryv/boiler');
@@ -79,6 +80,16 @@ class ApplicationLauncher {
    */
   getMetadataUpdaterCalls () {
     return this._metadataUpdaterCalls || [];
+  }
+
+  /**
+   * Runs one series metadata flush here, in the HFS process, for a test that
+   * listens for its notifications in another process.
+   * @param {any} request an `UpdateRequest` of the metadata updater
+   * @returns {Promise<void>}
+   */
+  async flushSeriesMetadata (request) {
+    await flush({ request });
   }
 
   /**

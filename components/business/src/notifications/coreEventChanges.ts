@@ -15,12 +15,17 @@
  * writes without notifying.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 /** The fields a notification reads (a written event is read back by id). */
 type ChangedEvent = { id?: string; streamIds?: string[]; type?: string; content?: unknown; clientData?: unknown };
 type ChangeType = 'change' | 'delete';
 type CoreEventChangeObserver = (userId: string, event: ChangedEvent, changeType: ChangeType) => void;
+/** How many core event writes a piece of work made (see {@link countCoreEventWrites}). */
+type CoreEventWriteTally = { writes: number };
 
 let observer: CoreEventChangeObserver | null = null;
+const tallies = new AsyncLocalStorage<CoreEventWriteTally>();
 
 /** Install (or, with null, remove) the notifier. The last one installed wins. */
 function setCoreEventChangeObserver (fn: CoreEventChangeObserver | null): void {
@@ -33,6 +38,8 @@ function setCoreEventChangeObserver (fn: CoreEventChangeObserver | null): void {
  * write. Never throws: a failed notification never fails the write.
  */
 function coreEventChanged (userId: string, event: ChangedEvent | null | undefined, changeType: ChangeType = 'change'): void {
+  const tally = tallies.getStore();
+  if (tally != null) tally.writes++;
   if (observer == null || typeof event?.id !== 'string' || event.id.length === 0) return;
   try {
     observer(userId, event, changeType);
@@ -41,5 +48,15 @@ function coreEventChanged (userId: string, event: ChangedEvent | null | undefine
   }
 }
 
-export { setCoreEventChangeObserver, coreEventChanged };
-export type { CoreEventChangeObserver, ChangedEvent };
+/**
+ * Run `work`, counting in `tally` the core event writes made in its flow
+ * (each {@link coreEventChanged} call, the notifier installed or not). The
+ * caller reads the tally once `work` ended, also when it failed: a method
+ * sends its coarse signal only when something was written.
+ */
+async function countCoreEventWrites<T> (tally: CoreEventWriteTally, work: () => Promise<T>): Promise<T> {
+  return await tallies.run(tally, work);
+}
+
+export { setCoreEventChangeObserver, coreEventChanged, countCoreEventWrites };
+export type { CoreEventChangeObserver, ChangedEvent, CoreEventWriteTally };
