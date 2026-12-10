@@ -30,6 +30,7 @@ function makeFakeDb ({ coreInfos = [], dnsRecords = [], invitation = 'tok' } = {
     async getAllCoreInfos () { return [...rows.values()].map((r) => JSON.parse(JSON.stringify(r))); },
     async getAllDnsRecords () { return dnsRecords.map((r) => JSON.parse(JSON.stringify(r))); },
     async setCoreInfo (id, info) { rows.set(id, JSON.parse(JSON.stringify(info))); },
+    async getCoreInfo (id) { return rows.has(id) ? JSON.parse(JSON.stringify(rows.get(id))) : null; },
     // a live token keeps #checkInvitationToken off the config fallback
     async getAllInvitationTokens () { return [{ id: 'h' }]; },
     async getInvitationToken () { return { description: invitation }; }

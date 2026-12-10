@@ -1046,8 +1046,9 @@ class Platform {
       undefined;
     // Availability: `core.available: false` in the files always wins
     // (`availableFile`); otherwise an administrator's closure of the core
-    // (`closed`, `system.cores.setAvailability`) is carried over the restart.
-    const existing = await this.#db.getCoreInfo(this.coreId).catch(() => null);
+    // (`closed`, `system.cores.setAvailability`) is carried over the restart
+    // (a failed read fails the start: never reopen a closed core silently).
+    const existing = await this.#db.getCoreInfo(this.coreId);
     const closed = closedOf(existing);
     const availableFile = this.#config.get('core:available') !== false;
     const info: CoreInfo = {

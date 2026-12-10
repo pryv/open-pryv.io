@@ -260,7 +260,9 @@ async function setCommand ({ config, db, pc }, key, raw, force, shorten, allowOr
   const value = parseValue(raw);
   if (crossCheckRefused((await crossCheck(config, pc, key, value)).map((p) => key + ': ' + p), force)) return 1;
   if (shorten) refuseUnrecordedShortening(config);
-  const orphans = pc.valueErrors(key, value) == null ? await orphansGate({ config, db, pc }, new Map([[key, value]]), allowOrphans) : { ok: true, change: null };
+  const orphans = key === 'hostings' && pc.valueErrors(key, value) == null
+    ? await orphansGate({ config, db, pc }, new Map([[key, value]]), allowOrphans)
+    : { ok: true, change: null };
   if (!orphans.ok) return 1;
   try {
     const { before, rev } = await pc.setEntry(db, key, value, by(config), { ...writeOptions(config), allowShortening: shorten === true });
