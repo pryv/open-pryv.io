@@ -936,6 +936,17 @@ account:
       # bytes; YAML only, like other secrets). null = derived from
       # auth.adminAccessKey.
       identitySecretsKey: null
+    suspension:
+      # Days an account stays suspended between its deadline and its erasure
+      # (0 to 365). A suspended account answers every API call with
+      # `account-suspended` (403), on every transport, except reading its
+      # schedule and `account.reactivate`, which its holder (or, for an
+      # inactivity schedule, a delegate) calls after signing in. The holder
+      # is mailed at the suspension and the day before the erasure. Not for
+      # transfers. 0 (default) = erased at the deadline; 30 is a sensible
+      # value. State it in the privacy notice: data is kept that much longer
+      # than the deadline announced.
+      graceDays: 0
 
 # === PLATFORM-WIDE policy: set the same values on every core ===
 accountErasure:

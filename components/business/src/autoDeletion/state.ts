@@ -116,7 +116,16 @@ export type Bookkeeping = {
   reminders: { deadlineDay: number | null; sent: Array<{ leadDays: number; at: number; skipped?: boolean }> };
   /** `notifiedAt`: the holder was mailed about this block (once); `guard`: the deletion guard that refused. */
   blocked?: { reason: string; at: number; notifiedAt?: number; guard?: string };
+  /**
+   * The account is suspended (locked) since `at`, erased at `eraseAt` (fixed
+   * at the suspension: a later change of the grace never moves it) unless
+   * reactivated. `notifiedAt`: the suspension mail went out; `finalNoticeAt`:
+   * the notice of the day before the erasure went out.
+   */
+  suspended?: Suspension;
 };
+
+export type Suspension = { at: number; eraseAt: number; notifiedAt?: number; finalNoticeAt?: number };
 
 export type Identity = { name?: string; dateOfBirth?: string };
 
