@@ -22,6 +22,24 @@
   `onSuspensionChange`, `recordSuspension`; `PassResult` gains `suspended`, `reactivated`,
   `wouldSuspend`.
 - The reg access loader counts `account-suspended` as a token failure (not a storage error).
+- Cost on the request path: while the lock is in force (feature on, grace above 0), one cached
+  key-value read per account and process at access expansion (every `caching.accessMaxAgeSeconds`,
+  or on every request with the cache off or the broker down); a failed read is a 500. With the
+  default grace of 0 (or the feature off) it reads two configuration values and nothing else. The
+  state object is built once per storage instance.
+- A call the lock lets through is marked on its context (`allowedWhileSuspended`): the usage
+  tracker writes no `lastUsed` for it, and `auth.login` writes none for a suspended account, so a
+  `lastUsed` after the suspension can only come from a time the lock was not in force (the sweep then
+  lifts it). A peer `events.create` is held to its notices by `suspendedPeerWriteGuard` (first step
+  of the method). The in-process delivery sets its method id before the access expansion.
+- previews-server now applies the platform store at boot (`runPlatformConfigBoot`, no polling, as
+  hfs-server), so it judges the lock on the same settings as the API workers.
+- OAuth: `isAccountSuspended` dependency of the oauth2 routes (refresh, token exchange,
+  introspection), wired to the lock in `routes/oauth2.ts`.
+- `account.reactivate` writes the holder's setting (date mode) before the row, busts the cache right
+  after the row (also when the write fails), then looks at the row again after 500 ms and writes over
+  a suspended row a sweep pass wrote back meanwhile. The admin reset busts the cache whatever row it
+  read.
 
 ### rqlite credentials test: cluster members wait
 

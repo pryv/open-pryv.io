@@ -62,6 +62,8 @@ function reminderSubstitutions (config: ConfigLike, user: SweepAccount, notice: 
   return {
     ...confirmationSubstitutions(config, user, schedule, lang, notice.now),
     POLICY_OPERATOR: notice.policy.source === 'operator' ? 'true' : '',
+    // The account is suspended (a blocked mail: it stays locked meanwhile).
+    SUSPENDED: notice.bookkeeping.suspended != null ? 'true' : '',
     ...blockedSubstitutions(notice.bookkeeping.blocked),
     ...transfer
   };
@@ -113,7 +115,12 @@ async function sendReactivatedMail (config: ConfigLike, account: SweepAccount, f
   const schedule = { policy: notice.policy, evaluation: { bookkeeping: notice.bookkeeping, reminder: null, due: false } };
   const transfer = await transferVars(config, account, notice.policy?.action === 'transfer' ? notice.setting : null);
   return await sendAutoDeletionMail(config, 'scheduled', account, facts, (lang) => ({
-    ...confirmationSubstitutions(config, account, schedule, lang, notice.now), ...transfer, BY_OPERATOR: '', OPERATOR_REASON: '', REACTIVATED: 'true'
+    ...confirmationSubstitutions(config, account, schedule, lang, notice.now),
+    ...transfer,
+    BY_OPERATOR: '',
+    OPERATOR_REASON: '',
+    REACTIVATED: 'true',
+    DATE_CLEARED: notice.dateCleared === true ? 'true' : ''
   }));
 }
 

@@ -236,9 +236,13 @@ export async function resetAutoDeletion (config: ConfigLike, platform: PlatformL
   // reset is applied.)
   const schedule = computeSchedule(adConfig, next, facts, null, now);
   let b = schedule.evaluation.bookkeeping;
-  await state.saveBookkeeping(userId, prev, b);
-  // A suspended account: the new row lifts the lock, in every process.
-  if (prev?.suspended != null) cache.unsetUserData(userId);
+  // The new row lifts a lock, in every process: busted whatever this call
+  // read (a sweep pass may have suspended the account since).
+  try {
+    await state.saveBookkeeping(userId, prev, b);
+  } finally {
+    cache.unsetUserData(userId);
+  }
 
   // The transfer: a window whose claim is not accepted (the only kind left
   // here) is cancelled as a use of the account cancels it; one only named

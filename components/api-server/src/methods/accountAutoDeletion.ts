@@ -67,6 +67,8 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DAY_OF_BIRTH = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 /** Longest a delegation invite of a claim stays open (the window may be longer: a lapsed invite is issued again). */
 const CLAIM_INVITE_TTL_SECONDS = 30 * DAY_SECONDS;
+/** How long a reactivation waits before it looks for a sweep write that crossed it (milliseconds). */
+const REACTIVATE_SETTLE_MS = 500;
 /** Failed claims of one transfer at which a warning is first logged (they refuse nothing). */
 const FAILED_CLAIMS_WARNING = 10;
 
@@ -193,7 +195,7 @@ export default async function (api: Api) {
     const transfer = await state.getTransfer(user.id);
     const now = timestamp.now();
     const schedule = computeSchedule(adConfig, setting, facts, prev, now);
-    result.autoDeletion = buildView({ config, adConfig, setting, facts, prev, schedule, now, transfer, failedClaims: await state.getFailedClaims(user.id, transfer?.claimSalt) });
+    result.autoDeletion = buildView({ username: user.username, config, adConfig, setting, facts, prev, schedule, now, transfer, failedClaims: await state.getFailedClaims(user.id, transfer?.claimSalt) });
   }
 
   api.register('account.getAutoDeletion',
@@ -339,7 +341,7 @@ export default async function (api: Api) {
           await state.saveBookkeeping(user.id, b, noticed);
           schedule.evaluation.bookkeeping = noticed;
         }
-        result.autoDeletion = buildView({ config, adConfig, setting, facts, prev, schedule, now, transfer, failedClaims: await state.getFailedClaims(user.id, transfer?.claimSalt) });
+        result.autoDeletion = buildView({ username: user.username, config, adConfig, setting, facts, prev, schedule, now, transfer, failedClaims: await state.getFailedClaims(user.id, transfer?.claimSalt) });
         next();
       } catch (err) {
         next(asApiError(err));
@@ -382,16 +384,33 @@ export default async function (api: Api) {
         const prevSetting = await state.getSetting(user.id);
         const setting = dateSchedule && prevSetting?.mode === 'date' ? null : prevSetting;
         const facts = await loadAccountFacts(config, user);
-        // The new schedule first: a sweep pass running now backs off as soon
-        // as the row changed.
+        // A past date goes first (a retry then finds it gone); then the new
+        // schedule, which lifts the lock: a sweep pass running now backs off
+        // as soon as the row changed. The cache is busted right after the row,
+        // in every process.
+        if (setting !== prevSetting) await state.setSetting(user.id, setting, context.access?.id ?? 'system');
         const schedule = computeSchedule(adConfig, setting, facts, null, now);
         let b = schedule.evaluation.bookkeeping;
-        await state.saveBookkeeping(user.id, prev, b);
-        if (setting !== prevSetting) await state.setSetting(user.id, setting, context.access?.id ?? 'system');
-        // The lock is lifted in every process.
-        cache.unsetUserData(user.id);
+        try {
+          await state.saveBookkeeping(user.id, prev, b);
+        } finally {
+          cache.unsetUserData(user.id);
+        }
         const stillThere = async () => (await (await getUsersRepository()).getUsernameForUserId(user.id) as string | null) != null;
         if (await erasureStarted(erasures, user.id, stillThere)) return next(erasureInProgress());
+        // A sweep pass that read the suspended row just before the write above
+        // may write it back right after (its own re-read then came too early):
+        // looked at again once that window is over, and written over.
+        await new Promise((resolve) => setTimeout(resolve, REACTIVATE_SETTLE_MS));
+        const after = await state.getBookkeeping(user.id);
+        if (after?.suspended != null) {
+          logger.warn(`auto-deletion: the reactivation of account "${user.username}" (${user.id}) was overwritten by a sweep pass: written again`);
+          try {
+            await state.saveBookkeeping(user.id, after, b);
+          } finally {
+            cache.unsetUserData(user.id);
+          }
+        }
         const dateCleared = setting !== prevSetting;
         if (await sendConfirmation(config, user, facts, schedule, now, setting, { REACTIVATED: 'true', DATE_CLEARED: dateCleared ? 'true' : '' }) && b != null) {
           const noticed = withNotice(b, now);
@@ -402,7 +421,7 @@ export default async function (api: Api) {
         logger.warn(`auto-deletion: account "${user.username}" (${user.id}) reactivated by its ${isDelegationDerivedAccess(context.access as unknown as Parameters<typeof isDelegationDerivedAccess>[0]) ? 'delegate' : 'holder'}` +
           `${dateCleared ? ', its past deletion date removed' : ''}; its schedule restarts`);
         const transfer = await state.getTransfer(user.id);
-        result.autoDeletion = buildView({ config, adConfig, setting, facts, prev: b, schedule, now, transfer, failedClaims: await state.getFailedClaims(user.id, transfer?.claimSalt) });
+        result.autoDeletion = buildView({ username: user.username, config, adConfig, setting, facts, prev: b, schedule, now, transfer, failedClaims: await state.getFailedClaims(user.id, transfer?.claimSalt) });
         result.reactivated = { dateCleared };
         next();
       } catch (err) {

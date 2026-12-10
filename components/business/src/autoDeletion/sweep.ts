@@ -107,7 +107,7 @@ export type Notice = {
 };
 
 /** The schedule after a suspension was lifted by a change of policy (none: no schedule left). */
-export type LiftNotice = { policy: Policy | null; bookkeeping: Bookkeeping | null; now: number; setting: Setting | null };
+export type LiftNotice = { policy: Policy | null; bookkeeping: Bookkeeping | null; now: number; setting: Setting | null; dateCleared?: boolean };
 
 /** A schedule row of a suspended account. */
 export type SuspendedRow = Bookkeeping & { suspended: Suspension };
@@ -122,8 +122,12 @@ export type SuspensionRecord = {
   deleteAt: number | null;
   suspendedAt: number;
   eraseAt: number;
-  /** A lift: the policy now in effect (none: `never`). */
-  now?: { source: string; mode: string };
+  /** A lift: why (`policy` changed, or `use` of the account since its suspension). */
+  reason?: 'policy' | 'use';
+  /** A lift: the policy in effect after it (none: `never`). */
+  policyNow?: { source: string; mode: string };
+  /** A lift by use: the holder's past date was removed. */
+  dateCleared?: boolean;
 };
 
 /**
@@ -746,10 +750,17 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
   async function runSuspended (s: SuspendedPass): Promise<void> {
     const { account, ctx, facts, setting, policy, prev } = s;
     const { config, result } = ctx;
+    // Used since its suspension: the lock was not in force meanwhile (the
+    // feature off, the grace set to 0) and its holder is active. A call the
+    // lock lets through (sign-in, the schedule, a peer's notice) is not use.
+    if (usedSince(facts.activity, prev)) {
+      await liftSuspension(s, 'use');
+      return;
+    }
     const step = suspensionStep({ prev, policy, now: deps.now() });
     if (step === 'wait') return;
     if (step === 'lift') {
-      await liftSuspension(s);
+      await liftSuspension(s, 'policy');
       return;
     }
     // Any other step: the policy is the one that suspended the account.
@@ -771,10 +782,15 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
       await sendSuspensionMail(p, prev, step === 'final-notice');
       return;
     }
-    // The grace is over: erased as a due account is (cap, guards, last look),
-    // its use not looked at. A guard's objection holds it, still suspended.
+    // The grace is over: erased as a due account is (cap, guards, last look).
+    // A guard's objection holds it, still suspended.
     if (config.maxDeletionsPerPass > 0 && ctx.erasuresStarted >= config.maxDeletionsPerPass) {
       result.deferred++;
+      return;
+    }
+    // A use since the pass read the facts wins, as before any erasure.
+    if (usedSince(await deps.readActivity(account), prev)) {
+      await liftSuspension(s, 'use');
       return;
     }
     const objection = await erasureObjection(p);
@@ -794,15 +810,28 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
   }
 
   /**
-   * The policy that suspended the account changed or went (an operator's act:
-   * the holder cannot change their setting while suspended): the schedule
-   * restarts from now, as a new one, and the holder is told.
+   * The suspension goes and the schedule restarts from now, as a new one; the
+   * holder is told. `policy`: the policy that suspended the account changed or
+   * went (an operator's act: the holder cannot change their setting while
+   * suspended). `use`: the account was used since its suspension (the lock was
+   * not in force meanwhile); a date the holder chose has passed and is removed,
+   * as a reactivation removes it.
    */
-  async function liftSuspension (s: SuspendedPass): Promise<void> {
-    const { account, ctx, facts, setting, policy, prev } = s;
+  async function liftSuspension (s: SuspendedPass, reason: 'policy' | 'use'): Promise<void> {
+    const { account, ctx, facts, prev } = s;
+    const why = reason === 'use' ? 'the account was used since its suspension' : 'the policy that set it changed';
     if (ctx.config.dryRun) {
-      logger.info(`auto-deletion sweep (dry run): would lift the suspension of account "${account.username}" (${account.id}): the policy that set it changed`);
+      logger.info(`auto-deletion sweep (dry run): would lift the suspension of account "${account.username}" (${account.id}): ${why}`);
       return;
+    }
+    let { setting, policy } = s;
+    const dateCleared = reason === 'use' && setting?.mode === 'date';
+    if (dateCleared) {
+      // The row first (the lock goes with it), then the setting: a stop in
+      // between leaves the past date, which gets a new minimum notice before
+      // any new suspension.
+      setting = null;
+      policy = effectivePolicy(null, ctx.config, facts.presetApplies);
     }
     const now = deps.now();
     const next = evaluate({
@@ -816,13 +845,19 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
       inactivityMeasurable: facts.inactivityMeasurable
     }).bookkeeping;
     await s.save(next);
+    if (dateCleared) await state.setSetting(account.id, null, 'system');
     ctx.result.reactivated++;
     const effective = policy == null || policy.mode === 'never' ? { source: policy?.source ?? 'none', mode: 'never' } : { source: policy.source, mode: policy.mode };
-    const record = { ...suspensionRecord(account, prev), now: effective };
-    logger.warn(`auto-deletion: the suspension of account "${account.username}" (${account.id}) lifted: the policy that set it changed (now ${effective.source} ${effective.mode}); its schedule restarts`, record);
+    const record: SuspensionRecord = { ...suspensionRecord(account, prev), reason, policyNow: effective, ...(dateCleared ? { dateCleared } : {}) };
+    logger.warn(`auto-deletion: the suspension of account "${account.username}" (${account.id}) lifted: ${why} (now ${effective.source} ${effective.mode}); its schedule restarts`, record);
     await afterSuspensionChange(account, 'reactivateByPolicy', record);
-    const outcome = await send(ctx, () => deps.sendReactivated(account, facts, { policy, bookkeeping: next, now, setting }));
+    const outcome = await send(ctx, () => deps.sendReactivated(account, facts, { policy, bookkeeping: next, now, setting, dateCleared }));
     if (outcome === 'sent' && next != null) await s.save(withNotice(next, now));
+  }
+
+  /** The account was used after its suspension (the lock was not in force meanwhile). */
+  function usedSince (activity: AccountActivity, row: SuspendedRow): boolean {
+    return activity.at != null && activity.at > row.suspended.at;
   }
 
   /**

@@ -44,10 +44,12 @@ const DAY = 24 * 60 * 60;
 const PASSWORD = 'asus-password-123';
 const DELEGATE_KIND = { delegation: { kind: 'delegate-pat', relId: 'asus-rel', delegate: { username: 'asus-parent', hostSlug: 'core' } } };
 const MAILS_OFF = { sendAccountDeletionScheduled: false, sendAccountDeletionReminder: false, sendAccountDeletionBlocked: false };
+// A grace by default here: the lock is in force only with one.
 const BASE_CONFIG = {
   'user-account': { delete: ['adminToken', 'personalToken'] },
   service: { account: 'https://account.asus.example.com/' },
-  services: { email: { ...MAILS_OFF } }
+  services: { email: { ...MAILS_OFF } },
+  account: { autoDeletion: { suspension: { graceDays: 30 } } }
 };
 const GRACE = (days = 30, extra = {}) => ({ account: { autoDeletion: { suspension: { graceDays: days }, ...extra } } });
 const MANDRILL = 'https://mandrillapp.local';
@@ -65,6 +67,7 @@ describe('[ASUS] account suspension before the erasure', function () {
   before(async function () {
     await initTests();
     await initCore();
+    if (!global.app.api.has?.('delegations.releaseControl')) await require('api-server/src/methods/delegations.ts').default(global.app.api);
     if (!global.app.systemAPI.has('system.autoDeletion.reset')) {
       await require('api-server/src/methods/system.ts').default(global.app.systemAPI, global.app.api);
     }
@@ -191,10 +194,13 @@ describe('[ASUS] account suspension before the erasure', function () {
 
   describe('[ASUC] the feature in service info', function () {
     it('[ASUC4] features.autoDeletion.suspensionGraceDays: absent at 0, the grace otherwise', async function () {
-      let res = await coreRequest.get('/service/info');
-      assert.equal(res.status, 200);
-      assert.ok(res.body.features?.autoDeletion != null, JSON.stringify(res.body.features));
-      assert.equal(res.body.features.autoDeletion.suspensionGraceDays, undefined);
+      let res;
+      await withGrace(async () => {
+        res = await coreRequest.get('/service/info');
+        assert.equal(res.status, 200);
+        assert.ok(res.body.features?.autoDeletion != null, JSON.stringify(res.body.features));
+        assert.equal(res.body.features.autoDeletion.suspensionGraceDays, undefined);
+      }, 0);
       await withGrace(async () => {
         res = await coreRequest.get('/service/info');
         assert.equal(res.body.features.autoDeletion.suspensionGraceDays, 30);
@@ -207,11 +213,13 @@ describe('[ASUS] account suspension before the erasure', function () {
       const u = await freshUser();
       await state.setSetting(u.id, inactivity(100), 'test');
       const s = await sweepFor([u]);
-      for (const d of [0, 40, 70, 93, 99]) await s.run(T0 + d * DAY);
-      assert.equal((await state.getBookkeeping(u.id)).suspended, undefined);
-      const r = await s.run(T0 + 100 * DAY);
-      assert.equal(r.suspended, 0);
-      assert.equal(r.erased, 1);
+      await withGrace(async () => {
+        for (const d of [0, 40, 70, 93, 99]) await s.run(T0 + d * DAY);
+        assert.equal((await state.getBookkeeping(u.id)).suspended, undefined);
+        const r = await s.run(T0 + 100 * DAY);
+        assert.equal(r.suspended, 0);
+        assert.equal(r.erased, 1);
+      }, 0);
       assert.equal(await exists(u), false);
       assert.deepEqual(s.sent.suspended, []);
     });
@@ -254,15 +262,52 @@ describe('[ASUS] account suspension before the erasure', function () {
       }, 0);
     });
 
-    it('[ASUS4] use of the account during the grace does not lift the suspension', async function () {
+    it('[ASUS4] a use of the account after its suspension lifts it and restarts the schedule; it is never erased', async function () {
       const u = await freshUser();
       const s = await suspendedBySweep(u, 30);
       await setLastUsed(u, u.personalAccessId, T0 + 110 * DAY);
       await withGrace(async () => {
-        await s.run(T0 + 110 * DAY);
-        assert.equal((await state.getBookkeeping(u.id)).suspended.eraseAt, T0 + 130 * DAY);
-        assert.equal((await s.run(T0 + 130 * DAY)).erased, 1);
+        const r = await s.run(T0 + 131 * DAY);
+        assert.equal(r.reactivated, 1, JSON.stringify(s.lines));
+        assert.equal(r.erased, 0);
       });
+      assert.ok(await exists(u));
+      const b = await state.getBookkeeping(u.id);
+      assert.equal(b.suspended, undefined);
+      assert.equal(b.policyAppliedAt, T0 + 131 * DAY, 'the schedule restarts');
+      assert.deepEqual(s.sent.reactivated, [{ username: u.username, mode: 'inactivity' }]);
+      assert.ok(s.lines.some((l) => l.msg.includes('was used since its suspension') && l.ctx?.reason === 'use'), JSON.stringify(s.lines));
+    });
+
+    it('[ASUS4B] a use between the pass\'s read and the erasure wins: lifted, not erased', async function () {
+      const u = await freshUser();
+      const s = await suspendedBySweep(u, 30);
+      const reads = { n: 0 };
+      const s2 = await sweepFor([u], {
+        readActivity: async () => {
+          reads.n++;
+          return { personal: T0 + 130 * DAY, app: null, delegate: null, at: T0 + 130 * DAY, by: 'owner' };
+        }
+      });
+      await withGrace(async () => {
+        const r = await s2.run(T0 + 130 * DAY);
+        assert.equal(r.reactivated, 1);
+        assert.equal(r.erased, 0);
+      });
+      assert.equal(reads.n, 1, 'read again right before the erasure');
+      assert.ok(await exists(u));
+      assert.ok(s != null);
+    });
+
+    it('[ASUS4C] a past date the holder chose is removed when a use lifts the suspension', async function () {
+      const u = await freshUser();
+      await suspendDirectly(u, { mode: 'date' });
+      await setLastUsed(u, u.personalAccessId, T0);
+      const s = await sweepFor([u]);
+      const r = await s.run(T0 + DAY);
+      assert.equal(r.reactivated, 1, JSON.stringify(s.lines));
+      assert.equal(await state.getSetting(u.id), null);
+      assert.equal(await state.getBookkeeping(u.id), null, 'no policy left');
     });
 
     it('[ASUS5] the policy that suspended the account changed or went: the suspension is lifted and the schedule restarts', async function () {
@@ -389,6 +434,20 @@ describe('[ASUS] account suspension before the erasure', function () {
         assert.equal(r.transfersOpened, 1);
       });
       assert.equal((await state.getBookkeeping(u.id)).suspended, undefined);
+    });
+
+    it('[ASUS14] a transfer\'s `fallback: delete` at the end of its claim window erases the account at once, with a grace configured', async function () {
+      const u = await freshUser();
+      await state.setSetting(u.id, inactivity(100, { action: 'transfer', transfer: { email: 'heir2@asus.example.com', notifyBeneficiary: 'atTrigger', fallback: 'delete' } }), 'test');
+      const s = await sweepFor([u]);
+      await withGrace(async () => {
+        for (const d of [0, 40, 70, 93, 99]) await s.run(T0 + d * DAY);
+        assert.equal((await s.run(T0 + 100 * DAY)).transfersOpened, 1);
+        const r = await s.run(T0 + 191 * DAY);
+        assert.equal(r.suspended, 0);
+        assert.equal(r.erased, 1, JSON.stringify(s.lines));
+      });
+      assert.equal(await exists(u), false);
     });
 
     it('[ASUS11] a reactivation between the last look and the first step of the erasure wins', async function () {
@@ -546,6 +605,15 @@ describe('[ASUS] account suspension before the erasure', function () {
       assert.notEqual(errorId(reset), 'account-suspended', JSON.stringify(reset.body));
       const logout = await coreRequest.post(`/${u.username}/auth/logout`).set('Authorization', token).send({});
       assert.equal(logout.status, 200, JSON.stringify(logout.body));
+      // None of these calls is use of the account: the sweep keeps it suspended.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const lastUsed = (await new Promise((resolve, reject) => storageLayer.accesses.find({ id: u.id, username: u.username }, {}, null,
+        (err, rows) => (err ? reject(err) : resolve(rows))))).map((a) => a.lastUsed).filter((t) => t != null);
+      assert.deepEqual(lastUsed, [], 'no lastUsed written while suspended');
+      const s = await sweepFor([u]);
+      const r = await s.run(T0 + DAY);
+      assert.equal(r.reactivated, 0, JSON.stringify(s.lines));
+      assert.ok((await state.getBookkeeping(u.id)).suspended != null);
     });
 
     it('[ASUL9] with the feature off, nothing is locked', async function () {
@@ -566,6 +634,174 @@ describe('[ASUS] account suspension before the erasure', function () {
       // What the synchro receiver calls on another process's bust.
       cache.unsetUserData(u.id, false);
       assert.equal(cache.getAccountSuspension(u.id), null);
+    });
+
+    it('[ASUL11] socket.io: a handshake is refused, a live socket is dropped at its re-validation', async function () {
+      const http = require('node:http');
+      const ioClient = require('socket.io-client');
+      const setupSocketIO = require('../src/socket-io/index.ts').default;
+      const s = http.createServer(global.app.expressApp);
+      const setup = await setupSocketIO(s, global.app.api, global.app.getCustomAuthFunction('test'));
+      await new Promise((resolve) => s.listen(0, '127.0.0.1', resolve));
+      const port = s.address().port;
+      const u = await freshUser();
+      const connect = () => ioClient.connect(`http://127.0.0.1:${port}/${u.username}?auth=${u.token}`, { forceNew: true, transports: ['websocket'], reconnection: false });
+      const live = connect();
+      try {
+        await new Promise((resolve, reject) => { live.once('connect', resolve); live.once('connect_error', reject); });
+        await suspendDirectly(u);
+        const refused = connect();
+        const err = await new Promise((resolve) => { refused.once('connect_error', resolve); refused.once('connect', () => resolve(null)); });
+        refused.disconnect();
+        assert.ok(err != null, 'refused at the handshake');
+        assert.match(String(err.message), /suspended/);
+        const dropped = new Promise((resolve) => live.once('disconnect', resolve));
+        setup.manager.revalidateConnections();
+        await Promise.race([dropped, new Promise((resolve, reject) => setTimeout(() => reject(new Error('the live socket was not dropped')), 10000))]);
+      } finally {
+        live.disconnect();
+        s.closeAllConnections();
+        await new Promise((resolve) => setup.io.close(() => resolve()));
+      }
+    });
+
+    it('[ASUL12] the sweep busts the cached state: an account cached as not suspended is locked as soon as it is suspended', async function () {
+      const u = await freshUser();
+      await state.setSetting(u.id, inactivity(100), 'test');
+      const s = await sweepFor([u]);
+      for (const d of [0, 40, 70, 93, 99]) await s.run(T0 + d * DAY);
+      assert.equal((await coreRequest.get(`/${u.username}/events`).set('Authorization', u.token)).status, 200);
+      if (cache.isActive) assert.deepEqual(cache.getAccountSuspension(u.id), { suspension: null }, 'cached as not suspended');
+      assert.equal((await s.run(T0 + 100 * DAY)).suspended, 1);
+      assert.equal(errorId(await coreRequest.get(`/${u.username}/events`).set('Authorization', u.token)), 'account-suspended');
+    });
+
+    it('[ASUL13] a read that straddles a bust is not cached (epoch fence), and a bust from another process unlocks', async function () {
+      if (!cache.isActive) this.skip();
+      const u = await freshUser();
+      await coreRequest.get(`/${u.username}/events`).set('Authorization', u.token); // follow the user
+      cache.unsetUserData(u.id, false);
+      const epoch = cache.getAccessLogicEpoch(u.id);
+      cache.unsetUserData(u.id, false); // a bust lands during the read
+      cache.setAccountSuspension(u.id, { at: 1, eraseAt: 2 }, epoch);
+      assert.equal(cache.getAccountSuspension(u.id), null, 'not cached');
+      // locked and cached, then unlocked by a bust received from another process
+      await suspendDirectly(u);
+      assert.equal(errorId(await coreRequest.get(`/${u.username}/events`).set('Authorization', u.token)), 'account-suspended');
+      const row = await state.getBookkeeping(u.id);
+      const { suspended: _s, ...unlocked } = row;
+      await state.saveBookkeeping(u.id, row, unlocked);
+      assert.equal(errorId(await coreRequest.get(`/${u.username}/events`).set('Authorization', u.token)), 'account-suspended', 'still cached');
+      cache.unsetUserData(u.id, false);
+      assert.equal((await coreRequest.get(`/${u.username}/events`).set('Authorization', u.token)).status, 200);
+    });
+
+    it('[ASUL14] grace set back to 0: suspended accounts are unlocked; one used is lifted, one unused is erased at its stored date', async function () {
+      const used = await freshUser();
+      const unused = await freshUser();
+      await suspendDirectly(used);
+      await suspendDirectly(unused);
+      await withGrace(async () => {
+        assert.equal((await coreRequest.get(`/${used.username}/events`).set('Authorization', used.token)).status, 200, 'unlocked');
+        // The use, as the usage tracker records it (not wired in this test core).
+        await setLastUsed(used, used.personalAccessId, timestamp.now());
+        const s = await sweepFor([used, unused]);
+        let r = await s.run(timestamp.now() + DAY);
+        assert.equal(r.reactivated, 1, JSON.stringify(s.lines));
+        assert.equal((await state.getBookkeeping(used.id)).suspended, undefined);
+        r = await s.run(T0 + 29 * DAY);
+        assert.equal(r.erased, 1);
+      }, 0);
+      assert.ok(await exists(used));
+      assert.equal(await exists(unused), false);
+    });
+
+    it('[ASUL15] the feature switched off then on: an account used meanwhile is lifted, never erased', async function () {
+      const u = await freshUser();
+      await suspendDirectly(u);
+      await withInjectedConfig({ account: { autoDeletion: { enabled: false } } }, async () => {
+        assert.equal((await coreRequest.get(`/${u.username}/events`).set('Authorization', u.token)).status, 200);
+        await setLastUsed(u, u.personalAccessId, timestamp.now());
+      });
+      const s = await sweepFor([u]);
+      const r = await s.run(T0 + 40 * DAY);
+      assert.equal(r.erased, 0);
+      assert.equal(r.reactivated, 1, JSON.stringify(s.lines));
+      assert.ok(await exists(u));
+    });
+
+    it('[ASUL16] a call a suspended account answers writes no lastUsed; any other call does', async function () {
+      const getUpdate = require('api-server/src/methods/helpers/updateAccessUsageStats.ts').default;
+      const update = await getUpdate();
+      const u = await freshUser();
+      const spy = sinon.spy(storageLayer.accesses, 'updateOne');
+      try {
+        const call = (allowedWhileSuspended) => update({ user: { id: u.id, username: u.username }, access: { id: u.personalAccessId }, methodId: 'account.getAutoDeletion', allowedWhileSuspended }, {}, {}, () => {});
+        call('holder');
+        call('peer-write');
+        assert.equal(spy.getCalls().filter((c) => c.args[0]?.id === u.id).length, 0, 'not use');
+        call(null);
+        assert.equal(spy.getCalls().filter((c) => c.args[0]?.id === u.id).length, 1, 'use');
+      } finally {
+        spy.restore();
+      }
+    });
+  });
+
+  describe('[ASUB] what other accounts still do in a suspended account', function () {
+    async function relationship (u) {
+      await u.fu.stream({ id: 'asub-data', name: 'asub-data' });
+      const access = await u.fu.access({
+        type: 'shared',
+        token: cuid(),
+        name: 'asub-peer',
+        permissions: [{ streamId: ':_cmc:inbox', level: 'create-only' }, { streamId: 'asub-data', level: 'contribute' }],
+        clientData: { cmc: { role: 'counterparty', counterparty: { username: 'asub-peer', host: 'core' } } }
+      });
+      return access.attrs;
+    }
+
+    it('[ASUB1] a peer\'s notice is taken; any other write or read by the same access is refused', async function () {
+      const u = await freshUser();
+      const peer = await relationship(u);
+      await suspendDirectly(u);
+      const chat = await coreRequest.post(`/${u.username}/events`).set('Authorization', peer.token)
+        .send({ streamIds: [':_cmc:inbox'], type: 'consent/request-cmc', content: {} });
+      assert.equal(errorId(chat), 'account-suspended', 'a request is not a notice');
+      const data = await coreRequest.post(`/${u.username}/events`).set('Authorization', peer.token)
+        .send({ streamIds: ['asub-data'], type: 'note/txt', content: 'x' });
+      assert.equal(errorId(data), 'account-suspended', 'a data write');
+      for (const path of ['/events', '/streams']) {
+        assert.equal(errorId(await coreRequest.get(`/${u.username}${path}`).set('Authorization', peer.token)), 'account-suspended', 'read ' + path);
+      }
+      // A shared access never lists accesses: refused before the lock, all the same.
+      assert.equal((await coreRequest.get(`/${u.username}/accesses`).set('Authorization', peer.token)).status, 403);
+      assert.equal(errorId(await coreRequest.post(`/${u.username}/events`).set('Authorization', u.token)
+        .send({ streamIds: ['asub-data'], type: 'note/txt', content: 'x' })), 'account-suspended', 'the holder\'s own write');
+      // Last: a revocation tears the relationship (and this access) down.
+      const notice = await coreRequest.post(`/${u.username}/events`).set('Authorization', peer.token)
+        .send({ streamIds: [':_cmc:inbox'], type: 'consent/revoke-cmc', content: { accessId: 'asub-x', revokedAt: timestamp.now() } });
+      assert.notEqual(errorId(notice), 'account-suspended', JSON.stringify(notice.body));
+      assert.ok(notice.status < 500, JSON.stringify(notice.body));
+    });
+
+    it('[ASUB2] delegation: the calls that end a relationship are taken, those that answer a token or a fact of the account are refused', async function () {
+      const u = await freshUser();
+      const control = await u.fu.access({
+        type: 'app',
+        token: cuid(),
+        name: 'asub-control',
+        permissions: [],
+        clientData: { delegation: { kind: 'control', relId: 'asub-rel', delegate: { username: 'asub-parent', hostSlug: 'core' } } }
+      });
+      await suspendDirectly(u);
+      const post = (path) => coreRequest.post(`/${u.username}/delegations/controlled-side/${path}`).set('Authorization', control.attrs.token).send({});
+      for (const path of ['release', 'undo-creation']) {
+        assert.notEqual(errorId(await post(path)), 'account-suspended', path);
+      }
+      for (const path of ['token', 'status']) {
+        assert.equal(errorId(await post(path)), 'account-suspended', path);
+      }
     });
   });
 
@@ -682,6 +918,34 @@ describe('[ASUS] account suspension before the erasure', function () {
       await reactivate(u);
       v = await view();
       assert.deepEqual([v.suspended, v.suspendedAt, v.eraseAt], [false, null, null]);
+      assert.equal(v.username, u.username, 'the account\'s own name');
+    });
+
+    it('[ASUR10] a sweep write of the suspended row crossing the reactivation is written over', async function () {
+      const u = await freshUser();
+      await suspendDirectly(u);
+      const suspendedRow = await state.getBookkeeping(u.id);
+      // What a sweep pass that read the row before the reactivation writes
+      // back: right after the reactivation's own write (its cache bust).
+      let crossing = null;
+      const unset = cache.unsetUserData;
+      const stub = sinon.stub(cache, 'unsetUserData').callsFake(function (userId, ...rest) {
+        if (userId === u.id && crossing == null) {
+          crossing = require('storages').userAccountStorage.getKeyValueDataForStore(':_autoDeletion').set(u.id, 'state', suspendedRow);
+        }
+        return unset.call(this, userId, ...rest);
+      });
+      let res;
+      try {
+        res = await reactivate(u);
+      } finally {
+        stub.restore();
+      }
+      assert.ok(crossing != null, 'the crossing write happened');
+      await crossing;
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal((await state.getBookkeeping(u.id)).suspended, undefined, 'the reactivation stands');
+      assert.equal((await coreRequest.get(`/${u.username}/events`).set('Authorization', u.token)).status, 200);
     });
   });
 

@@ -14,12 +14,39 @@
   longer than the deadline announced.
 - A suspended account answers every call made with one of its accesses (personal, delegate, app,
   shared, OAuth session, attachment read token) with the new error `account-suspended` (403), on every
-  transport (HTTP, batch, socket.io, series, in-process deliveries). `data.eraseAt` (when the account
-  is erased) is given to personal accesses only. An unknown token or an expired session keeps its own
-  answer. Live sockets are dropped at their next re-validation (`oauth.clientRevokeCheckSeconds`), a
-  series read within its cache lifetime. Still answered: `auth.login` (and MFA, third-party sign-in),
-  `auth.logout`, `account.getAutoDeletion` and `account.reactivate` on their own HTTP routes (never in
-  a batch nor over socket.io), the public methods (password reset, email verification).
+  transport (HTTP, batch, socket.io, series, event previews, in-process deliveries). `data.eraseAt`
+  (when the account is erased) is given to personal accesses only. An unknown token or an expired
+  session keeps its own answer. The lock reaches an HTTP call at once in the process that suspended
+  the account, in the others within one cache-bust message (at most `caching.accessMaxAgeSeconds`
+  when one is lost); live sockets are dropped at their next re-validation
+  (`oauth.clientRevokeCheckSeconds`), a series read within its cache lifetime.
+- Still answered by the holder: `auth.login` (and MFA, third-party sign-in), `auth.logout`,
+  `account.getAutoDeletion` and `account.reactivate` on their own HTTP routes (never in a batch nor
+  over socket.io), the public methods (password reset, email verification). Refused while suspended:
+  the personal-token MFA methods, the administrator / setup portal sign-in and the credential
+  hand-off of an app access request. None of the calls let through counts as use of the account
+  (no `lastUsed` written, a sign-in included).
+- Still answered for other accounts (on this core or another), write-only, none of them answering
+  data of the account: a notice delivered by a CMC relationship access (`events.create` of a
+  `consent/revoke-cmc` or `consent/back-channel-cmc` into `:_cmc:inbox`, of a
+  `consent/member-revoke-cmc` into `:_cmc:apps*`; any other event refused), the deletion by such an
+  access of the access it holds (`accesses.delete`), and the delegation calls that end a relationship
+  or an invite (`controlled-side/release`, `undo-creation`, `detach-notify`, `refuse-response`,
+  `accept-complete`). `controlled-side/token`, `status` and `accept-response` stay refused. So a
+  counterparty's revocation, a member leaving a group or another account's deletion still tears its
+  relationships with a suspended account down. Webhooks are not gated (they carry change notices of
+  an account that does not change while locked).
+- OAuth: the sessions of a suspended account are not refreshed (`invalid_grant`, the refresh token is
+  kept: the chain goes on once the account is reactivated) nor exchanged (`invalid_grant`), and
+  introspect as `{ active: false }`; the consent pages refuse its sign-in.
+- The lock is in force while the feature is on and the grace above 0. Set back to 0, or with
+  `account.autoDeletion.enabled: false`, suspended accounts are unlocked; the sweep then lifts the
+  suspension of an account used meanwhile (its schedule restarts) and erases one left unused at its
+  stored date. Before switching the feature on again (or raising the grace), run a pass with
+  `dryRun: true` and reset the accounts to keep (`system.autoDeletion.reset`). More generally, any use
+  of a suspended account after its suspension date (personal and delegate accesses, app accesses
+  with `inactivity.countAppUse`) proves it was unlocked and its holder active: the sweep lifts the
+  suspension and never erases it.
 - New method `account.reactivate` (`POST /{username}/account/auto-deletion/reactivate`, personal
   token, no parameter, no password): lifts the suspension and answers the `getAutoDeletion` view. An
   inactivity schedule restarts from now with its full reminders; a date the holder chose has passed,
@@ -28,12 +55,12 @@
   (`auto-deletion-delegate-refused`). Refused with `invalid-operation` (`data.reason`:
   `not-suspended`, or `erasure-in-progress` once the erasure started). Confirmed by mail
   (`account-deletion-scheduled` with `REACTIVATED`, and `DATE_CLEARED`).
-- `account.getAutoDeletion` adds `suspended` (boolean), `suspendedAt` and `eraseAt`; while suspended
-  the schedule shown is the stored one. `service/info` `features.autoDeletion.suspensionGraceDays`
+- `account.getAutoDeletion` adds `username` (the account's own name), `suspended` (boolean),
+  `suspendedAt` and `eraseAt`; while suspended the schedule shown is the stored one. `service/info` `features.autoDeletion.suspensionGraceDays`
   is present when the grace is above 0. `account.setAutoDeletion` is refused while suspended
   (reactivate first). To download the data of a suspended account, reactivate it first.
-- New mail template `account-suspended` (en, fr; `services.email.accountSuspendedTemplate` names
-  another): sent at the suspension and, for a grace of 2 days or more, once the day before the
+- New mail template `account-suspended` (en, fr; `services.email.accountSuspendedTemplate`, in the
+  configuration files for now, names another): sent at the suspension and, for a grace of 2 days or more, once the day before the
   erasure (`FINAL_NOTICE`), with `ERASE_DATE`, `DAYS_LEFT`, `GRACE_DAYS`; copied to the account's other
   proved addresses; under the reminders' switch (`services.email.sendAccountDeletionReminder`). Best
   effort: a send refused or failed is retried at the next passes and never moves the erasure date.
@@ -44,13 +71,17 @@
 - `maxDeletionsPerPass` also caps the suspensions a pass starts (same number, its own count). The
   dry run logs the accounts it would suspend and does not erase a suspended account. A deletion guard
   objecting at the deadline holds the account (not suspended); one objecting at the end of the grace
-  holds the erasure, the account stays suspended and the guard is asked again at every pass.
+  holds the erasure, the account stays suspended and the guard is asked again at every pass; its
+  on-hold mail (`account-deletion-blocked`, new variable `SUSPENDED`) says the account stays locked
+  until reactivated.
 - The operator lifts a suspension with `system.autoDeletion.reset` (its result gains
   `was.suspended`), or by changing or removing the policy that set it (the sweep then restarts the
-  schedule and mails the holder). With `account.autoDeletion.enabled: false` nothing is locked.
+  schedule and mails the holder). A preset stops applying to an account when the core can no longer
+  mail it: its suspension is lifted then too (as a pending schedule goes), and the confirmation mail
+  of that lift is logged as not sent.
 - Audit: `account.reactivate` is audited as any call; the sweep records
-  `account.autoDeletion.suspend` and `account.autoDeletion.reactivateByPolicy` in the account's own
-  trail; the erasure record gains `suspendedAt`.
+  `account.autoDeletion.suspend` and `account.autoDeletion.reactivateByPolicy` (with `reason`:
+  `policy` or `use`) in the account's own trail; the erasure record gains `suspendedAt`.
 - Rollback warning: a version without this feature ignores the suspension and erases a suspended
   account at its next pass. Before downgrading, set `account.autoDeletion.dryRun: true` or reset the
   suspended accounts.

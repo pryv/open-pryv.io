@@ -164,6 +164,8 @@ export function buildView (opts: {
   now: number;
   transfer?: TransferRecord | null;
   failedClaims?: FailedClaims | null;
+  /** The account's own username (the view is answered to its own sessions). */
+  username?: string;
 }): Record<string, unknown> {
   const { config, adConfig, setting, facts, prev, schedule, now } = opts;
   const { policy } = schedule;
@@ -178,6 +180,7 @@ export function buildView (opts: {
   const at = facts.activity.at;
   const max = at == null ? floor : (floor == null ? at : Math.max(floor, at));
   return {
+    ...(opts.username != null ? { username: opts.username } : {}),
     effective,
     setting,
     lastActivity: {
