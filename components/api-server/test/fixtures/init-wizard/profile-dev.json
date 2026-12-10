@@ -113,7 +113,7 @@
     },
     "hostedSites": {
       "admin": {
-        "proxy": "https://pryv.github.io/app-web-platform-portal/0.9.0/",
+        "proxy": "https://pryv.github.io/app-web-platform-portal/0.10.0/",
         "forwardQuery": false,
         "headers": {
           "content-security-policy": "default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"

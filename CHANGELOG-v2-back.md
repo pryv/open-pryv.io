@@ -79,7 +79,8 @@
   `clientSecretCacheStats`.
 - Configuration: `oauth.clientSecretCacheSeconds` in `default-config.yml`, classified public / per
   core (`effectiveConfig/classification.ts`, plus a name exception: its name looks secret, its
-  value is not), checked at boot by `config-validation.js` (`checkClientSecretCache`).
+  value is not), checked at boot by `config-validation.js` (`checkClientSecretCache`), and shown
+  commented out in the optional appendix of the files `bin/init.js` writes.
 - Docs: `components/oauth2/INTERNALS.md` (exchange read levels, client-secret checks),
   `IMPLEMENTERS-GUIDE.md` (cost of each client authentication method), `docs/oauth2.md` (cost of
   introspection and exchange, health probes).
@@ -245,6 +246,11 @@
 - The business tests of the platform configuration services settings are now `[PSV1]` to `[PSV12]` (2.0.0-rc.103
   lists them as `[PCS1]` to `[PCS12]`): those codes were also used by the profile compare-and-set and admin seams
   tests. Comments citing them in `AGENTS.md` and the api-server and business tests follow.
+
+### Portal default version 0.10.0
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.10.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
 
 ### Password reset and notices: auto-deletion notices, transfer claim mails
 
