@@ -165,6 +165,8 @@ const ALL_METHODS = [
   // Account auto-deletion setting (personal token).
   'account.getAutoDeletion',
   'account.setAutoDeletion',
+  // The holder lifts the suspension of the account before its erasure.
+  'account.reactivate',
   // Group account settings (personal token: owner or delegate administrator).
   'account.getGroupSettings',
   'account.setGroupSettings',
@@ -224,6 +226,11 @@ const ALL_METHODS = [
   // (system.autoDeletion.reset, audited without a user): recorded in the
   // account's own trail.
   'account.autoDeletion.resetByAdmin',
+  // An account suspended before its erasure by the auto-deletion sweep, and a
+  // suspension the sweep lifted because the policy that set it changed (no
+  // API call): recorded in the account's own trail.
+  'account.autoDeletion.suspend',
+  'account.autoDeletion.reactivateByPolicy',
   // App and shared accesses the server itself creates, changes (permissions,
   // expiry) or deletes, without an `accesses.*` call: recorded in the trail of
   // the account that holds them (api-server methods/helpers/accessWriteAudit.ts).

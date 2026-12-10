@@ -16,8 +16,10 @@ import { getErasuresLocal } from 'business/src/auth/erasures.ts';
 import { getActivity } from 'business/src/accesses/accountActivity.ts';
 import type { ActivityAccessesRepo } from 'business/src/accesses/accountActivity.ts';
 import { createAutoDeletionSweep } from 'business/src/autoDeletion/sweep.ts';
-import type { SweepDeps, AutoDeletionSweep, Notice, SweepAccount, ErasureRecord } from 'business/src/autoDeletion/sweep.ts';
-import { getState, loadAccountFacts, confirmationSubstitutions, sendAutoDeletionMail, sendReminderCopies, sendTransferMail, transferVars } from './autoDeletion.ts';
+import type { SweepDeps, AutoDeletionSweep, Notice, SweepAccount, ErasureRecord, LiftNotice, SuspensionRecord } from 'business/src/autoDeletion/sweep.ts';
+import { DAY_SECONDS } from 'business/src/autoDeletion/deadline.ts';
+import cache from 'cache';
+import { getState, loadAccountFacts, confirmationSubstitutions, sendAutoDeletionMail, sendReminderCopies, sendTransferMail, transferVars, formatInstant } from './autoDeletion.ts';
 import { getTransferDelegation } from './transferDelegation.ts';
 import type { AccountFacts } from './autoDeletion.ts';
 import { autoDeletionConfig } from './autoDeletionPolicy.ts';
@@ -47,6 +49,8 @@ import { prunePlatformTrailPass } from './platformTrailPrune.ts';
 
 const FIRST_PASS_DELAY_MS = 10 * 60 * 1000;
 export const ERASURE_AUDIT_ACTION = 'account.autoDeletion.erase';
+export const SUSPEND_AUDIT_ACTION = 'account.autoDeletion.suspend';
+export const REACTIVATE_BY_POLICY_AUDIT_ACTION = 'account.autoDeletion.reactivateByPolicy';
 
 /** The API worker that runs this core's background loops (the CMC loop's). */
 export function isDesignatedLoopWorker (env: Record<string, string | undefined> = process.env): boolean {
@@ -80,6 +84,63 @@ async function sendScheduleMail (config: ConfigLike, kind: 'reminder' | 'blocked
     await sendReminderCopies(config, account, facts, substitutionsFor, [beneficiary]);
   }
   return outcome;
+}
+
+/**
+ * The suspension mail (or the final notice the day before the erasure), copied
+ * to the account's other proved addresses once the primary's went out: the
+ * reminder's variables with the erasure date (`ERASE_DATE`, `DAYS_LEFT` to it),
+ * `GRACE_DAYS`, `FINAL_NOTICE`.
+ */
+async function sendSuspendedMail (config: ConfigLike, account: SweepAccount, facts: AccountFacts, notice: Notice) {
+  const s = notice.bookkeeping.suspended;
+  if (s == null) throw new Error('a suspension mail for an account that is not suspended');
+  const substitutionsFor = (lang: string) => ({
+    ...reminderSubstitutions(config, account, notice, lang, {}),
+    SUSPENSION: 'true',
+    ERASE_DATE: formatInstant(s.eraseAt, lang),
+    DAYS_LEFT: String(Math.max(0, Math.ceil((s.eraseAt - notice.now) / DAY_SECONDS))),
+    GRACE_DAYS: String(Math.round((s.eraseAt - s.at) / DAY_SECONDS)),
+    FINAL_NOTICE: notice.final === true ? 'true' : ''
+  });
+  const outcome = await sendAutoDeletionMail(config, 'suspended', account, facts, substitutionsFor);
+  if (outcome === 'sent') await sendReminderCopies(config, account, facts, substitutionsFor, [], 'suspended');
+  return outcome;
+}
+
+/** The confirmation of a suspension lifted by a change of policy (`REACTIVATED`). */
+async function sendReactivatedMail (config: ConfigLike, account: SweepAccount, facts: AccountFacts, notice: LiftNotice) {
+  const schedule = { policy: notice.policy, evaluation: { bookkeeping: notice.bookkeeping, reminder: null, due: false } };
+  const transfer = await transferVars(config, account, notice.policy?.action === 'transfer' ? notice.setting : null);
+  return await sendAutoDeletionMail(config, 'scheduled', account, facts, (lang) => ({
+    ...confirmationSubstitutions(config, account, schedule, lang, notice.now), ...transfer, BY_OPERATOR: '', OPERATOR_REASON: '', REACTIVATED: 'true'
+  }));
+}
+
+/**
+ * Row of a suspension (`account.autoDeletion.suspend`), or of its lift by a
+ * change of policy (`account.autoDeletion.reactivateByPolicy`), in the
+ * account's own trail (the account still exists). Never an address.
+ */
+async function auditSuspension (config: ConfigLike, account: SweepAccount, act: 'suspend' | 'reactivateByPolicy', record: SuspensionRecord): Promise<void> {
+  if (config.get('audit:active') !== true) return;
+  const action = act === 'suspend' ? SUSPEND_AUDIT_ACTION : REACTIVATE_BY_POLICY_AUDIT_ACTION;
+  const auditSingleton = (await import('audit')).default;
+  const C = auditSingleton.CONSTANTS;
+  const now = timestamp.now();
+  await auditSingleton.eventForUser(account.id, {
+    id: cuid(),
+    createdBy: 'system',
+    modifiedBy: 'system',
+    streamIds: [C.ACTION_STREAM_ID_PREFIX + action],
+    time: now,
+    endTime: now,
+    created: now,
+    modified: now,
+    trashed: false,
+    type: 'audit-log/account-auto-deletion',
+    content: { action, source: { name: 'system' }, record }
+  }, action);
 }
 
 /**
@@ -205,6 +266,11 @@ export async function createAccountAutoDeletionSweep (config: ConfigLike, overri
     },
     erase: (account, { trigger, resume, confirm }) => deletion.eraseAccount(account, resume === true ? { teardown: true, resumeOnly: true } : { teardown: true, trigger, confirm }),
     recordErasure: (account, record) => auditErasure(config, account, record),
+    sendSuspended: (account, facts, notice) => sendSuspendedMail(config, account, facts, notice),
+    sendReactivated: (account, facts, notice) => sendReactivatedMail(config, account, facts, notice),
+    // Every process drops what it cached of the account, the lock included.
+    onSuspensionChange: (account) => { cache.unsetUserData(account.id); },
+    recordSuspension: (account, act, record) => auditSuspension(config, account, act, record),
     now,
     logger,
     ...overrides

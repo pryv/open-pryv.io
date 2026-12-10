@@ -344,7 +344,7 @@ describe('[ADCL] admin reset of an auto-deletion schedule', function () {
       const captured = capture();
       const res = await reset({ username: u.username, reason: REASON, removeSetting: true });
       assert.equal(res.status, 200, JSON.stringify(res.body));
-      assert.deepEqual(res.body.was, { source: 'none', mode: 'never', action: 'delete', deleteAt: null, remindersSent: 0 });
+      assert.deepEqual(res.body.was, { source: 'none', mode: 'never', action: 'delete', deleteAt: null, remindersSent: 0, suspended: false });
       assert.equal(res.body.cleared, false);
       assert.equal(res.body.notified, 'none');
       await new Promise((resolve) => setTimeout(resolve, 200));

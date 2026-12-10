@@ -41,6 +41,12 @@ const set = {
 };
 export { set };
 
+// Lifts the suspension of the account (personal token): no parameter.
+const reactivate = {
+  params: helpers.object({})
+};
+export { reactivate };
+
 // Public: the token of the mailed link is the credential.
 const transferClaim = {
   params: helpers.object({

@@ -2,6 +2,10 @@ p Bonjour #{USERNAME},
 if BY_OPERATOR
   p Le support de votre plateforme a modifié la suppression automatique de votre compte : #{OPERATOR_REASON}
   p Les rappels reçus avant ce changement ne s'appliquent plus.
+if REACTIVATED
+  p Votre compte a été réactivé : il n'est plus suspendu et ne sera pas effacé à la date annoncée.
+  if DATE_CLEARED
+    p La date de suppression que vous aviez choisie est passée : elle a été retirée. Vous pouvez en choisir une nouvelle sur la page de votre compte.
 if TRIGGER_DATE
   if ACTION_TRANSFER
     p Votre compte sera transféré à #{BENEFICIARY} le #{DEADLINE}, dans #{DAYS_LEFT} jours.
@@ -24,6 +28,8 @@ if SCHEDULED
     else if FALLBACK_KEEP
       p Si #{BENEFICIARY} ne l'accepte pas à temps, votre compte restera tel quel.
     p Vous recevrez des rappels avant cette date.
+  else if SUSPENSION
+    p À cette date, votre compte sera suspendu : il ne fonctionnera plus jusqu'à ce que vous vous connectiez pour le réactiver. Sans cela, il sera effacé #{GRACE_DAYS} jours plus tard, vers le #{ERASE_DATE}, avec toutes ses données, et cela ne pourra pas être annulé. Vous recevrez des rappels avant cette date.
   else
     p Toutes les données du compte seront alors effacées, et cela ne peut pas être annulé. Vous recevrez des rappels avant cette date.
   if EXPORT_URL

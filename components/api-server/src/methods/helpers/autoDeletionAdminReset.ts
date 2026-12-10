@@ -9,6 +9,7 @@ import type { ConfigLike } from '@pryv/boiler';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import timestamp from 'unix-timestamp';
 import { factory as errors } from 'errors';
+import cache from 'cache';
 import { getErasuresLocal } from 'business/src/auth/erasures.ts';
 import { getUsersRepository } from 'business/src/users/index.ts';
 import { effectivePolicy, withNotice, ENGINE_BLOCKS, DAY_SECONDS } from 'business/src/autoDeletion/deadline.ts';
@@ -75,7 +76,8 @@ export type ResetResult = {
   cleared: boolean;
   removedSetting: boolean;
   transferCancelled: boolean;
-  was: ScheduleSummary & { remindersSent: number };
+  /** `suspended`: the account was suspended before its erasure (the reset lifts it). */
+  was: ScheduleSummary & { remindersSent: number; suspended: boolean };
   autoDeletion: ScheduleSummary;
   notified: 'mail' | 'audit-only' | 'none';
 };
@@ -100,7 +102,7 @@ const dayOf = (t: number | null | undefined): number | null => t == null ? null 
 function isFresh (prev: Bookkeeping, next: Bookkeeping | null): boolean {
   if (next == null) return false;
   const engineBlock = (b: Bookkeeping) => b.blocked != null && ENGINE_BLOCKS.includes(b.blocked.reason) ? b.blocked.reason : null;
-  if (prev.reminders.sent.length > 0 || (prev.blocked != null && engineBlock(prev) == null)) return false;
+  if (prev.suspended != null || prev.reminders.sent.length > 0 || (prev.blocked != null && engineBlock(prev) == null)) return false;
   if (engineBlock(prev) !== engineBlock(next)) return false;
   const a = prev.appliedPolicy;
   const n = next.appliedPolicy;
@@ -117,7 +119,7 @@ type ErasuresStore = Awaited<ReturnType<typeof getErasuresLocal>>;
  * after a moment. No record means withdrawn, or completed: the account is
  * then looked up (`stillThere`).
  */
-async function erasureStarted (erasures: ErasuresStore, userId: string, stillThere: () => Promise<boolean>): Promise<boolean> {
+export async function erasureStarted (erasures: ErasuresStore, userId: string, stillThere: () => Promise<boolean>): Promise<boolean> {
   const row = await erasures.get(userId);
   if (row != null) {
     if (row.doneSteps.length > 0) return true;
@@ -128,7 +130,7 @@ async function erasureStarted (erasures: ErasuresStore, userId: string, stillThe
 }
 const ERASURE_SETTLE_MS = 1000;
 
-function erasureInProgress () {
+export function erasureInProgress () {
   return errors.invalidOperation('The erasure of this account has started; it cannot be stopped (the sweep completes it).', { reason: 'erasure-in-progress' });
 }
 
@@ -155,7 +157,7 @@ export async function resetAutoDeletion (config: ConfigLike, platform: PlatformL
   const transfer = await state.getTransfer(userId);
   const facts = await loadAccountFacts(config, user);
   const before = effectivePolicy(setting, adConfig, facts.presetApplies);
-  const was = { ...summary(before, prev), remindersSent: sentCount(prev) };
+  const was = { ...summary(before, prev), remindersSent: sentCount(prev), suspended: prev?.suspended != null };
   const flow: TransferFlowDeps<AccountFacts> = {
     state,
     config: adConfig,
@@ -235,6 +237,8 @@ export async function resetAutoDeletion (config: ConfigLike, platform: PlatformL
   const schedule = computeSchedule(adConfig, next, facts, null, now);
   let b = schedule.evaluation.bookkeeping;
   await state.saveBookkeeping(userId, prev, b);
+  // A suspended account: the new row lifts the lock, in every process.
+  if (prev?.suspended != null) cache.unsetUserData(userId);
 
   // The transfer: a window whose claim is not accepted (the only kind left
   // here) is cancelled as a use of the account cancels it; one only named
