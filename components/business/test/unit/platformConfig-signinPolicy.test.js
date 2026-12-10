@@ -13,8 +13,11 @@ const require = createRequire(import.meta.url);
  * minimum: the order of each key, the value the operator of a core set (any
  * layer but the store and the shipped defaults), a row laxer than it not
  * applied there (reason `floor`), a row at least as strict applied, the
- * defaults never a minimum; the values a row cannot hold; the checks of the
- * areas; the files report's texts.
+ * defaults never a minimum; an operator value read as its readers read it,
+ * failing closed when it has no rank; the values a row cannot hold (a
+ * limiter laxer than the shipped default included), at write and at load;
+ * the checks of the areas; the files report (a minimum is never removable);
+ * the boot step of a worker.
  */
 
 const assert = require('node:assert/strict');
@@ -103,21 +106,36 @@ const PAIRS = {
   'auth.passwordPreventReuseHistoryLength': [2, 5],
   'auth.passwordAgeMinDays': [0, 1],
   'auth.passwordAgeMaxDays': [180, 90],
-  'auth.passwordAttempts.freeFailures': [10, 3],
-  'auth.passwordAttempts.baseSeconds': [1, 5],
-  'auth.passwordAttempts.maxSeconds': [60, 600],
-  'auth.passwordAttempts.windowSeconds': [300, 1800],
-  'auth.passwordAttempts.perIp.maxFailures': [100, 20],
-  'auth.passwordAttempts.perIp.windowSeconds': [300, 1800],
+  // The limiters: a row is never laxer than the shipped default, so the lax value of a pair is that default.
+  'auth.passwordAttempts.freeFailures': [5, 3],
+  'auth.passwordAttempts.baseSeconds': [2, 5],
+  'auth.passwordAttempts.maxSeconds': [300, 600],
+  'auth.passwordAttempts.windowSeconds': [900, 1800],
+  'auth.passwordAttempts.perIp.maxFailures': [30, 20],
+  'auth.passwordAttempts.perIp.windowSeconds': [900, 1800],
   'auth.sessionMaxAge': [14 * DAY, DAY],
   'auth.passwordResetRequestMaxAge': [2 * HOUR, 30 * MIN],
   'admin.session.ttlMinutes': [120, 30],
   'admin.session.stepUpMinutes': [10, 3],
-  'services.mfa.attempts.perSession': [10, 3],
-  'services.mfa.attempts.perAccountWindowSeconds': [300, 1800],
-  'services.mfa.attempts.backoff.freeFailures': [5, 1],
-  'services.mfa.attempts.backoff.baseSeconds': [1, 4],
-  'services.mfa.attempts.backoff.maxSeconds': [60, 600]
+  'services.mfa.attempts.perSession': [5, 3],
+  'services.mfa.attempts.perAccountWindowSeconds': [900, 1800],
+  'services.mfa.attempts.backoff.freeFailures': [3, 1],
+  'services.mfa.attempts.backoff.baseSeconds': [2, 4],
+  'services.mfa.attempts.backoff.maxSeconds': [300, 600]
+};
+// Each limiter key, with a value one step laxer than the shipped default (refused in a row).
+const LAXER_THAN_DEFAULT = {
+  'auth.passwordAttempts.freeFailures': 6,
+  'auth.passwordAttempts.baseSeconds': 1,
+  'auth.passwordAttempts.maxSeconds': 299,
+  'auth.passwordAttempts.windowSeconds': 899,
+  'auth.passwordAttempts.perIp.maxFailures': 31,
+  'auth.passwordAttempts.perIp.windowSeconds': 899,
+  'services.mfa.attempts.perSession': 6,
+  'services.mfa.attempts.perAccountWindowSeconds': 899,
+  'services.mfa.attempts.backoff.freeFailures': 4,
+  'services.mfa.attempts.backoff.baseSeconds': 1,
+  'services.mfa.attempts.backoff.maxSeconds': 299
 };
 const SWITCHES = {
   'admin.session.requireMfa': [false, true],
@@ -197,6 +215,19 @@ describe('[PCF] sign-in policy in the platform store, and a core\'s own minimum'
       'a@b@*', '', 'a@https://x.example.com\nb@https://y.example.com', 'x'.repeat(20001)]) {
       assert.equal(ok(apps, bad), false, JSON.stringify(bad));
     }
+    // Near any origin: every host under a top-level domain or a public second level (the value check, part of valueErrors).
+    for (const near of ['*@https://*.com', 'a@https://*.co.uk', '*@http://*.org:*', 'a@https://x.example.com, b@https://*.localhost']) {
+      assert.equal(ok(apps, near), true, 'the pattern itself: ' + near);
+      const errors = pc.valueErrors(apps, near);
+      assert.ok(errors != null && /trusts every host under/.test(errors[0].message), near + ': ' + JSON.stringify(errors));
+    }
+    for (const fine of ['*@https://*.example.com', 'a@https://*.example.co.uk', 'a@https://*.pryv.me']) assert.equal(pc.valueErrors(apps, fine), null, fine);
+    // A limiter row is never laxer than the default the release ships; the default and stricter values are accepted.
+    for (const [key, value] of Object.entries(LAXER_THAN_DEFAULT)) {
+      assert.equal(ok(key, value), false, key + ' refuses ' + value + ' (laxer than the shipped default)');
+      assert.equal(ok(key, pc.SHIPPED_POLICY_DEFAULTS[key]), true, key + ' accepts the shipped default');
+      assert.equal(ok(key, PAIRS[key][1]), true, key + ' accepts a stricter value');
+    }
   });
 
   for (const [key, [lax, strict]] of Object.entries(PAIRS)) {
@@ -241,7 +272,7 @@ describe('[PCF] sign-in policy in the platform store, and a core\'s own minimum'
         assert.equal(config.get(pc.configPath(key)), strict);
       }
     }
-    for (const [key, value] of [['auth.passwordAgeMaxDays', 3650], ['auth.passwordAttempts.perIp.maxFailures', 100000]]) {
+    for (const [key, value] of [['auth.passwordAgeMaxDays', 3650], ['auth.passwordAttempts.perIp.maxFailures', 30]]) {
       const config = layered({ defaults: MAIL_ON, operator: treeOf(key, 0) });
       const out = await load(config, { [key]: value });
       assert.deepEqual(out.keys, [key], key + ': 0 (off) is the laxest');
@@ -259,24 +290,53 @@ describe('[PCF] sign-in policy in the platform store, and a core\'s own minimum'
     }
   });
 
-  it('[PCF6] an operator value that is not of the key\'s order (a string in a file) is no minimum: the row applies, and a warning names the key once', async () => {
+  it('[PCF6] an operator value is compared as the readers read it: a number written as text is that number; one that still has no rank fails closed (no row applied, warned once)', async () => {
     const Logger = Object.getPrototypeOf(require('@pryv/boiler').getLogger('pcf-probe'));
     const original = Logger.warn;
     const warned = [];
     Logger.warn = function (...args) { warned.push(String(args[0])); return original.apply(this, args); };
     try {
-      for (let i = 0; i < 2; i++) {
-        const config = layered({ operator: treeOf('auth.passwordComplexityMinLength', '12') });
-        const out = await load(config, { 'auth.passwordComplexityMinLength': 8 });
-        assert.deepEqual(out.keys, ['auth.passwordComplexityMinLength']);
+      const key = 'auth.passwordComplexityMinLength';
+      // '12' in the files: the password rules compare it as 12, so it is a minimum of 12.
+      let config = layered({ operator: treeOf(key, '12') });
+      let out = await load(config, { [key]: 8 });
+      assert.deepEqual(out.keys, [], 'a laxer row is not applied over a quoted 12');
+      assert.equal(out.notApplied.get(key)?.reason, 'floor');
+      assert.equal(out.notApplied.get(key).local, '12');
+      assert.match(out.notApplied.get(key).detail, /"12" \(read as 12\) in the files of this core, stricter than 8/);
+      assert.equal(config.get('auth:passwordComplexityMinLength'), '12', 'the operator\'s value is effective');
+      config = layered({ operator: treeOf(key, '12') });
+      out = await load(config, { [key]: 14 });
+      assert.deepEqual(out.keys, [key], 'a stricter row applies');
+      // The same through the readers that call Number(): the administrator session lifetime, a limiter.
+      config = layered({ operator: treeOf('admin.session.ttlMinutes', '15') });
+      out = await load(config, { 'admin.session.ttlMinutes': 120 });
+      assert.equal(out.notApplied.get('admin.session.ttlMinutes')?.reason, 'floor', 'ttlMinutes "15"');
+      config = layered({ operator: treeOf('auth.passwordAttempts.maxSeconds', '3600') });
+      out = await load(config, { 'auth.passwordAttempts.maxSeconds': 600 });
+      assert.equal(out.notApplied.get('auth.passwordAttempts.maxSeconds')?.reason, 'floor', 'maxSeconds "3600"');
+      // A value with no rank after that: no row applies on this core (stricter ones included), warned once per row value.
+      for (const value of [14, 14, 16]) {
+        config = layered({ operator: treeOf(key, 'twelve') });
+        out = await load(config, { [key]: value });
+        assert.deepEqual(out.keys, [], 'fails closed for ' + value);
+        assert.equal(out.notApplied.get(key)?.reason, 'floor');
+        assert.match(out.notApplied.get(key).detail, /file value not comparable/);
+        assert.equal(config.get('auth:passwordComplexityMinLength'), 'twelve');
       }
-      assert.equal(warned.filter((m) => m.includes('[platform-config-floor-unreadable]') && m.includes('auth.passwordComplexityMinLength')).length, 1, JSON.stringify(warned));
+      const unreadable = warned.filter((m) => m.includes('[platform-config-floor]') && m.includes('file value not comparable'));
+      assert.equal(unreadable.length, 2, JSON.stringify(unreadable));
+      // A switch row holds the strict value only: it applies whatever the operator wrote.
+      config = layered({ operator: treeOf('services.mfa.methods.totp.active', 'maybe') });
+      out = await load(config, { 'services.mfa.methods.totp.active': true });
+      assert.deepEqual(out.keys, ['services.mfa.methods.totp.active']);
       // A floor refusal is warned once per row value (values no other test of this process loaded).
+      const before = warned.length;
       for (const value of [6, 6, 7]) {
         const config = layered({ operator: treeOf('auth.passwordComplexityMinLength', 12) });
         await load(config, { 'auth.passwordComplexityMinLength': value });
       }
-      const floors = warned.filter((m) => m.includes('[platform-config-floor]') && m.includes('auth.passwordComplexityMinLength'));
+      const floors = warned.slice(before).filter((m) => m.includes('[platform-config-floor]') && m.includes('auth.passwordComplexityMinLength'));
       assert.equal(floors.length, 2, JSON.stringify(floors));
     } finally {
       Logger.warn = original;
@@ -348,7 +408,31 @@ describe('[PCF] sign-in policy in the platform store, and a core\'s own minimum'
     assert.match((await pc.crossCheckProblems(reader({ admin: { session: { ttlMinutes: 60 } } }), 'admin.session.stepUpMinutes', 120)).join(), /stepUpMinutes/);
   });
 
-  it('[PCF11] every worker that extends sessions follows the store: the storages read the lifetimes at use, the HFS worker checks the store, the previews worker loads and checks it before it serves', () => {
+  it('[PCF11] the boot step of a worker loads the store and follows a change: the lifetime the storages resolve at use is the row, then the changed row at the next check', async function () {
+    this.timeout(10000);
+    const { runPlatformConfigBoot, stopPlatformConfigPolling } = require('business/src/platformConfig/boot.ts');
+    const { resolveMaxAge } = require('storages/interfaces/_shared/maxAge.ts');
+    const db = memoryKv();
+    await pc.setEntry(db, 'auth.sessionMaxAge', DAY, BY);
+    const config = layered({ defaults: { auth: { sessionMaxAge: 14 * DAY } }, operator: { core: { id: 'core-pcf11' }, platform: { configPollSeconds: 1 } } });
+    // What StorageLayer hands the engines: a function read at each session and touch.
+    const sessionMaxAge = () => config.get('auth:sessionMaxAge');
+    assert.equal(resolveMaxAge(sessionMaxAge, 14 * DAY), 14 * DAY, 'before the boot step: the files');
+    stopPlatformConfigPolling();
+    try {
+      const loaded = await runPlatformConfigBoot({ config, db, logger: { info: () => {}, warn: () => {} } });
+      assert.deepEqual(loaded.keys, ['auth.sessionMaxAge']);
+      assert.equal(resolveMaxAge(sessionMaxAge, 14 * DAY), DAY, 'the row, at the next use');
+      await pc.setEntry(db, 'auth.sessionMaxAge', 2 * DAY, BY);
+      const deadline = Date.now() + 5000;
+      while (resolveMaxAge(sessionMaxAge, 14 * DAY) !== 2 * DAY && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(resolveMaxAge(sessionMaxAge, 14 * DAY), 2 * DAY, 'the changed row, after the periodic check');
+    } finally {
+      stopPlatformConfigPolling();
+    }
+  });
+
+  it('[PCF12] source check of the wiring (not behavioural: [PCF11] and [SMXA] are): the storages get the lifetimes as functions, the HFS worker runs the boot step with polling, the previews worker runs it after its storages and before it serves', () => {
     const fs = require('node:fs');
     const path = require('node:path');
     const root = path.resolve(require.resolve('business/package.json'), '../../..');
@@ -367,7 +451,7 @@ describe('[PCF] sign-in policy in the platform store, and a core\'s own minimum'
     assert.doesNotMatch(previews, /poll: false/);
   });
 
-  it('[PCF10] the files report: a line of a sign-in policy key is also this core\'s minimum', () => {
+  it('[PCF10] the files report: a line of a sign-in policy key is this core\'s minimum, reported floor, never removable', () => {
     const defaults = { auth: { passwordComplexityMinLength: 0 } };
     const scopes = (base) => [
       { name: 'memory', tree: {} },
@@ -383,13 +467,89 @@ describe('[PCF] sign-in policy in the platform store, and a core\'s own minimum'
     }).find((l) => l.key === 'auth.passwordComplexityMinLength');
     const files = { auth: { passwordComplexityMinLength: 12 } };
     const equal = report(files, 12);
-    assert.equal(equal.status, 'removable');
-    assert.match(equal.reason, /also this core's minimum: without it a laxer row would apply here/);
+    assert.equal(equal.status, 'floor');
+    assert.match(equal.reason, /equal to the platform store row; this line is this core's minimum .*removing it drops this core's minimum/);
     const stricter = report(files, 14);
-    assert.equal(stricter.status, 'movable');
-    assert.match(stricter.reason, /\(stricter\) applies; the line is this core's minimum/);
+    assert.equal(stricter.status, 'floor');
+    assert.match(stricter.reason, /\(stricter\) applies; this line is this core's minimum/);
     const laxer = report(files, 8);
     assert.equal(laxer.status, 'floor');
     assert.match(laxer.reason, /not applied on this core.*stricter than 8/);
+    // No row: still the core's minimum (the store can hold it for the others); equal to the default: still a minimum.
+    const noRow = filesReport({ scopes: scopes(files), rows: new Map(), config: reader(files) }).find((l) => l.key === 'auth.passwordComplexityMinLength');
+    assert.equal(noRow.status, 'floor');
+    assert.match(noRow.reason, /removing it drops this core's minimum \(the platform store can hold the key/);
+    const atDefault = { auth: { passwordComplexityMinLength: 0 } };
+    const asDefault = filesReport({ scopes: scopes(atDefault), rows: new Map(), config: reader(atDefault) }).find((l) => l.key === 'auth.passwordComplexityMinLength');
+    assert.equal(asDefault.status, 'floor', 'equal to the default, still never removable');
+  });
+
+  it('[PCF13] rows put straight into the store that a row may not hold are not loaded: the second factor off, an any-origin or near-any trusted app, a limiter laxer than the shipped default', async () => {
+    const LAX = {
+      'services.mfa.active': false,
+      'admin.session.requireMfa': false,
+      'services.mfa.methods.totp.active': false,
+      'services.mfa.allowLoginWhenMethodInactive': true,
+      'auth.trustedApps': 'pryv-platform-portal@https://admin.example.com, x@*',
+      ...LAXER_THAN_DEFAULT
+    };
+    for (const [key, value] of Object.entries(LAX)) {
+      const config = layered({ defaults: treeOf(key, typeof value === 'boolean' ? !value : PAIRS[key]?.[0] ?? 'a@https://a.example.com') });
+      const before = config.get(pc.configPath(key));
+      const out = await load(config, { [key]: value });
+      assert.deepEqual(out.keys, [], key + ' = ' + JSON.stringify(value) + ' is not loaded');
+      assert.deepEqual(config.get(pc.configPath(key)), before, key + ': the local value stays');
+    }
+    const near = layered({ defaults: { auth: { trustedApps: 'a@https://a.example.com' } } });
+    assert.deepEqual((await load(near, { 'auth.trustedApps': '*@https://*.com' })).keys, [], 'near any origin');
+    assert.equal(near.get('auth:trustedApps'), 'a@https://a.example.com');
+  });
+
+  it('[PCF14] the shipped defaults of the limiters, lifetimes and administrator sessions equal default-config.yml and the readers\' fallbacks; a lifetime of 0 or text in the files reads as the default; the seed skips a file value laxer than the default', async () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const yaml = require('js-yaml');
+    const root = path.resolve(require.resolve('business/package.json'), '../../..');
+    const shipped = yaml.load(fs.readFileSync(path.join(root, 'config/default-config.yml'), 'utf8'));
+    for (const [key, value] of Object.entries(pc.SHIPPED_POLICY_DEFAULTS)) assert.equal(at(shipped, pc.configPath(key)), value, key + ' in default-config.yml');
+    const { normalizePasswordAttempts } = require('business/src/auth/passwordAttempts.ts');
+    const { normalizeMfaConfig } = require('business/src/mfa/index.ts');
+    const { describeAdminConfig } = require('business/src/admin/config.ts');
+    const attempts = normalizePasswordAttempts({});
+    const mfa = normalizeMfaConfig({ active: true }).attempts;
+    const fallbacks = {
+      'auth.passwordAttempts.freeFailures': attempts.backoff.freeFailures,
+      'auth.passwordAttempts.baseSeconds': attempts.backoff.baseSeconds,
+      'auth.passwordAttempts.maxSeconds': attempts.backoff.maxSeconds,
+      'auth.passwordAttempts.windowSeconds': attempts.windowSeconds,
+      'auth.passwordAttempts.perIp.maxFailures': attempts.perIp.maxFailures,
+      'auth.passwordAttempts.perIp.windowSeconds': attempts.perIp.windowSeconds,
+      'services.mfa.attempts.perSession': mfa.perSession,
+      'services.mfa.attempts.perAccountWindowSeconds': mfa.perAccountWindowSeconds,
+      'services.mfa.attempts.backoff.freeFailures': mfa.backoff.freeFailures,
+      'services.mfa.attempts.backoff.baseSeconds': mfa.backoff.baseSeconds,
+      'services.mfa.attempts.backoff.maxSeconds': mfa.backoff.maxSeconds,
+      'admin.session.ttlMinutes': describeAdminConfig({ get: () => undefined }).value.session.ttlMs / MIN,
+      'admin.session.stepUpMinutes': describeAdminConfig({ get: () => undefined }).value.session.stepUpMs / MIN
+    };
+    for (const [key, value] of Object.entries(fallbacks)) assert.equal(value, pc.SHIPPED_POLICY_DEFAULTS[key], key + ': the reader\'s fallback');
+    // Lifetimes: the engines read 0 or a text as their default (14 days, 1 hour): ranked as that default.
+    for (const local of [0, '3600000', -5]) {
+      let config = layered({ operator: { auth: { sessionMaxAge: local } } });
+      let out = await load(config, { 'auth.sessionMaxAge': DAY });
+      assert.deepEqual(out.keys, ['auth.sessionMaxAge'], JSON.stringify(local) + ' is no stricter than 1 day');
+      config = layered({ operator: { auth: { sessionMaxAge: local } } });
+      out = await load(config, { 'auth.sessionMaxAge': 30 * DAY });
+      assert.equal(out.notApplied.get('auth.sessionMaxAge')?.reason, 'floor', JSON.stringify(local) + ' reads as 14 days, stricter than 30');
+      assert.match(out.notApplied.get('auth.sessionMaxAge').detail, /read as 1209600000/);
+    }
+    const reset = layered({ operator: { auth: { passwordResetRequestMaxAge: 0 } } });
+    assert.deepEqual((await load(reset, { 'auth.passwordResetRequestMaxAge': 30 * MIN })).keys, ['auth.passwordResetRequestMaxAge']);
+    // The seed: a file value laxer than the shipped default is not copied; one at least as strict is.
+    const files = layered({ operator: { auth: { passwordAttempts: { freeFailures: 100, maxSeconds: 600 } } } });
+    const db = memoryKv();
+    const seeded = await pc.seed(files, db, BY, ['auth.passwordAttempts.freeFailures', 'auth.passwordAttempts.maxSeconds']);
+    assert.deepEqual(seeded.written, ['auth.passwordAttempts.maxSeconds']);
+    assert.deepEqual(seeded.skipped, [{ key: 'auth.passwordAttempts.freeFailures', reason: 'the local value does not match the schema' }]);
   });
 });

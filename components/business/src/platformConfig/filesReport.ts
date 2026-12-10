@@ -25,8 +25,11 @@ import type { ConfigScope } from '../effectiveConfig/snapshot.ts';
  *   requires it locally);
  * - `floor`: it stays in this core's files: not a key the store holds in
  *   this release (with the reason), pinned / ignored by this core's
- *   `platform.configStore`, its row not applied on this core, or equal to
- *   the row but required locally by a boot check (`BOOT_REQUIRED_KEYS`).
+ *   `platform.configStore`, its row not applied on this core, equal to
+ *   the row but required locally by a boot check (`BOOT_REQUIRED_KEYS`), or
+ *   a line of a sign-in policy key (`KeyDef.floor`): this core's minimum,
+ *   never `removable` (removing it drops the minimum), even when equal to
+ *   the default or to the row.
  *
  * No value is reported (secrets live in these layers). Only the sections the
  * configuration knows are read (the environment holds every variable of the
@@ -124,33 +127,36 @@ export function filesReport ({ scopes, rows, config, notApplied: rowsNotApplied 
   return out;
 
   function classify (segments: string[], value: unknown): { status: FilesReportStatus; reason: string } {
-    for (const scope of fallback) {
+    const name = segments.join('.');
+    // A sign-in policy key (`KeyDef.floor`): the line is this core's minimum, whatever its value.
+    const minimum = keyDef(name)?.floor != null;
+    for (const scope of minimum ? [] : fallback) {
       const def = getOwn(scope.tree, segments);
       if (!def.found) continue;
       if (isDeepStrictEqual(def.value, value)) return { status: 'removable', reason: 'equal to the default: the core reads the same value without this line' };
       break;
     }
-    const name = segments.join('.');
     if (keyDef(name) == null) return { status: 'floor', reason: floorReason(segments) };
     if (settings.ignore) return { status: 'floor', reason: 'this core loads no value from the platform store (platform.configStore.ignore)' };
     if (isPinnedLocal(settings, name)) return { status: 'floor', reason: 'this core takes the key from its own files (platform.configStore.localOnly)' };
     const bootRequired = BOOT_REQUIRED_KEYS.includes(name);
     const row = rows.get(name);
+    const MINIMUM = 'this line is this core\'s minimum (a platform store row laxer than it is not applied here): removing it drops this core\'s minimum';
     if (row != null && valueErrors(name, row.value) == null) {
       const notApplied = rowsNotApplied != null ? rowsNotApplied.get(name) ?? null : rowNotApplied(config, row, settings);
       if (notApplied != null) return { status: 'floor', reason: 'the platform store row is not applied on this core (' + notApplied.detail + ')' };
-      // A sign-in policy key: the line is also this core's minimum (`KeyDef.floor`).
-      const minimum = keyDef(name)?.floor != null;
+      if (minimum) {
+        return isDeepStrictEqual(row.value, value)
+          ? { status: 'floor', reason: 'equal to the platform store row; ' + MINIMUM }
+          : { status: 'floor', reason: 'the platform store row (stricter) applies; ' + MINIMUM };
+      }
       if (isDeepStrictEqual(row.value, value)) {
         if (bootRequired) return { status: 'floor', reason: 'equal to the platform store row, but the boot checks of this release require a local value' };
-        return minimum
-          ? { status: 'removable', reason: 'equal to the platform store row; the line is also this core\'s minimum: without it a laxer row would apply here' }
-          : { status: 'removable', reason: 'equal to the platform store row, which this core applies' };
+        return { status: 'removable', reason: 'equal to the platform store row, which this core applies' };
       }
-      return minimum
-        ? { status: 'movable', reason: 'the platform store row (stricter) applies; the line is this core\'s minimum if the row is loosened or removed' }
-        : { status: 'movable', reason: 'the platform store row (another value) applies: this line is used only if the row is removed' };
+      return { status: 'movable', reason: 'the platform store row (another value) applies: this line is used only if the row is removed' };
     }
+    if (minimum) return { status: 'floor', reason: MINIMUM + ' (the platform store can hold the key for the other cores: bin/platform-config.js seed, or the portal)' };
     return {
       status: 'movable',
       reason: 'the platform store can hold it (bin/platform-config.js seed, or the portal)' +

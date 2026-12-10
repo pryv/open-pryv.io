@@ -16,6 +16,7 @@
  */
 
 import { DEFAULT_RETENTION_DAYS, describeErasureLedgerConfig } from '../erasureLedger/config.ts';
+import { parseTrustedApps } from '../auth/trustedApps.ts';
 
 /** What a key's `localCheck` reads: this core's own values (files, environment). */
 export type LocalReader = { get: (key: string) => unknown; getLocal?: (key: string) => unknown };
@@ -35,6 +36,8 @@ export type FloorOrder =
 /**
  * Rank of `value` under `order`: a higher rank is stricter. null: the value
  * has no place in the order (another type, a negative or non-finite number).
+ * For a row (a value of the schema); an operator's value is first read as
+ * the readers read it (`operatorValue`).
  */
 export function floorRank (order: FloorOrder, value: unknown): number | null {
   if (typeof order.stricter === 'boolean') {
@@ -46,6 +49,66 @@ export function floorRank (order: FloorOrder, value: unknown): number | null {
   if (value === 0 && order.zeroIsOff === true) return -Infinity;
   return -value;
 }
+
+/**
+ * The value the readers of this core use for `value`, set by its operator
+ * for a key of order `order`, when the key has no reader of its own
+ * (`KeyDef.floorRead`): a number written as text (`'12'`) is that number
+ * (the readers compare it as one, or call `Number()`), `'true'` / `'false'`
+ * the boolean. Anything else is left as it is (and may have no rank).
+ */
+export function operatorValue (order: FloorOrder, value: unknown, read?: (value: unknown) => unknown): unknown {
+  if (read != null) return read(value);
+  if (typeof order.stricter === 'boolean') return value === 'true' ? true : value === 'false' ? false : value;
+  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) return Number(value);
+  return value;
+}
+
+/**
+ * Readers of the keys whose readers fall back on a default of their own.
+ * `count`: `auth/passwordAttempts.ts` `countOr` and `mfa/index.ts`
+ * `mergeCounts` (unset or '' is the default, else `Number()`, floored, when
+ * finite and not negative, else the default); `zeroIsDefault` adds the
+ * `|| default` of `perIp.windowSeconds`. `lifetime`: the storages'
+ * `resolveMaxAge` (a positive number, else the engine's default: a text is
+ * not read as a number, 0 is the default). `minutes`: `admin/config.ts`
+ * `asNumber` (unset or '' is the default, a text is `Number()`).
+ */
+const countRead = (fallback: number, zeroIsDefault = false) => (value: unknown): unknown => {
+  if (value == null || value === '') return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  const out = Math.floor(n);
+  return zeroIsDefault && out === 0 ? fallback : out;
+};
+const lifetimeRead = (fallback: number) => (value: unknown): unknown =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
+const minutesRead = (fallback: number) => (value: unknown): unknown =>
+  value == null || value === '' ? fallback : typeof value === 'string' ? Number(value) : value;
+
+/**
+ * The defaults the release ships for the limiters, the lifetimes and the
+ * administrator sessions (`config/default-config.yml`, and the fallbacks of
+ * their readers, which equal them: a unit test checks both). A store row of
+ * a limiter is never laxer than its default.
+ */
+export const SHIPPED_POLICY_DEFAULTS: Readonly<Record<string, number>> = Object.freeze({
+  'auth.passwordAttempts.freeFailures': 5,
+  'auth.passwordAttempts.baseSeconds': 2,
+  'auth.passwordAttempts.maxSeconds': 300,
+  'auth.passwordAttempts.windowSeconds': 900,
+  'auth.passwordAttempts.perIp.maxFailures': 30,
+  'auth.passwordAttempts.perIp.windowSeconds': 900,
+  'services.mfa.attempts.perSession': 5,
+  'services.mfa.attempts.perAccountWindowSeconds': 900,
+  'services.mfa.attempts.backoff.freeFailures': 3,
+  'services.mfa.attempts.backoff.baseSeconds': 2,
+  'services.mfa.attempts.backoff.maxSeconds': 300,
+  'auth.sessionMaxAge': 14 * 24 * 3600 * 1000,
+  'auth.passwordResetRequestMaxAge': 3600 * 1000,
+  'admin.session.ttlMinutes': 60,
+  'admin.session.stepUpMinutes': 5
+});
 
 /**
  * When a change applies: `live`, read at use, at once; `restart`, read by the
@@ -128,10 +191,23 @@ export type KeyDef = {
    */
   floor?: FloorOrder;
   /**
+   * How the readers of this core read an operator value of a `floor` key
+   * (`operatorValue`), when they fall back on a default of their own. An
+   * operator value that still has no rank keeps every row out on this core
+   * (reason `floor`, "file value not comparable").
+   */
+  floorRead?: (value: unknown) => unknown;
+  /**
+   * What the JSON schema cannot say about a value (null: nothing). Part of
+   * `valueErrors`: checked at write, at each load and at the seed, like the
+   * schema.
+   */
+  valueCheck?: (value: unknown) => string | null;
+  /**
    * The value decides whether administrators need a second factor
-   * (`adminMfaRequired`): a change after which this core would require one,
-   * asked by an administrator session that did not pass one, is refused
-   * (`would-lock-out`).
+   * (`adminMfaRequired`): a write of it (a row holds the strict value only)
+   * by an administrator session that did not pass one is refused
+   * (`would-lock-out`), whatever this core reads.
    */
   adminMfa?: boolean;
 };
@@ -946,22 +1022,33 @@ const SETUP_KEYS: Record<string, KeyDef> = {
  *
  * Each key but `auth.trustedApps` has a floor order (`KeyDef.floor`): a row
  * applies on a core unless that core's operator set a stricter value, which
- * it keeps (the row is listed as not applied there, reason `floor`). The
- * defaults the release ships are no minimum. A row cannot hold the value that
- * switches a limiter off (the files can: a core that throttles at the edge
- * pins the key), nor turn the second factor off: those four switches accept
+ * it keeps (the row is listed as not applied there, reason `floor`); an
+ * operator value is compared as the readers read it (`floorRead`,
+ * `operatorValue`), and one that still has no place in the order keeps every
+ * row out on that core. The defaults the release ships are no minimum.
+ *
+ * The floor is per key: a core that tunes one key of a limiter block
+ * (`auth.passwordAttempts`, `services.mfa.attempts`) writes every key of the
+ * block in its files. A row of a limiter key is never laxer than the default
+ * the release ships (`SHIPPED_POLICY_DEFAULTS`: the schema's bound on the lax
+ * side), so no combination of rows weakens a limiter below the defaults; the
+ * files may still say less (a core that throttles at the edge pins the key).
+ * A row cannot turn the second factor off either: those four switches accept
  * their strict value only, turning one off stays a line in each core's files
  * (and the removal of the row).
  *
  * `auth.trustedApps` replaces the files' list on every core, whole; a core
  * that keeps its own list pins the key (`platform.configStore.localOnly`).
  * Its line stays in the files (the boot requires it). An entry trusting
- * every origin (`<app>@*`) is refused in a row.
+ * every origin (`<app>@*`), or every host under a top-level domain or a
+ * public second level (`*.com`, `*.co.uk`), is refused in a row.
  *
- * Lockout guards (`system.platformConfig.set` / `delete`): a trusted-apps
- * value that would no longer trust the portal calling, and a change that
- * makes administrators need a second factor asked by a session that did not
- * pass one (`adminMfa`).
+ * Lockout guards (`system.platformConfig.set` / `delete` / `seed`): a
+ * trusted-apps value that would no longer trust the portal calling, and a
+ * write of an `adminMfa` key by a session that did not pass a second factor.
+ * They keep an administrator from locking themselves out; they are no
+ * barrier against an owner session in other hands (a client chooses its
+ * headers): the owner permission, the step-up, the audit and the history are.
  */
 async function passwordAgeProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
   const min = config.get('auth:passwordAgeMinDays');
@@ -1008,6 +1095,37 @@ const TRUSTED_APPS_VALUE = Object.freeze({
   pattern: '^(?!(?:[^,]*,)*\\s*[^,\\s]+\\s*@\\s*\\*\\s*(?:,|$))[^\\u0000-\\u001f\\u007f]*$'
 });
 
+/**
+ * Second-level labels under which a registry sells names (`co.uk`, `com.au`,
+ * ...): a wildcard over one of them trusts every site of a country. Not a
+ * public-suffix list: a heuristic for the obvious cases, the files may
+ * still say anything.
+ */
+const PUBLIC_SECOND_LEVELS = new Set(['ac', 'biz', 'co', 'com', 'edu', 'go', 'gob', 'gov', 'gv', 'info', 'int', 'ltd', 'mil', 'ne', 'net', 'nom', 'or', 'org', 'plc', 'sch']);
+
+/**
+ * An entry of `auth.trustedApps` whose host pattern trusts every host under a
+ * top-level domain or a public second level (`*.com`, `*.co.uk`,
+ * `*.localhost`): near any origin, refused in a row like `<app>@*`.
+ */
+export function nearAnyOriginProblem (value: unknown): string | null {
+  for (const app of parseTrustedApps(value).apps) {
+    if (app.origin.any || !app.origin.subdomainsOf) continue;
+    const labels = app.origin.host.split('.').filter((l) => l !== '');
+    if (labels.length < 2 || (labels.length === 2 && PUBLIC_SECOND_LEVELS.has(labels[0]))) {
+      return `the entry of ${app.appId} trusts every host under "${app.origin.host}": name a domain of your own (a row may not trust near any origin; a core's files may, with the key pinned)`;
+    }
+  }
+  return null;
+}
+
+/** A limiter key: a row never laxer than the default the release ships (the lax end of its bounds). */
+const LIMIT = (key: string, order: FloorOrder, laxest: number, strictest: number, zeroIsDefault = false): KeyDef => {
+  const shipped = SHIPPED_POLICY_DEFAULTS[key];
+  const bounds = order.stricter === 'higher' ? INT(Math.max(laxest, shipped), strictest) : INT(strictest, Math.min(laxest, shipped));
+  return POLICY(bounds, order, { floorRead: countRead(shipped, zeroIsDefault) });
+};
+
 const SIGN_IN_POLICY_KEYS: Record<string, KeyDef> = {
   // At most what the API accepts as a password (100 characters) and under bcrypt's 72 bytes.
   'auth.passwordComplexityMinLength': POLICY(INT(0, 64), HIGHER),
@@ -1018,31 +1136,31 @@ const SIGN_IN_POLICY_KEYS: Record<string, KeyDef> = {
   'auth.passwordAgeMinDays': POLICY(INT(0, 365), HIGHER, { crossCheck: passwordAgeProblems }),
   // 0: no expiry; else 30 days at least, so a row cannot expire every password of the platform the same day.
   'auth.passwordAgeMaxDays': POLICY({ type: 'integer', minimum: 0, maximum: 3650, not: { minimum: 1, maximum: 29 } }, LOWER_ZERO_OFF, { crossCheck: passwordAgeProblems }),
-  'auth.passwordAttempts.freeFailures': POLICY(INT(0, 100), LOWER),
-  // 0 switches the delay off: not in a row.
-  'auth.passwordAttempts.baseSeconds': POLICY(INT(1, 300), HIGHER),
-  'auth.passwordAttempts.maxSeconds': POLICY(INT(1, 86400), HIGHER),
-  'auth.passwordAttempts.windowSeconds': POLICY(INT(60, 86400), HIGHER),
-  // 0 switches it off: not in a row; 3 at least (every user behind one proxy address shares the budget).
-  'auth.passwordAttempts.perIp.maxFailures': POLICY(INT(3, 100000), LOWER_ZERO_OFF),
-  'auth.passwordAttempts.perIp.windowSeconds': POLICY(INT(60, 86400), HIGHER),
-  // Milliseconds: 5 minutes to 365 days.
-  'auth.sessionMaxAge': POLICY(INT(5 * 60000, 365 * DAY_MS), LOWER),
+  // The limiters: from the shipped default (5 free failures, 2 s, 300 s, 900 s windows, 30 per address) to the strict end.
+  'auth.passwordAttempts.freeFailures': LIMIT('auth.passwordAttempts.freeFailures', LOWER, 100, 0),
+  'auth.passwordAttempts.baseSeconds': LIMIT('auth.passwordAttempts.baseSeconds', HIGHER, 1, 300),
+  'auth.passwordAttempts.maxSeconds': LIMIT('auth.passwordAttempts.maxSeconds', HIGHER, 1, 86400),
+  'auth.passwordAttempts.windowSeconds': LIMIT('auth.passwordAttempts.windowSeconds', HIGHER, 60, 86400),
+  // 3 at least (every user behind one proxy address shares the budget).
+  'auth.passwordAttempts.perIp.maxFailures': LIMIT('auth.passwordAttempts.perIp.maxFailures', LOWER_ZERO_OFF, 100000, 3),
+  'auth.passwordAttempts.perIp.windowSeconds': LIMIT('auth.passwordAttempts.perIp.windowSeconds', HIGHER, 60, 86400, true),
+  // Milliseconds: 5 minutes to 365 days. A value the engines do not read (0, text) is their default.
+  'auth.sessionMaxAge': POLICY(INT(5 * 60000, 365 * DAY_MS), LOWER, { floorRead: lifetimeRead(SHIPPED_POLICY_DEFAULTS['auth.sessionMaxAge']) }),
   // Milliseconds: 5 minutes to 7 days.
-  'auth.passwordResetRequestMaxAge': POLICY(INT(5 * 60000, 7 * DAY_MS), LOWER),
-  'auth.trustedApps': POLICY(TRUSTED_APPS_VALUE, null, { crossCheck: trustedAppsProblems }),
+  'auth.passwordResetRequestMaxAge': POLICY(INT(5 * 60000, 7 * DAY_MS), LOWER, { floorRead: lifetimeRead(SHIPPED_POLICY_DEFAULTS['auth.passwordResetRequestMaxAge']) }),
+  'auth.trustedApps': POLICY(TRUSTED_APPS_VALUE, null, { crossCheck: trustedAppsProblems, valueCheck: nearAnyOriginProblem }),
   // admin/config.ts LIMITS (the files accept 1 minute).
-  'admin.session.ttlMinutes': POLICY(INT(5, 24 * 60), LOWER, { crossCheck: adminConfigProblems }),
-  'admin.session.stepUpMinutes': POLICY(INT(1, 60), LOWER, { crossCheck: adminConfigProblems }),
+  'admin.session.ttlMinutes': POLICY(INT(5, 24 * 60), LOWER, { crossCheck: adminConfigProblems, floorRead: minutesRead(SHIPPED_POLICY_DEFAULTS['admin.session.ttlMinutes']) }),
+  'admin.session.stepUpMinutes': POLICY(INT(1, 60), LOWER, { crossCheck: adminConfigProblems, floorRead: minutesRead(SHIPPED_POLICY_DEFAULTS['admin.session.stepUpMinutes']) }),
   'admin.session.requireMfa': POLICY(ONLY(true), { stricter: true }, { crossCheck: adminConfigProblems, adminMfa: true }),
   'services.mfa.active': POLICY(ONLY(true), { stricter: true }, { crossCheck: mfaProblems, adminMfa: true }),
   'services.mfa.methods.totp.active': POLICY(ONLY(true), { stricter: true }, { crossCheck: mfaProblems }),
   'services.mfa.allowLoginWhenMethodInactive': POLICY(ONLY(false), { stricter: false }, { crossCheck: mfaProblems }),
-  'services.mfa.attempts.perSession': POLICY(INT(1, 100), LOWER),
-  'services.mfa.attempts.perAccountWindowSeconds': POLICY(INT(60, 86400), HIGHER),
-  'services.mfa.attempts.backoff.freeFailures': POLICY(INT(0, 100), LOWER),
-  'services.mfa.attempts.backoff.baseSeconds': POLICY(INT(1, 300), HIGHER),
-  'services.mfa.attempts.backoff.maxSeconds': POLICY(INT(1, 86400), HIGHER)
+  'services.mfa.attempts.perSession': LIMIT('services.mfa.attempts.perSession', LOWER, 100, 1),
+  'services.mfa.attempts.perAccountWindowSeconds': LIMIT('services.mfa.attempts.perAccountWindowSeconds', HIGHER, 60, 86400),
+  'services.mfa.attempts.backoff.freeFailures': LIMIT('services.mfa.attempts.backoff.freeFailures', LOWER, 100, 0),
+  'services.mfa.attempts.backoff.baseSeconds': LIMIT('services.mfa.attempts.backoff.baseSeconds', HIGHER, 1, 300),
+  'services.mfa.attempts.backoff.maxSeconds': LIMIT('services.mfa.attempts.backoff.maxSeconds', HIGHER, 1, 86400)
 };
 
 export const SCHEMA: SchemaMap = Object.freeze({

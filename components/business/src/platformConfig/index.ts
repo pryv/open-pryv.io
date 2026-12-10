@@ -9,12 +9,12 @@ import { isDeepStrictEqual } from 'node:util';
 import { getLogger, PLATFORM_STORE_SCOPE } from '@pryv/boiler';
 import { createValidator } from 'utils/src/jsonValidator.ts';
 import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
-import { SCHEMA, isValidKeyName, floorRank } from './schema.ts';
+import { SCHEMA, isValidKeyName, floorRank, operatorValue } from './schema.ts';
 import type { KeyDef, SchemaMap } from './schema.ts';
 import { configStoreSettings, isPinnedLocal } from './localSwitch.ts';
 import type { ConfigStoreSettings } from './localSwitch.ts';
 
-export { SCHEMA, NOT_IN_STORE, APPLIES_AT, BOOT_REQUIRED_KEYS, isValidKeyName, floorRank } from './schema.ts';
+export { SCHEMA, NOT_IN_STORE, APPLIES_AT, BOOT_REQUIRED_KEYS, SHIPPED_POLICY_DEFAULTS, isValidKeyName, floorRank, operatorValue, nearAnyOriginProblem } from './schema.ts';
 export type { KeyDef, SchemaMap, AppliesAt, FloorOrder } from './schema.ts';
 export { configStoreSettings, isPinnedLocal } from './localSwitch.ts';
 export type { ConfigStoreSettings } from './localSwitch.ts';
@@ -190,8 +190,9 @@ export function valueErrors (key: string, value: unknown): unknown[] | null {
   const def = keyDef(key);
   if (def == null) throw new UnknownKeyError(key);
   if (value === undefined) return [{ code: 'VALUE_MISSING', message: 'a value is required', path: '#' }];
-  if (validator.validate(value, def.schema) === true) return null;
-  return validator.getLastErrors() ?? [];
+  if (validator.validate(value, def.schema) !== true) return validator.getLastErrors() ?? [];
+  const problem = def.valueCheck?.(value) ?? null;
+  return problem == null ? null : [{ code: 'VALUE_REFUSED', message: problem, path: '#' }];
 }
 
 function checkUpdatedBy (by: UpdatedBy): UpdatedBy {
@@ -650,6 +651,20 @@ export async function unsetEntry (db: KvStore, key: string, by: UpdatedBy, opts:
 const SHIPPED_SCOPES: ReadonlySet<string> = new Set(['defaults', 'default-file', 'service-defaults']);
 
 /**
+ * The value `seed` would copy for `key` from this core (where no row exists),
+ * or why it skips the key: no local value (the empty text included), the
+ * default the release ships, or a value the schema refuses.
+ */
+export function seedCandidate (config: Pick<ScopedConfig, 'getLocal' | 'getScopeAndValue'>, key: string): { value: unknown } | { skip: string } {
+  const value = config.getLocal(configPath(key));
+  if (value == null || value === '') return { skip: 'no local value' };
+  const from = config.getScopeAndValue?.(configPath(key), PLATFORM_STORE_SCOPE)?.scope;
+  if (from != null && SHIPPED_SCOPES.has(from)) return { skip: 'default value: nothing to take over' };
+  if (valueErrors(key, value) != null) return { skip: 'the local value does not match the schema' };
+  return { value };
+}
+
+/**
  * Copies this core's current values of `keys` (default: every schema key)
  * into the store, only where no row exists (insert-if-absent). A key without
  * a local value (the empty text included: not set), whose local value is the
@@ -672,11 +687,9 @@ export async function seed (config: ScopedConfig, db: KvStore, by: UpdatedBy, ke
   }
   for (const key of names) {
     if (failure != null) { skipped.push({ key, reason: failure }); continue; }
-    const value = config.getLocal(configPath(key));
-    if (value == null || value === '') { skipped.push({ key, reason: 'no local value' }); continue; }
-    const from = config.getScopeAndValue?.(configPath(key), PLATFORM_STORE_SCOPE)?.scope;
-    if (from != null && SHIPPED_SCOPES.has(from)) { skipped.push({ key, reason: 'default value: nothing to take over' }); continue; }
-    if (valueErrors(key, value) != null) { skipped.push({ key, reason: 'the local value does not match the schema' }); continue; }
+    const candidate = seedCandidate(config, key);
+    if ('skip' in candidate) { skipped.push({ key, reason: candidate.skip }); continue; }
+    const value = candidate.value;
     const entry: Entry = { key, value, updatedAt: Date.now(), updatedBy: checkedBy };
     try {
       if (await db.setPlatformKvIfAbsent(ROW_PREFIX + key, serialize(entry))) {
@@ -744,36 +757,42 @@ export function operatorLocal (config: Pick<ScopedConfig, 'getLocal' | 'getScope
   return config.getLocal(path);
 }
 
-/** Operator values with no rank already reported by this process (`<key>|<json>`): once each. */
-const unreadableFloors = new Set<string>();
-
 /**
  * Why a row of a key with a floor order is not applied on this core, or
- * null: the operator's own value is stricter than the row. An operator value
- * of another type (a string in a YAML file) has no rank: no floor, the row
- * applies, and a warning names the key once.
+ * null: the operator's own value is stricter than the row. The operator's
+ * value is compared as the readers read it (`operatorValue`: a number
+ * written as text is that number, a lifetime of 0 the engine's default); one
+ * that still has no rank fails closed: no row is applied here (reason
+ * `floor`, "file value not comparable"), the core keeps its own value. A row
+ * holding the strict value of a switch (the only one a row may hold) applies
+ * whatever the operator wrote.
  */
 function floorNotApplied (config: Pick<ScopedConfig, 'getLocal' | 'getScopeAndValue'>, key: string, value: unknown): NotApplied | null {
-  const order = keyDef(key)?.floor;
+  const def = keyDef(key);
+  const order = def?.floor;
   if (order == null) return null;
+  const rowRank = floorRank(order, value);
+  if (rowRank == null) return null;
+  if (typeof order.stricter === 'boolean' && rowRank === 1) return null;
   const local = operatorLocal(config, configPath(key));
   if (local === undefined) return null;
-  const localRank = floorRank(order, local);
-  const rowRank = floorRank(order, value);
+  const read = operatorValue(order, local, def?.floorRead);
+  const localRank = floorRank(order, read);
+  const keeps = 'this core keeps its value (a row applies here only when it is at least as strict; to loosen it here, change or remove the line in this core\'s files)';
   if (localRank == null) {
-    const seen = key + '|' + JSON.stringify(local);
-    if (!unreadableFloors.has(seen)) {
-      unreadableFloors.add(seen);
-      logger.warn(`[platform-config-floor-unreadable] "${key}" in the files of this core is not a value of its order (${JSON.stringify(local)}): it is no minimum for the platform store row`);
-    }
-    return null;
+    return {
+      reason: 'floor',
+      local,
+      detail: `${key} is ${JSON.stringify(local)} in the files of this core: file value not comparable with ${JSON.stringify(value)} ` +
+        `(not a value of the key's order), so no row applies here; ${keeps}`
+    };
   }
-  if (rowRank == null || rowRank >= localRank) return null;
+  if (rowRank >= localRank) return null;
+  const readAs = isDeepStrictEqual(read, local) ? '' : ` (read as ${JSON.stringify(read)})`;
   return {
     reason: 'floor',
     local,
-    detail: `${key} is ${JSON.stringify(local)} in the files of this core, stricter than ${JSON.stringify(value)}: this core keeps its value ` +
-      '(a row applies here only when it is at least as strict; to loosen it here, change or remove the line in this core\'s files)'
+    detail: `${key} is ${JSON.stringify(local)}${readAs} in the files of this core, stricter than ${JSON.stringify(value)}: ${keeps}`
   };
 }
 
