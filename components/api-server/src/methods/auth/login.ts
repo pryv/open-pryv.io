@@ -334,14 +334,27 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
       };
       // Return `winnerToken` (which is already on the row and backed by a live
       // session) to the client instead of our minted one, and drop our own orphan
-      // session. Deliberately does NOT write the row: an unconditional write could
+      // session. Deliberately does NOT write the token: an unconditional write could
       // clobber a token another login rotated in between (stranding that login),
-      // and the winning login already wrote its token + tracking.
+      // and the winning login already wrote its token. This sign-in is still
+      // recorded (`lastLogin`, when it completes here), on the row only while it
+      // holds `winnerToken`: a second-factor stamp of an earlier sign-in that
+      // released the same token must not read as this one's.
       const adopt = (winnerToken: string | undefined, idRow: AccessRow) => {
         const orphanToken = result.token as string | undefined;
         result.token = winnerToken;
         accessData.token = winnerToken;
-        const done = () => finishWith(idRow);
+        const finish = () => finishWith(idRow);
+        const done = () => {
+          if (accessData.lastLogin == null || winnerToken == null) return finish();
+          const signIn: AccessRow = { lastLogin: accessData.lastLogin, modified: accessData.modified, modifiedBy: accessData.modifiedBy };
+          if (accessData.lastUsed != null) signIn.lastUsed = accessData.lastUsed;
+          const query = { ...(context.accessQuery as Record<string, unknown>), token: winnerToken };
+          userAccessesStorage.updateOne(context.user, query, signIn, (err: Error | null) => {
+            if (err != null) return callback(err);
+            finish();
+          });
+        };
         if (context.sessionGenerated === true && orphanToken != null && orphanToken !== winnerToken) {
           sessionsStorage.destroy(orphanToken, () => done());
         } else {

@@ -118,8 +118,17 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
    * the access's last sign-in.
    */
   async function factorTimeOf (personal: AdminPersonal): Promise<number | null> {
-    if (adminMfaRequired(config)) return await mfaSignInAt(localKv(), { token: personal.token, userId: personal.userId });
+    if (adminMfaRequired(config)) return await secondFactorAt(personal);
+    return lastSignInAt(personal);
+  }
+
+  function lastSignInAt (personal: AdminPersonal): number | null {
     return personal.lastLogin != null ? Math.round(personal.lastLogin * 1000) : null;
+  }
+
+  /** The stamp of the second factor of the sign-in behind a personal token: none when a later sign-in got the token back without one. */
+  async function secondFactorAt (personal: AdminPersonal): Promise<number | null> {
+    return await mfaSignInAt(localKv(), { token: personal.token, userId: personal.userId, lastSignInAt: lastSignInAt(personal) });
   }
 
   /**
@@ -130,7 +139,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
    */
   async function passedSecondFactor (personal: AdminPersonal): Promise<boolean> {
     try {
-      return await mfaSignInAt(localKv(), { token: personal.token, userId: personal.userId }) != null;
+      return await secondFactorAt(personal) != null;
     } catch (err) {
       logger.warn('second-factor stamp not readable: ' + (err as Error).message);
       return false;

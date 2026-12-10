@@ -235,6 +235,9 @@ export async function resolveAdminSession (db: AdminStore, token: unknown, now: 
   if (role == null) return null;
   if (role.sessionsRevokedAt != null && session.createdAt <= role.sessionsRevokedAt) return null;
   if (!hasActiveGrant(role, now)) return null;
+  // The account removed its second factor after the sign-in that proved it.
+  if (session.secondFactor === true && role.secondFactorClearedAt != null &&
+      !(session.mfaAt != null && session.mfaAt > role.secondFactorClearedAt)) session.secondFactor = false;
   const { permissions, denied } = effectivePermissions(role, now, { core: null, ...ctx, userId: session.userId });
   return { session, role, permissions, denied };
 }
@@ -272,12 +275,31 @@ export async function recordMfaSignIn (kv: LocalKv, opts: { token: string; userI
     { ttlMs: opts.ttlMs, ifUnderPrefix: { prefix: MFA_SIGN_IN_PREFIX, max: MFA_SIGN_IN_MAX } });
 }
 
-/** When the sign-in that released `token` passed its second factor, if this core recorded it as the account's latest. */
-export async function mfaSignInAt (kv: LocalKv, opts: { token: string; userId: string }): Promise<number | null> {
+/**
+ * When the sign-in that released `token` passed its second factor, if this
+ * core recorded it as the account's latest. `lastSignInAt` (ms): the last
+ * completed sign-in of the access holding the token. A stamp older than it
+ * is not that sign-in's: a later sign-in with the password only got the same
+ * token back (a live session is reused), and it passed no second factor.
+ */
+export async function mfaSignInAt (kv: LocalKv, opts: { token: string; userId: string; lastSignInAt?: number | null }): Promise<number | null> {
   if (typeof opts.token !== 'string' || opts.token.length === 0 || typeof opts.userId !== 'string') return null;
   const value = await kv.get(MFA_SIGN_IN_PREFIX + opts.userId);
   if (!isPlainObject(value) || value.token !== tokenDigest(opts.token) || typeof value.at !== 'number') return null;
+  // mfa.verify records the sign-in, then stamps it: the stamp is never older than its own sign-in.
+  if (opts.lastSignInAt != null && value.at < opts.lastSignInAt) return null;
   return value.at;
+}
+
+/** Drop the account's second-factor stamp (the second factor was removed). True when one was dropped. */
+export async function clearMfaSignIn (kv: LocalKv, opts: { userId: string }): Promise<boolean> {
+  if (typeof opts.userId !== 'string') return false;
+  const key = MFA_SIGN_IN_PREFIX + opts.userId;
+  const value = await kv.get(key);
+  if (!isPlainObject(value)) return false;
+  // LocalKv has no delete: an entry that expires at once reads as none. Only
+  // over the stamp read above, so a newer sign-in's stamp is never dropped.
+  return await kv.set(key, null, { ttlMs: 1, ifEquals: value });
 }
 
 function tokenDigest (token: string): string {

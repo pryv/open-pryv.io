@@ -42,7 +42,7 @@ const errors = require('errors').factory;
 const APIError = require('errors').APIError;
 const delegation = require('delegation');
 const commonFns = require('./helpers/commonFunctions.ts');
-const { notifyMfaChange: notifyMfaChangeFor, auditMfaChange } = require('./helpers/mfaChange.ts');
+const { notifyMfaChange: notifyMfaChangeFor, auditMfaChange, forgetSecondFactor } = require('./helpers/mfaChange.ts');
 const methodsSchema = require('../schema/mfaMethods.ts').default;
 const { getStorageLayer } = require('storage');
 const { ready, getLogger } = require('@pryv/boiler');
@@ -646,7 +646,10 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
         if (stepUpErr) return next(stepUpErr);
         await saveMFAProfile(user, null);
         await clearThrottleIfAny(user);
-        if (stored.isActive()) notifyMfaChange(user, 'deactivated');
+        if (stored.isActive()) {
+          await forgetSecondFactor(user.id);
+          notifyMfaChange(user, 'deactivated');
+        }
         result.message = 'MFA deactivated.';
         next();
       } catch (err) {
@@ -705,6 +708,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
         // Recovery also clears the failure tally, else a backoff would outlive
         // the enrolment it was guarding.
         await clearThrottleIfAny(user);
+        await forgetSecondFactor(user.id);
         // The call itself is audited without a user (it holds no access of
         // the account): the account's own trail gets a row of its own.
         await auditMfaChange(config, user.id, 'mfa.recovered', { method: profile.method ?? 'sms' });

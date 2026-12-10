@@ -18,7 +18,8 @@ const require = createRequire(import.meta.url);
  * guard of the calling portal, warnings); the lockout guard of the
  * administrators' second factor; both guards at the seed; the values a row
  * cannot hold; the history and the audit record; `secondFactor` on the
- * administrator session.
+ * administrator session, after a password-only sign-in reusing the token and
+ * after the second factor is switched off.
  */
 
 const crypto = require('node:crypto');
@@ -551,5 +552,75 @@ describe('[SYPF] sign-in policy in the platform store', function () {
       assert.equal(res.status, 200, JSON.stringify(res.body));
       assert.equal(res.body.adminSession.secondFactor, secondFactor);
     }
+  });
+
+  /** An owner account enrolled with TOTP, then signed in with its second factor: its released token. */
+  async function signedInWithSecondFactor () {
+    const user = await account();
+    roleUsers.push(user.userId);
+    await roles.grantRole(db, user.userId, { role: 'owner', scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() - 1000 });
+    const act = await coreRequest.post('/' + user.username + '/mfa/activate').set('authorization', user.token).send({});
+    assert.equal(act.status, 200, JSON.stringify(act.body));
+    // The confirm uses the previous step's code, leaving the current one to the verify.
+    const left = 30 - (Math.floor(Date.now() / 1000) % 30);
+    if (left < 5) await new Promise((resolve) => setTimeout(resolve, left * 1000 + 100));
+    const now = Math.floor(Date.now() / 1000);
+    const code = (offset) => totpCode(base32Decode(act.body.secret), { time: now + offset * 30, periodSeconds: 30, digits: 6 });
+    const confirm = await coreRequest.post('/' + user.username + '/mfa/confirm').set('authorization', act.body.mfaToken).send({ code: code(-1) });
+    assert.equal(confirm.status, 200, JSON.stringify(confirm.body));
+    const pending = await login(user.username, PASSWORD);
+    assert.ok(pending.body.mfaToken != null, JSON.stringify(pending.body));
+    const verify = await coreRequest.post('/' + user.username + '/mfa/verify').set('authorization', pending.body.mfaToken).send({ code: code(0) });
+    assert.equal(verify.status, 200, JSON.stringify(verify.body));
+    const kv = require('messages/src/cluster_kv.ts').clientFor();
+    assert.ok(await sessions.mfaSignInAt(kv, { token: verify.body.token, userId: user.userId }) != null, 'the second factor is stamped');
+    return { ...user, token: verify.body.token, kv };
+  }
+
+  const openAdminSession = async (user) => {
+    const opened = await coreRequest.post('/system/admin/session').set('authorization', user.token).send({ username: user.username });
+    assert.equal(opened.status, 201, JSON.stringify(opened.body));
+    return 'AdminSession ' + opened.body.adminSession.token;
+  };
+  const sessionSecondFactor = async (auth) => {
+    const res = await coreRequest.get('/system/admin/session').set('authorization', auth);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body.adminSession.secondFactor;
+  };
+
+  it('[SYPF16] a later password-only sign-in that gets the same token back does not keep the second-factor stamp of the earlier one', async () => {
+    const user = await signedInWithSecondFactor();
+    assert.equal(await sessionSecondFactor(await openAdminSession(user)), true, 'opened from the sign-in with the second factor');
+    // The second factor is no longer asked for at sign-in (switched off for the platform; read at each
+    // sign-in). No _resetMFASingletons here: it empties the whole core-local store, the stamp included.
+    const restore = injectTestConfigSnapshot({ services: { mfa: { active: false } } });
+    try {
+      const again = await login(user.username, PASSWORD);
+      assert.equal(again.status, 200, JSON.stringify(again.body));
+      assert.equal(again.body.token, user.token, 'the live session is reused: same token');
+      assert.equal(await sessionSecondFactor(await openAdminSession(user)), false, 'a session opened from it reads no second factor');
+    } finally {
+      restore();
+    }
+    // The second factor on again, and required of administrators: the token's last sign-in passed none.
+    const refused = await coreRequest.post('/system/admin/session').set('authorization', user.token).send({ username: user.username });
+    assert.equal(refused.status, 403, JSON.stringify(refused.body));
+    assert.equal(refused.body.error.data.mfaRequired, true);
+  });
+
+  it('[SYPF17] switching the second factor off clears its stamp, and the administrator sessions opened with it read no second factor', async () => {
+    const user = await signedInWithSecondFactor();
+    const opened = await openAdminSession(user);
+    assert.equal(await sessionSecondFactor(opened), true, 'opened from the sign-in with the second factor');
+    const off = await coreRequest.post('/' + user.username + '/mfa/deactivate').set('authorization', user.token).send({ password: PASSWORD });
+    assert.equal(off.status, 200, JSON.stringify(off.body));
+    assert.equal(await sessions.mfaSignInAt(user.kv, { token: user.token, userId: user.userId }), null, 'the stamp is cleared');
+    assert.equal(await sessionSecondFactor(opened), false, 'the session opened before reads no second factor');
+    const refused = await put('admin.session.requireMfa', true, opened);
+    assert.equal(refused.status, 409, JSON.stringify(refused.body));
+    // Administrators need a second factor here: none is left to open a new session with.
+    const reopened = await coreRequest.post('/system/admin/session').set('authorization', user.token).send({ username: user.username });
+    assert.equal(reopened.status, 403, JSON.stringify(reopened.body));
+    assert.equal(reopened.body.error.data.mfaRequired, true);
   });
 });

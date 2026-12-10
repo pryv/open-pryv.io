@@ -28,6 +28,17 @@
   false). The admin subject carries `requestOrigin` (the request's `Origin`, this core's own included). The
   second-factor guard of `systemPlatformConfig.ts` reads no configuration (a write of an `adminMfa` key by a session
   without a second factor is refused), so it cannot fail open.
+- The second-factor stamp of a sign-in (`admin-mfa-sign-in/<userId>`, core-local) counts only for the token's last
+  sign-in: `sessions.ts` `mfaSignInAt` takes `lastSignInAt` (the personal access's `lastLogin`, which a password-only
+  sign-in reusing the token moves past the stamp), passed by `systemAdmin.ts` when it opens or steps up an
+  administrator session; the personal token of those routes is read from storage, not the access cache
+  (`system-setup.ts` `verifyPersonal`, `bypassAccessCache`), since a sign-in writes `lastLogin` without invalidating
+  it. A sign-in that adopts the token already on the access writes its `lastLogin` on the row while it holds that
+  token (`login.ts` `adopt`). Removing the second factor (`mfa.deactivate`,
+  `mfa.recover`, `system.deactivateMfa`) runs `helpers/mfaChange.ts` `forgetSecondFactor`: the stamp is dropped
+  (`sessions.ts` `clearMfaSignIn`, a compare-and-set over the stamp read) and the role row gets
+  `secondFactorClearedAt` (`roles.ts` `clearSecondFactorOf`; session rows cannot be listed); `resolveAdminSession`
+  reads `secondFactor: false` for a session whose factor (`mfaAt`) is not later than it. Both best-effort, logged.
 - `api-server/src/server.ts`: a comment on why `auth.passwordCheckConcurrency` / `passwordCheckQueue` may be read
   before the platform store loads (per core, never store keys).
 

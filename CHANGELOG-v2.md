@@ -72,6 +72,20 @@ Not BREAKING: nothing changes on a core until a value of these keys is written t
   the SMS settings (with the SMS provider settings). Tests `[PCF1]` to `[PCF14]`, `[SYPF1]` to `[SYPF15]`,
   `[SMXA1]` to `[SMXA4]`.
 
+### Fix: an administrator's second factor no longer outlives the sign-in or the enrolment
+
+- A sign-in made with the password only no longer counts as having passed a second factor when it gets back the
+  token of an earlier sign-in that did (the session of an app is reused while it lives). Before, an
+  administrator session opened from that token, within `admin.session.ttlMinutes` of the earlier sign-in, met
+  `admin.session.requireMfa`.
+- A sign-in that gets back the token already on the app's personal access (another sign-in of the app holds it, or
+  its session was opened before sessions recorded the account) now records `lastLogin` too; it was left at the
+  earlier sign-in's time.
+- Switching the second factor off (`mfa.deactivate`, `mfa.recover`, the operator's reset of an account's second
+  factor) drops what the account's earlier sign-ins with it proved: a new administrator session needs a second
+  factor again where administrators need one, and the account's open administrator sessions answer
+  `secondFactor: false`. Tests `[SYPF16]`, `[SYPF17]`.
+
 ### Operator command: revoke one access of an account
 
 - **`node bin/admin.js accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run]`** deletes one
