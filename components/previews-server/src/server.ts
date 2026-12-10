@@ -58,6 +58,9 @@ async function start () {
   const customAuthStepExt = loadCustomAuthStepFn(config.get('customExtensions'));
   const logger = getLogger('server');
   const storageLayer = await storage.getStorageLayer();
+  // The platform store over the files, as the API and series servers apply
+  // it: the access checks read settings of it (the auto-deletion lock).
+  await require('business/src/platformConfig/boot.ts').runPlatformConfigBoot({ config, logger: getLogger('platform-config'), poll: false });
   const initContextMiddleware = middleware.initContext(storageLayer, customAuthStepExt && customAuthStepExt.fn);
   const loadAccessMiddleware = middleware.loadAccess(storageLayer);
   const { expressApp, routesDefined } = require('./expressApp.ts').default(await middleware.commonHeaders(), require('./middleware/errors.ts').default(logger), middleware.requestTrace(null, logger));

@@ -21,6 +21,8 @@ type MwContext = {
   methodId?: string;
   disableAccessUsageStats?: boolean;
   accessUsageStats?: Record<string, number>;
+  /** Set on a call a suspended account still answers: not use of the account. */
+  allowedWhileSuspended?: string | null;
 };
 type MwNext = (err?: unknown) => void;
 type StatsUpdate = { lastUsed: number; $inc: Record<string, number> };
@@ -40,6 +42,10 @@ export default async function getUpdateAccessUsageStats (): Promise<Middleware> 
     // don't make callers wait on this to get their reply
     next();
     if (!isActive || context.disableAccessUsageStats) { return; } // callBatch will flush all stats at the end
+    // A call a suspended account still answers (reading its schedule,
+    // reactivating, a peer's notice) is not use of it: the sweep lifts a
+    // suspension when the account was used since.
+    if (context.allowedWhileSuspended != null) { return; }
     // handle own errors not to mess with "concurrent" code (because of next() above)
     try {
       const access = context?.access;

@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 
 const assert = require('node:assert/strict');
 const { suspensionStep, samePolicy, finalNoticeDue, suspend } = require('../../src/autoDeletion/suspension.ts');
-const { mayCallWhileSuspended } = require('../../src/autoDeletion/suspensionGate.ts');
+const { mayCallWhileSuspended, suspendedCallKind, peerWriteRefusal } = require('../../src/autoDeletion/suspensionGate.ts');
 
 const DAY = 24 * 60 * 60;
 const T = 1_800_000_000;
@@ -61,6 +61,38 @@ describe('[ASUT] account suspension decisions', function () {
     assert.equal(finalNoticeDue({ at: T, eraseAt: T + DAY, notifiedAt: T }, T + 0.5 * DAY), false);
     assert.equal(finalNoticeDue({ at: T, eraseAt: T + 2 * DAY, notifiedAt: T }, T + DAY), true);
     assert.equal(finalNoticeDue({ at: T, eraseAt: T + 2 * DAY, notifiedAt: T }, T + 0.9 * DAY), false);
+  });
+
+  it('[ASUT6] peers: the write-only methods with their access only, the notices into their streams only; never a read', function () {
+    const counterparty = { type: 'shared', clientData: { cmc: { role: 'counterparty' } } };
+    const control = { type: 'app', clientData: { delegation: { kind: 'control' } } };
+    const kind = (methodId, access, name = 'http', extra = {}) => suspendedCallKind({ methodId, access, source: { name }, ...extra });
+    assert.equal(kind('events.create', counterparty), 'peer-write');
+    assert.equal(kind('events.create', counterparty, 'local-delivery'), 'peer-write');
+    assert.equal(kind('accesses.delete', counterparty), 'peer-write');
+    assert.equal(kind('events.create', { type: 'personal' }), null, 'not a relationship access');
+    assert.equal(kind('events.create', counterparty, 'socket.io'), null);
+    assert.equal(kind('events.create', counterparty, 'http', { genericDispatch: 'batch' }), null);
+    assert.equal(kind('accesses.delete', counterparty, 'local-delivery'), null, 'only events.create is delivered in-process');
+    for (const m of ['delegations.releaseControl', 'delegations.undoCreation']) assert.equal(kind(m, control), 'peer-write', m);
+    assert.equal(kind('delegations.notifyDetach', { clientData: { delegation: { kind: 'notify' } } }), 'peer-write');
+    for (const m of ['delegations.refuseResponse', 'delegations.acceptComplete']) assert.equal(kind(m, { clientData: { delegation: { kind: 'invite-capability' } } }), 'peer-write', m);
+    assert.equal(kind('delegations.releaseControl', { clientData: { delegation: { kind: 'notify' } } }), null, 'its own marker only');
+    // Reads and credentials: never, whatever the access.
+    for (const m of ['events.get', 'events.getOne', 'events.getAttachment', 'streams.get', 'accesses.get', 'account.get', 'profile.get',
+      'delegations.issueToken', 'delegations.controlledStatus', 'delegations.acceptResponse', 'getAccessInfo', 'callBatch']) {
+      for (const access of [counterparty, control, { type: 'personal' }]) assert.equal(kind(m, access), null, m);
+    }
+    // The notices a peer may deliver, and where.
+    assert.equal(peerWriteRefusal({ streamIds: [':_cmc:inbox'], type: 'consent/revoke-cmc' }), false);
+    assert.equal(peerWriteRefusal({ streamIds: [':_cmc:inbox'], type: 'consent/back-channel-cmc' }), false);
+    assert.equal(peerWriteRefusal({ streamIds: [':_cmc:apps:x'], type: 'consent/member-revoke-cmc' }), false);
+    assert.equal(peerWriteRefusal({ streamIds: [':_cmc:inbox'], type: 'consent/request-cmc' }), true);
+    assert.equal(peerWriteRefusal({ streamIds: [':_cmc:inbox'], type: 'consent/member-access-cmc' }), true);
+    assert.equal(peerWriteRefusal({ streamIds: ['data'], type: 'consent/revoke-cmc' }), true);
+    assert.equal(peerWriteRefusal({ streamIds: [':_cmc:inbox', 'data'], type: 'consent/revoke-cmc' }), true);
+    assert.equal(peerWriteRefusal({ streamIds: [':_cmc:apps:x'], type: 'consent/revoke-cmc' }), true);
+    assert.equal(peerWriteRefusal({ type: 'consent/revoke-cmc' }), true);
   });
 
   it('[ASUT5] a restored schedule row drops its suspension; other store values are kept as they are', function () {
