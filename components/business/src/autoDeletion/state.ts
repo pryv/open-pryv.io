@@ -213,6 +213,20 @@ function stableJson (value: unknown): string {
     : v);
 }
 
+/**
+ * A store key-value of a restored account, with a suspension before erasure
+ * dropped from its schedule row: a restored account is not locked by the
+ * state it had when it was saved; the sweep judges its schedule again (and
+ * suspends it again, with a fresh grace, when it is due).
+ */
+export function withoutSuspension<T extends { storeId?: unknown; store_id?: unknown; key?: unknown; value?: unknown }> (entry: T): T {
+  const storeId = entry.storeId ?? entry.store_id;
+  const value = entry.value as Bookkeeping | null | undefined;
+  if (storeId !== BOOKKEEPING_STORE_ID || entry.key !== BOOKKEEPING_KEY || value?.suspended == null) return entry;
+  const { suspended: _suspended, ...rest } = value;
+  return { ...entry, value: rest };
+}
+
 /** The account an identity envelope is bound to (authenticated with it): it does not decrypt as another account's. */
 function identityContext (userId: string): string {
   return 'transfer-identity:' + userId;

@@ -63,6 +63,20 @@ describe('[ASUT] account suspension decisions', function () {
     assert.equal(finalNoticeDue({ at: T, eraseAt: T + 2 * DAY, notifiedAt: T }, T + 0.9 * DAY), false);
   });
 
+  it('[ASUT5] a restored schedule row drops its suspension; other store values are kept as they are', function () {
+    const { withoutSuspension, BOOKKEEPING_STORE_ID } = require('../../src/autoDeletion/state.ts');
+    const suspended = row(userInactivity, { at: T, eraseAt: T + 30 * DAY });
+    const restored = withoutSuspension({ storeId: BOOKKEEPING_STORE_ID, key: 'state', value: suspended });
+    assert.equal(restored.value.suspended, undefined);
+    assert.deepEqual(restored.value.appliedPolicy, userInactivity);
+    assert.equal(withoutSuspension({ store_id: BOOKKEEPING_STORE_ID, key: 'state', value: suspended }).value.suspended, undefined, 'either spelling of the store id');
+    const other = { storeId: BOOKKEEPING_STORE_ID, key: 'transfer', value: { suspended: 1 } };
+    assert.equal(withoutSuspension(other), other);
+    const plain = { storeId: BOOKKEEPING_STORE_ID, key: 'state', value: row(userInactivity) };
+    assert.equal(withoutSuspension(plain), plain);
+    assert.equal(withoutSuspension({ storeId: 'other', key: 'state', value: suspended }).value.suspended != null, true);
+  });
+
   it('[ASUT4] a suspended account answers the allowed methods on their own HTTP route only, and the sign-in hand-off', function () {
     const http = (methodId, extra = {}) => ({ methodId, source: { name: 'http' }, ...extra });
     for (const m of ['account.getAutoDeletion', 'account.reactivate', 'auth.logout']) assert.equal(mayCallWhileSuspended(http(m)), true, m);
