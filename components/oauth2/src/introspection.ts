@@ -78,10 +78,18 @@ export type IntrospectAccess = (params: {
   subjectCreated?: number;
 } | null>;
 
+/**
+ * Whether the account (a user id of this core) is suspended before its
+ * erasure (account auto-deletion): its sessions are then inactive here, and
+ * are not refreshed nor exchanged.
+ */
+export type AccountSuspendedCheck = (userId: string) => Promise<boolean>;
+
 export type IntrospectDeps = {
   config: { get (key: string): unknown };
   platform: PlatformDB;
   introspectAccess: IntrospectAccess;
+  isAccountSuspended?: AccountSuspendedCheck;
   /** Public URL of a core, for the wrong-core answer; null when it has no usable one (left out of the answer). */
   coreUrlFor?: (coreId: string) => string | null | Promise<string | null>;
   /** The per-user issuer of a request on an account's host (`oauth:perUserIssuer`): the client assertion's audiences. */
@@ -166,6 +174,10 @@ async function introspectToken (deps: IntrospectDeps, token: string, issuer: str
     if (typeof deps.coreUrlFor !== 'function') return { status: 200, body: INACTIVE };
     const coreUrl = await deps.coreUrlFor(row.coreId);
     return { status: 421, body: { error: 'wrong_core', ...(coreUrl != null ? { coreUrl } : {}) }, trail: { reason: 'wrong-core' } };
+  }
+  // A suspended account: every call made with its sessions is refused.
+  if (deps.isAccountSuspended != null && await deps.isAccountSuspended(row.userId)) {
+    return { status: 200, body: INACTIVE, trail: { userId: row.userId, reason: 'account-suspended' } };
   }
   const session = await deps.introspectAccess({
     userId: row.userId,

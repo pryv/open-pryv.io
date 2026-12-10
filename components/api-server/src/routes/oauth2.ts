@@ -53,6 +53,7 @@ import { perUserIssuerResolver } from './oauth2/perUserIssuer.ts';
 import { cmcPeerPolicy } from '../methods/helpers/cmcCounterpartyVerifier.ts';
 import { callAudited } from '../methods/helpers/auditedCall.ts';
 import type { MethodContext as MethodContextType } from 'business/src/MethodContext.ts';
+import { suspensionOf } from 'business/src/autoDeletion/suspensionGate.ts';
 const require = createRequire(import.meta.url);
 
 const oauth2 = require('oauth2');
@@ -268,6 +269,9 @@ export default function mountOAuth2 (expressApp: ExpressApp, app: AppLike): void
     revokeSession,
     retireSession: sessions.retireSession,
     introspectAccess,
+    // An account suspended before its erasure: its sessions are not
+    // refreshed nor exchanged, and introspect as inactive.
+    isAccountSuspended: async (userId: string) => (await suspensionOf(userId)) != null,
     coreUrlFor,
     bindAccessDpop: sessions.bindAccessDpop,
     resolveAccess: sessions.resolveAccess,
