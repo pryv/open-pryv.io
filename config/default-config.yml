@@ -265,8 +265,11 @@ auth:
   # stricter one, which it keeps (the store value is listed as not applied
   # here). The defaults below are no minimum. The same holds for
   # passwordAttempts, sessionMaxAge, passwordResetRequestMaxAge, admin.session
-  # and the second-factor policy of services.mfa. A store value expiring
-  # passwords needs the password-reset mail on, and 30 days at least.
+  # and the second-factor policy of services.mfa. This core's value is
+  # compared as the core reads it (a number written as text, '12', is 12); a
+  # value that cannot be compared keeps every store value out on this core.
+  # A store value expiring passwords needs the password-reset mail on, and
+  # 30 days at least.
   passwordComplexityMinCharCategories: 0
   passwordComplexityMinLength: 0
   passwordAgeMaxDays: 0
@@ -288,8 +291,11 @@ auth:
   # checking the password. A success clears the tally. maxSeconds: 0 disables
   # it. PLATFORM-WIDE: a value written to the platform store replaces this one
   # on every core (owner only), unless this core's own configuration sets a
-  # stricter one, which it keeps. A store value cannot switch a limit off
-  # (baseSeconds / maxSeconds / perIp.maxFailures 0): a core that throttles at
+  # stricter one, which it keeps. The minimum is per key: a core that tunes
+  # this block writes every key of it (freeFailures, baseSeconds, maxSeconds,
+  # windowSeconds, perIp.maxFailures, perIp.windowSeconds), else a store value
+  # of a key it left out applies here. A store value is never laxer than the
+  # defaults below (and cannot switch a limit off): a core that throttles at
   # the edge sets 0 here and pins the key (platform.configStore.localOnly).
   # A user's failures are counted on their home core, with its values.
   passwordAttempts:
@@ -331,7 +337,8 @@ auth:
   # a lower value shortens a session at its next use).
   # PLATFORM-WIDE: a value written to the platform store (5 minutes to 365
   # days) replaces this one on every core (owner only), unless this core's own
-  # configuration sets a shorter one, which it keeps.
+  # configuration sets a shorter one, which it keeps (a value here that is not
+  # a positive number, 0 included, reads as the default, 14 days).
   sessionMaxAge: 1209600000
   # Lifetime of a password-reset request (the token mailed by
   # account.requestPasswordReset), in milliseconds: 1 hour.
@@ -509,8 +516,11 @@ services:
     # PLATFORM-WIDE: a value written to the platform store replaces this one on
     # every core (owner only), unless this core's own configuration sets a
     # stricter one, which it keeps (a user's failures are counted on their
-    # home core, with its values). A store value cannot switch the delay off
-    # (baseSeconds / maxSeconds 0): to keep 0, pin the key on this core.
+    # home core, with its values). The minimum is per key: a core that tunes
+    # this block writes every key of it (perSession, perAccountWindowSeconds,
+    # backoff.freeFailures, backoff.baseSeconds, backoff.maxSeconds). A store
+    # value is never laxer than the defaults below (and cannot switch the
+    # delay off): to keep 0, pin the key on this core.
     attempts:
       perSession: 5
       perAccountWindowSeconds: 900
@@ -1450,8 +1460,8 @@ admin:
   # factor. PLATFORM-WIDE: a value written to the platform store replaces these
   # on every core (owner only; ttlMinutes 5 to 1440, stepUpMinutes 1 to 60,
   # requireMfa true only), unless this core's own configuration sets a stricter
-  # one, which it keeps. Turning requireMfa on through the store needs a
-  # session whose sign-in passed a second factor.
+  # one, which it keeps. Writing requireMfa (or services.mfa.active) to the
+  # store needs a session whose sign-in passed a second factor.
   session:
     ttlMinutes: 60
     stepUpMinutes: 5

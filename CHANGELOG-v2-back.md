@@ -16,11 +16,18 @@
   `auth.trustedApps` in `BOOT_REQUIRED_KEYS`; `NOT_IN_STORE` reasons for the second-factor keys left in the files.
   `platformConfig/index.ts`: `operatorLocal` (any scope but the platform store and `SHIPPED_SCOPES`), the `floor`
   reason of `NotApplied` (with `local`) checked by `rowNotApplied` after ignore and pin and before the key's local
-  check, log tags `[platform-config-floor]` and `[platform-config-floor-unreadable]`, `LocalConfig` type for the
-  readers built on it. `filesReport.ts` texts for a line that is also a core's minimum.
+  check, log tag `[platform-config-floor]`, `LocalConfig` type for the readers built on it. The operator's value is
+  read as the readers read it before it is ranked (`operatorValue`, `KeyDef.floorRead` for the limiters, the
+  lifetimes and the administrator session minutes, `SHIPPED_POLICY_DEFAULTS` as their fallbacks); one that still
+  has no rank fails closed (reason `floor`). The limiter keys' schemas are bounded on the lax side by
+  `SHIPPED_POLICY_DEFAULTS`. `KeyDef.valueCheck` joins `valueErrors` (write, load, seed): `nearAnyOriginProblem`
+  for `auth.trustedApps`. `seedCandidate` (what a seed would copy for a key), used by `seed` and by the seed
+  route's guards. `filesReport.ts`: a line of a `floor` key is `floor`, never `removable`.
 - Administrator session rows carry `secondFactor` (whether the sign-in passed a second factor, set at creation and
   at step-up from the core's second-factor stamp, whatever the configuration requires; a row without it reads
-  false). The admin subject carries `requestOrigin` (the request's `Origin`, this core's own included).
+  false). The admin subject carries `requestOrigin` (the request's `Origin`, this core's own included). The
+  second-factor guard of `systemPlatformConfig.ts` reads no configuration (a write of an `adminMfa` key by a session
+  without a second factor is refused), so it cannot fail open.
 - `api-server/src/server.ts`: a comment on why `auth.passwordCheckConcurrency` / `passwordCheckQueue` may be read
   before the platform store loads (per core, never store keys).
 
