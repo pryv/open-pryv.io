@@ -56,7 +56,11 @@ function emitScopedEventChange (username: string, event: NotifiedEvent | null | 
 }
 
 type ReadStoredEvent = (userId: string, eventId: string) => Promise<(NotifiedEvent & { deleted?: unknown }) | null | undefined>;
-type DebugLogger = { debug?: (msg: string, ...args: unknown[]) => void };
+type NotifierLogger = {
+  debug?: (msg: string, ...args: unknown[]) => void;
+  warn?: (msg: string, ...args: unknown[]) => void;
+};
+type StoredEventChangeNotifier = (user: { id: string; username: string }, eventId: string | null | undefined) => Promise<void>;
 
 /**
  * For a write the core makes outside an API call (the CMC handlers' inbox
@@ -67,8 +71,13 @@ type DebugLogger = { debug?: (msg: string, ...args: unknown[]) => void };
  * what an API write of that row carries. A row gone meanwhile (or a failed
  * read) leaves the coarse signal alone. Never throws; the returned promise
  * settles once the scoped signal went (or was given up).
+ * Deliberately, the scoped payload is the row at read time, not at write
+ * time: two stamps in quick succession may both carry the later content (a
+ * scope on a transient value can be skipped, one on the final value told
+ * twice); the last signal always reads a state at least as new as its write.
+ * A failed read is logged at `warn`: scoped listeners then miss that write.
  */
-function createStoredEventChangeNotifier (readStoredEvent: ReadStoredEvent, logger?: DebugLogger) {
+function createStoredEventChangeNotifier (readStoredEvent: ReadStoredEvent, logger?: NotifierLogger): StoredEventChangeNotifier {
   return function notifyStoredEventChange (user: { id: string; username: string }, eventId: string | null | undefined): Promise<void> {
     try {
       pubsub.notifications.emit(user.username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
@@ -81,11 +90,26 @@ function createStoredEventChangeNotifier (readStoredEvent: ReadStoredEvent, logg
         const stored = await readStoredEvent(user.id, eventId);
         if (stored != null && stored.deleted == null) emitScopedEventChange(user.username, stored, 'change');
       } catch (err: unknown) {
-        logger?.debug?.('event change notification: no scoped signal', { eventId, error: String((err as Error)?.message ?? err) });
+        logger?.warn?.('event change notification: the changed event could not be read back, no scoped signal', { eventId, error: String((err as Error)?.message ?? err) });
       }
     })();
   };
 }
 
-export { notifyEventChange, createStoredEventChangeNotifier };
+/**
+ * The same, for a write with no request to name the account (the retry loop,
+ * the member sweep): the username is looked up from the user id. Never throws.
+ */
+function notifierByUserId (notifyStored: StoredEventChangeNotifier, usernameFor: (userId: string) => Promise<string | null | undefined>) {
+  return function notifyEventChanged (userId: string, event: { id?: string } | null | undefined): void {
+    Promise.resolve()
+      .then(() => usernameFor(userId))
+      .then((username) => {
+        if (username != null) return notifyStored({ id: userId, username }, event?.id);
+      })
+      .catch(() => { /* notify is best-effort */ });
+  };
+}
+
+export { notifyEventChange, createStoredEventChangeNotifier, notifierByUserId };
 export type { NotifiedEvent };

@@ -2043,6 +2043,24 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       assert.equal(mirrorsOf(live).length, 1);
     });
 
+    it('[HIAN2] a retry that keeps the inbox copy an earlier run wrote does not notify it again; one that writes the copy notifies it', async () => {
+      const inboxIds = (mall) => new Set(mirrorsOf(mall).map((m) => m.id));
+      const kept = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-alice'), relationships: [ALICE_OWN()] });
+      kept.events.rows.set('mirror-0', { id: 'mirror-0', type: C.ET_ACCEPT, streamIds: [C.NS_INBOX], content: { backChannelAccessId: 'acc-alice', acceptEventId: 'alice-accept-1' } });
+      const notifiedKept = [];
+      const first = await run(kept, { retryContext: RETRY, notifyEventChanged: (_u, e) => notifiedKept.push(e?.id) });
+      assert.equal(first.r.ok, true, JSON.stringify(first.r));
+      assert.equal(mirrorsOf(kept).length, 1, 'the earlier copy is kept, no second one');
+      assert.deepEqual(notifiedKept.filter((id) => inboxIds(kept).has(id)), [], 'the kept copy is not notified: ' + JSON.stringify(notifiedKept));
+
+      const absent = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-alice'), relationships: [ALICE_OWN()] });
+      const notifiedAbsent = [];
+      assert.equal((await run(absent, { retryContext: RETRY, notifyEventChanged: (_u, e) => notifiedAbsent.push(e?.id) })).r.ok, true);
+      const [written] = mirrorsOf(absent);
+      assert.ok(written != null, 'the copy is written');
+      assert.deepEqual(notifiedAbsent.filter((id) => inboxIds(absent).has(id)), [written.id], 'notified once, by its stored id');
+    });
+
     it('[IA41] on a retry a capability that cannot be read is a retryable failure, nothing written; live, the re-read failure is only logged', async () => {
       for (const failing of ['first', 'second']) {
         const mall = resumeStore({ relationships: [] });

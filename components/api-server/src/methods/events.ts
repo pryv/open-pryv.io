@@ -10,7 +10,7 @@ import { openUploadedFile } from './helpers/uploadedFiles.ts';
 import { claimSingleUseAccept } from './helpers/cmcAcceptClaim.ts';
 import { cmcCounterpartyVerifier, cmcGrantConfirmer, cmcPeerPolicy } from './helpers/cmcCounterpartyVerifier.ts';
 import { onWorkerStop } from '../workerStop.ts';
-import { notifyEventChange, createStoredEventChangeNotifier } from './helpers/eventChangeNotifications.ts';
+import { notifyEventChange, createStoredEventChangeNotifier, notifierByUserId } from './helpers/eventChangeNotifications.ts';
 import type { NotifiedEvent } from './helpers/eventChangeNotifications.ts';
 import { eventTypesSources } from 'business/src/platformConfig/index.ts';
 import type { EventTypesSource } from 'business/src/platformConfig/index.ts';
@@ -901,13 +901,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // A retried incoming accept takes the single-use link's claim.
     claimAccept: claimSingleUseAccept,
     // No request here to name the account: its username is looked up.
-    notifyEventChanged: (userId: string, event: { id?: string } | null | undefined) => {
-      usersRepository.getUsernameForUserId(userId)
-        .then((username: string | null | undefined) => {
-          if (username != null) return notifyStoredEventChange({ id: userId, username }, event?.id);
-        })
-        .catch(() => { /* notify is best-effort */ });
-    },
+    notifyEventChanged: notifierByUserId(notifyStoredEventChange, (userId: string) => usersRepository.getUsernameForUserId(userId)),
     fetch: peerFetch,
     logger: getLogger('cmc:retry-loop'),
     // Accounts with an erasure in progress (or stopped half way) are skipped:

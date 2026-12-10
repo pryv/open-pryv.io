@@ -119,7 +119,7 @@ describe('[CISN] CMC inbox copy: scoped notifications', function () {
     return { sent, stop: () => hook.stop() };
   }
 
-  /** Bob accepts an invite alice issued; resolves with the copy written into alice's inbox. */
+  /** Bob accepts an invite alice issued; resolves with the copy written into alice's inbox (and the invite, as created). */
   async function acceptInvite (label) {
     const triggerStreamId = ':_cmc:apps:my-app:' + label;
     await post(alice.streamsPath, alice.token, { id: triggerStreamId, parentId: ':_cmc:apps:my-app', name: label });
@@ -147,28 +147,37 @@ describe('[CISN] CMC inbox copy: scoped notifications', function () {
       return (res.body?.events ?? []).find((e) => e.content?.from?.username === bob.username && e.content?.inviteEventId === req.body.event.id) ?? null;
     }, (e) => e != null, { timeoutMs: 15_000 });
     assert.ok(copy != null, 'the accept copy reached alice\'s inbox');
-    return copy;
+    return { copy, invite: req.body.event };
   }
 
-  it('[CISN1] an accept reaches a socket.io subscription scoped on the inbox (not one on another stream, nor a scope bound to an access without the inbox), once, with the stored copy; unscoped connections still get eventsChanged', async function () {
+  it('[CISN1] an accept reaches a socket.io subscription scoped on the inbox (not one on another stream, nor a scope bound to an access without the inbox), once, with the stored copy; the invite marked accepted reaches one scoped on the app\'s streams; unscoped connections still get eventsChanged', async function () {
+    // The invite's stream exists before the scopes are prepared (a scope covers the streams it was prepared on).
+    await post(alice.streamsPath, alice.token, { id: ':_cmc:apps:my-app:cisn1', parentId: ':_cmc:apps:my-app', name: 'cisn1' });
     const inboxScoped = await connect(alice.token, { key: 'inbox', kind: 'events', query: { streams: [INBOX] } });
     const otherScoped = await connect(alice.token, { key: 'other', kind: 'events', query: { streams: [OTHER] } });
     // Every stream, as far as an access that cannot read the inbox goes.
     const narrowAll = await connect(await appToken([{ streamId: OTHER, level: 'read' }]), { key: 'all', kind: 'events', query: { streams: ['*'] } });
+    // Only the core's stamp can match: the invite as the app created it is not accepted.
+    const acceptedStamp = await connect(alice.token, {
+      key: 'accepted',
+      kind: 'events',
+      query: { streams: [':_cmc:apps:my-app'], types: ['consent/request-cmc'], content: [{ path: 'status', eq: 'accepted' }] }
+    });
     const unscoped = await connect(alice.token, null);
     const signals = [];
     const off = pubsub.scopedNotifications.onAndGetRemovable(alice.username, (payload) => { signals.push(payload); });
-    let copy;
+    let copy, invite;
     try {
-      copy = await acceptInvite('cisn1');
+      ({ copy, invite } = await acceptInvite('cisn1'));
       await pollUntil(async () => inboxScoped.keys.length, (n) => n > 0, { timeoutMs: 10_000 });
+      await pollUntil(async () => acceptedStamp.keys.length, (n) => n > 0, { timeoutMs: 10_000 });
       await sleep(500); // a second signal would land by now
     } finally {
       off();
     }
     assert.deepStrictEqual(inboxScoped.keys, ['inbox']);
     assert.deepStrictEqual(otherScoped.keys, [], 'a scope on another stream is not told');
-    assert.deepStrictEqual(narrowAll.keys, [], 'a scope is bound to its access: no inbox without a permission on it');
+    assert.deepStrictEqual(narrowAll.keys, [], 'a scope is bound to its access: no inbox, no app stream without a permission on it');
     assert.ok(unscoped.coarse > 0, 'the coarse eventsChanged still reaches an unscoped connection');
     assert.strictEqual(inboxScoped.coarse, 0, 'a scoped connection gets notificationsChanged instead of eventsChanged');
     const forCopy = signals.filter((s) => s.kind === 'events' && s.event?.id === copy.id);
@@ -177,6 +186,13 @@ describe('[CISN] CMC inbox copy: scoped notifications', function () {
     assert.deepStrictEqual(forCopy[0].event.streamIds, [INBOX]);
     assert.strictEqual(forCopy[0].event.type, 'consent/accept-cmc');
     assert.deepStrictEqual(forCopy[0].event.content, copy.content, 'the copy as stored (as an API read returns it)');
+    // The stamp on the invite: told to the app scope, with the row as stored.
+    assert.ok(acceptedStamp.keys.every((k) => k === 'accepted'), JSON.stringify(acceptedStamp.keys));
+    const forInvite = signals.filter((s) => s.kind === 'events' && s.event?.id === invite.id && s.event?.content?.status === 'accepted');
+    assert.ok(forInvite.length > 0, 'the invite marked accepted is signalled: ' + JSON.stringify(signals.map((s) => s.event?.id)));
+    const read = await coreRequest.get(alice.eventsPath + '/' + invite.id).set('Authorization', alice.token);
+    assert.strictEqual(read.status, 200, JSON.stringify(read.body));
+    assert.deepStrictEqual(forInvite[forInvite.length - 1].event.content, read.body.event.content, 'the invite as stored (as an API read returns it)');
   });
 
   it('[CISN2] an accept fires a scoped webhook on the inbox, not one scoped on another stream', async function () {

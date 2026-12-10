@@ -12,11 +12,16 @@
   for that write: scoped consumers of the inbox missed accepts, and an unscoped listener only saw the
   `eventsChanged` of the status updates that followed.
 - The other events the core writes or stamps outside an API call (the status of a CMC trigger, an
-  invite marked accepted or revoked, a relationship record, the local record of a relationship's
-  scope update, a revoke arrival enriched) now also notify scoped listeners; they sent the coarse
-  `eventsChanged` only. `eventsChanged` is sent as before. A notification carries the scope keys
-  that matched, never the event.
-- Tests `[CISN1]`, `[CISN2]`, `[HIAN1]`, `[AUHN1]`.
+  invite marked accepted or revoked, a relationship record, a revoke arrival enriched, the status of
+  a group's member-sweep record) now also notify scoped listeners. Those of a live dispatch and of an
+  access deletion sent the coarse `eventsChanged` only. Some sent nothing at all and now send
+  `eventsChanged` as well as the scoped notification, so unscoped socket.io listeners and unscoped
+  webhooks get more `eventsChanged` than before: the local record of a relationship's scope update,
+  the events written by a delivery the core retries, and the group's member-sweep record.
+- A trigger is notified once per status stamp (delivered, then completed or failed), so one request
+  can yield two or three `notificationsChanged` (or webhook calls) for the same scope. A
+  notification carries the scope keys that matched, never the event.
+- Tests `[CISN1]`, `[CISN2]`, `[HIAN1]`, `[HIAN2]`, `[AUHN1]`, `[ECNT]`, `[GA22]`.
 
 ### Erasure ledger: a delegated account creation rolled back or undone is recorded
 

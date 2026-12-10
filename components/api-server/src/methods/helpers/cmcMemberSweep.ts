@@ -15,6 +15,8 @@ import { buildBackgroundMallForCmc } from './cmcMall.ts';
 import { selfIdentityHost } from './selfIdentityHost.ts';
 import { cmcCounterpartyVerifier, cmcGrantConfirmer, cmcPeerPolicy } from './cmcCounterpartyVerifier.ts';
 import { getPlatform } from 'platform';
+import { getMall } from 'mall';
+import { createStoredEventChangeNotifier, notifierByUserId } from './eventChangeNotifications.ts';
 
 import type { MemberSweep } from 'cmc/src/memberSweep.ts';
 
@@ -103,11 +105,18 @@ async function buildMemberSweep (api?: unknown): Promise<MemberSweep> {
   const mall = await buildBackgroundMallForCmc();
   const logger = getLogger('cmc:member-sweep');
   const config = await getConfig();
+  const usersRepository = await getUsersRepository();
+  const readMall = await getMall();
+  // The sweep record lives on the membership's scope stream, which an app may
+  // read: its status stamps notify the group's listeners like an API write.
+  const notifyStored = createStoredEventChangeNotifier(
+    (userId: string, eventId: string) => readMall.events.getOne(userId, eventId), getLogger('cmc:notify'));
   const dispatchDeps = {
     mall,
     fetch: sweepFetch,
     timeoutMs: 15_000,
     logger: getLogger('cmc:dispatch'),
+    notifyEventChanged: notifierByUserId(notifyStored, (userId: string) => usersRepository.getUsernameForUserId(userId)),
     selfIdentityFor: cmcSelfIdentityFor,
     verifyCounterparty: cmcCounterpartyVerifier(),
     confirmGrant: cmcGrantConfirmer(),
