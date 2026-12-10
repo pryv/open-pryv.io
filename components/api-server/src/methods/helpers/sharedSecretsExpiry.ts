@@ -26,17 +26,21 @@ import { createStoredEventChangeNotifier, notifierByUserId } from './eventChange
 
 export const MAX_SCRUBBED_PER_PASS = 1000;
 
-export async function scrubExpiredSharedSecrets (options: { now?: number; limit?: number; userIds?: string[] } = {}): Promise<{ accounts: number; scrubbed: number; failed: number }> {
+type UsernameLookup = { getUsernameForUserId: (userId: string) => Promise<string | null | undefined> };
+
+export async function scrubExpiredSharedSecrets (options: { now?: number; limit?: number; userIds?: string[]; usersRepository?: () => Promise<UsernameLookup> } = {}): Promise<{ accounts: number; scrubbed: number; failed: number }> {
   const logger = getLogger('shared-secrets');
   const mall = await getMall() as unknown as ItemsMall;
   const limit = options.limit ?? MAX_SCRUBBED_PER_PASS;
   // Accounts whose erasure is under way (or stopped half way) are left to it.
   const userIds = options.userIds ?? await cmcLoopUserIds();
   // A scrubbed item's listeners are told as an events write would tell them.
-  const usersRepository = await getUsersRepository();
+  // The users repository is reached per notification, inside the notifier
+  // (which never throws): a failure there costs the signal, never the scrub.
+  const usersRepository = options.usersRepository ?? (getUsersRepository as () => Promise<UsernameLookup>);
   const notifyEventChanged = notifierByUserId(
     createStoredEventChangeNotifier((userId: string, eventId: string) => mall.events.getOne(userId, eventId), logger),
-    (userId: string) => usersRepository.getUsernameForUserId(userId));
+    (userId: string) => usersRepository().then((r) => r.getUsernameForUserId(userId)));
   let scrubbed = 0;
   let accounts = 0;
   let failed = 0;

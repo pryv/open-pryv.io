@@ -14,7 +14,8 @@ const require = createRequire(import.meta.url);
  * a background pass or a CMC handler) notify the scoped listeners of their
  * stream as an events write does: one scoped signal per write, from the row
  * as stored, to no scope that does not cover the stream.
- *   - shared secrets: an item created, consumed, scrubbed once expired;
+ *   - shared secrets: an item created, consumed, scrubbed once expired; an
+ *     app access that cannot read an item is never told of it;
  *   - events.deleteAttachment (it sent the coarse signal only);
  *   - the developer space: the terms agreement, a reviewer's decision notice;
  *   - CMC: a scope request stamped answered, a scope update's outcome
@@ -90,9 +91,9 @@ describe('[CWSN] events the core writes outside the events API: scoped notificat
     return res.body.event;
   }
 
-  /** An open socket.io connection of `actor`'s personal token, subscribed on `scope`; what it received. */
-  async function connect (actor, scope) {
-    const conn = ioClient.connect(`http://127.0.0.1:${port}/${actor.username}?auth=${actor.token}`,
+  /** An open socket.io connection of `token` (by default `actor`'s personal token) on `actor`'s account. */
+  async function open (actor, token = actor.token) {
+    const conn = ioClient.connect(`http://127.0.0.1:${port}/${actor.username}?auth=${token}`,
       { forceNew: true, transports: ['websocket'], reconnection: false });
     conns.push(conn);
     const seen = { keys: [] };
@@ -102,7 +103,15 @@ describe('[CWSN] events the core writes outside the events API: scoped notificat
       conn.once('connect_error', (e) => resolve(e));
     });
     assert.strictEqual(err, undefined, 'connected: ' + err?.message);
-    const ack = await new Promise((resolve, reject) => conn.emit('subscribe', scope, (e, r) => (e ? reject(new Error(JSON.stringify(e))) : resolve(r))));
+    const subscribe = (scope) => new Promise((resolve) => conn.emit('subscribe', scope, (e, r) => resolve({ error: e, ack: r })));
+    return { seen, subscribe };
+  }
+
+  /** A connection of `token` (default: `actor`'s personal token) subscribed on `scope`; what it received. */
+  async function connect (actor, scope, token) {
+    const { seen, subscribe } = await open(actor, token);
+    const { error, ack } = await subscribe(scope);
+    assert.ok(error == null, 'subscribed: ' + JSON.stringify(error));
     assert.deepStrictEqual(ack.keys, [scope.key]);
     return seen;
   }
@@ -149,6 +158,11 @@ describe('[CWSN] events the core writes outside the events API: scoped notificat
       assert.ok(forItem.every((s) => s.changeType === 'change' && s.event.streamIds.includes(itemsStream)));
       assert.strictEqual(forItem[1].event.content.status, last, JSON.stringify(forItem[1].event.content));
       assert.strictEqual(JSON.stringify(forItem).includes('the payload'), false, label + ': the payload never travels');
+      for (const s of forItem) {
+        const c = s.event.content;
+        assert.ok(!('secret' in c) && !('keyHash' in c), label + ': the item travels as a read returns it: ' + JSON.stringify(Object.keys(c)));
+        if (c.signature != null) assert.deepStrictEqual(Object.keys(c.signature), ['type'], label + ': signature reduced to its type');
+      }
     }
     assert.ok(onItems.keys.length > 0 && onItems.keys.every((k) => k === 'items'), JSON.stringify(onItems.keys));
     assert.deepStrictEqual(onOther.keys, [], 'a scope on another stream is not told');
@@ -255,9 +269,12 @@ describe('[CWSN] events the core writes outside the events API: scoped notificat
     assert.strictEqual(sent.status, 'completed', JSON.stringify(sent));
     const received = (await coreRequest.get(bob.eventsPath + '/' + sent.remoteEventId).set('Authorization', bob.token)).body.event;
     assert.ok(received != null && received.content?.status !== 'accepted', JSON.stringify(received));
-    // Only the core's stamps can match these two.
+    // Only the core's stamps can match these two. Both on a final value (a
+    // signal carries the row at read time, so a transient one can be skipped):
+    // `applied` is set by the outcome write and kept by `completed`; the count
+    // of the trigger's signals below proves the outcome write's own one.
     const answered = await connect(bob, { key: 'answered', kind: 'events', query: { streams: received.streamIds, types: ['consent/scope-request-cmc'], content: [{ path: 'status', eq: 'accepted' }] } });
-    const outcome = await connect(bob, { key: 'outcome', kind: 'events', query: { streams: [collector], types: ['consent/scope-update-cmc'], content: [{ path: 'status', eq: 'delivered' }, { path: 'applied', eq: true }] } });
+    const outcome = await connect(bob, { key: 'outcome', kind: 'events', query: { streams: [collector], types: ['consent/scope-update-cmc'], content: [{ path: 'applied', eq: true }] } });
     const onOther = await connect(bob, { key: 'other', kind: 'events', query: { streams: [OTHER] } });
     const signals = listen(bob);
     let trigger;
@@ -276,7 +293,65 @@ describe('[CWSN] events the core writes outside the events API: scoped notificat
     // The trigger: its creation, then delivered, the outcome, completed.
     assert.strictEqual(signals.of(trigger.id).length, 4, JSON.stringify(signals.of(trigger.id).map((s) => s.event.content)));
     assert.ok(answered.keys.every((k) => k === 'answered'), JSON.stringify(answered.keys));
-    assert.ok(outcome.keys.every((k) => k === 'outcome'), JSON.stringify(outcome.keys));
+    assert.ok(outcome.keys.length > 0 && outcome.keys.every((k) => k === 'outcome'), JSON.stringify(outcome.keys));
     assert.deepStrictEqual(onOther.keys, []);
+  });
+
+  it('[CWSN5] shared secrets: an app access that cannot read an item is never told of it, through `*` or by naming another access\'s stream; an app is told of its own items only', async function () {
+    const secretsPath = alice.base + '/shared-secrets';
+    const body = (ttl) => ({ ttl, title: 'cwsn5', onConsumed: { message: 'used', returnUrl: 'https://example.com/back' }, secret: { note: 'cwsn5 payload' } });
+    const createOk = async (token, ttl) => {
+      const res = await coreRequest.post(secretsPath).set('Authorization', token).send(body(ttl));
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      return res.body.sharedSecret;
+    };
+    const appAccess = async () => {
+      const res = await coreRequest.post(alice.base + '/accesses').set('Authorization', alice.token)
+        .send({ name: 'cwsn5-' + cuid().slice(-8), type: 'app', permissions: [{ streamId: '*', level: 'read' }] });
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      return { id: res.body.access.id, token: res.body.access.token };
+    };
+    const appA = await appAccess();
+    const appB = await appAccess();
+    // The namespace streams of the personal token and of app A exist before the scopes are prepared.
+    await createOk(alice.token, 300);
+    await createOk(appA.token, 300);
+    const personal = (await coreRequest.get(alice.base + '/access-info').set('Authorization', alice.token)).body;
+    const personalStream = ':_shared-secrets:' + personal.id;
+    const appAStream = ':_shared-secrets:' + appA.id;
+    // Naming another access's items is refused (the read permission of events.get).
+    const probe = await open(alice, appB.token);
+    for (const stream of [personalStream, appAStream]) {
+      const { error, ack } = await probe.subscribe({ key: 'theirs', kind: 'events', query: { streams: [stream] } });
+      assert.strictEqual(ack, undefined, stream + ': ' + JSON.stringify(ack));
+      assert.strictEqual(error?.error?.id, 'forbidden', stream + ': ' + JSON.stringify(error));
+    }
+    const aStar = await connect(alice, { key: 'a-star', kind: 'events', query: { streams: ['*'] } }, appA.token);
+    const aOwn = await connect(alice, { key: 'a-own', kind: 'events', query: { streams: [appAStream] } }, appA.token);
+    const bStar = await connect(alice, { key: 'b-star', kind: 'events', query: { streams: ['*'] } }, appB.token);
+    const signals = listen(alice);
+    let mine, theirs;
+    try {
+      // The personal token's items: created, consumed, scrubbed.
+      mine = await createOk(alice.token, 300);
+      assert.strictEqual((await coreRequest.post(secretsPath + '/retrieve').send({ key: mine.key })).status, 200);
+      const expiring = await createOk(alice.token, 60);
+      // App A's own item: created, consumed.
+      theirs = await createOk(appA.token, 300);
+      assert.strictEqual((await coreRequest.post(secretsPath + '/retrieve').send({ key: theirs.key })).status, 200);
+      const { scrubExpiredSharedSecrets } = require('../src/methods/helpers/sharedSecretsExpiry.ts');
+      await scrubExpiredSharedSecrets({ userIds: [alice.id], now: Date.now() / 1000 + 3600 });
+      await pollUntil(async () => signals.of(expiring.id).length, (n) => n >= 2, { timeoutMs: 10_000 });
+      await pollUntil(async () => aOwn.keys.length, (n) => n > 0, { timeoutMs: 10_000 });
+      await sleep(500); // a stray key would land by now
+    } finally {
+      signals.off();
+    }
+    assert.strictEqual(signals.of(mine.id).length, 2, 'the personal token\'s item did signal');
+    assert.strictEqual(signals.of(theirs.id).length, 2, 'app A\'s item did signal');
+    assert.ok(aOwn.keys.length > 0 && aOwn.keys.every((k) => k === 'a-own'), JSON.stringify(aOwn.keys));
+    assert.deepStrictEqual(aStar.keys, [], 'a `*` scope never covers shared secrets, its own included');
+    assert.deepStrictEqual(bStar.keys, [], 'another app\'s `*` scope is told nothing');
+    assert.deepStrictEqual(probe.seen.keys, []);
   });
 });

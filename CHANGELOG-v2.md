@@ -11,7 +11,10 @@
   - Shared secrets: an item created (`sharedSecrets.create`), consumed or discarded by a retrieval
     (`sharedSecrets.retrieve`), and an expired item scrubbed by the core's background pass. Until now
     none of them notified at all; they now also send the coarse `eventsChanged`. The payload of an item
-    is never part of a notification (a scope reads it as an events read returns it).
+    is never part of a notification (a scope reads it as an events read returns it). Only the personal
+    token and the creating access can scope on an access's items (`:_shared-secrets:<accessId>`, which
+    exists once that access created its first item); a `*` scope never covers shared secrets, and a
+    scope naming another access's items is refused (`forbidden`).
   - `events.deleteAttachment`: it sent the coarse `eventsChanged` only; scoped listeners of the
     event's stream are now told too.
   - The developer space (`:_cmc:apps:pryv-platform-portal` and its app streams): the record of the
@@ -23,8 +26,10 @@
     retried delivery finds a newer one, and a group's stale relationship record marked `ended` when a
     member asks for an access to a patient the group no longer has a relationship with.
 - Unscoped socket.io listeners and unscoped webhooks get `eventsChanged` for the writes listed above
-  that sent nothing before.
-- Tests `[CWSN1]` to `[CWSN4]`, `[HSNT1]`, `[CSAN1]`, `[HMAN1]`, `[HMAN2]`.
+  that sent nothing before. As for any events write, this coarse signal reaches every listener of the
+  account, including one whose access cannot read the item; it carries nothing but "some event
+  changed".
+- Tests `[CWSN1]` to `[CWSN5]`, `[HSNT1]`, `[CSAN1]`, `[HMAN1]`, `[HMAN2]`, `[SSXS3]`.
 
 ### Auto-deletion: an account can be suspended before its erasure (opt-in)
 

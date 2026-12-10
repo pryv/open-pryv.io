@@ -1350,5 +1350,20 @@ describe('[SHS] shared secrets', function () {
       const r = await scrubExpiredSharedSecrets({ userIds: [fresh.attrs.id] });
       assert.deepStrictEqual(r, { accounts: 0, scrubbed: 0, failed: 0 });
     });
+
+    it('[SSXS3] a users repository that cannot be reached costs the notification of a scrubbed item, never the scrub', async function () {
+      const expired = await createOk(personalToken, validBody({ ttl: 1 }));
+      await new Promise((resolve) => setTimeout(resolve, 1600));
+      let asked = 0;
+      const unreachable = () => { asked++; return Promise.reject(new Error('users repository down')); };
+      const r = await scrubExpiredSharedSecrets({ userIds: [user.attrs.id], usersRepository: unreachable });
+      assert.ok(r.scrubbed >= 1, JSON.stringify(r));
+      assert.strictEqual(r.failed, 0, JSON.stringify(r));
+      const stored = await coreRequest.get(eventsPath + '/' + expired.id).set('Authorization', personalToken);
+      assert.strictEqual(stored.status, 200, JSON.stringify(stored.body));
+      assert.strictEqual(stored.body.event.content.status, 'discarded');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.ok(asked >= 1, 'the notification tried the repository and gave up');
+    });
   });
 });

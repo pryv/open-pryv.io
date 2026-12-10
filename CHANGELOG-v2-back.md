@@ -21,9 +21,13 @@
 - Left without a notifier, on purpose: writes to plugin-internal streams no access reads (the retry
   queue, the member ledger and pseudonym keys, the delegation records), the capability offer (written
   before the capability access exists, in an internal stream), the member sweep record's creation and
-  its outcome stamp, and the member revoke outcome (each followed by a dispatch status stamp that
-  notifies, read back by id), the HF series duration flush (series data writes do not notify events
-  listeners) and the offline duration repair tool.
+  the outcome the member revoke stamps on it (each followed by a dispatch status stamp that notifies,
+  read back by id), the HF series duration flush (series data writes do not notify events listeners;
+  the flush writes a series event at most once per 10 s without new points, or once per 5 min of
+  continuous writes; whether it should notify is decided separately) and the offline duration repair
+  tool.
+- The expiry scrub reaches the users repository per notification, inside the notifier (which never
+  throws): a repository failure costs a scrubbed item its signal, never the scrub pass. Test `[SSXS3]`.
 
 ### Auto-deletion suspension: where the lock and the state live
 
