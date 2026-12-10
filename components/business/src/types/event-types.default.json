@@ -3786,7 +3786,7 @@
               "type": "string"
             },
             "trigger": {
-              "description": "Deletion: what decided it, the word the erasure ledger keeps (`holder`, `admin`, `date`, `inactivity`, `transfer-fallback`, `ledger-replay`, `unfinished-registration`, `system` or `unknown`)",
+              "description": "Deletion: what decided it, the word the erasure ledger keeps (`holder`, `admin`, `date`, `inactivity`, `transfer-fallback`, `ledger-replay`, `unfinished-registration`, `creation-undone`, `system` or `unknown`)",
               "type": "string"
             },
             "backupDate": {
