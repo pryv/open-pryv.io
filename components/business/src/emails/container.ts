@@ -23,6 +23,7 @@ import { getMall } from 'mall';
 import { getPlatform } from 'platform';
 import { getConfig } from '@pryv/boiler';
 import timestamp from 'unix-timestamp';
+import { coreEventChanged } from '../notifications/coreEventChanges.ts';
 
 type EmailView = {
   value: string;
@@ -214,6 +215,7 @@ async function createEmailEvent (userId: string, view: EmailView, byAccessId?: s
     createdBy: by,
     modifiedBy: by
   });
+  notifyWritten(userId, event as EventLike);
   return event as EventLike;
 }
 
@@ -225,18 +227,30 @@ async function setContent (userId: string, event: EventLike, patch: Partial<Emai
   const mall = await getMall();
   const by = byAccessId || SYSTEM_ACCESS_ID;
   const modified = timestamp.now();
-  await mall.events.updateWithMerge(userId, event.id, (stored) => ({
+  const written = await mall.events.updateWithMerge(userId, event.id, (stored) => ({
     ...stored,
     content: { ...(stored.content as EmailRecordContent | null | undefined), ...patch },
     modified,
     modifiedBy: by
   }));
+  if (written != null) notifyWritten(userId, written as EventLike);
 }
 
 /** Hard-delete a container event. */
 async function deleteEmailEvent (userId: string, event: EventLike): Promise<void> {
   const mall = await getMall();
   await mall.events.delete(userId, event);
+  coreEventChanged(userId, event, 'delete');
+}
+
+/**
+ * Tell the account's listeners of a written container event, and of the
+ * read-only verification event of the account email when the entry written is
+ * the primary one (that event is derived from it).
+ */
+function notifyWritten (userId: string, event: EventLike): void {
+  coreEventChanged(userId, event);
+  if (event?.content?.primary === true) coreEventChanged(userId, { id: C.VERIFICATION_FIELD });
 }
 
 // ---------------- PlatformDB uniqueness rows (shared `email` field) ----------

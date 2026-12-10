@@ -33,6 +33,33 @@
   deleted HF series event now has its series points dropped (a moved or detached one
   has its cached HF metadata refreshed), as through `events.delete` / `events.update`.
 
+### Scoped notifications: account fields written by `account.update`, the emails container and series durations
+
+- These writes now notify the account's scoped listeners (socket.io `subscribe` +
+  `notificationsChanged`, and webhooks with `scopes`) like an events write of the same row: once per
+  event written, a scope that covers the event's stream is told, and one that does not (or is bound to
+  an access that cannot read it) is not.
+  - `account.update`: each account field it writes (e.g. `:_system:language`, `:system:email`). Until
+    now only the coarse `eventsChanged` was sent. An app reading `:system:email` is told when the
+    address changes, and when the read-only `verification/email` event of that stream changes (the
+    primary address proved, or another address made primary).
+  - The emails container (`:_emails:`, nameable in a scope by the personal token only): every entry
+    created, updated or deleted by the `emails` operations of `account.update` (`add`, `setPrimary`,
+    `remove`, `resend`), by `account.verifyEmail`, and by the core (registration, verification mails).
+    A removed address is told as a deletion (`changeType: 'delete'`).
+  - HF series: the event's `duration`, extended by the server as series points arrive (at most once
+    per 10 s without new points, or once per 5 min of continuous writes), now notifies as
+    `events.update` would: one coarse `eventsChanged` and the scoped signal, for each extension. A
+    series data write itself still notifies nothing.
+- The coarse `eventsChanged` of `account.update`: once per call that wrote, after its last write (a
+  call carrying both fields and `emails` operations sent two); the `add`, `remove` and `resend`
+  operations now send it too (they sent none). An `emails` operation refused before writing anything
+  (a `resend` inside the cooldown, an unknown address, an unverified address made primary) sends none.
+- Still not notified: the storage accounting fields (`:_system:dbDocuments`,
+  `:_system:attachedFiles`, recomputed by the server in the background; the attachment writes that
+  move them notify their own event).
+- Tests `[CWSN6]` to `[CWSN11]`, `[HFSN1]`, `[HFSN2]`.
+
 ### Scoped notifications: more events the core writes itself reach scoped subscribers and webhooks
 
 - These writes, made outside the events API methods, now notify the account's scoped listeners

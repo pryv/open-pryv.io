@@ -39,6 +39,12 @@ export const EVENT_TYPE = 'email/multiple';
 /** PlatformDB uniqueness field shared with the legacy singular email. */
 export const UNIQUE_FIELD = 'email';
 
+/**
+ * Field name (and event id) of the read-only `verification/email` event that
+ * accompanies the account email, derived from the primary entry (status.ts).
+ */
+export const VERIFICATION_FIELD = 'emailVerification';
+
 /** Verification statuses. */
 export const STATUS_PENDING = 'pending';
 export const STATUS_VERIFIED = 'verified';

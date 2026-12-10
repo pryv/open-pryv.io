@@ -29,6 +29,45 @@
   `streams`: the steps rewrite stream query objects in place, so a scope written as an object failed
   validation when prepared again (every stream or access change) and was dropped.
 
+### Event change notifications: account fields, the emails container and the HF duration flush
+
+- `business/src/notifications/coreEventChanges.ts`: a seam for events the business layer writes
+  (`coreEventChanged(userId, event, changeType)`, never throws). The API layer installs its notifier
+  when the account methods are set up (`setCoreEventChangeObserver`, the last one installed wins); a
+  process without it writes without notifying.
+- `emails/container.ts`: `createEmailEvent`, `setContent` (when the merge wrote) and
+  `deleteEmailEvent` call it after the write, so every writer of the container (the account methods,
+  registration, delegated account creation, verification mails) is covered; a write of the primary
+  entry also names the derived `emailVerification` event (`VERIFICATION_FIELD` moved to
+  `emails/constants.ts`, re-exported by `status.ts`). `operations.legacyEmailSwap` names the `email`
+  field; `account.update` names each field it wrote.
+- `helpers/eventChangeNotifications.ts`: `coreEventChangeNotifier(usernameFor, logger)`, the installed
+  notifier: scoped signal only, read back by id for a write, from the event as it was for a deletion;
+  the account methods send the coarse signal (`account.verifyEmail` as before).
+  `createStoredEventChangeNotifier` and `createMallEventChangeNotifier` take `{ coarse: false }`.
+- `account.update` sends the coarse signal once per call, after its last write: after the fields, or,
+  when the call also carries `emails` operations, after those (a call writing both sent two). The
+  `emails` operations send it only when they wrote (`countCoreEventWrites`, an async-local tally of the
+  seam's calls): an `add` refused midway wrote and rolled back, so it is sent; an operation refused
+  before any write (a `resend` inside the cooldown, an unknown address, an unverified `setPrimary`)
+  sends none.
+- `hfs-server/src/metadata_updater.ts`: `flush` notifies through `notifierByUserId` +
+  `createMallEventChangeNotifier` (coarse and scoped) when `updateWithMerge` wrote, once per flush; a
+  declined merge notifies nothing, a notification failure never fails the flush. The HFS worker
+  publishes on the keyed `notifications` / `scopedNotifications` channels; the TCP pub/sub broker routes
+  them to the API workers holding the socket.io connections and webhooks (`[CWSN11]`: a flush in a
+  spawned HFS process reaches a socket.io subscription of the test's API server).
+- Left out: account fields written elsewhere than `account.update` and the email swap. The storage
+  accounting fields (`:_system:dbDocuments`, `:_system:attachedFiles`, written by `updateOne` from the
+  attachment paths of `events.ts` and from `storage/src/Size.ts` at every pass of the storage-used job
+  over every account): a volume decision (each pass would cost a lookup, read-backs and publishes per
+  account for values mostly unchanged), and the attachment writes already notify the event itself.
+  Registration seeding and restore (`setAccountField` / `_importAll`): the account has no listener yet,
+  or is imported as a whole, silent like the rest of a restore. The username change, the
+  auto-deletion settings, the group settings and the username change count are stored beside the
+  account fields but are not account streams: no scope can name them.
+- Tests `[CWSN6]` to `[CWSN11]` (api-server), `[HFSN1]`, `[HFSN2]` (hfs-server).
+
 ### Event change notifications: the remaining writes outside the events API wired to the shared notifier
 
 - `helpers/eventChangeNotifications.ts`: `createMallEventChangeNotifier(logger)`, a stored-event
@@ -49,10 +88,8 @@
   queue, the member ledger and pseudonym keys, the delegation records), the capability offer (written
   before the capability access exists, in an internal stream), the member sweep record's creation and
   the outcome the member revoke stamps on it (each followed by a dispatch status stamp that notifies,
-  read back by id), the HF series duration flush (series data writes do not notify events listeners;
-  the flush writes a series event at most once per 10 s without new points, or once per 5 min of
-  continuous writes; whether it should notify is decided separately) and the offline duration repair
-  tool.
+  read back by id), and the offline duration repair tool. (The HF series duration flush, also left out
+  here, is wired since: see the section above.)
 - The expiry scrub reaches the users repository per notification, inside the notifier (which never
   throws): a repository failure costs a scrubbed item its signal, never the scrub pass. Test `[SSXS3]`.
 
