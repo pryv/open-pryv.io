@@ -9,6 +9,7 @@ import type { MethodNext, NodeCallback } from './_types.ts';
 import type { MethodContext as BaseMethodContext } from 'business/src/MethodContext.ts';
 import type { AccessType, Permission, StreamPermission } from 'business/src/types/public.ts';
 import type { DeletionNoticeRow } from 'storages/interfaces/baseStorage/DeletionNoticesLocalDB.ts';
+import { createStoredEventChangeNotifier } from './helpers/eventChangeNotifications.ts';
 const require = createRequire(import.meta.url);
 const { isDeepStrictEqual } = require('node:util');
 const slugify = require('utils').slugify;
@@ -159,6 +160,16 @@ export default async function produceAccessesApiMethods (api: { register (...arg
   }
   const mall = await getMall();
   const storageLayer = await getStorageLayer();
+  // The events the CMC post-hooks write or stamp after the call answered
+  // notify like an API write of the row as stored.
+  const notifyStoredEventChange = createStoredEventChangeNotifier(
+    (userId: string, eventId: string) => mall.events.getOne(userId, eventId), getLogger('cmc:notify'));
+  // Per call: the account's listeners are told of each event a post-hook changed.
+  // (The returned promise never rejects.)
+  const cmcEventNotifierFor = (user: { id?: string | null; username?: string | null } | null | undefined) =>
+    (_userId: string, event: { id?: string } | null | undefined): void => {
+      if (user?.id != null && user.username != null) notifyStoredEventChange({ id: user.id, username: user.username }, event?.id);
+    };
   // Composed CMC mall (with `.accesses`) for the accesses.delete post-hook.
   const mallForCmc = await buildMallForCmc();
   // Group accounts: a deleted or narrowed membership is offboarded, a deleted
@@ -1106,7 +1117,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     const after = result?.access;
     if (after != null && context?.user?.id != null) {
       Promise.resolve()
-        .then(() => cmcAccessesUpdateHook(context.user.id, before, after))
+        .then(() => cmcAccessesUpdateHook(context.user.id, before, after, cmcEventNotifierFor(context.user)))
         .catch((err: unknown) => {
           getLogger('cmc:accesses-update-hook').warn('cmc/accessesUpdateHook: uncaught error', {
             error: String((err as Error)?.message ?? err),
@@ -1570,11 +1581,8 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     if (deleted.length > 0 && context?.user?.id != null) {
       // The hook may change the user's events (the invite stamped revoked,
       // the withdrawal on the accept event) after this call answered: tell
-      // the user's socket clients, as the CMC dispatch does for its stamps.
-      const username = context.user.username;
-      const notifyEventChanged = () => {
-        if (username != null) pubsub.notifications.emit(username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
-      };
+      // the user's listeners, as the CMC dispatch does for its stamps.
+      const notifyEventChanged = cmcEventNotifierFor(context.user);
       Promise.resolve()
         .then(() => cmcAccessesDeleteHook(context.user.id, deleted, notifyEventChanged))
         .catch((err: unknown) => {

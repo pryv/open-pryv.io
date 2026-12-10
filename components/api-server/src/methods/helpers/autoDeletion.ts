@@ -12,6 +12,8 @@ import { describeMailCapability, isMailKindSwitchedOn } from 'business/src/email
 import type { MailKind } from 'business/src/emails/mailCapability.ts';
 import { isStoredEmailHeldElsewhere, isEmailHeldByAnother } from 'business/src/emails/heldAddress.ts';
 import type { EmailRowsIndex } from 'business/src/emails/heldAddress.ts';
+import { listViews as listEmailViews } from 'business/src/emails/container.ts';
+import { isProvedOwnership } from 'business/src/emails/constants.ts';
 import { getPlatform } from 'platform';
 import { getUsersRepository } from 'business/src/users/index.ts';
 import type { AutoDeletionConfig } from 'business/src/autoDeletion/config.ts';
@@ -295,6 +297,63 @@ export async function sendAutoDeletionMail (config: ConfigLike, kind: AutoDeleti
     }
     return isRecipientRejected(err) || isRecipientDeferred(err) ? 'rejected' : 'failed';
   }
+}
+
+/**
+ * The account's other addresses a reminder is copied to: those whose
+ * ownership was proved (a mailed link or code, or the operator), never a
+ * pending or a merely asserted one, nor the primary (`primary`, in any case),
+ * nor an address in `exclude` (a transfer's beneficiary: told at the trigger,
+ * never by a reminder).
+ */
+export async function reminderCopyAddresses (userId: string, primary: string | null, exclude: Array<string | null | undefined> = []): Promise<string[]> {
+  const seen = new Set<string>();
+  for (const address of [primary, ...exclude]) {
+    if (typeof address === 'string') seen.add(address.trim().toLowerCase());
+  }
+  const out: string[] = [];
+  for (const view of await listEmailViews(userId, primary)) {
+    if (view.primary || !isProvedOwnership(view) || typeof view.value !== 'string') continue;
+    const key = view.value.trim().toLowerCase();
+    if (key === '' || seen.has(key)) continue;
+    seen.add(key);
+    out.push(view.value);
+  }
+  return out;
+}
+
+/**
+ * Copies of a reminder to the account's other proved addresses
+ * (`reminderCopyAddresses`), each one not held by another account. Best
+ * effort: the notice is the primary's; a copy not sent is logged, never
+ * retried, and a transport failure ends the copies of this reminder. Returns
+ * how many went out. Never throws. `exclude`: addresses never copied (see
+ * `reminderCopyAddresses`).
+ */
+export async function sendReminderCopies (config: ConfigLike, user: UserRef, facts: AccountFacts,
+  substitutionsFor: (lang: string) => Record<string, string>, exclude: Array<string | null | undefined> = []): Promise<number> {
+  let addresses: string[];
+  try {
+    addresses = await reminderCopyAddresses(user.id, facts.email, exclude);
+  } catch (err: unknown) {
+    logger.warn(`auto-deletion reminder copies for user "${user.username}" not sent: addresses not readable: ${err instanceof Error ? err.message : String(err)}`);
+    return 0;
+  }
+  let sent = 0;
+  for (const email of addresses) {
+    try {
+      if (await isStoredEmailHeldElsewhere(user.username, email, 'auto-deletion reminder copy', logger)) continue;
+    } catch (err: unknown) {
+      logger.warn(`auto-deletion reminder copy for user "${user.username}" not sent: ${err instanceof Error ? err.message : String(err)}`);
+      continue;
+    }
+    const outcome = await sendAutoDeletionMail(config, 'reminder', user, facts, substitutionsFor, { email });
+    if (outcome === 'sent') sent++;
+    // Not reported to the sweep: the pass's mail-down state is the primary
+    // mails' (the next account's primary finds a failed transport itself).
+    if (outcome === 'failed' || outcome === 'off') break;
+  }
+  return sent;
 }
 
 /**

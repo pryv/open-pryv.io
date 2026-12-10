@@ -915,7 +915,9 @@ account:
       # Earliest fixed date a user may set, in days from now.
       minLeadDays: 14
     reminders:
-      # Reminder mails, days before the deletion, strictly decreasing.
+      # Reminder mails, days before the deletion, strictly decreasing. Sent
+      # to the primary address, and copied to the account's other proved
+      # addresses (a mailed link or code, or the operator).
       leadDays: [60, 30, 7, 1]
       # No account is deleted less than this many days after its first
       # reminder was sent: the deletion waits.

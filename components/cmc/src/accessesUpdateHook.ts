@@ -127,10 +127,13 @@ type PostHookResult = {
 };
 
 /**
- * Build a post-hook callable. Invocation: `await hook(userId, before, after)`.
+ * Build a post-hook callable. Invocation:
+ * `await hook(userId, before, after, notifyEventChanged?)`.
  *
  * `before` is the access pre-update (may be undefined if the caller
- * doesn't supply it). `after` is the updated access.
+ * doesn't supply it). `after` is the updated access. `notifyEventChanged`
+ * (per call, bound by the caller to the account) is told of the local audit
+ * event the hook writes, which no API call announces.
  *
  * Returns a PostHookResult describing what happened (used by tests +
  * operator audit). Never throws: failures are logged.
@@ -139,7 +142,8 @@ function createAccessesUpdatePostHook (deps: PostHookDeps) {
   return async function accessesUpdatePostHook (
     userId: string,
     before: AccessLike | undefined,
-    after: AccessLike
+    after: AccessLike,
+    notifyEventChanged?: (userId: string, event: { id?: string }) => void
   ): Promise<PostHookResult> {
     if (isSuppressed()) {
       return { ran: false, reason: 'suppressed-by-cmc-handler' };
@@ -201,6 +205,9 @@ function createAccessesUpdatePostHook (deps: PostHookDeps) {
           content: payload,
         });
         localAuditEventId = ev?.id;
+        if (localAuditEventId != null) {
+          try { notifyEventChanged?.(userId, { id: localAuditEventId }); } catch (_e) { /* notify is best-effort */ }
+        }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         // Expected when the account was erased meanwhile (the guard logged it).

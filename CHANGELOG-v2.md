@@ -28,6 +28,38 @@
   the stored secret hash); a wrong secret is always checked and
   never remembered; no secret is kept. `private_key_jwt` and public clients are unchanged.
 
+### CMC: scoped subscribers and webhooks are notified of the events the core writes itself
+
+- When a person accepts a CMC request, the requester's core writes the accept copy into its
+  `:_cmc:inbox` itself. That write now notifies the scoped listeners of the account (socket.io
+  `subscribe` + `notificationsChanged`, and webhooks with `scopes`) like an API write of the same
+  event: a scope covering `:_cmc:inbox` is told, once, and a scope that does not cover it (or is
+  bound to an access without a permission on it) is not. Until now no notification at all went out
+  for that write: scoped consumers of the inbox missed accepts, and an unscoped listener only saw the
+  `eventsChanged` of the status updates that followed.
+- The other events the core writes or stamps outside an API call (the status of a CMC trigger, an
+  invite marked accepted or revoked, a relationship record, a revoke arrival enriched, the status of
+  a group's member-sweep record) now also notify scoped listeners. Those of a live dispatch and of an
+  access deletion sent the coarse `eventsChanged` only. Some sent nothing at all and now send
+  `eventsChanged` as well as the scoped notification, so unscoped socket.io listeners and unscoped
+  webhooks get more `eventsChanged` than before: the local record of a relationship's scope update,
+  the events written by a delivery the core retries, and the group's member-sweep record.
+- A trigger is notified once per status stamp (delivered, then completed or failed), so one request
+  can yield two or three `notificationsChanged` (or webhook calls) for the same scope. A
+  notification carries the scope keys that matched, never the event.
+- Tests `[CISN1]`, `[CISN2]`, `[HIAN1]`, `[HIAN2]`, `[AUHN1]`, `[ECNT]`, `[GA22]`.
+
+### Auto-deletion reminders are copied to the account's other proved addresses
+
+- A reminder before an auto-deletion now also goes to each of the account's other addresses whose
+  ownership was proved (a mailed link or code, or the operator), one copy per address, so the
+  warning reaches the holder wherever they still read mail. A pending address, one only asserted
+  (`registration`, `legacy`), one another account holds and the beneficiary of a transfer (told at
+  the trigger, as before) get nothing.
+- The primary address still carries the notice: a copy goes out only once the primary's reminder
+  did, so a reminder retried at a later pass is not copied twice; a copy not sent is logged and not
+  retried. The confirmation and the blocked mail still go to the primary address only.
+
 ### Erasure ledger: a delegated account creation rolled back or undone is recorded
 
 - The erasure of an account a delegate created, rolled back in the same request (its pending

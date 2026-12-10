@@ -231,6 +231,8 @@ describe('[CMCBRL] cmc/bootRetryLoop', () => {
       primaryEmailProved: async () => true,
       // A retried incoming accept takes the single-use link's claim.
       claimAccept: async () => true,
+      // The events a re-dispatch writes notify the account's listeners.
+      notifyEventChanged: () => {},
     };
     const sched = startRetryLoopIfEnabled({
       ...STUB_DEPS,
