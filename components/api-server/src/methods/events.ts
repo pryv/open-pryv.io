@@ -10,6 +10,8 @@ import { openUploadedFile } from './helpers/uploadedFiles.ts';
 import { claimSingleUseAccept } from './helpers/cmcAcceptClaim.ts';
 import { cmcCounterpartyVerifier, cmcGrantConfirmer, cmcPeerPolicy } from './helpers/cmcCounterpartyVerifier.ts';
 import { onWorkerStop } from '../workerStop.ts';
+import { notifyEventChange, createStoredEventChangeNotifier, notifierByUserId } from './helpers/eventChangeNotifications.ts';
+import type { NotifiedEvent } from './helpers/eventChangeNotifications.ts';
 import { eventTypesSources } from 'business/src/platformConfig/index.ts';
 import type { EventTypesSource } from 'business/src/platformConfig/index.ts';
 import { clientFor as clusterKvClientFor } from 'messages/src/cluster_kv.ts';
@@ -228,6 +230,10 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   // The same, for the work that outlives the request (dispatch, retry loop):
   // nothing is written for an account erased meanwhile.
   const backgroundMallForCmc = await buildBackgroundMallForCmc();
+  // The events the CMC handlers write outside an API call notify like an API
+  // write of the row as stored (see eventChangeNotifications.ts).
+  const notifyStoredEventChange = createStoredEventChangeNotifier(
+    (userId: string, eventId: string) => mall.events.getOne(userId, eventId), getLogger('cmc:notify'));
   await eventsGetUtils.init();
 
   // Initialise the project version as soon as we can.
@@ -707,15 +713,15 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // Nothing is queued for a loop that is off: the queue would only grow.
     enqueueRetries: config.get('cmc:retryLoop:enabled') === true,
   }, (context: MethodContext) => {
-    // Per-request: bind a notifyEventChanged that fires pubsub for THIS
-    // user. The dispatch loop's fire-and-forget events.update calls
-    // bypass the request chain, so without this the app's socket.io
-    // subscription wouldn't see status transitions.
-    const username = context?.user?.username;
+    // Per-request: bind a notifyEventChanged that notifies THIS user of the
+    // events the dispatch writes itself (status stamps, inbox copies). Those
+    // writes bypass the request chain, so without this neither the coarse
+    // listeners nor the scoped subscriptions and webhooks would see them.
+    const user = context?.user;
     return {
-      notifyEventChanged: (_userId: string, _event: unknown) => {
-        if (username != null) {
-          pubsub.notifications.emit(username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
+      notifyEventChanged: (_userId: string, event: { id?: string } | null | undefined) => {
+        if (user?.id != null && user.username != null) {
+          notifyStoredEventChange({ id: user.id, username: user.username }, event?.id); // never rejects
         }
       },
       // Carry the trigger-writer's AccessLogic into the dispatch deps so
@@ -894,6 +900,8 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     deletionOutbox: getDeletionNoticesLocal,
     // A retried incoming accept takes the single-use link's claim.
     claimAccept: claimSingleUseAccept,
+    // No request here to name the account: its username is looked up.
+    notifyEventChanged: notifierByUserId(notifyStoredEventChange, (userId: string) => usersRepository.getUsernameForUserId(userId)),
     fetch: peerFetch,
     logger: getLogger('cmc:retry-loop'),
     // Accounts with an erasure in progress (or stopped half way) are skipped:
@@ -1392,31 +1400,15 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     }
   }
   function notify (context: MethodContext, params: EventsAnyParams, result: EventsAnyResult, next: MethodNext) {
-    pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
     // notify is called by create, update and delete
     // depending on the case the event properties will be found in context or event
     const notifiedEvent = context.event || result.event;
-    // Scoped notifications (additive: the coarse signal above is untouched):
-    // emit a structured payload carrying the changed event's matchable fields so
-    // a notification engine can evaluate standing scopes without re-querying.
-    // A shared-secret item travels as any read returns it: on a delete,
-    // `context.event` is the stored pending row (secret, passphrase, key hash).
-    const scopedSource = sharedSecrets.redactForRead(notifiedEvent ?? result.eventDeletion) as {
-      id?: string; streamIds?: string[]; type?: string; content?: unknown; clientData?: unknown;
-    } | null | undefined;
-    if (scopedSource != null) {
-      pubsub.scopedNotifications.emit(context.user.username, {
-        kind: 'events',
-        changeType: result.eventDeletion != null ? 'delete' : 'change',
-        event: {
-          id: scopedSource.id,
-          streamIds: scopedSource.streamIds ?? [],
-          type: scopedSource.type,
-          content: scopedSource.content,
-          clientData: scopedSource.clientData
-        }
-      });
-    }
+    // The coarse signal, then the scoped one carrying the changed event's
+    // matchable fields (a shared-secret item redacted: on a delete,
+    // `context.event` is the stored pending row with its secret). The writes
+    // the core makes itself go through the same helper.
+    notifyEventChange(context.user.username, (notifiedEvent ?? result.eventDeletion) as NotifiedEvent | null | undefined,
+      result.eventDeletion != null ? 'delete' : 'change');
     if (notifiedEvent != null && isSeriesEvent(notifiedEvent)) {
       const isDelete = !!result.eventDeletion;
       // if event is a deletion 'id' is given by result.eventDeletion

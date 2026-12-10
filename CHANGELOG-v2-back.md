@@ -50,6 +50,26 @@
 - `api-server/src/server.ts`: a comment on why `auth.passwordCheckConcurrency` / `passwordCheckQueue` may be read
   before the platform store loads (per core, never store keys).
 
+### Event change notifications: one helper for API writes and the core's own writes
+
+- `api-server/src/methods/helpers/eventChangeNotifications.ts`: `notifyEventChange` emits the coarse
+  `eventsChanged` and the scoped `pubsub.scopedNotifications` signal (shared-secret items redacted);
+  `events.create` / `update` / `delete` use it. `createStoredEventChangeNotifier` serves the writes
+  the core makes outside an API call: the coarse signal at once, the scoped one from the row read
+  back by id (`mall.events.getOne`), so it carries what an API write of that row carries and never a
+  token held only in memory. A row gone meanwhile leaves the coarse signal alone; a failed read is
+  logged at `warn`.
+- Wired as the CMC dispatch's per-request `notifyEventChanged`, the accesses delete and update
+  post-hooks (the update hook takes a per-call notifier, fourth argument, for its local record), the
+  retry loop (`startRetryLoopIfEnabled` forwards `notifyEventChanged` to its dispatch) and the
+  member sweep's dispatch (`helpers/cmcMemberSweep.ts`); for the last two `notifierByUserId` looks
+  the username up from the user id. `handleIncomingAccept` notifies the inbox copy it writes (not
+  a copy an earlier run of the same accept left).
+- The scoped payload is the row at read time, not at write time: two quick stamps on one event may
+  both carry the later content.
+- At most once across a crash: a process stopped between a write and its scoped signal does not
+  send it on resume (the resumed accept keeps the copy and does not notify it again).
+
 ### rqlite credentials test: cluster members wait
 
 - `[RQAU5]`-`[RQAU7]` (a CI flake): the two-node cluster's member wait bounds each `/nodes` probe

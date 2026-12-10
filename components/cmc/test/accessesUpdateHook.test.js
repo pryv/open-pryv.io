@@ -117,6 +117,19 @@ describe('[CMCAU] cmc/accessesUpdateHook', () => {
       assert.equal(v.valid, true, 'peer-side validateSystemScopeUpdate must accept the payload: ' + JSON.stringify(v.errors));
     });
 
+    it('[AUHN1] the local audit event is notified to the per-call notifier, once, by its stored id; none when it could not be written', async () => {
+      const { fetch } = fakeFetch({ status: 201, body: {} });
+      const before = { ...CMC_COUNTERPARTY_ACCESS, permissions: [] };
+      const after = { ...CMC_COUNTERPARTY_ACCESS, permissions: [{ streamId: 'x', level: 'read' }] };
+      const notified = [];
+      const r = await createAccessesUpdatePostHook({ mall: fakeMall(), fetch })('u1', before, after, (u, e) => notified.push([u, e.id]));
+      assert.equal(r.localAuditEventId, 'ev-1');
+      assert.deepEqual(notified, [['u1', 'ev-1']]);
+      const none = [];
+      await createAccessesUpdatePostHook({ mall: fakeMall({ failEventCreate: true }), fetch: fakeFetch({ status: 201, body: {} }).fetch })('u1', before, after, (u, e) => none.push(e.id));
+      assert.deepEqual(none, []);
+    });
+
     it('[AU11] falls back to backChannelApiEndpoint when counterparty.apiEndpoint is absent', async () => {
       const mall = fakeMall();
       const { fetch, calls } = fakeFetch({ status: 201, body: {} });

@@ -972,12 +972,17 @@ async function handleIncomingAccept (params: {
       // member app matches it.
       if (isMembership) mirrorContent.membership = true;
       else delete mirrorContent.membership;
-      await deps.mall.events.create(userId, {
+      const mirror = await deps.mall.events.create(userId, {
         streamIds: [C.NS_INBOX],
         type: C.ET_ACCEPT,
         time: Date.now() / 1000,
         content: mirrorContent,
       });
+      // Written by the core, not through an API call: the inbox's listeners
+      // (coarse, scoped socket.io subscriptions and webhooks) learn of it here.
+      if (typeof mirror?.id === 'string') {
+        try { deps.notifyEventChanged?.(userId, { id: mirror.id }); } catch (_e) { /* notify is best-effort */ }
+      }
     } catch (err: unknown) {
       deps.logger?.warn?.('cmc/handleIncomingAccept: inbox mirror failed (non-fatal)', {
         error: String((err as Error)?.message || err),
