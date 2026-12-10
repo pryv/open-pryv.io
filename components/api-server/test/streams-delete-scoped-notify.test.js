@@ -394,6 +394,34 @@ describe('[SDSN] streams.delete: scoped notifications of the events it moves or 
     assert.deepStrictEqual(onObject.keys, ['obj']);
   });
 
+  it('[SDSN11] an app reading one stream, its scope\'s `any` resolving to nothing (named in `not`, or trashed), is told nothing of a stream it may not read, per event or by the bulk signal', async function () {
+    const ids = await tree('sdsn11');
+    const trashedId = 'sdsn11-t';
+    await stream(trashedId);
+    const app = await appToken([{ streamId: ids.u, level: 'read' }, { streamId: trashedId, level: 'read' }]);
+    const trash = await coreRequest.delete(alice.streamsPath + '/' + trashedId).set('Authorization', alice.token);
+    assert.strictEqual(trash.status, 200, JSON.stringify(trash.body));
+    const notCase = await connect({ key: 'not', kind: 'events', query: { streams: [{ any: [ids.u], all: [ids.c], not: [ids.u] }], state: 'all' } }, app);
+    const trashedCase = await connect({ key: 'trashed', kind: 'events', query: { streams: [{ any: [trashedId], all: [ids.c] }] } }, app);
+    const onChild = await connect({ key: 'child', kind: 'events', query: { streams: [ids.c], state: 'all' } });
+    const signals = listen();
+    let perEvent;
+    try {
+      await post([ids.c]);
+      await pollUntil(async () => onChild.keys.length, (n) => n > 0, { timeoutMs: 10_000 });
+      await sleep(300);
+      perEvent = { not: [...notCase.keys], trashed: [...trashedCase.keys] };
+      await deleteStream(ids.c, true);
+      await pollUntil(async () => onChild.keys.length, (n) => n > 1, { timeoutMs: 10_000 });
+      await sleep(500);
+    } finally {
+      signals.off();
+    }
+    assert.strictEqual(signals.bulk().length, 1, 'the bulk signal was sent');
+    assert.deepStrictEqual({ perEvent, all: { not: notCase.keys, trashed: trashedCase.keys } },
+      { perEvent: { not: [], trashed: [] }, all: { not: [], trashed: [] } });
+  });
+
   it('[SDSN9] a failing notification never fails the deletion: each failure is logged, the events and the streams still go', async function () {
     const { createStreamDeleteNotifier } = require('../src/methods/helpers/streamDeleteNotifications.ts');
     const ids = await tree('sdsn9');

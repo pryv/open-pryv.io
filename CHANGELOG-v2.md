@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Security
+
+- `events.get` (and the stream part of socket.io and webhook scopes): a stream query whose `any` part
+  resolves to no stream now matches nothing. Until now such a query kept only its `all` entries,
+  which are not checked against the access's permissions, so an access reading one stream could read
+  the events of another stream of the account it knows the id of (and be notified of them) with a
+  query such as `{ any: [<readable>], all: [<other>], not: [<readable>] }`, or with `any` naming a
+  trashed stream it reads (default `state`). The `any` part resolves to no stream when every id it
+  names is also in `not`, or trashed while the query does not ask for trashed streams. Present in
+  every earlier version. A query whose `any` part resolves keeps its meaning: its `all` and `not`
+  parts only narrow it.
+
 ### Scoped notifications: stream deletions and updates that take an event out of a scope
 
 - `streams.delete` (the final deletion of a trashed stream) now tells the account's scoped listeners
@@ -21,9 +33,14 @@
     the streams of its `any` part (those its access may read) AND one of each of its `all` entries and
     forced streams: a scope bound to an access that reads none of these streams is not told, whatever
     its `all` part names.
-- Scoped subscriptions written as stream query objects (`{ any, all, not }`) are no longer dropped at the
-  first stream or access change of the account: preparing a scope rewrote its query in place, and
-  preparing it again then failed. `getSubscriptions` lists such a scope as it was written.
+- Scoped subscriptions and scoped webhooks written as stream query objects (`{ any, all, not }`) are no
+  longer dropped at the first stream or access change of the account: preparing a scope rewrote its
+  query in place, and preparing it again then failed. `getSubscriptions` lists such a scope as it was
+  written; a webhook stores and returns it as written (it stored the rewritten query, internal
+  stream ids included), keeps it at the next stream or access change, and is no longer set
+  `inactive` when it was its only scope. A webhook scope already lost this way, or still stored in
+  its rewritten form (it is dropped at the next change), must be set again (`webhooks.update` with
+  `scopes`).
 - `events.update`: a scope the updated event leaves (other streams, type, content or clientData) is now
   told of the update, as well as a scope it enters or still matches. Until now only the scopes
   matching the event after the update were told.

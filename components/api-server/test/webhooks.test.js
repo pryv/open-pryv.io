@@ -978,6 +978,20 @@ describe('[WH01] webhooks', () => {
       assert.ok(access != null);
     });
 
+    it('[SNWA8] a scope written as a stream query object is stored as written and survives a stream change, the webhook staying active', async () => {
+      const objectScope = { o: { kind: 'events', query: { streams: [{ any: ['snwn-a'], not: ['snwn-b'] }] } } };
+      const { hookId } = await appWithWebhook(objectScope);
+      const created = await coreRequest.get(`/${username}/webhooks/${hookId}`).set('Authorization', personalToken);
+      assert.deepStrictEqual(created.body.webhook.scopes, objectScope, 'stored as written');
+      const childId = 'snwn-a-obj-' + cuid();
+      const stream = await coreRequest.post(`/${username}/streams`).set('Authorization', personalToken)
+        .send({ id: childId, name: childId, parentId: 'snwn-a' });
+      assert.strictEqual(stream.status, 201, JSON.stringify(stream.body));
+      const after = await coreRequest.get(`/${username}/webhooks/${hookId}`).set('Authorization', personalToken);
+      assert.deepStrictEqual(after.body.webhook.scopes, objectScope, 'still held after the stream change');
+      assert.strictEqual(after.body.webhook.state, 'active');
+    });
+
     it('[SNWA5] scopes set by the personal token are bound to the webhook\'s access', async () => {
       const { hookId } = await appWithWebhook({ a: scopesAB.a });
       const res = await coreRequest.put(`/${username}/webhooks/${hookId}`).set('Authorization', personalToken)

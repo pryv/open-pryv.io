@@ -93,6 +93,71 @@ describe('[QSEM] events.get query semantics', function () {
     });
   });
 
+  describe('[QANY] an `any` part that resolves to no stream', function () {
+    // An app reading `qany-u` and `qany-t` only; `qany-s` holds events it must never read.
+    let appU, secretId, bothId;
+    const notCase = [{ any: ['qany-u'], all: ['qany-s'], not: ['qany-u'] }];
+    const trashedCase = [{ any: ['qany-t'], all: ['qany-s'] }];
+
+    before(async function () {
+      for (const id of ['qany-u', 'qany-t', 'qany-s']) await user.stream({ id, name: id });
+      appU = cuid();
+      await user.access({ token: appU, type: 'app', permissions: [{ streamId: 'qany-u', level: 'read' }, { streamId: 'qany-t', level: 'read' }] });
+      const now = timestamp.now();
+      secretId = cuid();
+      bothId = cuid();
+      await user.event({ id: secretId, streamIds: ['qany-s'], type: 'note/txt', content: 'secret', time: now - 8 });
+      await user.event({ id: bothId, streamIds: ['qany-u', 'qany-s'], type: 'note/txt', content: 'both', time: now - 7 });
+      const trash = await coreRequest.delete('/' + username + '/streams/qany-t').set('Authorization', token);
+      assert.strictEqual(trash.status, 200, JSON.stringify(trash.body));
+    });
+
+    it('[QANY1] an `any` stream also named in `not` makes the query match nothing (no event of the `all` stream alone)', async function () {
+      for (const auth of [appU, token]) {
+        const res = await get(streamsQuery(notCase), auth);
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        assert.deepStrictEqual(res.body.events.map((e) => e.id), [], auth === appU ? 'app' : 'personal');
+      }
+      const alone = await get(streamsQuery([{ any: ['qany-u'], not: ['qany-u'] }]), appU);
+      assert.strictEqual(alone.status, 200, JSON.stringify(alone.body));
+      assert.deepStrictEqual(alone.body.events, []);
+    });
+
+    it('[QANY2] an `any` stream that is trashed (default state) makes the query match nothing', async function () {
+      for (const auth of [appU, token]) {
+        const res = await get(streamsQuery(trashedCase), auth);
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        assert.deepStrictEqual(res.body.events.map((e) => e.id), [], auth === appU ? 'app' : 'personal');
+      }
+    });
+
+    it('[QANY3] a notification scope with such a query matches no event and is covered by no bulk signal', async function () {
+      const { MethodContext } = require('business');
+      const storageLayer = await require('storage').getStorageLayer();
+      const { prepareScopeQuery } = require('../src/methods/helpers/scopeQueryUtils.ts');
+      const { eventMatchesQuery } = require('utils/src/eventMatchQuery.ts');
+      const { coversStream } = require('business/src/notifications/NotificationEngine.ts');
+      const context = new MethodContext({ name: 'test', ip: '127.0.0.1' }, username, appU, null, {}, {}, null);
+      await context.init();
+      await context.retrieveExpandedAccess(storageLayer);
+      for (const [label, streams] of [['not', notCase], ['trashed', trashedCase]]) {
+        const prepared = await prepareScopeQuery(context, { streams });
+        assert.strictEqual(eventMatchesQuery({ streamIds: ['qany-s'], type: 'note/txt' }, prepared), false, label + ' per event');
+        assert.strictEqual(coversStream(['qany-s'], prepared), false, label + ' bulk');
+      }
+    });
+
+    it('[QANY4] a query whose `any` resolves keeps its `all` part: the app reads the event in both streams', async function () {
+      const res = await get(streamsQuery([{ any: ['qany-u'], all: ['qany-s'] }]), appU);
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      assert.deepStrictEqual(res.body.events.map((e) => e.id), [bothId]);
+      const state = await get({ ...streamsQuery(trashedCase), state: 'all' }, appU);
+      assert.strictEqual(state.status, 200, JSON.stringify(state.body));
+      assert.deepStrictEqual(state.body.events, [], 'the trashed stream holds no event of qany-s');
+      assert.ok(secretId != null);
+    });
+  });
+
   describe('[QTYP] a `class/*` type filter', function () {
     it('[QTYP1] a notification scope matches the events events.get returns for it', async function () {
       const { MethodContext } = require('business');

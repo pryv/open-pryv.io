@@ -211,16 +211,16 @@ export const expandAndTransformStreamQueries = async function expandAndTransform
   return res;
 };
 async function expandAndTransformStreamQuery (streamQuery: StreamQueryLike, expandSet: ExpandSetFn): Promise<ExpandedQuery | null> {
-  let containsAtLeastOneInclusion = false;
   const res: ExpandedQuery = { storeId: streamQuery.storeId };
-  // any
-  if (streamQuery.any) {
-    const expandedSet = await expandSet(streamQuery.any, streamQuery.storeId!, streamQuery.not);
-    if (expandedSet.length > 0) {
-      containsAtLeastOneInclusion = true;
-      res.any = uniqueStreamIds(expandedSet);
-    }
-  }
+  // any: the only part checked against the access's permissions, the `all`
+  // and `not` parts only narrow it. When it resolves to no stream (each id
+  // trashed, or also named in `not`), or is absent, the query matches
+  // nothing: keeping its `all` part alone would read streams the access was
+  // never checked for.
+  if (streamQuery.any == null) { return null; }
+  const expandedAny = await expandSet(streamQuery.any, streamQuery.storeId!, streamQuery.not);
+  if (expandedAny.length === 0) { return null; }
+  res.any = uniqueStreamIds(expandedAny);
   // all: every entry must hold. An entry that resolves to no stream (unknown,
   // or excluded by `not`) cannot hold, so the whole query matches nothing;
   // dropping the entry would widen the query instead.
@@ -229,7 +229,6 @@ async function expandAndTransformStreamQuery (streamQuery: StreamQueryLike, expa
       const expandedSet = await expandSet([streamId], streamQuery.storeId!, streamQuery.not);
       if (expandedSet.length === 0) { return null; }
       if (!res.and) { res.and = []; }
-      containsAtLeastOneInclusion = true;
       res.and.push({ any: uniqueStreamIds(expandedSet) });
     }
   }
@@ -247,7 +246,7 @@ async function expandAndTransformStreamQuery (streamQuery: StreamQueryLike, expa
       res.and.push({ not: uniqueStreamIds(not) });
     }
   }
-  return containsAtLeastOneInclusion ? res : null;
+  return res;
 }
 // ------------------------ helpers ----------------------------------//
 /**

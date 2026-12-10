@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Stream query expansion: an `any` part that resolves to nothing
+
+- `helpers/streamsQueryUtils.ts` `expandAndTransformStreamQuery`: a query whose `any` part is absent or
+  expands to no stream (every id also in `not`, or trashed under the default `state`) now returns
+  `null` (matches nothing), as an `all` entry expanding to nothing already did. It used to return the
+  query with its `all` entries alone, which `events.get` (and `prepareScopeQuery`, hence socket.io
+  and webhook scopes, per event and for the bulk rule) then applied without any permission check on
+  them. The only caller is `eventsGetUtils.streamQueryExpandStreams`; every query it receives has
+  `any` (validated, `*` replaced by the readable permission streams, or the account-store queries
+  it adds), so every surviving query is now bounded by its permission-checked `any`. Tests:
+  `[QANY1-4]` (`events-query-semantics.test.js`), `[SDSN11]` (live socket.io, per event and bulk).
+- `[SNWA8]` (`webhooks.test.js`): a webhook scope written as a stream query object is stored as
+  written and survives a stream change (the `prepareScopeQuery` copy below).
+
 ### Scoped notifications of a stream deletion; the previous version of an updated event
 
 - `helpers/streamDeleteNotifications.ts`: `createStreamDeleteNotifier(username, deletedStreamIds,
