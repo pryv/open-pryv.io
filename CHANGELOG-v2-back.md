@@ -7,10 +7,20 @@
 - `grants/token_exchange.ts`: the caller's row, the subject's index row and the subject's client
   row are read at `localHit`; the two revoke epochs stay default (leader) reads, made together with
   `Promise.all` after the subject session re-read, so a refusal before that pays no leader read.
-  When the caller's epoch is set, its row is read again at the leader: gone or holding other
-  credentials than the row it authenticated against, `401 invalid_client`; no longer entitled,
-  `unauthorized_client`. Closes "a revoked resource server still exchanges on a lagging copy"
-  whatever `localReadFreshnessMs`.
+  When the caller's epoch is set, its row is read again at the leader and, from there on, used as
+  the caller's row (role, status, `allowedAudiences` matched again, lifetimes, `actor` of the
+  response hooks): gone, `401 invalid_client`; other credentials, the presented secret is checked
+  against the leader's row (cache or bcrypt) and refused `401` only when it does not verify (an
+  assertion is refused outright: its `jti` is burnt); no longer entitled, `unauthorized_client`;
+  audiences no longer matching, `invalid_target`. A secret that does not verify against the local
+  row is checked against the leader's row when that row holds other credentials (a rotation not
+  yet replicated), so a correct secret is never answered `invalid_client`; a wrong secret costs
+  one leader read more, as before this change. Closes "a revoked resource server still exchanges
+  on a lagging copy" whatever `localReadFreshnessMs`. Residual, within the replication delay (at
+  most `localReadFreshnessMs`): a change of a never-revoked resource server's `canExchange` or
+  `allowedAudiences`, or of the subject client's role, is not seen yet, and a session derived
+  meanwhile lasts until its expiry (the data API checks revoke epochs and status, not those
+  fields); a suspension ends it at its next request.
 - New `components/oauth2/src/clientSecretCache.ts`, used by `authenticateClient`
   (`clientSecret.ts`): per process, successes only, key `HMAC-SHA256(random process key,
   length-prefixed client id, length-prefixed stored bcrypt hash, presented secret)`, value the end

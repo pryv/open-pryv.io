@@ -1855,7 +1855,7 @@ oauth:
   # remembers a SUCCESSFUL check for this many seconds, so a resource server
   # calling at its request rate does not pay a bcrypt comparison (~80 ms) each
   # time. Keyed by the stored secret hash: a rotation, a revoke or a suspension
-  # applies at once. No secret is kept, a wrong secret is always checked. Per
+  # is not delayed by it. No secret is kept, a wrong secret is always checked. Per
   # core, from 0 (off) to 3600.
   clientSecretCacheSeconds: 300    # seconds
   clientRegistration:

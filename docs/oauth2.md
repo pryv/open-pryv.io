@@ -78,9 +78,9 @@ and the token index from the answering core's own copy of the platform data
 reads the two revocations at the leader before it issues anything. A client
 secret (`client_secret_basic` / `client_secret_post`) checked successfully is
 not checked again by bcrypt (about 80 ms) for `oauth.clientSecretCacheSeconds`
-(default 300, 0 = off) in the same worker: a rotation, a revoke or a
-suspension still applies at the next request, and a wrong secret is always
-checked. `private_key_jwt` burns each assertion's `jti` (a platform write, so a
+(default 300, 0 = off) in the same worker: the cache does not delay a
+rotation, a revoke or a suspension (they apply as soon as the answering core
+reads the changed record), and a wrong secret is always checked. `private_key_jwt` burns each assertion's `jti` (a platform write, so a
 round trip to the leader on another core). A token this core's copy does not
 hold is looked up at the leader (it may have been issued a moment ago
 elsewhere): a health probe should call without credentials (the uniform `401`)

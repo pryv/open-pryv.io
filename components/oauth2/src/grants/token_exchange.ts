@@ -158,24 +158,49 @@ export async function handleTokenExchange (deps: TokenExchangeDeps, params: Toke
   if (clientId === '' || (params.basic != null && params.basic.client_id !== clientId)) return unauthenticated;
   // The client rows and the subject's index row are read from this core's own
   // copy of the platform data (`localHit`: a row not found there is confirmed
-  // at the leader). What a lagging copy could let through: a change of the
-  // caller's or the subject client's role, status or secret reaches this core
-  // after the replication delay, and a session derived meanwhile dies at the
-  // next status check. A revoke does not wait: both revoke epochs are read at
-  // the leader before anything is minted (step 6), and a revoked caller's row
-  // is read again there.
-  const caller = await getClient(deps.platform, clientId, 'localHit');
-  if (caller == null || !isConfidentialClient(caller)) return unauthenticated;
-  const auth = await authenticateClient({
-    client: caller,
+  // at the leader). What a lagging copy could let through, for at most the
+  // replication delay (bounded by `localReadFreshnessMs`): a change of the
+  // caller's role or allowed audiences, or of the subject client's role, made
+  // at the leader and not yet seen here; a session derived meanwhile lasts
+  // until its expiry (a suspension, by contrast, ends it at its next request:
+  // the data API checks both clients' status). A revoke does not wait: both
+  // revoke epochs are read at the leader before anything is minted (step 6),
+  // and a caller ever revoked is decided on its row as the leader holds it.
+  const assertionPresented = typeof params.client_assertion === 'string' && params.client_assertion.length > 0;
+  const authenticate = async (client: OAuthClient): Promise<boolean> => (await authenticateClient({
+    client,
     clientId,
     presentedSecret: params.basic?.client_secret ?? (typeof params.client_secret === 'string' ? params.client_secret : undefined),
     assertion: typeof params.client_assertion === 'string' ? params.client_assertion : undefined,
     assertionType: typeof params.client_assertion_type === 'string' ? params.client_assertion_type : undefined,
     platform: deps.platform,
     expectedAudiences: tokenEndpointAudiences(deps.config, deps.requestIssuer),
-  });
-  if (!auth.ok) return unauthenticated;
+  })).ok;
+  /**
+   * The presented secret against the caller's row as the leader holds it,
+   * when that row holds other credentials than `copy` (a rotation this core's
+   * copy has not seen yet): the leader's row when it verifies, else null. An
+   * assertion is not checked twice (its `jti` is burnt on first use).
+   */
+  const atLeader = async (copy: OAuthClient): Promise<{ row: OAuthClient | null; same: boolean }> => {
+    const row = await getClient(deps.platform, clientId);
+    if (row == null || !isConfidentialClient(row)) return { row: null, same: false };
+    if (credentialsOf(row) === credentialsOf(copy)) return { row, same: true };
+    if (assertionPresented || !await authenticate(row)) return { row: null, same: false };
+    return { row, same: false };
+  };
+  const local = await getClient(deps.platform, clientId, 'localHit');
+  if (local == null || !isConfidentialClient(local)) return unauthenticated;
+  let caller: OAuthClient = local;
+  // The caller's row was read at the leader in this request.
+  let callerFromLeader = false;
+  if (!await authenticate(local)) {
+    if (assertionPresented) return unauthenticated;
+    const leader = await atLeader(local);
+    if (leader.row == null || leader.same) return unauthenticated;
+    caller = leader.row;
+    callerFromLeader = true;
+  }
 
   const refuse = async (reason: string, refusal: Refusal): Promise<Refusal> => {
     await audit('oauth.token.exchange_refused', { clientId, reason });
@@ -184,13 +209,8 @@ export async function handleTokenExchange (deps: TokenExchangeDeps, params: Toke
 
   // 2. The caller's role, and its status (not its regions: they say where its
   //    users are served, not where it may exchange, as for introspection).
-  if (!isRegistryClient(caller) || caller.canExchange !== true) {
-    return await refuse('not-entitled', { ok: false, status: 400, error: 'unauthorized_client', description: 'client is not registered for token exchange' });
-  }
-  const unavailable = clientUnavailable(caller, null);
-  if (unavailable != null) {
-    return await refuse('not-entitled', { ok: false, status: 400, error: 'unauthorized_client', description: unavailable.description });
-  }
+  const entitlement = notEntitled(caller);
+  if (entitlement != null) return await refuse('not-entitled', entitlement);
 
   // 3. The request.
   const issuer = issuerFromConfig(deps.config);
@@ -216,13 +236,15 @@ export async function handleTokenExchange (deps: TokenExchangeDeps, params: Toke
   //    is named: the audience is on the cluster-wide index row, so a resource
   //    server the token was not issued for learns no core URL.
   const audience = row.audience;
-  const callerAudiences = caller.allowedAudiences ?? [];
-  const matched = withinResourceCap(audience, callerAudiences) ? matchAudience(audience, callerAudiences) : null;
-  if (matched == null) {
-    return await refuse('foreign-audience', {
-      ok: false, status: 400, error: 'invalid_target', description: 'the subject token was issued for a resource this client is not registered for',
-    });
-  }
+  const audienceOf = (client: OAuthClient) => {
+    const callerAudiences = client.allowedAudiences ?? [];
+    return withinResourceCap(audience, callerAudiences) ? matchAudience(audience, callerAudiences) : null;
+  };
+  const foreignAudience: Refusal = {
+    ok: false, status: 400, error: 'invalid_target', description: 'the subject token was issued for a resource this client is not registered for',
+  };
+  const matched = audienceOf(caller);
+  if (matched == null) return await refuse('foreign-audience', foreignAudience);
   // 5b. Where the resource server received the subject token, when it says
   //     so: the token must have been issued for that resource (a token for
   //     one account's address presented at another's is not exchanged). Also
@@ -278,15 +300,27 @@ export async function handleTokenExchange (deps: TokenExchangeDeps, params: Toke
       clientUnavailable(subjectClient, deps.config) != null) {
     return await refuse('subject-client-unavailable', { ok: false, status: 400, error: 'invalid_grant', description: CLIENT_NOT_AVAILABLE });
   }
-  // A caller that was ever revoked: its row as the leader holds it, so a
-  // revoke this core's copy has not seen yet (the row deleted, or registered
-  // again with other credentials) is refused whatever the replication delay.
-  if (notBefore != null) {
-    const current = await getClient(deps.platform, clientId);
-    if (current == null || credentialsOf(current) !== credentialsOf(caller)) return unauthenticated;
-    if (!isRegistryClient(current) || current.canExchange !== true || clientUnavailable(current, null) != null) {
-      return await refuse('not-entitled', { ok: false, status: 400, error: 'unauthorized_client', description: 'client is not registered for token exchange' });
+  // A caller that was ever revoked: decided on its row as the leader holds it,
+  // so a revoke this core's copy has not seen yet (the row deleted, or
+  // registered again with other credentials, role or audiences) is applied
+  // whatever the replication delay. Credentials that differ only by a rotation
+  // not replicated here: the presented secret is checked against the leader's
+  // row (refused only when it does not verify). From here on the leader's row
+  // is the caller's: its role, its audiences and its lifetimes.
+  if (notBefore != null && !callerFromLeader) {
+    const leader = await atLeader(caller);
+    if (leader.row == null) return unauthenticated;
+    const current = leader.row;
+    const currentEntitlement = notEntitled(current);
+    if (currentEntitlement != null) return await refuse('not-entitled', currentEntitlement);
+    const currentShape = requestShapeRefusal(params, issuer, current.allowedAudiences ?? []);
+    if (currentShape != null) return await refuse('request-shape', currentShape);
+    const currentMatch = audienceOf(current);
+    if (currentMatch == null) return await refuse('foreign-audience', foreignAudience);
+    if (currentMatch.label != null && !labelNamesAccount(currentMatch.label, subject, deps.isPlatformRoutedLabel)) {
+      return await refuse(AUDIENCE_ACCOUNT_MISMATCH, { ok: false, status: 400, error: 'invalid_grant', description: NOT_ACTIVE });
     }
+    caller = current;
   }
 
   // 7. The lifetime first: never longer than the subject session, nor than
@@ -381,6 +415,16 @@ export async function handleTokenExchange (deps: TokenExchangeDeps, params: Toke
       api_base: subject.apiBase,
     },
   };
+}
+
+/** Why `client` may not exchange (its role, its status), or null. */
+function notEntitled (client: OAuthClient): Refusal | null {
+  if (!isRegistryClient(client) || client.canExchange !== true) {
+    return { ok: false, status: 400, error: 'unauthorized_client', description: 'client is not registered for token exchange' };
+  }
+  const unavailable = clientUnavailable(client, null);
+  if (unavailable != null) return { ok: false, status: 400, error: 'unauthorized_client', description: unavailable.description };
+  return null;
 }
 
 /** The credentials on a client row a caller authenticates with, as one comparable string. */

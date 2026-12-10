@@ -860,4 +860,78 @@ describe('[OTX] OAuth2: token exchange (RFC 8693)', () => {
     assert.equal((await exchange(platform)).statusCode, 401, 'the old secret');
     assert.equal((await exchange(platform, { auth: basic('rs-one', next.plaintext) })).statusCode, 200);
   });
+
+  it('[OTX33] a lagging copy, a resource server ever revoked and no longer entitled at the leader (suspended, or canExchange removed): unauthorized_client, nothing minted', async () => {
+    for (const change of [{ status: 'suspended' }, { canExchange: false }]) {
+      _resetClientSecretCacheForTests();
+      const live = await seeded();
+      await setRevokedAt(live, 'rs-one', Date.now() - 3600e3);
+      const platform = lagging(live);
+      const row = await getClient(live, 'rs-one');
+      await setClient(live, { ...row, ...change });
+      const store = derivedStore();
+      let res;
+      const rows = await auditRows(async () => { res = await exchange(platform, { store }); });
+      assert.equal(res.statusCode, 400, JSON.stringify(change) + ' ' + res.raw);
+      assert.equal(res.body.error, 'unauthorized_client', JSON.stringify(change));
+      assert.equal(store.calls.length, 0, 'nothing minted');
+      assert.deepEqual(rows.map((r) => [r.event, r.payload.reason]), [['oauth.token.exchange_refused', 'not-entitled']]);
+    }
+  });
+
+  /** A lagging copy of a seeded store, `rs-one` changed at the leader by `change` (and ever revoked, by default). */
+  async function laggingWith ({ revoked = true, change = {} } = {}) {
+    _resetClientSecretCacheForTests();
+    const live = await seeded();
+    if (revoked) await setRevokedAt(live, 'rs-one', Date.now() - 3600e3);
+    const platform = lagging(live);
+    await setClient(live, { ...await getClient(live, 'rs-one'), ...change });
+    return platform;
+  }
+
+  it('[OTX34] a lagging copy: a resource server ever revoked is decided on its row at the leader, its audiences and its access-token lifetime', async () => {
+    const setup = laggingWith;
+    // Audiences narrowed at the leader, same credentials: refused, as the leader's row says.
+    let store = derivedStore();
+    let res;
+    let platform = await setup({ change: { allowedAudiences: [OTHER_AUD] } });
+    const rows = await auditRows(async () => { res = await exchange(platform, { store }); });
+    assert.equal(res.statusCode, 400, res.raw);
+    assert.equal(res.body.error, 'invalid_target');
+    assert.equal(store.calls.length, 0, 'nothing minted');
+    assert.deepEqual(rows.map((r) => [r.event, r.payload.reason]), [['oauth.token.exchange_refused', 'foreign-audience']]);
+    // A shorter access-token lifetime at the leader: the derived session follows it.
+    store = derivedStore();
+    platform = await setup({ change: { accessTokenTTL: 600 } });
+    res = await exchange(platform, { store });
+    assert.equal(res.statusCode, 200, res.raw);
+    assert.ok(res.body.expires_in <= 600, String(res.body.expires_in));
+  });
+
+  it('[OTX35] a lagging copy and a rotation not replicated: a secret the copy does not verify is checked against the leader\'s row, an id ever revoked has its secret checked there too', async () => {
+    const setup = laggingWith;
+    let platform;
+    let res;
+    // A rotation with a window, not replicated here: the old secret (the leader's previous one) is accepted ...
+    const next = await mintSecret();
+    const rotated = { clientSecretHash: next.hash, previousSecretHash: rsSecret.hash, previousSecretExpiresAt: Date.now() + 3600e3 };
+    platform = await setup({ change: rotated });
+    assert.equal((await exchange(platform)).statusCode, 200, 'old secret within the window');
+    // ... so is the new one, which the copy does not know (ever revoked or not).
+    for (const revoked of [true, false]) {
+      platform = await setup({ revoked, change: rotated });
+      res = await exchange(platform, { auth: basic('rs-one', next.plaintext) });
+      assert.equal(res.statusCode, 200, 'new secret, revoked: ' + revoked + ' ' + res.raw);
+    }
+    // A rotation without a window, not replicated here: the old secret of an id ever revoked is refused.
+    platform = await setup({ change: { clientSecretHash: next.hash } });
+    res = await exchange(platform);
+    assert.equal(res.statusCode, 401, res.raw);
+    assert.deepEqual(res.body, { error: 'invalid_client', error_description: 'client authentication failed' });
+    // A wrong secret: refused, whatever the leader's row.
+    for (const change of [{}, rotated]) {
+      platform = await setup({ change });
+      assert.equal((await exchange(platform, { auth: basic('rs-one', 'wrong') })).statusCode, 401, JSON.stringify(change));
+    }
+  });
 });
