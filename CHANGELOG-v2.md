@@ -5,7 +5,8 @@
 ### Auto-deletion: an account can be suspended before its erasure (opt-in)
 
 - New setting `account.autoDeletion.suspension.graceDays` (per core, 0 to 365, default `0`: no
-  change, accounts are erased at their deadline). Above 0, a due `delete` schedule (a date the holder
+  change, accounts are erased at their deadline; in the files or the platform store, locked by the
+  `gitops` lockdown profile). Above 0, a due `delete` schedule (a date the holder
   chose, an inactivity period, the operator's preset) suspends the account instead of erasing it,
   after the same checks (activity read again, deletion guards, the last look); the account is erased
   `graceDays` later unless reactivated. The erasure date is fixed at the suspension: a later change of
@@ -59,11 +60,12 @@
   `suspendedAt` and `eraseAt`; while suspended the schedule shown is the stored one. `service/info` `features.autoDeletion.suspensionGraceDays`
   is present when the grace is above 0. `account.setAutoDeletion` is refused while suspended
   (reactivate first). To download the data of a suspended account, reactivate it first.
-- New mail template `account-suspended` (en, fr; `services.email.accountSuspendedTemplate`, in the
-  configuration files for now, names another): sent at the suspension and, for a grace of 2 days or more, once the day before the
+- New mail template `account-suspended` (en, fr; `services.email.accountSuspendedTemplate` names
+  another, its switch is `services.email.sendAccountSuspended`, on by default; both also in the
+  platform store): sent at the suspension and, for a grace of 2 days or more, once the day before the
   erasure (`FINAL_NOTICE`), with `ERASE_DATE`, `DAYS_LEFT`, `GRACE_DAYS`; copied to the account's other
-  proved addresses; under the reminders' switch (`services.email.sendAccountDeletionReminder`). Best
-  effort: a send refused or failed is retried at the next passes and never moves the erasure date.
+  proved addresses. Best effort (off, the account is still suspended and erased on its date): a send
+  refused or failed is retried at the next passes and never moves the erasure date.
   `account-deletion-scheduled` and `account-deletion-reminder` gain `SUSPENSION`, `GRACE_DAYS` and
   `ERASE_DATE` (their bundled texts say "suspended on the deadline, erased later unless reactivated").
   Platforms whose templates are in the platform store: run `bin/mail.js templates set` (or `seed` on

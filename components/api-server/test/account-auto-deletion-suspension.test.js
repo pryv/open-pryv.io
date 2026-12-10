@@ -43,7 +43,7 @@ const { useNock } = require('test-helpers/src/nockScope.ts');
 const DAY = 24 * 60 * 60;
 const PASSWORD = 'asus-password-123';
 const DELEGATE_KIND = { delegation: { kind: 'delegate-pat', relId: 'asus-rel', delegate: { username: 'asus-parent', hostSlug: 'core' } } };
-const MAILS_OFF = { sendAccountDeletionScheduled: false, sendAccountDeletionReminder: false, sendAccountDeletionBlocked: false };
+const MAILS_OFF = { sendAccountDeletionScheduled: false, sendAccountDeletionReminder: false, sendAccountDeletionBlocked: false, sendAccountSuspended: false };
 // A grace by default here: the lock is in force only with one.
 const BASE_CONFIG = {
   'user-account': { delete: ['adminToken', 'personalToken'] },
@@ -950,7 +950,7 @@ describe('[ASUS] account suspension before the erasure', function () {
   });
 
   describe('[ASUM] mails', function () {
-    const MAIL_ON = { services: { email: { sendAccountDeletionScheduled: true, sendAccountDeletionReminder: true, sendAccountDeletionBlocked: true } } };
+    const MAIL_ON = { services: { email: { sendAccountDeletionScheduled: true, sendAccountDeletionReminder: true, sendAccountDeletionBlocked: true, sendAccountSuspended: true } } };
 
     function capture () {
       const captured = [];
@@ -995,6 +995,22 @@ describe('[ASUS] account suspension before the erasure', function () {
         assert.equal(vars.FINAL_NOTICE, '');
         assert.ok(vars.ERASE_DATE.length > 0);
         assert.equal(vars.ACCOUNT_APP_URL, 'https://account.asus.example.com/');
+      });
+    });
+
+    it('[ASUM6] its own switch: sendAccountSuspended off, the reminders on: suspended without its mail', async function () {
+      await withInjectedConfig({ ...MAIL_ON, ...GRACE(30) }, async () => {
+        await withInjectedConfig({ services: { email: { sendAccountSuspended: false } } }, async () => {
+          const u = await freshUser();
+          await state.setSetting(u.id, inactivity(100), 'test');
+          const s = await realMailSweep([u]);
+          const captured = capture();
+          for (const d of [0, 40, 70, 93, 99]) await s.run(T0 + d * DAY);
+          assert.ok(captured.some((m) => m.template_name === 'account-deletion-reminder'), 'the reminders go out');
+          assert.equal((await s.run(T0 + 100 * DAY)).suspended, 1);
+          assert.equal(captured.filter((m) => m.template_name === 'account-suspended').length, 0);
+          assert.equal((await state.getBookkeeping(u.id)).suspended.notifiedAt, undefined);
+        });
       });
     });
 

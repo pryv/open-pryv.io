@@ -268,9 +268,8 @@ export const AUTO_DELETION_MAILS = Object.freeze({
   scheduled: { flag: 'accountDeletionScheduled', templateKey: 'accountDeletionScheduledTemplate', template: 'account-deletion-scheduled' },
   reminder: { flag: 'accountDeletionReminder', templateKey: 'accountDeletionReminderTemplate', template: 'account-deletion-reminder' },
   blocked: { flag: 'accountDeletionBlocked', templateKey: 'accountDeletionBlockedTemplate', template: 'account-deletion-blocked' },
-  // The last notices of a deletion (the account suspended, then the day
-  // before its erasure): under the reminders' switch.
-  suspended: { flag: 'accountDeletionReminder', templateKey: 'accountSuspendedTemplate', template: 'account-suspended' },
+  // The account suspended before its erasure, then the day before it.
+  suspended: { flag: 'accountSuspended', templateKey: 'accountSuspendedTemplate', template: 'account-suspended' },
   transferNamed: { flag: 'accountTransferNamed', templateKey: 'accountTransferNamedTemplate', template: 'account-transfer-named' },
   transferClaim: { flag: 'accountTransferClaim', templateKey: 'accountTransferClaimTemplate', template: 'account-transfer-claim' },
   transferStarted: { flag: 'accountTransferStarted', templateKey: 'accountTransferStartedTemplate', template: 'account-transfer-started' },

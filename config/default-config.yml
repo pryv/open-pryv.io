@@ -602,6 +602,11 @@ services:
     # user-account.delete no longer allows. The sweep tries again at every
     # pass, silently.
     sendAccountDeletionBlocked: true
+    # Notice that an account is suspended before its erasure
+    # (account.autoDeletion.suspension.graceDays above 0), and its final
+    # notice the day before the erasure. Best effort: off, the account is
+    # still suspended and erased on its date (it had its reminders).
+    sendAccountSuspended: true
     # Account transfer to a beneficiary (account.autoDeletion with action
     # transfer). Off, a transfer cannot reach its beneficiary: keep the
     # named and claim mails on wherever transfers are offered.
@@ -691,6 +696,11 @@ services:
     # BLOCKED_SELF_DELETION ('true' or '').
     accountDeletionReminderTemplate: account-deletion-reminder
     accountDeletionBlockedTemplate: account-deletion-blocked
+    # Sent when an account is suspended before its erasure (see
+    # account.autoDeletion.suspension and sendAccountSuspended), and once the
+    # day before the erasure (FINAL_NOTICE 'true'). Gets the variables of the
+    # reminder, ERASE_DATE, DAYS_LEFT (to the erasure) and GRACE_DAYS.
+    accountSuspendedTemplate: account-suspended
     # With a transfer (ACTION_TRANSFER 'true'), these three also get
     # BENEFICIARY (the name the holder gave, else the address),
     # BENEFICIARY_EMAIL, BENEFICIARY_NAME, the flags FALLBACK_DELETE,
