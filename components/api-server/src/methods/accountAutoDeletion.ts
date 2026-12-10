@@ -67,7 +67,13 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DAY_OF_BIRTH = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 /** Longest a delegation invite of a claim stays open (the window may be longer: a lapsed invite is issued again). */
 const CLAIM_INVITE_TTL_SECONDS = 30 * DAY_SECONDS;
-/** How long a reactivation waits before it looks for a sweep write that crossed it (milliseconds). */
+/**
+ * How long a reactivation waits before it looks for a sweep write that
+ * crossed it (milliseconds): one storage round trip of the sweep, not a
+ * guarantee against a stalled write. The backstop is the use the reactivation
+ * records (with access tracking on): a suspension written back later is lifted
+ * by the next pass.
+ */
 const REACTIVATE_SETTLE_MS = 500;
 /** Failed claims of one transfer at which a warning is first logged (they refuse nothing). */
 const FAILED_CLAIMS_WARNING = 10;
@@ -420,6 +426,16 @@ export default async function (api: Api) {
         }
         logger.warn(`auto-deletion: account "${user.username}" (${user.id}) reactivated by its ${isDelegationDerivedAccess(context.access as unknown as Parameters<typeof isDelegationDerivedAccess>[0]) ? 'delegate' : 'holder'}` +
           `${dateCleared ? ', its past deletion date removed' : ''}; its schedule restarts`);
+        // A reactivation is use of the account (as a sign-in records its own
+        // use, login.ts): should a sweep write that crossed it put the
+        // suspension back despite the settle above, the next pass sees this
+        // use and lifts it again instead of erasing the account. Without access
+        // tracking nothing is recorded, and the settle is the only cover.
+        if (config.get('accessTracking:isActive') === true && context.access?.id != null) {
+          const accessId = context.access.id;
+          await new Promise<void>((resolve, reject) => storageLayer.accesses.updateOne(user, { id: accessId }, { lastUsed: timestamp.now() },
+            (err: unknown) => (err != null ? reject(err) : resolve())));
+        }
         const transfer = await state.getTransfer(user.id);
         result.autoDeletion = buildView({ username: user.username, config, adConfig, setting, facts, prev: b, schedule, now, transfer, failedClaims: await state.getFailedClaims(user.id, transfer?.claimSalt) });
         result.reactivated = { dateCleared };

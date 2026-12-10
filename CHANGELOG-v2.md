@@ -26,12 +26,11 @@
   over socket.io), the public methods (password reset, email verification). Refused while suspended:
   the personal-token MFA methods, the administrator / setup portal sign-in and the credential
   hand-off of an app access request. None of the calls let through counts as use of the account
-  (no `lastUsed` written, a sign-in included).
+  (no `lastUsed` written, a sign-in included), except a successful `account.reactivate`.
 - Still answered for other accounts (on this core or another), write-only, none of them answering
   data of the account: a notice delivered by a CMC relationship access (`events.create` of a
-  `consent/revoke-cmc` or `consent/back-channel-cmc` into `:_cmc:inbox`, of a
-  `consent/member-revoke-cmc` into `:_cmc:apps*`; any other event refused), the deletion by such an
-  access of the access it holds (`accesses.delete`), and the delegation calls that end a relationship
+  `consent/revoke-cmc` or `consent/back-channel-cmc` into `:_cmc:inbox`; any other event refused), the
+  deletion by such an access of the access it holds (`accesses.delete`), and the delegation calls that end a relationship
   or an invite (`controlled-side/release`, `undo-creation`, `detach-notify`, `refuse-response`,
   `accept-complete`). `controlled-side/token`, `status` and `accept-response` stay refused. So a
   counterparty's revocation, a member leaving a group or another account's deletion still tears its
@@ -39,21 +38,28 @@
   an account that does not change while locked).
 - OAuth: the sessions of a suspended account are not refreshed (`invalid_grant`, the refresh token is
   kept: the chain goes on once the account is reactivated) nor exchanged (`invalid_grant`), and
-  introspect as `{ active: false }`; the consent pages refuse its sign-in.
+  introspect as `{ active: false }`; the consent pages refuse its sign-in, and an authorization code
+  issued before the suspension mints nothing (`invalid_grant`; consent again once reactivated).
 - The lock is in force while the feature is on and the grace above 0. Set back to 0, or with
-  `account.autoDeletion.enabled: false`, suspended accounts are unlocked; the sweep then lifts the
-  suspension of an account used meanwhile (its schedule restarts) and erases one left unused at its
-  stored date. Before switching the feature on again (or raising the grace), run a pass with
-  `dryRun: true` and reset the accounts to keep (`system.autoDeletion.reset`). More generally, any use
-  of a suspended account after its suspension date (personal and delegate accesses, app accesses
-  with `inactivity.countAppUse`) proves it was unlocked and its holder active: the sweep lifts the
-  suspension and never erases it.
+  `account.autoDeletion.enabled: false`, suspended accounts are unlocked (every access of them works
+  again, other parties' included); the sweep then lifts the suspension of an account used meanwhile
+  (its schedule restarts) and erases one left unused at its stored date. Before switching the feature
+  on again (or raising the grace), run a pass with `dryRun: true` and reset the accounts to keep
+  (`system.autoDeletion.reset`). More generally, any use of a suspended account after its suspension
+  (personal and delegate accesses, app accesses with `inactivity.countAppUse`) proves it was
+  unlocked and its holder active: the sweep lifts the suspension and never erases it. A use within
+  300 seconds of the suspension (or `platform.configPollSeconds`, when larger: the time the lock
+  takes to reach every process) does not count. Use is seen only with `accessTracking.isActive`:
+  without it nothing but a reactivation or a reset lifts a suspension, so on such a platform reset
+  the accounts to keep before unlocking them.
 - New method `account.reactivate` (`POST /{username}/account/auto-deletion/reactivate`, personal
   token, no parameter, no password): lifts the suspension and answers the `getAutoDeletion` view. An
   inactivity schedule restarts from now with its full reminders; a date the holder chose has passed,
   so that setting is removed (`reactivated.dateCleared: true`; the platform's policy then applies
   afresh). A delegate may reactivate an inactivity schedule, not a date the holder chose
-  (`auto-deletion-delegate-refused`). Refused with `invalid-operation` (`data.reason`:
+  (`auto-deletion-delegate-refused`). It answers after about half a second (more when an erasure
+  record exists): show it as pending. A successful reactivation is use of the account
+  (`lastUsed`). Refused with `invalid-operation` (`data.reason`:
   `not-suspended`, or `erasure-in-progress` once the erasure started). Confirmed by mail
   (`account-deletion-scheduled` with `REACTIVATED`, and `DATE_CLEARED`).
 - `account.getAutoDeletion` adds `username` (the account's own name), `suspended` (boolean),

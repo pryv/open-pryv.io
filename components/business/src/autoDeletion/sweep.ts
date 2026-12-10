@@ -215,6 +215,12 @@ export type SweepDeps<F extends SweepFacts = SweepFacts> = {
   sendReactivated: (account: SweepAccount, facts: F, notice: LiftNotice) => Promise<SendOutcome>;
   /** The account was suspended or reactivated: what caches its state is told (the lock is read from it). */
   onSuspensionChange: (account: SweepAccount) => void | Promise<void>;
+  /**
+   * How long, in seconds, the lock may take to reach every process once an
+   * account is suspended (default `LOCK_SETTLE_SECONDS`): a use within it does
+   * not lift the suspension.
+   */
+  lockSettleSeconds?: () => number;
   /** Record of a suspension, or of its lift by a change of policy, in the account's own trail. Never throws. */
   recordSuspension?: (account: SweepAccount, act: 'suspend' | 'reactivateByPolicy', record: SuspensionRecord) => Promise<void>;
   /** Pryv seconds. */
@@ -255,6 +261,16 @@ export type PassResult = {
   reactivated: number;
   wouldSuspend: number;
 };
+
+/**
+ * The longest the suspension lock takes to reach every process, in seconds:
+ * a live socket's re-validation (`oauth.clientRevokeCheckSeconds`, at most
+ * 300) and a lost cache bust (`caching.accessMaxAgeSeconds`, at most 300).
+ * A grace raised through the platform store reaches the workers within
+ * `platform.configPollSeconds` (up to 3600): the core takes the larger of the
+ * two (`lockSettleSeconds`).
+ */
+export const LOCK_SETTLE_SECONDS = 300;
 
 /** An erasure record untouched for this long is no longer running: it is completed. */
 export { STALE_ERASURE_MS };
@@ -855,9 +871,16 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     if (outcome === 'sent' && next != null) await s.save(withNotice(next, now));
   }
 
-  /** The account was used after its suspension (the lock was not in force meanwhile). */
+  /**
+   * The account was used after its suspension, past the time the lock takes
+   * to reach every process (`lockSettleSeconds`): the lock was not in force
+   * meanwhile. A use inside that window (a live socket before its
+   * re-validation, a worker the bust has not reached yet, a call
+   * authenticated just before the row was written) proves nothing.
+   */
   function usedSince (activity: AccountActivity, row: SuspendedRow): boolean {
-    return activity.at != null && activity.at > row.suspended.at;
+    const settle = deps.lockSettleSeconds?.() ?? LOCK_SETTLE_SECONDS;
+    return activity.at != null && activity.at > row.suspended.at + settle;
   }
 
   /**

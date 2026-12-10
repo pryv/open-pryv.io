@@ -24,7 +24,7 @@
 
 import { getConfigSync } from '@pryv/boiler';
 import cache from 'cache';
-import { RELATIONSHIP_ROLES, canonicalLocalStreamId, NS_INBOX, NS_APPS, ET_REVOKE, ET_BACK_CHANNEL, ET_MEMBER_REVOKE } from 'cmc/src/constants.ts';
+import { RELATIONSHIP_ROLES, canonicalLocalStreamId, NS_INBOX, ET_REVOKE, ET_BACK_CHANNEL } from 'cmc/src/constants.ts';
 import { MAX_GRACE_DAYS } from './config.ts';
 import { createAutoDeletionState } from './state.ts';
 import type { AccountStorage, Suspension } from './state.ts';
@@ -47,16 +47,18 @@ const delegationMarker = (kind: string) => (a: AccessLike): boolean => a?.client
  * relationship down. None of them answers data of the account (see the
  * CHANGELOG entry and `[ASUB]`):
  *  - `events.create` by a relationship access (CMC counterparty or member):
- *    only a revocation, a back-channel or a member-revocation notice into
- *    its CMC stream (`peerWriteRefusal`); answers the event it wrote;
+ *    only a revocation or a back-channel notice into the inbox
+ *    (`peerWriteRefusal`); answers the event it wrote;
  *  - `accesses.delete` by a relationship access (a peer deleting the access it
  *    holds); answers the deleted ids;
  *  - the delegation controlled-side calls that end a relationship or a pending
  *    invite (`releaseControl`, `undoCreation`: control bearer;
  *    `notifyDetach`: notify bearer; `refuseResponse`, `acceptComplete`:
- *    invite capability); they answer flags. `issueToken`, `controlledStatus`
- *    and `acceptResponse` (a token, a fact of the account, a control
- *    endpoint) stay refused.
+ *    invite capability); they answer flags. `undoCreation` erases an account
+ *    only while it is what its creation left, minutes old and never used:
+ *    never an account old enough to be suspended. `issueToken`,
+ *    `controlledStatus` and `acceptResponse` (a token, a fact of the account,
+ *    a control endpoint) stay refused.
  */
 export const PEER_WRITE_METHODS: Readonly<Record<string, (access: AccessLike) => boolean>> = Object.freeze({
   'events.create': isRelationshipAccess,
@@ -68,13 +70,16 @@ export const PEER_WRITE_METHODS: Readonly<Record<string, (access: AccessLike) =>
   'delegations.acceptComplete': delegationMarker('invite-capability')
 });
 
-/** The notices a peer may still deliver into a suspended account, and the streams each goes to. */
+/**
+ * The notices a peer may still deliver into a suspended account, and the
+ * streams each goes to. (A member's revocation is written by the server, never
+ * through `events.create`; a member leaving reaches the group by a revocation
+ * in the inbox or the deletion of its membership access, both let through.)
+ */
 const inInbox = (id: string): boolean => id === NS_INBOX;
-const inApps = (id: string): boolean => id === NS_APPS || id.startsWith(NS_APPS + ':');
 const PEER_NOTICES: Readonly<Record<string, (canonicalStreamId: string) => boolean>> = Object.freeze({
   [ET_REVOKE]: inInbox,
-  [ET_BACK_CHANNEL]: inInbox,
-  [ET_MEMBER_REVOKE]: inApps
+  [ET_BACK_CHANNEL]: inInbox
 });
 
 /**
@@ -114,8 +119,8 @@ export function mayCallWhileSuspended (context: ContextLike): boolean {
 
 /**
  * For an `events.create` let through as a peer write: true (refused) unless
- * it is one of `PEER_NOTICES` into its own streams only (a revocation or a
- * back-channel into `:_cmc:inbox`, a member revocation into `:_cmc:apps*`).
+ * it is one of `PEER_NOTICES` into its own stream only (a revocation or a
+ * back-channel into `:_cmc:inbox`).
  */
 export function peerWriteRefusal (params: { streamIds?: unknown; streamId?: unknown; type?: unknown } | null | undefined): boolean {
   const type = params?.type;

@@ -350,6 +350,37 @@ describe('[OIR] OAuth sessions: introspection, revocation, chain end, retirement
     });
   });
 
+  it('[ASUO2] an authorization code issued before the suspension mints nothing once the account is suspended', async () => {
+    const { createAutoDeletionState } = await import('business/src/autoDeletion/state.ts');
+    const cache = (await import('cache')).default;
+    const state = createAutoDeletionState(storages.userAccountStorage);
+    const who = await newUser();
+    const flow = await consent(who, 'read/a');
+    const now = Math.floor(Date.now() / 1000);
+    await withInjectedConfig({ account: { autoDeletion: { suspension: { graceDays: 30 } } } }, async () => {
+      await state.saveBookkeeping(who.userId, null, {
+        appliedPolicy: { source: 'user', mode: 'inactivity', inactivityDays: 100 },
+        policyAppliedAt: now - 200 * 86400,
+        lastActivity: { personal: null, app: null, delegate: null, max: null, by: null },
+        deadline: now,
+        deleteAt: now,
+        reminders: { deadlineDay: null, sent: [] },
+        suspended: { at: now, eraseAt: now + 30 * 86400, notifiedAt: now }
+      });
+      cache.unsetUserData(who.userId);
+      try {
+        const t = await exchange(flow);
+        assert.equal(t.status, 400, JSON.stringify(t.body));
+        assert.equal(t.body.error, 'invalid_grant');
+        assert.equal(t.body.access_token, undefined);
+      } finally {
+        await state.saveBookkeeping(who.userId, await state.getBookkeeping(who.userId), null);
+        cache.unsetUserData(who.userId);
+      }
+    });
+    assert.deepEqual((await sessions(who)).map((s) => s.id), [], 'the access pre-minted at the consent is revoked');
+  });
+
   it('[OIR5] deleting a session ends its refresh chain (the grant stays); a session indexed without its refresh token deletes without error', async () => {
     const who = await newUser();
     const t = await consentAndToken(who);

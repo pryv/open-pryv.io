@@ -15,7 +15,8 @@ import { runDeletionGuards } from 'business/src/auth/deletionTeardown.ts';
 import { getErasuresLocal } from 'business/src/auth/erasures.ts';
 import { getActivity } from 'business/src/accesses/accountActivity.ts';
 import type { ActivityAccessesRepo } from 'business/src/accesses/accountActivity.ts';
-import { createAutoDeletionSweep } from 'business/src/autoDeletion/sweep.ts';
+import { createAutoDeletionSweep, LOCK_SETTLE_SECONDS } from 'business/src/autoDeletion/sweep.ts';
+import { pollSeconds as platformConfigPollSeconds } from 'business/src/platformConfig/index.ts';
 import type { SweepDeps, AutoDeletionSweep, Notice, SweepAccount, ErasureRecord, LiftNotice, SuspensionRecord } from 'business/src/autoDeletion/sweep.ts';
 import { DAY_SECONDS } from 'business/src/autoDeletion/deadline.ts';
 import cache from 'cache';
@@ -277,6 +278,8 @@ export async function createAccountAutoDeletionSweep (config: ConfigLike, overri
     sendReactivated: (account, facts, notice) => sendReactivatedMail(config, account, facts, notice),
     // Every process drops what it cached of the account, the lock included.
     onSuspensionChange: (account) => { cache.unsetUserData(account.id); },
+    // A use this soon after a suspension may predate the lock in some process.
+    lockSettleSeconds: () => Math.max(LOCK_SETTLE_SECONDS, platformConfigPollSeconds(config)),
     recordSuspension: (account, act, record) => auditSuspension(config, account, act, record),
     now,
     logger,

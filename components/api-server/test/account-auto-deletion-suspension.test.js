@@ -156,6 +156,8 @@ describe('[ASUS] account suspension before the erasure', function () {
   const inactivity = (days, extra = {}) => ({ mode: 'inactivity', inactivityDays: days, action: 'delete', updatedAt: T0, ...extra });
   const onDate = (date, extra = {}) => ({ mode: 'date', date, action: 'delete', updatedAt: T0, ...extra });
   const errorId = (res) => res.body?.error?.id;
+  /** The keys of an answer, its `meta` aside. */
+  const answerKeys = (body) => Object.keys(body ?? {}).filter((k) => k !== 'meta').sort();
 
   /** An inactivity(100) schedule brought to its deadline by the sweep, with `graceDays`: suspended at T0 + 100 days. */
   async function suspendedBySweep (u, graceDays = 30, setting = inactivity(100)) {
@@ -194,15 +196,19 @@ describe('[ASUS] account suspension before the erasure', function () {
 
   describe('[ASUC] the feature in service info', function () {
     it('[ASUC4] features.autoDeletion.suspensionGraceDays: absent at 0, the grace otherwise', async function () {
+      // Asked at the account's own path, as the other service-info tests do
+      // (the bare `/service/info` is not served in every test setup).
+      const u = await freshUser();
       let res;
       await withGrace(async () => {
-        res = await coreRequest.get('/service/info');
+        res = await coreRequest.get(`/${u.username}/service/info`);
         assert.equal(res.status, 200);
         assert.ok(res.body.features?.autoDeletion != null, JSON.stringify(res.body.features));
         assert.equal(res.body.features.autoDeletion.suspensionGraceDays, undefined);
       }, 0);
       await withGrace(async () => {
-        res = await coreRequest.get('/service/info');
+        res = await coreRequest.get(`/${u.username}/service/info`);
+        assert.equal(res.status, 200);
         assert.equal(res.body.features.autoDeletion.suspensionGraceDays, 30);
       });
     });
@@ -297,6 +303,26 @@ describe('[ASUS] account suspension before the erasure', function () {
       assert.equal(reads.n, 1, 'read again right before the erasure');
       assert.ok(await exists(u));
       assert.ok(s != null);
+    });
+
+    it('[ASUS15] a use within the time the lock takes to reach every process proves nothing; one after it lifts', async function () {
+      const u = await freshUser();
+      const s = await suspendedBySweep(u, 30);
+      const at = T0 + 100 * DAY;
+      await setLastUsed(u, u.personalAccessId, at + 10);
+      await withGrace(async () => {
+        assert.equal((await s.run(at + DAY)).reactivated, 0);
+        assert.ok((await state.getBookkeeping(u.id)).suspended != null, 'still suspended');
+        await setLastUsed(u, u.personalAccessId, at + 301);
+        assert.equal((await s.run(at + 2 * DAY)).reactivated, 1, JSON.stringify(s.lines));
+      });
+      // A store polled less often widens the window.
+      const v = await freshUser();
+      const s2 = await suspendedBySweep(v, 30);
+      await setLastUsed(v, v.personalAccessId, at + 400);
+      await withInjectedConfig({ ...GRACE(30), platform: { configPollSeconds: 600 } }, async () => {
+        assert.equal((await s2.run(at + DAY)).reactivated, 0, 'within platform.configPollSeconds');
+      });
     });
 
     it('[ASUS4C] a past date the holder chose is removed when a use lifts the suspension', async function () {
@@ -781,27 +807,52 @@ describe('[ASUS] account suspension before the erasure', function () {
       // Last: a revocation tears the relationship (and this access) down.
       const notice = await coreRequest.post(`/${u.username}/events`).set('Authorization', peer.token)
         .send({ streamIds: [':_cmc:inbox'], type: 'consent/revoke-cmc', content: { accessId: 'asub-x', revokedAt: timestamp.now() } });
-      assert.notEqual(errorId(notice), 'account-suspended', JSON.stringify(notice.body));
-      assert.ok(notice.status < 500, JSON.stringify(notice.body));
+      assert.equal(notice.status, 201, JSON.stringify(notice.body));
+      assert.deepEqual(answerKeys(notice.body), ['event'], 'the event it wrote, nothing else');
+      assert.equal(notice.body.event.type, 'consent/revoke-cmc');
+      assert.deepEqual(notice.body.event.streamIds, [':_cmc:inbox']);
     });
 
-    it('[ASUB2] delegation: the calls that end a relationship are taken, those that answer a token or a fact of the account are refused', async function () {
+    it('[ASUB3] a peer deletes the relationship access it holds in a suspended account; the answer names the deleted ids only', async function () {
       const u = await freshUser();
-      const control = await u.fu.access({
+      const peer = await relationship(u);
+      await suspendDirectly(u);
+      const res = await coreRequest.delete(`/${u.username}/accesses/${peer.id}`).set('Authorization', peer.token);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      for (const key of answerKeys(res.body)) assert.ok(['accessDeletion', 'relatedDeletions'].includes(key), 'answer key ' + key);
+      assert.equal(res.body.accessDeletion.id, peer.id);
+      assert.equal(errorId(await coreRequest.get(`/${u.username}/events`).set('Authorization', peer.token)), 'invalid-access-token', 'gone');
+    });
+
+    it('[ASUB2] delegation: the calls that end a relationship are taken (flags only), those that answer a token or a fact of the account are refused', async function () {
+      const u = await freshUser();
+      const marked = async (kind) => (await u.fu.access({
         type: 'app',
         token: cuid(),
-        name: 'asub-control',
+        name: 'asub-' + kind,
         permissions: [],
-        clientData: { delegation: { kind: 'control', relId: 'asub-rel', delegate: { username: 'asub-parent', hostSlug: 'core' } } }
-      });
+        clientData: { delegation: { kind, relId: 'asub-rel-' + kind, delegate: { username: 'asub-parent', hostSlug: 'core' } } }
+      })).attrs.token;
+      const control = await marked('control');
+      const notify = await marked('notify');
+      const capability = await marked('invite-capability');
       await suspendDirectly(u);
-      const post = (path) => coreRequest.post(`/${u.username}/delegations/controlled-side/${path}`).set('Authorization', control.attrs.token).send({});
-      for (const path of ['release', 'undo-creation']) {
-        assert.notEqual(errorId(await post(path)), 'account-suspended', path);
-      }
+      const post = (path, token) => coreRequest.post(`/${u.username}/delegations/controlled-side/${path}`).set('Authorization', token).send({});
+      // First the refused ones: the calls below tear their accesses down.
       for (const path of ['token', 'status']) {
-        assert.equal(errorId(await post(path)), 'account-suspended', path);
+        assert.equal(errorId(await post(path, control)), 'account-suspended', path);
       }
+      assert.equal(errorId(await post('accept-response', capability)), 'account-suspended');
+      const release = await post('release', control);
+      assert.equal(release.status, 200, JSON.stringify(release.body));
+      assert.deepEqual(answerKeys(release.body), ['released']);
+      for (const [path, token] of [['detach-notify', notify], ['refuse-response', capability], ['accept-complete', capability]]) {
+        const res = await post(path, token);
+        assert.equal(res.status, 200, path + ': ' + JSON.stringify(res.body));
+        for (const key of answerKeys(res.body)) assert.ok(['ok'].includes(key), path + ' answer key ' + key);
+      }
+      // Refused by its own checks (not a creation of minutes ago), not by the lock.
+      assert.notEqual(errorId(await post('undo-creation', control)), 'account-suspended');
     });
   });
 
@@ -919,6 +970,24 @@ describe('[ASUS] account suspension before the erasure', function () {
       v = await view();
       assert.deepEqual([v.suspended, v.suspendedAt, v.eraseAt], [false, null, null]);
       assert.equal(v.username, u.username, 'the account\'s own name');
+    });
+
+    it('[ASUR11] a reactivation is use of the account: a suspension written back later is lifted by the next pass, not erased', async function () {
+      const u = await freshUser();
+      await suspendDirectly(u);
+      const suspendedRow = await state.getBookkeeping(u.id);
+      assert.equal((await reactivate(u)).status, 200);
+      const rows = await new Promise((resolve, reject) => storageLayer.accesses.find({ id: u.id, username: u.username }, {}, null,
+        (err, r) => (err ? reject(err) : resolve(r))));
+      const personal = rows.find((a) => a.id === u.personalAccessId);
+      assert.ok(Math.abs(personal.lastUsed - timestamp.now()) < 60, 'lastUsed recorded: ' + personal.lastUsed);
+      // A stalled sweep write lands after the settle: the old suspended row is back.
+      await require('storages').userAccountStorage.getKeyValueDataForStore(':_autoDeletion').set(u.id, 'state', suspendedRow);
+      const s = await sweepFor([u]);
+      const r = await s.run(suspendedRow.suspended.eraseAt + DAY);
+      assert.equal(r.erased, 0);
+      assert.equal(r.reactivated, 1, JSON.stringify(s.lines));
+      assert.ok(await exists(u));
     });
 
     it('[ASUR10] a sweep write of the suspended row crossing the reactivation is written over', async function () {

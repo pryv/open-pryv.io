@@ -86,7 +86,7 @@ describe('[ASUT] account suspension decisions', function () {
     // The notices a peer may deliver, and where.
     assert.equal(peerWriteRefusal({ streamIds: [':_cmc:inbox'], type: 'consent/revoke-cmc' }), false);
     assert.equal(peerWriteRefusal({ streamIds: [':_cmc:inbox'], type: 'consent/back-channel-cmc' }), false);
-    assert.equal(peerWriteRefusal({ streamIds: [':_cmc:apps:x'], type: 'consent/member-revoke-cmc' }), false);
+    assert.equal(peerWriteRefusal({ streamIds: [':_cmc:apps:x'], type: 'consent/member-revoke-cmc' }), true, 'written by the server only');
     assert.equal(peerWriteRefusal({ streamIds: [':_cmc:inbox'], type: 'consent/request-cmc' }), true);
     assert.equal(peerWriteRefusal({ streamIds: [':_cmc:inbox'], type: 'consent/member-access-cmc' }), true);
     assert.equal(peerWriteRefusal({ streamIds: ['data'], type: 'consent/revoke-cmc' }), true);

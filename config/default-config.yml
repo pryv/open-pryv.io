@@ -944,7 +944,9 @@ account:
     # suspension) are unlocked meanwhile. Before setting it back to true, run
     # a pass with dryRun: true and reset (system.autoDeletion.reset) the
     # accounts to keep: a suspended account used meanwhile has its suspension
-    # lifted, one left unused is erased at its stored date.
+    # lifted, one left unused is erased at its stored date. Use is seen only
+    # with accessTracking.isActive: without it nothing but a reactivation or a
+    # reset lifts a suspension, so reset the accounts to keep first.
     enabled: true
     # true: the sweep logs the reminders it would send and the accounts it
     # would delete, and does neither. Use it to see the numbers before
@@ -1011,8 +1013,12 @@ account:
       # transfers. 0 (default) = erased at the deadline; 30 is a sensible
       # value. State it in the privacy notice: data is kept that much longer
       # than the deadline announced. Set back to 0, accounts already
-      # suspended are unlocked: one used meanwhile has its suspension lifted,
-      # one left unused is erased at its stored date.
+      # suspended are unlocked (every access of them works again, other
+      # parties' included): one used meanwhile has its suspension lifted, one
+      # left unused is erased at its stored date. Use is seen only with
+      # accessTracking.isActive (without it, reset the accounts to keep
+      # first), and only once the lock had time to reach every process:
+      # 300 seconds, or platform.configPollSeconds when larger.
       graceDays: 0
 
 # === PLATFORM-WIDE policy: set the same values on every core ===

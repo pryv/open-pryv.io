@@ -29,8 +29,11 @@
   state object is built once per storage instance.
 - A call the lock lets through is marked on its context (`allowedWhileSuspended`): the usage
   tracker writes no `lastUsed` for it, and `auth.login` writes none for a suspended account, so a
-  `lastUsed` after the suspension can only come from a time the lock was not in force (the sweep then
-  lifts it). A peer `events.create` is held to its notices by `suspendedPeerWriteGuard` (first step
+  `lastUsed` after the suspension can only come from a time the lock was not in force, once the lock
+  had time to reach every process (`LOCK_SETTLE_SECONDS`, 300, or `platform.configPollSeconds` when
+  larger: the sweep's `lockSettleSeconds`); the sweep then lifts it. `account.reactivate` records its
+  own use (`lastUsed` on the access that reactivated, with tracking on): the backstop of its settle
+  against a crossed sweep write. The authorization-code grant also takes `isAccountSuspended`. A peer `events.create` is held to its notices by `suspendedPeerWriteGuard` (first step
   of the method). The in-process delivery sets its method id before the access expansion.
 - previews-server applies the platform store (`runPlatformConfigBoot`), so it judges the lock on the
   same settings as the API workers.
