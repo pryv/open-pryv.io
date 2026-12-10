@@ -1036,6 +1036,15 @@ ${dnsLess
 # #   logoHosts:
 # #     - logos.example.com
 
+# # Client-secret checks (client_secret_basic / client_secret_post at the token,
+# # introspection and revocation endpoints and the token exchange): each worker
+# # remembers a SUCCESSFUL check for this many seconds, so a resource server
+# # calling at its request rate does not pay a bcrypt comparison (~80 ms) each
+# # time. Keyed by the stored secret hash: a rotation, a revoke or a suspension
+# # is not delayed by it. No secret is kept, a wrong secret is always checked. Per
+# # core, from 0 (off) to 3600. Under the oauth: block above.
+# #   clientSecretCacheSeconds: 300    # seconds
+
 # # Client metadata documents: a client names itself by the https URL of a JSON
 # # document it publishes; the core serves it as a registry client with the reach
 # # of the template below (never the document's). allowList (the cautious

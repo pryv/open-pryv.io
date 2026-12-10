@@ -319,6 +319,16 @@ Not BREAKING: nothing changes on a core until a value of these keys is written t
   1; an access deleted that was not in the plan is printed and recorded (`unplanned`). Options of other commands are
   refused (exit 2). Tests `[ADAR1]` to `[ADAR10]`.
 
+### Portal: platform portal 0.10.0
+
+- The default portal entry serves the published platform portal 0.10.0
+  (https://pryv.github.io/app-web-platform-portal/0.10.0/): the platform configuration page edits the sign-in policy
+  keys this release adds to the platform store, under "Account policy", in the sections "Password rules", "Failed
+  sign-in attempts", "Sessions", "Trusted apps", "Administrator sessions" and "Second factor"; it says which way each
+  key is stricter, names the cores that keep their own stricter value, asks every core before a change, edits the
+  trusted apps one entry per row (this portal's own entry kept), and "Account policy set in the files" shows what
+  stays in each core's files. Contract 1, unchanged.
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:
