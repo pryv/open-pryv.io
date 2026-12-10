@@ -10,6 +10,9 @@ import type { MethodContext as BaseMethodContext } from 'business/src/MethodCont
 import * as storages from 'storages';
 import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
 import { renameTesterEverywhere } from 'oauth2/src/developer/lifecycle.ts';
+import { setCoreEventChangeObserver, coreEventChanged } from 'business/src/notifications/coreEventChanges.ts';
+import { coreEventChangeNotifier } from './helpers/eventChangeNotifications.ts';
+import type { NotifiedEvent } from './helpers/eventChangeNotifications.ts';
 
 const require = createRequire(import.meta.url);
 const { fromCallback } = require('utils');
@@ -101,6 +104,14 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
   const requireTrustedAppFn = commonFns.getTrustedAppCheck(getAuth);
 
   const usersRepository = await getUsersRepository();
+  // The account fields and the emails container are events the core writes
+  // from the business layer (here, at registration, through the verification
+  // mails): each write sends the scoped signal an events API write sends
+  // (matched against scopes bound to an access that reads the stream); the
+  // methods below send the coarse one, once per call. One notifier per
+  // process: the last set up wins.
+  const notifyCoreEventChange = coreEventChangeNotifier((userId: string) => usersRepository.getUsernameForUserId(userId), logger);
+  setCoreEventChangeObserver((userId, event, changeType) => notifyCoreEventChange(userId, event as NotifiedEvent, changeType));
   const passwordTally = createAccountAttemptThrottle({
     profileStorage: storageLayer.profile,
     field: 'passwordThrottle',
@@ -582,7 +593,8 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
           result.primary = true;
           pubsub.notifications.emit(context.userBusiness!.username, pubsub.USERNAME_BASED_ACCOUNT_CHANGED);
         }
-        // the primary's `verification/email` event may have flipped
+        // The entry changed, and with a primary entry the account email's
+        // `verification/email` event: the writes sent their scoped signals.
         pubsub.notifications.emit(context.userBusiness!.username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
         next();
       } catch (err) {
@@ -675,7 +687,11 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
       : UserRepositoryOptions.SYSTEM_USER_ACCESS_ID;
     await usersRepository.updateOne(context.user, params.update, accessId);
     pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_ACCOUNT_CHANGED);
-    // account fields are events too (and a new primary changes its `verification/email`)
+    // Account fields are events too, one per field (its id is the field
+    // name): the scoped signal per field, the coarse one once. A new
+    // primary's `verification/email` event is told by the emails container
+    // write that follows.
+    for (const field of Object.keys(params.update)) coreEventChanged(context.user.id as string, { id: field });
     pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
   }
 
@@ -766,7 +782,6 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
           // Keep the loaded user coherent so the result reflects the new primary.
           (context.user as Record<string, unknown>).email = ops.setPrimary;
           pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_ACCOUNT_CHANGED);
-          pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
         }
       }
       if (Array.isArray(ops.remove) && ops.remove.length > 0) {
@@ -781,6 +796,11 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
       }
     } catch (err) {
       return next(err);
+    } finally {
+      // Every operation writes the container's events (an add refused midway
+      // rolls back what it wrote): each write sent its scoped signal, the
+      // coarse one goes once per call.
+      pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
     }
     next();
   }

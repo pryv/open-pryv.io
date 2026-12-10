@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Scoped notifications: account fields, the emails container and series durations
+
+- These writes now notify the account's scoped listeners (socket.io `subscribe` +
+  `notificationsChanged`, and webhooks with `scopes`) like an events write of the same row: once per
+  event written, a scope that covers the event's stream is told, and one that does not (or is bound to
+  an access that cannot read it) is not.
+  - `account.update`: each account field it writes (e.g. `:_system:language`, `:system:email`). Until
+    now only the coarse `eventsChanged` was sent. An app reading `:system:email` is told when the
+    address changes, and when the read-only `verification/email` event of that stream changes (the
+    primary address proved, or another address made primary).
+  - The emails container (`:_emails:`, nameable in a scope by the personal token only): every entry
+    created, updated or deleted by the `emails` operations of `account.update` (`add`, `setPrimary`,
+    `remove`, `resend`), by `account.verifyEmail`, and by the core (registration, verification mails).
+    A removed address is told as a deletion (`changeType: 'delete'`). The `add`, `remove` and `resend`
+    operations now also send one coarse `eventsChanged` per call (they sent none).
+  - HF series: the event's `duration`, extended by the server as series points arrive (at most once
+    per 10 s without new points, or once per 5 min of continuous writes), now notifies as
+    `events.update` would: one coarse `eventsChanged` and the scoped signal, for each extension. A
+    series data write itself still notifies nothing.
+- Tests `[CWSN6]` to `[CWSN8]`, `[HFSN1]`, `[HFSN2]`.
+
 ### Scoped notifications: more events the core writes itself reach scoped subscribers and webhooks
 
 - These writes, made outside the events API methods, now notify the account's scoped listeners

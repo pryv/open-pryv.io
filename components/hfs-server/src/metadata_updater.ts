@@ -15,12 +15,20 @@ const { getLogger } = require('@pryv/boiler');
 const { getUsersRepository } = require('business/src/users/index.ts');
 const { getMall } = require('mall');
 const Heap = require('heap');
+const { createMallEventChangeNotifier, notifierByUserId } = require('api-server/src/methods/helpers/eventChangeNotifications.ts') as typeof import('../../api-server/src/methods/helpers/eventChangeNotifications.ts');
 
 const STALE_LIMIT = 5 * 60; // max staleness (seconds)
 const COOLDOWN_TIME = 10; // wait before flushing (seconds)
 const FLUSH_INTERVAL_MS = 500; // flush check frequency
 
 const logger = getLogger('metadata-updater');
+
+// A flush that wrote tells the account's listeners as `events.update` would:
+// the coarse signal, and the scoped one from the row as stored. Both go on the
+// keyed pub/sub channels, through the broker to the API processes holding the
+// socket.io connections and webhooks. Never throws.
+const notifyEventChanged = notifierByUserId(createMallEventChangeNotifier(logger),
+  async (userId: string) => (await getUsersRepository()).getUsernameForUserId(userId));
 
 // `authorId`: the writing access id (plus caller id), never a token
 export type UpdateRequest = {
@@ -128,7 +136,7 @@ async function flush (update: PendingUpdate) {
   const duration = req.dataExtent.to / NANOS_PER_SECOND;
   // Checked and written on the event as stored at write time: an update
   // landed since (a client edit, a longer duration) is kept.
-  await mall.events.updateWithMerge(userId, req.eventId, (stored: { duration?: number | null }) => {
+  const written = await mall.events.updateWithMerge(userId, req.eventId, (stored: { duration?: number | null }) => {
     if (stored.duration != null && duration <= stored.duration) return null;
     return {
       ...stored,
@@ -137,6 +145,8 @@ async function flush (update: PendingUpdate) {
       modified: req.timestamp
     };
   });
+  // Once per flush that wrote (a declined merge wrote nothing).
+  if (written != null) notifyEventChanged(userId, { id: req.eventId });
 }
 
 // --- MetadataUpdater: the in-process service ---

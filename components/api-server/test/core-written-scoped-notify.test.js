@@ -19,7 +19,11 @@ const require = createRequire(import.meta.url);
  *   - events.deleteAttachment (it sent the coarse signal only);
  *   - the developer space: the terms agreement, a reviewer's decision notice;
  *   - CMC: a scope request stamped answered, a scope update's outcome
- *     recorded on its trigger before delivery.
+ *     recorded on its trigger before delivery;
+ *   - the account fields and the emails container (account.update and the
+ *     emails operations), and the read-only verification event of the
+ *     account email;
+ *   - a series event's duration, extended by the series metadata flush.
  * Pattern C, in-process socket.io as [CISN], the CMC fetch shim.
  */
 
@@ -34,6 +38,10 @@ const OTHER = 'cwsn-other';
 const APP = 'cwsn-app';
 const APP_ROOT = ':_cmc:apps:' + APP;
 const DEV_ROOT = ':_cmc:apps:pryv-platform-portal';
+const ACCOUNT_LANGUAGE = ':_system:language';
+const ACCOUNT_EMAIL = ':system:email';
+const ACCOUNT_EMAIL_VERIFICATION = ':system:emailVerification';
+const EMAILS_CONTAINER = ':_emails:';
 
 function sleep (ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
@@ -353,5 +361,147 @@ describe('[CWSN] events the core writes outside the events API: scoped notificat
     assert.deepStrictEqual(aStar.keys, [], 'a `*` scope never covers shared secrets, its own included');
     assert.deepStrictEqual(bStar.keys, [], 'another app\'s `*` scope is told nothing');
     assert.deepStrictEqual(probe.seen.keys, []);
+  });
+
+  /**
+   * A user with a primary email, its personal token, an app token reading the
+   * account email and one reading every stream (which covers no account field
+   * nor the emails container).
+   */
+  async function makeEmailActor () {
+    const username = 'cwsne' + cuid.slug().toLowerCase();
+    const email = cuid() + '@cwsn.example.com';
+    const token = cuid();
+    const emailToken = cuid();
+    const starToken = cuid();
+    const u = await fixtures.user(username, { email });
+    await u.access({ token, type: 'personal' });
+    await u.session(token);
+    await u.access({ token: emailToken, type: 'app', permissions: [{ streamId: ACCOUNT_EMAIL, level: 'read' }] });
+    await u.access({ token: starToken, type: 'app', permissions: [{ streamId: '*', level: 'read' }] });
+    const actor = { id: u.attrs.id, username, email, token, emailToken, starToken, base: '/' + username, eventsPath: '/' + username + '/events' };
+    await ensureStream(actor, { id: OTHER, name: OTHER });
+    return actor;
+  }
+
+  /** account.update with `update` as the body. */
+  async function updateAccount (actor, update) {
+    const res = await coreRequest.put(actor.base + '/account').set('Authorization', actor.token).send(update);
+    assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+    return res.body.account;
+  }
+
+  /** The coarse `eventsChanged` signals of `actor`'s account from now on. */
+  function listenCoarse (actor) {
+    const list = [];
+    const off = pubsub.notifications.onAndGetRemovable(actor.username, (payload) => { if (payload === pubsub.USERNAME_BASED_EVENTS_CHANGED) list.push(payload); });
+    return { list, off };
+  }
+
+  it('[CWSN6] account.update: each account field written notifies a subscription on its stream once; a scope elsewhere or bound to an access that cannot read it hears nothing', async function () {
+    const u = await makeEmailActor();
+    const onLanguage = await connect(u, { key: 'language', kind: 'events', query: { streams: [ACCOUNT_LANGUAGE] } });
+    const onEmailApp = await connect(u, { key: 'email', kind: 'events', query: { streams: [ACCOUNT_EMAIL] } }, u.emailToken);
+    const onStar = await connect(u, { key: 'star', kind: 'events', query: { streams: ['*'] } }, u.starToken);
+    const onOther = await connect(u, { key: 'other', kind: 'events', query: { streams: [OTHER] } });
+    const signals = listen(u);
+    const coarse = listenCoarse(u);
+    try {
+      await updateAccount(u, { language: 'cw' });
+      await pollUntil(async () => onLanguage.keys.length, (n) => n > 0, { timeoutMs: 10_000 });
+      await sleep(500); // a second signal would land by now
+    } finally {
+      signals.off();
+      coarse.off();
+    }
+    assert.deepStrictEqual(signals.list.map((s) => [s.changeType, s.event.id, s.event.streamIds, s.event.content]),
+      [['change', ACCOUNT_LANGUAGE, [ACCOUNT_LANGUAGE], 'cw']], 'one scoped signal, from the field as stored');
+    assert.strictEqual(coarse.list.length, 1, 'one coarse signal per call');
+    assert.ok(onLanguage.keys.every((k) => k === 'language'), JSON.stringify(onLanguage.keys));
+    assert.deepStrictEqual([onEmailApp.keys, onStar.keys, onOther.keys], [[], [], []]);
+  });
+
+  it('[CWSN7] the emails container and the account email: every write of an operation notifies the subscriptions covering it once, a deletion as a deletion; an app reading the account email hears of it, one reading `*` or a scope elsewhere hears nothing', async function () {
+    const container = require('business/src/emails/container.ts');
+    const u = await makeEmailActor();
+    const second = cuid() + '@cwsn-second.example.com';
+    // The container is seeded with the founding address before the scopes are prepared.
+    await updateAccount(u, { emails: { add: [cuid() + '@cwsn-seed.example.com'] } });
+    const founding = (await container.getRawEvents(u.id)).find((e) => e.content.value === u.email);
+    assert.ok(founding?.content?.primary === true, 'the founding address is the primary entry');
+    const onEmails = await connect(u, { key: 'emails', kind: 'events', query: { streams: [EMAILS_CONTAINER] } });
+    const onEmailApp = await connect(u, { key: 'email', kind: 'events', query: { streams: [ACCOUNT_EMAIL] } }, u.emailToken);
+    const onStar = await connect(u, { key: 'star', kind: 'events', query: { streams: ['*'] } }, u.starToken);
+    const onOther = await connect(u, { key: 'other', kind: 'events', query: { streams: [OTHER] } });
+    const signals = listen(u);
+    const coarse = listenCoarse(u);
+    // Waits for `n` signals of `id` in all, then a beat for a stray one.
+    const settle = async (id, n) => {
+      await pollUntil(async () => signals.of(id).length, (k) => k >= n, { timeoutMs: 10_000 });
+      await sleep(400);
+    };
+    const shape = (id) => signals.of(id).map((s) => [s.changeType, s.event.streamIds]);
+    let added;
+    try {
+      // add: the entry is created, then its verification token stamped.
+      await updateAccount(u, { emails: { add: [second] } });
+      added = (await container.getRawEvents(u.id)).find((e) => e.content.value === second);
+      await settle(added.id, 2);
+      assert.deepStrictEqual(shape(added.id), [['change', [EMAILS_CONTAINER]], ['change', [EMAILS_CONTAINER]]], 'create + stamp');
+      assert.strictEqual(onEmailApp.keys.length, 0, 'no change of the account email yet');
+      // proved (the operator seam the verification endpoints use)
+      assert.strictEqual(await container.markVerified(u.id, second, 'email-link'), true);
+      await settle(added.id, 3);
+      // setPrimary: the account email field, the former primary demoted, the
+      // new one promoted, and with it the read-only verification event.
+      await updateAccount(u, { emails: { setPrimary: second } });
+      await settle(ACCOUNT_EMAIL_VERIFICATION, 1);
+      assert.strictEqual(signals.of(added.id).length, 4, JSON.stringify(shape(added.id)));
+      assert.deepStrictEqual(signals.of(ACCOUNT_EMAIL).map((s) => [s.changeType, s.event.streamIds, s.event.content]), [['change', [ACCOUNT_EMAIL], second]]);
+      assert.deepStrictEqual(signals.of(ACCOUNT_EMAIL_VERIFICATION).map((s) => [s.event.type, s.event.content.verified]), [['verification/email', true]]);
+      assert.deepStrictEqual(shape(founding.id), [['change', [EMAILS_CONTAINER]]], 'the former primary demoted');
+      // remove the former primary: a deletion, told from the event as it was.
+      await updateAccount(u, { emails: { remove: [u.email] } });
+      await settle(founding.id, 2);
+    } finally {
+      signals.off();
+      coarse.off();
+    }
+    assert.deepStrictEqual(shape(founding.id), [['change', [EMAILS_CONTAINER]], ['delete', [EMAILS_CONTAINER]]]);
+    assert.strictEqual(signals.of(ACCOUNT_EMAIL).length, 1);
+    assert.strictEqual(signals.of(ACCOUNT_EMAIL_VERIFICATION).length, 1);
+    assert.strictEqual(coarse.list.length, 3, 'one coarse signal per account.update call (the operator seam sends none)');
+    assert.ok(onEmails.keys.length > 0 && onEmails.keys.every((k) => k === 'emails'), JSON.stringify(onEmails.keys));
+    assert.ok(onEmailApp.keys.length > 0 && onEmailApp.keys.every((k) => k === 'email'), JSON.stringify(onEmailApp.keys));
+    assert.deepStrictEqual([onStar.keys, onOther.keys], [[], []]);
+  });
+
+  it('[CWSN8] series: a duration flush that extends the event notifies a subscription on its stream once, coarse and scoped; a flush that changes nothing notifies nothing; a scope elsewhere hears nothing', async function () {
+    const { flush } = require('hfs-server/src/metadata_updater.ts');
+    const created = await coreRequest.post(alice.eventsPath).set('Authorization', alice.token).send({ streamIds: ['vitals'], type: 'series:mass/kg' });
+    assert.strictEqual(created.status, 201, JSON.stringify(created.body));
+    const series = created.body.event;
+    const onVitals = await connect(alice, { key: 'vitals', kind: 'events', query: { streams: ['vitals'] } });
+    const onOther = await connect(alice, { key: 'other', kind: 'events', query: { streams: [OTHER] } });
+    const signals = listen(alice);
+    const coarse = listenCoarse(alice);
+    const request = (to) => ({ request: { userId: alice.username, eventId: series.id, authorId: 'cwsn8', timestamp: Date.now() / 1000, dataExtent: { from: 0, to } } });
+    try {
+      await flush(request(2e9));
+      await pollUntil(async () => onVitals.keys.length, (n) => n > 0, { timeoutMs: 10_000 });
+      await sleep(500);
+      assert.deepStrictEqual(signals.of(series.id).map((s) => [s.changeType, s.event.streamIds, s.event.type]), [['change', ['vitals'], 'series:mass/kg']]);
+      assert.strictEqual(coarse.list.length, 1);
+      // a shorter extent: the stored duration is kept, nothing was written
+      await flush(request(1e9));
+      await sleep(500);
+    } finally {
+      signals.off();
+      coarse.off();
+    }
+    assert.strictEqual(signals.of(series.id).length, 1, 'no signal for a flush that wrote nothing');
+    assert.strictEqual(coarse.list.length, 1);
+    assert.deepStrictEqual(onVitals.keys, ['vitals']);
+    assert.deepStrictEqual(onOther.keys, []);
   });
 });
