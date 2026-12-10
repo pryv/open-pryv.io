@@ -14,7 +14,10 @@
  * enough that an offline crack costs more than legitimate use. Cost
  * factor 10 (the bcrypt default) → ~100ms/verify on commodity hardware:
  * fine for a token-endpoint call rate; impossibly slow for a brute
- * force.
+ * force. A secret checked successfully is not checked by bcrypt again for
+ * `oauth:clientSecretCacheSeconds` in the same process (introspection and
+ * token exchange call at a resource server's request rate); see
+ * `clientSecretCache.ts`.
  *
  * The hash is safe to replicate cluster-wide (PlatformDB
  * `oauth-client/<id>.clientSecretHash`). The plaintext is shown to the
@@ -31,6 +34,7 @@ import { markClientAssertionJtiUsed } from './storage.ts';
 import { hasKeySet } from './clientAuth.ts';
 import { getClientJwks, JwksFetchError } from './jwksUri.ts';
 import { logServerError, logServerWarning } from './serverLog.ts';
+import { cachedSecretCheck, rememberSecretCheck } from './clientSecretCache.ts';
 // bcrypt ships no type declarations: keep it on the require shim so the
 // import does not trip noImplicitAny (real ESM import needs @types/bcrypt).
 const require = createRequire(import.meta.url);
@@ -239,11 +243,7 @@ export async function authenticateClient (params: {
     if (typeof params.presentedSecret !== 'string' || params.presentedSecret.length === 0) {
       return { ok: false, status: 401, error: 'invalid_client', description: 'client authentication required' };
     }
-    // The secret on file, or the one the last rotation replaced while its window lasts.
-    const good = await verifySecret(params.presentedSecret, hash as string) ||
-      (previousSecretValid(params.client, params.now ?? Date.now()) &&
-        await verifySecret(params.presentedSecret, params.client!.previousSecretHash as string));
-    if (!good) {
+    if (!await secretMatches(params.client, params.clientId ?? '', params.presentedSecret, params.now ?? Date.now())) {
       return { ok: false, status: 401, error: 'invalid_client', description: 'client authentication failed' };
     }
     return { ok: true };
@@ -260,6 +260,28 @@ export async function authenticateClient (params: {
     return { ok: false, status: 401, error: 'invalid_client', description: 'client authentication failed' };
   }
   return { ok: true }; // public client: PKCE only
+}
+
+/**
+ * The presented secret against the secret on file, or the one the last
+ * rotation replaced while its window lasts: first among this process's
+ * successful checks (keyed by the stored hash, see `clientSecretCache.ts`),
+ * then by bcrypt, a success being remembered. A failure is never remembered;
+ * a capacity refusal is thrown as is.
+ */
+async function secretMatches (client: ClientAuthView, clientId: string, presented: string, now: number): Promise<boolean> {
+  const hash = client!.clientSecretHash as string;
+  const previous = previousSecretValid(client, now) ? client!.previousSecretHash as string : null;
+  if (cachedSecretCheck(clientId, previous != null ? [hash, previous] : [hash], presented, now)) return true;
+  if (await verifySecret(presented, hash)) {
+    rememberSecretCheck(clientId, hash, presented, now);
+    return true;
+  }
+  if (previous != null && await verifySecret(presented, previous)) {
+    rememberSecretCheck(clientId, previous, presented, now, client!.previousSecretExpiresAt as number);
+    return true;
+  }
+  return false;
 }
 
 function base64url (buf: Buffer): string {

@@ -181,7 +181,9 @@ storages:
                                       # answered again. 0 = one attempt. The wait bounds the new attempts,
                                       # not one in progress (a large read is not cut short).
       localReadFreshnessMs: 1000      # reads that tolerate a short delay (OAuth token introspection: client
-                                      # records, client revocations, the token index) are answered by this
+                                      # records, client revocations, the token index; OAuth token exchange:
+                                      # client records and the token index, its revocation reads stay at
+                                      # the leader) are answered by this
                                       # core's own copy of the platform DB once it was seen in sync with
                                       # the leader and while it hears from the leader within this time;
                                       # otherwise by the leader, as every other read. In normal replication an
@@ -1905,6 +1907,14 @@ oauth:
   # cluster-wide within this window (vs waiting out the access-token TTL). Lower
   # = faster revoke, more PlatformDB reads.
   clientRevokeCheckSeconds: 30     # seconds
+  # Client-secret checks (client_secret_basic / client_secret_post at the token,
+  # introspection and revocation endpoints and the token exchange): each worker
+  # remembers a SUCCESSFUL check for this many seconds, so a resource server
+  # calling at its request rate does not pay a bcrypt comparison (~80 ms) each
+  # time. Keyed by the stored secret hash: a rotation, a revoke or a suspension
+  # is not delayed by it. No secret is kept, a wrong secret is always checked. Per
+  # core, from 0 (off) to 3600.
+  clientSecretCacheSeconds: 300    # seconds
   clientRegistration:
     mode: curated                  # curated | delegated; "open" is rejected
     # Who vouches for a client is shown on the consent screen as its level:

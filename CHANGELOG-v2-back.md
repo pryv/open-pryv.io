@@ -50,6 +50,42 @@
 - `api-server/src/server.ts`: a comment on why `auth.passwordCheckConcurrency` / `passwordCheckQueue` may be read
   before the platform store loads (per core, never store keys).
 
+### OAuth: token exchange read levels, cache of successful client-secret checks
+
+- `grants/token_exchange.ts`: the caller's row, the subject's index row and the subject's client
+  row are read at `localHit`; the two revoke epochs stay default (leader) reads, made together with
+  `Promise.all` after the subject session re-read, so a refusal before that pays no leader read.
+  When the caller's epoch is set, its row is read again at the leader and, from there on, used as
+  the caller's row (role, status, `allowedAudiences` matched again, lifetimes, `actor` of the
+  response hooks): gone, `401 invalid_client`; other credentials, the presented secret is checked
+  against the leader's row (cache or bcrypt) and refused `401` only when it does not verify (an
+  assertion is refused outright: its `jti` is burnt); no longer entitled, `unauthorized_client`;
+  audiences no longer matching, `invalid_target`. A secret that does not verify against the local
+  row is checked against the leader's row when that row holds other credentials (a rotation not
+  yet replicated), so a correct secret is never answered `invalid_client`; a wrong secret costs
+  one leader read more, as before this change. Closes "a revoked resource server still exchanges
+  on a lagging copy" whatever `localReadFreshnessMs`. Residual, within the replication delay (at
+  most `localReadFreshnessMs`): a change of a never-revoked resource server's `canExchange` or
+  `allowedAudiences`, or of the subject client's role, is not seen yet, and a session derived
+  meanwhile lasts until its expiry (the data API checks revoke epochs and status, not those
+  fields); a suspension ends it at its next request.
+- New `components/oauth2/src/clientSecretCache.ts`, used by `authenticateClient`
+  (`clientSecret.ts`): per process, successes only, key `HMAC-SHA256(random process key,
+  length-prefixed client id, length-prefixed stored bcrypt hash, presented secret)`, value the end
+  of validity, fixed lifetime from the check (`oauth:clientSecretCacheSeconds`, read in
+  `registerRoutes`), at most 1000 entries (oldest dropped first). The previous secret of a rotation
+  window is looked up only while it is valid, and its entry ends with the window. A capacity
+  refusal on a miss is thrown as before, nothing remembered. Counts only in
+  `clientSecretCacheStats`.
+- Configuration: `oauth.clientSecretCacheSeconds` in `default-config.yml`, classified public / per
+  core (`effectiveConfig/classification.ts`, plus a name exception: its name looks secret, its
+  value is not), checked at boot by `config-validation.js` (`checkClientSecretCache`).
+- Docs: `components/oauth2/INTERNALS.md` (exchange read levels, client-secret checks),
+  `IMPLEMENTERS-GUIDE.md` (cost of each client authentication method), `docs/oauth2.md` (cost of
+  introspection and exchange, health probes).
+- Tests: `[OSK1]` to `[OSK11]` (oauth2 `clientSecret.test.js`), `[OXI11]`, `[OXI12]`, `[OTX30]` to
+  `[OTX32]`, `[OCAK26]`, `[CVSC1]` (api-server).
+
 ### Event change notifications: one helper for API writes and the core's own writes
 
 - `api-server/src/methods/helpers/eventChangeNotifications.ts`: `notifyEventChange` emits the coarse

@@ -93,6 +93,32 @@ Not BREAKING: nothing changes on a core until a value of these keys is written t
   administrator sessions** on every core (as `bin/admin.js` revokes them): a new administrator session needs a
   second factor again where administrators need one. Tests `[SYPF16]`, `[SYPF17]`.
 
+### OAuth: faster token exchange on cores that are not the platform leader; client secrets checked once per 5 minutes
+
+- **Token exchange** (`grant_type=urn:ietf:params:oauth:grant-type:token-exchange`): the client
+  records and the subject token's index are now read from the answering core's own copy of the
+  platform data, as introspection does (`storages.engines.rqlite.localReadFreshnessMs`). A successful
+  exchange on a core that is not the platform leader now waits for one round trip of reads to the
+  leader (the two revocation reads, made together) instead of five. Revocations are still read at the
+  leader before anything is issued, and a resource server that was ever revoked is decided on its
+  record as the leader holds it, so a revoke of either client stops the exchange without waiting
+  for replication. Other changes to a client's record reach such a core after the replication
+  delay (milliseconds; at most `localReadFreshnessMs`), as for introspection. A suspension made
+  meanwhile ends a session exchanged in that delay at its next request (the API checks both
+  clients' status); a change of a resource server's role (`canExchange`) or allowed audiences, or
+  of the subject client's role, does not end a session already exchanged: it lasts until its
+  expiry, at most the resource server's access-token lifetime. To cut a resource server off at
+  once, revoke or suspend it. A secret a rotation has not yet replicated to that core is checked
+  against the leader's record before the exchange is refused.
+- **New configuration key `oauth.clientSecretCacheSeconds`** (per core, default `300`, `0` turns it
+  off, at most `3600`; the boot refuses another value): a client secret (`client_secret_basic` /
+  `client_secret_post`) checked successfully at the token, introspection or revocation endpoint or
+  at a token exchange is not checked by bcrypt again (about 80 ms and a password-check slot) for
+  that long in the same worker. The cache does not delay a rotation, a revoke or a suspension: they
+  apply as soon as the answering core reads the changed record (the remembered check is keyed by
+  the stored secret hash); a wrong secret is always checked and
+  never remembered; no secret is kept. `private_key_jwt` and public clients are unchanged.
+
 ### CMC: scoped subscribers and webhooks are notified of the events the core writes itself
 
 - When a person accepts a CMC request, the requester's core writes the accept copy into its
