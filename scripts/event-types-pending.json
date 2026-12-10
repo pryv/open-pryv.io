@@ -10,7 +10,7 @@
         "trigger",
         "description"
       ],
-      "value": "Deletion: what decided it, the word the erasure ledger keeps (`holder`, `admin`, `date`, `inactivity`, `ledger-replay`, `unfinished-registration`, `system` or `unknown`)"
+      "value": "Deletion: what decided it, the word the erasure ledger keeps (`holder`, `admin`, `date`, `inactivity`, `ledger-replay`, `unfinished-registration`, `creation-undone`, `system` or `unknown`)"
     },
     {
       "type": "audit-log/account-auto-deletion",
