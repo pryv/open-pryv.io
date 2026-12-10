@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Tests: maintenance-scope checks count only the erasure's own statements
+
+- `[MNSC4]` and `[ADER10]` counted every PostgreSQL pool choice or delete of the process while an
+  erasure ran, so work left by earlier tests failed them in wide runs. They now count only the
+  statements issued from the erasure's own async context (an `AsyncLocalStorage` marker set around
+  the erasure call, or around the route's method call). Test-only, no product change.
+- `[XSAC]` (`events.get` across stores) writes its three audit records 20 ms apart and checks their
+  times are distinct: two records in the same millisecond left `[XS11]`'s "after t2" empty.
+
 ### Erasure ledger: the trigger `creation-undone`
 
 - The erasure of a created account (`eraseCreatedAccountOf` in

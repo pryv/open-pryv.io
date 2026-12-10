@@ -25,6 +25,7 @@ const { uniqueName } = require('test-helpers/src/uniqueName.ts');
  * strict and fail closed on this route only.
  */
 
+const { AsyncLocalStorage } = require('node:async_hooks');
 const sinon = require('sinon');
 const { withInjectedConfig } = require('test-helpers');
 const roles = require('business/src/admin/roles.ts');
@@ -366,10 +367,20 @@ describe('[ADER] account erasure by an administrator session', function () {
     if (databasePG == null) return this.skip(); // PostgreSQL only
     const u = await account();
     const auth = await session();
+    // Only the statements of this call are counted: work left running by
+    // earlier tests of the same process issues statements meanwhile.
+    const ofThisErasure = new AsyncLocalStorage();
+    const systemAPI = globalThis.app.systemAPI;
+    const originalCall = systemAPI.call;
+    sinon.stub(systemAPI, 'call').callsFake(function (context, params, callback) {
+      const call = () => originalCall.call(this, context, params, callback);
+      const ours = context?.methodId === 'system.users.erase' && params?.username === u.username;
+      return ours ? ofThisErasure.run(true, call) : call();
+    });
     const writes = [];
     const originalQuery = DatabasePG.prototype.query;
     sinon.stub(DatabasePG.prototype, 'query').callsFake(function (text, params) {
-      if (/^\s*(DELETE|DROP)\b/i.test(text)) writes.push(isInMaintenance());
+      if (ofThisErasure.getStore() === true && /^\s*(DELETE|DROP)\b/i.test(text)) writes.push(isInMaintenance());
       return originalQuery.call(this, text, params);
     });
     const res = await erase(auth, { username: u.username });
