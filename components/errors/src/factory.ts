@@ -145,6 +145,7 @@ interface ErrorFactory {
   autoDeletionTransferExpired: () => APIErrorT;
   autoDeletionTransferClaimed: () => APIErrorT;
   autoDeletionTransferInvalid: (message: string, data: Record<string, unknown>) => APIErrorT;
+  accountSuspended: (eraseAt?: number) => APIErrorT;
 }
 
 /**
@@ -500,6 +501,13 @@ factory.externalIdNamespaceInUse = function (namespace: string) {
       httpStatus: 409,
       data: { namespace }
     });
+};
+
+/** `eraseAt`: given to the account's own (personal) accesses only. */
+factory.accountSuspended = function (eraseAt?: number) {
+  return new APIError(ErrorIds.AccountSuspended,
+    'This account is suspended and will be erased. Its holder can reactivate it.',
+    eraseAt != null ? { httpStatus: 403, data: { eraseAt } } : { httpStatus: 403 });
 };
 
 factory.autoDeletionDelegateRefused = function () {

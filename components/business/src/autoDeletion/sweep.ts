@@ -48,16 +48,29 @@
  * `keep` lapses the transfer (the account stays), `delete` erases the account
  * as a direct deletion would (guards, self-deletion, the cap).
  *
+ * With a grace (`suspension.graceDays` above 0), a due `delete` schedule is
+ * suspended instead of erased (the same checks first: activity, guards, the
+ * last look): the account is locked, its holder mailed, and it is erased
+ * `graceDays` later unless its holder reactivates it. While suspended, use of
+ * the account is not looked at; a pass sends the suspension mail until it went
+ * out and one final notice the day before the erasure (graces of 2 days and
+ * more), lifts the suspension when the policy that set it changed or went (an
+ * operator's act: the schedule restarts, the holder is mailed), and erases the
+ * account once the grace is over, through the same guarded erasure. Transfers
+ * are never suspended.
+ *
  * A pass still running when the next one is asked for makes that one a no-op.
- * `maxDeletionsPerPass` caps the erasures a pass starts (0: no cap); the rest
- * wait for the next pass. `dryRun` logs what would be sent and erased, sends,
+ * `maxDeletionsPerPass` caps the erasures a pass starts (0: no cap), and with
+ * the same number the suspensions it starts; the rest wait for the next pass.
+ * `dryRun` logs what would be sent, suspended and erased, sends, suspends,
  * erases and writes nothing (a written bookkeeping would start the clocks the
  * real sweep reads later).
  */
 
 import type { AutoDeletionConfig } from './config.ts';
-import type { Setting, Bookkeeping, TransferRecord } from './state.ts';
+import type { Setting, Bookkeeping, TransferRecord, Suspension } from './state.ts';
 import { isMaterialChange, sameState } from './state.ts';
+import { suspensionStep, suspend, finalNoticeDue } from './suspension.ts';
 import type { AccountActivity } from '../accesses/accountActivity.ts';
 import { effectivePolicy, evaluate, withNotice, ENGINE_BLOCKS, DAY_SECONDS } from './deadline.ts';
 import type { Policy, Evaluation } from './deadline.ts';
@@ -89,6 +102,32 @@ export type Notice = {
   now: number;
   /** The holder's setting (a transfer's beneficiary and fallback). */
   setting?: Setting | null;
+  /** A suspension mail: the notice of the day before the erasure. */
+  final?: boolean;
+};
+
+/** The schedule after a suspension was lifted by a change of policy (none: no schedule left). */
+export type LiftNotice = { policy: Policy | null; bookkeeping: Bookkeeping | null; now: number; setting: Setting | null; dateCleared?: boolean };
+
+/** A schedule row of a suspended account. */
+export type SuspendedRow = Bookkeeping & { suspended: Suspension };
+
+/** What the record of a suspension, or of its lift by a change of policy, holds. */
+export type SuspensionRecord = {
+  username: string;
+  userId: string;
+  trigger: 'date' | 'inactivity';
+  source: 'user' | 'operator';
+  deadline: number | null;
+  deleteAt: number | null;
+  suspendedAt: number;
+  eraseAt: number;
+  /** A lift: why (`policy` changed, or `use` of the account since its suspension). */
+  reason?: 'policy' | 'use';
+  /** A lift: the policy in effect after it (none: `never`). */
+  policyNow?: { source: string; mode: string };
+  /** A lift by use: the holder's past date was removed. */
+  dateCleared?: boolean;
 };
 
 /**
@@ -122,8 +161,10 @@ export type ErasureRecord = {
   source: 'user' | 'operator';
   deadline: number | null;
   deleteAt: number | null;
-  /** Send times of the notices (the confirmation, when it was the first, and the reminders). */
+  /** Send times of the notices (the confirmation, when it was the first, the reminders, the suspension mails). */
   notices: number[];
+  /** When the account was suspended before its erasure (null: erased at its deadline). */
+  suspendedAt: number | null;
 };
 
 /** The three levels the sweep writes to (a narrower view than the boiler Logger, so a test can pass a capture). */
@@ -168,6 +209,20 @@ export type SweepDeps<F extends SweepFacts = SweepFacts> = {
   erase: (account: SweepAccount, options: { trigger?: Trigger; resume?: boolean; confirm?: () => Promise<boolean> }) => Promise<boolean | void>;
   /** Durable record of the erasure (an audit row that outlives the account), written before it starts. */
   recordErasure?: (account: SweepAccount, record: ErasureRecord) => Promise<void>;
+  /** The suspension mail (`notice.final`: the notice of the day before the erasure). */
+  sendSuspended: (account: SweepAccount, facts: F, notice: Notice) => Promise<SendOutcome>;
+  /** The confirmation of a suspension lifted by a change of policy. */
+  sendReactivated: (account: SweepAccount, facts: F, notice: LiftNotice) => Promise<SendOutcome>;
+  /** The account was suspended or reactivated: what caches its state is told (the lock is read from it). */
+  onSuspensionChange: (account: SweepAccount) => void | Promise<void>;
+  /**
+   * How long, in seconds, the lock may take to reach every process once an
+   * account is suspended (default `LOCK_SETTLE_SECONDS`): a use within it does
+   * not lift the suspension.
+   */
+  lockSettleSeconds?: () => number;
+  /** Record of a suspension, or of its lift by a change of policy, in the account's own trail. Never throws. */
+  recordSuspension?: (account: SweepAccount, act: 'suspend' | 'reactivateByPolicy', record: SuspensionRecord) => Promise<void>;
   /** Pryv seconds. */
   now: () => number;
   logger: LoggerLike;
@@ -201,7 +256,21 @@ export type PassResult = {
   transfersLapsed: number;
   transfersCancelled: number;
   wouldOpen: number;
+  /** Accounts suspended before their erasure, and suspensions lifted by a change of policy. */
+  suspended: number;
+  reactivated: number;
+  wouldSuspend: number;
 };
+
+/**
+ * The longest the suspension lock takes to reach every process, in seconds:
+ * a live socket's re-validation (`oauth.clientRevokeCheckSeconds`, at most
+ * 300) and a lost cache bust (`caching.accessMaxAgeSeconds`, at most 300).
+ * A grace raised through the platform store reaches the workers within
+ * `platform.configPollSeconds` (up to 3600): the core takes the larger of the
+ * two (`lockSettleSeconds`).
+ */
+export const LOCK_SETTLE_SECONDS = 300;
 
 /** An erasure record untouched for this long is no longer running: it is completed. */
 export { STALE_ERASURE_MS };
@@ -226,7 +295,10 @@ function emptyResult (dryRun: boolean, skipped = false): PassResult {
     transfersCompleted: 0,
     transfersLapsed: 0,
     transfersCancelled: 0,
-    wouldOpen: 0
+    wouldOpen: 0,
+    suspended: 0,
+    reactivated: 0,
+    wouldSuspend: 0
   };
 }
 
@@ -267,11 +339,14 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
   const refusedReminders = new Set<string>();
   const refusedNamed = new Set<string>();
   const refusedTransferMails = new Set<string>();
+  const refusedSuspensionMails = new Set<string>();
 
   type PassContext = {
     config: AutoDeletionConfig;
     result: PassResult;
     erasuresStarted: number;
+    /** Suspensions started by this pass (capped by `maxDeletionsPerPass` too). */
+    suspensionsStarted: number;
     /** A send failed at the transport: no more mail this pass. */
     mailDown: boolean;
     /** Accounts with an erasure in progress: not scheduled again. */
@@ -294,7 +369,7 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
   async function pass (): Promise<PassResult> {
     deps.beginPass?.();
     const config = deps.getConfig();
-    const ctx: PassContext = { config, result: emptyResult(config.dryRun), erasuresStarted: 0, mailDown: false, erasing: new Set() };
+    const ctx: PassContext = { config, result: emptyResult(config.dryRun), erasuresStarted: 0, suspensionsStarted: 0, mailDown: false, erasing: new Set() };
     await completeErasures(ctx);
     if (!config.enabled) return ctx.result;
     for (const account of await deps.listAccounts()) {
@@ -313,6 +388,12 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     const r = ctx.result;
     if (r.dryRun && (r.wouldRemind > 0 || r.wouldErase > 0 || r.wouldOpen > 0)) {
       logger.info(`auto-deletion sweep (dry run): ${r.wouldRemind} reminder(s), ${r.wouldErase} erasure(s) and ${r.wouldOpen} transfer(s) would have been done; nothing was sent, erased or written`);
+    }
+    if (r.dryRun && r.wouldSuspend > 0) {
+      logger.info(`auto-deletion sweep (dry run): ${r.wouldSuspend} account(s) would have been suspended; nothing was locked`);
+    }
+    if (r.suspended > 0 || r.reactivated > 0) {
+      logger.info(`auto-deletion sweep: ${r.suspended} account(s) suspended before their erasure, ${r.reactivated} suspension(s) lifted by a change of policy`);
     }
     if (r.transfersOpened > 0 || r.transfersCompleted > 0 || r.transfersLapsed > 0 || r.transfersCancelled > 0) {
       logger.info(`auto-deletion sweep: transfers: ${r.transfersOpened} claim window(s) opened, ${r.transfersCompleted} completed, ${r.transfersLapsed} lapsed, ${r.transfersCancelled} cancelled by account use`);
@@ -394,6 +475,25 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     const facts = await deps.loadFacts(account);
     const policy = effectivePolicy(setting, config, facts.presetApplies);
     if (policy != null && policy.mode !== 'never') result.accounts++;
+    let stored = prev;
+    const save = async (next: Bookkeeping | null): Promise<void> => {
+      if (config.dryRun) return;
+      // This pass's row written over one changed since it was read (an
+      // administrator's reset during a reminder send) would undo that change.
+      if (isMaterialChange(stored, next) && isMaterialChange(stored, await state.getBookkeeping(account.id))) {
+        throw new ChangedMeanwhile('its schedule update');
+      }
+      await state.saveBookkeeping(account.id, stored, next);
+      stored = next;
+    };
+    const current = (): Bookkeeping | null => stored;
+
+    // Suspended: only its reactivation, or a change of the policy that
+    // suspended it, gets it out; its use is not looked at any more.
+    if (prev?.suspended != null) {
+      await runSuspended({ account, ctx, facts, setting, policy, prev: prev as SuspendedRow, save, current });
+      return;
+    }
     const transfer = policy?.action === 'transfer' ? await state.getTransfer(account.id) : null;
 
     // A guard refusal holds the engine's `due`: judge the schedule without it,
@@ -414,17 +514,6 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     if (b?.blocked?.reason === 'inactivity-unavailable' && prev?.blocked?.reason !== 'inactivity-unavailable') {
       logger.warn(`auto-deletion sweep: the inactivity schedule of account "${account.username}" (${account.id}) is suspended: account use is not recorded (accessTracking.isActive is false)`);
     }
-    let stored = prev;
-    const save = async (next: Bookkeeping | null): Promise<void> => {
-      if (config.dryRun) return;
-      // This pass's row written over one changed since it was read (an
-      // administrator's reset during a reminder send) would undo that change.
-      if (isMaterialChange(stored, next) && isMaterialChange(stored, await state.getBookkeeping(account.id))) {
-        throw new ChangedMeanwhile('its schedule update');
-      }
-      await state.saveBookkeeping(account.id, stored, next);
-      stored = next;
-    };
     // The transfer record as this pass last left it (compared before acting).
     let seenTransfer = transfer;
 
@@ -439,7 +528,6 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
       }
       return;
     }
-    const current = (): Bookkeeping | null => stored;
     const transferRead = (): TransferRecord | null => seenTransfer;
     if (policy != null && setting != null && transfer != null && (transfer.status === 'open' || transfer.status === 'claimed')) {
       await runWindow({ account, ctx, facts, setting, policy, prev, guardBlock, evaluation, save, current, transferRead }, transfer);
@@ -496,8 +584,11 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     }
 
     // Due. A transfer opens its claim window instead (not an erasure: no cap).
+    // With a grace the account is suspended instead (capped on its own count).
     const isTransfer = policy.action === 'transfer';
-    if (!isTransfer && config.maxDeletionsPerPass > 0 && ctx.erasuresStarted >= config.maxDeletionsPerPass) {
+    const suspends = !isTransfer && config.suspension.graceDays > 0;
+    const started = suspends ? ctx.suspensionsStarted : ctx.erasuresStarted;
+    if (!isTransfer && config.maxDeletionsPerPass > 0 && started >= config.maxDeletionsPerPass) {
       result.deferred++;
       if (guardBlock != null) b = { ...b, blocked: guardBlock };
       await save(b);
@@ -522,9 +613,15 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
 
     // A deletion the holder chose needs self-deletion still allowed (the
     // operator may have withdrawn it since); the operator's preset does not.
+    // An account a guard protects is held, not suspended (suspending the
+    // controller of a delegated account is what the guard prevents).
     const objection = await erasureObjection(p);
     if (objection != null) {
       await hold(p, b, objection);
+      return;
+    }
+    if (suspends) {
+      await suspendAccount(p, b);
       return;
     }
 
@@ -604,6 +701,217 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
       }
     }
     await p.save(next);
+  }
+
+  type SuspendedPass = {
+    account: SweepAccount;
+    ctx: PassContext;
+    facts: F;
+    setting: Setting | null;
+    policy: Policy | null;
+    prev: SuspendedRow;
+    save: (next: Bookkeeping | null) => Promise<void>;
+    current: () => Bookkeeping | null;
+  };
+
+  function suspensionRecord (account: SweepAccount, row: SuspendedRow): SuspensionRecord {
+    return {
+      username: account.username,
+      userId: account.id,
+      trigger: row.appliedPolicy.mode === 'date' ? 'date' : 'inactivity',
+      source: row.appliedPolicy.source,
+      deadline: row.deadline,
+      deleteAt: row.deleteAt ?? row.deadline,
+      suspendedAt: row.suspended.at,
+      eraseAt: row.suspended.eraseAt
+    };
+  }
+
+  /** The account's own trail and the cached state: best effort, a failure is logged. */
+  async function afterSuspensionChange (account: SweepAccount, act: 'suspend' | 'reactivateByPolicy', record: SuspensionRecord): Promise<void> {
+    try {
+      await deps.onSuspensionChange(account);
+    } catch (err) {
+      logger.error(`auto-deletion sweep: the cached state of account "${account.username}" (${account.id}) was not refreshed (it expires by itself): ${errorText(err)}`);
+    }
+    if (deps.recordSuspension == null) return;
+    try {
+      const { username: _username, ...kept } = record;
+      await deps.recordSuspension(account, act, kept as SuspensionRecord);
+    } catch (err) {
+      logger.error(`auto-deletion sweep: the ${act} record of account "${account.username}" (${account.id}) was not written: ${errorText(err)}`);
+    }
+  }
+
+  /** A due `delete` schedule with a grace: the account is locked, its holder mailed. */
+  async function suspendAccount (p: AccountPass, b: Bookkeeping): Promise<void> {
+    const { account, ctx } = p;
+    if (ctx.config.dryRun) {
+      ctx.result.wouldSuspend++;
+      logger.info(`auto-deletion sweep (dry run): would suspend account "${account.username}" (${account.id}) for ${ctx.config.suspension.graceDays} day(s) before its erasure, trigger ${p.policy.mode}`);
+      return;
+    }
+    await checkUnchanged(p, 'its suspension');
+    const row: SuspendedRow = { ...withoutBlocked(b), suspended: suspend(deps.now(), ctx.config.suspension.graceDays) };
+    await p.save(row);
+    ctx.suspensionsStarted++;
+    ctx.result.suspended++;
+    const record = suspensionRecord(account, row);
+    logger.warn(`auto-deletion: account "${account.username}" (${account.id}) suspended, erased on ${new Date(row.suspended.eraseAt * 1000).toISOString()} unless reactivated, trigger ${record.trigger}`, record);
+    await afterSuspensionChange(account, 'suspend', record);
+    await sendSuspensionMail(p, row, false);
+  }
+
+  /** A pass over a suspended account (see `suspensionStep`). */
+  async function runSuspended (s: SuspendedPass): Promise<void> {
+    const { account, ctx, facts, setting, policy, prev } = s;
+    const { config, result } = ctx;
+    // Used since its suspension: the lock was not in force meanwhile (the
+    // feature off, the grace set to 0) and its holder is active. A call the
+    // lock lets through (sign-in, the schedule, a peer's notice) is not use.
+    if (usedSince(facts.activity, prev)) {
+      await liftSuspension(s, 'use');
+      return;
+    }
+    const step = suspensionStep({ prev, policy, now: deps.now() });
+    if (step === 'wait') return;
+    if (step === 'lift') {
+      await liftSuspension(s, 'policy');
+      return;
+    }
+    // Any other step: the policy is the one that suspended the account.
+    const guardBlock = isGuardBlock(prev.blocked) ? prev.blocked! : null;
+    const p: AccountPass = {
+      account,
+      ctx,
+      facts,
+      setting,
+      policy: policy!,
+      prev,
+      guardBlock,
+      evaluation: { bookkeeping: prev, reminder: null, due: true },
+      save: s.save,
+      current: s.current,
+      transferRead: () => null
+    };
+    if (step !== 'erase') {
+      await sendSuspensionMail(p, prev, step === 'final-notice');
+      return;
+    }
+    // The grace is over: erased as a due account is (cap, guards, last look).
+    // A guard's objection holds it, still suspended.
+    if (config.maxDeletionsPerPass > 0 && ctx.erasuresStarted >= config.maxDeletionsPerPass) {
+      result.deferred++;
+      return;
+    }
+    // A use since the pass read the facts wins, as before any erasure.
+    if (usedSince(await deps.readActivity(account), prev)) {
+      await liftSuspension(s, 'use');
+      return;
+    }
+    const objection = await erasureObjection(p);
+    if (objection != null) {
+      await hold(p, prev, objection);
+      return;
+    }
+    if (config.dryRun) {
+      result.wouldErase++;
+      logger.info(`auto-deletion sweep (dry run): would erase the suspended account "${account.username}" (${account.id}), trigger ${prev.appliedPolicy.mode}`);
+      return;
+    }
+    await checkUnchanged(p, 'its erasure');
+    const b = withoutBlocked(prev);
+    await s.save(b);
+    await erase(p, b);
+  }
+
+  /**
+   * The suspension goes and the schedule restarts from now, as a new one; the
+   * holder is told. `policy`: the policy that suspended the account changed or
+   * went (an operator's act: the holder cannot change their setting while
+   * suspended). `use`: the account was used since its suspension (the lock was
+   * not in force meanwhile); a date the holder chose has passed and is removed,
+   * as a reactivation removes it.
+   */
+  async function liftSuspension (s: SuspendedPass, reason: 'policy' | 'use'): Promise<void> {
+    const { account, ctx, facts, prev } = s;
+    const why = reason === 'use' ? 'the account was used since its suspension' : 'the policy that set it changed';
+    if (ctx.config.dryRun) {
+      logger.info(`auto-deletion sweep (dry run): would lift the suspension of account "${account.username}" (${account.id}): ${why}`);
+      return;
+    }
+    let { setting, policy } = s;
+    const dateCleared = reason === 'use' && setting?.mode === 'date';
+    if (dateCleared) {
+      // The row first (the lock goes with it), then the setting: a stop in
+      // between leaves the past date, which gets a new minimum notice before
+      // any new suspension.
+      setting = null;
+      policy = effectivePolicy(null, ctx.config, facts.presetApplies);
+    }
+    const now = deps.now();
+    const next = evaluate({
+      policy,
+      activity: facts.activity,
+      prev: null,
+      now,
+      config: ctx.config,
+      notifiable: facts.notifiable,
+      acknowledgedNoReminders: setting?.acknowledgedNoReminders === true,
+      inactivityMeasurable: facts.inactivityMeasurable
+    }).bookkeeping;
+    await s.save(next);
+    if (dateCleared) await state.setSetting(account.id, null, 'system');
+    ctx.result.reactivated++;
+    const effective = policy == null || policy.mode === 'never' ? { source: policy?.source ?? 'none', mode: 'never' } : { source: policy.source, mode: policy.mode };
+    const record: SuspensionRecord = { ...suspensionRecord(account, prev), reason, policyNow: effective, ...(dateCleared ? { dateCleared } : {}) };
+    logger.warn(`auto-deletion: the suspension of account "${account.username}" (${account.id}) lifted: ${why} (now ${effective.source} ${effective.mode}); its schedule restarts`, record);
+    await afterSuspensionChange(account, 'reactivateByPolicy', record);
+    const outcome = await send(ctx, () => deps.sendReactivated(account, facts, { policy, bookkeeping: next, now, setting, dateCleared }));
+    if (outcome === 'sent' && next != null) await s.save(withNotice(next, now));
+  }
+
+  /**
+   * The account was used after its suspension, past the time the lock takes
+   * to reach every process (`lockSettleSeconds`): the lock was not in force
+   * meanwhile. A use inside that window (a live socket before its
+   * re-validation, a worker the bust has not reached yet, a call
+   * authenticated just before the row was written) proves nothing.
+   */
+  function usedSince (activity: AccountActivity, row: SuspendedRow): boolean {
+    const settle = deps.lockSettleSeconds?.() ?? LOCK_SETTLE_SECONDS;
+    return activity.at != null && activity.at > row.suspended.at + settle;
+  }
+
+  /**
+   * The suspension mail, or the final notice: best effort, never moves the
+   * erasure. Recorded once sent; one the mail server refuses is retried at
+   * every pass, logged once. Sent within the last day, the first mail counts
+   * as the final notice too.
+   */
+  async function sendSuspensionMail (p: AccountPass, row: SuspendedRow, final: boolean): Promise<void> {
+    const { account, ctx, facts, policy, setting } = p;
+    const kind = final ? 'final notice' : 'suspension mail';
+    if (ctx.config.dryRun) {
+      logger.info(`auto-deletion sweep (dry run): would send the ${kind} to account "${account.username}" (${account.id})`);
+      return;
+    }
+    const now = deps.now();
+    const outcome = await send(ctx, () => deps.sendSuspended(account, facts, { policy, bookkeeping: row, now, setting, final }));
+    const key = account.id + ':' + kind;
+    if (outcome === 'rejected') {
+      if (!refusedSuspensionMails.has(key)) {
+        refusedSuspensionMails.add(key);
+        logger.warn(`auto-deletion sweep: the ${kind} to account "${account.username}" (${account.id}) was refused by the mail server; retried at every pass, not logged again`);
+      }
+      return;
+    }
+    if (outcome !== 'sent') return;
+    refusedSuspensionMails.delete(key);
+    const suspended = { ...row.suspended };
+    if (!final) suspended.notifiedAt = now;
+    if (final || finalNoticeDue(row.suspended, now)) suspended.finalNoticeAt = now;
+    await p.save({ ...row, suspended });
   }
 
   function flowDeps (ctx: PassContext): TransferFlowDeps<F> {
@@ -827,7 +1135,9 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     const { account, ctx } = p;
     const trigger: Trigger = triggerOverride ?? (b.appliedPolicy.mode === 'date' ? 'date' : 'inactivity');
     const sent = b.reminders.sent.filter((s) => s.skipped !== true).map((s) => s.at);
-    const notices = b.firstNoticeAt != null && !sent.includes(b.firstNoticeAt) ? [b.firstNoticeAt, ...sent] : sent;
+    const reminders = b.firstNoticeAt != null && !sent.includes(b.firstNoticeAt) ? [b.firstNoticeAt, ...sent] : sent;
+    const suspensionMails = [b.suspended?.notifiedAt, b.suspended?.finalNoticeAt].filter((t): t is number => t != null);
+    const notices = [...reminders, ...suspensionMails.filter((t, i) => suspensionMails.indexOf(t) === i)];
     const record: ErasureRecord = {
       username: account.username,
       userId: account.id,
@@ -835,7 +1145,8 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
       source: b.appliedPolicy.source,
       deadline: b.deadline,
       deleteAt: b.deleteAt ?? b.deadline,
-      notices
+      notices,
+      suspendedAt: b.suspended?.at ?? null
     };
     // What records the start: once the last look said go, or after the
     // erasure when `deps.erase` did not ask (an unfinished erasure of the

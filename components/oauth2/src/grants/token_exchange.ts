@@ -124,6 +124,8 @@ export type TokenExchangeDeps = {
    * issuer. The exchange itself keeps the configured issuer.
    */
   requestIssuer?: string;
+  /** A suspended account's session is not exchanged. */
+  isAccountSuspended?: (userId: string) => Promise<boolean>;
 };
 
 export type TokenExchangeParams = {
@@ -278,6 +280,9 @@ export async function handleTokenExchange (deps: TokenExchangeDeps, params: Toke
     return { ok: false, status: 500, error: 'server_error', description: 'failed to issue the derived token' };
   }
   if (subject == null) return await refuse('subject-inactive', { ok: false, status: 400, error: 'invalid_grant', description: NOT_ACTIVE });
+  if (deps.isAccountSuspended != null && await deps.isAccountSuspended(row.userId)) {
+    return await refuse('account-suspended', { ok: false, status: 400, error: 'invalid_grant', description: NOT_ACTIVE });
+  }
   // An address named by a per-user audience must be the subject account's
   // own (the consent checked it; this closes any row written otherwise).
   if (matched.label != null && !labelNamesAccount(matched.label, subject, deps.isPlatformRoutedLabel)) {

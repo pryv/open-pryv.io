@@ -8,13 +8,16 @@ else if BLOCKED_SELF_DELETION
 else
   p Your account was due to be deleted on #{DEADLINE}, but a check that must pass before an account is deleted could not be completed: the deletion is on hold.
   p It is tried again regularly and goes ahead, without another message, as soon as the check passes.
-if TRIGGER_INACTIVITY
+if SUSPENDED
+  p Meanwhile your account stays suspended: it does not work until you sign in to your account page and reactivate it, which also cancels this deletion. To keep a copy of your data, reactivate the account first.
+else if TRIGGER_INACTIVITY
   p To keep your account instead, simply use it: signing in, or an app you connected, cancels this deletion and moves the date.
-if EXPORT_URL
-  p
-    | To keep a copy of your data, download it now:
-    |
-    a(href=EXPORT_URL target="_blank" rel="noopener") #{EXPORT_URL}
+unless SUSPENDED
+  if EXPORT_URL
+    p
+      | To keep a copy of your data, download it now:
+      |
+      a(href=EXPORT_URL target="_blank" rel="noopener") #{EXPORT_URL}
 if ACCOUNT_APP_URL
   p
     | To change or cancel the deletion, sign in to your account page:

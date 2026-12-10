@@ -1,0 +1,21 @@
+p Bonjour #{USERNAME},
+if FINAL_NOTICE
+  p Dernier avis : votre compte est suspendu et sera effacé le #{ERASE_DATE}, dans moins d'un jour, sauf si vous le réactivez d'ici là.
+else
+  if TRIGGER_INACTIVITY
+    if POLICY_OPERATOR
+      p Selon la politique de cette plateforme, les comptes sont supprimés après #{INACTIVITY_DAYS} jours sans utilisation. Votre compte n'a pas été utilisé à temps : il est maintenant suspendu.
+    else
+      p Votre compte était réglé pour être supprimé après #{INACTIVITY_DAYS} jours sans utilisation. Il n'a pas été utilisé à temps : il est maintenant suspendu.
+  else
+    p Votre compte était réglé pour être supprimé le #{DEADLINE}. Cette date est arrivée : votre compte est maintenant suspendu.
+  p Un compte suspendu ne fonctionne plus : ses applications et ses accès partagés sont refusés. Sauf si vous le réactivez, il sera effacé le #{ERASE_DATE}, dans #{DAYS_LEFT} jours, avec toutes ses données, et cela ne pourra pas être annulé.
+if ACCOUNT_APP_URL
+  p
+    | Pour garder votre compte, connectez-vous à la page de votre compte et réactivez-le :
+    |
+    a(href=ACCOUNT_APP_URL target="_blank" rel="noopener") #{ACCOUNT_APP_URL}
+else
+  p Pour garder votre compte, connectez-vous à la page de votre compte et réactivez-le.
+p Pour garder une copie de vos données, réactivez d'abord le compte, puis téléchargez-les depuis la page de votre compte.
+p Si vous souhaitez que le compte soit effacé, vous n'avez rien à faire.

@@ -329,6 +329,9 @@ describe('[ASDW] audit records of the accesses the server writes', function () {
 
   const STORAGE_WRITES = {
     'methods/accesses.ts': 2,
+    // the use a reactivation of a suspended account records (`lastUsed` of
+    // the access that reactivated it, as a sign-in records its own)
+    'methods/accountAutoDeletion.ts': 1,
     'methods/helpers/accessDeletion.ts': 3,
     // the root access of a managed store, minted by system.managedStorage.createRoot
     // or the shell tool: recorded in the platform trail

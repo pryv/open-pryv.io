@@ -217,6 +217,7 @@ function unsetUserData (userId: string, notifyOtherProcesses = true) {
   }
   _unsetStreams(userId, 'local'); // for now we hardcode local streams
   _clearAccessLogics(userId);
+  unset(NS.ACCOUNT_SUSPENSION, userId);
 }
 /** The user's listener is gone: drop its data here (other processes keep theirs). */
 function dropUserLocal (userId: string) {
@@ -401,11 +402,32 @@ function setAccessLogic (userId: string, accessLogic: { id: string; token: strin
   accessLogics.tokens.set(accessLogic.token, accessLogic);
   accessLogics.ids.set(accessLogic.id, accessLogic);
 }
+// --------------- Account suspension -----------//
+// Whether the account is suspended before its erasure (auto-deletion), read
+// at every access expansion. Busted with the rest of the user's data
+// (`unsetUserData`, in every process) and fenced like the access logics: the
+// caller captures `getAccessLogicEpoch` before its storage read.
+type CachedSuspension = { suspension: unknown };
+/** The cached answer (`suspension` null: not suspended), or null when not cached. */
+function getAccountSuspension (userId: string): CachedSuspension | null {
+  if (!isActive) { return null; }
+  const cached = get(NS.ACCOUNT_SUSPENSION, userId) as CachedSuspension | undefined;
+  if (cached == null) { return null; }
+  if (isSynchroActive) synchro!.touchListener(userId);
+  return cached;
+}
+function setAccountSuspension (userId: string, suspension: unknown, expectedEpoch: number) {
+  if (!isActive) { return; }
+  if (expectedEpoch !== _peekAccessLogicEpoch(userId)) { return; }
+  _followUser(userId);
+  set(NS.ACCOUNT_SUSPENSION, userId, { suspension });
+}
 // ---------------
 const NS = {
   USERID_BY_USERNAME: 'USERID_BY_USERNAME',
   STREAMS_FOR_USERID: 'STREAMS',
-  ACCESS_LOGICS_FOR_USERID: 'ACCESS_LOGICS_BY_USERID'
+  ACCESS_LOGICS_FOR_USERID: 'ACCESS_LOGICS_BY_USERID',
+  ACCOUNT_SUSPENSION: 'ACCOUNT_SUSPENSION'
 };
 const cache = {
   clear,
@@ -430,6 +452,8 @@ const cache = {
   getAccessLogicEpoch,
   unsetAccessLogic,
   setAccessLogic,
+  getAccountSuspension,
+  setAccountSuspension,
   loadConfiguration,
   /** Whether caching is on, as last read by `loadConfiguration` (false until it ran). */
   get isActive (): boolean { return isActive; },

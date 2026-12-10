@@ -59,8 +59,8 @@ async function start () {
   const logger = getLogger('server');
   const storageLayer = await storage.getStorageLayer();
   // Platform-wide values held in the platform store (the session lifetime,
-  // read at each use of a personal token), loaded before it serves and
-  // checked every platform.configPollSeconds.
+  // read at each use of a personal token; the auto-deletion lock), loaded
+  // before it serves and checked every platform.configPollSeconds.
   await require('business/src/platformConfig/boot.ts').runPlatformConfigBoot({ config, logger: getLogger('platform-config') });
   const initContextMiddleware = middleware.initContext(storageLayer, customAuthStepExt && customAuthStepExt.fn);
   const loadAccessMiddleware = middleware.loadAccess(storageLayer);

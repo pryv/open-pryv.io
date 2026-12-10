@@ -123,7 +123,7 @@ export default function (api: { register: (...args: unknown[]) => void }) {
       const actions = availableActions(config);
       const settable = actions.length > 0 && ad.userOverride;
       if (ad.enabled && (settable || ad.inactivity.defaultDays != null)) {
-        serviceInfo.features.autoDeletion = {
+        const feature: Record<string, unknown> = {
           triggers: availableTriggers(config),
           actions,
           reminderLeadDays: ad.reminders.leadDays,
@@ -132,6 +132,9 @@ export default function (api: { register: (...args: unknown[]) => void }) {
           allowUserOptOut: ad.allowUserOptOut,
           mailAvailable: describeMailCapability(config).ok
         };
+        // Accounts are suspended this many days before their erasure (absent: erased at the deadline).
+        if (ad.suspension.graceDays > 0) feature.suspensionGraceDays = ad.suspension.graceDays;
+        serviceInfo.features.autoDeletion = feature;
       }
     }
     // Administration portal: its address and the portal contract of this core,

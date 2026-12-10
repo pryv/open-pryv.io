@@ -731,6 +731,10 @@ class RestoreOrchestrator {
       if (sourceUserId !== targetUserId && Array.isArray(accountData.accountFields)) {
         accountData.accountFields = await this._rebindIdentityFields(accountData.accountFields, sourceUserId, targetUserId);
       }
+      if (Array.isArray(accountData.storeKeyValues)) {
+        const { withoutSuspension } = require('../autoDeletion/state.ts') as typeof import('../autoDeletion/state.ts');
+        accountData.storeKeyValues = accountData.storeKeyValues.map(withoutSuspension);
+      }
       await this.userAccountStorage._importAll(targetUserId, accountData);
     }
 

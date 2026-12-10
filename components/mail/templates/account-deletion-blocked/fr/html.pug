@@ -8,13 +8,16 @@ else if BLOCKED_SELF_DELETION
 else
   p Votre compte devait être supprimé le #{DEADLINE}, mais une vérification nécessaire avant toute suppression de compte n'a pas pu être faite : la suppression est suspendue.
   p Elle est retentée régulièrement et aura lieu, sans autre message, dès que la vérification aboutit.
-if TRIGGER_INACTIVITY
+if SUSPENDED
+  p En attendant, votre compte reste suspendu : il ne fonctionne pas tant que vous ne vous êtes pas connecté à la page de votre compte pour le réactiver, ce qui annule aussi cette suppression. Pour garder une copie de vos données, réactivez d'abord le compte.
+else if TRIGGER_INACTIVITY
   p Pour garder votre compte, il suffit de l'utiliser : une connexion, ou une application que vous avez autorisée, annule cette suppression et repousse la date.
-if EXPORT_URL
-  p
-    | Pour garder une copie de vos données, téléchargez-les dès maintenant :
-    |
-    a(href=EXPORT_URL target="_blank" rel="noopener") #{EXPORT_URL}
+unless SUSPENDED
+  if EXPORT_URL
+    p
+      | Pour garder une copie de vos données, téléchargez-les dès maintenant :
+      |
+      a(href=EXPORT_URL target="_blank" rel="noopener") #{EXPORT_URL}
 if ACCOUNT_APP_URL
   p
     | Pour modifier ou annuler la suppression, connectez-vous à la page de votre compte :

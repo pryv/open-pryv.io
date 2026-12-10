@@ -38,6 +38,7 @@ const { normalizeMfaConfig, getMFAMethodForProfile, getMFASessionStore, Profile:
 // distinct site from accesses.create), so index them too. Non-fatal.
 const { reindexAccessNonFatal } = require('platform/src/accessIndex.ts');
 const { normalizePasswordAttempts } = require('business/src/auth/passwordAttempts.ts');
+const { suspensionOf } = require('business/src/autoDeletion/suspensionGate.ts') as typeof import('business/src/autoDeletion/suspensionGate.ts');
 const { isMintedAliasShape } = require('business/src/users/aliasShape.ts');
 const { isAccessAlias } = require('business/src/accesses/aliasAddressing.ts') as typeof import('business/src/accesses/aliasAddressing.ts');
 const USERNAME_MISMATCH = 'The username in the path does not match that of the credentials.';
@@ -255,6 +256,14 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
   }
 
   function updateOrCreatePersonalAccess (context: MethodContext, params: { appId: string }, result: ResultBag, next: Next) {
+    // A sign-in to an account suspended before its erasure is not use of it:
+    // the sweep lifts a suspension when the account was used since.
+    suspensionOf(context.user.id as string).then(
+      (suspension) => writePersonalAccess(context, params, result, next, suspension != null),
+      (err: unknown) => next(errors.unexpectedError(err)));
+  }
+
+  function writePersonalAccess (context: MethodContext, params: { appId: string }, result: ResultBag, next: Next, suspended: boolean) {
     context.accessQuery = { name: params.appId, type: 'personal' };
     findAccess(context, (err: Error | null, access: AccessRow | null) => {
       if (err) { return next(errors.unexpectedError(err)); }
@@ -276,7 +285,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
       if ((context.mfaLogin as MfaLoginState | undefined)?.mfaToken == null) {
         const now = timestamp.now();
         accessData.lastLogin = now;
-        if (config.get('accessTracking:isActive')) accessData.lastUsed = now;
+        if (config.get('accessTracking:isActive') && !suspended) accessData.lastUsed = now;
       }
       if (access != null) {
         // Access is already existing, updating it with new token (as we have updated the sessions with it earlier).

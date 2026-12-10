@@ -46,6 +46,9 @@ import type { AccountFacts } from './helpers/autoDeletion.ts';
 import { autoDeletionConfig, availableActions, availableTriggers, transferLinkKey, transferIdentityKey } from './helpers/autoDeletionPolicy.ts';
 import { isMailKindSwitchedOnInConfig } from 'business/src/emails/mailCapability.ts';
 import { getTransferDelegation } from './helpers/transferDelegation.ts';
+import { erasureStarted, erasureInProgress } from './helpers/autoDeletionAdminReset.ts';
+import { getErasuresLocal } from 'business/src/auth/erasures.ts';
+import cache from 'cache';
 
 type Api = { register: (...args: unknown[]) => void };
 type TransferParams = { email?: string; name?: string; dateOfBirth?: string; notifyBeneficiary?: 'atSetup' | 'atTrigger'; fallback?: 'delete' | 'keep' };
@@ -64,6 +67,14 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DAY_OF_BIRTH = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 /** Longest a delegation invite of a claim stays open (the window may be longer: a lapsed invite is issued again). */
 const CLAIM_INVITE_TTL_SECONDS = 30 * DAY_SECONDS;
+/**
+ * How long a reactivation waits before it looks for a sweep write that
+ * crossed it (milliseconds): one storage round trip of the sweep, not a
+ * guarantee against a stalled write. The backstop is the use the reactivation
+ * records (with access tracking on): a suspension written back later is lifted
+ * by the next pass.
+ */
+const REACTIVATE_SETTLE_MS = 500;
 /** Failed claims of one transfer at which a warning is first logged (they refuse nothing). */
 const FAILED_CLAIMS_WARNING = 10;
 
@@ -190,7 +201,7 @@ export default async function (api: Api) {
     const transfer = await state.getTransfer(user.id);
     const now = timestamp.now();
     const schedule = computeSchedule(adConfig, setting, facts, prev, now);
-    result.autoDeletion = buildView({ config, adConfig, setting, facts, prev, schedule, now, transfer, failedClaims: await state.getFailedClaims(user.id, transfer?.claimSalt) });
+    result.autoDeletion = buildView({ username: user.username, config, adConfig, setting, facts, prev, schedule, now, transfer, failedClaims: await state.getFailedClaims(user.id, transfer?.claimSalt) });
   }
 
   api.register('account.getAutoDeletion',
@@ -336,7 +347,98 @@ export default async function (api: Api) {
           await state.saveBookkeeping(user.id, b, noticed);
           schedule.evaluation.bookkeeping = noticed;
         }
-        result.autoDeletion = buildView({ config, adConfig, setting, facts, prev, schedule, now, transfer, failedClaims: await state.getFailedClaims(user.id, transfer?.claimSalt) });
+        result.autoDeletion = buildView({ username: user.username, config, adConfig, setting, facts, prev, schedule, now, transfer, failedClaims: await state.getFailedClaims(user.id, transfer?.claimSalt) });
+        next();
+      } catch (err) {
+        next(asApiError(err));
+      }
+    }
+  );
+
+  /**
+   * The holder lifts the suspension of the account before its erasure (one of
+   * the few calls a suspended account answers). No password: it only moves the
+   * deletion later. The schedule restarts from now: an inactivity schedule
+   * with its full reminders; a date the holder chose has passed, so that
+   * setting is removed (the platform's policy applies again, from now). A
+   * delegate may reactivate an inactivity schedule (the account's own use would
+   * have kept it), never a date the holder chose. An erasure already started
+   * wins (`erasure-in-progress`): the sweep reads the schedule again before its
+   * first step, so one of the two sees the other.
+   */
+  api.register('account.reactivate',
+    basicAccessAuthorizationCheck,
+    checkEnabled,
+    getParamsValidation(methodsSchema.reactivate.params),
+    requirePersonalAccess,
+    async function reactivate (context: MethodContext, _params: unknown, result: ResultBag, next: Next) {
+      try {
+        const user = userOf(context);
+        const adConfig = autoDeletionConfig(config);
+        const state = await getState();
+        const prev = await state.getBookkeeping(user.id);
+        if (prev?.suspended == null) {
+          return next(errors.invalidOperation('This account is not suspended.', { reason: 'not-suspended' }));
+        }
+        const dateSchedule = prev.appliedPolicy.mode === 'date';
+        if (dateSchedule && isDelegationDerivedAccess(context.access as unknown as Parameters<typeof isDelegationDerivedAccess>[0])) {
+          return next(errors.autoDeletionDelegateRefused());
+        }
+        const erasures = await getErasuresLocal();
+        if (await erasures.get(user.id) != null) return next(erasureInProgress());
+        const now = timestamp.now();
+        const prevSetting = await state.getSetting(user.id);
+        const setting = dateSchedule && prevSetting?.mode === 'date' ? null : prevSetting;
+        const facts = await loadAccountFacts(config, user);
+        // A past date goes first (a retry then finds it gone); then the new
+        // schedule, which lifts the lock: a sweep pass running now backs off
+        // as soon as the row changed. The cache is busted right after the row,
+        // in every process.
+        if (setting !== prevSetting) await state.setSetting(user.id, setting, context.access?.id ?? 'system');
+        const schedule = computeSchedule(adConfig, setting, facts, null, now);
+        let b = schedule.evaluation.bookkeeping;
+        try {
+          await state.saveBookkeeping(user.id, prev, b);
+        } finally {
+          cache.unsetUserData(user.id);
+        }
+        const stillThere = async () => (await (await getUsersRepository()).getUsernameForUserId(user.id) as string | null) != null;
+        if (await erasureStarted(erasures, user.id, stillThere)) return next(erasureInProgress());
+        // A sweep pass that read the suspended row just before the write above
+        // may write it back right after (its own re-read then came too early):
+        // looked at again once that window is over, and written over.
+        await new Promise((resolve) => setTimeout(resolve, REACTIVATE_SETTLE_MS));
+        const after = await state.getBookkeeping(user.id);
+        if (after?.suspended != null) {
+          logger.warn(`auto-deletion: the reactivation of account "${user.username}" (${user.id}) was overwritten by a sweep pass: written again`);
+          try {
+            await state.saveBookkeeping(user.id, after, b);
+          } finally {
+            cache.unsetUserData(user.id);
+          }
+        }
+        const dateCleared = setting !== prevSetting;
+        if (await sendConfirmation(config, user, facts, schedule, now, setting, { REACTIVATED: 'true', DATE_CLEARED: dateCleared ? 'true' : '' }) && b != null) {
+          const noticed = withNotice(b, now);
+          await state.saveBookkeeping(user.id, b, noticed);
+          b = noticed;
+          schedule.evaluation.bookkeeping = noticed;
+        }
+        logger.warn(`auto-deletion: account "${user.username}" (${user.id}) reactivated by its ${isDelegationDerivedAccess(context.access as unknown as Parameters<typeof isDelegationDerivedAccess>[0]) ? 'delegate' : 'holder'}` +
+          `${dateCleared ? ', its past deletion date removed' : ''}; its schedule restarts`);
+        // A reactivation is use of the account (as a sign-in records its own
+        // use, login.ts): should a sweep write that crossed it put the
+        // suspension back despite the settle above, the next pass sees this
+        // use and lifts it again instead of erasing the account. Without access
+        // tracking nothing is recorded, and the settle is the only cover.
+        if (config.get('accessTracking:isActive') === true && context.access?.id != null) {
+          const accessId = context.access.id;
+          await new Promise<void>((resolve, reject) => storageLayer.accesses.updateOne(user, { id: accessId }, { lastUsed: timestamp.now() },
+            (err: unknown) => (err != null ? reject(err) : resolve())));
+        }
+        const transfer = await state.getTransfer(user.id);
+        result.autoDeletion = buildView({ username: user.username, config, adConfig, setting, facts, prev: b, schedule, now, transfer, failedClaims: await state.getFailedClaims(user.id, transfer?.claimSalt) });
+        result.reactivated = { dateCleared };
         next();
       } catch (err) {
         next(asApiError(err));

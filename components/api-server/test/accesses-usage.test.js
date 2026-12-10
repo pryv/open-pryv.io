@@ -275,7 +275,10 @@ describe('[AUG] accesses usage for the owner', function () {
       'system.oauthClients.approveSubmission', 'system.oauthClients.rejectSubmission',
       // the undo of a created account by its delegate's core: once it succeeds the
       // account, its access and the access's counters are gone
-      'delegations.undoCreation'];
+      'delegations.undoCreation',
+      // a suspension before the erasure: set and lifted by the sweep (no access
+      // calls them), and lifted by the holder from the suspended screen
+      'account.autoDeletion.suspend', 'account.autoDeletion.reactivateByPolicy', 'account.reactivate'];
     const others = ALL_METHODS.filter((m) => classifyMethod(m) === 'other' && !ON_PURPOSE.includes(m));
     assert.deepEqual(others, [], 'classify these on purpose: ' + others.join(', '));
   });

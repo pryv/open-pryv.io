@@ -56,6 +56,38 @@ describe('[METL] Metadata Loader', function () {
     });
   });
 
+  it('[ASUH1] the series of an account suspended before its erasure are refused (account-suspended)', async () => {
+    const { getUsersRepository } = require('business/src/users/index.ts');
+    const { createAutoDeletionState } = require('business/src/autoDeletion/state.ts');
+    const cache = require('cache').default;
+    const { withInjectedConfig } = require('test-helpers');
+    const userId = await (await getUsersRepository()).getUserIdForUsername(USER_NAME);
+    const state = createAutoDeletionState(await storage.getUserAccountStorage());
+    const now = Math.floor(Date.now() / 1000);
+    await withInjectedConfig({ account: { autoDeletion: { suspension: { graceDays: 30 } } } }, async () => {
+      assert.strictEqual((await loader.forSeries(USER_NAME, EVENT_ID, ACCESS_TOKEN)).canWrite(), true);
+      await state.saveBookkeeping(userId, null, {
+        appliedPolicy: { source: 'user', mode: 'inactivity', inactivityDays: 100 },
+        policyAppliedAt: now - 200 * 86400,
+        lastActivity: { personal: null, app: null, delegate: null, max: null, by: null },
+        deadline: now,
+        deleteAt: now,
+        reminders: { deadlineDay: null, sent: [] },
+        suspended: { at: now, eraseAt: now + 30 * 86400, notifiedAt: now }
+      });
+      cache.unsetUserData(userId);
+      try {
+        await loader.forSeries(USER_NAME, EVENT_ID, ACCESS_TOKEN);
+        assert.fail('the series read went through');
+      } catch (err) {
+        assert.strictEqual(err.id, 'account-suspended');
+      } finally {
+        await state.saveBookkeeping(userId, await state.getBookkeeping(userId), null);
+        cache.unsetUserData(userId);
+      }
+    });
+  });
+
   it('[U6F3] an aliased token reaches a series at its alias only; at the username it is an unknown token', async () => {
     const { getUsersRepository } = require('business/src/users/index.ts');
     const { fromCallback } = require('utils');
