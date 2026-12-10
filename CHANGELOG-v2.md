@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Auto-deletion reminders are copied to the account's other proved addresses
+
+- A reminder before an auto-deletion now also goes to each of the account's other addresses whose
+  ownership was proved (a mailed link or code, or the operator), one copy per address, so the
+  warning reaches the holder wherever they still read mail. A pending address, one only asserted
+  (`registration`, `legacy`), one another account holds and the beneficiary of a transfer (told at
+  the trigger, as before) get nothing.
+- The primary address still carries the notice: a copy goes out only once the primary's reminder
+  did, so a reminder retried at a later pass is not copied twice; a copy not sent is logged and not
+  retried. The confirmation and the blocked mail still go to the primary address only.
+
 ### Erasure ledger: a delegated account creation rolled back or undone is recorded
 
 - The erasure of an account a delegate created, rolled back in the same request (its pending
