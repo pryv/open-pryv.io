@@ -338,6 +338,7 @@ describe('[AADL] audit record of an account deletion', function () {
       'transfer-fallback': 'auto-deletion',
       'ledger-replay': 'ledger-replay',
       'unfinished-registration': 'system',
+      'creation-undone': 'system',
       system: 'system'
     };
     for (const [trigger, source] of Object.entries(table)) {
@@ -393,7 +394,7 @@ describe('[AADL] audit record of an account deletion', function () {
       assert.deepStrictEqual(actions.sort(), ['account.created', 'account.deleted']);
       const rolledBack = (await deletionRecords(userId))[0];
       assert.deepStrictEqual(rolledBack.content.source, { name: 'system' });
-      assert.deepStrictEqual(rolledBack.content.record, { trigger: 'system' });
+      assert.deepStrictEqual(rolledBack.content.record, { trigger: 'creation-undone' });
     });
   });
 

@@ -54,7 +54,23 @@ class TestServerContext {
     this.allocated = [];
   }
 
+  /**
+   * Fork a child and start its server on a free port. The port is probed free
+   * here and bound later by the child, so an outgoing socket can take it in
+   * between: on `EADDRINUSE` the child is stopped and one more child is
+   * started on another port.
+   */
   async spawn (customSettings?: any) {
+    try {
+      return await this.spawnOnce(customSettings);
+    } catch (err: any) {
+      if (!/EADDRINUSE/.test(String(err?.message))) throw err;
+      logger.debug('port taken before the child bound it, spawning again', err.message);
+      return await this.spawnOnce(customSettings);
+    }
+  }
+
+  private async spawnOnce (customSettings?: any) {
     const port = await portAllocator.allocatePort();
     const deadEnd = await portAllocator.deadEndPort();
 
@@ -101,7 +117,13 @@ class TestServerContext {
       testNotifications: { enabled: true }
     }, engineSettings, customSettings || {});
 
-    await proxy.startServer(settings);
+    try {
+      await proxy.startServer(settings);
+    } catch (err) {
+      await proxy.terminate();
+      this.allocated = this.allocated.filter((p) => p !== proxy);
+      throw err;
+    }
     logger.debug(`spawned child on port ${port}`);
     return new TestServer(port, proxy);
   }
@@ -153,9 +175,14 @@ class ProcessProxy {
   registerEvents () {
     const child = this.childProcess;
     child.on('error', (err: any) => logger.debug('child error', err));
-    child.on('exit', () => {
+    child.on('exit', (code: number | null, signal: string | null) => {
       logger.debug('child exited');
       this.exited.burn();
+      // A call still waiting would wait forever (until the test times out).
+      for (const [msgId, resolver] of this.pendingMessages) {
+        this.pendingMessages.delete(msgId);
+        resolver.reject(new Error(`Child exited (code ${code}, signal ${signal}) before answering`));
+      }
     });
     child.on('message', (wire: any) => {
       if (wire && wire.type === 'test-notification') return;

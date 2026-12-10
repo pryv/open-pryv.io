@@ -65,7 +65,7 @@ class Server {
 
   /**
    * Starts the HTTP server; resolves once it listens on `http.ip` /
-   * `http.hfsPort`.
+   * `http.hfsPort`, rejects when it cannot listen (e.g. `EADDRINUSE`).
    */
   async start () {
     await getConfig(); // makes sure config is loaded
@@ -77,8 +77,17 @@ class Server {
     const app = await this.setupExpress();
     this.expressApp = app;
     const server = (this.server = http.createServer(app));
-    const serverListen = util.promisify(server.listen).bind(server);
-    return serverListen(port, ip).then(this.logStarted.bind(this));
+    // A listen failure is an 'error' event, not a callback argument: without
+    // this listener it would be thrown as an unhandled event and never reach
+    // the caller.
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, ip, () => {
+        server.removeListener('error', reject);
+        resolve();
+      });
+    });
+    return this.logStarted(undefined);
   }
 
   /** Logs that the server has started.

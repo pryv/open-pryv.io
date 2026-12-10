@@ -164,6 +164,15 @@ describe('[ERLG] erasure ledger', function () {
     await dropRow(u);
   }
 
+  /** An account as a delegated creation makes it (no anchor, no control access), with the creation's deps. */
+  async function createdAccount () {
+    const { buildSystemCreateAccountDeps } = require('api-server/src/methods/helpers/delegationAccounts.ts');
+    const deps = await buildSystemCreateAccountDeps();
+    const username = freshName('erlgc');
+    const { userId } = await deps.provisionAccount({ username, email: username + '@erl.example.com', language: 'en' });
+    return { id: userId, username, deps };
+  }
+
   /** A synthetic ledger row (route and tool tests), removed after the suite. */
   async function syntheticRow (deletedAt, overrides = {}) {
     const userId = 'erlsyn' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-14);
@@ -254,13 +263,84 @@ describe('[ERLG] erasure ledger', function () {
     }
   });
 
-  it('[ERLG5] the rollback of a failed account creation (trigger system) writes no record', async function () {
+  it('[ERLG5] an erasure with the default trigger system (no decision recorded) writes no record', async function () {
     const u = await account();
     try {
       await new Deletion(null, storageLayer, config).eraseAccount({ id: u.id, username: u.username }, { teardown: false });
       assert.equal(await exists(u), false);
       assert.equal(await rowOf(u), null);
     } finally {
+      await cleanUp(u);
+    }
+  });
+
+  // Mutation caught: the trigger not passed by the erasure of a created account (the default `system` writes nothing).
+  it('[ERLGA] a delegated creation rolled back, or undone by its delegate, writes a record with trigger creation-undone; an undo refused writes none', async function () {
+    const rolledBack = await createdAccount();
+    const undone = await createdAccount();
+    try {
+      assert.equal(await rolledBack.deps.rollbackAccount(rolledBack.username, rolledBack.id), true);
+      assert.equal(await exists(rolledBack), false);
+      const row = await rowOf(rolledBack);
+      assert.ok(row != null, 'a ledger record for the rollback');
+      assert.equal(row.trigger, 'creation-undone');
+      assert.equal(row.usernameHash, ledger.usernameHash(key, rolledBack.username));
+      assert.deepEqual(row.stepsCompleted, STEPS_BEFORE_LEDGER.filter((s) => s !== 'runTeardownSteps'), 'no relationship teardown');
+      assert.equal(row.restoredAt, undefined);
+      const raw = await rawRowOf(rolledBack);
+      for (const clear of [rolledBack.id, rolledBack.username]) assert.ok(!raw.includes(clear), `"${clear}" is not in the stored record`);
+
+      const { buildUndoCreationDeps } = require('api-server/src/methods/helpers/delegationAccounts.ts');
+      const undoDeps = await buildUndoCreationDeps();
+      assert.equal(await undoDeps.eraseCreatedAccount(undone.username, undone.id, { confirm: async () => false }), false);
+      assert.ok(await exists(undone), 'an undo refused erases nothing');
+      assert.equal(await rowOf(undone), null, 'and records nothing');
+      assert.equal(await undoDeps.eraseCreatedAccount(undone.username, undone.id, { confirm: async () => true }), true);
+      assert.equal(await exists(undone), false);
+      assert.equal((await rowOf(undone))?.trigger, 'creation-undone');
+    } finally {
+      await cleanUp(rolledBack);
+      await cleanUp(undone);
+    }
+  });
+
+  // Mutation caught: the word carried by this run only (a flag), not by the record of the erasure in progress.
+  it('[ERLGB] a creation-undone erasure whose record write fails is completed by the sweep under the same word, recorded once', async function () {
+    const u = await createdAccount();
+    const original = platform.setPlatformKv;
+    let refused = 0;
+    const stub = sinon.stub(platform, 'setPlatformKv').callsFake(async function (k, v) {
+      if (k.startsWith(ledger.LEDGER_PREFIX)) { refused++; throw new Error('injected platform write failure'); }
+      return original.call(platform, k, v);
+    });
+    let stubbed = true;
+    const unstub = () => { if (stubbed) { stubbed = false; stub.restore(); } };
+    try {
+      let erased;
+      try {
+        erased = await u.deps.rollbackAccount(u.username, u.id);
+      } finally {
+        unstub();
+      }
+      assert.equal(erased, false, 'the rollback reports the erasure failed');
+      assert.equal(refused, 1);
+      assert.equal(await exists(u), false, 'the data is gone all the same');
+      assert.equal(await rowOf(u), null, 'no record yet');
+      const store = await getErasuresLocal();
+      const record = await store.get(u.id);
+      assert.ok(record != null, 'the record of the erasure in progress stays');
+      assert.equal(record.trigger, 'creation-undone');
+      await store.put({ ...record, updatedAt: record.updatedAt - STALE_MS });
+
+      const { result, lines } = await completionPass([u]);
+      assert.equal(result.completed, 1, JSON.stringify(lines));
+      const row = await rowOf(u);
+      assert.ok(row != null, 'the resumed erasure writes the record');
+      assert.equal(row.trigger, 'creation-undone');
+      assert.equal(row.attempts, 2);
+      assert.equal(await store.get(u.id), null);
+    } finally {
+      unstub();
       await cleanUp(u);
     }
   });
@@ -507,6 +587,29 @@ describe('[ERLG] erasure ledger', function () {
       }
     });
 
+    it('[ERLRA] a delegated creation rolled back after its backup is not restored; --restore-erased restores it and stamps restoredAt', async function () {
+      const u = await createdAccount();
+      u.dir = path.join(tmpDir, u.username);
+      try {
+        // --user takes a user id (a fixture account's id is its name; this one's is not)
+        assertOk(runCli(BACKUP_CLI, ['--output', u.dir, '--user', u.id]), 'backup');
+        assert.equal(await u.deps.rollbackAccount(u.username, u.id), true);
+        const erasedAt = (await rowOf(u))?.deletedAt;
+        assert.ok(erasedAt != null, 'the rollback is recorded');
+        const single = runCli(BACKUP_CLI, ['--restore', u.dir, '--user', u.id, '--overwrite']);
+        assert.equal(single.status, 1, single.stdout + single.stderr);
+        assert.match(single.stderr, /was erased on .*after this backup.*--restore-erased/);
+        assert.equal(await exists(u), false);
+        assertOk(runCli(BACKUP_CLI, ['--restore', u.dir, '--user', u.id, '--restore-erased']), 'restore with --restore-erased');
+        assert.ok(await exists(u), 'the account is back');
+        const row = await rowOf(u);
+        assert.equal(row.trigger, 'creation-undone');
+        assert.ok(row.restoredAt >= erasedAt, 'marked restored');
+      } finally {
+        await cleanUp(u);
+      }
+    });
+
     it('[ERLR6] --restore-erased with --verify-integrity: an account rolled back stays recorded as erased (no restoredAt)', async function () {
       const u = await backedUpAccount();
       try {
@@ -630,7 +733,7 @@ describe('[ERLG] erasure ledger', function () {
         for (const r of readers) await r.close();
         assert.deepEqual(report.erasedSince.map((r) => r.userId), [erased.id]);
         assert.equal(report.erasedSince[0].trigger, 'holder');
-        assert.deepEqual(report.restored.map((r) => r.userId), [kept.id], 'the rollback of a creation left no record: restored');
+        assert.deepEqual(report.restored.map((r) => r.userId), [kept.id], 'an erasure with trigger system left no record: restored');
         assert.equal(await exists(erased), false);
         assert.ok(await exists(kept));
       } finally {

@@ -17,8 +17,11 @@ const validation = require('./validation');
 const ErrorIds = require('errors').ErrorIds;
 
 /**
+ * Checks that a GET on `path` without an access token answers 401 with
+ * the `InvalidAccessToken` error id.
  * @param {String} serverURL
  * @param {String} path
+ * @param {Function} done
  */
 export const checkAccessTokenAuthentication = function (serverURL, path, done) {
   request.get(new URL(path, serverURL).toString()).end(function (err, res) { // eslint-disable-line n/handle-callback-err

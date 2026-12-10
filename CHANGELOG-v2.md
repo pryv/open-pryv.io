@@ -93,6 +93,72 @@ Not BREAKING: nothing changes on a core until a value of these keys is written t
   administrator sessions** on every core (as `bin/admin.js` revokes them): a new administrator session needs a
   second factor again where administrators need one. Tests `[SYPF16]`, `[SYPF17]`.
 
+### Auto-deletion reminders are copied to the account's other proved addresses
+
+- A reminder before an auto-deletion now also goes to each of the account's other addresses whose
+  ownership was proved (a mailed link or code, or the operator), one copy per address, so the
+  warning reaches the holder wherever they still read mail. A pending address, one only asserted
+  (`registration`, `legacy`), one another account holds and the beneficiary of a transfer (told at
+  the trigger, as before) get nothing.
+- The primary address still carries the notice: a copy goes out only once the primary's reminder
+  did, so a reminder retried at a later pass is not copied twice; a copy not sent is logged and not
+  retried. The confirmation and the blocked mail still go to the primary address only.
+
+### Erasure ledger: a delegated account creation rolled back or undone is recorded
+
+- The erasure of an account a delegate created, rolled back in the same request (its pending
+  address refused, its relationship record or control access not written) or undone by the delegate
+  (`controlled-side/undo-creation`, on this core or on another one), now writes an erasure ledger
+  record, with the new `trigger` value `creation-undone`. Until now nothing was written for these
+  erasures: the account existed (its name was known to the delegate, a password could be set), so
+  its erasure is recorded as any other. The row holds keyed hashes only, as every ledger row.
+- The `account.deleted` audit record (under `audit.onUserDelete: keep`) of these erasures now reads
+  `record.trigger: 'creation-undone'` (`source.name` stays `system`); it read `system` before.
+- Consequence for restores: a backup taken before such an erasure no longer restores that account
+  unasked; `bin/backup.js --restore` refuses it as erased after the backup, and `--restore-erased`
+  restores it (and marks the ledger row restored), as for any other erased account.
+- An undo refused (the account was used, or its window passed) erases nothing and writes nothing.
+  A core with `accountErasure.ledger.enabled: false` writes nothing, as before. In a platform mixing
+  versions, a core of an earlier version still writes nothing for these erasures.
+
+### Custom datastores: `getStreamed` optional when `get` exists
+
+- A custom datastore implementing `events.get` but not `events.getStreamed` can now be read by `events.get` (it
+  answered `unsupported-operation` before, as `events.get` reads stores through `getStreamed`): the core calls the
+  store's `get` with the same query and options (`skip`, `limit`, `sortAscending`) and streams its events, sorted
+  by `time` in the requested direction (events of equal time keep the order `get` gave), so they merge by time
+  with the events of the other stores of the call. Implement `getStreamed` for large result sets, which `get`
+  holds in memory. Likewise a store implementing only `getStreamed` is read whole where the core needs an array
+  (for example the check of `streams.delete` for events in the deleted streams). Tests `[GSFB1]` to `[GSFB6]`, `[GSFE1]` to `[GSFE4]`.
+
+### events.get across several stores: one list sorted by time
+
+- **Behaviour change for reads over several stores.** `events.get` over several stores (for example
+  a local stream and `:_audit:` streams in one call, as `streams=[{"any":["A"]},{"any":[":_audit:action-events.get"]}]`
+  or `["A", ":_audit:action-events.get"]`, or the default query of an app access holding permissions
+  in another store) now returns one list sorted by time (`sortAscending` applies to the whole list),
+  with `skip` and `limit` applied to that list. Before, each store's events came as a separate block
+  and each store applied `skip` and `limit` on its own, so a call with `limit=20` over two stores
+  could return 40 events. On equal times the local (and account) events come first, then the other
+  stores in the order the query first names them. Reads of one store are unchanged.
+  `eventDeletions` (`includeDeletions`) still lists the local store's deletions only.
+  Tests `[XS01]` to `[XS11]`, `[XS13]` to `[XS20]`, `[ZUTR]`. What to check in a client reading several stores:
+  - `limit` is the size of the whole answer: a call that counted on up to `limit` events of EACH
+    store (the 20 latest local events and the 20 latest audit records) now gets `limit` events in
+    total, possibly all from one store. Use one call per store for that.
+  - Paging with `skip += limit` or `skip += events.length` is exact (before, a client adding
+    `events.length` skipped too far in every store and lost events). A walk over several stores
+    takes more pages for the same data; "stop when `events.length < limit`" still holds.
+  - The default query of an app access holding permissions in another store: its first page
+    (default `limit` 20) may hold fewer local events than before, the other store's events taking
+    their place by time.
+  - A read with a time range and no `limit` returns the same events as before, in one time order.
+  - The audit record of such a call: `content.recordCount` is the number of events delivered.
+  - Descending pages over `:_audit:` streams shift between calls (every call adds a record): pin
+    `toTime`, or page ascending.
+- The error for a stream query item naming streams of two stores now reads "queries must be grouped
+  by store" (it said "must me"); the error id (`invalid-request-structure`) is unchanged. Test `[I7GF]`.
+
 ### Operator command: revoke one access of an account
 
 - **`node bin/admin.js accesses revoke <username> <accessId> [--unused-since <when>] [--dry-run]`** deletes one
@@ -224,6 +290,17 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   the six `accountTransfer…Template` names are keys of `/system/admin/platform-config` as the other mail keys (see
   "Platform configuration: mail, certificates, OAuth, messaging, delegation, shared secrets, setup" in
   2.0.0-rc.103), and are listed by the `gitops` lockdown profile.
+
+### Fixes
+
+- **`bin/check-config.js`:** `config/default-config.yml` given as an argument
+  (`check-config config/default-config.yml config/override-config.yml`) was read as the base (`--config`) layer, above
+  the default paths, which brought its placeholders back (e.g. `customExtensions.defaultFolder: field content should be
+  replaced`) for a configuration that boots. It is now left out with a note (the shipped file or a byte-identical
+  copy; boot always reads it below your files), as if it had not been given. The "(set in ...)" attribution of a
+  placeholder named the layer of its block (e.g. an override setting another key of the block) instead of the layer
+  holding the value; it now names that layer as the result's notes name it (the override file, the `--config` file, the
+  environment, ...).
 
 ## 2.0.0-rc.103 - 2026-12-09
 

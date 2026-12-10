@@ -324,16 +324,17 @@ class Deletion {
   // after every other step. A write that fails fails the erasure: its record
   // in progress stays, and the auto-deletion sweep completes it (this step
   // only), so no erasure looks finished without its proof. Nothing is written
-  // for the rollback of an account whose creation failed (trigger `system`):
-  // that account never existed for anyone. The trigger is the record's: a
-  // resumed erasure recorded before triggers were kept (null) is `unknown`,
-  // never read as such a rollback.
+  // for an erasure with no decision recorded (trigger `system`, the default of
+  // eraseAccount); a delegated creation rolled back or undone has its own
+  // trigger (`creation-undone`) and is recorded. The trigger is the record's:
+  // a resumed erasure recorded before triggers were kept (null) is `unknown`,
+  // never read as `system`.
   async writeErasureLedger (context: MethodContext, _params: unknown, _result: ResultBag, next: Next) {
     const record = context.erasure;
     const trigger = this.#triggerOf(context);
     if (trigger === 'system' || context.erasureLost === true) {
       this.logger.info(`erasure ledger: nothing recorded for account ${context.user.id} (` +
-        (trigger === 'system' ? 'rollback of an account creation' : 'the erasure is no longer this one') + ')');
+        (trigger === 'system' ? 'an erasure with no decision recorded, trigger system' : 'the erasure is no longer this one') + ')');
       return next();
     }
     if (!erasureLedgerConfig(this.config).enabled) return next();

@@ -17,7 +17,7 @@ import { getActivity } from 'business/src/accesses/accountActivity.ts';
 import type { ActivityAccessesRepo } from 'business/src/accesses/accountActivity.ts';
 import { createAutoDeletionSweep } from 'business/src/autoDeletion/sweep.ts';
 import type { SweepDeps, AutoDeletionSweep, Notice, SweepAccount, ErasureRecord } from 'business/src/autoDeletion/sweep.ts';
-import { getState, loadAccountFacts, confirmationSubstitutions, sendAutoDeletionMail, sendTransferMail, transferVars } from './autoDeletion.ts';
+import { getState, loadAccountFacts, confirmationSubstitutions, sendAutoDeletionMail, sendReminderCopies, sendTransferMail, transferVars } from './autoDeletion.ts';
 import { getTransferDelegation } from './transferDelegation.ts';
 import type { AccountFacts } from './autoDeletion.ts';
 import { autoDeletionConfig } from './autoDeletionPolicy.ts';
@@ -63,10 +63,23 @@ function reminderSubstitutions (config: ConfigLike, user: SweepAccount, notice: 
   };
 }
 
-/** A reminder or blocked mail: a transfer's beneficiary and fallback read first (the name is decrypted). */
+/**
+ * A reminder or blocked mail: a transfer's beneficiary and fallback read first
+ * (the name is decrypted). A reminder is also copied to the account's other
+ * proved addresses (a transfer's beneficiary excepted), only when the
+ * primary's went out: a reminder retried after a failed send is not copied
+ * twice (one repeated after a crash or a concurrent change is, primary
+ * included).
+ */
 async function sendScheduleMail (config: ConfigLike, kind: 'reminder' | 'blocked', account: SweepAccount, facts: AccountFacts, notice: Notice) {
   const transfer = await transferVars(config, account, notice.policy.action === 'transfer' ? notice.setting ?? null : null);
-  return await sendAutoDeletionMail(config, kind, account, facts, (lang) => reminderSubstitutions(config, account, notice, lang, transfer));
+  const substitutionsFor = (lang: string) => reminderSubstitutions(config, account, notice, lang, transfer);
+  const outcome = await sendAutoDeletionMail(config, kind, account, facts, substitutionsFor);
+  if (kind === 'reminder' && outcome === 'sent') {
+    const beneficiary = notice.policy.action === 'transfer' ? notice.setting?.transfer?.email : null;
+    await sendReminderCopies(config, account, facts, substitutionsFor, [beneficiary]);
+  }
+  return outcome;
 }
 
 /**

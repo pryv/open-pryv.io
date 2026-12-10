@@ -424,10 +424,19 @@ type LimitsConfig = Parameters<typeof delegationLimits>[0];
 type InvitationTokens = { releaseInvitationToken: (token: string, username: string) => Promise<unknown> };
 
 /**
+ * The trigger of the erasure of an account a delegate created, rolled back
+ * in the same request or undone by the delegate: the erasure ledger records
+ * it, as any other erasure (the account existed, its name was known).
+ */
+const CREATION_UNDONE_TRIGGER = 'creation-undone';
+
+/**
  * Erase a freshly-created account as auth.delete does (platform rows,
  * user-core routing, data, accesses incl. its control access, sessions,
  * files, user directory), with no relationship teardown and the trigger
- * `system` of a creation rolled back. `confirm`: see `Deletion.eraseAccount`.
+ * `creation-undone` (kept in its record, so an erasure completed by the
+ * auto-deletion sweep is recorded under the same word). `confirm`: see
+ * `Deletion.eraseAccount`.
  * Answers false when `confirm` refused (nothing erased), throws when the
  * erasure fails. The invitation token the creation consumed is given back
  * once the erasure is recorded as in progress (from then on it is completed,
@@ -448,7 +457,7 @@ async function eraseCreatedAccountOf (config: LimitsConfig, platform: Invitation
     if (token != null) await platform.releaseInvitationToken(token, username);
     return true;
   };
-  return await deletion.eraseAccount({ id: userId, username }, { teardown: false, confirm });
+  return await deletion.eraseAccount({ id: userId, username }, { teardown: false, trigger: CREATION_UNDONE_TRIGGER, confirm });
 }
 
 /** Ids of a read of a stream that does not exist (the account never had one). */

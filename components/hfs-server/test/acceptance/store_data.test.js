@@ -16,7 +16,7 @@ const awaiting = require('awaiting');
 const timestamp = require('unix-timestamp');
 
 const { spawnContext, produceStorageConnection, produceSeriesConnection, getTimeDelta } = require('./test-helpers');
-const { databaseFixture } = require('test-helpers');
+const { databaseFixture, pollUntil } = require('test-helpers');
 const apiServerContext = require('api-server/test/test-helpers').context;
 const { getLogger } = require('@pryv/boiler');
 const logger = getLogger('store_data.test');
@@ -49,8 +49,8 @@ describe('[SDHF] Storing data in a HF series', function () {
       logger.debug('spawning');
       server = await spawnContext.spawn();
     });
-    after(() => {
-      server.stop();
+    after(async () => {
+      await server.stop();
     });
     after(async function () {
       await pryv.clean();
@@ -364,8 +364,15 @@ describe('[SDHF] Storing data in a HF series', function () {
         .delete('/' + result.user.username + '/events/' + result.event.id)
         .set('authorization', accessToken);
       assert.strictEqual(delete2.status, 200);
-      await awaiting.delay(100);
-      const rows2 = await seriesConn.query(query, opts);
+      // The API server answers once the event is deleted; the series points are
+      // dropped afterwards by the HF worker, on the deletion notice it receives
+      // through the message broker (another process). Wait for that drop rather
+      // than a fixed delay, which a slow runner can outlast.
+      const rows2 = await pollUntil(
+        () => seriesConn.query(query, opts),
+        (rows) => rows.length === 0,
+        { timeoutMs: 10_000, intervalMs: 100 }
+      );
       assert.strictEqual(rows2.length, 0);
     });
   });
@@ -392,8 +399,8 @@ describe('[SDHF] Storing data in a HF series', function () {
       });
     });
     after(async () => {
-      hfServer.stop();
-      apiServer.stop();
+      await hfServer.stop();
+      await apiServer.stop();
       await pryv.clean();
     });
     it('[SD4D] deleting the event drops its points stored under the former name', async function () {
@@ -471,8 +478,8 @@ describe('[SDHF] Storing data in a HF series', function () {
       });
     });
     after(async () => {
-      hfServer.stop();
-      apiServer.stop();
+      await hfServer.stop();
+      await apiServer.stop();
       await pryv.clean();
     });
 
@@ -586,8 +593,8 @@ describe('[SDHF] Storing data in a HF series', function () {
           logger.debug('spawning');
           server = await spawnContext.spawn();
         });
-        after(() => {
-          server.stop();
+        after(async () => {
+          await server.stop();
         });
         // Bypass authentication check: Succeed always
         beforeEach(function () {
@@ -727,7 +734,7 @@ describe('[SDHF] Storing data in a HF series', function () {
           });
           afterEach(async () => {
             // Since we modified the test server, spawn a new one that is clean.
-            server.stop();
+            await server.stop();
             server = await spawnContext.spawn();
           });
           it('[GU3L] should schedule a metadata update on every store', async () => {
@@ -753,8 +760,8 @@ describe('[SDHF] Storing data in a HF series', function () {
           logger.debug('spawning');
           server = await spawnContext.spawn();
         });
-        after(() => {
-          server.stop();
+        after(async () => {
+          await server.stop();
         });
         // Bypass authentication check: Fail always
         beforeEach(async function () {
@@ -778,8 +785,8 @@ describe('[SDHF] Storing data in a HF series', function () {
         logger.debug('spawning');
         server = await spawnContext.spawn();
       });
-      after(() => {
-        server.stop();
+      after(async () => {
+        await server.stop();
       });
       after(async function () {
         await pryv.clean();
@@ -925,8 +932,8 @@ describe('[SDHF] Storing data in a HF series', function () {
         logger.debug('spawning');
         server = await spawnContext.spawn();
       });
-      after(() => {
-        server.stop();
+      after(async () => {
+        await server.stop();
       });
       after(async function () {
         await pryv.clean();
@@ -1074,8 +1081,8 @@ describe('[SDHF] Storing data in a HF series', function () {
         logger.debug('spawning');
         server = await spawnContext.spawn();
       });
-      after(() => {
-        server.stop();
+      after(async () => {
+        await server.stop();
       });
       after(async function () {
         await pryv.clean();
@@ -1141,8 +1148,8 @@ describe('[SDHF] Storing data in a HF series', function () {
       before(async () => {
         server = await spawnContext.spawn();
       });
-      after(() => {
-        server.stop();
+      after(async () => {
+        await server.stop();
       });
       after(async function () {
         await pryv.clean();

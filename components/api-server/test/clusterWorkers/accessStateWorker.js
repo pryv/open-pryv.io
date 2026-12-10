@@ -21,6 +21,7 @@ const require = createRequire(import.meta.url);
  *   get                  → accessState.get
  *   update               → accessState.update
  *   remove               → accessState.remove
+ *   clear                → accessState.clear
  *   __shutdown           → exit cleanly
  */
 

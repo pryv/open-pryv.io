@@ -28,6 +28,11 @@
 //   check-config <config-file> <override-file>
 //     Both files in boot order: the second one wins, as config/override-config.yml
 //     wins over the --config file; bootstrap-config.yml next to it is read too.
+//   Do not pass config/default-config.yml: it is always read, as boot reads it,
+//   below the default paths (config/plugins/paths-config.js) and your files.
+//   Given anyway (the shipped file itself, or a byte-identical copy), it is
+//   left out with a note, as if it had not been given, instead of being read
+//   as the --config file (which would bring its 'REPLACE ME' paths back).
 //
 //   docker run --rm -v /host/override-config.yml:/app/config/override-config.yml:ro \
 //     pryvio/open-pryv.io check-config /app/config/override-config.yml
@@ -59,12 +64,32 @@ if (args.length < 1 || args.length > 2) {
   console.error('Usage: check-config <config-path>  |  check-config <config-file> <override-file>');
   process.exit(1);
 }
-const absPaths = args.map((p) => path.resolve(p));
-for (const p of absPaths) {
+const givenPaths = args.map((p) => path.resolve(p));
+for (const p of givenPaths) {
   if (!fs.existsSync(p)) {
     console.error(`check-config: file not found: ${p}`);
     process.exit(1);
   }
+}
+// The shipped config/default-config.yml given as an argument: the same file
+// (same real path, whatever the working directory or symlinks) or a
+// byte-identical copy of it. A file that differs is the operator's own and
+// stays checked as given.
+const SHIPPED_DEFAULTS_PATH = path.resolve(__dirname, '..', 'config', 'default-config.yml');
+function isShippedDefaults (p) {
+  try {
+    if (fs.realpathSync(p) === fs.realpathSync(SHIPPED_DEFAULTS_PATH)) return true;
+    return fs.readFileSync(p).equals(fs.readFileSync(SHIPPED_DEFAULTS_PATH));
+  } catch (e) {
+    return false;
+  }
+}
+const givenDefaults = givenPaths.filter(isShippedDefaults);
+const absPaths = givenPaths.filter((p) => !givenDefaults.includes(p));
+if (absPaths.length === 0) {
+  console.error(`check-config: ${givenDefaults[0]} is the shipped config/default-config.yml, which boot always reads ` +
+    'below your files: pass your own file(s) instead, e.g. check-config config/override-config.yml');
+  process.exit(1);
 }
 
 function loadYaml (filePath) {
@@ -182,6 +207,11 @@ const notes = [
   'Files read, lowest precedence first: ' + ['config/default-config.yml', basePath, bootstrapConfig != null ? bootstrapPath : null, overridePath]
     .filter((p) => p != null).join(', ') + '.'
 ];
+for (const p of givenDefaults) {
+  notes.push(`Not checked as a --config file: ${p} is the shipped config/default-config.yml, already read as the lowest layer. ` +
+    'Boot reads default-config.yml below the default paths (config/plugins/paths-config.js) and your files, never as a base ' +
+    'layer: it is left out, as if it had not been given (do not pass it).');
+}
 if (mode === 'override') {
   notes.push(basePath != null
     ? `Base layer: NODE_ENV=${nodeEnv}, so boot without --config adds ${baseLayerName} under this file (and default-config.yml under both).`
@@ -313,6 +343,27 @@ function checkStateKey (key, featureOn, featureHint) {
 // The layers highest first, named like boot's scopes.
 const layers = [['override-file', overrideConfig], ['bootstrap-file', bootstrapConfig], ['env', envConfig],
   ['base', baseConfig], ['default-file', defaultConfig]];
+// Every layer boot reads, highest first: the default paths sit between the
+// base layer and default-config.yml.
+const bootLayers = [...layers.slice(0, -1), ['default-paths', pathsDefaults], layers[layers.length - 1]];
+// Each layer named as the notes printed with the result name it.
+const layerLabels = {
+  'override-file': `the override file ${overridePath}`,
+  'bootstrap-file': `the bootstrap layer ${bootstrapPath}`,
+  env: 'the environment',
+  base: `the ${mode === 'config' ? '--config file' : 'base layer'} ${basePath}`,
+  'default-paths': 'the default paths (config/plugins/paths-config.js)',
+  'default-file': 'config/default-config.yml'
+};
+// The layer boot takes a value from: the highest one holding it.
+function layerOf (keyPath) {
+  for (const [scope, layer] of bootLayers) {
+    if (layer == null) continue;
+    const value = keyPath.reduce((obj, key) => (obj == null ? obj : obj[key]), layer);
+    if (value !== undefined) return scope;
+  }
+  return null;
+}
 
 // services.email.enabled and services.email.send<Kind>: booleans, and the
 // former object form of `enabled` refused in every layer (the same check as
@@ -994,7 +1045,7 @@ try {
 const bootReader = {
   get: (key) => key == null ? config : configReader.get(key),
   getScopeAndValue: (key) => {
-    for (const [scope, layer] of [...layers.slice(0, -1), ['default-paths', pathsDefaults], layers[layers.length - 1]]) {
+    for (const [scope, layer] of bootLayers) {
       if (layer == null) continue;
       const value = get(key.split(':').join('.'), layer);
       if (value !== undefined) return { value, scope };
@@ -1033,7 +1084,11 @@ const bootReader = {
   for (const p of found) {
     const dotted = p.path.join('.');
     if (named(dotted)) continue;
-    const from = p.payload?.scope != null ? ` (set in the ${p.payload.scope} layer)` : '';
+    // Named from the value's own key: the boot's scan reports the layer of
+    // the block holding it, which an override setting another key of that
+    // block would claim.
+    const scope = layerOf(p.path);
+    const from = scope != null ? ` (set in ${layerLabels[scope]})` : '';
     problems.push(`${dotted}: ${p.message}${from}`);
   }
 }

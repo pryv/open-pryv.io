@@ -1282,5 +1282,50 @@ describe('[ADSW] account auto-deletion sweep', function () {
         assert.ok(await exists(u), 'no notice, no erasure');
       });
     });
+
+    it('[ACRM6] a reminder is copied once to the other proved addresses only, and not while the primary\'s does not go out', async function () {
+      const container = require('business/src/emails/container.ts');
+      const addAddress = async (u, value, status, verificationMethod) => {
+        await container.ensureContainerStream(u.id);
+        await container.createEmailEvent(u.id, { value, primary: false, status, verifiedAt: verificationMethod != null ? T0 : null, verificationMethod });
+      };
+      await withInjectedConfig(MAIL_ON, async () => {
+        const u = await freshUser();
+        const other = await freshUser();
+        const primary = u.username + '@acsw.example.com';
+        const proved = u.username + '.second@acsw.example.com';
+        await addAddress(u, proved, 'verified', 'email-link');
+        await addAddress(u, u.username + '.pending@acsw.example.com', 'pending', null);
+        const byOperator = u.username + '.operator@acsw.example.com';
+        await addAddress(u, byOperator, 'verified', 'operator');
+        await addAddress(u, u.username + '.asserted@acsw.example.com', 'verified', 'legacy');
+        await addAddress(u, u.username + '.no-method@acsw.example.com', 'verified', null);
+        await addAddress(u, primary.toUpperCase(), 'verified', 'email-code');
+        await addAddress(u, other.username + '@acsw.example.com', 'verified', 'email-link');
+        await state.setSetting(u.id, inactivity(100), 'test');
+        const s = await realMailSweep([u]);
+        await s.run(T0);
+        let attempts = 0;
+        nock(MANDRILL).post(MANDRILL_PATH).times(5).reply(500, () => { attempts++; return {}; });
+        await s.run(T0 + 40 * DAY);
+        assert.equal(attempts, 1, 'the primary\'s reminder failed: no copy');
+        nock.cleanAll();
+        const captured = capture();
+        await s.run(T0 + 40.25 * DAY);
+        await s.run(T0 + 40.5 * DAY);
+        const to = captured.map((m) => m.message.to[0].email);
+        assert.equal(to[0], primary, 'the primary first');
+        assert.deepEqual(to.slice(1).sort(), [proved, byOperator].sort());
+        for (const copy of captured.slice(1)) {
+          assert.equal(copy.template_name, 'account-deletion-reminder');
+          assert.deepEqual(varsOf(copy), varsOf(captured[0]), 'the same reminder');
+        }
+        assert.deepEqual((await state.getBookkeeping(u.id)).reminders.sent.map((x) => x.leadDays), [60]);
+        // A transfer's beneficiary (any case) is never copied (the held check comes at the send).
+        const { reminderCopyAddresses } = require('api-server/src/methods/helpers/autoDeletion.ts');
+        const listed = await reminderCopyAddresses(u.id, primary, [proved.toUpperCase(), null]);
+        assert.deepEqual(listed.sort(), [byOperator, other.username + '@acsw.example.com'].sort());
+      });
+    });
   });
 });

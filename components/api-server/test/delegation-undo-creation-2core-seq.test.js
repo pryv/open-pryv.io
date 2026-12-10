@@ -212,6 +212,10 @@ describe('[DUCX] undo of an account created on another core', function () {
     assert.ok(await usersRepository.getUserIdForUsername(username) == null, 'the account is gone');
     assert.strictEqual(await platform.getUserCore(username), null, 'its platform row too');
     assert.deepStrictEqual(await notifyAccessesOf(parent), [], 'no notify access left');
+    // Written by the account's core (core B, played by this process).
+    const ledger = require('business/src/erasureLedger/index.ts');
+    const rows = await ledger.lookupErasureRecords(platform, ledger.ledgerKey(config), { username });
+    assert.deepStrictEqual(rows.map((r) => r.trigger), ['creation-undone'], 'the erasure ledger records the undo');
   }
 
   it('[DUCX2] core B refuses (403): no retry, the account and the notify access kept, 502 "could not record it", the creation counted', async function () {

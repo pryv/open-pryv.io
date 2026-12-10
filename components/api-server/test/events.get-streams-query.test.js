@@ -80,27 +80,38 @@ ALL_AUTHORIZED_STREAMS.forEach((streamId) => {
   }
 });
 
+// The streams of each store, as the expansion callback sees them (ids without
+// their store prefix).
+const STREAMS_BY_STORE = {
+  local: STREAMS,
+  _audit: { test: {} }
+};
+
 /**
  * Mimics treeUtils.expandIds()
  * Different because we store STREAMS in a different format here
+ * @param storeId  the store the stream belongs to
  * @param excludedIds  children of excludedIds should be excludded too
  */
 function customExpand (streamId, storeId = 'local', excludedIds = []) {
+  const streams = STREAMS_BY_STORE[storeId];
+  if (streams == null) return [];
   const res = [];
   if (streamId === '*') {
-    for (const sId of ALL_ACCESSIBLE_ROOT_STREAMS_LOCAL) {
+    const rootIds = storeId === 'local' ? ALL_ACCESSIBLE_ROOT_STREAMS_LOCAL : Object.keys(streams);
+    for (const sId of rootIds) {
       if (!excludedIds.includes(sId)) {
-        const expanded = customExpand(sId, streamId, excludedIds);
+        const expanded = customExpand(sId, storeId, excludedIds);
         res.push(...expanded);
       }
     }
     return res;
   }
-  if (!STREAMS[streamId]) return [];
+  if (!streams[streamId]) return [];
   res.push(streamId);
-  if (STREAMS[streamId].childrens && (!excludedIds.includes(streamId))) { // eventually exclude childrens
-    STREAMS[streamId].childrens.forEach((childId) => {
-      const expanded = customExpand(childId, streamId, excludedIds);
+  if (streams[streamId].childrens && (!excludedIds.includes(streamId))) { // eventually exclude childrens
+    streams[streamId].childrens.forEach((childId) => {
+      const expanded = customExpand(childId, storeId, excludedIds);
       res.push(...expanded);
     });
   }
@@ -217,16 +228,16 @@ describe('[EGSQ] events.get streams query', function () {
             await validateQuery([{ any: ['A', ':_audit:test'] }]);
             assert(false);
           } catch (e) {
-            assert.ok(e.message.includes('queries must me grouped by store'));
+            assert.ok(e.message.includes('queries must be grouped by store'));
           }
         });
 
-        // SYMPTOM: cross-store query expansion not implemented.
-        // The sibling [I7GF] asserts mixed-store queries throw; this
-        // asserts the inverse (per-item dispatch) which the
-        // implementation lacks.
-        it.skip('[ZUTR] should expand queries from different store', async function () {
-          await validateQuery([{ any: ['A'] }, { any: [':_audit:test'] }]);
+        it('[ZUTR] should expand query items of different stores, each in its own store', async function () {
+          const res = await validateQuery([{ any: ['A'] }, { any: [':_audit:test'] }]);
+          assert.deepStrictEqual(res, [
+            { any: ['A', 'B', 'C'], storeId: 'local' },
+            { any: ['test'], storeId: '_audit' }
+          ]);
         });
       });
     });

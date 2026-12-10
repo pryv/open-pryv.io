@@ -961,7 +961,9 @@ account:
       # Earliest fixed date a user may set, in days from now.
       minLeadDays: 14
     reminders:
-      # Reminder mails, days before the deletion, strictly decreasing.
+      # Reminder mails, days before the deletion, strictly decreasing. Sent
+      # to the primary address, and copied to the account's other proved
+      # addresses (a mailed link or code, or the operator).
       leadDays: [60, 30, 7, 1]
       # No account is deleted less than this many days after its first
       # reminder was sent: the deletion waits.
@@ -989,8 +991,8 @@ accountErasure:
   # account is gone, in the platform database (replicated to every core). It
   # names the account only by keyed hashes of its user id and username, with
   # when it was erased, what decided it (holder, admin, date, inactivity,
-  # transfer-fallback, unfinished-registration, ledger-replay) and on which
-  # core. Read it with GET /system/admin/erasures and
+  # transfer-fallback, unfinished-registration, creation-undone,
+  # ledger-replay) and on which core. Read it with GET /system/admin/erasures and
   # POST /system/admin/erasures/lookup (admin key), or bin/erasures.js. A
   # restore (bin/backup.js --restore) does not bring back an account erased
   # after its backup unless --restore-erased; bin/erasures.js --replay erases

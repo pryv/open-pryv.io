@@ -8,7 +8,7 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
-// Entry point used by test-helpers/spawner.ts child_process.fork().
+// Entry point forked by test-helpers' TestServerContext (its default child).
 
 const Server = require('../../src/server.ts').default;
 const { getApplication } = require('api-server/src/application.ts');
@@ -30,14 +30,11 @@ class ApplicationLauncher {
     try {
       logger.debug('launch with settings', injectSettings);
       const config = await getConfig();
-      // directly inject settings in nconf // to be updated to
-      // TestServerContext.spawn copies the parent's effective storage
-      // engine choice into `injectSettings.storages.{base,series,audit,
-      // file}.engine` so the child inherits it without needing to read
-      // STORAGE_ENGINE env at boot — env override would WIN over
-      // injectTestConfig (memory > test scope) and force every spawned
-      // child onto SQLite even when the parent (e.g. webhooks tests)
-      // uses the PG default.
+      // The settings go in the config's 'test' scope. TestServerContext.spawn
+      // sends the child's HTTP ports, `testNotifications`, the caller's
+      // custom settings and, under STORAGE_ENGINE=sqlite, the parent's
+      // resolved `storages.{base,series,file}.engine`, so the child runs on
+      // the same engines as the parent.
       config.injectTestConfig(injectSettings);
       const app = (this.app = getApplication());
       await app.initiate();
@@ -46,7 +43,7 @@ class ApplicationLauncher {
     } catch (e) {
       // this is necessary for debug process as Error is not forwarded correctly
       logger.error('Error during child_process.launch()', e);
-      throw e; // foward error
+      throw e;
     }
   }
 }
