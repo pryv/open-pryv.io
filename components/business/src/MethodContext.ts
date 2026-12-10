@@ -283,6 +283,11 @@ class MethodContext {
       this.checkAudienceBinding();
       // Check if the session is valid.
       await this.checkSessionValid(storage);
+      // An account suspended before its erasure: locked for every access,
+      // on every transport. Once the credential is known valid (an unknown
+      // or expired token keeps its own answer), before the custom step and
+      // the session touch (a refused call neither runs nor extends them).
+      await this.checkAccountNotSuspended();
       // Perform the custom auth step.
       const customAuthStep = this.customAuthStepFn;
       if (customAuthStep != null) { await this.performCustomAuthStep(customAuthStep); }
@@ -645,6 +650,22 @@ class MethodContext {
     throw errors.invalidAccessToken(status === 'suspended'
       ? 'The application access is suspended.'
       : 'The application access is under review.', 403);
+  }
+
+  /**
+   * Refuse (`account-suspended`, 403) any call of an account suspended before
+   * its erasure (`autoDeletion/suspensionGate.ts`), except the few methods its
+   * holder needs to reactivate it, on their own HTTP route. The erasure date
+   * is given to the account's personal accesses only. A failed read of the
+   * state fails the call.
+   */
+  async checkAccountNotSuspended () {
+    const userId = this.user?.id;
+    if (userId == null) return;
+    const { suspensionOf, mayCallWhileSuspended } = require('./autoDeletion/suspensionGate.ts');
+    const suspension = await suspensionOf(userId);
+    if (suspension == null || mayCallWhileSuspended(this)) return;
+    throw errors.accountSuspended(this.access?.type === ACCESS_TYPE_PERSONAL ? suspension.eraseAt : undefined);
   }
 
   /**

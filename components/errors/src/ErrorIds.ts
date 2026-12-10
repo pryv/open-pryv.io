@@ -148,6 +148,12 @@ const ErrorIds = {
    */
   AutoDeletionTransferInvalid: 'auto-deletion-transfer-invalid',
   /**
+   * Account auto-deletion: the account is suspended before its erasure; its
+   * holder can sign in and reactivate it (`account.reactivate`). `data.eraseAt`
+   * (personal accesses only): when it is erased unless reactivated.
+   */
+  AccountSuspended: 'account-suspended',
+  /**
    * Used for removed API methods
    */
   Gone: 'removed-method',
