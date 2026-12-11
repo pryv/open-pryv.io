@@ -1,7 +1,9 @@
 [
+  "access.checkApiEndpoint",
   "access.maxLiveRequestsPerIp",
   "access.openedOnlyByAuthPage",
   "access.requesterDisplay",
+  "access.requireDecideProof",
   "access.requirePollChallenge",
   "access.unopenedRequestTtl",
   "accessTracking.isActive",
