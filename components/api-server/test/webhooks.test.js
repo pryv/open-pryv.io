@@ -992,6 +992,50 @@ describe('[WH01] webhooks', () => {
       assert.strictEqual(after.body.webhook.state, 'active');
     });
 
+    it('[SNWA9] a scope stored resolved by an earlier version to its `all` part alone is resolved anew when the webhooks service starts: it no longer fires for a stream the access cannot read', async () => {
+      const allOnlyQuery = { streams: [{ any: ['snwn-a'], all: ['snwn-c'], not: ['snwn-a'] }] };
+      const { hookId } = await appWithWebhook({ f: { kind: 'events', query: allOnlyQuery }, a: scopesAB.a });
+      const storage = await require('storage').getStorageLayer();
+      const repo = new (require('business').webhooks.Repository)(storage.webhooks, storage.events, storage.accesses);
+      const userId = await (await require('business/src/users/index.ts').getUsersRepository()).getUserIdForUsername(username);
+      const user = { id: userId, username };
+      const notificationEngine = require('business/src/notifications/NotificationEngine.ts').default;
+      const onC = { kind: 'events', event: { streamIds: ['snwn-c'], type: 'note/txt' } };
+      const onA = { kind: 'events', event: { streamIds: ['snwn-a'], type: 'note/txt' } };
+      // The scope keys the running webhook is sent for each change.
+      async function firedKeys (signals) {
+        const hook = await repo.getById(user, hookId);
+        const keys = [];
+        hook.send = (key) => keys.push(key);
+        hook.startListenting(username);
+        try {
+          for (const signal of signals) notificationEngine.onSignal(username, signal);
+        } finally {
+          hook.stop();
+        }
+        return keys;
+      }
+      const { scopes: prepared, accessId } = await repo.getById(user, hookId);
+      assert.deepStrictEqual(await firedKeys([onC]), [], 'as prepared by this version');
+      // As an earlier version stored it: the `all` part alone.
+      await repo.updateOne(user, { scopes: { ...prepared, f: { ...prepared.f, prepared: { streams: [[{ any: ['snwn-c'] }, { not: ['snwn-a'] }]] } } } }, hookId);
+      assert.deepStrictEqual(await firedKeys([onC]), ['f'], 'the earlier form fires for snwn-c');
+
+      const { reprepareStoredWebhookScopes } = require('../src/methods/helpers/webhookScopes.ts');
+      const logged = [];
+      const changed = await reprepareStoredWebhookScopes(repo, storage, { info () {}, warn: (m) => logged.push(m), error: (m) => logged.push('error: ' + m) });
+      assert.ok(changed >= 1, 'changed: ' + changed);
+      assert.deepStrictEqual(logged.filter((m) => m.includes(hookId)), ['webhook ' + hookId + ' (access ' + accessId + '): scope(s) ["f"] resolved anew at start']);
+      const after = await repo.getById(user, hookId);
+      assert.deepStrictEqual(after.scopes, prepared, 'resolved as this version does, the written query kept');
+      assert.strictEqual(after.state, 'active');
+      assert.deepStrictEqual(await firedKeys([onC, onA]), ['a'], 'no longer fires for snwn-c; the other scope still fires');
+      // A second start changes nothing.
+      const logged2 = [];
+      await reprepareStoredWebhookScopes(repo, storage, { info () {}, warn: (m) => logged2.push(m), error: (m) => logged2.push('error: ' + m) });
+      assert.deepStrictEqual(logged2.filter((m) => m.includes(hookId)), []);
+    });
+
     it('[SNWA5] scopes set by the personal token are bound to the webhook\'s access', async () => {
       const { hookId } = await appWithWebhook({ a: scopesAB.a });
       const res = await coreRequest.put(`/${username}/webhooks/${hookId}`).set('Authorization', personalToken)
@@ -1004,6 +1048,108 @@ describe('[WH01] webhooks', () => {
       // stored: the map was replaced, not merged into the previous one (checked below)
       const stored = await coreRequest.get(`/${username}/webhooks/${hookId}`).set('Authorization', personalToken);
       assert.deepStrictEqual(stored.body.webhook.scopes, { b: scopesAB.b });
+    });
+  });
+
+  describe('[WHRS] scopes whose `any` part resolves to no stream; stored forms resolved anew at start', () => {
+    const MATCHES_NOTHING = { streams: [[{ any: [] }]] };
+    let username, personalToken, appToken, user, repo, storageLayer;
+    const scopes = {
+      // `any` named in `not`: nothing left but the `all` stream the access cannot read
+      leakNot: { kind: 'events', query: { streams: [{ any: ['whrs-u'], all: ['whrs-s'], not: ['whrs-u'] }] } },
+      // `any` trashed (default state)
+      leakTrashed: { kind: 'events', query: { streams: [{ any: ['whrs-t'], all: ['whrs-s'] }] } },
+      ok: { kind: 'events', query: { streams: ['whrs-u'] } }
+    };
+    before(async () => {
+      await fixtures.clean();
+      username = cuid();
+      personalToken = cuid();
+      await fixtures.user(username, {}, async (u) => {
+        u.stream({ id: 'whrs-u', name: 'U' });
+        u.stream({ id: 'whrs-t', name: 'T' });
+        u.stream({ id: 'whrs-s', name: 'S' });
+        u.access({ type: 'personal', token: personalToken });
+        u.session(personalToken);
+      });
+      const created = await coreRequest.post(`/${username}/accesses`).set('Authorization', personalToken)
+        .send({ name: 'whrs-app', type: 'app', permissions: [{ streamId: 'whrs-u', level: 'read' }, { streamId: 'whrs-t', level: 'read' }] });
+      assert.strictEqual(created.status, 201, JSON.stringify(created.body));
+      appToken = created.body.access.token;
+      const trash = await coreRequest.delete(`/${username}/streams/whrs-t`).set('Authorization', personalToken);
+      assert.strictEqual(trash.status, 200, JSON.stringify(trash.body));
+      storageLayer = await require('storage').getStorageLayer();
+      repo = new (require('business').webhooks.Repository)(storageLayer.webhooks, storageLayer.events, storageLayer.accesses);
+      user = { id: await (await require('business/src/users/index.ts').getUsersRepository()).getUserIdForUsername(username), username };
+    });
+    after(async () => { await fixtures.clean(); });
+
+    // The stored webhook, listening as the webhooks service runs it; the scope
+    // keys it would send are recorded instead of called.
+    async function listen (hookId) {
+      const running = await repo.getById(user, hookId);
+      const keys = [];
+      running.send = async (key) => { keys.push(key); };
+      running.startListenting(username);
+      return { keys, stop: () => running.stop() };
+    }
+
+    async function post (streamIds) {
+      const res = await coreRequest.post(`/${username}/events`).set('Authorization', personalToken)
+        .send({ streamIds, type: 'note/txt', content: 'whrs' });
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+    }
+
+    async function waitFor (keys, key) {
+      const until = Date.now() + 10_000;
+      while (!keys.includes(key) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.ok(keys.includes(key), key + ' not delivered: ' + JSON.stringify(keys));
+    }
+
+    it('[WHRS1] such a scope is stored matching nothing at creation: no event of the stream the access cannot read', async () => {
+      const res = await coreRequest.post(`/${username}/webhooks`).set('Authorization', appToken)
+        .send({ url: 'https://whrs.example/hook-' + cuid(), scopes });
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      const hookId = res.body.webhook.id;
+      const stored = await repo.getById(user, hookId);
+      assert.deepStrictEqual(stored.scopes.leakNot.prepared, MATCHES_NOTHING);
+      assert.deepStrictEqual(stored.scopes.leakTrashed.prepared, MATCHES_NOTHING);
+      const running = await listen(hookId);
+      try {
+        await post(['whrs-s']);
+        await post(['whrs-u']);
+        await waitFor(running.keys, 'ok');
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      } finally {
+        running.stop();
+      }
+      assert.deepStrictEqual(running.keys, ['ok']);
+    });
+
+    it('[WHRS3] the api-server (bin/server) resolves the stored scopes again when it starts', async function () {
+      this.timeout(90_000);
+      const { DynamicInstanceManager } = require('test-helpers');
+      const { fileURLToPath } = require('node:url');
+      const res = await coreRequest.post(`/${username}/webhooks`).set('Authorization', appToken)
+        .send({ url: 'https://whrs.example/hook-' + cuid(), scopes: { leakNot: scopes.leakNot } });
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      const hookId = res.body.webhook.id;
+      const hook = await repo.getById(user, hookId);
+      await hook.update({ scopes: { leakNot: { ...hook.scopes.leakNot, prepared: { streams: [[{ any: ['whrs-s'] }]] } } } });
+      const manager = new DynamicInstanceManager({ serverFilePath: fileURLToPath(new URL('../bin/server', import.meta.url)) });
+      let prepared;
+      try {
+        await manager.ensureStartedAsync(structuredClone(helpers.dependencies.settings));
+        const until = Date.now() + 30_000;
+        do {
+          prepared = (await repo.getById(user, hookId)).scopes.leakNot.prepared;
+          if (JSON.stringify(prepared) === JSON.stringify(MATCHES_NOTHING)) break;
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        } while (Date.now() < until);
+      } finally {
+        await manager.stopAsync();
+      }
+      assert.deepStrictEqual(prepared, MATCHES_NOTHING);
     });
   });
 

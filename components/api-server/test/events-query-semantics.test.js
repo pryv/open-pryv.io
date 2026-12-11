@@ -154,7 +154,32 @@ describe('[QSEM] events.get query semantics', function () {
       const state = await get({ ...streamsQuery(trashedCase), state: 'all' }, appU);
       assert.strictEqual(state.status, 200, JSON.stringify(state.body));
       assert.deepStrictEqual(state.body.events, [], 'the trashed stream holds no event of qany-s');
-      assert.ok(secretId != null);
+    });
+
+    it('[QANY5] in a list of queries, one whose `any` resolves to nothing is dropped and the others keep their own `any`', async function () {
+      for (const group of [notCase[0], trashedCase[0]]) {
+        const streams = [{ any: ['qany-u'] }, group];
+        const res = await get(streamsQuery(streams), appU);
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        const got = res.body.events.map((e) => e.id);
+        assert.deepStrictEqual(got, [bothId], JSON.stringify(group));
+        assert.ok(!got.includes(secretId), 'never the event of qany-s alone');
+      }
+      const { MethodContext } = require('business');
+      const storageLayer = await require('storage').getStorageLayer();
+      const { prepareScopeQuery } = require('../src/methods/helpers/scopeQueryUtils.ts');
+      const { eventMatchesQuery } = require('utils/src/eventMatchQuery.ts');
+      const { coversStream } = require('business/src/notifications/NotificationEngine.ts');
+      const context = new MethodContext({ name: 'test', ip: '127.0.0.1' }, username, appU, null, {}, {}, null);
+      await context.init();
+      await context.retrieveExpandedAccess(storageLayer);
+      for (const group of [notCase[0], trashedCase[0]]) {
+        const prepared = await prepareScopeQuery(context, { streams: [{ any: ['qany-u'] }, group] });
+        assert.strictEqual(eventMatchesQuery({ streamIds: ['qany-s'], type: 'note/txt' }, prepared), false, 'per event');
+        assert.strictEqual(eventMatchesQuery({ streamIds: ['qany-u'], type: 'note/txt' }, prepared), true, 'the other group still matches');
+        assert.strictEqual(coversStream(['qany-s'], prepared), false, 'bulk');
+        assert.strictEqual(coversStream(['qany-u'], prepared), true, 'bulk, the other group');
+      }
     });
   });
 

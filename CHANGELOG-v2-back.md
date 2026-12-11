@@ -12,7 +12,18 @@
   them. The only caller is `eventsGetUtils.streamQueryExpandStreams`; every query it receives has
   `any` (validated, `*` replaced by the readable permission streams, or the account-store queries
   it adds), so every surviving query is now bounded by its permission-checked `any`. Tests:
-  `[QANY1-4]` (`events-query-semantics.test.js`), `[SDSN11]` (live socket.io, per event and bulk).
+  `[QANY1-5]` (`events-query-semantics.test.js`; `[QANY5]`: in a list of queries, the one whose
+  `any` resolves to nothing is dropped and the others keep their own `any`), `[SDSN11]` (live
+  socket.io, per event and bulk).
+- `helpers/webhookScopes.ts` `reprepareStoredWebhookScopes`, called by `server.ts` `startWebhooksService`
+  before the service loads the webhooks: runs `rescopeUserWebhooks` for every account holding webhooks (new
+  optional `onChanged` callback, told of the names of the changed or dropped scopes) and logs each changed
+  webhook. A failure for one account is logged and leaves its webhooks as stored. Runs in the API worker that
+  runs the webhooks service, at each start; a pass with nothing to change writes nothing. Tests: `[SNWA9]`
+  (a scope stored in the earlier form fires for the `all` stream, is resolved anew by the pass, then no
+  longer fires; the next pass changes nothing), `[WHRS1]` (such a scope is stored matching nothing at
+  creation and never fires for the `all` stream, live events), `[WHRS3]` (a real `bin/server` started on
+  such a stored scope resolves it anew).
 - `[SNWA8]` (`webhooks.test.js`): a webhook scope written as a stream query object is stored as
   written and survives a stream change (the `prepareScopeQuery` copy below).
 
