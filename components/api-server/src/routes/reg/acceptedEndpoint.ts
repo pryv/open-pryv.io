@@ -43,11 +43,15 @@ function trimSlash (pathname: string): string {
   return pathname.replace(/\/+$/, '').toLowerCase();
 }
 
-/** Nothing, or exactly one `auth` parameter (the legacy token form). */
+/**
+ * Nothing, or exactly one `auth` parameter (the legacy token form) whose raw
+ * value is token-shaped: no `@ / ? # : \ % &`, so a client that splits the
+ * string by hand cannot read another host out of it.
+ */
+const TOKEN_QUERY_RE = /^\?auth=[^@/?#:\\%&]*$/;
 function isTokenQueryOnly (url: URL): boolean {
   if (url.search === '' || url.search === '?') return true;
-  const keys = [...url.searchParams.keys()];
-  return keys.length === 1 && keys[0] === 'auth';
+  return TOKEN_QUERY_RE.test(url.search);
 }
 
 /**

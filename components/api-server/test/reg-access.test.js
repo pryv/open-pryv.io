@@ -2554,7 +2554,12 @@ describe('[RGAC] Register access authorization', () => {
         ['https://alice.pryv.me/#', sub, 'query'],
         ['https://alice.pryv.me/?x=1', sub, 'query'],
         ['https://alice.pryv.me/?auth=tok&x=1', sub, 'query'],
-        ['https://alice.pryv.me/?auth=tok&auth=tok2', sub, 'query']
+        ['https://alice.pryv.me/?auth=tok&auth=tok2', sub, 'query'],
+        // a lone auth parameter must hold a token-shaped value
+        ['https://alice.pryv.me/?auth=x@evil.example/', sub, 'query'],
+        ['https://alice.pryv.me/?auth=x%40evil.example', sub, 'query'],
+        ['https://alice.pryv.me/?auth=https://evil.example', sub, 'query'],
+        ['https://alice.pryv.me/?auth=x\\evil', sub, 'query']
       ];
       for (const [posted, format, reason] of cases) {
         assert.strictEqual(apiEndpointMismatch(posted, 'alice', format), reason, String(posted) + ' ' + format);
