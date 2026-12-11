@@ -20,9 +20,56 @@ const os = require('node:os');
 const path = require('node:path');
 const { Config, PLATFORM_STORE_SCOPE, CORE_STORE_SCOPE, STORE_CACHE_SCOPE } = require('@pryv/boiler/src/config.ts');
 const pc = require('business/src/platformConfig/index.ts');
+const coreRows = require('business/src/platformConfig/coreRows.ts');
 
 const noop = () => {};
 const logging = { getLogger: () => ({ debug: noop, warn: noop, info: noop, error: noop }), initLoggerWithConfig: noop };
+const BY = Object.freeze({ kind: 'cli', coreId: 'pcc-core' });
+
+/**
+ * A platform KV in memory whose prefix listing reads `_` (one character) and
+ * `%` (any) as wildcards, as the SQL engines' `LIKE` does.
+ */
+function memoryKv () {
+  const rows = new Map();
+  const likeRe = (prefix) => new RegExp('^' + prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/_/g, '.').replace(/%/g, '.*'));
+  return {
+    rows,
+    async getPlatformKv (k) { return rows.has(k) ? rows.get(k) : null; },
+    async setPlatformKv (k, v) { rows.set(k, v); },
+    async setPlatformKvIfAbsent (k, v) { if (rows.has(k)) return false; rows.set(k, v); return true; },
+    async replacePlatformKvIfValue (k, old, v) {
+      if (rows.get(k) !== old) return false;
+      if (v == null) rows.delete(k); else rows.set(k, v);
+      return true;
+    },
+    async listPlatformKvEntries (prefix) { const re = likeRe(prefix); return [...rows].filter(([k]) => re.test(k)).map(([key, value]) => ({ key, value })); }
+  };
+}
+
+const row = (value) => JSON.stringify({ value, updatedAt: 1, updatedBy: BY });
+
+/** Test schemas: platform keys (one accepts a row of a core), per-core keys. */
+const PLATFORM = Object.freeze({
+  'svc.name': { schema: { type: 'string', minLength: 1, maxLength: 50 }, appliesAt: 'live', sensitive: false, capability: 'config', perCore: true },
+  'svc.home': { schema: { type: 'string', maxLength: 50 }, appliesAt: 'live', sensitive: false, capability: 'config' },
+  'svc.need': { schema: { type: 'string', maxLength: 50 }, appliesAt: 'restart', sensitive: false, capability: 'config', perCore: true }
+});
+const CORE = Object.freeze({
+  'node.size': { schema: { type: 'integer', minimum: 1, maximum: 100 }, appliesAt: 'restart', sensitive: false, capability: 'coreConfig' },
+  'node.workers': { schema: { type: 'integer', minimum: 1, maximum: 100 }, appliesAt: 'host-restart', sensitive: false, capability: 'coreConfig' },
+  'node.strict': { schema: { type: 'integer', minimum: 0, maximum: 100 }, appliesAt: 'live', sensitive: false, capability: 'coreConfig', floor: { stricter: 'higher' } },
+  'node.mode': {
+    schema: { enum: ['plain', 'feature', 'needs-home'] },
+    appliesAt: 'live',
+    sensitive: false,
+    capability: 'coreConfig',
+    localCheck: (config, value) => value === 'feature' && config.getLocal('feature:enabled') !== true ? 'no feature on this core' : null,
+    // Checked on the files with the platform rows applied.
+    crossCheck: async (config) => config.get('node:mode') === 'needs-home' && config.get('svc:home') !== 'set' ? ['node.mode needs svc.home'] : []
+  },
+  'node.tree': { schema: { type: 'object', additionalProperties: { type: 'integer' } }, appliesAt: 'live', sensitive: false, capability: 'coreConfig', replaces: true }
+});
 
 describe('[PCC] per-core rows and the store scopes', function () {
   let dir;
@@ -30,7 +77,11 @@ describe('[PCC] per-core rows and the store scopes', function () {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pcc-'));
     fs.writeFileSync(path.join(dir, 'default-config.yml'), 'http:\n  port: 3000\nauth:\n  passwordComplexityMinLength: 0\n');
   });
-  after(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+  after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    pc.setSchemaForTests(null);
+    pc.setCoreSchemaForTests(null);
+  });
 
   /** A boiler configuration whose operator's layer (`override-file`) holds `local`. */
   function boilerConfig (local) {
@@ -52,5 +103,158 @@ describe('[PCC] per-core rows and the store scopes', function () {
     files.replaceScopeConfig(STORE_CACHE_SCOPE, { auth: { passwordComplexityMinLength: 4 }, service: { name: 'Cached' } });
     assert.equal(pc.operatorLocal(files, 'auth:passwordComplexityMinLength'), 10, 'the files, not the cache');
     assert.deepEqual(pc.seedCandidate(files, 'service.name'), { value: 'Files' });
+  });
+
+  describe('rows of a core', function () {
+    before(() => {
+      pc.setSchemaForTests(PLATFORM);
+      pc.setCoreSchemaForTests(CORE);
+    });
+    after(() => {
+      pc.setSchemaForTests(null);
+      pc.setCoreSchemaForTests(null);
+    });
+
+    async function load (local, { platform = {}, core = {}, coreId = 'pcc-a' } = {}) {
+      const db = memoryKv();
+      for (const [key, value] of Object.entries(platform)) await db.setPlatformKv(pc.ROW_PREFIX + key, row(value));
+      for (const [id, rows] of Object.entries(core)) {
+        for (const [key, value] of Object.entries(rows)) await db.setPlatformKv(pc.CORE_ROW_PREFIX + id + '/' + key, row(value));
+      }
+      const config = boilerConfig(local);
+      const state = await pc.loadScope(config, db, coreId);
+      return { config, db, state };
+    }
+
+    it('[PCC2] precedence: a row of this core over the platform row over the files; pinned or ignored: the files', async () => {
+      const local = { svc: { name: 'files', home: 'files' }, node: { size: 5 } };
+      const rows = { platform: { 'svc.name': 'platform', 'svc.home': 'platform' }, core: { 'pcc-a': { 'svc.name': 'core', 'node.size': 7 } } };
+      const { config, state } = await load(local, rows);
+      assert.equal(config.get('svc:name'), 'core');
+      assert.equal(config.getScopeAndValue('svc:name').scope, CORE_STORE_SCOPE);
+      assert.equal(config.get('svc:home'), 'platform');
+      assert.equal(config.get('node:size'), 7);
+      assert.equal(config.getLocal('svc:name'), 'files', 'local: the files');
+      assert.deepEqual(state.keys, ['svc.home', 'svc.name']);
+      assert.deepEqual(state.coreKeys, ['node.size', 'svc.name']);
+      // Another core's rows are not this core's.
+      const other = await load(local, { ...rows, coreId: 'pcc-b' });
+      assert.equal(other.config.get('svc:name'), 'platform');
+      assert.equal(other.config.get('node:size'), 5);
+      // Pinned: the files for both families.
+      const pinned = await load({ ...local, platform: { configStore: { localOnly: ['svc.name', 'node.size'] } } }, rows);
+      assert.equal(pinned.config.get('svc:name'), 'files');
+      assert.equal(pinned.config.get('node:size'), 5);
+      assert.equal((await pc.notAppliedCoreRows(pinned.config, pinned.db, 'pcc-a')).get('node.size').reason, 'pinned');
+      // Ignored: the files.
+      const ignored = await load({ ...local, platform: { configStore: { ignore: true } } }, rows);
+      assert.equal(ignored.config.get('svc:name'), 'files');
+      assert.equal(ignored.config.get('node:size'), 5);
+      assert.deepEqual(ignored.state.coreKeys, []);
+      // Without the row of this core: the platform row again.
+      const { config: back } = await load(local, { platform: rows.platform, core: { 'pcc-a': { 'node.size': 7 } } });
+      assert.equal(back.get('svc:name'), 'platform');
+    });
+
+    it('[PCC3] a row of this core this core does not apply leaves the platform row in force; rows of the wrong family or unknown are skipped', async () => {
+      const local = { svc: { name: 'files', home: 'files' } };
+      // Schema-invalid (empty name), refused by the local check, refused by the cross-check (on the files with the platform rows).
+      const { config, db } = await load(local, {
+        platform: { 'svc.name': 'platform', 'node.size': 9 },
+        core: { 'pcc-a': { 'svc.name': '', 'node.mode': 'feature', 'svc.home': 'core-of-platform-only-key', 'unknown.key': 1 } }
+      });
+      assert.equal(config.get('svc:name'), 'platform', 'the invalid row of this core is skipped');
+      assert.equal(config.get('node:mode'), undefined, 'the local check refuses it');
+      assert.equal(config.get('svc:home'), 'files', 'a platform key without perCore: no row of a core');
+      assert.equal(config.get('node:size'), undefined, 'a per-core key: no platform row');
+      const notApplied = await pc.notAppliedCoreRows(config, db, 'pcc-a');
+      assert.deepEqual([...notApplied.keys()], ['node.mode']);
+      assert.equal(notApplied.get('node.mode').reason, 'not-applicable');
+      // The cross-check reads the platform rows: applied with the platform row it needs, not without.
+      const needs = await load({}, { platform: {}, core: { 'pcc-a': { 'node.mode': 'needs-home' } } });
+      assert.equal(needs.config.get('node:mode'), undefined);
+      assert.match((await pc.notAppliedCoreRows(needs.config, needs.db, 'pcc-a')).get('node.mode').detail, /needs svc.home/);
+      const withHome = await load({}, { platform: { 'svc.home': 'set' }, core: { 'pcc-a': { 'node.mode': 'needs-home' } } });
+      assert.equal(withHome.config.get('node:mode'), 'needs-home');
+      // The platform write and the core write refuse the other family's keys.
+      await assert.rejects(pc.setEntry(db, 'node.size', 3, BY), pc.UnknownKeyError);
+      await assert.rejects(coreRows.setCoreEntry(db, 'pcc-a', 'svc.home', 'x', BY), pc.UnknownKeyError);
+      await assert.rejects(coreRows.setCoreEntry(db, 'pcc-a', 'node.size', 0, BY), pc.InvalidValueError);
+    });
+
+    it('[PCC4] the listing of a core\'s rows takes that exact prefix: core ids `a_b` and `aXb`', async () => {
+      const rows = { pcc_b: { 'node.size': 1 }, pccXb: { 'node.size': 2 } };
+      const { config, db } = await load({}, { core: rows, coreId: 'pcc_b' });
+      assert.equal(config.get('node:size'), 1);
+      assert.deepEqual((await pc.listCoreEntries(db, 'pcc_b')).map((e) => e.value), [1]);
+      assert.equal((await db.listPlatformKvEntries(pc.CORE_ROW_PREFIX + 'pcc_b/')).length, 2, 'the store\'s own listing reads `_` as a wildcard');
+      await coreRows.setCoreEntry(db, 'pccXb', 'node.size', 3, BY);
+      assert.equal((await coreRows.listCoreHistory(db, 'pcc_b')).length, 0, 'the history of another core is not listed');
+      assert.equal((await coreRows.listCoreHistory(db, 'pccXb')).length, 1);
+      assert.deepEqual(await coreRows.coresWithRows(db), ['pccXb', 'pcc_b']);
+    });
+
+    it('[PCC5] a floor order and `replaces` hold for a row of a core as for a platform row', async () => {
+      const files = await load({ node: { strict: 50 } }, { core: { 'pcc-a': { 'node.strict': 10 } } });
+      assert.equal(files.config.get('node:strict'), 50, 'laxer than the file line: not applied');
+      assert.equal((await pc.notAppliedCoreRows(files.config, files.db, 'pcc-a')).get('node.strict').reason, 'floor');
+      const stricter = await load({ node: { strict: 50 } }, { core: { 'pcc-a': { 'node.strict': 60 } } });
+      assert.equal(stricter.config.get('node:strict'), 60);
+      // An object row marked `replaces`: the files' value is cut whole.
+      const tree = await load({ node: { tree: { a: 1, b: 2 } } }, { core: { 'pcc-a': { 'node.tree': { c: 3 } } } });
+      assert.deepEqual(tree.config.get('node:tree'), { c: 3 });
+      assert.deepEqual(tree.config.getLocal('node:tree'), { a: 1, b: 2 });
+    });
+
+    it('[PCC6] writes: the shared revision, the restart revisions and the history of that core only; a reader of an earlier release sees nothing of them', async () => {
+      const db = memoryKv();
+      const r0 = await pc.currentRev(db);
+      const set = await coreRows.setCoreEntry(db, 'pcc-a', 'node.size', 4, BY);
+      assert.equal(set.rev, r0 + 1, 'the shared revision is bumped');
+      assert.equal(set.revBumped, true);
+      assert.equal((await coreRows.setCoreEntry(db, 'pcc-a', 'node.size', 4, BY)).revBumped, false, 'the same value: nothing written');
+      await coreRows.setCoreEntry(db, 'pcc-b', 'node.workers', 2, BY);
+      assert.deepEqual(await coreRows.coreRestartRevs(db, 'pcc-a'), { rev: set.rev, hostRev: 0 });
+      assert.deepEqual(await coreRows.coreRestartRevs(db, 'pcc-b'), { rev: 0, hostRev: set.rev + 1 });
+      // The platform's own rows, as an earlier release reads them, are untouched.
+      assert.deepEqual(await pc.restartRevs(db), { rev: 0, hostRev: 0 });
+      assert.deepEqual(await pc.listHistory(db), []);
+      assert.deepEqual(await pc.listEntries(db), []);
+      // Restart pending per core.
+      const pending = await pc.restartPending(db, ['pcc-a', 'pcc-b', 'pcc-c']);
+      assert.deepEqual(pending, { workers: ['pcc-a'], host: ['pcc-b'] });
+      await pc.recordBootRevs(db, 'pcc-a', { bootRev: set.rev });
+      assert.deepEqual((await pc.restartPending(db, ['pcc-a'])).workers, []);
+      // History of the core, and its revert.
+      const history = await coreRows.listCoreHistory(db, 'pcc-a');
+      assert.equal(history.length, 1);
+      assert.equal(history[0].coreId, 'pcc-a');
+      assert.deepEqual(history[0].changes, [{ key: 'node.size', before: null, after: { value: 4 } }]);
+      const current = await pc.getCoreEntry(db, 'pcc-a', 'node.size');
+      assert.equal(coreRows.coreRevertProblem(history[0].changes[0], current), null);
+      assert.match(coreRows.coreRevertProblem(history[0].changes[0], { value: 5 }), /changed since/);
+      // ifRev, and the removal.
+      await assert.rejects(coreRows.setCoreEntry(db, 'pcc-a', 'node.size', 6, BY, { ifRev: r0 }), pc.RevisionMovedError);
+      const removed = await coreRows.unsetCoreEntry(db, 'pcc-a', 'node.size', BY);
+      assert.equal(removed.before.value, 4);
+      assert.equal(await pc.getCoreEntry(db, 'pcc-a', 'node.size'), null);
+      assert.equal((await coreRows.listCoreHistory(db, 'pcc-a')).length, 2);
+    });
+
+    it('[PCC7] the seed of a core copies its local values where no row is; the prune removes a core\'s rows, restart revision and history', async () => {
+      const db = memoryKv();
+      const config = boilerConfig({ node: { size: 8, mode: 'bogus' }, svc: { name: 'files' } });
+      const done = await coreRows.seedCore(config, db, 'pcc-a', BY, ['node.size', 'node.mode', 'node.workers', 'svc.name']);
+      assert.deepEqual(done.written, ['node.size', 'svc.name']);
+      assert.deepEqual(done.skipped.map((s) => s.key + ': ' + s.reason), [
+        'node.mode: the local value does not match the schema', 'node.workers: no local value'
+      ]);
+      await assert.rejects(coreRows.seedCore(config, db, 'pcc-a', BY, ['svc.home']), pc.UnknownKeyError);
+      assert.deepEqual((await coreRows.seedCore(config, db, 'pcc-a', BY, ['node.size'])).skipped, [{ key: 'node.size', reason: 'already in the store' }]);
+      await coreRows.setCoreEntry(db, 'pcc-ab', 'node.size', 3, BY);
+      const removed = await coreRows.pruneCore(db, 'pcc-a');
+      assert.equal(removed, 4, 'two rows, the restart revision and the history entry');
+      assert.deepEqual(await coreRows.coresWithRows(db), ['pcc-ab']);
+    });
   });
 });

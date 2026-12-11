@@ -220,6 +220,20 @@ export type KeyDef = {
    * with the local value (hence the keys held by their leaves).
    */
   replaces?: boolean;
+  /**
+   * A key of `SCHEMA` (a platform row) that may also have a row of one core
+   * (`core-config/<coreId>/<key>`), which that core applies over the
+   * platform row. Never with `floor` (a per-core value of a sign-in policy
+   * is a pin, and pins stay in the files: a unit test checks it).
+   */
+  perCore?: boolean;
+  /**
+   * A key of `CORE_SCHEMA` whose row decides which scoped administrator
+   * grants cover the core (`core.hosting`): written only with
+   * `config:security` held at scope platform and a recent second factor,
+   * never through a grant scoped to the core.
+   */
+  platformScope?: boolean;
 };
 
 /** The problems of the administration configuration (portal keys), its module loaded at use (no import cycle). */
@@ -1286,6 +1300,16 @@ export const SCHEMA: SchemaMap = Object.freeze({
   ...SIGN_IN_POLICY_KEYS,
   ...HOSTINGS_KEYS
 });
+
+/**
+ * The per-core keys: a value of one core, held in the platform store as a
+ * row of that core (`core-config/<coreId>/<key>`), written through that core
+ * only. A key here has no platform row (a `platform-config/<key>` row of it is
+ * skipped at load and refused at write). Their capability is `coreConfig`.
+ * The platform keys that also accept a row of a core are marked `perCore`
+ * in `SCHEMA`.
+ */
+export const CORE_SCHEMA: SchemaMap = Object.freeze({});
 
 /**
  * The keys a boot check of this release requires a local value for
