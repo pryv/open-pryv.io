@@ -145,6 +145,11 @@
 - The expiry scrub reaches the users repository per notification, inside the notifier (which never
   throws): a repository failure costs a scrubbed item its signal, never the scrub pass. Test `[SSXS3]`.
 
+### Portal default version 0.11.0
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.11.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
+
 ### Dependency security update: `css-what` 8.1.0
 
 - Root `package.json` `overrides` pins `css-what` to `^8.1.0` (was 6.2.2), fixing three moderate

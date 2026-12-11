@@ -11,6 +11,11 @@
   service ran it, so on a core running the service on its own, webhooks stored before 2.0.0-rc.105
   kept the resolved form of their scopes stored by the earlier version (see the 2.0.0-rc.105 Security
   section): their start log line appears at the first start of this release.
+- **What the 2.0.0-rc.105 audit check covers:** `content.scopedStreamCount`, `content.recordCount` and
+  `content.scopedStreamIds` are written on `events.get` audit records since 2.0.0-rc.13; earlier records
+  carry none of them, so the strict criterion of the 2.0.0-rc.105 Security section does not see them.
+  `content.query.streams` is present only when the call passed `streams`, so the wider criterion covers
+  only those calls. A record outside both cannot be classified from the audit record alone.
 
 ### Scoped notifications: stream deletions and updates that take an event out of a scope
 
@@ -144,6 +149,14 @@
 - Fix: a webhook loaded from storage (by the webhooks service at boot and on each reload) kept the
   last 50 runs whatever `webhooks.runsSize` said (20 by default). It now keeps the configured number,
   and a webhook holding more runs (kept before this fix) is cut to it at its next run.
+
+### Portal: platform portal 0.11.0
+
+- The default portal entry serves the published platform portal 0.11.0
+  (https://pryv.github.io/app-web-platform-portal/0.11.0/): the Cores page edits the hostings hierarchy this release
+  adds to the platform store (regions, zones, hostings; a hostings value still in use is refused with the names that
+  use it) and opens or closes a core to new accounts (`cores:availability` with a recent second factor); its key help
+  covers the access request keys of this release. Contract 1, unchanged.
 
 ### Hostings hierarchy in the platform store; a core opened or closed to new accounts from the administration API
 
