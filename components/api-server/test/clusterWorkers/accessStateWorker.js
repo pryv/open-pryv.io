@@ -19,7 +19,10 @@ const require = createRequire(import.meta.url);
  *   __ready              → report ready
  *   buildAndPersist      → accessState.buildState + persist
  *   get                  → accessState.get
- *   update               → accessState.update
+ *   verifiesPollChallenge → accessState.get + verifiesPollChallenge
+ *   claim                → accessState.get + claim
+ *   verifiesDecideChallenge → accessState.get + verifiesDecideChallenge
+ *   update               → accessState.update (a store refusal as { rejection })
  *   remove               → accessState.remove
  *   clear                → accessState.clear
  *   __shutdown           → exit cleanly
@@ -42,8 +45,25 @@ const handlers = {
   async get (args = {}) {
     return await accessState.get(args.key);
   },
+  async verifiesPollChallenge (args = {}) {
+    const state = await accessState.get(args.key);
+    return state != null && accessState.verifiesPollChallenge(state, args.verifier);
+  },
+  async claim (args = {}) {
+    const state = await accessState.get(args.key);
+    return await accessState.claim(args.key, state, args.challenge);
+  },
+  async verifiesDecideChallenge (args = {}) {
+    const state = await accessState.get(args.key);
+    return state != null && accessState.verifiesDecideChallenge(state, args.verifier);
+  },
   async update (args = {}) {
-    return await accessState.update(args.key, args.update || {});
+    try {
+      return await accessState.update(args.key, args.update || {}, args.opts || {});
+    } catch (err) {
+      if (err.accessStateRejection == null) throw err;
+      return { rejection: err.accessStateRejection };
+    }
   },
   async remove (args = {}) {
     await accessState.remove(args.key);

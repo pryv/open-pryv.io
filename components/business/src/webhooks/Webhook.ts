@@ -297,10 +297,9 @@ class Webhook {
   }
 
   addRun (run: Run) {
-    if (this.runCount > this.runsSize) {
-      this.runs.splice(-1, 1);
-    }
     this.runs.unshift(run);
+    // By length: runs stored under a larger runsSize are cut to this one.
+    if (this.runs.length > this.runsSize) this.runs.length = this.runsSize;
   }
 
   async save () {

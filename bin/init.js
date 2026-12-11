@@ -1327,6 +1327,18 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # access.openedOnlyByAuthPage: only the auth page's read (?authPage=1, sent
 # # by app-web-user-account) opens a request, not the app's polls (default
 # # false; turn on once your auth page sends the flag).
+# # access.requirePollChallenge: refuse access requests without a
+# # pollChallenge (400 poll-challenge-required), so the granted token always
+# # waits behind a verifier the app keeps (default false; turn it on once
+# # every app sends one, same value on every core).
+# # access.requireDecideProof: refuse a decision on an access request no
+# # auth page claimed (400 decide-proof-required); a claimed request always
+# # needs its page's proof (default false; turn it on once every auth page
+# # sends Pryv-Decide-Challenge, same value on every core).
+# # access.checkApiEndpoint: 'log' (default) logs an ACCEPTED decision whose
+# # apiEndpoint is not the account's endpoint built from service.api and
+# # stores it as posted; 'enforce' refuses it (400). Enforce once every auth
+# # page posts the platform's endpoint (no alias, no core-specific address).
 # # access.requesterDisplay: 'declared' (default) lets the auth page show the
 # # name, logo and purpose line an app declares on its access request, marked
 # # as self-declared next to the app id; 'off' ignores them.
@@ -1344,6 +1356,9 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #   maxLiveRequestsPerIp: 50
 # #   unopenedRequestTtl: 600
 # #   openedOnlyByAuthPage: false
+# #   requirePollChallenge: false
+# #   requireDecideProof: false
+# #   checkApiEndpoint: log
 # #   requesterDisplay: declared
 # #   logoHosts: []
 

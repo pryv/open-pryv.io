@@ -2,30 +2,13 @@
 
 ## Unreleased
 
-### Stream query expansion: an `any` part that resolves to nothing
+### Webhooks: `runsSize` from the configuration on load
 
-- `helpers/streamsQueryUtils.ts` `expandAndTransformStreamQuery`: a query whose `any` part is absent or
-  expands to no stream (every id also in `not`, or trashed under the default `state`) now returns
-  `null` (matches nothing), as an `all` entry expanding to nothing already did. It used to return the
-  query with its `all` entries alone, which `events.get` (and `prepareScopeQuery`, hence socket.io
-  and webhook scopes, per event and for the bulk rule) then applied without any permission check on
-  them. The only caller is `eventsGetUtils.streamQueryExpandStreams`; every query it receives has
-  `any` (validated, `*` replaced by the readable permission streams, or the account-store queries
-  it adds), so every surviving query is now bounded by its permission-checked `any`. Tests:
-  `[QANY1-5]` (`events-query-semantics.test.js`; `[QANY5]`: in a list of queries, the one whose
-  `any` resolves to nothing is dropped and the others keep their own `any`), `[SDSN11]` (live
-  socket.io, per event and bulk).
-- `helpers/webhookScopes.ts` `reprepareStoredWebhookScopes`, called by `server.ts` `startWebhooksService`
-  before the service loads the webhooks: runs `rescopeUserWebhooks` for every account holding webhooks (new
-  optional `onChanged` callback, told of the names of the changed or dropped scopes) and logs each changed
-  webhook. A failure for one account is logged and leaves its webhooks as stored. Runs in the API worker that
-  runs the webhooks service, at each start; a pass with nothing to change writes nothing. Tests: `[SNWA9]`
-  (a scope stored in the earlier form fires for the `all` stream, is resolved anew by the pass, then no
-  longer fires; the next pass changes nothing), `[WHRS1]` (such a scope is stored matching nothing at
-  creation and never fires for the `all` stream, live events), `[WHRS3]` (a real `bin/server` started on
-  such a stored scope resolves it anew).
-- `[SNWA8]` (`webhooks.test.js`): a webhook scope written as a stream query object is stored as
-  written and survives a stream change (the `prepareScopeQuery` copy below).
+- `runsSize` is not stored with a webhook (`Webhook.forStorage`), so a webhook built from storage got
+  the code default 50. `webhooks/repository.ts` `initWebhook` (used by `getAll`, `get`, `getById`)
+  now sets it from `webhooks:runsSize`. `Webhook.addRun` cuts `runs` by length instead of by
+  `runCount`, so runs stored under a larger size shrink to the configured one. Tests `[WRSZ1]`,
+  `[WRSZ2]`.
 
 ### Scoped notifications of a stream deletion; the previous version of an updated event
 
@@ -53,6 +36,8 @@
 - `prepareScopeQuery` (`helpers/scopeQueryUtils.ts`) runs the stream steps on a copy of the raw
   `streams`: the steps rewrite stream query objects in place, so a scope written as an object failed
   validation when prepared again (every stream or access change) and was dropped.
+- The stream query fix of 2.0.0-rc.105 (an `any` part that resolves to nothing matches nothing) in the
+  scoped matchers, per event and for the bulk rule: `[SDSN11]` (live socket.io).
 
 ### Platform configuration: object rows that replace the files' value; hostings readers follow the store
 
@@ -241,6 +226,34 @@
   `accountTransfer*Template` keys (`MAIL_TEMPLATE_KEYS`) are store keys, so `platformConfig/schema.ts` holds 90 keys
   (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
   `system-platform-config-services.test.js` samples them.
+
+## 2.0.0-rc.105 - 2026-12-11
+
+### Stream query expansion: an `any` part that resolves to nothing
+
+- `helpers/streamsQueryUtils.ts` `expandAndTransformStreamQuery`: a query whose `any` part is absent or expands
+  to no stream (every id also in `not`, or trashed under the default `state`) now returns `null` (matches
+  nothing), as an `all` entry expanding to nothing already did. It used to return the query with its `all`
+  entries alone, which `events.get` and `prepareScopeQuery` (socket.io and webhook scopes) then applied without
+  any permission check on them. Every query reaching it has `any` (validated, `*` replaced by the readable
+  permission streams, or the account-store queries added with permission-checked ids), so every surviving query
+  is now bounded by its permission-checked `any`. Tests: `[QANY1-5]` (`events-query-semantics.test.js`).
+- `helpers/scopeQueryUtils.ts` `prepareScopeQuery` works on a copy of the raw stream query
+  (`structuredClone`): the preparation steps rewrote it in place (store id, server-added `not` ids), so the
+  stored or held raw query no longer validated at the next preparation. Tests: `[SNSK6]` (`sockets.test.js`),
+  `[SNWA8]` (`webhooks.test.js`).
+- `helpers/webhookScopes.ts` `reprepareStoredWebhookScopes`, called by `server.ts` `startWebhooksService`
+  before the service loads the webhooks: runs `rescopeUserWebhooks` for every account holding webhooks (new
+  optional `onChanged` callback, told of the names of the changed or dropped scopes) and logs each changed
+  webhook. A failure for one account is logged and leaves its webhooks as stored. Runs in the API worker that
+  runs the webhooks service, at each start; a pass with nothing to change writes nothing. Test: `[SNWA9]`.
+
+### Event types: the bundled catalogue follows the published one
+
+- The bundled copies (`components/business/src/types/event-types.default.json`, `test/event-types-flat.json`) and
+  `scripts/event-types-pending.json`: the description of `record.trigger` of `audit-log/account` lists
+  `creation-undone`, as the published catalogue 1.6.0 now does (description only, validation unchanged; the CI
+  drift guard compares the bundled copy with the published catalogue).
 
 ## 2.0.0-rc.104 - 2026-12-10
 
