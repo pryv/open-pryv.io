@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### Access requests: optional decide proof
+
+- An auth page may claim a pending request on its first read: `GET /reg/access/:key` with the
+  `Pryv-Decide-Challenge` request header, the base64url (no padding) SHA-256 of a verifier it keeps
+  (S256, the shape of the poll proof). The first challenge binds the request (the same write opens it,
+  whatever `access.openedOnlyByAuthPage` says); the pending body then carries
+  `decideChallengeMethod: 'S256'` (an older core ignores the header and echoes nothing: send the
+  verifier only after that echo). The same challenge again is echoed again (a reload); another one
+  answers 409 `access-request-claimed` and changes nothing; a malformed one answers 400
+  `invalid-parameters` with `data.param: 'Pryv-Decide-Challenge'`. A read without the header is
+  unchanged (the app's polls); on a decided request the header is ignored. The challenge is never
+  served and cannot be changed or removed by the deciding post.
+- A claimed request is decided (`ACCEPTED`, `REFUSED`, `ERROR`, the first decision and its replay
+  alike) only by a `POST /reg/access/:key` that shows the verifier in `Pryv-Decide-Verifier`; without
+  it, or with a wrong, malformed, empty or repeated one, 401 `invalid-decide-verifier` and the request
+  is unchanged. The key alone, which travels in the auth page URL, no longer accepts or refuses it, and
+  the replay of an accepted request no longer hands its credential back to a key holder. Answers of a
+  proven post are unchanged.
+- Requests no page claims are unchanged; a stray `Pryv-Decide-Verifier` is ignored on them.
+- New per-core setting `access.requireDecideProof` (default `false`): when `true`, a decision on an
+  unclaimed request is refused with 400 `decide-proof-required` (`data.param: 'Pryv-Decide-Challenge'`).
+  Turn it on, with the same value on every core, once every auth page of the platform claims requests
+  (app-web-user-account from the release that ships the claim; app-web-auth3 never will; check each
+  page listed in `access.trustedAuthUrls`).
+- `/service/info` advertises `features.accessRequestDecideProof: { methods: ['S256'], required }`
+  (`required` follows `access.requireDecideProof`; an explicit `service.features` value wins).
+- Not covered: whoever opens the auth URL first claims the request (a key read live from a proxy log, or
+  an intercepted cross-device link, before the user's page loads); a link scanner that runs the page's
+  script spends the link; a request can still be refused or left unclaimed before the page claims it.
+- Tests `[RADP1]` to `[RADP16]`, `[XIDFF9]`, `[RAL7]`, `[XS12E]`, `[SN16]`.
+
 ### Access requests: optional poll proof
 
 - An app may send `pollChallenge` with `POST /reg/access`: the base64url (no padding) SHA-256 of a

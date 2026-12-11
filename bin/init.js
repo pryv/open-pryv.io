@@ -1331,6 +1331,10 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # pollChallenge (400 poll-challenge-required), so the granted token always
 # # waits behind a verifier the app keeps (default false; turn it on once
 # # every app sends one, same value on every core).
+# # access.requireDecideProof: refuse a decision on an access request no
+# # auth page claimed (400 decide-proof-required); a claimed request always
+# # needs its page's proof (default false; turn it on once every auth page
+# # sends Pryv-Decide-Challenge, same value on every core).
 # # access.requesterDisplay: 'declared' (default) lets the auth page show the
 # # name, logo and purpose line an app declares on its access request, marked
 # # as self-declared next to the app id; 'off' ignores them.
@@ -1349,6 +1353,7 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #   unopenedRequestTtl: 600
 # #   openedOnlyByAuthPage: false
 # #   requirePollChallenge: false
+# #   requireDecideProof: false
 # #   requesterDisplay: declared
 # #   logoHosts: []
 

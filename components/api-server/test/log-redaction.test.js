@@ -188,4 +188,32 @@ describe('[RALG] credentials kept out of the server logs', function () {
     assert.strictEqual(mismatch.length, 1, inspect(lines));
     assert.ok(mismatch[0].text.includes(keyRef(key)), mismatch[0].text);
   });
+
+  it('[RAL7] decide-proof challenges and verifiers are never logged; a refused claim or verifier logs a reference to the request', async function () {
+    const proof = () => {
+      const verifier = crypto.randomBytes(32).toString('base64url');
+      return { verifier, challenge: crypto.createHash('sha256').update(verifier, 'ascii').digest('base64url') };
+    };
+    const page = proof();
+    const intruder = proof();
+    let key;
+    const lines = await captureLogs(async () => {
+      key = await createRequest();
+      const read = (challenge) => coreRequest.get('/reg/access/' + key + '?authPage=1').set('Pryv-Decide-Challenge', challenge);
+      assert.strictEqual((await read(page.challenge)).status, 201);
+      assert.strictEqual((await read(intruder.challenge)).status, 409);
+      const decide = (verifier) => coreRequest.post('/reg/access/' + key).set('Pryv-Decide-Verifier', verifier)
+        .send({ status: 'REFUSED', reasonId: 'ral7', message: 'no' });
+      assert.strictEqual((await decide(intruder.verifier)).status, 401);
+      assert.strictEqual((await decide(page.verifier)).status, 403);
+    });
+    assert.ok(traceLines(lines).length > 0, 'the requests are traced');
+    const secrets = [page.verifier, page.challenge, intruder.verifier, intruder.challenge, key];
+    assert.deepStrictEqual(lines.filter((l) => secrets.some((s) => l.text.includes(s))), []);
+    for (const what of ['claim refused', 'decide verifier mismatch']) {
+      const found = lines.filter((l) => l.text.includes(what));
+      assert.strictEqual(found.length, 1, what + ': ' + inspect(lines));
+      assert.ok(found[0].text.includes(keyRef(key)), found[0].text);
+    }
+  });
 });

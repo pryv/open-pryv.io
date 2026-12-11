@@ -1269,6 +1269,13 @@ access:
   # Service.startAccessRequest must opt in, and apps posting the request
   # themselves must add it. Set the same value on every core.
   requirePollChallenge: false
+  # When true, POST /reg/access/:key refuses a decision on a request the auth
+  # page did not claim (400 decide-proof-required). Turn it on once every auth
+  # page of the platform sends Pryv-Decide-Challenge (app-web-user-account from
+  # the release that ships it; app-web-auth3 never will; check each page in
+  # access.trustedAuthUrls). A request a page claimed needs the page's proof
+  # whatever this says. Set the same value on every core.
+  requireDecideProof: false
   # The name, logo and purpose line an app may declare for itself on its
   # access request (requesterDisplay). Nothing proves who sent a request, so
   # the auth page shows them as self-declared, next to the app id. 'declared'

@@ -92,6 +92,30 @@ describe('[XS12] accessState cross-worker (cluster regression)', function () {
     assert.equal(await cluster.request(1, 'verifiesPollChallenge', { key: created.key, verifier: other }), false);
   });
 
+  it('[XS12E] a claim made on worker 1 is enforced on worker 0', async function () {
+    const crypto = require('node:crypto');
+    const verifier = crypto.randomBytes(32).toString('base64url');
+    const challenge = crypto.createHash('sha256').update(verifier, 'ascii').digest('base64url');
+    const created = await cluster.request(0, 'buildAndPersist', {
+      params: { requestingAppId: 'claim-test', requestedPermissions: [{ streamId: 'diary', level: 'read' }] }
+    });
+    const claimed = await cluster.request(1, 'claim', { key: created.key, challenge });
+    assert.equal(claimed.kind, 'claimed');
+    const other = crypto.randomBytes(32).toString('base64url');
+    const otherChallenge = crypto.createHash('sha256').update(other, 'ascii').digest('base64url');
+    assert.equal((await cluster.request(0, 'claim', { key: created.key, challenge: otherChallenge })).kind, 'other');
+    assert.equal(await cluster.request(0, 'verifiesDecideChallenge', { key: created.key, verifier }), true);
+    assert.equal(await cluster.request(0, 'verifiesDecideChallenge', { key: created.key, verifier: other }), false);
+    const unproved = await cluster.request(0, 'update', {
+      key: created.key, update: { status: 'REFUSED' }, opts: { expectDecideChallenge: null }
+    });
+    assert.deepEqual(unproved, { rejection: 'claimed' });
+    const proved = await cluster.request(0, 'update', {
+      key: created.key, update: { status: 'REFUSED' }, opts: { expectDecideChallenge: challenge }
+    });
+    assert.equal(proved.status, 'REFUSED');
+  });
+
   it('[XS12C] remove on worker 0 makes the state unreadable on worker 1', async function () {
     const created = await cluster.request(0, 'buildAndPersist', {
       params: { requestingAppId: 'rm-test', requestedPermissions: [{ streamId: 'diary', level: 'read' }] }

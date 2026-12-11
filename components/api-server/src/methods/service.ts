@@ -116,6 +116,18 @@ export default function (api: { register: (...args: unknown[]) => void }) {
         required: config.get('access:requirePollChallenge') === true
       };
     }
+    // Access-request decide proof: the challenge methods an auth page may
+    // claim a request with (`Pryv-Decide-Challenge` on its first read) and
+    // whether this core refuses a decision on an unclaimed request
+    // (`access.requireDecideProof`). The echo on the claiming read stays the
+    // per-request signal. An explicit
+    // `service.features.accessRequestDecideProof` wins.
+    if (serviceInfo.features.accessRequestDecideProof === undefined) {
+      serviceInfo.features.accessRequestDecideProof = {
+        methods: ['S256'],
+        required: config.get('access:requireDecideProof') === true
+      };
+    }
     // The managed store (`:_managed:`, platform-controlled per-account streams
     // and events): advertised when this platform turned it on, so an export
     // tool knows to ask for it (it is never part of a default query). Absent

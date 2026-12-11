@@ -300,6 +300,24 @@ describe('[XIDF] external ids in the sign-in and registration flows (hint and fo
       await extIdLookupBudget.clear();
       assert.strictEqual((await accept(await forcedRequest(), holder)).status, 200);
     });
+
+    it('[XIDFF9] a claimed forced request is checked as an unclaimed one once the page shows its verifier', async function () {
+      const verifier = crypto.randomBytes(32).toString('base64url');
+      const challenge = crypto.createHash('sha256').update(verifier, 'ascii').digest('base64url');
+      const key = await forcedRequest();
+      const claimed = await coreRequest.get('/reg/access/' + key + '?authPage=1').set('Pryv-Decide-Challenge', challenge);
+      assert.strictEqual(claimed.body.decideChallengeMethod, 'S256');
+      const send = (who, shown) => coreRequest.post('/reg/access/' + key).set('Pryv-Decide-Verifier', shown)
+        .send({ status: 'ACCEPTED', username: who.username, token: who.token, apiEndpoint: who.apiEndpoint });
+      const notHolder = await send(other, verifier);
+      assert.strictEqual(notHolder.status, 400, JSON.stringify(notHolder.body));
+      assert.strictEqual(notHolder.body.error.data.reason, 'not-holder');
+      await stillPending(key);
+      assert.strictEqual((await send(holder, 'x'.repeat(43))).status, 401, 'the holder without the verifier');
+      const ok = await send(holder, verifier);
+      assert.strictEqual(ok.status, 200, JSON.stringify(ok.body));
+      assert.strictEqual(ok.body.token, holder.token);
+    });
   });
 
   describe('[XIDFG] the blinded value is never logged by the flows', function () {
