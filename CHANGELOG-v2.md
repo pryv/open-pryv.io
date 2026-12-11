@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Webhooks: the `runs` kept follow `webhooks.runsSize`
+
+- Fix: a webhook loaded from storage (by the webhooks service at boot and on each reload) kept the
+  last 50 runs whatever `webhooks.runsSize` said (20 by default). It now keeps the configured number,
+  and a webhook holding more runs (kept before this fix) is cut to it at its next run.
+
 ### Hostings hierarchy in the platform store; a core opened or closed to new accounts from the administration API
 
 - New platform configuration key `hostings` (`PUT /system/admin/platform-config/hostings`, body

@@ -17,6 +17,7 @@ const { deepMerge } = require('utils');
 const Webhook = require('./Webhook.ts').default;
 const AccessLogic = require('../accesses/AccessLogic.ts').default;
 const { getUsersRepository } = require('business/src/users/index.ts');
+const config = require('@pryv/boiler').getConfigUnsafe(true);
 
 type NodeCallback<T = unknown> = (err: unknown, value?: T) => void;
 type User = { id: string; username: string };
@@ -187,5 +188,8 @@ function initWebhook (user: User, repository: Repository, webhook: Record<string
   return new Webhook(deepMerge({
     webhooksRepository: repository,
     user
-  }, webhook));
+  }, webhook, {
+    // A setting of this core, not stored with the webhook (see forStorage()).
+    runsSize: config.get('webhooks:runsSize')
+  }));
 }
