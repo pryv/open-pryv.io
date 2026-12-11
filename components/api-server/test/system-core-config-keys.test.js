@@ -96,6 +96,8 @@ describe('[PCK] the per-core keys through the API', function () {
       const path = pc.configPath(key);
       const local = config.get(path);
       const value = otherValue(key, def, local);
+      // A strict-value key already at that value here (`oauth.audienceBoundSessions`): [PCK4].
+      if (value == null && Array.isArray(def.schema.enum) && def.schema.enum.length === 1) continue;
       assert.notEqual(value, null, key);
       const res = await put(key, value);
       assert.equal(res.status, 200, key + ': ' + JSON.stringify(res.body));
