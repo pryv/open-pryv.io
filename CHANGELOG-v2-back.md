@@ -198,6 +198,34 @@
   (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
   `system-platform-config-services.test.js` samples them.
 
+## 2.0.0-rc.105 - 2026-12-11
+
+### Stream query expansion: an `any` part that resolves to nothing
+
+- `helpers/streamsQueryUtils.ts` `expandAndTransformStreamQuery`: a query whose `any` part is absent or expands
+  to no stream (every id also in `not`, or trashed under the default `state`) now returns `null` (matches
+  nothing), as an `all` entry expanding to nothing already did. It used to return the query with its `all`
+  entries alone, which `events.get` and `prepareScopeQuery` (socket.io and webhook scopes) then applied without
+  any permission check on them. Every query reaching it has `any` (validated, `*` replaced by the readable
+  permission streams, or the account-store queries added with permission-checked ids), so every surviving query
+  is now bounded by its permission-checked `any`. Tests: `[QANY1-5]` (`events-query-semantics.test.js`).
+- `helpers/scopeQueryUtils.ts` `prepareScopeQuery` works on a copy of the raw stream query
+  (`structuredClone`): the preparation steps rewrote it in place (store id, server-added `not` ids), so the
+  stored or held raw query no longer validated at the next preparation. Tests: `[SNSK6]` (`sockets.test.js`),
+  `[SNWA8]` (`webhooks.test.js`).
+- `helpers/webhookScopes.ts` `reprepareStoredWebhookScopes`, called by `server.ts` `startWebhooksService`
+  before the service loads the webhooks: runs `rescopeUserWebhooks` for every account holding webhooks (new
+  optional `onChanged` callback, told of the names of the changed or dropped scopes) and logs each changed
+  webhook. A failure for one account is logged and leaves its webhooks as stored. Runs in the API worker that
+  runs the webhooks service, at each start; a pass with nothing to change writes nothing. Test: `[SNWA9]`.
+
+### Event types: the bundled catalogue follows the published one
+
+- The bundled copies (`components/business/src/types/event-types.default.json`, `test/event-types-flat.json`) and
+  `scripts/event-types-pending.json`: the description of `record.trigger` of `audit-log/account` lists
+  `creation-undone`, as the published catalogue 1.6.0 now does (description only, validation unchanged; the CI
+  drift guard compares the bundled copy with the published catalogue).
+
 ## 2.0.0-rc.104 - 2026-12-10
 
 ### Platform configuration: sign-in policy keys and the floor rule

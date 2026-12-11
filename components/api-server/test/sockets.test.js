@@ -894,6 +894,35 @@ describe('[SK01] Socket.IO', function () {
       });
     });
 
+    it('[SNSK6] a scope written as a stream query object survives the re-preparation a stream change triggers, and is listed as written', function () {
+      const emit = (con, name, payload) => new Promise((resolve, reject) => {
+        con.emit(name, payload, (err, res) => {
+          const error = err ?? res?.error;
+          return error != null ? reject(new Error(JSON.stringify(error))) : resolve(res);
+        });
+      });
+      return (async () => {
+        const query = { streams: [{ any: [inScopeStream], not: [otherStream] }] };
+        const con = ioCons.con1 = connect(namespace, { auth: token });
+        const received = [];
+        con.on('notificationsChanged', (payload) => received.push(payload.keys));
+        await new Promise((resolve) => con.once('connect', resolve));
+        await emit(con, 'subscribe', { key: 'obj', kind: 'events', query });
+        // A stream change prepares every scope again; an event in the new
+        // child reaches the scope only once that pass kept it.
+        const childId = 'snsk6-' + Date.now();
+        await emit(con, 'streams.create', { id: childId, name: childId, parentId: inScopeStream });
+        for (let attempt = 0; received.length === 0; attempt++) {
+          assert.ok(attempt < 40, 'the scope was not kept after the stream change');
+          await emit(con, 'events.create', createParams(childId));
+          await waitUntil(() => received.length > 0, 250);
+        }
+        assert.deepStrictEqual(received[0], ['obj']);
+        const listed = await emit(con, 'getSubscriptions', null);
+        assert.deepStrictEqual(listed.scopes, { obj: { kind: 'events', query } }, 'listed as written');
+      })();
+    });
+
     it('[SNSK4] stops delivering after unsubscribe', function () {
       ioCons.con1 = connect(namespace, { auth: token });
       return new Promise((resolve, reject) => {

@@ -105,6 +105,17 @@ export default function (api: { register: (...args: unknown[]) => void }) {
     if (serviceInfo.features.delegation === undefined) {
       serviceInfo.features.delegation = config.get('delegation:active') !== false;
     }
+    // Access-request poll proof: the challenge methods POST /reg/access takes
+    // (`pollChallenge`) and whether this core requires one
+    // (`access.requirePollChallenge`). The 201 echo stays the per-request
+    // signal (cores of a platform may differ during an upgrade). An explicit
+    // `service.features.accessRequestPollChallenge` wins.
+    if (serviceInfo.features.accessRequestPollChallenge === undefined) {
+      serviceInfo.features.accessRequestPollChallenge = {
+        methods: ['S256'],
+        required: config.get('access:requirePollChallenge') === true
+      };
+    }
     // The managed store (`:_managed:`, platform-controlled per-account streams
     // and events): advertised when this platform turned it on, so an export
     // tool knows to ask for it (it is never part of a default query). Absent

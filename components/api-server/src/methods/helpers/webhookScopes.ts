@@ -124,7 +124,7 @@ const rescopeInFlight = new Map<string, { again: boolean; running: Promise<void>
  * resolve for a reason other than a refusal keeps its stored scopes; the pass
  * goes on with the others and then throws the first such error.
  */
-async function rescopeUserWebhooks (source: MethodContext['source'], user: { id: string; username: string }, repository: WebhooksRepositoryLike, storageLayer: unknown): Promise<void> {
+async function rescopeUserWebhooks (source: MethodContext['source'], user: { id: string; username: string }, repository: WebhooksRepositoryLike, storageLayer: unknown, onChanged?: OnScopesChanged): Promise<void> {
   const inFlight = rescopeInFlight.get(user.id);
   if (inFlight != null) { inFlight.again = true; return await inFlight.running; }
   const entry = { again: false, running: Promise.resolve() };
@@ -132,7 +132,7 @@ async function rescopeUserWebhooks (source: MethodContext['source'], user: { id:
     try {
       do {
         entry.again = false;
-        await rescopeUserWebhooksOnce(source, user, repository, storageLayer);
+        await rescopeUserWebhooksOnce(source, user, repository, storageLayer, onChanged);
       } while (entry.again);
     } finally {
       rescopeInFlight.delete(user.id);
@@ -142,7 +142,10 @@ async function rescopeUserWebhooks (source: MethodContext['source'], user: { id:
   return await entry.running;
 }
 
-async function rescopeUserWebhooksOnce (source: MethodContext['source'], user: { id: string; username: string }, repository: WebhooksRepositoryLike, storageLayer: unknown): Promise<void> {
+/** Told of a webhook whose stored scopes a pass changed: the names of the scopes resolved differently or dropped. */
+type OnScopesChanged = (hook: { id: string; accessId: string }, scopeNames: string[]) => void;
+
+async function rescopeUserWebhooksOnce (source: MethodContext['source'], user: { id: string; username: string }, repository: WebhooksRepositoryLike, storageLayer: unknown, onChanged?: OnScopesChanged): Promise<void> {
   const hooks = (await repository.get(user, { isPersonal: () => true }))
     .filter((w) => w.scopes != null && Object.values(w.scopes).some((s) => s.kind === 'events' || s.kind === 'streams'));
   const contexts = new Map<string, MethodContext | null>();
@@ -163,12 +166,44 @@ async function rescopeUserWebhooksOnce (source: MethodContext['source'], user: {
       if (canonical(scopes) === canonical(hook.scopes)) return;
       const update: Record<string, unknown> = { scopes };
       if (Object.keys(scopes).length === 0) update.state = 'inactive';
+      const changedNames = Object.keys(hook.scopes!).filter((name) => !Object.hasOwn(scopes, name) || canonical(scopes[name]) !== canonical(hook.scopes![name]));
       hook.scopes = scopes;
       await hook.update(update);
       reloadRunningWebhook(user.username, { id: hook.id });
+      if (onChanged != null) onChanged(hook, changedNames);
     });
   }
   failures.throwIfAny();
+}
+
+/**
+ * Resolve the scopes of every stored webhook again, when the webhooks service
+ * starts: a webhook is matched on the resolved form stored with its scopes,
+ * which an earlier version may have resolved wider than this one does. Same
+ * rules as after a stream change of the account (a scope now refused is
+ * dropped, a webhook left with none set inactive). Each webhook changed is
+ * logged by its id, its access and the names of the changed scopes (never its
+ * URL or secret). An account whose webhooks fail to resolve keeps them as
+ * stored; the failure is logged and the others are handled.
+ */
+async function reprepareStoredWebhookScopes (repository: WebhooksRepositoryLike & { getAll: () => Promise<Map<string, Array<{ user: { id: string; username: string } }>>> },
+  storageLayer: unknown, log: { info: (m: string) => void; warn: (m: string) => void; error: (m: string) => void }): Promise<number> {
+  const source: MethodContext['source'] = { name: 'local-delivery', ip: null };
+  let changed = 0;
+  for (const hooks of (await repository.getAll()).values()) {
+    const user = hooks[0]?.user;
+    if (user == null) continue;
+    try {
+      await rescopeUserWebhooks(source, { id: user.id, username: user.username }, repository, storageLayer, (hook, scopeNames) => {
+        changed++;
+        log.warn('webhook ' + hook.id + ' (access ' + hook.accessId + '): scope(s) ' + JSON.stringify(scopeNames) + ' resolved anew at start');
+      });
+    } catch (err) {
+      log.error('webhook scopes of ' + user.username + ' not resolved anew at start: ' + (err as Error).message);
+    }
+  }
+  log.info(changed + ' webhook(s) with scopes resolved anew at start');
+  return changed;
 }
 
 /**
@@ -249,5 +284,5 @@ function reloadRunningWebhook (username: string, webhook: { id: string }): void 
   pubsub.webhooks.emit(WEBHOOKS_CREATE, { username, webhook: { id: webhook.id } });
 }
 
-export { prepareWebhookScopes, reprepareWebhookScopes, contextForAccess, reloadRunningWebhook, rescopeUserWebhooks, rescopeWebhooksOfAccess };
+export { prepareWebhookScopes, reprepareWebhookScopes, contextForAccess, reloadRunningWebhook, rescopeUserWebhooks, rescopeWebhooksOfAccess, reprepareStoredWebhookScopes };
 export type { StoredScopes };

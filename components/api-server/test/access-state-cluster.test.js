@@ -79,6 +79,19 @@ describe('[XS12] accessState cross-worker (cluster regression)', function () {
     assert.equal(refetched.token, 'tok-123');
   });
 
+  it('[XS12D] a poll challenge stored on worker 0 is verified on worker 1', async function () {
+    const crypto = require('node:crypto');
+    const verifier = crypto.randomBytes(32).toString('base64url');
+    const pollChallenge = crypto.createHash('sha256').update(verifier, 'ascii').digest('base64url');
+    const created = await cluster.request(0, 'buildAndPersist', {
+      params: { requestingAppId: 'proof-test', requestedPermissions: [{ streamId: 'diary', level: 'read' }], pollChallenge }
+    });
+    assert.equal(created.state.pollChallenge, pollChallenge);
+    assert.equal(await cluster.request(1, 'verifiesPollChallenge', { key: created.key, verifier }), true);
+    const other = crypto.randomBytes(32).toString('base64url');
+    assert.equal(await cluster.request(1, 'verifiesPollChallenge', { key: created.key, verifier: other }), false);
+  });
+
   it('[XS12C] remove on worker 0 makes the state unreadable on worker 1', async function () {
     const created = await cluster.request(0, 'buildAndPersist', {
       params: { requestingAppId: 'rm-test', requestedPermissions: [{ streamId: 'diary', level: 'read' }] }

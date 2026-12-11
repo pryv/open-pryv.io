@@ -1327,6 +1327,10 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # access.openedOnlyByAuthPage: only the auth page's read (?authPage=1, sent
 # # by app-web-user-account) opens a request, not the app's polls (default
 # # false; turn on once your auth page sends the flag).
+# # access.requirePollChallenge: refuse access requests without a
+# # pollChallenge (400 poll-challenge-required), so the granted token always
+# # waits behind a verifier the app keeps (default false; turn it on once
+# # every app sends one, same value on every core).
 # # access.requesterDisplay: 'declared' (default) lets the auth page show the
 # # name, logo and purpose line an app declares on its access request, marked
 # # as self-declared next to the app id; 'off' ignores them.
@@ -1344,6 +1348,7 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #   maxLiveRequestsPerIp: 50
 # #   unopenedRequestTtl: 600
 # #   openedOnlyByAuthPage: false
+# #   requirePollChallenge: false
 # #   requesterDisplay: declared
 # #   logoHosts: []
 
