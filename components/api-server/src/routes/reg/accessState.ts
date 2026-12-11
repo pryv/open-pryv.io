@@ -46,6 +46,29 @@ const NAMESPACE = 'access-request/';
 const IP_NAMESPACE = 'access-request-ip/';
 /** Terminal states: the outcome is decided, only delivery is left. */
 const TERMINAL_STATUSES = Object.freeze(['ACCEPTED', 'REFUSED', 'ERROR']);
+/**
+ * Bytes a decision may add to a request over its creation ceiling.
+ *
+ * A request is created at most `maxBytes` large (serialized). The claim of the
+ * decide proof and the decision are then written over it (`decideChallenge`,
+ * `openedAt`, `username`, `token`, `apiEndpoint`, the hand-off key, the
+ * delegation hint, the consent-invite outcomes, ...), so a decision checked
+ * against `maxBytes` itself could never be written on a request created just
+ * under it. The decision write is checked against `maxBytes` plus this
+ * headroom instead: the creation limit stays what the operator set, every
+ * request created within it can be decided, and one stored request stays
+ * bounded (by the sum, plus the few bytes of the delivery stamp).
+ *
+ * Sized for the largest legitimate accept, serialized as ASCII: the claim and
+ * first read (about 100 bytes), a `username` of 60 characters, a `token` of
+ * 256, an `apiEndpoint` carrying that token and a host of 253, the delegation
+ * hint at its caps (two strings of 256 beside the username), the outcomes of 8
+ * consent invites with both ids at their caps (256 each) and
+ * `externalIdDeclined`: about 6.3 KB. A decision past it (a longer free-text
+ * field, characters that serialize to several bytes) is refused like an
+ * oversized creation, and the request is left as it was.
+ */
+const DECISION_HEADROOM_BYTES = 8 * 1024;
 
 type BuildStateParams = {
   /** Lifetime of the access the app asks for, in SECONDS (an
@@ -439,7 +462,8 @@ type ClaimOutcome =
  * on a lost race the request is read again, so a concurrent decision is
  * never overwritten and two concurrent claims bind exactly one challenge.
  * Not subject to the size ceiling: it adds a constant few bytes, and a
- * request created at the ceiling must still be claimable.
+ * request created at the ceiling must still be claimable. The decision that
+ * follows counts them within `DECISION_HEADROOM_BYTES`.
  */
 async function claim (key: string, state: AccessState | null, challenge: string): Promise<ClaimOutcome> {
   let current = state;
@@ -614,7 +638,8 @@ const UPDATE_TRIES = 5;
  * (already, or by a concurrent post) is never rewritten; `update` then
  * throws a 'decided' rejection carrying the stored state. A free-text field
  * that is not a string throws an 'invalid-field' rejection, a result over
- * `maxBytes` a 'too-large' one; both leave the request as it was. Answers
+ * `maxBytes` (the creation ceiling) plus `DECISION_HEADROOM_BYTES` a
+ * 'too-large' one; both leave the request as it was. Answers
  * null for an unknown or expired key.
  *
  * `expectDecideChallenge`, when given (null: unclaimed), is the decide
@@ -666,9 +691,11 @@ async function writeOutcome (key: string, stored: AccessState, update: Partial<A
   }
   // The ceiling applies to EVERY write of a request, not only its creation:
   // the outcome post rewrites the same entry, so a ceiling checked once at
-  // creation would just move the exhaustion one call later. Refusing before
-  // the write leaves the stored request exactly as it was.
-  assertWithinSize(state, opts.maxBytes);
+  // creation would just move the exhaustion one call later. It is the
+  // creation ceiling plus the headroom a decision may add (see
+  // DECISION_HEADROOM_BYTES). Refusing before the write leaves the stored
+  // request exactly as it was.
+  assertWithinSize(state, decisionCeiling(opts.maxBytes));
   if (!await write(key, state, state.expiresAt, undefined, stored)) return null;
   // A decided request no longer counts toward its creator's budget.
   if (state.ipRef != null && TERMINAL_STATUSES.includes(state.status)) await releaseIpPlace(state.ipRef, key);
@@ -685,6 +712,13 @@ function assertWithinSize (state: AccessState, maxBytes?: number): void {
   if (Buffer.byteLength(JSON.stringify(state), 'utf8') > maxBytes) {
     throw rejection('too-large', 'This access request is too large to be held by the core.');
   }
+}
+
+/** The size ceiling of a decision write: the creation ceiling `maxBytes` plus
+ * `DECISION_HEADROOM_BYTES`; 0 or absent (no ceiling) stays as is. */
+function decisionCeiling (maxBytes?: number): number | undefined {
+  if (maxBytes == null || !(maxBytes > 0)) return maxBytes;
+  return maxBytes + DECISION_HEADROOM_BYTES;
 }
 
 /**
@@ -711,5 +745,5 @@ async function clear (): Promise<void> {
   }
 }
 
-export { buildState, persist, persistNew, create, get, markDelivered, markOpened, claim, update, remove, clear, ipRefOf, reserveIpPlace, releaseIpPlace, isChallenge, isPollChallenge, pollChallengeOf, verifiesChallenge, verifiesPollChallenge, verifiesDecideChallenge, TERMINAL_STATUSES, _setKvClientForTests };
+export { buildState, persist, persistNew, create, get, markDelivered, markOpened, claim, update, remove, clear, ipRefOf, reserveIpPlace, releaseIpPlace, isChallenge, isPollChallenge, pollChallengeOf, verifiesChallenge, verifiesPollChallenge, verifiesDecideChallenge, TERMINAL_STATUSES, DECISION_HEADROOM_BYTES, _setKvClientForTests };
 export type { AccessState, ClaimOutcome };

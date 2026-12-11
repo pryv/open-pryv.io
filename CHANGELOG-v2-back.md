@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Webhooks: the start pass when the service runs on its own
+
+- `server.ts`: with `webhooks:inProcess` false, the API worker that would run the service
+  (`PRYV_WEBHOOKS_WORKER` not `'0'`) builds a webhooks repository and runs `reprepareStoredWebhookScopes`
+  at start (new method `reprepareStoredWebhookScopes`, shared with `startWebhooksService`; a failure is
+  logged and never blocks the start). The changed webhooks reach the standalone service through the
+  `webhooks` pubsub reload messages (broker). Test `[WHRS4]` (a real `bin/server` with
+  `webhooks.inProcess: false` resolves a stored scope anew).
+
 ### Webhooks: `runsSize` from the configuration on load
 
 - `runsSize` is not stored with a webhook (`Webhook.forStorage`), so a webhook built from storage got
@@ -9,6 +18,35 @@
   now sets it from `webhooks:runsSize`. `Webhook.addRun` cuts `runs` by length instead of by
   `runCount`, so runs stored under a larger size shrink to the configured one. Tests `[WRSZ1]`,
   `[WRSZ2]`.
+
+### Scoped notifications of a stream deletion; the previous version of an updated event
+
+- `helpers/streamDeleteNotifications.ts`: `createStreamDeleteNotifier(username, deletedStreamIds,
+  logger)`, used by `streams.delete` (`deleteWithData`) for each event it moves, detaches or deletes,
+  then `finish()` before the streams are deleted (a scope naming one is dropped when prepared again).
+  Per-event scoped signals up to `streamDeleteNotifyLimits.maxScopedEventSignals` (100, a code
+  constant in an object so tests can lower it), then one bulk signal; the bulk signal is also sent
+  below the cap when an event left the deleted streams alive. Never throws. It also sends the
+  `pubsub.series` delete / update message of a series event, as `events.delete` / `events.update`.
+- `helpers/eventChangeNotifications.ts`: `emitScopedEventChange` and `emitBulkEventsChange` exported;
+  `notifyEventChange` / `emitScopedEventChange` take an optional `previous` event, carried as
+  `previous` (matchable fields only, redacted as a read) when it differs. `events.update`'s `notify`
+  step passes the event as read before the update.
+- `NotificationEngine`: `ScopedSignal` gets `bulk` and `previous`. A `bulk` events signal matches a
+  scope when a group of its prepared stream query has EVERY `any` condition holding one of its
+  `event.streamIds` (`coversStream`, exported; the `all` entries and forced streams become `any`
+  conditions that are never permission-checked, so one of them alone must not match; types, content,
+  clientData and `not` are not evaluated; a query without stream groups matches nothing); a signal with
+  `previous` matches a scope either version matches. `touchesManagedStore` and
+  `accessAdmitsManagedSignal` read the previous streams too.
+- `streams.delete` without merge deducts the deleted events' attachment sizes from
+  `storageUsed.attachedFiles` (one write per call, never below 0, logged on failure), as
+  `events.delete` does per event; `events.delete` and `events.deleteAttachment` now clamp at 0 too.
+- `prepareScopeQuery` (`helpers/scopeQueryUtils.ts`) runs the stream steps on a copy of the raw
+  `streams`: the steps rewrite stream query objects in place, so a scope written as an object failed
+  validation when prepared again (every stream or access change) and was dropped.
+- The stream query fix of 2.0.0-rc.105 (an `any` part that resolves to nothing matches nothing) in the
+  scoped matchers, per event and for the bulk rule: `[SDSN11]` (live socket.io).
 
 ### Platform configuration: object rows that replace the files' value; hostings readers follow the store
 
@@ -106,6 +144,11 @@
   here, is wired since: see the section above.)
 - The expiry scrub reaches the users repository per notification, inside the notifier (which never
   throws): a repository failure costs a scrubbed item its signal, never the scrub pass. Test `[SSXS3]`.
+
+### Portal default version 0.11.0
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.11.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
 
 ### Dependency security update: `css-what` 8.1.0
 

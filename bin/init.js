@@ -1305,9 +1305,10 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # (credentialHandoff). Clamped to the request's remaining life and to
 # # sharedSecrets.maxTtl. Default 600 (10 min).
 # # access.maxLiveRequests: how many pending access requests this core holds
-# # at once (429 over the ceiling), and access.maxRequestBytes: the stored
-# # size of one request (413 over it). Creating a request needs no
-# # credentials, so together they bound the memory a flood of POST
+# # at once (429 over the ceiling), and access.maxRequestBytes: the size of
+# # one request as created (413 over it; its decision may add up to 8 KiB
+# # more, so a request created at the ceiling can be accepted). Creating a
+# # request needs no credentials, so together they bound the memory a flood of POST
 # # /reg/access can take. Put a rate limit in the reverse proxy as well.
 # # 0 = no ceiling. Defaults 10000 and 16384 (a real request stays under 4 KB).
 # # access.maxLiveRequestsPerIp: live requests one address (IPv4, or an IPv6

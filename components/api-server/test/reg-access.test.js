@@ -154,9 +154,10 @@ describe('[RGAC] Register access authorization', () => {
         const created = await createRequest();
         assert.strictEqual(created.status, 201);
 
-        // Whoever holds the key needs no credentials to post the outcome.
+        // Whoever holds the key needs no credentials to post the outcome. A
+        // decision may add a fixed headroom over the creation ceiling, no more.
         const refused = await coreRequest.post('/reg/access/' + created.body.key)
-          .send({ status: 'REFUSED', reasonId: 'test', message: 'x'.repeat(4096) });
+          .send({ status: 'REFUSED', reasonId: 'test', message: 'x'.repeat(2048 + accessState.DECISION_HEADROOM_BYTES) });
         assert.strictEqual(refused.status, 413);
         assert.strictEqual(refused.body.error.id, 'payload-too-large');
 
@@ -2488,6 +2489,54 @@ describe('[RGAC] Register access authorization', () => {
         assert.strictEqual(claimed.status, 201, JSON.stringify(claimed.body));
         assert.strictEqual(claimed.body.decideChallengeMethod, 'S256');
         assert.ok(Buffer.byteLength(JSON.stringify(await accessState.get(key)), 'utf8') > ceiling, 'the claim went over the ceiling');
+      });
+    });
+
+    it('[RAHR] a request created at access.maxRequestBytes, claimed, takes the largest legitimate accept; one byte more is refused at creation', async () => {
+      const sizeOf = async (key) => Buffer.byteLength(JSON.stringify(await accessState.get(key)), 'utf8');
+      const cmcInvites = [];
+      for (let i = 0; i < 8; i++) cmcInvites.push({ capabilityUrl: 'https://cmc.example.com/c/' + i });
+      const shape = (pad) => ({ requestingAppId: 'test-app', requestedPermissions: OFFER, cmcInvites, clientData: { pad: 'p'.repeat(pad) } });
+      const ceiling = (await sizeOf(await create(shape(0)))) + 50;
+
+      // The largest legitimate accept: a 60-character username, a 256-character
+      // token, an apiEndpoint carrying it on a 253-character host, the
+      // delegation hint and the 8 invite outcomes at their caps.
+      const longUsername = 'u'.repeat(60);
+      const token = 't'.repeat(256);
+      const host = ['a'.repeat(63), 'b'.repeat(63), 'c'.repeat(63), 'd'.repeat(61)].join('.');
+      const body = {
+        status: 'ACCEPTED',
+        username: longUsername,
+        token,
+        apiEndpoint: 'https://' + token + '@' + host + '/',
+        delegation: { isDelegatedAccess: true, controlledUsername: longUsername, delegate: { username: 'd'.repeat(256), hostSlug: 'h'.repeat(256) } },
+        cmcInvites: cmcInvites.map(() => ({ acceptEventId: 'e'.repeat(256), dataGrantAccessId: 'g'.repeat(256), acceptedFor: 'self' }))
+      };
+
+      await withInjectedConfig({ access: { maxLiveRequests: 0, maxRequestBytes: ceiling } }, async () => {
+        const atCeiling = await coreRequest.post('/reg/access').send(shape(50));
+        assert.strictEqual(atCeiling.status, 201, JSON.stringify(atCeiling.body));
+        const key = atCeiling.body.key;
+        assert.strictEqual(await sizeOf(key), ceiling, 'created exactly at the ceiling');
+
+        // The creation limit is the configured one: the headroom is only for the decision.
+        const over = await coreRequest.post('/reg/access').send(shape(51));
+        assert.strictEqual(over.status, 413, JSON.stringify(over.body));
+        assert.strictEqual(over.body.error.id, 'payload-too-large');
+
+        const proof = newProof();
+        const claimed = await read(key, proof.challenge, '?authPage=1');
+        assert.strictEqual(claimed.status, 201, JSON.stringify(claimed.body));
+        assert.strictEqual(claimed.body.decideChallengeMethod, 'S256');
+
+        const accepted = await decide(key, body, proof.verifier);
+        assert.strictEqual(accepted.status, 200, JSON.stringify(accepted.body));
+        assert.strictEqual(accepted.body.token, token);
+        assert.strictEqual(accepted.body.cmcInvites.length, 8);
+        const stored = await sizeOf(key);
+        assert.ok(stored > ceiling, 'the decision went past the creation ceiling');
+        assert.ok(stored <= ceiling + accessState.DECISION_HEADROOM_BYTES, 'and stayed within the headroom');
       });
     });
   });

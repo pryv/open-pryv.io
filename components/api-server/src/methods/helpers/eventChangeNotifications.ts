@@ -10,6 +10,7 @@ const require = createRequire(import.meta.url);
 const { pubsub } = require('messages');
 const { getMall } = require('mall');
 const sharedSecrets = require('shared-secrets');
+const { isDeepStrictEqual } = require('node:util');
 
 /** The fields of a changed event a scoped notification is matched on. */
 type NotifiedEvent = {
@@ -33,26 +34,56 @@ type ChangeType = 'change' | 'delete';
  *     when it is registered and a subscriber only receives the keys of the
  *     scopes that matched, never the event itself.
  * A shared-secret item travels as any read returns it.
+ * `previous`: the event as it was before an update. A scope it matched is
+ * told too, so an update that takes the event out of a scope (other streams,
+ * type, content) reaches the subscribers of that scope.
  */
-function notifyEventChange (username: string, event: NotifiedEvent | null | undefined, changeType: ChangeType = 'change'): void {
+function notifyEventChange (username: string, event: NotifiedEvent | null | undefined, changeType: ChangeType = 'change', previous?: NotifiedEvent | null): void {
   pubsub.notifications.emit(username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
-  emitScopedEventChange(username, event, changeType);
+  emitScopedEventChange(username, event, changeType, previous);
+}
+
+/** The matchable fields of an event, as the scoped signal carries them. */
+function matchable (source: NotifiedEvent) {
+  return {
+    streamIds: source.streamIds ?? [],
+    type: source.type,
+    content: source.content,
+    clientData: source.clientData
+  };
 }
 
 /** The scoped half of `notifyEventChange`: nothing for an absent event. */
-function emitScopedEventChange (username: string, event: NotifiedEvent | null | undefined, changeType: ChangeType): void {
+function emitScopedEventChange (username: string, event: NotifiedEvent | null | undefined, changeType: ChangeType, previous?: NotifiedEvent | null): void {
   const source = sharedSecrets.redactForRead(event) as NotifiedEvent | null | undefined;
   if (source == null) return;
-  pubsub.scopedNotifications.emit(username, {
+  const signal: { kind: 'events'; changeType: ChangeType; event: NotifiedEvent; previous?: NotifiedEvent } = {
     kind: 'events',
     changeType,
-    event: {
-      id: source.id,
-      streamIds: source.streamIds ?? [],
-      type: source.type,
-      content: source.content,
-      clientData: source.clientData
-    }
+    event: { id: source.id, ...matchable(source) }
+  };
+  const before = previous == null ? null : sharedSecrets.redactForRead(previous) as NotifiedEvent | null | undefined;
+  if (before != null) {
+    const fields = matchable(before);
+    // Only when it differs: otherwise it matches exactly the scopes the event does.
+    if (!isDeepStrictEqual(fields, matchable(signal.event))) signal.previous = fields;
+  }
+  pubsub.scopedNotifications.emit(username, signal);
+}
+
+/**
+ * One signal for many events of the given streams (a stream deletion past its
+ * per-event signals): the engine matches it at stream level, to every scope
+ * covering one of `streamIds` (see the engine's `bulk` rule). It carries no
+ * event id, type nor content.
+ */
+function emitBulkEventsChange (username: string, streamIds: string[]): void {
+  if (streamIds.length === 0) return;
+  pubsub.scopedNotifications.emit(username, {
+    kind: 'events',
+    changeType: 'bulk',
+    bulk: true,
+    event: { streamIds }
   });
 }
 
@@ -149,5 +180,5 @@ function coreEventChangeNotifier (usernameFor: (userId: string) => Promise<strin
   };
 }
 
-export { notifyEventChange, createStoredEventChangeNotifier, createMallEventChangeNotifier, notifierByUserId, coreEventChangeNotifier };
+export { notifyEventChange, emitScopedEventChange, emitBulkEventsChange, createStoredEventChangeNotifier, createMallEventChangeNotifier, notifierByUserId, coreEventChangeNotifier };
 export type { NotifiedEvent };
