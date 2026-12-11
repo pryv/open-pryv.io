@@ -1,6 +1,6 @@
 # Changelog - API Changes
 
-## Unreleased
+## 2.0.0-rc.105 - 2026-12-11
 
 ### Operator notices for this release
 

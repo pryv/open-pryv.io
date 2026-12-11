@@ -1,6 +1,6 @@
 # Changelog - Internal (no API impact)
 
-## Unreleased
+## 2.0.0-rc.105 - 2026-12-11
 
 ### Stream query expansion: an `any` part that resolves to nothing
 
@@ -20,6 +20,13 @@
   optional `onChanged` callback, told of the names of the changed or dropped scopes) and logs each changed
   webhook. A failure for one account is logged and leaves its webhooks as stored. Runs in the API worker that
   runs the webhooks service, at each start; a pass with nothing to change writes nothing. Test: `[SNWA9]`.
+
+### Event types: the bundled catalogue follows the published one
+
+- The bundled copies (`components/business/src/types/event-types.default.json`, `test/event-types-flat.json`) and
+  `scripts/event-types-pending.json`: the description of `record.trigger` of `audit-log/account` lists
+  `creation-undone`, as the published catalogue 1.6.0 now does (description only, validation unchanged; the CI
+  drift guard compares the bundled copy with the published catalogue).
 
 ## 2.0.0-rc.104 - 2026-12-10
 
