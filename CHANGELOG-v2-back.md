@@ -11,6 +11,36 @@
   `webhooks` pubsub reload messages (broker). Test `[WHRS4]` (a real `bin/server` with
   `webhooks.inProcess: false` resolves a stored scope anew).
 
+### Platform configuration: rows of one core
+
+- boiler: two more scopes of store values, `core-store` (above `platform-store`) and `store-cache`
+  (below it, empty in this release). `STORE_SCOPES`, `isStoreScope` exported; `getLocal()` skips the
+  three, `getScopeAndValue(key, skip)` takes a scope or a list. Every reader of "local" in
+  `platformConfig` (`operatorLocal`, `seedCandidate`, `eventTypesSources`, the files report's
+  fallback scopes) treats them alike; the effective configuration labels them `core-db` and
+  `store-cache`.
+- platformConfig: `CORE_SCHEMA` (per-core keys, capability `coreConfig`), `KeyDef.perCore` (a platform
+  key that accepts a row of a core) and `platformScope`; `coreKeyDef`, `defOf(family, key)`;
+  `valueErrors`, `rowNotApplied`, `crossCheckProblems`, `seedCandidate` take the family. `loadScope`
+  judges the platform rows, then this core's rows over them (`judgeRows`), and replaces the three
+  scopes with no await between them; its state gains `coreKeys`. `readerWith` applies this core's rows
+  too. `listExactPrefix` (the store's prefix listing reads `_` as a wildcard, a core id may hold one).
+  `restartPending` takes the higher of the platform's and the core's restart revisions.
+  `platform.configStore.localOnly` and `admin.lockdown.platformConfig.readonly` accept the per-core
+  keys.
+- `platformConfig/coreRows.ts`: `setCoreEntry`, `unsetCoreEntry`, `seedCore`, `listCoreHistory`,
+  `coreRevertProblem`, `coreRestartRevs`, `coresWithRows`, `pruneCore`. Rows
+  `core-config/<coreId>/<key>`, `core-config-restart-rev/<coreId>`,
+  `core-config-history/<coreId>/<rev>`; the shared revision `platform-config-rev` is bumped by every
+  change.
+- api-server: `methods/systemCoreConfig.ts`, `routes/system-admin-core-config.ts`, their route table
+  entries and audit method ids; the helpers both platform configuration method files use move to
+  `methods/helpers/platformConfigShared.ts` (no change of behaviour). The lockdown step refuses a
+  read-only key on the per-core route too.
+- platform: `Platform.followHostingRow()` (called by the master): after a load of the scope that
+  changes `core.hosting`, `registerSelf` writes the core-info row again (it reads the row right before
+  its write, as before).
+
 ### Webhooks: `runsSize` from the configuration on load
 
 - `runsSize` is not stored with a webhook (`Webhook.forStorage`), so a webhook built from storage got
