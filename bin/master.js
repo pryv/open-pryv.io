@@ -816,6 +816,15 @@ if (cluster.isPrimary) {
       if (process.env.DEBUG) console.error(err.stack);
     }
 
+    // `core.hosting` may come from a row of this core in the platform store:
+    // the master writes this core's core-info row again when a load changes it.
+    try {
+      const { getPlatform } = require('../components/platform/src/index.ts');
+      (await getPlatform()).followHostingRow();
+    } catch (err) {
+      warn('[core-hosting] a change of this core\'s hosting in the platform store is not followed (the core-info row keeps the hosting read at start): ' + err.message);
+    }
+
     // --- API workers ---
     const configuredApiWorkers = config.get('cluster:apiWorkers');
     const numApiWorkers = (configuredApiWorkers != null)

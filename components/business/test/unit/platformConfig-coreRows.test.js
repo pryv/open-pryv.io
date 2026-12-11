@@ -258,3 +258,92 @@ describe('[PCC] per-core rows and the store scopes', function () {
     });
   });
 });
+
+describe('[PCK] the keys a row of a core may hold in this release', function () {
+  const yaml = require('js-yaml');
+  const { findRule } = require('business/src/effectiveConfig/classification.ts');
+  const defaults = yaml.load(fs.readFileSync(new URL('../../../../config/default-config.yml', import.meta.url), 'utf8'));
+  const at = (tree, key) => key.split('.').reduce((n, s) => (n == null ? undefined : n[s]), tree);
+
+  it('[PCK1] per-core keys: of the per-core family only, classified `core`, in default-config.yml, the shipped default valid; `perCore` on the mail sender only, never with a floor', () => {
+    const keys = Object.keys(pc.CORE_SCHEMA);
+    assert.ok(keys.length > 30, 'the keys of this release');
+    for (const key of keys) {
+      assert.ok(pc.isValidKeyName(key), key);
+      assert.equal(pc.SCHEMA[key], undefined, key + ' is not a platform key');
+      const def = pc.CORE_SCHEMA[key];
+      assert.equal(def.capability, 'coreConfig', key);
+      assert.equal(def.perCore, undefined, key);
+      assert.equal(def.floor, undefined, key + ': no floor in this release');
+      assert.equal(findRule(key.split('.'))?.scope, 'core', key + ' is classified per core');
+      const shipped = at(defaults, key);
+      if (key === 'core.hosting') { assert.equal(shipped, null); continue; }
+      assert.notEqual(shipped, undefined, key + ' is in default-config.yml');
+      assert.equal(pc.valueErrors(key, shipped, 'core'), null, key + ': the shipped default ' + JSON.stringify(shipped) + ' is valid');
+    }
+    const perCore = Object.entries(pc.SCHEMA).filter(([, def]) => def.perCore === true).map(([key]) => key).sort();
+    assert.deepEqual(perCore, ['services.email.from.address', 'services.email.from.name'], 'the list is frozen: a new one is a decision');
+    for (const key of perCore) {
+      assert.equal(pc.SCHEMA[key].floor, undefined, key + ': a per-core value of a policy is a pin');
+      assert.equal(findRule(key.split('.'))?.scope, 'platform', key);
+      assert.deepEqual(pc.coreKeyDef(key), pc.SCHEMA[key]);
+    }
+    for (const key of ['logs.console.level', 'logs.file.level', 'eventFiles.previewsCacheMaxAge', 'webhooks.runsSize', 'storages.engines.postgresql.max']) {
+      assert.equal(pc.coreKeyDef(key), null, key + ' stays in the files in this release');
+    }
+    // The owner-only, second-factor and placement keys.
+    assert.equal(pc.CORE_SCHEMA['core.hosting'].platformScope, true);
+    for (const key of ['http.trustedProxies', 'oauth.audienceBoundSessions']) assert.equal(pc.CORE_SCHEMA[key].ownerOnly, true, key);
+  });
+
+  it('[PCK2] the values a row may hold: bounds, the trusted proxies as the boot checks them, strict values only', () => {
+    const errs = (key, value) => pc.valueErrors(key, value, 'core');
+    assert.equal(errs('http.trustedProxies', ['loopback', '10.0.0.0/8']), null);
+    assert.notEqual(errs('http.trustedProxies', ['::/1']), null, 'trusts every client');
+    assert.notEqual(errs('http.trustedProxies', ['not-an-address']), null);
+    assert.notEqual(errs('http.trustedProxies', ['::ffff:10.0.0.0/8']), null, 'matches no client');
+    assert.equal(errs('storages.platform.integrityCheckIntervalMs', 0), null, '0: off');
+    assert.equal(errs('storages.platform.integrityCheckIntervalMs', 60000), null);
+    assert.notEqual(errs('storages.platform.integrityCheckIntervalMs', 30000), null, 'a minute at least');
+    assert.notEqual(errs('oauth.audienceBoundSessions', false), null, 'turning it off stays a file line');
+    assert.equal(errs('oauth.audienceBoundSessions', true), null);
+    assert.notEqual(errs('caching.accessMaxAgeSeconds', 301), null, 'the reader caps it at 300');
+    assert.notEqual(errs('limits.batch.maxTotalItems', 0), null, 'a row does not turn a limit off');
+    assert.notEqual(errs('access.requesterDisplay', 'full'), null);
+    assert.equal(errs('core.hosting', 'ch-gva'), null);
+    assert.notEqual(errs('core.hosting', '-bad'), null);
+    assert.notEqual(errs('cluster.apiWorkers', 65), null);
+  });
+
+  it('[PCK9] files report: a per-core key line is movable to a row of this core, removable when equal to the row this core applies, kept when the row is not applied; the mail sender looks at this core\'s row first', () => {
+    const { filesReport } = require('business/src/platformConfig/filesReport.ts');
+    const by = { kind: 'cli', coreId: 'core-a' };
+    const entry = (key, value) => [key, { key, value, updatedAt: 1, updatedBy: by }];
+    const override = {
+      cluster: { apiWorkers: 4, hfsWorkers: 2, previewsWorker: false },
+      http: { trustedProxies: ['loopback', '10.0.0.0/8'] },
+      services: { email: { from: { address: 'core@example.com' } } }
+    };
+    const scopes = [
+      { name: 'memory', tree: {} },
+      { name: 'core-store', tree: {} },
+      { name: 'platform-store', tree: {} },
+      { name: 'store-cache', tree: {} },
+      { name: 'override-file', tree: override },
+      { name: 'default-file', tree: { cluster: { apiWorkers: 2, hfsWorkers: 1, previewsWorker: true }, http: { trustedProxies: ['loopback'] }, services: { email: { from: {} } } } }
+    ];
+    const at = (tree, p) => p.split(':').reduce((n, s) => (n == null ? undefined : n[s]), tree);
+    const config = { get: (p) => at(override, p), getLocal: (p) => at(override, p) };
+    const coreRows = new Map([entry('cluster.apiWorkers', 4), entry('cluster.hfsWorkers', 3), entry('services.email.from.address', 'core@example.com')]);
+    const coreNotApplied = new Map([['cluster.hfsWorkers', { reason: 'not-applicable', detail: 'a test reason' }]]);
+    const lines = Object.fromEntries(filesReport({ scopes, rows: new Map([entry('services.email.from.address', 'platform@example.com')]), config, coreRows, coreNotApplied })
+      .map((l) => [l.key, l]));
+    assert.deepEqual({ status: lines['cluster.apiWorkers'].status, reason: lines['cluster.apiWorkers'].reason }, { status: 'removable', reason: 'equal to the row of this core in the platform store, which this core applies' });
+    assert.equal(lines['cluster.hfsWorkers'].status, 'floor');
+    assert.match(lines['cluster.hfsWorkers'].reason, /a test reason/);
+    assert.equal(lines['cluster.previewsWorker'].status, 'movable');
+    assert.match(lines['cluster.previewsWorker'].reason, /core set/);
+    assert.equal(lines['http.trustedProxies'].status, 'movable');
+    assert.equal(lines['services.email.from.address'].status, 'removable', 'equal to this core\'s row, which wins over the platform row');
+  });
+});
