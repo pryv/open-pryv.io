@@ -36,6 +36,10 @@ import * as cmc from 'cmc';
 
 /** One peer call of a check: bounded, the answer is "unknown" past it. */
 const CHECK_TIMEOUT_MS = 3000;
+/** A list does not look again at a relationship it looked at within this time (unix seconds): an undecided one is retried after it. */
+const UNDECIDED_RETRY_SECONDS = 3600;
+/** The relationships whose last look a process keeps. */
+const MAX_ATTEMPTS_KEPT = 10_000;
 
 type MallLike = DelegationMall;
 
@@ -209,11 +213,27 @@ function createDelegationVerifier (deps: VerifierDeps) {
   // Accounts whose relationships are being rechecked: a list called again
   // meanwhile starts no second pass.
   const rechecking = new Set<string>();
+  // When this process last looked at a relationship (unix seconds). An
+  // undecided check writes nothing to the record; without this, the same
+  // undecided relationships (a delegate's core unreachable or not upgraded)
+  // would fill every pass and those after them would never be checked.
+  // Bounded: the oldest entries go first.
+  const attempted = new Map<string, number>();
+  function noteAttempt (key: string, at: number): void {
+    attempted.delete(key);
+    attempted.set(key, at);
+    while (attempted.size > MAX_ATTEMPTS_KEPT) {
+      const oldest = attempted.keys().next().value;
+      if (oldest === undefined) break;
+      attempted.delete(oldest);
+    }
+  }
 
   /**
    * The lists' recheck: the active relationships of `userId` (anchors for
    * `delegates`, mirrors for `controlled`) not checked within
-   * RELATIONSHIP_RECHECK_SECONDS, oldest check first, at most
+   * RELATIONSHIP_RECHECK_SECONDS, and not looked at by this process within
+   * UNDECIDED_RETRY_SECONDS, least recently looked at first, at most
    * RELATIONSHIP_CHECKS_PER_LIST. Each settled as above; a failure is logged
    * and the pass goes on. Returns the number of relationships checked.
    */
@@ -235,11 +255,16 @@ function createDelegationVerifier (deps: VerifierDeps) {
         const v = e.content?.[field];
         return typeof v === 'number' ? v : 0;
       };
-      const before = now() - delegation.constants.RELATIONSHIP_RECHECK_SECONDS;
-      const due = stored.filter((e) => checkedAt(e) <= before)
-        .sort((a, b) => checkedAt(a) - checkedAt(b))
+      const t = now();
+      const before = t - delegation.constants.RELATIONSHIP_RECHECK_SECONDS;
+      const retryBefore = t - UNDECIDED_RETRY_SECONDS;
+      const attemptKey = (e: EventLike): string => key + '/' + String(e.content?.relId ?? e.id ?? '');
+      const lookedAt = (e: EventLike): number => Math.max(checkedAt(e), attempted.get(attemptKey(e)) ?? 0);
+      const due = stored.filter((e) => checkedAt(e) <= before && (attempted.get(attemptKey(e)) ?? 0) <= retryBefore)
+        .sort((a, b) => lookedAt(a) - lookedAt(b))
         .slice(0, delegation.constants.RELATIONSHIP_CHECKS_PER_LIST);
       for (const row of due) {
+        noteAttempt(attemptKey(row), t);
         try {
           const opened = await delegation.store.openRecord(mall, userId, row);
           if (kind === 'delegates') await settleAnchor(userId, opened); else await settleMirror(userId, opened);

@@ -59,7 +59,9 @@ const delegationMarker = (kind: string) => (a: AccessLike): boolean => a?.client
  *    never an account old enough to be suspended. `issueToken`,
  *    `controlledStatus`, `getRelationshipStatus` and `acceptResponse` (a token, a fact
  *    of the account, a control endpoint) stay refused (a refused
- *    `getRelationshipStatus` leaves the controlled account's check undecided).
+ *    `getRelationshipStatus` leaves the controlled account's check undecided);
+ *    their same-core dispatch, which skips the method chain, checks the
+ *    suspension itself (`suspendedAccountRefusal` in methods/delegations.ts).
  */
 export const PEER_WRITE_METHODS: Readonly<Record<string, (access: AccessLike) => boolean>> = Object.freeze({
   'events.create': isRelationshipAccess,

@@ -229,7 +229,7 @@ describe('[DVF] delegation: the delegate account behind the name is verified', f
     assert.deepStrictEqual(await markers(bob), ['control', 'delegate-pat'], 'nothing retired');
   });
 
-  it('[DVF07] a delegate that changed its username keeps the relationship: a token is issued, nothing is retired', async function () {
+  it('[DVF07] a delegate that changed its username keeps the relationship: a token is issued, under its new and its old name, nothing is retired', async function () {
     const bob = await makeActor('dvfb');
     const alice = await makeActor('dvfa');
     const relId = await attachActive(bob, alice);
@@ -241,6 +241,59 @@ describe('[DVF] delegation: the delegate account behind the name is verified', f
     const res = await issueWithControl(bob, control);
     assert.strictEqual(res.status, 200, JSON.stringify(res.body));
     assert.strictEqual((await anchorOf(bob, relId)).content.status, 'active');
+    // The delegate's own request, under its new name and its former one.
+    for (const name of [newName, alice.username]) {
+      const own = await coreRequest.post('/' + name + '/delegations/controlled/' + bob.username + '/token').set('Authorization', alice.token).send({});
+      assert.strictEqual(own.status, 200, name + ' ' + JSON.stringify(own.body));
+      assert.strictEqual((await delegation.store.findMirrorByRelId(mall, alice.id, relId)).content.status, 'active', name);
+    }
+    // The owner's lists (each may check the relationship after answering) leave it active.
+    await delegation.store.updateAnchorContent(mall, bob.id, await anchorOf(bob, relId), { delegateVerifiedAt: 1 });
+    for (let i = 0; i < 2; i++) {
+      assert.deepStrictEqual((await listDelegates(bob)).map((d) => d.status), ['active']);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    assert.strictEqual((await anchorOf(bob, relId)).content.status, 'active');
+    assert.deepStrictEqual(await markers(bob), ['control', 'delegate-pat'], 'nothing retired');
+  });
+
+  it('[DVF08] a controlled account suspended (auto-deletion grace): the delegate\'s token request on the same core is refused, the relationship stays active', async function () {
+    const bob = await makeActor('dvfb');
+    const alice = await makeActor('dvfa');
+    const relId = await attachActive(bob, alice);
+    const { createAutoDeletionState } = require('business/src/autoDeletion/state.ts');
+    const cache = require('cache').default;
+    const { withInjectedConfig } = require('test-helpers');
+    const state = createAutoDeletionState(require('storages').userAccountStorage);
+    const t0 = Math.floor(Date.now() / 1000);
+    const DAY = 24 * 3600;
+    await state.setSetting(bob.id, { mode: 'inactivity', inactivityDays: 100, action: 'delete', updatedAt: t0 }, 'test');
+    await state.saveBookkeeping(bob.id, null, {
+      appliedPolicy: { source: 'user', mode: 'inactivity', inactivityDays: 100 },
+      policyAppliedAt: t0 - 200 * DAY,
+      lastActivity: { personal: null, app: null, delegate: null, max: null, by: null },
+      deadline: t0 - DAY,
+      deleteAt: t0 - DAY,
+      deadlineReason: 'inactivity',
+      firstNoticeAt: t0 - 60 * DAY,
+      reminders: { deadlineDay: Math.floor((t0 - DAY) / DAY), sent: [] },
+      suspended: { at: t0 - DAY, eraseAt: t0 + 29 * DAY, notifiedAt: t0 - DAY },
+    });
+    cache.unsetUserData(bob.id);
+    await withInjectedConfig({ account: { autoDeletion: { suspension: { graceDays: 30 } } } }, async () => {
+      const premise = await coreRequest.get(bob.path + '/events').set('Authorization', bob.token);
+      assert.strictEqual(premise.body.error?.id, 'account-suspended', 'premise: the account is suspended');
+      const res = await coreRequest.post(alice.delegationsPath + '/controlled/' + bob.username + '/token').set('Authorization', alice.token).send({});
+      assert.strictEqual(res.status, 503, JSON.stringify(res.body));
+      assert.strictEqual(res.body.token, undefined);
+      assert.strictEqual(res.body.error?.id, 'delegation-delivery-failed');
+    });
+    assert.strictEqual((await delegation.store.findMirrorByRelId(mall, alice.id, relId)).content.status, 'active');
+    assert.strictEqual((await anchorOf(bob, relId)).content.status, 'active');
+    assert.deepStrictEqual(await markers(bob), ['control'], 'no token minted');
+    // The lock lifted: the same request is issued.
+    cache.unsetUserData(bob.id);
+    await getToken(bob, alice);
   });
 
   describe('[DVL] the lists check their relationships after answering', function () {
@@ -274,6 +327,44 @@ describe('[DVF] delegation: the delegate account behind the name is verified', f
       await until('stale', async () => (await listDelegates(bob))[0]?.status === 'stale');
       const used = await coreRequest.get(bob.path + '/events').set('Authorization', pat);
       assert.strictEqual(used.body.error?.id, 'invalid-access-token', 'the token is retired with it');
+    });
+
+    it('[DVL03] relationships that stay undecided do not hold back the others: a later list checks those after them; at most 10 a list', async function () {
+      const owner = await makeActor('dvlo');
+      const now = Math.floor(Date.now() / 1000);
+      // Ten delegates on a core that cannot be asked (undecided), never
+      // checked; two whose names are free (gone), checked two days ago.
+      const undecided = [];
+      for (let i = 0; i < 10; i++) {
+        const relId = 'dvl3u' + i + cuid().slice(-6);
+        await delegation.store.createAnchor(mall, owner.id, {
+          relId, delegate: { username: 'dvlu' + i + cuid().slice(-6), hostSlug: 'elsewhere' }, status: 'active', requestedAt: now - 7200, activatedAt: now - 7200,
+        }, () => now);
+        undecided.push(relId);
+      }
+      const gone = [];
+      for (let i = 0; i < 2; i++) {
+        const relId = 'dvl3g' + i + cuid().slice(-6);
+        await delegation.store.createAnchor(mall, owner.id, {
+          relId, delegate: { username: 'dvlg' + i + cuid().slice(-6), hostSlug: 'elsewhere' }, status: 'active', requestedAt: now - 7200, activatedAt: now - 7200, delegateVerifiedAt: now - 2 * 24 * 3600,
+        }, () => now);
+        gone.push(relId);
+      }
+      const verifier = require('api-server/src/methods/helpers/delegationVerify.ts').createDelegationVerifier({
+        mall,
+        platform: { isSingleCore: false, getUserCore: async (name) => name.startsWith('dvlu') ? 'dvl-elsewhere' : null },
+        usersRepository,
+        thisCoreId: 'dvl-here',
+        fetch: async () => { throw new Error('no call expected'); },
+        logger: require('@pryv/boiler').getLogger('test:dvl03'),
+      });
+      const statusOf = async (relId) => (await anchorOf(owner, relId)).content.status;
+      assert.strictEqual(await verifier.recheckRelationships('delegates', owner.id), 10);
+      for (const relId of [...undecided, ...gone]) assert.strictEqual(await statusOf(relId), 'active', relId);
+      assert.strictEqual(await verifier.recheckRelationships('delegates', owner.id), 2, 'the ones not looked at yet');
+      for (const relId of gone) assert.strictEqual(await statusOf(relId), 'stale', relId);
+      for (const relId of undecided) assert.strictEqual(await statusOf(relId), 'active', relId);
+      assert.strictEqual(await verifier.recheckRelationships('delegates', owner.id), 0, 'the undecided ones wait before they are asked again');
     });
 
     it('[DVL02] listControlled: a controlled account erased without notice turns stale on a later call', async function () {

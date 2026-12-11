@@ -53,6 +53,7 @@ const { registrationClosedBySetup, REGISTRATION_CLOSED_BY_SETUP } = require('bus
 const { setDeletionTeardownStep, trackTeardownDelivery, setDeletionGuard } = require('business/src/auth/deletionTeardown.ts');
 const { setTransferDelegation, TRANSFER_INVITE_PURPOSE } = require('./helpers/transferDelegation.ts');
 const { createDelegationVerifier, isNoRecordsError } = require('./helpers/delegationVerify.ts');
+const { suspensionOf } = require('business/src/autoDeletion/suspensionGate.ts') as typeof import('business/src/autoDeletion/suspensionGate.ts');
 // An account-transfer invite is accepted only while its transfer is claimed.
 const acceptCheck = async (input: { bUserId: string; relId: string; delegateUsername: string; purpose?: string; activated?: boolean }): Promise<string | null> =>
   await require('./helpers/autoDeletion.ts').transferInviteRefusal(input);
@@ -525,6 +526,18 @@ export default async function produceDelegationsApiMethods (api: { register (...
   }
 
   /**
+   * A same-core dispatch reaches the controlled account's handler without
+   * the method chain, so without the lock of a suspended account
+   * (`account.autoDeletion.suspension`): the calls that lock refuses on
+   * another core (a token issue, an accept answering a control endpoint) are
+   * refused here the same way (403 `account-suspended`).
+   */
+  async function suspendedAccountRefusal (bUserId: string): Promise<{ ok: false; status: number; body: { id: string } } | null> {
+    if (await suspensionOf(bUserId) == null) return null;
+    return { ok: false, status: 403, body: { id: 'account-suspended' } };
+  }
+
+  /**
    * Build the controlled-side caller for a given controlled account. Same-core
    * dispatches directly to the plugin handler (no HTTP); cross-core posts to
    * the controlled account's core via the capability bearer endpoint.
@@ -533,6 +546,10 @@ export default async function produceDelegationsApiMethods (api: { register (...
     return logThrown('controlled-side call', async function callControlledSide (endpoint: string, action: 'accept-response' | 'refuse-response' | 'accept-complete', body: Record<string, unknown>) {
       const target = await resolveTarget(controlledUsername);
       if (target.isSelf && target.userId != null) {
+        if (action === 'accept-response') {
+          const refused = await suspendedAccountRefusal(target.userId);
+          if (refused != null) return refused;
+        }
         const deps = { mall, now: nowSeconds, acceptCheck, logger };
         try {
           if (action === 'accept-response') {
@@ -639,6 +656,8 @@ export default async function produceDelegationsApiMethods (api: { register (...
     return logThrown('token issuance (control call)', async function callControl (controlApiEndpoint: string, relId: string) {
       const target = await resolveTarget(controlledUsername);
       if (target.isSelf && target.userId != null) {
+        const refused = await suspendedAccountRefusal(target.userId);
+        if (refused != null) return refused;
         try {
           const res = await delegation.handleIssueToken(
             { mall, now: nowSeconds, mintSession, sessionAlive, destroySession, verifyDelegate, logger },
@@ -1128,7 +1147,9 @@ export default async function produceDelegationsApiMethods (api: { register (...
   // notify credential names: the status of its record of it (`none` when it
   // has none) and the account's id. Read only. A later account of the same
   // name holds no such credential, so it can never answer for the
-  // relationship (see delegation/src/verify.ts).
+  // relationship (see delegation/src/verify.ts). Audited on this account like
+  // any call, though its volume is driven by the other side: every token
+  // issue and list check of the controlled account makes one.
   api.register('delegations.getRelationshipStatus',
     requireMarker('notify'),
     async function (context: MethodContext, _params: unknown, result: Record<string, unknown>, next: MethodNext) {
@@ -1330,7 +1351,8 @@ export default async function produceDelegationsApiMethods (api: { register (...
   // at most, trackTeardownDelivery); one that fails for a reason worth a
   // retry (unreachable, timeout, 5xx, 408 / 429) is queued in the core's
   // deletion outbox, which the retry loop delivers for up to 30 hours (the
-  // row needs nothing of the account, so it is written even after the wait).
+  // row needs nothing of the account, so it is written even after the wait);
+  // with the retry loop off (`cmc.retryLoop.enabled`) it is logged, not queued.
   // An answer that the credential is already gone settles it; another 4xx is
   // the peer's answer, not retried.
   function deliverOrQueue (account: { id: string }, what: string, delivery: { apiEndpoint: string; path: string; body: Record<string, unknown> }): void {
@@ -1351,6 +1373,12 @@ export default async function produceDelegationsApiMethods (api: { register (...
       }
       if (!cmc.isRetryableFailure(r)) {
         logger.warn('account deletion: ' + what + ' not delivered', { status: r.status });
+        return;
+      }
+      // Without the retry loop nothing would deliver, retire or prune the row
+      // (it holds the relationship's credential): it is not written.
+      if (config.get('cmc:retryLoop:enabled') !== true) {
+        logger.warn('account deletion: ' + what + ' not delivered, not queued (retry loop disabled: cmc.retryLoop.enabled)', { status: r.status });
         return;
       }
       await cmc.retryQueue.enqueueDeletionNotice({

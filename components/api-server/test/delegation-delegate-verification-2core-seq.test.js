@@ -307,6 +307,46 @@ describe('[DV2C] delegation across cores: the delegate account is verified, tear
     assert.strictEqual(statusCalls().length, modes.length);
   });
 
+  it('[DV2C5] the controlled account on the other core is suspended (auto-deletion grace): the delegate\'s token request is refused there, its record stays active, nothing is retired', async function () {
+    const bob = await makeActor('dv2b');
+    const alice = await makeActor('dv2a');
+    const relId = await attachActive(bob, alice);
+    await ageAnchor(bob, relId);
+    await moveThere(bob);
+    const { createAutoDeletionState } = require('business/src/autoDeletion/state.ts');
+    const cache = require('cache').default;
+    const { withInjectedConfig } = require('test-helpers');
+    const state = createAutoDeletionState(require('storages').userAccountStorage);
+    const t0 = Math.floor(Date.now() / 1000);
+    const DAY = 24 * 3600;
+    await state.setSetting(bob.id, { mode: 'inactivity', inactivityDays: 100, action: 'delete', updatedAt: t0 }, 'test');
+    await state.saveBookkeeping(bob.id, null, {
+      appliedPolicy: { source: 'user', mode: 'inactivity', inactivityDays: 100 },
+      policyAppliedAt: t0 - 200 * DAY,
+      lastActivity: { personal: null, app: null, delegate: null, max: null, by: null },
+      deadline: t0 - DAY,
+      deleteAt: t0 - DAY,
+      deadlineReason: 'inactivity',
+      firstNoticeAt: t0 - 60 * DAY,
+      reminders: { deadlineDay: Math.floor((t0 - DAY) / DAY), sent: [] },
+      suspended: { at: t0 - DAY, eraseAt: t0 + 29 * DAY, notifiedAt: t0 - DAY },
+    });
+    cache.unsetUserData(bob.id);
+    await withInjectedConfig({ account: { autoDeletion: { suspension: { graceDays: 30 } } } }, async () => {
+      const res = await coreRequest.post(alice.delegationsPath + '/controlled/' + bob.username + '/token').set('Authorization', alice.token).send({});
+      assert.strictEqual(res.status, 503, JSON.stringify(res.body));
+      assert.deepStrictEqual(peerCalls.filter((c) => c.path.endsWith('/controlled-side/token')).map((c) => c.status), [403]);
+    });
+    assert.strictEqual((await delegation.store.findMirrorByRelId(mall, alice.id, relId)).content.status, 'active');
+    // The lock lifted: the owner's list checks the relationship and keeps it.
+    cache.unsetUserData(bob.id);
+    await delegation.store.updateAnchorContent(mall, bob.id, await anchorOf(bob, relId), { delegateVerifiedAt: 1 });
+    await listDelegates(bob);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.strictEqual((await anchorOf(bob, relId)).content.status, 'active');
+    assert.deepStrictEqual(await markers(bob), ['control']);
+  });
+
   // ------------------------------------------------------------ outbox
 
   async function outboxRows (deletedUserId) {
@@ -361,6 +401,22 @@ describe('[DV2C] delegation across cores: the delegate account is verified, tear
       assert.ok(peerCalls.some((c) => c.path.endsWith('/controlled-side/release')), JSON.stringify(peerCalls));
       assert.deepStrictEqual(await outboxRows(alice.id), [], JSON.stringify(mode));
     }
+  });
+
+  it('[DRO05] the retry loop disabled (cmc.retryLoop.enabled false): a delivery that does not get through is not queued', async function () {
+    const bob = await makeActor('dv2b');
+    const alice = await makeActor('dv2a');
+    await attachActive(bob, alice);
+    await moveThere(bob);
+    peerMode = 'down';
+    const restore = injectTestConfigSnapshot({ cmc: { retryLoop: { enabled: false } } });
+    try {
+      await deleteAccount(alice);
+    } finally {
+      restore();
+    }
+    assert.ok(peerCalls.some((c) => c.path.endsWith('/controlled-side/release')), JSON.stringify(peerCalls));
+    assert.deepStrictEqual(await outboxRows(alice.id), []);
   });
 
   it('[DRO03] a deleted controlled account whose delegate\'s core is unreachable: the detach notice is queued, then delivered: the delegate no longer holds the relationship', async function () {
