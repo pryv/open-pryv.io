@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+### Delegation: a relationship is bound to the delegate account, not its name
+
+- Behaviour change: a delegation relationship whose delegate account no longer holds it (the account
+  deleted, its name possibly registered again by another account, on this core or another one) no
+  longer keeps a working delegate token on the controlled account. As soon as the delegate is found
+  gone (at a delegate token issue, when the controlled account lists its delegates, or by the operator
+  tool below), the relationship turns `stale` (as before) and its credentials on the controlled account
+  are removed: the delegate token and its session, the control access, and the accesses the delegate
+  granted except consent grants. The consent grants and the `stale` relationship stay for the owner,
+  who reviews them at detach (`keepAccessIds`), as before. Before, a `stale` relationship kept them
+  until the owner's detach, and a delegate on another core was checked by its name only: a name
+  registered again there passed the check.
+- How the delegate is checked: the controlled account's core asks the delegate's core, with the
+  relationship's own notify credential (held only by the account the relationship was opened with,
+  erased with it), whether it still holds the relationship; on the same core it reads the delegate's
+  record directly. An answer that settles nothing (the delegate's core unreachable, an older release, an
+  odd answer) changes nothing: the token is issued as before. A confirmed delegate's account id is
+  recorded on a relationship made before it was.
+- New core-to-core call `POST /:username/delegations/delegate-side/status` (method
+  `delegations.getRelationshipStatus`), authenticated by the relationship's notify credential only
+  (any other token: 403); answers `{ status, userId }`, `status` being the delegate's record of the
+  relationship (`active`, `invite`, `stale`, or `none`). Refused on a suspended account. Not a client
+  method.
+- `delegations.listDelegates` and `delegations.listControlled` check, after answering, the active
+  relationships not checked in the last day (at most 10 a call): a delegate found gone, or a controlled
+  account that no longer holds the relationship, shows `stale` from the next call on.
+- The end of a relationship that the deletion of an account sends to another core (the release of a
+  deleted delegate, the refusal of its pending invites, the detach notice of a deleted controlled
+  account) is no longer sent once: when it does not get through (unreachable, timeout, 5xx, 408 or
+  429) it is queued in the core's deletion outbox and retried by the retry loop for 30 hours, like the
+  consent revocations of a deleted account.
+- New operator command `node bin/admin.js delegation audit-delegates [--username <name>] [--apply]
+  [--offline] [--json]`: the active relationships of this core's accounts with the verdict on each
+  delegate; `--apply` retires those found gone and records the confirmed ones. Operator action after
+  the upgrade: once every core runs this release, run the report on each core, then `--apply`.
+- No BREAKING change for clients. Tests `[DVER]`, `[DRET]`, `[DVI01]` to `[DVI03]`, `[DVF]`, `[DVL]`,
+  `[DV2C]`, `[DRO]`, `[DAUD]`, `[CRN]`.
+
 ### Access requests: a request created at `access.maxRequestBytes` can be accepted
 
 - `access.maxRequestBytes` (default 16384) is the size limit of an access request as created
