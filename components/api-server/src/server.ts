@@ -249,6 +249,7 @@ class Server {
     await require('./methods/systemAdminRoles.ts').default(app.systemAPI);
     await require('./methods/systemAdminAudit.ts').default(app.systemAPI);
     await require('./methods/systemPlatformConfig.ts').default(app.systemAPI);
+    await require('./methods/systemCoreConfig.ts').default(app.systemAPI);
     await require('./methods/systemAdminOauth.ts').default(app.systemAPI);
     await require('./methods/systemAdminOps.ts').default(app.systemAPI);
     await require('./methods/systemAdminErasure.ts').default(app.systemAPI);

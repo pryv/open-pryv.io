@@ -13,7 +13,7 @@ import {
   schema, keyDef, configPath, isValidKeyName, valueErrors, listEntries, getEntry, setEntry, unsetEntry, currentRev, coresBehind,
   notAppliedRows, configStoreSettings, isPinnedLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL,
   restartPending, listHistory, revertProblem, crossCheckProblems, readerWith, seed, seedCandidate, LengthenOnlyError, lengthenOnlyRefusal,
-  operatorLocal, rowNotApplied
+  operatorLocal, rowNotApplied, listCoreEntries, notAppliedCoreRows
 } from 'business/src/platformConfig/index.ts';
 import type { ScopedConfig, Entry, KeyDef, KvStore, NotApplied, UpdatedBy, WriteOptions, FloorOrder } from 'business/src/platformConfig/index.ts';
 import { askMaster } from './helpers/workersRestart.ts';
@@ -21,14 +21,17 @@ import { hostingsChange, inUseData } from './helpers/hostingsChange.ts';
 import type { HostingsChange } from './helpers/hostingsChange.ts';
 import { closedOf, closedInFiles, joined, availableFrom } from 'business/src/admin/coreAvailability.ts';
 import type { CoreInfo } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
-import { holdsPlatformPermission, isStepUpMissing, STEP_UP_MESSAGE } from './helpers/ownerGate.ts';
+import { holdsPlatformPermission, STEP_UP_MESSAGE } from './helpers/ownerGate.ts';
+import {
+  ifRevParam, validateOnlyParam, extraParams, revMoved, writeOptionsFor, updatedByOf as sharedUpdatedByOf,
+  stepUpMissing as sharedStepUpMissing, auditValue as sharedAuditValue, recordAct as sharedRecordAct
+} from './helpers/platformConfigShared.ts';
 import { reloadAfterWrite, coreIdOf } from 'business/src/platformConfig/boot.ts';
 import { isPermission } from 'business/src/admin/permissions.ts';
 import { PORTAL_APP_ID } from 'business/src/admin/portalDefaults.ts';
 import { parseTrustedApps, isTrustedApp } from 'business/src/auth/trustedApps.ts';
 import { normalizeMfaConfig } from 'business/src/mfa/index.ts';
 import { lockdownView, lockdownRefusal, lockdownKeyRefusal, lockdownPermissionRefusal } from 'business/src/admin/lockdown.ts';
-import { fingerprint, fingerprintKey } from 'business/src/effectiveConfig/redact.ts';
 import { factory as errors, APIError } from 'errors';
 import { ready, getLogger } from '@pryv/boiler';
 import * as storages from 'storages';
@@ -246,21 +249,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   }
 
   /** The options of a write: `ifRev`, and the keyed fingerprint of a sensitive value for the history (as the audit shows it). */
-  const writeOptions = (ifRev?: number): WriteOptions => ({
-    ifRev,
-    fingerprint: (key, value) => {
-      const fpKey = fingerprintKey(config.get('auth:filesReadTokenSecret'));
-      return fpKey != null ? fingerprint(fpKey, key, value) : null;
-    }
-  });
-
-  /** `validateOnly` of the request: absent / false, or true (also as text from a query string); null when malformed. */
-  function validateOnlyParam (params: Record<string, unknown>): boolean | null {
-    const raw = params.validateOnly;
-    if (raw === undefined || raw === false || raw === 'false') return false;
-    if (raw === true || raw === 'true') return true;
-    return null;
-  }
+  const writeOptions = (ifRev?: number): WriteOptions => writeOptionsFor(config, ifRev);
 
   function pinnedRefusal (key: string) {
     if (!isPinnedLocal(configStoreSettings(config), key)) return null;
@@ -408,14 +397,6 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     return [...new Set(out)];
   }
 
-  /** `ifRev` of the request: absent, or a revision (a non-negative integer, also as text from a query string). */
-  function ifRevParam (params: Record<string, unknown>): { ok: true; ifRev?: number } | { ok: false } {
-    const raw = params.ifRev;
-    if (raw === undefined) return { ok: true };
-    const n = typeof raw === 'string' && /^\d{1,15}$/.test(raw) ? Number(raw) : raw;
-    return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? { ok: true, ifRev: n } : { ok: false };
-  }
-
   function lengthenOnly (key: string, current: unknown, reason: string) {
     return new APIError('platform-config-lengthen-only',
       `The value of "${key}" in the platform store may only be lengthened: ${reason}.`,
@@ -430,51 +411,16 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     return why == null ? null : lengthenOnly(key, current, why);
   }
 
-  function revMoved (err: RevisionMovedError) {
-    return new APIError('platform-config-rev-moved',
-      `The platform configuration changed since the revision given (now ${err.rev}): read it again, then repeat the request.`,
-      { httpStatus: 409, data: { rev: err.rev } });
-  }
-
   /** Whether the scope load takes the row (same check as business/src/platformConfig). */
   function entryLoadable (key: string, entry: Entry): boolean {
     return keyDef(key) != null && valueErrors(key, entry.value) == null;
   }
 
-  function updatedByOf (subject: AdminSubject | undefined): UpdatedBy {
-    const coreId = coreIdOf(config);
-    if (subject?.kind === 'session') return { kind: 'session', userId: subject.userId, coreId };
-    return { kind: subject?.kind === 'setup' ? 'setup' : 'admin-key', coreId };
-  }
-
-  function stepUpMissing (def: KeyDef, subject: AdminSubject | undefined): boolean {
-    return (def.sensitive || def.stepUp === true) && isStepUpMissing(subject, config);
-  }
-
-  /**
-   * What an audit record shows of a value: itself, or for a sensitive key a
-   * keyed fingerprint (as the effective configuration does), and nothing but
-   * its presence when there is no key to compute one with.
-   */
-  function auditValue (key: string, def: KeyDef, entry: Entry | null): unknown {
-    if (entry == null) return null;
-    if (!def.sensitive) return entry.value;
-    const fpKey = fingerprintKey(config.get('auth:filesReadTokenSecret'));
-    return fpKey != null ? { set: true, fingerprint: fingerprint(fpKey, key, entry.value) } : { set: true };
-  }
-
-  function recordAct (context: Context, key: string, def: KeyDef, before: Entry | null, after: Entry | null): void {
-    const base = (context.auditIntegrityPayload != null && typeof context.auditIntegrityPayload === 'object')
-      ? context.auditIntegrityPayload as Record<string, unknown>
-      : {};
-    context.auditIntegrityPayload = {
-      ...base,
-      key,
-      before: auditValue(key, def, before),
-      after: auditValue(key, def, after),
-      changed: !isDeepStrictEqual(before?.value, after?.value)
-    };
-  }
+  const updatedByOf = (subject: AdminSubject | undefined): UpdatedBy => sharedUpdatedByOf(config, subject);
+  const stepUpMissing = (def: KeyDef, subject: AdminSubject | undefined): boolean => sharedStepUpMissing(config, def, subject);
+  const auditValue = (key: string, def: KeyDef, entry: Entry | null): unknown => sharedAuditValue(config, key, def, entry);
+  const recordAct = (context: Context, key: string, def: KeyDef, before: Entry | null, after: Entry | null): void =>
+    sharedRecordAct(config, context, key, def, before, after);
 
   /** After a write: reload this process; a failure is logged, never answered (the periodic check retries). */
   async function reloadQuietly (): Promise<void> {
@@ -510,11 +456,6 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     return errors.unknownResource('platform configuration key', typeof key === 'string' ? key : undefined);
   }
 
-  function extraParams (params: Record<string, unknown>, allowed: string[]) {
-    const extra = Object.keys(params).filter((k) => !allowed.includes(k));
-    return extra.length > 0 ? errors.invalidParametersFormat('Unknown parameter(s): ' + extra.join(', ') + '.', { parameters: extra }) : null;
-  }
-
   systemAPI.register('system.platformConfig.list',
     auditAs('subject'),
     wrap(async (_context: Context, params, result: ResultBag) => {
@@ -522,8 +463,21 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (extra != null) return extra;
       const rows = new Map((await listEntries(db())).map((e) => [e.key, e]));
       const notApplied = await notAppliedRows(config, db());
+      // This core's own rows of the keys marked `perCore` (`coreOverride`: the row of this core that hides the platform row).
+      const coreId = coreIdOf(config);
+      const ownRows = new Map((await listCoreEntries(db(), coreId)).map((e) => [e.key, e]));
+      const ownNotApplied = ownRows.size > 0 ? await notAppliedCoreRows(config, db(), coreId) : new Map<string, NotApplied>();
       const entries = [];
-      for (const key of Object.keys(schema()).sort()) entries.push(entryView(key, schema()[key], rows.get(key) ?? null, notApplied));
+      for (const key of Object.keys(schema()).sort()) {
+        const def = schema()[key];
+        const view = entryView(key, def, rows.get(key) ?? null, notApplied);
+        if (def.perCore === true) {
+          view.perCore = true;
+          const own = ownRows.get(key);
+          if (own != null && valueErrors(key, own.value, 'core') == null && !ownNotApplied.has(key)) view.coreOverride = { value: own.value };
+        }
+        entries.push(view);
+      }
       result.rev = await currentRev(db());
       result.entries = entries;
       const ids = await coreIds();
