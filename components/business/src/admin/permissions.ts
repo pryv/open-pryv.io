@@ -34,6 +34,10 @@ export const PERMISSIONS = Object.freeze([
   'invitations:write',
   'cores:read',
   'cores:write',
+  // Open or close a core to new accounts (its core-info row, kept over its
+  // restarts): needed besides `cores:write`, platform-only, a recent second
+  // factor checked by the method; a lockdown may refuse it on its own.
+  'cores:availability',
   'config:read',
   'config:write',
   // The platform configuration keys marked `ownerOnly` (sign-in policy,
@@ -112,6 +116,7 @@ export const PLATFORM_ONLY_WRITES: ReadonlySet<AdminPermission> = new Set<AdminP
   'invitations:write',
   'extId:write',
   'cores:write',
+  'cores:availability',
   'bootstrap:issue',
   'delegation:write'
 ]);

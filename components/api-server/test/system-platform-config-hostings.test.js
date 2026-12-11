@@ -212,6 +212,20 @@ describe('[PCH] the hostings hierarchy in the platform store, and the availabili
     assert.deepEqual(config.get('hostings'), base(), 'the seeded row applies once the files no longer say it');
   });
 
+  it('[PCH8] the first row is judged against every core: a seed (or a first write) of files that leave a core out is refused', async () => {
+    await coreRow('pch-core-s', { hosting: 'pch-hs', available: true, release: 'test' });
+    await withInjectedConfig({ hostings: base() }, async () => {
+      // On this core the files already leave pch-hs out: still refused, the row would be every core's.
+      const seeded = await coreRequest.post(BASE + '/seed').set('authorization', adminKey).send({ keys: ['hostings'] });
+      const data = inUse(seeded);
+      assert.deepEqual(data.cores, [{ id: 'pch-core-s', hosting: 'pch-hs' }]);
+      assert.deepEqual(inUse(await put(base())).cores, data.cores, 'a first write the same');
+      assert.equal(await platformConfig.getEntry(db, 'hostings'), null, 'nothing written');
+      const listed = base({ 'pch-z2': ['pch-h2', 'pch-hs'] });
+      assert.equal((await put(listed)).status, 200, 'listing it: accepted');
+    });
+  });
+
   it('[PCH6] live: a `region:` grant starts and stops covering this core as the row moves its hosting', async () => {
     const auth = await session('operator', { scope: 'region:pch-r1' });
     const users = () => coreRequest.get('/system/admin/users').set('authorization', auth);
@@ -262,6 +276,7 @@ describe('[PCH] the hostings hierarchy in the platform store, and the availabili
     assert.equal(unsetRefused.status, 0, 'no grant named, no hierarchy after: nothing in use; ' + unsetRefused.stdout + unsetRefused.stderr);
     // The flag on a command that does not write.
     assert.equal(run('platform-config.js', 'list', '--allow-orphans').status, 2);
+    // The trail record: checked where audit keeps the platform trail (CI runs with it on); a run without it proves nothing here.
     const storage = require('storages').auditStorage;
     if (config.get('audit:active') !== true || storage?.acceptsPlatformTrail?.() !== true || allowed.status === 3) return;
     const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
@@ -286,14 +301,21 @@ describe('[PCH] the hostings hierarchy in the platform store, and the availabili
       assert.deepEqual({ available: closed.body.core.available, closed: closed.body.core.closed, joined: closed.body.core.joined, closedInFiles: closed.body.core.closedInFiles },
         { available: false, closed: true, joined: true, closedInFiles: false });
       assert.equal(closed.body.core.closedBy, 'admin-key');
+      // The test platform runs a single core: the closure does not keep registrations out, the answer says so.
+      assert.equal(platform.isSingleCore, true);
+      assert.match(closed.body.warnings?.[0] ?? '', /single core: registrations still create accounts/);
       assert.equal((await row('pch-core-a')).available, false);
       const entry = await listed('pch-core-a');
-      assert.deepEqual({ available: entry.available, closed: entry.closed, closedInFiles: entry.closedInFiles, joined: entry.joined }, { available: false, closed: true, closedInFiles: false, joined: true });
+      assert.deepEqual({ available: entry.available, closed: entry.closed, closedInFiles: entry.closedInFiles, joined: entry.joined, closedBy: entry.closedBy },
+        { available: false, closed: true, closedInFiles: false, joined: true, closedBy: 'admin-key' });
+      assert.equal(entry.closedAt, closed.body.core.closedAt);
+      assert.equal(typeof entry.closedAt, 'number');
       await withInjectedConfig({ hostings: { regions: { 'pch-r': { zones: { 'pch-z': { hostings: { 'pch-ha': {} } } } } } } }, async () => {
         assert.equal((await regHostings())['pch-r'].zones['pch-z'].hostings['pch-ha'].available, false, '/reg/hostings');
         const opened = await setAvailable('pch-core-a', true);
         assert.equal(opened.status, 200, JSON.stringify(opened.body));
         assert.deepEqual({ available: opened.body.core.available, closed: opened.body.core.closed }, { available: true, closed: false });
+        assert.equal(opened.body.warnings, undefined, 'opening: no warning');
         assert.equal((await regHostings())['pch-r'].zones['pch-z'].hostings['pch-ha'].available, true);
       });
       assert.equal((await row('pch-core-a')).closed, undefined);
@@ -343,11 +365,16 @@ describe('[PCH] the hostings hierarchy in the platform store, and the availabili
       assert.deepEqual({ available: back.available, availableFile: back.availableFile, closed: back.closed }, { available: true, availableFile: undefined, closed: undefined });
     });
 
-    it('[PCHA4] `cores:write` (operator), a recent second factor, the lockdown of `cores`; the act is recorded', async () => {
+    it('[PCHA4] `cores:write` and `cores:availability` at scope platform (operator), a recent second factor, the lockdown of `cores`; the act is recorded', async () => {
       await coreRow('pch-core-p', { hosting: 'pch-hp', available: true, release: 'test' });
       const since = Date.now() / 1000 - 1;
       const viewer = await session('viewer');
       assert.equal((await setAvailable('pch-core-p', false, viewer)).status, 404, 'no cores:write');
+      // An operator scoped to this core, or to its hosting: the platform-only writes are not given.
+      for (const scope of ['core:' + coreId, 'hosting:default']) {
+        const scoped = await session('operator', { scope });
+        assert.notEqual((await setAvailable('pch-core-p', false, scoped)).status, 200, scope);
+      }
       const stale = await session('operator', { mfaAt: Date.now() - 60 * MIN });
       const noStepUp = await setAvailable('pch-core-p', false, stale);
       assert.equal(noStepUp.status, 403, JSON.stringify(noStepUp.body));
@@ -362,6 +389,7 @@ describe('[PCH] the hostings hierarchy in the platform store, and the availabili
       const ok = await setAvailable('pch-core-p', false, operator);
       assert.equal(ok.status, 200, JSON.stringify(ok.body));
       assert.equal((await row('pch-core-p')).available, false);
+      // The trail record: checked where audit keeps the platform trail (CI runs with it on); a run without it proves nothing here.
       const storage = require('storages').auditStorage;
       if (config.get('audit:active') !== true || storage?.acceptsPlatformTrail?.() !== true) return;
       const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
@@ -376,11 +404,13 @@ describe('[PCH] the hostings hierarchy in the platform store, and the availabili
       assert.ok(records.length >= 1, 'recorded in the platform trail');
     });
 
-    it('[PCHA5] the gitops lockdown profile refuses the hostings write and the availability switch; reads go on', async () => {
+    it('[PCHA5] the gitops lockdown profile refuses the hostings write and `cores:availability`; the restart of the workers and the reads go on', async () => {
       const fs = require('node:fs');
       const yaml = require('js-yaml');
       const gitops = yaml.load(fs.readFileSync(new URL('../../../config/lockdown-profiles/gitops.yml', import.meta.url), 'utf8')).admin.lockdown;
       assert.ok(gitops.platformConfig.readonly.includes('hostings'));
+      assert.ok(gitops.permissions.refused.includes('cores:availability'));
+      assert.equal(gitops.capabilities.cores, undefined, 'the cores capability stays editable');
       await coreRow('pch-core-g', { hosting: 'pch-hg', available: true, release: 'test' });
       await withInjectedConfig({ admin: { lockdown: gitops } }, async () => {
         const write = await put(base());
@@ -388,7 +418,11 @@ describe('[PCH] the hostings hierarchy in the platform store, and the availabili
         assert.equal(write.body.error.id, 'admin-lockdown-key');
         const close = await setAvailable('pch-core-g', false);
         assert.equal(close.status, 403, JSON.stringify(close.body));
-        assert.equal(close.body.error.id, 'admin-lockdown-capability');
+        assert.deepEqual({ id: close.body.error.id, permission: close.body.error.data?.permission }, { id: 'admin-lockdown-permission', permission: 'cores:availability' });
+        // Not refused by the lockdown (no master in this test process: 503).
+        const restart = await coreRequest.post('/system/admin/core/restart-workers').set('authorization', adminKey);
+        assert.notEqual(restart.body.error?.id, 'admin-lockdown-capability', JSON.stringify(restart.body));
+        assert.equal(restart.status, 503, JSON.stringify(restart.body));
         assert.equal((await coreRequest.get('/system/admin/cores').set('authorization', adminKey)).status, 200);
       });
       assert.equal((await row('pch-core-g')).available, true);

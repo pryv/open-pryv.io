@@ -376,7 +376,7 @@ describe('[DNSZ] administration: the DNS zone in the platform store', function (
     const fs = require('node:fs');
     const yaml = require('js-yaml');
     const gitops = yaml.load(fs.readFileSync(new URL('../../../config/lockdown-profiles/gitops.yml', import.meta.url), 'utf8')).admin.lockdown;
-    assert.deepEqual(gitops.permissions, { refused: ['dns:zone'] });
+    assert.deepEqual(gitops.permissions, { refused: ['dns:zone', 'cores:availability'] });
     const owner = await session();
     const operator = await session('operator');
     const refusedAsLocked = (res, what) => {
@@ -421,7 +421,7 @@ describe('[DNSZ] administration: the DNS zone in the platform store', function (
       // The portal context says so.
       const ctx = await coreRequest.get('/system/admin/portal/context').set('authorization', owner);
       assert.equal(ctx.status, 200, JSON.stringify(ctx.body));
-      assert.deepEqual(ctx.body.portalContext.lockdown.permissions, { refused: ['dns:zone'] });
+      assert.deepEqual(ctx.body.portalContext.lockdown.permissions, { refused: ['cores:availability', 'dns:zone'] });
     });
     await platform.refreshPlatformNames();
     assert.deepEqual((await platform.getDnsRecord('@')).mx, [{ priority: 10, exchange: 'mx.example.net' }], 'the bare domain unchanged');

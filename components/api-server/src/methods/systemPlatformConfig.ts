@@ -27,7 +27,7 @@ import { isPermission } from 'business/src/admin/permissions.ts';
 import { PORTAL_APP_ID } from 'business/src/admin/portalDefaults.ts';
 import { parseTrustedApps, isTrustedApp } from 'business/src/auth/trustedApps.ts';
 import { normalizeMfaConfig } from 'business/src/mfa/index.ts';
-import { lockdownView, lockdownRefusal, lockdownKeyRefusal } from 'business/src/admin/lockdown.ts';
+import { lockdownView, lockdownRefusal, lockdownKeyRefusal, lockdownPermissionRefusal } from 'business/src/admin/lockdown.ts';
 import { fingerprint, fingerprintKey } from 'business/src/effectiveConfig/redact.ts';
 import { factory as errors, APIError } from 'errors';
 import { ready, getLogger } from '@pryv/boiler';
@@ -115,7 +115,9 @@ import { platform } from 'platform';
  * a core's hosting or an active administrator grant's scope would no longer
  * be in the hierarchy this core reads is refused (409
  * `platform-config-in-use`, `data`: the cores and grants, 20 of each at most,
- * with their totals). OAuth clients and publishers restricted to a region it
+ * with their totals). The first row (no row yet: a write or a seed) is
+ * judged against every core, whatever this core's files say (hostingsGuard.ts
+ * `firstRow`). OAuth clients and publishers restricted to a region it
  * drops are counted in `warnings`, not refused. Only `bin/platform-config.js
  * --allow-orphans` lifts the refusal.
  *
@@ -811,13 +813,18 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
    * Opens or closes a core to new accounts (`PUT /system/admin/cores/:coreId/availability`,
    * body `{ available }`), from any core (a core that is down can be closed
    * from another one). The gate checked `cores:write` (platform scope) and the
-   * lockdown of `cores`; a recent second factor. The closure is recorded in
-   * the core's core-info row (`closed`) and kept over its restarts
-   * (`Platform.registerSelf`); `core.available: false` in the core's files is
-   * the floor: such a core is not opened (409 `core-closed-in-files`), nor a
-   * core that did not join yet (409 `core-not-joined`: its join
+   * lockdown of `cores`; the method asks `cores:availability` from a grant at
+   * scope platform (a lockdown may refuse it alone, 403
+   * `admin-lockdown-permission`) and a recent second factor. The closure is
+   * recorded in the core's core-info row (`closed`) and kept over the restarts
+   * of a core of this release or later (`Platform.registerSelf`; a core of an
+   * earlier release rewrites its row without it, and `bootstrap.js new-core
+   * --replace` writes a fresh row); `core.available: false` in the core's
+   * files is the floor: such a core is not opened (409 `core-closed-in-files`),
+   * nor a core that did not join yet (409 `core-not-joined`: its join
    * acknowledgement opens it). The row is written whole (no compare-and-set
-   * on core-info rows): the answer is the row read back.
+   * on core-info rows): the answer is the row read back. `warnings` says when
+   * the closure does not keep new accounts out (`closureWarnings`).
    */
   systemAPI.register('system.cores.setAvailability',
     auditAs('subject'),
@@ -828,6 +835,13 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (typeof coreId !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(coreId)) return errors.unknownResource('core', typeof coreId === 'string' ? coreId : undefined);
       if (typeof params.available !== 'boolean') return errors.invalidParametersFormat('The body must be `{ "available": true | false }`.', { coreId });
       const available = params.available;
+      // Besides `cores:write` (the gate): `cores:availability` from a grant at scope platform, unless this core's lockdown refuses it.
+      const lockedAct = lockdownPermissionRefusal(config, 'cores:availability');
+      if (lockedAct != null) return lockedAct;
+      if (!holdsPlatformPermission(context.adminSubject, 'cores:availability')) {
+        return errors.forbidden('Opening or closing a core to new accounts also needs the permission "cores:availability" from a role granted at scope platform.',
+          { permission: 'cores:availability' });
+      }
       const row = await platform.getCoreInfo(coreId) as CoreInfo | null;
       if (row == null) return errors.unknownResource('core', coreId);
       if (available) {
@@ -867,5 +881,25 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         changed
       };
       result.core = view;
+      const warnings = await closureWarnings(coreId, view.available === true);
+      if (warnings.length > 0) result.warnings = warnings;
     }));
+
+  /**
+   * Where a closure does not keep new accounts out (the registration itself
+   * is not changed): a single-core platform places every account on its
+   * core, and with every core closed a registration that asks no hosting
+   * lands on the core that receives it.
+   */
+  async function closureWarnings (coreId: string, available: boolean): Promise<string[]> {
+    if (available) return [];
+    if (platform.isSingleCore) {
+      return ['this platform runs a single core: registrations still create accounts on it (the closure shows in the cores list and /reg/hostings only)'];
+    }
+    const rows = await platform.getAllCoreInfos() as Array<{ id?: unknown; available?: unknown } | null>;
+    if (rows.every((r) => r == null || r.available === false)) {
+      return [`every core is now closed to new accounts: a registration that asks no hosting still creates its account on the core that receives it (core ${coreId} included)`];
+    }
+    return [];
+  }
 }

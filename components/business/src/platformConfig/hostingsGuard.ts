@@ -21,6 +21,9 @@ import type { Hostings } from '../admin/scopes.ts';
  * - A grant counts when its scope names something the current hierarchy knows
  *   and the new one does not (`scopeState`: `region:`, `zone:`, `hosting:`,
  *   and `hosting:default` when a first hierarchy appears).
+ * - The first row of the store (`firstRow`: a write or a seed where no row is
+ *   yet) is judged against every core: each core's hosting must be listed,
+ *   whatever the files of the core that handles it say.
  *
  * The OAuth clients and the publishers whose regions name a region the new
  * hierarchy drops are counted apart (`droppedRegions`, `namingDropped`): a
@@ -37,16 +40,24 @@ export function hostingKeyOfRow (row: { hosting?: unknown } | null | undefined):
 }
 
 export function hostingsInUse (before: Hostings | null, after: Hostings | null, cores: readonly InUseCore[],
-  grants: readonly InUseGrant[], coreIds: readonly string[]): HostingsInUse {
+  grants: readonly InUseGrant[], coreIds: readonly string[], opts: { firstRow?: boolean } = {}): HostingsInUse {
   const out: HostingsInUse = { cores: [], grants: [] };
+  // The first row of the store (a write or a seed where no row is yet): the
+  // hierarchy becomes every core's, so every core is judged as if there were
+  // none before (the files' hierarchy of the core that handles it is no
+  // reference for the others), and a grant counts when either `before` or no
+  // hierarchy at all would give it something.
+  const coresBefore = opts.firstRow === true ? null : before;
   if (after != null) {
     for (const core of cores) {
-      const placedBefore = before == null || placeHosting(before, core.hosting) != null;
+      const placedBefore = coresBefore == null || placeHosting(coresBefore, core.hosting) != null;
       if (placedBefore && placeHosting(after, core.hosting) == null) out.cores.push({ id: core.id, hosting: core.hosting });
     }
   }
   for (const grant of grants) {
-    if (scopeState(grant.scope, before, coreIds) === 'ok' && scopeState(grant.scope, after, coreIds) === 'orphan') {
+    const okBefore = scopeState(grant.scope, before, coreIds) === 'ok' ||
+      (opts.firstRow === true && scopeState(grant.scope, null, coreIds) === 'ok');
+    if (okBefore && scopeState(grant.scope, after, coreIds) === 'orphan') {
       out.grants.push({ userId: grant.userId, role: grant.role, scope: grant.scope });
     }
   }

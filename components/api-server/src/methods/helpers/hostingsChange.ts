@@ -10,7 +10,7 @@ import { listRoleRows, activeGrants } from 'business/src/admin/roles.ts';
 import type { AdminStore } from 'business/src/admin/store.ts';
 import { hostingsInUse, hostingKeyOfRow, droppedRegions, namingDropped, inUseMessage, IN_USE_SHOWN } from 'business/src/platformConfig/hostingsGuard.ts';
 import type { HostingsInUse } from 'business/src/platformConfig/hostingsGuard.ts';
-import { readerWith } from 'business/src/platformConfig/index.ts';
+import { readerWith, getEntry } from 'business/src/platformConfig/index.ts';
 import type { LocalConfig, KvStore } from 'business/src/platformConfig/index.ts';
 import { listClients } from 'oauth2/src/clientRegistry.ts';
 import { listPublishers } from 'oauth2/src/clientValidation.ts';
@@ -25,7 +25,11 @@ import type { PlatformDB } from '../../../../../storages/interfaces/platformStor
  *
  * `before`: the hierarchy this core reads with the rows as they are; `after`:
  * the one it would read with `changes` made to the rows (`readerWith`: the
- * row's value on a write, this core's files on a removal).
+ * row's value on a write, this core's files on a removal). Where the store
+ * holds no row yet (the first write, a seed), every core is judged as if
+ * there were no hierarchy before (`firstRow`, hostingsGuard.ts): the row
+ * becomes every core's, whatever this core's files say. A removal is judged
+ * on this core's files (the hierarchy it would read).
  */
 
 export type HostingsChange = {
@@ -41,10 +45,13 @@ export async function hostingsChange (config: LocalConfig, db: Store, changes: R
   // Both from the store's rows as this core applies them (a command-line tool did not load the scope).
   const before = hostingsOf(await readerWith(config, db));
   const after = hostingsOf(await readerWith(config, db, changes));
-  return await hostingsChangeOf(db, before, after, selfCoreId);
+  // No row yet: the change makes the first platform-wide hierarchy (judged against every core).
+  const firstRow = changes.get('hostings') !== undefined && await getEntry(db, 'hostings') == null;
+  return await hostingsChangeOf(db, before, after, selfCoreId, { firstRow });
 }
 
-export async function hostingsChangeOf (db: Store, before: Hostings | null, after: Hostings | null, selfCoreId: string): Promise<HostingsChange> {
+export async function hostingsChangeOf (db: Store, before: Hostings | null, after: Hostings | null, selfCoreId: string,
+  opts: { firstRow?: boolean } = {}): Promise<HostingsChange> {
   const rows = (await db.getAllCoreInfos()) as Array<{ id?: unknown; hosting?: unknown } | null>;
   const cores = rows.filter((r): r is { id: string; hosting?: unknown } => typeof r?.id === 'string')
     .map((r) => ({ id: r.id, hosting: hostingKeyOfRow(r) }));
@@ -54,7 +61,7 @@ export async function hostingsChangeOf (db: Store, before: Hostings | null, afte
   for (const { userId, row } of await listRoleRows(db)) {
     for (const g of activeGrants(row, now)) grants.push({ userId, role: g.role, scope: g.scope });
   }
-  const inUse = hostingsInUse(before, after, cores, grants, coreIds);
+  const inUse = hostingsInUse(before, after, cores, grants, coreIds, opts);
   const warnings: string[] = [];
   const dropped = droppedRegions(before, after);
   if (dropped.length > 0) {

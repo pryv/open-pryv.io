@@ -27,7 +27,7 @@ const HOUR = 3600 * 1000;
 /** The role table of the specification, written out (the code must agree with it). */
 const TABLE = {
   owner: [...PERMISSIONS],
-  operator: ['setup:read', 'roles:read', 'users:read', 'invitations:read', 'cores:read', 'cores:write', 'config:read', 'config:write',
+  operator: ['setup:read', 'roles:read', 'users:read', 'invitations:read', 'cores:read', 'cores:write', 'cores:availability', 'config:read', 'config:write',
     'configEffective:read', 'certs:read', 'certs:write', 'dns:read', 'dns:write', 'mail:read', 'mail:write', 'observability:read',
     'observability:write', 'migrations:read', 'integrity:read', 'extId:read', 'extId:write', 'oauthClients:read', 'publishers:read'],
   support: ['users:read', 'users:write', 'users:delete', 'users:resetMfa', 'invitations:read', 'invitations:write', 'extId:read',
@@ -106,7 +106,7 @@ describe('[ADRO] administrator roles', function () {
       for (const set of [PLATFORM_ONLY_WRITES, OWNER_ONLY_PERMISSIONS, REGION_SCOPED_PERMISSIONS, STEP_UP_PERMISSIONS]) {
         for (const p of set) assert.ok(PERMISSIONS.includes(p), p);
       }
-      assert.deepEqual(sorted(PLATFORM_ONLY_WRITES), ['bootstrap:issue', 'claimCodes:mint', 'config:security', 'config:write', 'cores:write', 'delegation:write',
+      assert.deepEqual(sorted(PLATFORM_ONLY_WRITES), ['bootstrap:issue', 'claimCodes:mint', 'config:security', 'config:write', 'cores:availability', 'cores:write', 'delegation:write',
         'dns:write', 'dns:zone', 'extId:write', 'invitations:write', 'mail:write', 'observability:write', 'roles:grant', 'setup:write']);
     });
   });
@@ -148,7 +148,7 @@ describe('[ADRO] administrator roles', function () {
     it('[ADRO6] an operator scoped region:<r> cannot write platform configuration, DNS, mail, observability, cores or external ids', () => {
       const row = rowOf({ role: 'operator', scope: 'region:europe' });
       const r = effectivePermissions(row, NOW, { core: GVA, userId: 'u1' });
-      for (const p of ['config:write', 'dns:write', 'mail:write', 'observability:write', 'cores:write', 'extId:write']) {
+      for (const p of ['config:write', 'dns:write', 'mail:write', 'observability:write', 'cores:write', 'cores:availability', 'extId:write']) {
         assert.ok(!r.permissions.has(p), p);
         assert.deepEqual(r.denied.find((d) => d.permission === p), { permission: p, reason: 'scope' });
       }

@@ -37,7 +37,9 @@ import type { AdminPermission } from './permissions.ts';
  *   (`LOCKABLE_PERMISSIONS`: `dns:zone`, the bare domain's `@` row written or
  *   deleted and a static entry of the files moved to the store, and on the
  *   admin key's `/reg/records` a new record under another name the platform
- *   answers itself; ordinary runtime records stay writable).
+ *   answers itself; ordinary runtime records stay writable; `cores:availability`,
+ *   a core opened or closed to new accounts, the restart of its workers staying
+ *   allowed).
  *
  * It binds every subject: administrator sessions, the setup session and the
  * admin key, on the `/system` routes and on the admin-key writes outside
@@ -94,9 +96,11 @@ export const NEVER_LOCKED_CAPABILITIES: ReadonlySet<string> = new Set(['setup', 
 /**
  * Permissions `permissions.refused` may name: those that allow acts of their
  * own within an editable capability (`dns:zone`: the bare domain's records
- * and the move of a static entry of the files to the store).
+ * and the move of a static entry of the files to the store;
+ * `cores:availability`: a core opened or closed to new accounts, which hides
+ * the `core.available` of its files).
  */
-export const LOCKABLE_PERMISSIONS = Object.freeze(['dns:zone'] as const satisfies readonly AdminPermission[]);
+export const LOCKABLE_PERMISSIONS = Object.freeze(['dns:zone', 'cores:availability'] as const satisfies readonly AdminPermission[]);
 
 /** A permission `permissions.refused` may name. */
 export type LockablePermission = (typeof LOCKABLE_PERMISSIONS)[number];

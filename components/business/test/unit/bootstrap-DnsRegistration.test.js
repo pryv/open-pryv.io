@@ -137,6 +137,18 @@ describe('[DNSREG] DnsRegistration', () => {
       assert(coreInfos.has('core-b'), 'coreInfo must remain for an already-active core');
     });
 
+    it('[DNSJN] keeps the row and the DNS entries of a core that joined, also when an administrator closed it', async () => {
+      const { db, coreInfos, dns } = makeFakeDB();
+      await DnsRegistration.registerNewCore({ platformDB: db, coreId: 'core-b', ip: '2.2.2.2' });
+      // The core joined (its release), then an administrator closed it to new accounts.
+      await db.setCoreInfo('core-b', { ...coreInfos.get('core-b'), release: '2.0.0', available: false, closed: { at: 1, by: 'admin-key' } });
+      const res = await DnsRegistration.unregisterNewCore({ platformDB: db, coreId: 'core-b', ip: '2.2.2.2' });
+      assert.deepEqual(res, { coreInfoDeleted: false, perCoreDeleted: false, lscIpsAfter: ['2.2.2.2'] });
+      assert.equal(coreInfos.get('core-b').release, '2.0.0', 'the row stays');
+      assert.deepEqual(dns.get('core-b'), { a: ['2.2.2.2'] }, 'its A record stays');
+      assert.deepEqual(dns.get('lsc').a, ['2.2.2.2']);
+    });
+
     it('falls back to setCoreInfo when deleteCoreInfo is not available', async () => {
       const { db, coreInfos } = makeFakeDB({ supportsDeleteCoreInfo: false });
       await DnsRegistration.registerNewCore({ platformDB: db, coreId: 'core-b', ip: '2.2.2.2' });

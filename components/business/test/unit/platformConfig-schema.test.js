@@ -481,6 +481,15 @@ describe('[PLCS] platform configuration schema', function () {
     assert.deepEqual(first.cores.map((c) => c.id), ['a', 'c', 'd']);
     assert.deepEqual(first.grants.map((x) => x.scope), ['hosting:default']);
     assert.equal(g.inUseMessage(g.hostingsInUse(before, before, cores, grants, ids)), null, 'no change, nothing in use');
+    // The first row (a seed of this core's files): judged against every core, whatever `before` (those files) says.
+    const seeded = g.hostingsInUse(before, before, cores, [...grants, { userId: 'u7', role: 'operator', scope: 'hosting:default' }], ids, { firstRow: true });
+    assert.deepEqual(seeded.cores, [{ id: 'd', hosting: 'outside' }], 'a core the files leave out');
+    assert.deepEqual(seeded.grants, [], 'grants the files know and hosting:default stay placed');
+    // Files without `default`: a hosting:default grant counts only for the first row (it holds without any hierarchy).
+    const filesNoDefault = H({ eu: { 'eu-1': ['h1'] } });
+    const defaultGrant = [{ userId: 'u7', role: 'operator', scope: 'hosting:default' }];
+    assert.deepEqual(g.hostingsInUse(filesNoDefault, filesNoDefault, [], defaultGrant, ids).grants, []);
+    assert.deepEqual(g.hostingsInUse(filesNoDefault, filesNoDefault, [], defaultGrant, ids, { firstRow: true }).grants.map((x) => x.scope), ['hosting:default']);
     assert.equal(g.hostingKeyOfRow({ hosting: '' }), 'default');
     // The warning of OAuth clients and publishers: their region lists naming a dropped region.
     assert.deepEqual(g.droppedRegions(before, H({ eu: { 'eu-1': [] } })), ['us']);

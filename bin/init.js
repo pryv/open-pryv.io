@@ -1121,7 +1121,7 @@ ${hasLockdown
 # #     platformConfig:
 # #       readonly: []                 # platform configuration keys
 # #     permissions:
-# #       refused: []                  # acts of these permissions refused (dns:zone)
+# #       refused: []                  # acts of these permissions refused (dns:zone, cores:availability)
 # #   # ready-made blocks: config/lockdown-profiles/ (init --lockdown-profile=<name>)
 `}
 # # Applications registered by developers (oauth.clientRegistration.mode:
