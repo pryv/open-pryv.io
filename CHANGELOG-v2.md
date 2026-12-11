@@ -202,7 +202,9 @@
     has no row).
   - Refusals as for the platform rows: 404 unknown key, 400 schema or `platform-config-cross-check`,
     403 `platform-config-pinned`, 403 `{ stepUp: true }`, 409 `platform-config-rev-moved`; and 409
-    `core-hosting-unknown` (`data.hostings`: the hostings of the hierarchy) for `core.hosting`.
+    `core-hosting-unknown` (`data.hostings`: the hostings of the hierarchy) for `core.hosting`; 409
+    `platform-config-lengthen-only` (`data.local`: the core's own value) for a retention a row may
+    only lengthen (below). A dry run makes every check, the permission ones included.
 - New administrator permissions `coreConfig:write` (owner, operator) and `coreConfig:security` (owner
   only), neither platform-only: a grant scoped to the core, its hosting, zone or region, or a local
   grant, gives them on that core; a core withholds them with `admin.localPolicy.requireLocalScope`.
@@ -225,15 +227,21 @@
   `limits.routing.unknownNamesPerClientPerMinute` [live; a row cannot turn a limit off];
   `socketIO.maxConnectionsPerAccess`, `.maxConnectionsPerUser`, `.maxInflightCallsPerConnection`,
   `.maxScopesPerConnection` [live], `socketIO.maxMessageBytes` [restart];
-  `access.maxLiveRequestsPerIp`, `access.unopenedRequestTtl` [live], `access.openedOnlyByAuthPage`,
-  `access.requesterDisplay` [live, S]; `accesses.maxAliasesPerAccount` [live],
-  `accesses.deletionRecords.retentionDays` [host-restart, S]; `dns.defaultTTL` [host-restart],
-  `dns.responseRateLimit.perSecond`, `.slip`, `.missesPerSecond` [host-restart, S];
-  `cluster.apiWorkers`, `cluster.hfsWorkers`, `cluster.previewsWorker` [host-restart, S],
+  `access.maxLiveRequestsPerIp`, `access.unopenedRequestTtl` [live], `access.openedOnlyByAuthPage`
+  (`true` only) and `access.requesterDisplay` (`off` only) [live, S: a row closes them on the core,
+  opening them again stays a file line]; `accesses.maxAliasesPerAccount` [live],
+  `accesses.deletionRecords.retentionDays` [host-restart, O, S; a row keeps the records at least as
+  long as the core's own value, 0 (forever, the shipped value) being the longest: with the shipped 0
+  a row may only hold 0; to keep them shorter, change the core's files]; `dns.defaultTTL`
+  [host-restart], `dns.responseRateLimit.perSecond`, `.missesPerSecond` (1 at least: a row cannot
+  turn the rate limit off), `.slip` [host-restart, S];
+  `cluster.apiWorkers`, `cluster.hfsWorkers`, `cluster.previewsWorker` [host-restart, S: the API
+  workers dispatch previews as the master decided at its start],
   `cluster.userCoreCache.positiveTtlMs`, `.negativeTtlMs` [live]; `http.trustedProxies` [restart, O,
-  S; an entry the boot refuses, or a list trusting every client, is refused],
-  `http.responseIdleTimeoutMs` [restart]; `storages.platform.integrityCheckIntervalMs` (0, or a
-  minute to a day) [host-restart]; `auth.passwordCheckConcurrency`, `auth.passwordCheckQueue`
+  S; an entry the boot refuses, or a list trusting every client, is refused; the previews worker
+  takes it at a restart of the service], `http.responseIdleTimeoutMs` [restart];
+  `storages.platform.integrityCheckIntervalMs` (0, or a minute to a day) [host-restart];
+  `auth.passwordCheckConcurrency` (1 at least), `auth.passwordCheckQueue`
   [restart, S]; `eventFiles.previewsMaxInputPixels`, `eventFiles.previewsRenderConcurrency`
   [host-restart: the previews worker is not replaced by a restart of the workers];
   `oauth.audienceBoundSessions` (`true` only: turning the binding off stays a file line) [live, O, S].
@@ -245,11 +253,13 @@
   of the core whose shell runs it, recorded in its platform trail as `admin.cli.coreConfig.set` /
   `.unset`), `core prune <coreId>` (the rows of a core that left the platform, `admin.cli.coreConfig.prune`);
   `export` adds `cores: { <coreId>: { key: value } }`, `import --with-core-rows` writes the rows of the
-  core it runs on.
+  core it runs on, after the checks of `core set` (refused without `--force`). The configuration
+  rows of the platform store are not in the platform backup of `bin/backup.js`: keep an export with
+  the backups (INSTALL.md).
 - The files report (`GET /system/admin/config/effective` `files`, `bin/platform-config.js
   files-report`): a line of a per-core key is `movable` (a row of this core), `removable` when equal to
   the row of this core it applies, `floor` when that row is not applied.
-- Tests `[BCFL6]`, `[PCC1]` to `[PCC7]`, `[PCK1]` to `[PCK9]`, `[PCR1]` to `[PCR8]`, `[ADRO22]`.
+- Tests `[BCFL6]`, `[PCC1]` to `[PCC7]`, `[PCK1]` to `[PCK18]`, `[PCR1]` to `[PCR11]`, `[ADRO22]`.
 
 ### Access requests: optional poll proof
 

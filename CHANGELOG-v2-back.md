@@ -75,9 +75,24 @@
   entries and audit method ids; the helpers both platform configuration method files use move to
   `methods/helpers/platformConfigShared.ts` (no change of behaviour). The lockdown step refuses a
   read-only key on the per-core route too.
-- platform: `Platform.followHostingRow()` (called by the master): after a load of the scope that
-  changes `core.hosting`, `registerSelf` writes the core-info row again (it reads the row right before
-  its write, as before).
+- platform: `Platform.followHostingRow()` (called by the master): after each load of the scope, the
+  core-info row as stored is compared with `core.hosting` (not with what the master wrote last: a
+  worker starting writes the row too), and `registerSelf` writes it again when they differ (it reads
+  the row right before its write, as before); no row (the core was removed meanwhile): nothing written.
+- api-server: `storeConfigBoot.ts` `loadStoreConfigAndReaders`, the API worker's load of the store,
+  then the readers set up before it take the loaded values once: `configureTrustedProxies` (the
+  express app is built before the load), `cache.loadConfiguration()` (run at module load), the
+  password-check slots (moved from before the load). Without it a row of `http.trustedProxies`,
+  `caching.*` or `auth.passwordCheck*` was listed as in force while the worker kept the files' value.
+  hfs-server and previews-server re-read the cache configuration after their load too. A worker that
+  initialised the platform before its load writes its core-info row again after it.
+- bin/master.js hands `PRYV_PREVIEWS_WORKER` (`1` / `0`, read once at its start) to each API worker
+  it forks; `previewsIngress.ts` `previewsWorkerRuns` reads it, else `cluster.previewsWorker`.
+- platformConfig: `KeyDef.lengthenOnlyLocal` (a per-core key whose row may only keep at least as long
+  as the core's own value: its `localCheck` at write, 409 `platform-config-lengthen-only`, and at each
+  load), on `accesses.deletionRecords.retentionDays`, now also `ownerOnly`. `bin/platform-config.js`
+  `core set` and `import --with-core-rows` run the same checks (`coreProblems`: cross-check,
+  `core.hosting` in the hierarchy read with the imported platform rows, the retention).
 
 ### Webhooks: `runsSize` from the configuration on load
 
