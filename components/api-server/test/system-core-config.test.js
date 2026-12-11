@@ -109,6 +109,8 @@ describe('[PCR] the rows of one core through the API', function () {
     }
     assert.equal((await coreRequest.get('/system/admin/core-config/pcr-other/history').set('authorization', adminKey)).status, 409);
     assert.equal((await pc.listCoreEntries(db, 'pcr-other')).length, 0, 'nothing written');
+    assert.equal(await pc.getCoreEntry(db, 'pcr-other', 'pcr.size'), null, 'not for the core named');
+    assert.equal(await pc.getCoreEntry(db, coreId, 'pcr.size'), null, 'nor for this core');
     assert.equal((await put('pcr.platformOnly', 'x')).status, 404, 'a platform key without perCore');
     assert.equal((await put('pcr.unknown', 'x')).status, 404);
     assert.equal((await put('pcr.size', 0)).status, 400, 'the schema');
@@ -272,6 +274,56 @@ describe('[PCR] the rows of one core through the API', function () {
     const set = records.find((r) => r.key === 'pcr.size' && r.after === 13);
     assert.ok(set != null, JSON.stringify(records));
     assert.deepEqual({ target: set.target, before: set.before }, { target: { coreId }, before: 12 });
+  });
+
+  it('[PCR9] a platform key with a row of this core: the lockdown of its own capability refuses it; a dry run tells nothing to a caller without the owner permission', async () => {
+    await withInjectedConfig({ admin: { lockdown: { capabilities: { config: 'readonly' } } } }, async () => {
+      for (const res of [await put('pcr.sender', 'Locked'), await del('pcr.sender')]) {
+        assert.equal(res.status, 403, JSON.stringify(res.body));
+        assert.equal(res.body.error.id, 'admin-lockdown-capability');
+      }
+      assert.equal((await put('pcr.size', 3)).status, 200, 'a per-core key of its own capability is not concerned');
+    });
+    assert.equal(await pc.getCoreEntry(db, coreId, 'pcr.sender'), null, 'nothing written');
+    const operator = await session('operator');
+    const dry = await put('pcr.proxies', ['10.0.0.1'], { auth: operator, extra: { validateOnly: true } });
+    assert.equal(dry.status, 403, JSON.stringify(dry.body));
+    assert.equal(dry.body.error.data.permission, 'coreConfig:security');
+    for (const field of ['valid', 'wouldApplyHere', 'notApplied', 'clampedBy']) assert.equal(dry.body[field], undefined, field);
+  });
+
+  it('[PCR10] the row of a key this release does not know: removed by an owner with a second factor, refused to an operator', async () => {
+    const stale = pc.coreRowPrefix(coreId) + 'pcr.gone';
+    await db.setPlatformKv(stale, JSON.stringify({ value: 'old', updatedAt: 1, updatedBy: { kind: 'cli', coreId } }));
+    const operator = await session('operator');
+    const refused = await del('pcr.gone', { auth: operator });
+    assert.equal(refused.status, 403, JSON.stringify(refused.body));
+    assert.equal(refused.body.error.data.permission, 'coreConfig:security');
+    assert.notEqual(await db.getPlatformKv(stale), null, 'kept');
+    const owner = await session('owner', { scope: 'core:' + coreId });
+    const removed = await del('pcr.gone', { auth: owner });
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    assert.equal(removed.body.deleted, true);
+    assert.equal(await db.getPlatformKv(stale), null);
+    assert.equal((await del('pcr.gone', { auth: owner })).status, 404, 'gone: an unknown key again');
+  });
+
+  it('[PCR11] core.hosting: an owner scoped to this core can neither remove its row nor seed it', async () => {
+    const hostings = { regions: { 'pcr-r': { zones: { 'pcr-z': { hostings: { 'pcr-h1': {} } } } } } };
+    await withInjectedConfig({ hostings }, async () => {
+      const owner = await session('owner');
+      assert.equal((await put('core.hosting', 'pcr-h1', { auth: owner })).status, 200);
+      const scopedOwner = await session('owner', { scope: 'core:' + coreId });
+      const removal = await del('core.hosting', { auth: scopedOwner });
+      assert.equal(removal.status, 403, JSON.stringify(removal.body));
+      assert.equal(removal.body.error.data.permission, 'config:security');
+      assert.equal((await pc.getCoreEntry(db, coreId, 'core.hosting')).value, 'pcr-h1', 'kept');
+      assert.equal((await del('core.hosting', { auth: owner })).status, 200);
+      const seed = await coreRequest.post(base() + '/seed').set('authorization', scopedOwner).send({ keys: ['core.hosting'] });
+      assert.equal(seed.status, 403, JSON.stringify(seed.body));
+      assert.equal(seed.body.error.data.permission, 'config:security');
+      assert.equal(await pc.getCoreEntry(db, coreId, 'core.hosting'), null, 'not seeded');
+    });
   });
 
   it('[PCR8] a row written straight into the store for another core is never loaded here; the history of this core holds its own changes only', async () => {

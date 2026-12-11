@@ -13,13 +13,16 @@ const { uniqueName } = require('test-helpers/src/uniqueName.ts');
  * [PCK] the per-core keys of this release through the API: a row of a key
  * read at use reaches its reader at once; a key read at boot asks a restart
  * of this core only; `core.hosting` rewrites the core-info row; a read-only
- * key of the lockdown; the mail sender of a core over the platform's.
+ * key of the lockdown; the mail sender of a core over the platform's; the
+ * readers an API worker sets up before its load; the guards of every key;
+ * the command-line tool's `core` commands, export and import.
  */
 
 const { withInjectedConfig } = require('test-helpers');
 const roles = require('business/src/admin/roles.ts');
 const sessions = require('business/src/admin/sessions.ts');
 const pc = require('business/src/platformConfig/index.ts');
+const coreRows = require('business/src/platformConfig/coreRows.ts');
 
 /* global initTests, initCore, coreRequest, assert */
 
@@ -79,11 +82,11 @@ describe('[PCK] the per-core keys through the API', function () {
     await platform.registerSelf();
   });
 
-  async function session (role, { scope = 'platform' } = {}) {
+  async function session (role, { scope = 'platform', mfaAt = Date.now() } = {}) {
     const userId = uniqueName('pck', 19);
     roleUsers.push(userId);
     await roles.grantRole(db, userId, { role, scope, grantedBy: 'test', via: 'grant', now: Date.now() - 1000, expiresAt: null });
-    const { token } = await sessions.createAdminSession(db, { userId, homeCore: coreId, mfaAt: Date.now(), now: Date.now(), ttlMs: 60 * MIN });
+    const { token } = await sessions.createAdminSession(db, { userId, homeCore: coreId, mfaAt, now: Date.now(), ttlMs: 60 * MIN });
     return 'AdminSession ' + token;
   }
   const put = (key, value, auth = adminKey) => coreRequest.put(base() + '/' + key).set('authorization', auth).send({ value });
@@ -188,5 +191,291 @@ describe('[PCK] the per-core keys through the API', function () {
     assert.equal(res.body.entry.platformRow.value, 'platform@example.com');
     assert.equal((await del('services.email.from.address', owner)).status, 200);
     assert.equal(config.get('services:email:from:address'), 'platform@example.com');
+  });
+
+  it('[PCK11] the readers an API worker sets up before its load of the store hold this core\'s rows once it started: trusted proxies, access cache, password-check slots', async () => {
+    const { loadStoreConfigAndReaders } = require('api-server/src/storeConfigBoot.ts');
+    const { currentTrustedProxies, configureTrustedProxies } = require('middleware/src/clientIp.ts');
+    const cache = require('cache').default;
+    const { encryption } = require('utils');
+    const proxiesBefore = currentTrustedProxies();
+    const rows = {
+      'http.trustedProxies': ['loopback', '10.9.0.0/16'],
+      'caching.isActive': !cache.isActive,
+      'caching.accessMaxAgeSeconds': 17,
+      'auth.passwordCheckConcurrency': 1,
+      'auth.passwordCheckQueue': 0
+    };
+    // Every key read at a restart of the workers by a reader set up before the load.
+    assert.deepEqual(Object.keys(rows).sort(), Object.entries(pc.CORE_SCHEMA)
+      .filter(([key, def]) => def.appliesAt === 'restart' && !['http.responseIdleTimeoutMs', 'socketIO.maxMessageBytes'].includes(key)).map(([key]) => key).sort());
+    for (const [key, value] of Object.entries(rows)) {
+      assert.notDeepEqual(config.get(pc.configPath(key)), value, key + ': the files hold another value');
+      await coreRows.setCoreEntry(db, coreId, key, value, { kind: 'cli', coreId });
+    }
+    encryption.configureBcryptLimit(null);
+    const quiet = () => {};
+    try {
+      await loadStoreConfigAndReaders({ config, logger: { info: quiet, warn: quiet, debug: quiet }, db, poll: false, requestServing: true });
+      assert.deepEqual(currentTrustedProxies(), rows['http.trustedProxies']);
+      assert.equal(cache.isActive, rows['caching.isActive']);
+      assert.equal(cache.getMaxAgeMs(), 17000);
+      // One slot and no queue: a second password check while the first runs is refused.
+      let release;
+      const held = encryption.withBcryptSlot(() => new Promise((resolve) => { release = resolve; }));
+      await assert.rejects(encryption.withBcryptSlot(async () => 'ran'));
+      release();
+      await held;
+    } finally {
+      await reset();
+      configureTrustedProxies(proxiesBefore);
+      await cache.loadConfiguration();
+      encryption.configureBcryptLimit(null);
+    }
+  });
+
+  it('[PCK12] the access deletion records\' retention: owner only; a row never keeps them less long than this core\'s files (0: forever)', async () => {
+    const key = 'accesses.deletionRecords.retentionDays';
+    const path = pc.configPath(key);
+    const operator = await session('operator');
+    const notOwner = await put(key, 0, operator);
+    assert.equal(notOwner.status, 403, JSON.stringify(notOwner.body));
+    assert.equal(notOwner.body.error.data.permission, 'coreConfig:security');
+    const owner = await session('owner', { scope: 'core:' + coreId });
+    // The shipped 0 keeps them forever: a row may hold 0 only.
+    const shorter = await put(key, 30, owner);
+    assert.equal(shorter.status, 409, JSON.stringify(shorter.body));
+    assert.equal(shorter.body.error.id, 'platform-config-lengthen-only');
+    assert.equal((await put(key, 0, owner)).status, 200);
+    assert.equal((await del(key, owner)).status, 200, 'the removal goes: the files\' value again');
+    await withInjectedConfig({ accesses: { deletionRecords: { retentionDays: 30 } } }, async () => {
+      const dry = await coreRequest.put(base() + '/' + key).set('authorization', owner).send({ value: 10, validateOnly: true });
+      assert.equal(dry.body.error?.id, 'platform-config-lengthen-only', JSON.stringify(dry.body));
+      const refused = await put(key, 10, owner);
+      assert.equal(refused.body.error?.id, 'platform-config-lengthen-only', JSON.stringify(refused.body));
+      assert.equal(refused.body.error.data.local, 30);
+      assert.equal(await pc.getCoreEntry(db, coreId, key), null, 'nothing written');
+      assert.equal((await put(key, 60, owner)).status, 200, 'longer');
+      assert.equal(config.get(path), 60);
+      assert.equal((await put(key, 0, owner)).status, 200, 'forever');
+      // A shorter row put straight into the store is not loaded here.
+      await coreRows.setCoreEntry(db, coreId, key, 10, { kind: 'cli', coreId });
+      await pc.loadScope(config, db, coreId);
+      assert.equal(config.get(path), 30, 'the files\' value stays');
+    });
+  });
+
+  it('[PCK13] every guarded key of a row of this core: owner-only and placement keys refused to an operator, the others refused without a recent second factor', async () => {
+    const operator = await session('operator');
+    const stale = await session('operator', { mfaAt: Date.now() - 60 * MIN });
+    let guarded = 0;
+    for (const key of pc.coreRowKeys()) {
+      const def = pc.coreKeyDef(key);
+      const current = config.get(pc.configPath(key));
+      const value = Array.isArray(def.schema.enum) ? def.schema.enum[0] : (otherValue(key, def, current) ?? current ?? 'x');
+      if (def.platformScope === true || def.ownerOnly === true) {
+        const res = await put(key, value, operator);
+        assert.equal(res.status, 403, key + ': ' + JSON.stringify(res.body));
+        assert.equal(res.body.error.data.permission, def.platformScope === true ? 'config:security' : 'coreConfig:security', key);
+      } else if (def.sensitive || def.stepUp === true) {
+        const res = await put(key, value, stale);
+        assert.equal(res.status, 403, key + ': ' + JSON.stringify(res.body));
+        assert.equal(res.body.error.data.stepUp, true, key);
+      } else {
+        continue;
+      }
+      guarded++;
+    }
+    assert.ok(guarded >= 15, String(guarded));
+    assert.deepEqual(await pc.listCoreEntries(db, coreId), [], 'nothing written');
+  });
+
+  it('[PCK14] core.hosting: a core-info row written meanwhile with another hosting (a process of this core starting) is written again at the next load', async () => {
+    const hostings = { regions: { 'pck-r': { zones: { 'pck-z': { hostings: { 'pck-h1': {}, 'pck-h2': {} } } } } } };
+    await platform.registerSelf();
+    const stop = platform.followHostingRow();
+    const rowHosting = async () => (await db.getCoreInfo(coreId))?.hosting;
+    const settle = async (expected) => {
+      const deadline = Date.now() + 5000;
+      while (await rowHosting() !== expected && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+      return await rowHosting();
+    };
+    try {
+      await withInjectedConfig({ hostings }, async () => {
+        const before = await rowHosting();
+        const owner = await session('owner');
+        assert.equal((await put('core.hosting', 'pck-h2', owner)).status, 200);
+        assert.equal(await settle('pck-h2'), 'pck-h2');
+        // Another process of the core writes the row with the files' hosting.
+        const info = { ...await db.getCoreInfo(coreId) };
+        delete info.hosting;
+        if (before != null) info.hosting = before;
+        await db.setCoreInfo(coreId, info);
+        assert.equal(await rowHosting(), before);
+        // The next loads (one check at a time: a write in progress lets a load pass).
+        const deadline = Date.now() + 5000;
+        while (await rowHosting() !== 'pck-h2' && Date.now() < deadline) {
+          await pc.loadScope(config, db, coreId);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        assert.equal(await rowHosting(), 'pck-h2', 'compared with the stored row, written again');
+        assert.equal((await del('core.hosting', owner)).status, 200);
+        assert.equal(await settle(before), before);
+      });
+    } finally {
+      stop();
+    }
+  });
+
+  it('[PCK15] previews: an API worker dispatches them as the master decided at its start (the variable it hands over), whatever a row says since', () => {
+    const { previewsWorkerRuns } = require('api-server/src/previewsIngress.ts');
+    const reading = (v) => ({ get: () => v });
+    assert.equal(previewsWorkerRuns(reading(true), { PRYV_PREVIEWS_WORKER: '0' }), false);
+    assert.equal(previewsWorkerRuns(reading(false), { PRYV_PREVIEWS_WORKER: '1' }), true);
+    assert.equal(previewsWorkerRuns(reading(false), {}), false, 'a single process: its configuration');
+    assert.equal(previewsWorkerRuns(reading(undefined), {}), true, 'default');
+    const fs = require('node:fs');
+    const master = fs.readFileSync(new URL('../../../bin/master.js', import.meta.url), 'utf8');
+    assert.match(master, /PRYV_PREVIEWS_WORKER: previewsEnabled \? '1' : '0'/, 'the master hands its decision to each API worker');
+  });
+
+  describe('bin/platform-config.js core, export, import --with-core-rows', function () {
+    const nodePath = require('node:path');
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const { spawnSync } = require('node:child_process');
+    const { childStorageEngineEnv } = require('test-helpers');
+    const root = nodePath.resolve(require.resolve('api-server/package.json'), '../../../');
+    const run = (...args) => {
+      const res = spawnSync('node', [nodePath.join(root, 'bin/platform-config.js'), ...args], {
+        cwd: root, env: { ...process.env, ...childStorageEngineEnv() }, encoding: 'utf8', timeout: 60000
+      });
+      return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };
+    };
+    const hostings = { regions: { 'pck-r': { zones: { 'pck-z': { hostings: { 'pck-h1': {} } } } } } };
+    const by = () => ({ kind: 'cli', coreId });
+    const extraCores = [];
+
+    afterEach(async () => {
+      for (const id of extraCores.splice(0)) await db.deleteCoreInfo(id);
+    });
+
+    async function trailRecords (since, actions) {
+      const storage = require('storages').auditStorage;
+      if (config.get('audit:active') !== true || storage?.acceptsPlatformTrail?.() !== true) return null;
+      const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+      const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+      return (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: actions.map((a) => 'action-' + a) }]] }] }))
+        .filter((e) => e.time >= since).map((e) => e.content);
+    }
+
+    it('[PCK16] core set, get, list, history, unset: a row of this core, recorded in the platform trail; refused as the API refuses it', async () => {
+      const since = Date.now() / 1000 - 1;
+      const key = 'limits.batch.maxTotalItems';
+      const set = run('core', 'set', key, '500');
+      assert.equal(set.status, 0, set.stderr);
+      const row = await pc.getCoreEntry(db, coreId, key);
+      assert.deepEqual({ value: row.value, kind: row.updatedBy.kind }, { value: 500, kind: 'cli' });
+      const got = run('core', 'get', key);
+      assert.equal(got.status, 0, got.stderr);
+      const view = JSON.parse(got.stdout);
+      assert.deepEqual({ coreId: view.coreId, source: view.source, effective: view.effective }, { coreId, source: 'core-db', effective: 500 });
+      const listed = run('core', 'list');
+      assert.equal(listed.status, 0, listed.stderr);
+      assert.match(listed.stdout, /limits\.batch\.maxTotalItems = 500 {2}\[core-db, live, per-core key\]/);
+      assert.match(run('core', 'history').stdout, /limits\.batch\.maxTotalItems: \(no row\) -> 500/);
+      const unset = run('core', 'unset', key);
+      assert.equal(unset.status, 0, unset.stderr);
+      assert.equal(await pc.getCoreEntry(db, coreId, key), null);
+      assert.match(run('core', 'unset', key).stdout, /nothing to do/);
+      // The checks of the API: the schema, the hierarchy of core.hosting, the retention kept at least as long as the files'.
+      assert.equal(run('core', 'set', key, '0').status, 1, 'the schema');
+      await pc.setEntry(db, 'hostings', hostings, by());
+      const nowhere = run('core', 'set', 'core.hosting', 'pck-nowhere');
+      assert.equal(nowhere.status, 1, nowhere.stdout);
+      assert.match(nowhere.stderr, /not a hosting of the hierarchy/);
+      const placed = run('core', 'set', 'core.hosting', 'pck-h1');
+      assert.equal(placed.status, 0, placed.stderr);
+      assert.equal((await pc.getCoreEntry(db, coreId, 'core.hosting')).value, 'pck-h1');
+      assert.equal(run('core', 'unset', 'core.hosting').status, 0);
+      const shorter = run('core', 'set', 'accesses.deletionRecords.retentionDays', '30');
+      assert.equal(shorter.status, 1, shorter.stdout);
+      assert.match(shorter.stderr, /forever/);
+      assert.equal(await pc.getCoreEntry(db, coreId, 'accesses.deletionRecords.retentionDays'), null);
+      const records = await trailRecords(since, ['admin.cli.coreConfig.set', 'admin.cli.coreConfig.unset']);
+      if (records == null) return;
+      const written = records.find((c) => c.action === 'admin.cli.coreConfig.set' && c.record.target?.key === key);
+      assert.ok(written != null, JSON.stringify(records));
+      assert.deepEqual({ target: written.record.target, diff: written.record.diff, via: written.record.subject.via }, { target: { coreId, key }, diff: { before: null, after: 500 }, via: 'cli' });
+      assert.ok(records.some((c) => c.action === 'admin.cli.coreConfig.unset' && c.record.target?.key === key), JSON.stringify(records));
+    });
+
+    it('[PCK17] export carries the rows of every core; import --with-core-rows writes this core\'s after the checks of core set; prune refuses this core and a registered core', async () => {
+      const key = 'limits.batch.maxTotalItems';
+      await coreRows.setCoreEntry(db, coreId, key, 600, by());
+      await coreRows.setCoreEntry(db, 'pck-gone', key, 700, { kind: 'cli', coreId: 'pck-gone' });
+      const exported = run('export');
+      assert.equal(exported.status, 0, exported.stderr);
+      const doc = JSON.parse(exported.stdout);
+      assert.deepEqual(doc.cores[coreId], { [key]: 600 });
+      assert.deepEqual(doc.cores['pck-gone'], { [key]: 700 });
+      await coreRows.unsetCoreEntry(db, coreId, key, by());
+      const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'pck-'));
+      try {
+        const file = (name, content) => { const p = nodePath.join(dir, name); fs.writeFileSync(p, JSON.stringify(content)); return p; };
+        const exportFile = file('export.json', doc);
+        const withoutRows = run('import', exportFile);
+        assert.equal(withoutRows.status, 0, withoutRows.stderr);
+        assert.match(withoutRows.stdout, /--with-core-rows imports this core's/);
+        assert.equal(await pc.getCoreEntry(db, coreId, key), null);
+        const withRows = run('import', exportFile, '--with-core-rows');
+        assert.equal(withRows.status, 0, withRows.stderr);
+        assert.match(withRows.stdout, /other than this one: import them on each core\): pck-gone/);
+        assert.equal((await pc.getCoreEntry(db, coreId, key)).value, 600);
+        // A row of this core that `core set` refuses: nothing imported.
+        const stale = run('import', file('stale.json', { entries: {}, cores: { [coreId]: { 'core.hosting': 'pck-no-such-hosting' } } }), '--with-core-rows');
+        assert.equal(stale.status, 1, stale.stdout);
+        assert.match(stale.stderr, /row of this core core\.hosting: .*not a hosting of the hierarchy/);
+        assert.equal(await pc.getCoreEntry(db, coreId, 'core.hosting'), null);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+      // prune: never this core, never a core still registered.
+      const self = run('core', 'prune', coreId);
+      assert.equal(self.status, 1);
+      assert.match(self.stderr, /is this core/);
+      extraCores.push('pck-registered');
+      await db.setCoreInfo('pck-registered', { id: 'pck-registered', ip: null, ipv6: null, cname: null, available: true });
+      await coreRows.setCoreEntry(db, 'pck-registered', key, 800, { kind: 'cli', coreId: 'pck-registered' });
+      const registered = run('core', 'prune', 'pck-registered');
+      assert.equal(registered.status, 1);
+      assert.match(registered.stderr, /still registered/);
+      assert.equal((await pc.getCoreEntry(db, 'pck-registered', key)).value, 800);
+      const pruned = run('core', 'prune', 'pck-gone');
+      assert.equal(pruned.status, 0, pruned.stderr);
+      assert.match(pruned.stdout, /[1-9]\d* row\(s\) of core pck-gone removed/);
+      assert.deepEqual(await pc.listCoreEntries(db, 'pck-gone'), []);
+    });
+
+    it('[PCK18] a write whose platform-trail record this process cannot write: done, and the tool exits 3', async function () {
+      const storage = require('storages').auditStorage;
+      if (config.get('audit:active') !== true || storage?.acceptsPlatformTrail?.() !== true) return this.skip();
+      if (typeof storage.existingPathForUser !== 'function' || process.getuid?.() === 0) return this.skip(); // a file per account, not run as root
+      const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+      await storage.forUser(PLATFORM_TRAIL_USER_ID); // the trail file exists
+      const trailFile = storage.existingPathForUser(PLATFORM_TRAIL_USER_ID);
+      const mode = fs.statSync(trailFile).mode & 0o777;
+      fs.chmodSync(trailFile, 0o444);
+      try {
+        const set = run('core', 'set', 'limits.batch.maxTotalItems', '900');
+        assert.equal(set.status, 3, set.stdout + set.stderr);
+        assert.match(set.stderr, /platform-trail record of the write was not written/);
+        assert.equal((await pc.getCoreEntry(db, coreId, 'limits.batch.maxTotalItems')).value, 900, 'the row is written');
+        assert.equal(run('core', 'unset', 'limits.batch.maxTotalItems').status, 3);
+        assert.equal(await pc.getCoreEntry(db, coreId, 'limits.batch.maxTotalItems'), null);
+      } finally {
+        fs.chmodSync(trailFile, mode);
+      }
+    });
   });
 });

@@ -279,6 +279,8 @@ describe('[PCK] the keys a row of a core may hold in this release', function () 
       const shipped = at(defaults, key);
       if (key === 'core.hosting') { assert.equal(shipped, null); continue; }
       assert.notEqual(shipped, undefined, key + ' is in default-config.yml');
+      // A key whose row holds the strict value only: the shipped default may be the other one.
+      if (Array.isArray(def.schema.enum) && def.schema.enum.length === 1) continue;
       assert.equal(pc.valueErrors(key, shipped, 'core'), null, key + ': the shipped default ' + JSON.stringify(shipped) + ' is valid');
     }
     const perCore = Object.entries(pc.SCHEMA).filter(([, def]) => def.perCore === true).map(([key]) => key).sort();
@@ -293,7 +295,33 @@ describe('[PCK] the keys a row of a core may hold in this release', function () 
     }
     // The owner-only, second-factor and placement keys.
     assert.equal(pc.CORE_SCHEMA['core.hosting'].platformScope, true);
-    for (const key of ['http.trustedProxies', 'oauth.audienceBoundSessions']) assert.equal(pc.CORE_SCHEMA[key].ownerOnly, true, key);
+    for (const key of ['http.trustedProxies', 'oauth.audienceBoundSessions', 'accesses.deletionRecords.retentionDays']) assert.equal(pc.CORE_SCHEMA[key].ownerOnly, true, key);
+    const ownerOnly = Object.entries(pc.CORE_SCHEMA).filter(([, def]) => def.ownerOnly === true).map(([key]) => key).sort();
+    assert.deepEqual(ownerOnly, ['accesses.deletionRecords.retentionDays', 'http.trustedProxies', 'oauth.audienceBoundSessions'], 'the list is frozen: a change is a decision');
+    // Every owner-only or placement key asks a second factor too.
+    for (const [key, def] of Object.entries(pc.CORE_SCHEMA)) {
+      if (def.ownerOnly === true || def.platformScope === true) assert.equal(def.stepUp, true, key);
+    }
+  });
+
+  it('[PCK10] the access deletion records\' retention: a row keeps them at least as long as this core\'s own value (0: forever, the longest)', () => {
+    const def = pc.CORE_SCHEMA['accesses.deletionRecords.retentionDays'];
+    assert.equal(def.lengthenOnlyLocal, true);
+    const core = (local) => ({ get: () => undefined, getLocal: (p) => p === 'accesses:deletionRecords:retentionDays' ? local : undefined });
+    // The shipped 0 (or nothing): a row may only keep them forever.
+    for (const local of [0, undefined, null, 'x', -3]) {
+      assert.equal(def.localCheck(core(local), 0), null, String(local));
+      assert.match(def.localCheck(core(local), 30), /forever/, String(local));
+    }
+    // A core keeping them 30 days: 30 and more, or forever.
+    assert.equal(def.localCheck(core(30), 30), null);
+    assert.equal(def.localCheck(core(30), 400), null);
+    assert.equal(def.localCheck(core(30), 0), null);
+    assert.match(def.localCheck(core(30), 10), /30 days/);
+    // At load: a shorter row is not applied on this core.
+    const shorter = pc.rowNotApplied({ get: () => undefined, getLocal: (p) => p === 'accesses:deletionRecords:retentionDays' ? 30 : undefined },
+      { key: 'accesses.deletionRecords.retentionDays', value: 10 }, { ignore: false, localOnly: [] }, 'core');
+    assert.equal(shorter?.reason, 'not-applicable');
   });
 
   it('[PCK2] the values a row may hold: bounds, the trusted proxies as the boot checks them, strict values only', () => {
@@ -310,6 +338,18 @@ describe('[PCK] the keys a row of a core may hold in this release', function () 
     assert.notEqual(errs('caching.accessMaxAgeSeconds', 301), null, 'the reader caps it at 300');
     assert.notEqual(errs('limits.batch.maxTotalItems', 0), null, 'a row does not turn a limit off');
     assert.notEqual(errs('access.requesterDisplay', 'full'), null);
+    // The access-request switches: the strict value only (loosening them stays a file line).
+    assert.equal(errs('access.requesterDisplay', 'off'), null);
+    assert.notEqual(errs('access.requesterDisplay', 'declared'), null);
+    assert.equal(errs('access.openedOnlyByAuthPage', true), null);
+    assert.notEqual(errs('access.openedOnlyByAuthPage', false), null);
+    // A row cannot turn a protective limit off; 0 stays a file line.
+    for (const key of ['dns.responseRateLimit.perSecond', 'dns.responseRateLimit.missesPerSecond', 'auth.passwordCheckConcurrency']) {
+      assert.notEqual(errs(key, 0), null, key);
+      assert.equal(errs(key, 1), null, key);
+    }
+    assert.equal(errs('dns.responseRateLimit.slip', 0), null, 'slip 0 drops every refused answer: the strict end');
+    assert.equal(errs('auth.passwordCheckQueue', 0), null, 'no queue: refused as soon as every slot is busy');
     assert.equal(errs('core.hosting', 'ch-gva'), null);
     assert.notEqual(errs('core.hosting', '-bad'), null);
     assert.notEqual(errs('cluster.apiWorkers', 65), null);
