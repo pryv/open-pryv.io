@@ -825,6 +825,12 @@ if (cluster.isPrimary) {
       warn('[core-hosting] a change of this core\'s hosting in the platform store is not followed (the core-info row keeps the hosting read at start): ' + err.message);
     }
 
+    // Read once, before the API workers are forked: each API worker is told
+    // whether the previews worker runs (PRYV_PREVIEWS_WORKER), so a worker
+    // forked by a restart of the workers dispatches previews as the master
+    // decided at its start, not as a row of this core changed since.
+    const previewsEnabled = Boolean(config.get('cluster:previewsWorker') ?? true);
+
     // --- API workers ---
     const configuredApiWorkers = config.get('cluster:apiWorkers');
     const numApiWorkers = (configuredApiWorkers != null)
@@ -866,6 +872,7 @@ if (cluster.isPrimary) {
         // The loop of the worker it replaces ends with that worker: the new
         // one starts its own after it (cmc/src/bootRetryLoop.ts).
         PRYV_CMC_LOOP_AFTER_PID: runsCmcLoop && replacing != null ? String(replacing.process.pid) : '',
+        PRYV_PREVIEWS_WORKER: previewsEnabled ? '1' : '0',
         ...observabilityEnv
       });
       workerTypes.set(worker.id, 'api');
@@ -900,7 +907,6 @@ if (cluster.isPrimary) {
 
     // --- Previews worker ---
     let previewsWorkerId = 0;
-    const previewsEnabled = config.get('cluster:previewsWorker') ?? true;
 
     if (previewsEnabled) {
       forkPreviewsWorker();

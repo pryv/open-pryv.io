@@ -67,4 +67,18 @@ function buildPreviewsIngress (opts: { previewsHost: string, previewsPort: numbe
   };
 }
 
-export { buildPreviewsIngress, previewsTarget };
+/**
+ * Whether the previews worker runs, as the master decided when it forked it:
+ * `PRYV_PREVIEWS_WORKER` ('1' / '0'), set by bin/master.js on each API worker
+ * it forks from the value it read at its own start. `cluster.previewsWorker`
+ * may have a row of this core, which a restart of the workers alone would
+ * otherwise give to the API workers and not to the master. Without the
+ * variable (a single-process entry point): `cluster.previewsWorker`, default true.
+ */
+function previewsWorkerRuns (config: { get: (key: string) => unknown }, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.PRYV_PREVIEWS_WORKER === '1') return true;
+  if (env.PRYV_PREVIEWS_WORKER === '0') return false;
+  return Boolean(config.get('cluster:previewsWorker') ?? true);
+}
+
+export { buildPreviewsIngress, previewsTarget, previewsWorkerRuns };
