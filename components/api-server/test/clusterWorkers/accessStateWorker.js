@@ -19,6 +19,7 @@ const require = createRequire(import.meta.url);
  *   __ready              → report ready
  *   buildAndPersist      → accessState.buildState + persist
  *   get                  → accessState.get
+ *   verifiesPollChallenge → accessState.get + verifiesPollChallenge
  *   update               → accessState.update
  *   remove               → accessState.remove
  *   clear                → accessState.clear
@@ -41,6 +42,10 @@ const handlers = {
   },
   async get (args = {}) {
     return await accessState.get(args.key);
+  },
+  async verifiesPollChallenge (args = {}) {
+    const state = await accessState.get(args.key);
+    return state != null && accessState.verifiesPollChallenge(state, args.verifier);
   },
   async update (args = {}) {
     return await accessState.update(args.key, args.update || {});

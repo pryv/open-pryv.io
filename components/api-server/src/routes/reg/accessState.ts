@@ -92,6 +92,11 @@ type BuildStateParams = {
    * set only when sent and kept by the operator mode. Not updatable, and not
    * served once the request is decided (only the pending poll body has it). */
   requesterDisplay?: StoredRequesterDisplay;
+  /** S256 challenge of a verifier only the requester holds (RFC 7636 shape),
+   * validated by the route; set only when sent. Once set, the granted
+   * credential is served only to a poll that shows the verifier. Not
+   * updatable. */
+  pollChallenge?: string;
 };
 
 type StoredExternalId = { namespace: string; label: string; blindedValue: string; mode: 'hint' | 'forced' };
@@ -139,6 +144,8 @@ type AccessState = {
   externalIdDeclined?: true;
   /** See `BuildStateParams.requesterDisplay`. */
   requesterDisplay?: StoredRequesterDisplay;
+  /** See `BuildStateParams.pollChallenge`. Never part of a poll body. */
+  pollChallenge?: string;
   [k: string]: unknown;
 };
 
@@ -249,7 +256,44 @@ function buildState (params: BuildStateParams, opts: { unopenedTtlMs?: number } 
   if (params.cmcInvites !== undefined) state.cmcInvites = params.cmcInvites;
   if (params.externalId !== undefined) state.externalId = params.externalId;
   if (params.requesterDisplay !== undefined) state.requesterDisplay = params.requesterDisplay;
+  if (typeof params.pollChallenge === 'string') state.pollChallenge = params.pollChallenge;
   return { key, state, expiresAt };
+}
+
+// ----------------------------------------------------------------------
+// Poll proof.
+//
+// The key reaches places a credential must not (the auth page URL, the app's
+// return URL, proxy logs), so a request may carry the S256 challenge of a
+// verifier only the requester holds (the PKCE shape, RFC 7636). The core
+// keeps the challenge, never the verifier.
+// ----------------------------------------------------------------------
+
+/** A challenge: base64url (no padding) of a SHA-256 digest. */
+const POLL_CHALLENGE_RE = /^[A-Za-z0-9_-]{43}$/;
+/** A verifier: 43 to 128 characters of the RFC 7636 unreserved set. */
+const POLL_VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
+
+function isPollChallenge (value: unknown): value is string {
+  return typeof value === 'string' && POLL_CHALLENGE_RE.test(value);
+}
+
+/** The S256 challenge of `verifier`. */
+function pollChallengeOf (verifier: string): string {
+  return crypto.createHash('sha256').update(verifier, 'ascii').digest('base64url');
+}
+
+/**
+ * Whether `verifier` (the raw header value, any type) proves the challenge
+ * the request was created with. False for a request without a challenge,
+ * and for a malformed verifier.
+ */
+function verifiesPollChallenge (state: AccessState, verifier: unknown): boolean {
+  if (!isPollChallenge(state.pollChallenge)) return false;
+  if (typeof verifier !== 'string' || !POLL_VERIFIER_RE.test(verifier)) return false;
+  const expected = Buffer.from(state.pollChallenge, 'ascii');
+  const actual = Buffer.from(pollChallengeOf(verifier), 'ascii');
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
 
 /**
@@ -437,7 +481,9 @@ async function moveIpPlace (ipRef: string, key: string, expiresAt: number): Prom
  *
  * The server's record of what the APP asked for (`requestedPermissions`,
  * `consent`, `requestingAppId`, the URLs, the expiry) is not the poster's
- * to change, nor is the identity the app declared (`requesterDisplay`).
+ * to change, nor is the identity the app declared (`requesterDisplay`), nor
+ * the poll challenge (`pollChallenge`), which would otherwise let a key holder
+ * drop the proof the credential is waiting behind.
  *
  * `delegation` is the display hint an auth page posts when it granted the
  * access on an account the user controls; the route validates its shape
@@ -578,5 +624,5 @@ async function clear (): Promise<void> {
   }
 }
 
-export { buildState, persist, persistNew, create, get, markDelivered, markOpened, update, remove, clear, ipRefOf, reserveIpPlace, releaseIpPlace, TERMINAL_STATUSES, _setKvClientForTests };
+export { buildState, persist, persistNew, create, get, markDelivered, markOpened, update, remove, clear, ipRefOf, reserveIpPlace, releaseIpPlace, isPollChallenge, pollChallengeOf, verifiesPollChallenge, TERMINAL_STATUSES, _setKvClientForTests };
 export type { AccessState };

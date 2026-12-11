@@ -164,4 +164,28 @@ describe('[RALG] credentials kept out of the server logs', function () {
     assert.ok(lines.length > 0, 'logs were captured');
     assert.deepStrictEqual(lines.filter((l) => l.text.includes(name) || l.text.includes(purpose)), []);
   });
+
+  it('[RAL6] a poll verifier, right or wrong, is never logged; a mismatch logs a reference to the request', async function () {
+    const proof = () => {
+      const verifier = crypto.randomBytes(32).toString('base64url');
+      return { verifier, challenge: crypto.createHash('sha256').update(verifier, 'ascii').digest('base64url') };
+    };
+    const { verifier, challenge } = proof();
+    const wrong = proof().verifier;
+    let key;
+    const lines = await captureLogs(async () => {
+      key = await createRequest({ pollChallenge: challenge });
+      const poll = (v) => coreRequest.get('/reg/access/' + key).set('Pryv-Poll-Verifier', v);
+      assert.strictEqual((await poll(verifier)).status, 201);
+      const token = await mintApp();
+      assert.strictEqual((await accept(key, token)).status, 200);
+      assert.strictEqual((await poll(wrong)).status, 401);
+      assert.strictEqual((await poll(verifier)).body.token, token);
+    });
+    assert.ok(traceLines(lines).length > 0, 'the polls are traced');
+    assert.deepStrictEqual(lines.filter((l) => l.text.includes(verifier) || l.text.includes(wrong) || l.text.includes(key)), []);
+    const mismatch = lines.filter((l) => l.text.includes('poll verifier mismatch'));
+    assert.strictEqual(mismatch.length, 1, inspect(lines));
+    assert.ok(mismatch[0].text.includes(keyRef(key)), mismatch[0].text);
+  });
 });

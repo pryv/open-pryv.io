@@ -1779,6 +1779,295 @@ describe('[RGAC] Register access authorization', () => {
     });
   });
 
+  describe('[RAPV] poll proof (pollChallenge, Pryv-Poll-Verifier)', () => {
+    const crypto = require('node:crypto');
+    const { withInjectedConfig } = require('test-helpers');
+    const OFFER = [{ streamId: 'diary', level: 'read' }];
+    const HEADER = 'Pryv-Poll-Verifier';
+    // RFC 7636 appendix B
+    const RFC_VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+    const RFC_CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    let fixtures, fixtureUser, username;
+    let counter = 0;
+
+    before(async function () {
+      this.timeout(30000);
+      fixtures = getNewFixture();
+      username = cuid();
+      fixtureUser = await fixtures.user(username);
+      await fixtureUser.stream({ id: 'diary', name: 'Journal' });
+    });
+
+    after(async function () {
+      this.timeout(30000);
+      await fixtures.clean();
+    });
+
+    function newProof () {
+      const verifier = crypto.randomBytes(32).toString('base64url');
+      return { verifier, challenge: crypto.createHash('sha256').update(verifier, 'ascii').digest('base64url') };
+    }
+
+    async function mintApp () {
+      const n = ++counter;
+      const token = 'tok-rapv-' + n + '-' + cuid();
+      await fixtureUser.access({ id: 'acc-rapv-' + n + '-' + cuid(), type: 'app', name: 'rapv-app-' + n, token, permissions: OFFER });
+      return token;
+    }
+
+    async function create (extra) {
+      const res = await coreRequest.post('/reg/access')
+        .send({ requestingAppId: 'test-app', requestedPermissions: OFFER, ...extra });
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      return res;
+    }
+
+    async function createChallenged (extra) {
+      const proof = newProof();
+      const res = await create({ pollChallenge: proof.challenge, ...extra });
+      return { key: res.body.key, ...proof };
+    }
+
+    const apiEndpoint = (token) => 'https://' + token + '@' + username + '.pryv.me/';
+    const inlineAccept = (token) => ({ status: 'ACCEPTED', username, token, apiEndpoint: apiEndpoint(token) });
+    const REFUSE = { status: 'REFUSED', reasonId: 'REFUSED_BY_USER', message: 'no' };
+    const decide = (key, body) => coreRequest.post('/reg/access/' + key).send(body);
+    const poll = (key, verifier) => {
+      const req = coreRequest.get('/reg/access/' + key);
+      return verifier === undefined ? req : req.set(HEADER, verifier);
+    };
+
+    it('[RAPV1] a valid challenge is stored and echoed as pollChallengeMethod; without one nothing changes', async () => {
+      const proof = newProof();
+      const withIt = await create({ pollChallenge: proof.challenge, pollChallengeMethod: 'S256' });
+      assert.strictEqual(withIt.body.pollChallengeMethod, 'S256');
+      assert.strictEqual((await accessState.get(withIt.body.key)).pollChallenge, proof.challenge);
+      // the method defaults to S256
+      const implicit = await create({ pollChallenge: newProof().challenge });
+      assert.strictEqual(implicit.body.pollChallengeMethod, 'S256');
+
+      for (const extra of [{}, { pollChallenge: null }, { pollChallenge: null, pollChallengeMethod: null }]) {
+        const plain = await create(extra);
+        assert.deepStrictEqual(Object.keys(plain.body).sort(), ['authUrl', 'key', 'poll', 'poll_rate_ms', 'status'], JSON.stringify(extra));
+        assert.ok(!('pollChallenge' in await accessState.get(plain.body.key)), 'not stored: ' + JSON.stringify(extra));
+      }
+
+      // the pending poll of a challenged request has exactly the keys of an unchallenged one
+      const plainPoll = await poll((await create({})).body.key);
+      const challengedPoll = await poll(withIt.body.key);
+      assert.strictEqual(challengedPoll.status, 201);
+      assert.deepStrictEqual(Object.keys(challengedPoll.body).sort(), Object.keys(plainPoll.body).sort());
+      assert.ok(!JSON.stringify(challengedPoll.body).includes(proof.challenge), 'the challenge is never served');
+
+      // S256 as RFC 7636 computes it
+      const rfc = await create({ pollChallenge: RFC_CHALLENGE });
+      assert.strictEqual((await decide(rfc.body.key, inlineAccept('rapv1-token-' + cuid()))).status, 200);
+      const collected = await poll(rfc.body.key, RFC_VERIFIER);
+      assert.strictEqual(collected.status, 200, JSON.stringify(collected.body));
+      assert.ok(collected.body.token, 'the RFC 7636 verifier collects the token');
+    });
+
+    it('[RAPV2] a malformed challenge or method is refused with 400 naming the param, and no request is created', async () => {
+      const good = newProof().challenge;
+      const cases = [
+        [{ pollChallenge: good.slice(0, 42) }, 'pollChallenge'],
+        [{ pollChallenge: good + 'A' }, 'pollChallenge'],
+        [{ pollChallenge: '+' + good.slice(1) }, 'pollChallenge'],
+        [{ pollChallenge: good.slice(0, 42) + '=' }, 'pollChallenge'],
+        [{ pollChallenge: 42 }, 'pollChallenge'],
+        [{ pollChallenge: { value: good } }, 'pollChallenge'],
+        [{ pollChallenge: '' }, 'pollChallenge'],
+        [{ pollChallenge: good, pollChallengeMethod: 'plain' }, 'pollChallengeMethod'],
+        [{ pollChallenge: good, pollChallengeMethod: 's256' }, 'pollChallengeMethod'],
+        [{ pollChallengeMethod: 'S256' }, 'pollChallengeMethod']
+      ];
+      for (const [extra, param] of cases) {
+        const res = await coreRequest.post('/reg/access')
+          .send({ requestingAppId: 'test-app', requestedPermissions: OFFER, ...extra });
+        assert.strictEqual(res.status, 400, JSON.stringify(extra) + ' ' + JSON.stringify(res.body));
+        assert.strictEqual(res.body.error.id, 'invalid-parameters');
+        assert.deepStrictEqual(res.body.error.data, { param }, JSON.stringify(extra));
+        assert.ok(!('key' in res.body), 'no request was created: ' + JSON.stringify(extra));
+      }
+    });
+
+    it('[RAPV3] an accepted request polled without the verifier answers the outcome only; with it, the full body', async () => {
+      const { key, verifier } = await createChallenged();
+      const token = 'rapv3-token-' + cuid();
+      assert.strictEqual((await decide(key, inlineAccept(token))).status, 200);
+      for (let i = 0; i < 2; i++) {
+        const bare = await poll(key);
+        assert.strictEqual(bare.status, 200);
+        assert.deepStrictEqual(bare.body, { status: 'ACCEPTED', pollChallengeMethod: 'S256' });
+      }
+      const proved = await poll(key, verifier);
+      assert.strictEqual(proved.status, 200);
+      assert.deepStrictEqual(proved.body, { status: 'ACCEPTED', username, token, apiEndpoint: apiEndpoint(token) });
+    });
+
+    it('[RAPV4] a wrong or malformed verifier answers 401 in every state and changes nothing', async () => {
+      const bad = [newProof().verifier, 'short', '+'.repeat(43), 'a'.repeat(129), newProof().challenge + '!'];
+      const check = async (key) => {
+        const before = await accessState.get(key);
+        for (const verifier of bad) {
+          const res = await poll(key, verifier);
+          assert.strictEqual(res.status, 401, JSON.stringify(verifier) + ' ' + JSON.stringify(res.body));
+          assert.strictEqual(res.body.error.id, 'invalid-poll-verifier');
+          assert.strictEqual(res.body.status, undefined);
+          assert.strictEqual(res.body.token, undefined);
+        }
+        assert.deepStrictEqual(await accessState.get(key), before, 'the request is unchanged');
+      };
+
+      const pending = await createChallenged();
+      await check(pending.key);
+      assert.strictEqual((await poll(pending.key, pending.verifier)).status, 201);
+
+      const accepted = await createChallenged();
+      const token = 'rapv4-token-' + cuid();
+      await decide(accepted.key, inlineAccept(token));
+      await check(accepted.key);
+      assert.strictEqual((await poll(accepted.key, accepted.verifier)).body.token, token);
+
+      const refused = await createChallenged();
+      await decide(refused.key, REFUSE);
+      await check(refused.key);
+      assert.strictEqual((await poll(refused.key, refused.verifier)).status, 403);
+
+      // an unknown key answers unknown-access-key first, whatever the header
+      const unknown = await poll('nonexistentkey' + cuid(), 'short');
+      assert.strictEqual(unknown.status, 400);
+      assert.strictEqual(unknown.body.error.id, 'unknown-access-key');
+    });
+
+    it('[RAPV5] polls without the verifier do not start the retention window; the first verified poll does', async () => {
+      await withInjectedConfig({ access: { terminalRetentionMs: 1000 } }, async () => {
+        const { key, verifier } = await createChallenged();
+        await decide(key, inlineAccept('rapv5-token-' + cuid()));
+        assert.strictEqual((await poll(key)).status, 200);
+        assert.strictEqual((await accessState.get(key)).deliveredAt, undefined);
+        await sleep(1400);
+        assert.deepStrictEqual((await poll(key)).body, { status: 'ACCEPTED', pollChallengeMethod: 'S256' });
+        const proved = await poll(key, verifier);
+        assert.ok(proved.body.token);
+        assert.ok((await accessState.get(key)).deliveredAt != null, 'the verified poll stamps the delivery');
+        await sleep(1400);
+        const late = await poll(key, verifier);
+        assert.strictEqual(late.status, 400);
+        assert.strictEqual(late.body.error.id, 'unknown-access-key');
+      });
+    });
+
+    it('[RAPV6] the deciding post and its replay carry no credential on a challenged request', async () => {
+      const { key, verifier } = await createChallenged();
+      const token = 'rapv6-token-' + cuid();
+      const first = await decide(key, inlineAccept(token));
+      assert.strictEqual(first.status, 200);
+      assert.deepStrictEqual(first.body, { status: 'ACCEPTED' });
+      const replay = await decide(key, inlineAccept('rapv6-other-' + cuid()));
+      assert.strictEqual(replay.status, 200);
+      assert.deepStrictEqual(replay.body, { status: 'ACCEPTED' });
+      const bare = await decide(key, { status: 'ACCEPTED' });
+      assert.deepStrictEqual(bare.body, { status: 'ACCEPTED' });
+      assert.strictEqual((await poll(key, verifier)).body.token, token, 'the first decision stands');
+
+      const refused = await createChallenged();
+      const r1 = await decide(refused.key, REFUSE);
+      assert.strictEqual(r1.status, 403);
+      assert.deepStrictEqual(r1.body, REFUSE);
+      assert.deepStrictEqual((await decide(refused.key, REFUSE)).body, REFUSE);
+    });
+
+    it('[RAPV7] the deciding post cannot remove or rewrite the challenge', async () => {
+      const other = newProof();
+      for (const pollChallenge of [null, other.challenge]) {
+        const { key, verifier, challenge } = await createChallenged();
+        const token = 'rapv7-token-' + cuid();
+        const res = await decide(key, { ...inlineAccept(token), pollChallenge, pollChallengeMethod: null });
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        assert.strictEqual((await accessState.get(key)).pollChallenge, challenge);
+        assert.deepStrictEqual((await poll(key)).body, { status: 'ACCEPTED', pollChallengeMethod: 'S256' });
+        assert.strictEqual((await poll(key, other.verifier)).status, 401);
+        assert.strictEqual((await poll(key, verifier)).body.token, token);
+      }
+    });
+
+    it('[RAPV8] a hand-off key leaves the core only in a verified poll, and retrieves the secret once', async () => {
+      // shape L: the server converts the inline token
+      const conv = await createChallenged({ credentialHandoff: 'shared-secret' });
+      const token = await mintApp();
+      const posted = await decide(conv.key, { status: 'ACCEPTED', username, token, apiEndpoint: 'https://' + username + '.pryv.me/' });
+      assert.strictEqual(posted.status, 200, JSON.stringify(posted.body));
+      assert.deepStrictEqual(posted.body, { status: 'ACCEPTED' });
+      assert.deepStrictEqual((await poll(conv.key)).body, { status: 'ACCEPTED', pollChallengeMethod: 'S256' });
+      const proved = await poll(conv.key, conv.verifier);
+      assert.strictEqual(proved.body.handoff.type, 'shared-secret');
+      assert.strictEqual(proved.body.token, undefined);
+      const r1 = await coreRequest.post('/' + username + '/shared-secrets/retrieve').send({ key: proved.body.handoff.key });
+      assert.strictEqual(r1.status, 200, JSON.stringify(r1.body));
+      assert.strictEqual(r1.body.secret.token, token);
+      const r2 = await coreRequest.post('/' + username + '/shared-secrets/retrieve').send({ key: proved.body.handoff.key });
+      assert.strictEqual(r2.status, 403);
+
+      // shape H: the auth page created the secret and posts its key
+      const ui = await createChallenged({ credentialHandoff: 'shared-secret' });
+      const handoff = { type: 'shared-secret', key: cuid() + '.' + 'h'.repeat(40) };
+      const postedH = await decide(ui.key, { status: 'ACCEPTED', username, apiEndpoint: 'https://' + username + '.pryv.me/', handoff });
+      assert.strictEqual(postedH.status, 200, JSON.stringify(postedH.body));
+      assert.deepStrictEqual(postedH.body, { status: 'ACCEPTED' });
+      assert.ok(!JSON.stringify((await poll(ui.key)).body).includes(handoff.key));
+      assert.deepStrictEqual((await poll(ui.key, ui.verifier)).body.handoff, handoff);
+    });
+
+    it('[RAPV9] pending and refused polls without the verifier are unchanged; the auth page read needs none', async () => {
+      const { key, verifier } = await createChallenged({ clientData: { a: 1 }, token: 'rapv9-chosen-token-' + cuid() });
+      const bare = await poll(key);
+      assert.strictEqual(bare.status, 201);
+      assert.deepStrictEqual(bare.body.requestedPermissions, OFFER);
+      assert.ok(bare.body.token, 'the app-chosen token stays in the pending body (the auth page needs it)');
+      assert.deepStrictEqual((await poll(key, verifier)).body, bare.body);
+      const page = await coreRequest.get('/reg/access/' + key + '?authPage=1');
+      assert.strictEqual(page.status, 201);
+      assert.deepStrictEqual(page.body, bare.body);
+
+      const refused = await createChallenged();
+      await decide(refused.key, REFUSE);
+      const r = await poll(refused.key);
+      assert.strictEqual(r.status, 403);
+      assert.deepStrictEqual(r.body, REFUSE);
+    });
+
+    it('[RAPV10] access.requirePollChallenge refuses a request without a challenge; off by default', async () => {
+      assert.strictEqual((await create({})).status, 201);
+      await withInjectedConfig({ access: { requirePollChallenge: true } }, async () => {
+        for (const extra of [{}, { pollChallenge: null }]) {
+          const res = await coreRequest.post('/reg/access')
+            .send({ requestingAppId: 'test-app', requestedPermissions: OFFER, ...extra });
+          assert.strictEqual(res.status, 400, JSON.stringify(res.body));
+          assert.strictEqual(res.body.error.id, 'poll-challenge-required');
+          assert.deepStrictEqual(res.body.error.data, { param: 'pollChallenge' });
+          assert.ok(!('key' in res.body));
+        }
+        const ok = await create({ pollChallenge: newProof().challenge });
+        assert.strictEqual(ok.body.pollChallengeMethod, 'S256');
+      });
+    });
+
+    it('[RAPV11] the header is ignored on a request without a challenge', async () => {
+      const key = (await create({})).body.key;
+      const pendingBare = await poll(key);
+      const pendingWith = await poll(key, 'not-a-verifier');
+      assert.strictEqual(pendingWith.status, 201);
+      assert.deepStrictEqual(pendingWith.body, pendingBare.body);
+      const token = 'rapv11-token-' + cuid();
+      await decide(key, inlineAccept(token));
+      const accepted = await poll(key, newProof().verifier);
+      assert.strictEqual(accepted.status, 200);
+      assert.deepStrictEqual(accepted.body, { status: 'ACCEPTED', username, token, apiEndpoint: apiEndpoint(token) });
+    });
+  });
+
   describe('POST /reg/access/:key (errors)', () => {
     it('[RA40] must return 400 for invalid status', async () => {
       const createRes = await coreRequest.post('/reg/access')

@@ -1261,6 +1261,12 @@ access:
   # then no longer give it the full hour. Turn it on once your auth page sends
   # the flag; an auth page that does not leaves requests at the unopened life.
   openedOnlyByAuthPage: false
+  # When true, POST /reg/access refuses a request without pollChallenge
+  # (400 poll-challenge-required): the granted token then always waits behind
+  # a verifier the app keeps, and the poll key alone never fetches it. Turn it
+  # on once every app of the platform sends one (lib-js does from the release
+  # that ships the poll proof). Set the same value on every core.
+  requirePollChallenge: false
   # The name, logo and purpose line an app may declare for itself on its
   # access request (requesterDisplay). Nothing proves who sent a request, so
   # the auth page shows them as self-declared, next to the app id. 'declared'
