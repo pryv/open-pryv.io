@@ -108,8 +108,7 @@ describe('[MTPP] where a mail template may print a secret', () => {
         assert.strictEqual(row.part, 'html');
       }
     }
-    assert.deepStrictEqual([...secretTypes].sort(),
-      ['account-transfer-claim', 'account-transfer-named', 'email-challenge', 'reset-password', 'verify-email', 'welcome-email']);
+    assert.deepStrictEqual([...secretTypes].sort(), ['email-challenge', 'reset-password', 'verify-email', 'welcome-email']);
   });
 
   it('[MTPA2] the name of a variable tells whether it carries a secret', () => {

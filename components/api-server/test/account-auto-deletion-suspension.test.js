@@ -14,7 +14,7 @@ const { uniqueName } = require('test-helpers/src/uniqueName.ts');
  * (`account.autoDeletion.suspension.graceDays`):
  * [ASUC] the feature in service info;
  * [ASUS] the sweep: suspension at the deadline, erasure at the end of the
- *   grace, guards, cap, dry run, transfers, lifts by a change of policy;
+ *   grace, guards, cap, dry run, lifts by a change of policy;
  * [ASUL] the lock: every access refused, on every transport, but the few
  *   calls the holder needs;
  * [ASUR] `account.reactivate` and the administrator's reset;
@@ -136,7 +136,7 @@ describe('[ASUS] account suspension before the erasure', function () {
   async function sweepFor (users, overrides = {}) {
     const clock = { t: T0 };
     const { lines, logger } = captureLogger();
-    const sent = { reminder: [], blocked: [], suspended: [], reactivated: [], transfer: [] };
+    const sent = { reminder: [], blocked: [], suspended: [], reactivated: [] };
     const mail = { suspended: 'sent' };
     const sweep = await createAccountAutoDeletionSweep(config, {
       listAccounts: async () => users.map((u) => ({ id: u.id, username: u.username })),
@@ -147,7 +147,6 @@ describe('[ASUS] account suspension before the erasure', function () {
       sendBlocked: async (account) => { sent.blocked.push({ username: account.username }); return 'sent'; },
       sendSuspended: async (account, facts, notice) => { sent.suspended.push({ username: account.username, final: notice.final === true, at: notice.now }); return mail.suspended; },
       sendReactivated: async (account, facts, notice) => { sent.reactivated.push({ username: account.username, mode: notice.policy?.mode ?? 'never' }); return 'sent'; },
-      sendTransferMail: async (account, facts, notice) => { sent.transfer.push({ username: account.username, kind: notice.kind }); return 'sent'; },
       ...overrides
     });
     return { sweep, clock, lines, sent, mail, run: async (t) => { if (t != null) clock.t = t; return await sweep.runPass(); } };
@@ -449,33 +448,6 @@ describe('[ASUS] account suspension before the erasure', function () {
       assert.deepEqual(s.sent.suspended, []);
     });
 
-    it('[ASUS10] a transfer is never suspended: its claim window opens at the deadline', async function () {
-      const u = await freshUser();
-      await state.setSetting(u.id, inactivity(100, { action: 'transfer', transfer: { email: 'heir@asus.example.com', notifyBeneficiary: 'atTrigger', fallback: 'keep' } }), 'test');
-      const s = await sweepFor([u]);
-      await withGrace(async () => {
-        for (const d of [0, 40, 70, 93, 99]) await s.run(T0 + d * DAY);
-        const r = await s.run(T0 + 100 * DAY);
-        assert.equal(r.suspended, 0);
-        assert.equal(r.transfersOpened, 1);
-      });
-      assert.equal((await state.getBookkeeping(u.id)).suspended, undefined);
-    });
-
-    it('[ASUS14] a transfer\'s `fallback: delete` at the end of its claim window erases the account at once, with a grace configured', async function () {
-      const u = await freshUser();
-      await state.setSetting(u.id, inactivity(100, { action: 'transfer', transfer: { email: 'heir2@asus.example.com', notifyBeneficiary: 'atTrigger', fallback: 'delete' } }), 'test');
-      const s = await sweepFor([u]);
-      await withGrace(async () => {
-        for (const d of [0, 40, 70, 93, 99]) await s.run(T0 + d * DAY);
-        assert.equal((await s.run(T0 + 100 * DAY)).transfersOpened, 1);
-        const r = await s.run(T0 + 191 * DAY);
-        assert.equal(r.suspended, 0);
-        assert.equal(r.erased, 1, JSON.stringify(s.lines));
-      });
-      assert.equal(await exists(u), false);
-    });
-
     it('[ASUS11] a reactivation between the last look and the first step of the erasure wins', async function () {
       const u = await freshUser();
       const s = await suspendedBySweep(u, 30);
@@ -504,7 +476,7 @@ describe('[ASUS] account suspension before the erasure', function () {
       await suspendedBySweep(u, 30);
       const spied = createAutoDeletionState(require('storages').userAccountStorage);
       const writes = [];
-      for (const name of ['saveBookkeeping', 'setSetting', 'saveTransfer']) {
+      for (const name of ['saveBookkeeping', 'setSetting']) {
         const original = spied[name].bind(spied);
         spied[name] = async (...args) => {
           const written = await original(...args);

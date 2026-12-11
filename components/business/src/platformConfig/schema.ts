@@ -672,7 +672,6 @@ const DATA_POLICY_KEYS: Record<string, KeyDef> = {
   'account.autoDeletion.reminders.minNoticeDays': AUTO_DELETION(INT(1, MAX_DAYS)),
   'account.autoDeletion.sweepIntervalMs': AUTO_DELETION(INT(60000, 7 * DAY_MS), { appliesAt: 'restart' }),
   'account.autoDeletion.maxDeletionsPerPass': AUTO_DELETION(INT(0, 100000)),
-  'account.autoDeletion.transfer.claimWindowDays': AUTO_DELETION(INT(1, MAX_DAYS)),
   // Days a due account stays suspended (locked) before its erasure; 0: erased
   // at the deadline. Read by the sweep at each pass and by the lock at each
   // access expansion.
@@ -701,16 +700,12 @@ const DATA_POLICY_KEYS: Record<string, KeyDef> = {
  */
 export const MAIL_SWITCH_KINDS: readonly string[] = Object.freeze([
   'welcome', 'resetPassword', 'verifyEmail', 'mfaChange', 'externalIdReleased', 'accountDeletionScheduled',
-  'accountDeletionReminder', 'accountDeletionBlocked', 'accountSuspended', 'accountTransferNamed', 'accountTransferClaim',
-  'accountTransferStarted', 'accountTransferCancelled', 'accountTransferLapsed', 'accountTransferCompleted',
-  'oauthReviewDecision'
+  'accountDeletionReminder', 'accountDeletionBlocked', 'accountSuspended', 'oauthReviewDecision'
 ]);
 export const MAIL_TEMPLATE_KEYS: readonly string[] = Object.freeze([
   'welcomeTemplate', 'resetPasswordTemplate', 'verifyEmailTemplate', 'emailChallengeTemplate', 'mfaChangeTemplate',
   'externalIdReleasedTemplate', 'accountDeletionScheduledTemplate', 'accountDeletionReminderTemplate',
-  'accountDeletionBlockedTemplate', 'accountSuspendedTemplate', 'accountTransferNamedTemplate', 'accountTransferClaimTemplate',
-  'accountTransferStartedTemplate', 'accountTransferCancelledTemplate', 'accountTransferLapsedTemplate',
-  'accountTransferCompletedTemplate', 'oauthReviewDecisionTemplate'
+  'accountDeletionBlockedTemplate', 'accountSuspendedTemplate', 'oauthReviewDecisionTemplate'
 ]);
 
 /**

@@ -908,15 +908,6 @@ function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite'
 #     sendAccountDeletionReminder: true
 #     sendAccountDeletionBlocked: true
 #     sendAccountSuspended: true
-#     # Account transfer to a beneficiary: the named and claim mails are how
-#     # a transfer reaches its beneficiary, keep them on where transfers are
-#     # offered.
-#     sendAccountTransferNamed: true
-#     sendAccountTransferClaim: true
-#     sendAccountTransferStarted: true
-#     sendAccountTransferCancelled: true
-#     sendAccountTransferLapsed: true
-#     sendAccountTransferCompleted: true
 #     # Notice to a developer's account when a reviewer decides about one of
 #     # its OAuth applications or its publisher account.
 #     sendOauthReviewDecision: true

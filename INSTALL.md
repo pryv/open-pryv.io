@@ -534,7 +534,7 @@ warning; set it to `true` explicitly and the page URL becomes required at boot.
 
 Each mail has its own switch, `services.email.send<Mail>` (`sendWelcome`,
 `sendResetPassword`, `sendVerifyEmail`, `sendMfaChange`, `sendExternalIdReleased`,
-`sendOauthReviewDecision`, the `sendAccountDeletion...` and `sendAccountTransfer...` ones), all `true` by
+`sendOauthReviewDecision` and the `sendAccountDeletion...` ones), all `true` by
 default; `services.email.enabled: false` turns every mail off whatever they say.
 The list with each mail's meaning is in `config/default-config.yml`. Earlier
 releases kept the switches as sub-keys of `services.email.enabled`: a
@@ -565,7 +565,7 @@ changelog). Edit them afterwards with `bin/mail.js templates set`, or point
 `services.email.templatesRootDir` at your own Pug directory to seed that instead.
 
 **Templates that carry a one-time secret.** The password reset, address
-verification, welcome, registration code and account transfer (named, claim) mails
+verification, welcome and registration code mails
 hand a secret to the account holder. Through the admin API, their templates (under
 the configured and the default names) and any template that prints a secret
 variable are written or removed only by an administrator holding `config:security`
@@ -594,9 +594,7 @@ other notices. A variable is a secret one by its name: `*_TOKEN`, `*_CODE`,
   a slip, not a full list of the domains where others get names. List `*.domain` only
   for a domain whose every name is yours: it allows every host one label under it,
   literal links included, and the label `USERNAME` gives is chosen by the account
-  holder. The account-transfer mails go to a beneficiary with the holder's name in
-  such a host: under `dns.domain` the platform answers that host, under another
-  domain it is safe only if no user can get `<their username>.<domain>` there. An
+  holder. An
   administrator holding `dns:write` (`operator`) can create a host under
   `dns.domain`: review what an `owner` links to there;
 - a templated address is an `href` of an `a` or a `src` of an `img` written as a
@@ -615,8 +613,8 @@ other notices. A variable is a secret one by its name: `*_TOKEN`, `*_CODE`,
   forms above;
 - a variable the mail is not given prints `undefined` in a templated address.
   `USERNAME` is given to every mail of an account (welcome, email verification,
-  password reset, MFA change, external id release, auto-deletion and transfer
-  mails, OAuth review decision) and not to the email-challenge one (no account
+  password reset, MFA change, external id release, auto-deletion mails, OAuth
+  review decision) and not to the email-challenge one (no account
   exists yet when it is sent). A test mail (`send-test`) gives `USERNAME` the fixed
   name `sample`, which no account can take, and `EMAIL` the recipient's address.
 

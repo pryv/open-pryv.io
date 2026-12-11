@@ -26,7 +26,7 @@ const SENDERS = {
   'api-server/src/methods/account.ts': ['RESET_LINK', 'RESET_TOKEN'],
   'api-server/src/methods/auth/register.ts': ['CODE'],
   'api-server/src/methods/helpers/verificationMail.ts': ['VERIFY_CODE', 'VERIFY_LINK', 'VERIFY_TOKEN'],
-  'api-server/src/methods/helpers/autoDeletion.ts': ['CLAIM_LINK', 'DECLINE_LINK'],
+  'api-server/src/methods/helpers/autoDeletion.ts': [],
   'api-server/src/methods/helpers/autoDeletionAdminReset.ts': [],
   'api-server/src/methods/helpers/autoDeletionSweep.ts': [],
   'api-server/src/methods/helpers/mfaChange.ts': [],

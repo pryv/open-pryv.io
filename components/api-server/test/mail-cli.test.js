@@ -217,13 +217,12 @@ describe('[MAILCLI] bin/mail.js CLI', () => {
     const res = runCli(['templates', 'seed']);
     assert.strictEqual(res.status, 0, res.stderr);
     const rows = await platformDB.getAllMailTemplates();
-    // 17 template types (welcome-email, reset-password, verify-email,
+    // 11 template types (welcome-email, reset-password, verify-email,
     // email-challenge, mfa-change, external-id-released,
     // account-deletion-scheduled, account-deletion-reminder,
-    // account-deletion-blocked, account-suspended, account-transfer-named,
-    // -claim, -started, -cancelled, -lapsed, -completed, oauth-review-decision)
+    // account-deletion-blocked, account-suspended, oauth-review-decision)
     // x 2 languages x 2 parts.
-    assert.strictEqual(rows.length, 68);
+    assert.strictEqual(rows.length, 44);
   });
 
   it('[MCL13] templates set takes the hosts of a secret template from the owner-only rows of the platform store, not from service.home', async function () {
