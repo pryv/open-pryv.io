@@ -14,6 +14,8 @@ import { SECRET_FINGERPRINT_KEYS } from 'business/src/platformConfig/secretFinge
 import { permissionsOf } from 'business/src/admin/roles.ts';
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import { filesReport } from 'business/src/platformConfig/filesReport.ts';
+import { hostingsOf, placeHosting, DEFAULT_HOSTING } from 'business/src/admin/scopes.ts';
+import { closedOf, closedInFiles, joined } from 'business/src/admin/coreAvailability.ts';
 import { coreUrls } from 'utils';
 import { noKnownAddress } from './helpers/homeCoreAnswer.ts';
 
@@ -357,17 +359,30 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
           }
         }
         const withFingerprints = holdsConfigSecurity(context);
-        result.cores = allCores.map((core: { id: string; hosting?: string; available?: boolean; release?: unknown; secretFingerprints?: unknown }) => ({
-          id: core.id,
-          url: platform.coreIdToUrl(core.id),
-          hosting: core.hosting || null,
-          available: core.available !== false,
-          userCount: counts[core.id] || 0,
-          release: typeof core.release === 'string' ? releaseOf(core.release) : null,
-          // Of the secrets of each core's files (never a value): a core that
-          // differs holds another secret. `config:security` holders only, `{}` for others.
-          secretFingerprints: withFingerprints ? fingerprintsOf(core.secretFingerprints) : {}
-        }));
+        // The place of each core in the hostings hierarchy this core reads.
+        const hostings = hostingsOf(config);
+        result.cores = allCores.map((core: { id: string; hosting?: string; available?: boolean; release?: unknown; secretFingerprints?: unknown; closed?: unknown; availableFile?: unknown }) => {
+          const closure = closedOf(core);
+          return {
+            id: core.id,
+            url: platform.coreIdToUrl(core.id),
+            hosting: core.hosting || null,
+            available: core.available !== false,
+            // Why it is closed: an administrator (`closed`, with when and by whom), its files (`closedInFiles`), or not joined yet.
+            closed: closure != null,
+            ...(closure != null ? { closedAt: closure.at, closedBy: closure.by } : {}),
+            closedInFiles: closedInFiles(core),
+            joined: joined(core),
+            // { region, zone }, or null when the hierarchy does not list its hosting (or there is none: `hierarchy`).
+            place: placeHosting(hostings, core.hosting || DEFAULT_HOSTING),
+            hierarchy: hostings != null,
+            userCount: counts[core.id] || 0,
+            release: typeof core.release === 'string' ? releaseOf(core.release) : null,
+            // Of the secrets of each core's files (never a value): a core that
+            // differs holds another secret. `config:security` holders only, `{}` for others.
+            secretFingerprints: withFingerprints ? fingerprintsOf(core.secretFingerprints) : {}
+          };
+        });
         next();
       } catch (err) {
         return next(errors.unexpectedError(err));

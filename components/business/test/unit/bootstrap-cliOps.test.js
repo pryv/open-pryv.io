@@ -375,6 +375,25 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.equal(db._dns.get('lsc'), undefined);
     });
 
+    it('[BRVK2] revoke-token with an ip leaves a core that joined and was closed by an administrator whole', async () => {
+      const tokensPath = path.join(tmp, 'tokens.json');
+      const db = makeFakeDB();
+      await cliOps.newCore(baseOpts({
+        caDir: path.join(tmp, 'ca'),
+        tokensPath,
+        outPath: path.join(tmp, 'b.age'),
+        platformDB: db
+      }));
+      const row = db._coreInfos.get('core-b');
+      db._coreInfos.set('core-b', { ...row, release: '2.0.0', available: false, closed: { at: 1, by: 'admin-key' } });
+      const result = await cliOps.revokeToken({ tokensPath, coreId: 'core-b', platformDB: db, ip: '203.0.113.7' });
+      assert.equal(result.unregister.coreInfoDeleted, false);
+      assert.equal(result.unregister.perCoreDeleted, false);
+      assert.equal(db._coreInfos.get('core-b').release, '2.0.0', 'the row stays');
+      assert.deepEqual(db._dns.get('core-b'), { a: ['203.0.113.7'] });
+      assert.deepEqual(db._dns.get('lsc'), { a: ['203.0.113.7'] });
+    });
+
     it('[BRVK1] revoke-token warns that a delivered bundle is not invalidated', function () {
       this.timeout(60_000);
       assert.match(cliOps.REVOKE_WARNING, /does NOT invalidate/);

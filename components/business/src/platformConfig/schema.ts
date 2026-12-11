@@ -18,6 +18,7 @@
 import { DEFAULT_RETENTION_DAYS, describeErasureLedgerConfig } from '../erasureLedger/config.ts';
 import { parseTrustedApps } from '../auth/trustedApps.ts';
 import { HOSTING_DOMAINS } from '../emails/sensitiveTemplates.ts';
+import { describeHostings } from '../admin/scopes.ts';
 
 /** What a key's `localCheck` reads: this core's own values (files, environment). */
 export type LocalReader = { get: (key: string) => unknown; getLocal?: (key: string) => unknown };
@@ -211,6 +212,14 @@ export type KeyDef = {
    * (`would-lock-out`), whatever this core reads.
    */
   adminMfa?: boolean;
+  /**
+   * The row's object value replaces the whole value of the lower layers (the
+   * files, the environment), never merged with it: a part the row leaves out
+   * is gone, not read from the files (an atomic path of the platform-store
+   * scope, see boiler's `replaceScopeConfig`). Without it an object row merges
+   * with the local value (hence the keys held by their leaves).
+   */
+  replaces?: boolean;
 };
 
 /** The problems of the administration configuration (portal keys), its module loaded at use (no import cycle). */
@@ -1174,6 +1183,92 @@ const SIGN_IN_POLICY_KEYS: Record<string, KeyDef> = {
   'services.mfa.attempts.backoff.maxSeconds': LIMIT('services.mfa.attempts.backoff.maxSeconds', HIGHER, 1, 86400)
 };
 
+/**
+ * The hostings hierarchy (regions > zones > hostings): what `/reg/hostings`
+ * lists and what the `region:`, `zone:` and `hosting:` scopes of the
+ * administrator grants and an OAuth client's regions are matched against.
+ * One row for the whole hierarchy, read at use, that replaces the files'
+ * value whole (`replaces`: a region the row leaves out is gone); "no
+ * hierarchy" is the removal of the row (each core reads its files again).
+ * Owner-only with a recent second factor: it decides what each scoped
+ * administrator grant covers. A write that would leave a core's hosting or an
+ * active grant's scope out of the hierarchy is refused by the API
+ * (`platform-config-in-use`).
+ *
+ * A key (region, zone, hosting) follows the stricter of the grant scope id and
+ * the OAuth region key, so every key can be named by both; zone keys are
+ * unique across regions and hosting keys across the hierarchy
+ * (`describeHostings`, the boot check). `available` and `availableCore` of a
+ * hosting are accepted and ignored (`/reg/hostings` computes them from the
+ * cores at each read; the install wizard's example writes them).
+ */
+const HOSTING_KEY = '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$';
+/** Most regions an OAuth client may name (oauth2 clientRegistry.ts MAX_REGIONS), and zones and hostings by node. */
+const HOSTINGS_MAX_CHILDREN = 32;
+const HOSTING_LABEL = Object.freeze({ type: 'string', minLength: 1, maxLength: 200, pattern: '^[^' + CONTROL + ']+$' });
+const HOSTING_LOCALIZED = Object.freeze({
+  type: 'object',
+  maxProperties: 20,
+  additionalProperties: false,
+  patternProperties: { '^[a-z]{2}(-[A-Za-z]{2,4})?$': HOSTING_LABEL }
+});
+const childrenOf = (node: Record<string, unknown>, min: number): Record<string, unknown> => ({
+  type: 'object',
+  minProperties: min,
+  maxProperties: HOSTINGS_MAX_CHILDREN,
+  additionalProperties: false,
+  patternProperties: { [HOSTING_KEY]: node }
+});
+const HOSTING_NODE = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    name: HOSTING_LABEL,
+    description: HOSTING_LABEL,
+    localizedDescription: HOSTING_LOCALIZED,
+    url: URL_VALUE,
+    available: { type: 'boolean' },
+    availableCore: { type: 'string', maxLength: 2048 }
+  }
+});
+const ZONE_NODE = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: ['hostings'],
+  properties: { name: HOSTING_LABEL, localizedName: HOSTING_LOCALIZED, hostings: childrenOf(HOSTING_NODE, 0) }
+});
+const REGION_NODE = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: ['zones'],
+  properties: { name: HOSTING_LABEL, localizedName: HOSTING_LOCALIZED, zones: childrenOf(ZONE_NODE, 0) }
+});
+export const HOSTINGS_VALUE = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: ['regions'],
+  properties: { regions: childrenOf(REGION_NODE, 1) }
+});
+
+/** The first problem of the hierarchy the boot check would report (a zone or hosting key listed twice), or null. */
+export function hostingsValueProblem (value: unknown): string | null {
+  const problems = describeHostings({ get: (key: string) => (key === 'hostings' ? value : undefined) });
+  return problems.length > 0 ? problems[0].message : null;
+}
+
+const HOSTINGS_KEYS: Record<string, KeyDef> = {
+  hostings: {
+    schema: HOSTINGS_VALUE,
+    appliesAt: 'live',
+    sensitive: false,
+    stepUp: true,
+    ownerOnly: true,
+    capability: 'config',
+    replaces: true,
+    valueCheck: hostingsValueProblem
+  }
+};
+
 export const SCHEMA: SchemaMap = Object.freeze({
   ...SERVICE_KEYS,
   ...SIGN_IN_KEYS,
@@ -1188,7 +1283,8 @@ export const SCHEMA: SchemaMap = Object.freeze({
   ...DELEGATION_KEYS,
   ...SHARED_SECRETS_KEYS,
   ...SETUP_KEYS,
-  ...SIGN_IN_POLICY_KEYS
+  ...SIGN_IN_POLICY_KEYS,
+  ...HOSTINGS_KEYS
 });
 
 /**
@@ -1226,7 +1322,6 @@ const MFA_SMS = 'not in the store yet: with the SMS provider settings';
 const LEAF_KEYS = 'held by its leaf keys in the schema (an object row would merge with the local value); its other leaves stay in the files';
 const DNS_SETTINGS = 'not in the store yet: the DNS settings are decided with the DNS records';
 const SYSTEM_STREAMS = 'not in the store yet: custom system streams need their own decision';
-const HOSTINGS = 'not in the store yet: hostings, once the role scopes computed on it are released';
 const NOT_DECIDED = 'not in the store yet: not decided';
 const YAML_MAIL_TRANSPORT = 'YAML-only by decision: selects or tunes the mail transport, whose address and credentials are set per core';
 const MAIL_LANGUAGE = 'not in the store: captured by the mail component at the first send of each worker and read by the master\'s boot check (not yet)';
@@ -1239,6 +1334,7 @@ const ADVERTISED = 'not in the store: advertised in the discovery document only,
 const METADATA_TEMPLATE = 'not in the store: the scope is checked against the OAuth extension\'s grammar only when the routes mount, and the audiences may name each core\'s own address';
 const YAML_GUARDS = 'YAML-only by decision: wires the guards of the delegation namespace when the workers start (false opens the namespace)';
 const OBJECT_KEY = 'held by the object key in the schema (oauth.developerTerms): url and version are written together';
+const HOSTINGS_OBJECT = 'held by the object key in the schema (hostings): the hierarchy is written as a whole';
 const YAML_LOOP = 'YAML-only by decision: the scheduling of the CMC retry loop and of each worker (per core)';
 const YAML_TOPOLOGY = 'YAML-only by decision: topology, read at boot before the platform store';
 const YAML_PII = 'YAML-only by decision: read before the storages, a change needs a data migration';
@@ -1294,13 +1390,13 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [METADATA_TEMPLATE, ['oauth.clientMetadataDocuments.client.scope', 'oauth.clientMetadataDocuments.client.allowedAudiences']],
   [YAML_GUARDS, ['delegation.active']],
   [OBJECT_KEY, ['oauth.developerTerms.url', 'oauth.developerTerms.version']],
+  [HOSTINGS_OBJECT, ['hostings.**']],
   [YAML_LOOP, [
     'cmc.retryLoop.enabled', 'cmc.retryLoop.startScheduler', 'cmc.retryLoop.intervalMs', 'cmc.retryLoop.perUserLimit',
     'cmc.memberAccess.maxInFlightPerMembership', 'cmc.memberAccess.sweepIntervalMs'
   ]],
   [DNS_SETTINGS, ['dns.domain', 'dns.staticEntries.**']],
   [SYSTEM_STREAMS, ['custom.systemStreams.**']],
-  [HOSTINGS, ['hostings.**']],
   [YAML_TOPOLOGY, ['dnsLess.**']],
   [YAML_PII, ['platform.piiMode', 'platform.piiAlgorithm']],
   [YAML_OWN_ROWS, [

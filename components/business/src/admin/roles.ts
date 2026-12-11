@@ -81,7 +81,7 @@ export const CLAIM_ATTEMPTS_WINDOW_MS = 15 * 60 * 1000;
 export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly AdminPermission[]>> = Object.freeze({
   owner: PERMISSIONS,
   operator: Object.freeze([
-    'setup:read', 'roles:read', 'users:read', 'invitations:read', 'cores:read', 'cores:write', 'config:read',
+    'setup:read', 'roles:read', 'users:read', 'invitations:read', 'cores:read', 'cores:write', 'cores:availability', 'config:read',
     'config:write', 'configEffective:read', 'certs:read', 'certs:write', 'dns:read', 'dns:write', 'mail:read',
     'mail:write', 'observability:read', 'observability:write', 'migrations:read', 'integrity:read', 'extId:read',
     'extId:write', 'oauthClients:read', 'publishers:read'

@@ -192,6 +192,39 @@ describe('[BCFL] boiler config: override and bootstrap layers', function () {
     assert.strictEqual(config.get('a'), 'set', 'kept when the store scope is replaced');
   });
 
+  it('[BCFL5] an atomic path of a scope replaces the lower scopes\' value whole: the key, a path inside it, an object holding it, the whole configuration', function () {
+    const config = new Config().initSync({ baseConfigDir: dir, skipOverrideConfig: true }, logging);
+    config.injectTestConfig({ h: { regions: { a: { n: 1 }, b: { n: 2 } }, other: 'files' } });
+    assert.deepStrictEqual(config.get('h:regions'), { a: { n: 1 }, b: { n: 2 } });
+    // Without the atomic path: merged with the lower scope.
+    config.replaceScopeConfig(PLATFORM_STORE_SCOPE, { h: { regions: { b: { n: 3 } } } });
+    assert.deepStrictEqual(config.get('h:regions'), { a: { n: 1 }, b: { n: 3 } });
+    // With it: replaced.
+    config.replaceScopeConfig(PLATFORM_STORE_SCOPE, { h: { regions: { b: { n: 3 } } } }, { atomicPaths: ['h:regions'] });
+    assert.deepStrictEqual(config.get('h:regions'), { b: { n: 3 } });
+    assert.strictEqual(config.get('h:regions:a'), undefined, 'a path inside the atomic one: not read below it');
+    assert.strictEqual(config.get('h:regions:a:n'), undefined);
+    assert.deepStrictEqual(config.get('h:regions:b'), { n: 3 });
+    assert.deepStrictEqual(config.get('h'), { regions: { b: { n: 3 } }, other: 'files' }, 'an object holding it: the rest merged');
+    assert.deepStrictEqual(config.get().h, { regions: { b: { n: 3 } }, other: 'files' }, 'the whole configuration');
+    assert.strictEqual(config.has('h:regions:a'), true, 'has() still sees the lower scope');
+    // getLocal leaves the scope out, atomic paths with it.
+    assert.deepStrictEqual(config.getLocal('h:regions'), { a: { n: 1 }, b: { n: 2 } });
+    assert.deepStrictEqual(config.getLocal('h'), { regions: { a: { n: 1 }, b: { n: 2 } }, other: 'files' });
+    // A higher scope still merges over it.
+    config.set('h:regions:c', { n: 9 });
+    assert.deepStrictEqual(config.get('h:regions'), { b: { n: 3 }, c: { n: 9 } });
+    assert.deepStrictEqual(config.get('h').regions, { b: { n: 3 }, c: { n: 9 } });
+    config.store.stores.memory.clear('h');
+    // A scope that does not define the atomic path cuts nothing.
+    config.replaceScopeConfig(PLATFORM_STORE_SCOPE, { other: 'store' }, { atomicPaths: ['h:regions'] });
+    assert.deepStrictEqual(config.get('h:regions'), { a: { n: 1 }, b: { n: 2 } });
+    // A later replacement without the path merges again.
+    config.replaceScopeConfig(PLATFORM_STORE_SCOPE, { h: { regions: { b: { n: 3 } } } });
+    assert.deepStrictEqual(config.get('h:regions'), { a: { n: 1 }, b: { n: 3 } });
+    config.replaceScopeConfig(PLATFORM_STORE_SCOPE, {});
+  });
+
   it('[BCFL2] skipOverrideConfig skips both files', function () {
     const config = new Config().initSync({
       baseConfigDir: dir,

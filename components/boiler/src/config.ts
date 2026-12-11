@@ -126,9 +126,15 @@ class Config {
   baseConfigDir: string | undefined;
   appName: string | undefined;
   baseFilesDir: string | undefined;
+  /**
+   * Per scope, the paths (`a:b`) whose value in that scope replaces the value
+   * of the lower scopes instead of merging with it (`replaceScopeConfig`).
+   */
+  atomicPaths: Map<string, string[]>;
 
   constructor () {
     this.extraAsync = [];
+    this.atomicPaths = new Map();
   }
 
   /**
@@ -343,7 +349,7 @@ class Config {
    */
   get (key?: string) {
     if (!this.store) { throw (new Error('Config not yet initialized')); }
-    const value = resolve(this.store, key);
+    const value = resolve(this.store, key, undefined, this.atomicPaths);
     if (typeof value === 'undefined') this.logger.debug('get: [' + key + '] is undefined');
     return value;
   }
@@ -354,7 +360,7 @@ class Config {
    */
   getLocal (key?: string) {
     if (!this.store) { throw (new Error('Config not yet initialized')); }
-    return resolve(this.store, key, PLATFORM_STORE_SCOPE);
+    return resolve(this.store, key, PLATFORM_STORE_SCOPE, this.atomicPaths);
   }
 
   /**
@@ -408,11 +414,17 @@ class Config {
    * chain is added at the end (lowest priority)
    * @param scope - scope name
    * @param configObject - the whole new content of the scope
+   * @param [opts.atomicPaths] - paths (`a:b`) whose value in this scope, when
+   *   it defines one, replaces the value of the lower scopes whole (never
+   *   merged with it); a later replacement without them merges again
    */
-  replaceScopeConfig (scope: string, configObject: Record<string, unknown>) {
+  replaceScopeConfig (scope: string, configObject: Record<string, unknown>, opts: { atomicPaths?: string[] } = {}) {
     if (!this.store) { throw (new Error('Config not yet initialized')); }
     this.logger.debug('Replace [' + scope + '] with: ', configObject);
     this.store.add(scope, { type: 'literal', store: configObject });
+    const paths = (opts.atomicPaths ?? []).filter((p) => typeof p === 'string' && p !== '');
+    if (paths.length > 0) this.atomicPaths.set(scope, [...new Set(paths)]);
+    else this.atomicPaths.delete(scope);
   }
 }
 
@@ -432,16 +444,35 @@ export type { ExtraDef };
  * injected test scope) into a lower one, where they outlived that scope. Here
  * each scope's value is copied before the merge, so no scope is ever written to
  * and the result shares nothing with the stores.
+ *
+ * Atomic paths (`atomic`, per scope, see `replaceScopeConfig`): a scope that
+ * defines an atomic path `P` cuts the lower scopes for `P` and everything
+ * under it: a read of `P` or of a path inside it stops at that scope (the
+ * scopes above it still merge over its value). A read of an object holding
+ * `P` (an ancestor, or the whole configuration) merges as above, then sets
+ * `P` in the result to the value a read of `P` gives.
  */
-function resolve (provider: NconfStore, key?: string, skipScope?: string): unknown {
+function resolve (provider: NconfStore, key?: string, skipScope?: string, atomic?: ReadonlyMap<string, readonly string[]>): unknown {
   const objects: Record<string, unknown>[] = [];
   let found: unknown;
+  // Atomic paths inside `key`, defined by a scope read: set again once merged.
+  const inside: string[] = [];
   for (const [name, scope] of Object.entries(provider.stores)) {
     if (name === skipScope) continue;
+    let cut = false;
+    for (const p of atomic?.get(name) ?? []) {
+      if (typeof scope.get(p) === 'undefined') continue;
+      if (key != null && (key === p || key.startsWith(p + ':'))) cut = true;
+      else if ((key == null || p.startsWith(key + ':')) && !inside.includes(p)) inside.push(p);
+    }
     const value = scope.get(key);
-    if (typeof value === 'undefined') continue;
+    if (typeof value === 'undefined') {
+      if (cut) break;
+      continue;
+    }
     if (value && typeof value === 'object' && !Array.isArray(value)) {
       objects.push(value as Record<string, unknown>);
+      if (cut) break;
       continue;
     }
     found = value;
@@ -453,7 +484,16 @@ function resolve (provider: NconfStore, key?: string, skipScope?: string): unkno
     const obj = copyValue(objects[i]) as Record<string, unknown>;
     for (const k of Object.keys(obj)) merged.merge(k, obj[k]);
   }
-  return merged.store;
+  const result = merged.store as Record<string, unknown>;
+  for (const p of inside) {
+    const segments = (key == null ? p : p.slice(key.length + 1)).split(':');
+    let node: unknown = result;
+    for (const seg of segments.slice(0, -1)) node = node != null && typeof node === 'object' && !Array.isArray(node) ? (node as Record<string, unknown>)[seg] : undefined;
+    if (node == null || typeof node !== 'object' || Array.isArray(node)) continue;
+    const value = resolve(provider, p, skipScope, atomic);
+    if (typeof value !== 'undefined') (node as Record<string, unknown>)[segments[segments.length - 1]] = value;
+  }
+  return result;
 }
 
 /**

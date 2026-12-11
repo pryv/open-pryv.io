@@ -268,8 +268,8 @@ describe('[AUG] accesses usage for the owner', function () {
       'admin.platformTrail.pruned', 'admin.cli.trail.exported',
       // the consent relationships checked by the shell tool, an access revoked by it
       'admin.cli.cmc.peersAudited', 'admin.cli.access.revoked',
-      // the erasure ledger's retention shortened by the shell tool
-      'admin.cli.platformConfig.ledgerRetentionShortened',
+      // the erasure ledger's retention shortened by the shell tool, a hostings hierarchy written with --allow-orphans
+      'admin.cli.platformConfig.ledgerRetentionShortened', 'admin.cli.platformConfig.orphansAllowed',
       // app review acts over /system/admin/oauth
       'system.oauthClients.approve', 'system.oauthClients.unvalidate', 'system.oauthClients.suspend', 'system.oauthClients.resume',
       'system.oauthClients.approveSubmission', 'system.oauthClients.rejectSubmission',

@@ -245,7 +245,7 @@ describe('[ADLK] admin lockdown', function () {
     });
 
     it('[LK24] permissions.refused: only the lockable permissions, in the view and the digest only when named', function () {
-      assert.deepEqual([...LOCKABLE_PERMISSIONS], ['dns:zone']);
+      assert.deepEqual([...LOCKABLE_PERMISSIONS], ['dns:zone', 'cores:availability']);
       const { PERMISSIONS } = require('../../src/admin/permissions.ts');
       for (const p of LOCKABLE_PERMISSIONS) assert.ok(PERMISSIONS.includes(p), p + ' is an administrator permission');
       const parsed = parseLockdown({ permissions: { refused: ['dns:zone', 'dns:zone'] } }, null);

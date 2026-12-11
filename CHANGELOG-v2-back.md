@@ -54,6 +54,39 @@
   `streams`: the steps rewrite stream query objects in place, so a scope written as an object failed
   validation when prepared again (every stream or access change) and was dropped.
 
+### Platform configuration: object rows that replace the files' value; hostings readers follow the store
+
+- boiler: `Config.replaceScopeConfig(scope, tree, { atomicPaths })` keeps per scope the paths whose
+  value cuts the lower scopes: a read of such a path, or of a path inside it, stops at the scope that
+  defines it (the scopes above still merge over it); a read of an object holding it (or `get()` of the
+  whole configuration) merges as before, then sets the path to its own resolution. `getLocal`, `has`
+  and `getScopeAndValue` are unchanged. A later replacement without the paths merges again. Test
+  `[BCFL5]`.
+- platformConfig: `KeyDef.replaces` (the object row replaces the lower layers whole), passed by
+  `loadScope` as atomic paths; `ScopedConfig.replaceScopeConfig` takes the option. `hostings` is the
+  only such key; `HOSTINGS_VALUE` uses `patternProperties` and `maxProperties` (the draft-04 validator
+  takes them; the bounded-schema test now walks `patternProperties` and requires `maxProperties`), and
+  `valueCheck` runs `describeHostings` on the value. `NOT_IN_STORE` lists `hostings.**` as held by the
+  object key. `filesReport` reports a `replaces` key as one line compared whole.
+- `platformConfig/hostingsGuard.ts` (pure: the cores and active grants a hierarchy change orphans, the
+  regions it drops, the region lists naming them) and `api-server/src/methods/helpers/hostingsChange.ts`
+  (reads the core-info rows, the role rows, the OAuth clients and the publishers; used by the API and
+  `bin/platform-config.js`). Both hierarchies are read with `readerWith` (the store's rows as this core
+  applies them), so a command-line tool that did not load the scope judges the same.
+- `bin/admin.js` (`roles list`, `roles grant`) and `bin/oauth-client.js` (the platform's regions) read
+  the hierarchy with `readerWith` instead of the files only.
+- Core availability: `business/src/admin/coreAvailability.ts` (`closedOf`, `closedInFiles`, `joined`,
+  `availableFrom`); `CoreInfo` gains `availableFile?: false` and `closed?: { at, by }`.
+  `Platform.registerSelf` reads the row first, carries `closed` over and records `availableFile`;
+  the join acknowledgement (`ackHandler`) sets `available` from them. A re-issued row
+  (`registerNewCore`) drops `closed` (unavailable until the acknowledgement anyway).
+  `registerSelf` reads the row right before its write (core-info rows have no compare-and-set: a
+  closure written by another core in that one round trip is still lost). `unregisterNewCore` leaves a
+  joined row (`release` present) and its DNS entries alone. `firstRow` in `hostingsInUse`: where no
+  row exists, cores are judged as if no hierarchy were there before.
+- `check-config.js` notes that a store row may replace the files' `hostings`; the default configuration
+  and the install wizard's appendix say so, and the appendix drops `available: true` from its examples.
+
 ### Event change notifications: account fields, the emails container and the HF duration flush
 
 - `business/src/notifications/coreEventChanges.ts`: a seam for events the business layer writes

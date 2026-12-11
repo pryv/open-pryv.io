@@ -1991,9 +1991,9 @@ function printUsage (stream) {
   );
 }
 
-// The logo allow-list (`oauth.logoHosts`, the platform store's value where it
-// holds one, as the running core reads it) and the regions of this platform
-// (`hostings`; `default` when it declares none), from the config.
+// The logo allow-list (`oauth.logoHosts`) and the regions of this platform
+// (`hostings`; `default` when it declares none): the platform store's value
+// where it holds one, as the running core reads it, else the config files'.
 async function configLogoHosts () {
   const { getConfig } = require('@pryv/boiler');
   const { logoHostsFromConfig } = require('oauth2/src/clientRegistry.ts');
@@ -2003,7 +2003,9 @@ async function configLogoHosts () {
 
 async function configRegions () {
   const { getConfig } = require('@pryv/boiler');
-  const regions = (await getConfig()).get('hostings')?.regions;
+  const { readerWith } = require('business/src/platformConfig/index.ts');
+  // The platform store's row where this core applies one (it replaces the files' hierarchy whole).
+  const regions = (await readerWith(await getConfig(), require('storages').platformDB)).get('hostings')?.regions;
   return regions != null && typeof regions === 'object' ? Object.keys(regions) : ['default'];
 }
 

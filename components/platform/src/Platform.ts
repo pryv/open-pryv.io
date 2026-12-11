@@ -15,6 +15,7 @@ const crypto = require('crypto');
 const { getLogger, getConfig } = require('@pryv/boiler');
 const logger = getLogger('platform');
 const AtRestEncryption = require('business/src/acme/AtRestEncryption.ts');
+const { closedOf } = require('business/src/admin/coreAvailability.ts') as typeof import('../../business/src/admin/coreAvailability.ts');
 
 const errors = require('errors').factory;
 const { ErrorIds } = require('errors/src/ErrorIds.ts');
@@ -1043,6 +1044,7 @@ class Platform {
     const ip = (this.#config.get('core:ip') as string) ||
       (this.#config.get('dns:active') ? (this.#config.get('dns:publicIp') as string) : undefined) ||
       undefined;
+    const availableFile = this.#config.get('core:available') !== false;
     const info: CoreInfo = {
       id: this.coreId,
       url: this.coreUrl || undefined, // advertise explicit URL for DNSless multi-core
@@ -1050,8 +1052,10 @@ class Platform {
       ipv6: (this.#config.get('core:ipv6') as string) || undefined,
       cname: (this.#config.get('core:cname') as string) || undefined,
       hosting: (this.#config.get('core:hosting') as string) || undefined,
-      available: this.#config.get('core:available') !== false
+      // Set from the row read right before the write, below.
+      available: availableFile
     };
+    if (!availableFile) info.availableFile = false;
     // Advertise this core's hosted sites: the embedded DNS answers a site name
     // with the cores that list it, and every core reserves it as a username.
     const sites = this.#localHostedSiteNames().sort();
@@ -1079,6 +1083,16 @@ class Platform {
     const { secretFingerprints } = require('business/src/platformConfig/secretFingerprints.ts');
     const fingerprints = secretFingerprints(this.#config);
     if (Object.keys(fingerprints).length > 0) info.secretFingerprints = fingerprints;
+    // Availability: `core.available: false` in the files always wins
+    // (`availableFile`); otherwise an administrator's closure of the core
+    // (`closed`, `system.cores.setAvailability`) is carried over the restart.
+    // Read right before the write (a failed read fails the start: never
+    // reopen a closed core silently). Core-info rows have no compare-and-set:
+    // a closure written by another core between this read and the write below
+    // (one round trip) is still lost; the cores list then shows the core open.
+    const closed = closedOf(await this.#db.getCoreInfo(this.coreId));
+    info.available = availableFile && closed == null;
+    if (closed != null) info.closed = closed;
     await this.#db.setCoreInfo(this.coreId, info);
     // Refresh the in-memory coreId→URL cache so this core's own entry is
     // visible immediately. Changes made by OTHER cores are picked up by the

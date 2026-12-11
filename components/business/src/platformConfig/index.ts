@@ -28,7 +28,9 @@ export type { ConfigStoreSettings } from './localSwitch.ts';
  * of the configuration (above the files, the environment and the test
  * scope), so every `config.get()` returns the store value with no change at
  * the call site. Nothing is written at upgrade: a key moves to the store by an
- * explicit write and goes back to the files when its row is deleted.
+ * explicit write and goes back to the files when its row is deleted. The
+ * object value of a key marked `replaces` replaces the files' value whole (an
+ * atomic path of the scope); any other object value merges with it.
  *
  * Rows (platform KV, replicated to every core):
  *
@@ -84,7 +86,8 @@ export type KvStore = Pick<PlatformDB,
 export type ScopedConfig = {
   get (key: string): unknown;
   getLocal (key: string): unknown;
-  replaceScopeConfig (scope: string, configObject: Record<string, unknown>): void;
+  /** `atomicPaths`: the paths whose value in the scope replaces the lower scopes' one whole (`KeyDef.replaces`). */
+  replaceScopeConfig (scope: string, configObject: Record<string, unknown>, opts?: { atomicPaths?: string[] }): void;
   /** The scope a value comes from (without `skipScope`); absent: not known. */
   getScopeAndValue? (key: string, skipScope?: string): { scope: string; value: unknown } | null;
 };
@@ -988,11 +991,14 @@ export async function loadScope (config: ScopedConfig, db: KvStore, coreId: stri
     const rev = await currentRev(db);
     const tree: Record<string, unknown> = {};
     const keys: string[] = [];
+    const atomicPaths: string[] = [];
     for (const entry of await appliedEntries(config, db, true)) {
       setPath(tree, entry.key, entry.value);
       keys.push(entry.key);
+      // An object row that replaces the files' value whole (never merged with it).
+      if (keyDef(entry.key)?.replaces === true) atomicPaths.push(configPath(entry.key));
     }
-    config.replaceScopeConfig(PLATFORM_STORE_SCOPE, tree);
+    config.replaceScopeConfig(PLATFORM_STORE_SCOPE, tree, { atomicPaths });
     loaded = { rev, keys };
     if (rev !== 0 || keys.length > 0) {
       try {

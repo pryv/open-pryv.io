@@ -5,7 +5,10 @@
 # platform-wide settings must keep coming from the files: none is written to the platform
 # store through the API, so no store value ever hides a file value.
 # So: bootstrap is not shown, and every platform configuration key the platform store can
-# hold in this release is read-only through the API (reads still work).
+# hold in this release is read-only through the API (reads still work), the hostings
+# hierarchy included. A core is not opened or closed to new accounts through the API either
+# (the acts of the permission cores:availability are refused: core.available in its files
+# decides); the restart of a core's workers stays allowed.
 # The DNS zone the files define is kept the same way: the acts of the permission dns:zone are
 # refused through the API (the bare domain's row "@", which replaces dns.records.root type by
 # type, written or deleted; a static entry of the files moved to the store), and so is a new
@@ -23,7 +26,8 @@
 # A core refuses to start when `readonly` names a key its release does not know: a list
 # written for a newer release stops an older one (on a rollback, remove the newer keys).
 # Likewise a release that predates `permissions` refuses to start with it (on such a
-# rollback, remove the `permissions` entry).
+# rollback, remove the `permissions` entry), and one that predates cores:availability refuses
+# that name (on such a rollback, remove it from `refused`).
 #
 # Copy the `admin.lockdown` block into this core's configuration file (override-config.yml),
 # then restart the core. Lockdown is per core and is never edited through the API.
@@ -106,6 +110,7 @@ admin:
         - delegation.accountCreation.maxPerDay
         - delegation.maxPendingInvitesReceived
         - delegation.maxPendingInvitesSent
+        - hostings
         - letsEncrypt.email
         - letsEncrypt.enabled
         - letsEncrypt.renewBeforeDays
@@ -235,3 +240,4 @@ admin:
     permissions:
       refused:
         - dns:zone
+        - cores:availability

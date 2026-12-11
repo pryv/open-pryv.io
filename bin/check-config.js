@@ -674,6 +674,11 @@ try {
   warnings.push(`hostedSites could not be checked here (${err.message}); master.js still checks it at boot.`);
 }
 
+// The hostings hierarchy: a row of the platform store (not read here) replaces the files' one whole.
+if (configReader.get('hostings') != null) {
+  notes.push('hostings is declared in the files: the platform store may hold a value that replaces this one on every core (bin/platform-config.js get hostings).');
+}
+
 // Setup and administration keys (portal.site names a configured hosted site,
 // setup.*, auth.adminAccessKeyScope, admin.session.*, admin.localPolicy,
 // admin.lockdown, portal.customCapabilities, platform.configStore): the

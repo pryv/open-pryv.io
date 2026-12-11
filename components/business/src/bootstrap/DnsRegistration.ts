@@ -5,6 +5,7 @@
  * Refer to LICENSE file
  */
 import type {} from 'node:fs';
+import { joined } from '../admin/coreAvailability.ts';
 
 /**
  * PlatformDB + DNS side-effects for the bootstrap CLI.
@@ -84,6 +85,8 @@ type RequireOpts = { platformDB: PlatformDBLike | null | undefined; coreId: stri
 async function registerNewCore ({ platformDB, coreId, ip, url = null, hosting = null, replacedIp = null }: RegisterOpts): Promise<{ coreInfo: CoreInfo; perCoreAAdded: boolean; lscIpsAfter: string[] }> {
   requireInput({ platformDB, coreId, ip });
 
+  // A fresh row: an administrator's closure of a former row (`closed`) is not
+  // kept; the core stays unavailable until its join acknowledgement anyway.
   const coreInfo = {
     id: coreId,
     ip,
@@ -128,7 +131,8 @@ async function registerNewCore ({ platformDB, coreId, ip, url = null, hosting = 
  * for, and by `new-core`'s rollback. Intentionally does NOT touch other
  * cores' entries in `lsc`. `coreInfoDeleted` is true when the core-info row
  * was found not yet acked, also when it could only be left in place (no
- * `deleteCoreInfo`).
+ * `deleteCoreInfo`). A core that joined (its row has a `release`) is left
+ * whole, row and DNS entries.
  *
  * @param opts.platformDB
  * @param opts.coreId
@@ -137,10 +141,16 @@ async function registerNewCore ({ platformDB, coreId, ip, url = null, hosting = 
 async function unregisterNewCore ({ platformDB, coreId, ip }: UnregisterOpts): Promise<{ coreInfoDeleted: boolean; perCoreDeleted: boolean; lscIpsAfter: string[] }> {
   requireInput({ platformDB, coreId, ip });
 
-  // Only remove the core-info row while it is not yet active (not acked):
-  // a core that joined keeps its row.
+  // Only remove the core-info row of a core that never joined (no `release`:
+  // a running core writes its release at each start) and is not acked. A
+  // joined core keeps its row and its DNS entries, also when it is
+  // unavailable (an administrator or its files closed it to new accounts).
   let coreInfoDeleted = false;
   const existing = await platformDB.getCoreInfo(coreId);
+  if (existing != null && joined(existing)) {
+    const lsc = await platformDB.getDnsRecord(LSC_SUBDOMAIN);
+    return { coreInfoDeleted, perCoreDeleted: false, lscIpsAfter: (lsc && Array.isArray(lsc.a)) ? lsc.a : [] };
+  }
   if (existing != null && existing.available === false) {
     if (typeof platformDB.deleteCoreInfo === 'function') {
       await platformDB.deleteCoreInfo(coreId);
