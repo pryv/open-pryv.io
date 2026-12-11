@@ -308,8 +308,13 @@ async function getToken (deps: GetTokenDeps, params: {
 
   if (!peer.ok) {
     const peerBody = peer.body as { id?: unknown; error?: { id?: unknown } } | null | undefined;
-    const endedOnPeer = peer.status === 410 && (peerBody?.id ?? peerBody?.error?.id) === DelegationErrorIds.NOT_ACTIVE;
-    if (peer.status === 401 || peer.status === 403 || endedOnPeer) {
+    const peerErrorId = peerBody?.id ?? peerBody?.error?.id;
+    const endedOnPeer = peer.status === 410 && peerErrorId === DelegationErrorIds.NOT_ACTIVE;
+    // A suspended controlled account (auto-deletion grace) refuses with 403
+    // `account-suspended`: the relationship is not ended, the account may be
+    // reactivated, so the mirror stays active.
+    const suspendedOnPeer = peer.status === 403 && peerErrorId === 'account-suspended';
+    if ((peer.status === 401 || peer.status === 403 || endedOnPeer) && !suspendedOnPeer) {
       // The control credential is gone on B, or B answers the relationship
       // ended (its record gone, or its delegate account found gone): mark stale.
       await store.updateMirrorContent(mall, params.aUserId, mirror, { status: C.STATUS.STALE });

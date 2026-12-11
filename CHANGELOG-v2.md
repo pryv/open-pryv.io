@@ -335,7 +335,9 @@ Each point is detailed in its section below (or in CHANGELOG-v2-back).
   `consent/revoke-cmc` or `consent/back-channel-cmc` into `:_cmc:inbox`; any other event refused), the
   deletion by such an access of the access it holds (`accesses.delete`), and the delegation calls that end a relationship
   or an invite (`controlled-side/release`, `undo-creation`, `detach-notify`, `refuse-response`,
-  `accept-complete`). `controlled-side/token`, `status` and `accept-response` stay refused. So a
+  `accept-complete`). `controlled-side/token`, `status` and `accept-response` stay refused, also
+  when the delegate's account is on the same core as the suspended one (the delegate's token
+  request then answers `503 delegation-delivery-failed` and the relationship stays active). So a
   counterparty's revocation, a member leaving a group or another account's deletion still tears its
   relationships with a suspended account down. Webhooks are not gated (they carry change notices of
   an account that does not change while locked).
