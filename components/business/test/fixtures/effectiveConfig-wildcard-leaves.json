@@ -2,6 +2,7 @@
   "access.maxLiveRequestsPerIp",
   "access.openedOnlyByAuthPage",
   "access.requesterDisplay",
+  "access.requirePollChallenge",
   "access.unopenedRequestTtl",
   "accessTracking.isActive",
   "accesses.deletionRecords.retentionDays",
