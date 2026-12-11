@@ -64,6 +64,11 @@ type AnchorContent = {
   controlAccessId?: string;
   patAccessId?: string;
   lastTokenIssuedAt?: number;
+  /**
+   * When the delegate's side last confirmed it still holds the relationship
+   * (unix seconds, server written; see `verify.ts`). Absent: never confirmed.
+   */
+  delegateVerifiedAt?: number;
   /** When a pending invite expires (unix seconds); meaningful while `invite` only. See `inviteExpiresAt`. */
   expiresAt?: number;
   /**
@@ -90,6 +95,11 @@ type MirrorContent = {
   activatedAt?: number;
   /** When a pending invite expires (unix seconds); meaningful while `invite` only. See `inviteExpiresAt`. */
   expiresAt?: number;
+  /**
+   * When the controlled account's side last confirmed the relationship
+   * active (unix seconds, server written). Absent: never confirmed.
+   */
+  controlledVerifiedAt?: number;
 };
 
 /**

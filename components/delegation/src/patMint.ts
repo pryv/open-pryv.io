@@ -40,7 +40,9 @@ import { DelegationErrorIds } from './errorIds.ts';
 import * as store from './store.ts';
 import type { MallLike, AccessRow } from './store.ts';
 import type { AnchorContent, MirrorContent } from './model.ts';
+import type { Verdict } from './verify.ts';
 import { delegationError } from './delegationError.ts';
+import { retireRelationship } from './detach.ts';
 
 /**
  * Refresh the delegate token marker of the access. An access deleted
@@ -85,13 +87,16 @@ type IssueTokenDeps = {
    * left that no access carries. Best effort. Absent → nothing ended.
    */
   destroySession?: (sessionId: string) => Promise<void>;
-  logger?: { warn?: (msg: string, ...rest: unknown[]) => void };
+  logger?: { warn: (msg: string, ...rest: unknown[]) => void };
   /**
-   * True when the anchor's delegate account no longer exists: its name is
-   * free, or held by an account other than the recorded one. A lookup failure
-   * must throw, never answer true. Absent → no check.
+   * Whether the account behind the anchor's delegate name still holds the
+   * relationship (see verify.ts): `gone` retires the relationship's
+   * credentials on the controlled account and nothing is issued; `ok` records
+   * the check (and the delegate's account id when the anchor lacks it);
+   * `unknown` changes nothing. A lookup failure must throw, never answer
+   * `gone`. Absent → no check.
    */
-  delegateGone?: (delegate: AnchorContent['delegate']) => Promise<boolean>;
+  verifyDelegate?: (anchor: AnchorContent) => Promise<Verdict>;
 };
 
 type PeerResult = { ok: boolean; status: number; body: unknown };
@@ -169,13 +174,23 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
   }
 
   // The control credential outlives nothing it was issued for: when the
-  // delegate account is gone (deleted, its name free or taken by another
-  // account) no token is issued and the anchor turns stale, which tells the
-  // owner. The owner's detach then removes what the delegate granted.
-  if (deps.delegateGone != null && await deps.delegateGone(delegate)) {
-    await store.updateAnchorContent(mall, params.bUserId, anchor, { status: C.STATUS.STALE });
+  // account behind the delegate name no longer holds the relationship
+  // (deleted, its name free or taken by another account) no token is issued,
+  // the relationship's credentials on this account are retired and the
+  // anchor turns stale, which tells the owner. The owner's detach then
+  // reviews the consent grants the delegate gave.
+  const verdict = deps.verifyDelegate != null ? await deps.verifyDelegate(content) : null;
+  if (verdict?.verdict === 'gone') {
+    await retireRelationship({ mall, destroySession: deps.destroySession, logger: deps.logger }, { bUserId: params.bUserId, anchor });
     throw delegationError(DelegationErrorIds.NOT_ACTIVE,
       'The delegate account of this delegation relationship no longer exists', 410);
+  }
+  // A confirmed delegate: the check is recorded, and the account id when the
+  // anchor was written without it (with the bookkeeping below).
+  const verifiedPatch: Partial<AnchorContent> = {};
+  if (verdict?.verdict === 'ok') {
+    verifiedPatch.delegateVerifiedAt = now();
+    if (delegate.userId == null && verdict.userId != null) verifiedPatch.delegate = { ...delegate, userId: verdict.userId };
   }
 
   const appId = delegateAppId(delegate);
@@ -254,6 +269,7 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
     await store.updateAnchorContent(mall, params.bUserId, anchor, {
       lastTokenIssuedAt: now(),
       patAccessId: pat.id,
+      ...verifiedPatch,
     });
   } catch (err) {
     if (await store.findAnchorByRelId(mall, params.bUserId, params.relId) != null) throw err;

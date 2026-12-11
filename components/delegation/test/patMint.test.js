@@ -406,28 +406,72 @@ describe('delegation PAT mint (issueToken)', function () {
       return (mall._accesses.get(USER_B) || []).filter((a) => a.clientData?.delegation?.kind === C.CLIENTDATA_KIND.DELEGATE_PAT);
     }
 
+    const verdict = (v, extra = {}) => async () => ({ verdict: v, reason: 'test', ...extra });
+
     it('[DPGN1] no token is issued and the anchor turns stale', async function () {
       const mall = makeFakeMall();
       await seedAnchorWithId(mall);
       const asked = [];
-      const deps = { ...issueDeps(mall, makeSessionMint()), delegateGone: async (d) => { asked.push(d); return true; } };
+      const deps = { ...issueDeps(mall, makeSessionMint()), verifyDelegate: async (a) => { asked.push(a.delegate); return { verdict: 'gone', reason: 'test' }; } };
       await assert.rejects(
         patMint.handleIssueToken(deps, { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1', expectDelegateUsername: NAME_A }),
         (e) => e.id === 'delegation-not-active' && e.httpStatus === 410);
-      assert.deepEqual(asked, [{ username: NAME_A, hostSlug: HOST_SLUG, userId: USER_A }], 'the check gets the anchor\'s delegate, id included');
+      assert.deepEqual(asked, [{ username: NAME_A, hostSlug: HOST_SLUG, userId: USER_A }], 'the check gets the anchor, the delegate\'s id included');
       assert.equal(pats(mall).length, 0, 'no PAT minted');
       const anchor = await store.findAnchorByRelId(mall, USER_B, 'rel-1');
       assert.equal(anchor.content.status, C.STATUS.STALE);
       // And it stays refused, without asking again.
       await assert.rejects(
-        patMint.handleIssueToken({ ...deps, delegateGone: async () => false }, { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' }),
+        patMint.handleIssueToken({ ...deps, verifyDelegate: verdict('ok') }, { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' }),
         (e) => e.id === 'delegation-not-active');
+    });
+
+    it('[DVI01] verdict gone: 410, nothing minted, the token issued before, its session and the control access retired', async function () {
+      const mall = makeFakeMall();
+      const mintSession = makeSessionMint();
+      await seedAnchorWithId(mall);
+      await store.mintMarkerAccess(mall, USER_B, {
+        name: '__deleg-ctl-rel-1', clientDataDelegation: { kind: C.CLIENTDATA_KIND.CONTROL, relId: 'rel-1', delegate: { username: NAME_A, hostSlug: HOST_SLUG } },
+      });
+      const first = await patMint.handleIssueToken({ ...issueDeps(mall, mintSession), verifyDelegate: verdict('ok') }, { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' });
+      await assert.rejects(
+        patMint.handleIssueToken({ ...issueDeps(mall, mintSession), verifyDelegate: verdict('gone') }, { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' }),
+        (e) => e.id === 'delegation-not-active' && e.httpStatus === 410);
+      assert.equal(pats(mall).length, 0, 'the token issued before is deleted');
+      assert.ok(mintSession._destroyed.includes(first.token), 'and its session ended');
+      assert.deepEqual((mall._accesses.get(USER_B) || []).filter((a) => a.clientData?.delegation != null), [], 'the control access is gone');
+      assert.equal((await store.findAnchorByRelId(mall, USER_B, 'rel-1')).content.status, C.STATUS.STALE);
+    });
+
+    it('[DVI02] verdict ok with an account id on an anchor without one: the id and the check time are written', async function () {
+      const mall = makeFakeMall();
+      await seedActiveAnchor(mall);
+      const res = await patMint.handleIssueToken({ ...issueDeps(mall, makeSessionMint()), verifyDelegate: verdict('ok', { userId: USER_A }) },
+        { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' });
+      assert.ok(res.token);
+      const anchor = await store.findAnchorByRelId(mall, USER_B, 'rel-1');
+      assert.deepEqual(anchor.content.delegate, { username: NAME_A, hostSlug: HOST_SLUG, userId: USER_A });
+      assert.equal(anchor.content.delegateVerifiedAt, nowSeconds());
+      assert.equal(pats(mall)[0].clientData.delegation.delegate.userId, undefined, 'the id is not stamped into the token marker');
+    });
+
+    it('[DVI03] verdict unknown: a token is issued, the anchor is unchanged apart from the usual bookkeeping', async function () {
+      const mall = makeFakeMall();
+      await seedActiveAnchor(mall);
+      const res = await patMint.handleIssueToken({ ...issueDeps(mall, makeSessionMint()), verifyDelegate: verdict('unknown', { userId: USER_A }) },
+        { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' });
+      assert.ok(res.token);
+      const anchor = await store.findAnchorByRelId(mall, USER_B, 'rel-1');
+      assert.equal(anchor.content.status, C.STATUS.ACTIVE);
+      assert.deepEqual(anchor.content.delegate, { username: NAME_A, hostSlug: HOST_SLUG });
+      assert.equal(anchor.content.delegateVerifiedAt, undefined);
+      assert.equal(anchor.content.lastTokenIssuedAt, nowSeconds());
     });
 
     it('[DPGN2] a live delegate is issued its token', async function () {
       const mall = makeFakeMall();
       await seedAnchorWithId(mall);
-      const deps = { ...issueDeps(mall, makeSessionMint()), delegateGone: async () => false };
+      const deps = { ...issueDeps(mall, makeSessionMint()), verifyDelegate: verdict('ok') };
       const res = await patMint.handleIssueToken(deps, { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1', expectDelegateUserId: USER_A });
       assert.ok(res.token);
       assert.equal(pats(mall)[0].clientData.delegation.delegate.userId, undefined, 'the account id is not stamped into the PAT marker');

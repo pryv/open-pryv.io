@@ -230,28 +230,8 @@ async function teardownAnchor (deps: DetachDeps, params: {
 
   // -------- active → authoritative teardown (order-sensitive) --------------
 
-  // (1) delegate PAT: destroy the backing session AND delete the access. Both
-  // are required. The access delete is the authoritative kill (the token 401s
-  // at access lookup on the next request) and a failure of it stops the
-  // teardown; the session destroy, best-effort, prevents a resurrected token
-  // from a later re-issue.
-  const pat = await store.findMarkerAccess(mall, params.bUserId, relId, C.CLIENTDATA_KIND.DELEGATE_PAT);
-  if (pat != null) {
-    if (pat.token != null) {
-      // The access delete below is the authoritative kill. A session left
-      // alive would be reused by a later token issue to the same delegate
-      // (same app id), so a failure is reported.
-      try {
-        await deps.destroySession(pat.token);
-      } catch (err) {
-        // The session id is the token: never in the log, even quoted by the error.
-        deps.logger?.warn('delegation: the delegate token session could not be ended at detach', {
-          relId, error: String((err as Error)?.message || err).split(pat.token).join('<token>'),
-        });
-      }
-    }
-    await store.deleteAccessById(mall, params.bUserId, pat.id);
-  }
+  // (1) delegate PAT: session and access (removeDelegateToken).
+  await removeDelegateToken(deps, params.bUserId, relId);
 
   // (1b) every access the delegate granted on B through the delegation (app
   // and shared accesses stamped `delegated-child`, grandchildren included,
@@ -295,15 +275,8 @@ async function teardownAnchor (deps: DetachDeps, params: {
     try { await deps.notifyConsentGrantsRevoked(params.bUserId, consentGrants); } catch (_e) { /* best-effort: the grants are already gone */ }
   }
 
-  // (2) control access: after this, issueToken authenticates nothing and can
-  // mint no further PAT.
-  const control = await store.findMarkerAccess(mall, params.bUserId, relId, C.CLIENTDATA_KIND.CONTROL);
-  if (control != null) await store.deleteAccessById(mall, params.bUserId, control.id);
-
-  // (3) sweep any lingering invite capability (the idempotent-re-accept
-  // recovery rule leaves it TTL-bounded post-activation; detach is its final GC).
-  const capability = await store.findMarkerAccess(mall, params.bUserId, relId, C.CLIENTDATA_KIND.INVITE_CAPABILITY);
-  if (capability != null) await store.deleteAccessById(mall, params.bUserId, capability.id);
+  // (2) control access, (3) lingering invite capability.
+  await removeControlCredentials(deps, params.bUserId, relId);
 
   // (4) anchor: teardown is now complete + authoritative on B.
   await store.deleteAnchor(mall, params.bUserId, anchor);
@@ -353,6 +326,100 @@ async function releaseRelationship (deps: DetachDeps, params: {
     bUserId: params.bUserId, bUsername: params.bUsername, delegateUsername: delegate.username, anchor, keep: new Map(),
   });
   return { released: true, ...outcome };
+}
+
+// --------------------------------------------- credential steps (shared)
+
+/** What the credential steps need: the mall, the session destroy (absent: the access delete alone), a logger. */
+type CredentialDeps = {
+  mall: MallLike;
+  destroySession?: (token: string) => Promise<void>;
+  logger?: { warn: (msg: string, ctx?: Record<string, unknown>) => void };
+};
+
+/**
+ * The delegate PAT of `relId`: destroy its backing session AND delete the
+ * access. Both are required. The access delete is the authoritative kill (the
+ * token 401s at access lookup on the next request) and a failure of it
+ * throws; the session destroy, best-effort, prevents a resurrected token from
+ * a later re-issue. Already gone: nothing to do.
+ */
+async function removeDelegateToken (deps: CredentialDeps, bUserId: string, relId: string): Promise<void> {
+  const pat = await store.findMarkerAccess(deps.mall, bUserId, relId, C.CLIENTDATA_KIND.DELEGATE_PAT);
+  if (pat == null) return;
+  if (pat.token != null && deps.destroySession != null) {
+    // A session left alive would be reused by a later token issue to the
+    // same delegate (same app id), so a failure is reported.
+    try {
+      await deps.destroySession(pat.token);
+    } catch (err) {
+      // The session id is the token: never in the log, even quoted by the error.
+      deps.logger?.warn('delegation: the delegate token session could not be ended', {
+        relId, error: String((err as Error)?.message || err).split(pat.token).join('<token>'),
+      });
+    }
+  }
+  await store.deleteAccessById(deps.mall, bUserId, pat.id);
+}
+
+/**
+ * The control access of `relId` (after this, issueToken authenticates nothing
+ * and can mint no further PAT), then any lingering invite capability (the
+ * idempotent-re-accept recovery rule leaves it TTL-bounded after activation).
+ */
+async function removeControlCredentials (deps: CredentialDeps, bUserId: string, relId: string): Promise<void> {
+  const control = await store.findMarkerAccess(deps.mall, bUserId, relId, C.CLIENTDATA_KIND.CONTROL);
+  if (control != null) await store.deleteAccessById(deps.mall, bUserId, control.id);
+  const capability = await store.findMarkerAccess(deps.mall, bUserId, relId, C.CLIENTDATA_KIND.INVITE_CAPABILITY);
+  if (capability != null) await store.deleteAccessById(deps.mall, bUserId, capability.id);
+}
+
+// ===================================== B-side: retire (delegate found gone)
+
+/**
+ * retireRelationship: the delegate account of an anchor was found gone (its
+ * name free, held by another account, or its side no longer holding the
+ * relationship: see verify.ts). Every live credential the relationship left
+ * on the controlled account is removed, in this order:
+ *
+ *   (0) the anchor turns `stale` first (no token is issued from here on);
+ *   (1) the delegate PAT: its session and its access;
+ *   (2) the accesses the delegate granted through the relationship that are
+ *       not consent grants (`delegated-child`): the owner's detach could not
+ *       keep them anyway;
+ *   (3) the control access, then any lingering invite capability.
+ *
+ * Kept, for the owner: the anchor (`stale`: the owner sees it, and the name
+ * stays blocked until the owner detaches it) and the consent grants the
+ * delegate gave, which the owner reviews at detach (`keepAccessIds`). The
+ * delegate's side is not told (it is gone).
+ *
+ * Idempotent: each step tolerates "already gone"; a failure mid-way leaves a
+ * `stale` anchor, finished by the next verification or the owner's detach
+ * (which runs the full teardown on a stale anchor).
+ */
+async function retireRelationship (deps: CredentialDeps, params: {
+  bUserId: string;
+  anchor: store.EventLike;
+}): Promise<{ retiredChildAccesses: number; keptConsentGrants: number }> {
+  const content = params.anchor.content as AnchorContent;
+  const relId = content.relId;
+  if (content.status !== C.STATUS.STALE) {
+    await store.updateAnchorContent(deps.mall, params.bUserId, params.anchor, { status: C.STATUS.STALE });
+  }
+  await removeDelegateToken(deps, params.bUserId, relId);
+  // Read after the token is gone: a grant minted while it was being removed
+  // is caught here, by its marker.
+  const children = await store.findMarkerAccesses(deps.mall, params.bUserId, relId, C.CLIENTDATA_KIND.DELEGATED_CHILD);
+  let retired = 0;
+  let kept = 0;
+  for (const child of children) {
+    if (isConsentGrant(child)) { kept++; continue; }
+    await store.deleteAccessById(deps.mall, params.bUserId, child.id);
+    retired++;
+  }
+  await removeControlCredentials(deps, params.bUserId, relId);
+  return { retiredChildAccesses: retired, keptConsentGrants: kept };
 }
 
 /** The grants the owner keeps: base access id to the serial named, null for one never updated. */
@@ -474,7 +541,8 @@ export {
   isGenuineLoginAccess,
   detachDelegate,
   releaseRelationship,
+  retireRelationship,
   handleDetachNotify,
   dismissControlledMirror,
 };
-export type { DetachDeps, NotifyDeps, GateAccessLike, TeardownOutcome };
+export type { DetachDeps, NotifyDeps, GateAccessLike, TeardownOutcome, CredentialDeps };
