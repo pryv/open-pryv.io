@@ -2492,6 +2492,121 @@ describe('[RGAC] Register access authorization', () => {
     });
   });
 
+  describe('[RAEP] apiEndpoint of an ACCEPTED decision (access.checkApiEndpoint)', () => {
+    const { apiEndpointMismatch, checkApiEndpointModeOf } = require('../src/routes/reg/acceptedEndpoint.ts');
+    const OFFER = [{ streamId: 'diary', level: 'read' }];
+    let fixtures, fixtureUser, username;
+    let counter = 0;
+
+    before(async function () {
+      this.timeout(30000);
+      fixtures = getNewFixture();
+      username = cuid();
+      fixtureUser = await fixtures.user(username);
+      await fixtureUser.stream({ id: 'diary', name: 'Journal' });
+    });
+
+    after(async function () {
+      this.timeout(30000);
+      await fixtures.clean();
+    });
+
+    async function mintApp () {
+      const n = ++counter;
+      const token = 'tok-raep-' + n + '-' + cuid();
+      await fixtureUser.access({ id: 'acc-raep-' + n + '-' + cuid(), type: 'app', name: 'raep-app-' + n, token, permissions: OFFER });
+      return token;
+    }
+
+    async function create (extra) {
+      const res = await coreRequest.post('/reg/access')
+        .send({ requestingAppId: 'test-app', requestedPermissions: OFFER, ...extra });
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      return res.body.key;
+    }
+
+    const decide = (key, body) => coreRequest.post('/reg/access/' + key).send(body);
+    const hostile = ['https://tok@evil.example/', 'https://tok@other-user.pryv.me/', 'http://tok@USER.pryv.me/', 'https://tok@USER.pryv.me/x/', 'not a url'];
+
+    it('[RAEP1] the endpoint is compared with the service.api template for the username, the token part aside', () => {
+      const sub = 'https://{username}.pryv.me/';
+      const path = 'https://core.example.com:8443/{username}/';
+      for (const ok of ['https://alice.pryv.me/', 'https://tok@alice.pryv.me/', 'https://tok@ALICE.pryv.me', 'https://alice.pryv.me/?auth=tok']) {
+        assert.strictEqual(apiEndpointMismatch(ok, 'alice', sub), null, ok);
+      }
+      for (const ok of ['https://core.example.com:8443/alice/', 'https://tok@core.example.com:8443/alice']) {
+        assert.strictEqual(apiEndpointMismatch(ok, 'alice', path), null, ok);
+      }
+      const cases = [
+        ['https://evil.example/', sub, 'host'],
+        ['https://bob.pryv.me/', sub, 'host'],
+        ['http://alice.pryv.me/', sub, 'protocol'],
+        ['https://alice.pryv.me/alice/', sub, 'path'],
+        ['https://core.example.com/alice/', path, 'host'],
+        ['https://core.example.com:8443/bob/', path, 'path'],
+        ['javascript:alert(1)', sub, 'protocol'],
+        ['not a url', sub, 'not-a-url'],
+        [42, sub, 'not-a-url']
+      ];
+      for (const [posted, format, reason] of cases) {
+        assert.strictEqual(apiEndpointMismatch(posted, 'alice', format), reason, String(posted) + ' ' + format);
+      }
+      // no template holding {username}: nothing to compare with
+      assert.strictEqual(apiEndpointMismatch('https://evil.example/', 'alice', undefined), null);
+      assert.strictEqual(apiEndpointMismatch('https://evil.example/', 'alice', 'https://core.example.com/'), null);
+      assert.strictEqual(checkApiEndpointModeOf('enforce'), 'enforce');
+      for (const other of [undefined, null, 'log', 'strict', true]) assert.strictEqual(checkApiEndpointModeOf(other), 'log', String(other));
+    });
+
+    // Mutation check (must make RAEP2 fail): drop the 400 return of the
+    // 'enforce' branch in the POST /reg/access/:key handler.
+    it('[RAEP2] with access.checkApiEndpoint enforce, an endpoint that is not the account\'s is refused and the request stays pending', async () => {
+      await withInjectedConfig({ access: { checkApiEndpoint: 'enforce' } }, async () => {
+        const token = await mintApp();
+        for (const raw of hostile) {
+          const apiEndpoint = raw.replace('USER', username);
+          for (const extra of [{}, { credentialHandoff: 'shared-secret' }]) {
+            const key = await create(extra);
+            const res = await decide(key, { status: 'ACCEPTED', username, token, apiEndpoint });
+            assert.strictEqual(res.status, 400, apiEndpoint + ' ' + JSON.stringify(res.body));
+            assert.strictEqual(res.body.error.id, 'invalid-parameters');
+            assert.deepStrictEqual(res.body.error.data, { param: 'apiEndpoint' });
+            assert.ok(!JSON.stringify(res.body).includes(token), 'the answer holds no token');
+            assert.strictEqual((await accessState.get(key)).status, 'NEED_SIGNIN', 'still pending');
+          }
+        }
+        // shape H too
+        const h = await create({ credentialHandoff: 'shared-secret' });
+        const shapeH = await decide(h, { status: 'ACCEPTED', username, apiEndpoint: 'https://evil.example/', handoff: { type: 'shared-secret', key: cuid() + '.' + 'e'.repeat(40) } });
+        assert.strictEqual(shapeH.status, 400, JSON.stringify(shapeH.body));
+        assert.deepStrictEqual(shapeH.body.error.data, { param: 'apiEndpoint' });
+
+        // the account's own endpoint passes, with or without the token in it
+        for (const apiEndpoint of ['https://' + token + '@' + username + '.pryv.me/', 'https://' + username + '.pryv.me']) {
+          const key = await create({});
+          const res = await decide(key, { status: 'ACCEPTED', username, token, apiEndpoint });
+          assert.strictEqual(res.status, 200, apiEndpoint + ' ' + JSON.stringify(res.body));
+          assert.strictEqual(res.body.apiEndpoint, apiEndpoint);
+        }
+        // REFUSED carries no endpoint to check
+        assert.strictEqual((await decide(await create({}), { status: 'REFUSED', reasonId: 'x', message: 'x' })).status, 403);
+      });
+    });
+
+    it('[RAEP3] by default (log) a mismatching endpoint is stored as posted', async () => {
+      for (const value of [undefined, 'log', 'something-else']) {
+        await withInjectedConfig({ access: { checkApiEndpoint: value } }, async () => {
+          const token = 'raep3-token-' + cuid();
+          const key = await create({});
+          const apiEndpoint = 'https://' + token + '@evil.example/';
+          const res = await decide(key, { status: 'ACCEPTED', username, token, apiEndpoint });
+          assert.strictEqual(res.status, 200, String(value) + ' ' + JSON.stringify(res.body));
+          assert.strictEqual(res.body.apiEndpoint, apiEndpoint);
+        });
+      }
+    });
+  });
+
   describe('POST /reg/access/:key (errors)', () => {
     it('[RA40] must return 400 for invalid status', async () => {
       const createRes = await coreRequest.post('/reg/access')

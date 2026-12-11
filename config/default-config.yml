@@ -1276,6 +1276,16 @@ access:
   # access.trustedAuthUrls). A request a page claimed needs the page's proof
   # whatever this says. Set the same value on every core.
   requireDecideProof: false
+  # The apiEndpoint an auth page posts with an ACCEPTED decision is served to
+  # the app, which then talks to it. It is compared with the account's
+  # endpoint built from service.api (the token part, a trailing slash and the
+  # host's case aside). 'log' stores a mismatching one as posted and logs a
+  # warning; 'enforce' refuses it (400 invalid-parameters, data.param
+  # apiEndpoint). Keep 'log' while an auth page of the platform posts another
+  # form: an access alias in place of the username, a core-specific or
+  # hosting-specific address, a third-party page's own form. Any other value
+  # counts as 'log'.
+  checkApiEndpoint: log
   # The name, logo and purpose line an app may declare for itself on its
   # access request (requesterDisplay). Nothing proves who sent a request, so
   # the auth page shows them as self-declared, next to the app id. 'declared'

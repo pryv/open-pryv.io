@@ -1335,6 +1335,10 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # auth page claimed (400 decide-proof-required); a claimed request always
 # # needs its page's proof (default false; turn it on once every auth page
 # # sends Pryv-Decide-Challenge, same value on every core).
+# # access.checkApiEndpoint: 'log' (default) logs an ACCEPTED decision whose
+# # apiEndpoint is not the account's endpoint built from service.api and
+# # stores it as posted; 'enforce' refuses it (400). Enforce once every auth
+# # page posts the platform's endpoint (no alias, no core-specific address).
 # # access.requesterDisplay: 'declared' (default) lets the auth page show the
 # # name, logo and purpose line an app declares on its access request, marked
 # # as self-declared next to the app id; 'off' ignores them.
@@ -1354,6 +1358,7 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #   openedOnlyByAuthPage: false
 # #   requirePollChallenge: false
 # #   requireDecideProof: false
+# #   checkApiEndpoint: log
 # #   requesterDisplay: declared
 # #   logoHosts: []
 

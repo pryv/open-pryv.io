@@ -216,4 +216,21 @@ describe('[RALG] credentials kept out of the server logs', function () {
       assert.ok(found[0].text.includes(keyRef(key)), found[0].text);
     }
   });
+
+  it('[RAL8] a posted apiEndpoint that is not the account\'s is logged by reference and reason, never by value', async function () {
+    let key, token;
+    const host = 'ral8-' + cuid().slice(-8) + '.example';
+    const lines = await captureLogs(async () => {
+      key = await createRequest();
+      token = await mintApp();
+      const res = await coreRequest.post('/reg/access/' + key)
+        .send({ status: 'ACCEPTED', username, token, apiEndpoint: 'https://' + token + '@' + host + '/' });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+    });
+    assert.deepStrictEqual(lines.filter((l) => l.text.includes(key) || l.text.includes(token) || l.text.includes(host)), []);
+    const warned = lines.filter((l) => l.text.includes('is not the platform endpoint of the account'));
+    assert.strictEqual(warned.length, 1, inspect(lines));
+    assert.strictEqual(warned[0].level, 'warn');
+    assert.ok(warned[0].text.includes(keyRef(key)) && warned[0].text.includes('host differs'), warned[0].text);
+  });
 });

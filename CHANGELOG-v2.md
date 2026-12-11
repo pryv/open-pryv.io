@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Access requests: the posted `apiEndpoint` of an ACCEPTED decision is checked
+
+- `POST /reg/access/:key` with `status: 'ACCEPTED'` (inline token, server-converted hand-off, or
+  page-created hand-off) compares the posted `apiEndpoint` with the account's endpoint built from
+  `service.api` for the posted `username` (`https://{username}.domain/` or `https://host/{username}/`;
+  the token part, a `?auth=` query, a trailing slash and the host's case are not compared). The poll
+  serves that value to the app, which then talks to it, so it should not be a host of the poster's
+  choosing.
+- New per-core setting `access.checkApiEndpoint`: `'log'` (default) stores a mismatching endpoint as
+  posted and logs a warning that names the request by reference and the part that differs (protocol,
+  host, path), never the value; `'enforce'` refuses it with 400 `invalid-parameters`
+  (`data.param: 'apiEndpoint'`) and leaves the request pending. Any other value counts as `'log'`.
+  `'log'` is the default because some auth pages post another legitimate form (an access alias in
+  place of the username, a core-specific or hosting-specific address, a third-party page's own
+  form): read the warnings, then enforce. A platform without a `service.api` template is not checked.
+- Tests `[RAEP1]` to `[RAEP3]`, `[RAL8]`.
+
 ### Access requests: optional decide proof
 
 - An auth page may claim a pending request on its first read: `GET /reg/access/:key` with the

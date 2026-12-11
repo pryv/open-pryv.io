@@ -10,6 +10,7 @@ import type { AppLike, PryvRequest } from '../_types.ts';
 import type { Response, NextFunction, Application as ExpressApp } from 'express';
 import * as sharedSecrets from 'shared-secrets';
 import { createHandoff, parseHandoffField, tokenlessEndpointError } from './credentialHandoff.ts';
+import { apiEndpointMismatch, checkApiEndpointModeOf } from './acceptedEndpoint.ts';
 import type { AccessState } from './accessState.ts';
 const require = createRequire(import.meta.url);
 /**
@@ -970,6 +971,27 @@ export default function (expressApp: ExpressApp, app: AppLike) {
             return res.status(400).json({
               error: { id: 'invalid-parameters', message: 'a request with a forced external id cannot use a UI-created handoff; post the token inline' }
             });
+          }
+        }
+        // The poll serves `apiEndpoint` to the app, which then talks to it:
+        // compare it with the platform's endpoint for `username` before any
+        // check reads an access or a secret is created. `access:checkApiEndpoint`
+        // 'enforce' refuses a mismatch; 'log' (default) stores it as posted
+        // and leaves a warning naming the request and the reason class only.
+        if (req.body.apiEndpoint != null) {
+          const mismatch = apiEndpointMismatch(req.body.apiEndpoint, req.body.username, app.config.get('service:api'));
+          if (mismatch != null) {
+            if (checkApiEndpointModeOf(app.config.get('access:checkApiEndpoint')) === 'enforce') {
+              return res.status(400).json({
+                error: {
+                  id: 'invalid-parameters',
+                  message: "apiEndpoint must be the platform's API endpoint of the account (" + mismatch + ' differs)',
+                  data: { param: 'apiEndpoint' }
+                }
+              });
+            }
+            logger.warn('apiEndpoint posted on access request ' + keyRef(req.params.key) + ' is not the platform endpoint of the account (' +
+              mismatch + ' differs); stored as posted (access:checkApiEndpoint is log)');
           }
         }
       }
