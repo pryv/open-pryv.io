@@ -313,6 +313,53 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
 - **Auto-deletion reminder copies** (2.0.0-rc.104): the beneficiary of a transfer gets no copy of a reminder (told at
   the trigger).
 
+## 2.0.0-rc.105 - 2026-12-11
+
+### Operator notices for this release
+
+- **Security fix, `events.get` stream queries and notification scopes** (below): check the audit records and
+  the start log as the Security section says.
+- **At start, the webhooks service resolves the scopes of every stored webhook again** and logs each webhook it
+  changed (`webhook <id> (access <id>): scope(s) [...] resolved anew at start`, never its URL or secret).
+- No migration and no dependency change: pull the new image, or check out the tag on a native install.
+
+### Security
+
+- `events.get`, socket.io scopes and webhook scopes: a stream query whose `any` part resolves to no stream now
+  matches nothing. Until now such a query kept only its `all` entries, which are not checked against the
+  access's permissions: an access reading one stream could read the events of another stream of the account
+  named by its id (and be notified of them through a scope), with a query such as
+  `{ any: [<readable>], all: [<other>], not: [<readable>] }`, or with `any` naming a trashed stream it reads
+  (default `state`). The `any` part resolves to no stream when every id it names is also in `not`, or is trashed
+  while the query does not ask for trashed streams. A query whose `any` part resolves keeps its meaning: its
+  `all` and `not` parts only narrow it.
+  - What could be read: events of any ordinary stream of the account (confirmed). Possibly also, by reading of
+    the code and not confirmed: the reserved streams of the local store (the cross-account messaging streams,
+    among them the inbox, whose accepts carry the access granted on the other account; shared-secret items, in
+    their redacted form, never the secret; account-delegation streams), and, in another store where the access
+    reads one stream, other streams of that store (for instance the audit records of other accesses).
+  - It did not need intent: a query, socket.io scope or webhook scope `{ any: [<t>], all: [<s>] }` started
+    returning, or being told of, every event of `<s>` once `<t>` was trashed.
+  - Present in every earlier 2.0.0 release candidate; by reading of the code, in the 1.x line since 1.6.7 for
+    `events.get`.
+  - Webhooks matched on the resolved form of their scopes stored by the version that prepared them: the webhooks
+    service now resolves them again at start (see the operator notices), so a webhook stored with such a scope
+    stops being sent these events on the first start of this release.
+  - What operators can check: (1) the audit records of `events.get` with `content.scopedStreamCount = 0`,
+    `content.recordCount > 0` and `content.scopedStreamIds` other than `['*']` (a read that returns records
+    through a resolved `any` always has a scoped stream), and, more widely, those whose `content.query.streams`
+    holds a group with `all`: compare the `all` ids with the permissions the access then had. The per-stream
+    list of `bin/breach-scope.js` is empty for such records: take the streams from the `all` ids. (2) The start
+    log lines above: a listed webhook may have been sent such events (or had a scope written as an object, see
+    below); its `webhooks.create` / `webhooks.update` audit records date it. (3) Socket.io scopes leave no
+    record. A hit naming a cross-account messaging stream may concern the accesses held on other accounts.
+- Scoped subscriptions and scoped webhooks written as stream query objects (`{ any, all, not }`) are no longer
+  dropped at the first stream or access change of the account: preparing a scope rewrote its query in place, and
+  preparing it again then failed. `getSubscriptions` lists such a scope as it was written; a webhook stores and
+  returns it as written. A webhook scope still stored in its rewritten form is dropped at the first start of this
+  release (logged, and the webhook set `inactive` when it was its only scope): set it again with
+  `webhooks.update`.
+
 ## 2.0.0-rc.104 - 2026-12-10
 
 ### Operator notices for this release
