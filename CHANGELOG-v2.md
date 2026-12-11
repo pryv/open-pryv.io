@@ -31,15 +31,6 @@
     the streams of its `any` part (those its access may read) AND one of each of its `all` entries and
     forced streams: a scope bound to an access that reads none of these streams is not told, whatever
     its `all` part names.
-- Scoped subscriptions and scoped webhooks written as stream query objects (`{ any, all, not }`) are no
-  longer dropped at the first stream or access change of the account: preparing a scope rewrote its
-  query in place, and preparing it again then failed. `getSubscriptions` lists such a scope as it was
-  written; a webhook stores and returns it as written (it stored the rewritten query, internal
-  stream ids included), keeps it at the next stream or access change, and is no longer set
-  `inactive` when it was its only scope. A webhook scope already lost this way must be set again
-  (`webhooks.update` with `scopes`); one still stored in its rewritten form is dropped at the first
-  start of this release (logged, and the webhook set `inactive` when it was its only scope): set it
-  again with `webhooks.update`.
 - `events.update`: a scope the updated event leaves (other streams, type, content or clientData) is now
   told of the update, as well as a scope it enters or still matches. Until now only the scopes
   matching the event after the update were told.
