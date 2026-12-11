@@ -209,13 +209,15 @@ const DEFAULT_HANDOFF_TTL_S = 600;
  * Creating a request needs no credentials and it is held in the core's master
  * process for up to an hour, so without a ceiling a flood of POSTs grows that
  * process until it dies. Two ceilings bound that memory together: this count
- * and `DEFAULT_MAX_REQUEST_BYTES` per request, so 10000 requests hold at most
- * ~160 MB of serialized state (the parsed objects the master holds cost more
- * than that figure). Both are the last line: a reverse-proxy rate limit in
- * front of `/reg/access` is what keeps a flood from reaching the core at
- * all. */
+ * and `DEFAULT_MAX_REQUEST_BYTES` per request (plus the headroom a decision
+ * may add, `DECISION_HEADROOM_BYTES` in accessState.ts), so 10000 requests
+ * hold at most ~240 MB of serialized state (the parsed objects the master
+ * holds cost more than that figure). Both are the last line: a reverse-proxy
+ * rate limit in front of `/reg/access` is what keeps a flood from reaching
+ * the core at all. */
 const DEFAULT_MAX_LIVE_REQUESTS = 10000;
-/** Default ceiling on the stored size of ONE access request, in bytes.
+/** Default ceiling on the size of ONE access request as created, in bytes
+ * (its decision may add up to `DECISION_HEADROOM_BYTES` over it).
  *
  * The count ceiling alone bounds nothing: the body limit is
  * `uploads:maxSizeMb` (50 MB by default) and `requestedPermissions`,
@@ -1191,8 +1193,10 @@ export default function (expressApp: ExpressApp, app: AppLike) {
 
       let state: AccessState | null;
       try {
-        // Same size ceiling as at creation: this post rewrites the same
-        // entry, and whoever holds the key needs no credentials to send it.
+        // Same size ceiling as at creation, plus the fixed headroom a
+        // decision may add (so a request created at the ceiling can still be
+        // accepted): this post rewrites the same entry, and whoever holds the
+        // key needs no credentials to send it.
         // Written only if the request is still bound to the decide challenge
         // checked above: an auth page claiming it meanwhile wins.
         state = await accessState.update(req.params.key, update, { maxBytes: maxRequestBytes(), expectDecideChallenge: pending.decideChallenge ?? null });
