@@ -21,8 +21,12 @@ import * as detach from './detach.ts';
 import * as createAccountMod from './createAccount.ts';
 import * as recordSeal from './recordSeal.ts';
 import * as recordWalk from './recordWalk.ts';
+import * as verify from './verify.ts';
 
-export { constants, hooks, errorIds, store, attach, patMint, detach, createAccountMod as createAccount, recordSeal, recordWalk };
+export { constants, hooks, errorIds, store, attach, patMint, detach, createAccountMod as createAccount, recordSeal, recordWalk, verify };
+
+// Whether the account behind a delegate's name still holds the relationship.
+export const { verifyDelegate, mirrorStatusAnswer } = verify;
 
 // The seal of the records' credentials, set by the host once per process.
 export const { configureRecordSeal } = recordSeal;
@@ -49,12 +53,14 @@ export const {
 } = patMint;
 
 // Authoritative teardown (B-side) and its release on the delegate account's
-// deletion, the genuine-login gate predicate, the A-side detach-notify
-// handler, and local stale-mirror dismissal.
+// deletion, the retirement of a relationship whose delegate is found gone,
+// the genuine-login gate predicate, the A-side detach-notify handler, and
+// local stale-mirror dismissal.
 export const {
   isGenuineLoginAccess,
   detachDelegate,
   releaseRelationship,
+  retireRelationship,
   handleDetachNotify,
   dismissControlledMirror,
 } = detach;

@@ -80,7 +80,7 @@ describe('[ASUT] account suspension decisions', function () {
     assert.equal(kind('delegations.releaseControl', { clientData: { delegation: { kind: 'notify' } } }), null, 'its own marker only');
     // Reads and credentials: never, whatever the access.
     for (const m of ['events.get', 'events.getOne', 'events.getAttachment', 'streams.get', 'accesses.get', 'account.get', 'profile.get',
-      'delegations.issueToken', 'delegations.controlledStatus', 'delegations.acceptResponse', 'getAccessInfo', 'callBatch']) {
+      'delegations.issueToken', 'delegations.controlledStatus', 'delegations.getRelationshipStatus', 'delegations.acceptResponse', 'getAccessInfo', 'callBatch']) {
       for (const access of [counterparty, control, { type: 'personal' }]) assert.equal(kind(m, access), null, m);
     }
     // The notices a peer may deliver, and where.

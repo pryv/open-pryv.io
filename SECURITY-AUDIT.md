@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 42 (2026-12-11), covering releases 2.0.0-rc.40 to 2.0.0-rc.105.
+**Report revision:** 43 (2026-12-11), covering releases 2.0.0-rc.40 to 2.0.0-rc.106.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -183,6 +183,7 @@ its applicability is stated with it.
 | 2.0.0-rc.103 | 2026-12-09 | 1 Medium (`bin/observability.js set-header` copied a core's local telemetry headers into the cluster-wide store), 1 Low (the install wizard printed the secrets it generated in a scripted run); lower-severity fixes (a `--user` given without its value no longer runs a command-line tool on every account; the pepper rotation re-keys every platform row of an account; an upload landing during an account erasure leaves no file; a restore checks every account before writing; a run of an encrypted backup decrypted alone stays bound to its run; exact case-sensitive platform store prefix scans; an empty voting rqlite core no longer bootstraps a cluster of its own); new administration surface reviewed before release (mail, Let's Encrypt, OAuth, cross-account messaging, delegation, shared secrets and setup settings in the platform store, owner-only where they decide where secrets go or who is trusted); operator action: on each core whose files set telemetry headers, run `bin/observability.js show` and clear and rotate a flagged header not meant to be shared; rotate the secrets of an installation set up by a scripted wizard run whose log is kept; one PostgreSQL migration at the first start (with `migrations.autoRunOnStart: false`, run `node bin/migrate.js up` before starting this release); pull the new image, or check out the tag on a native install (no dependency change) | yes (2026-12-09) |
 | 2.0.0-rc.104 | 2026-12-10 | 1 Low (a password-only sign-in could inherit the second factor of an earlier sign-in); lower-severity fixes and hardening (the OAuth2 token exchange decides on the leader's record of a resource server that was ever revoked and checks a secret not yet replicated against it, and successful client-secret checks are remembered per worker for a bounded time; the erasure of an account created by a delegate and rolled back or undone is recorded in the erasure ledger, so a restore no longer brings it back unasked; removing an account's second factor ends its administrator sessions; a configuration placeholder is reported with its value only); new administration surface reviewed before release (the sign-in policy in the platform store, a core's own value a minimum; an operator command that revokes one access); operator action: none for the finding; write the sign-in policy keys only once every core runs this release, and copy the `gitops` lockdown profile of this release again where it is used; pull the new image, or check out the tag on a native install (no migration, no dependency change) | yes (2026-12-10) |
 | 2.0.0-rc.105 | 2026-12-11 | 1 High (a stream query whose `any` part resolved to no stream kept its unchecked `all` entries: `events.get`, socket.io and webhook scopes); security hotfix of 2.0.0-rc.104 (stored webhook scopes resolved again at start); operator action: review the `events.get` audit records and the start log lines its release notes name; pull the new image, or check out the tag on a native install (no migration, no dependency change) | yes (2026-12-11) |
+| 2.0.0-rc.106 | 2026-12-11 | no counted finding; includes the 2.0.0-rc.105 fix; new surface reviewed before release (account suspension before erasure, opt-in; the hostings hierarchy in the platform store and a core's availability to new accounts); opt-in hardening of access requests (poll proof, decide proof, check of the posted `apiEndpoint`); `bin/bootstrap.js revoke-token` no longer undoes a core that joined; scoped notification fixes (functional); dependency update (`css-what` 8.1.0); operator action: where mail templates are in the platform store, `bin/mail.js templates set` for the suspension templates; write `hostings` only once every core runs this release, and copy the `gitops` lockdown profile of this release again where it is used; pull the new image, or check out the tag and run `npm install` on a native install (no migration, one dependency changed) | yes (2026-12-11) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -4391,6 +4392,53 @@ review of a fix to how scoped notifications (socket.io and webhooks) follow stre
   `events.get` audit records that returned records with no scoped stream, and the start log lines naming the
   webhooks whose stored scopes were resolved anew; socket.io scopes leave no record.
 
+### Fixed in 2.0.0-rc.106 (deployed)
+
+2.0.0-rc.106 adds no counted finding and includes the fix of 2.0.0-rc.105. It ships new surface reviewed before
+release (account suspension before erasure; the hostings hierarchy in the platform store and a core's availability to
+new accounts), opt-in hardening of access requests, the hardening of an operator tool, one dependency update, and
+functional fixes to scoped notifications.
+
+#### Lower-severity fixes and hardening in this release (not counted)
+
+- **Account suspension before erasure** (new surface, reviewed before release; opt-in:
+  `account.autoDeletion.suspension.graceDays`, default 0): above 0, an account due for deletion is suspended, then
+  erased after the grace unless reactivated. While it is suspended every access of the account is refused
+  (`403 account-suspended`) where an access is expanded, so on every transport (HTTP, batch, socket.io, series,
+  previews, in-process deliveries); its OAuth sessions are neither refreshed nor exchanged and introspect as inactive,
+  and an authorization code issued before the suspension mints nothing. Still answered: the holder's sign-in and
+  sign-out, the schedule read and `account.reactivate` on their own routes, and the write-only notices other accounts
+  send to end a relationship. Every check made before an erasure is made before a suspension, and the erasure date is
+  fixed at the suspension. A release without this feature erases a suspended account at its next pass: the release
+  notes carry the rollback warning.
+- **Hostings hierarchy in the platform store and a core's availability to new accounts** (new administration
+  surface, reviewed before release): `hostings` is owner-only (`config:security`) with a recent second factor, under a
+  closed and bounded schema, and a write that would leave a core's hosting or an active administrator grant's scope
+  out of the hierarchy is refused. Opening or closing a core to new accounts needs `cores:write` and the new lockable
+  permission `cores:availability` with a recent second factor, is audited, and never overrides a core's own files
+  (`core.available: false`); the `gitops` lockdown profile refuses it.
+- **Access requests, opt-in proofs** (new controls, reviewed before release): an app may bind its request to a
+  verifier it keeps (`pollChallenge`, S256); the granted credential is then delivered only to a poll that shows the
+  verifier, no longer to the poll key alone, which travels in URLs. An auth page may claim a request on its first read
+  (`Pryv-Decide-Challenge`); the request is then decided only with the verifier. `access.requirePollChallenge` and
+  `access.requireDecideProof` (default `false`) refuse requests and decisions without them, once every app and auth
+  page of a platform sends them. The posted `apiEndpoint` of an accepted decision is compared with the account's
+  (`access.checkApiEndpoint`: `log` by default, `enforce` refuses a mismatch). Section 5 is updated.
+- **`bin/bootstrap.js revoke-token`** (operator tool): it, and the rollback of `new-core`, no longer remove the
+  platform row or the DNS entries of a core that joined, closed to new accounts or not; only a pre-registered core
+  that never started is undone.
+- **Scoped notifications** (functional fixes, not audit findings): more writes the core makes itself reach scoped
+  socket.io subscribers and scoped webhooks (stream deletions, the scope an update takes an event out of, account
+  fields, the e-mail addresses, series durations, shared-secret items, developer-space and cross-account messaging
+  records). A notification carries no event data; unscoped listeners may receive more `eventsChanged`.
+
+#### Dependency updates in 2.0.0-rc.106
+
+- Dependency updates, not audit findings, in the release lockfile:
+  - `css-what` 8.1.0 (was 6.2.2; GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff, moderate): a runtime
+    dependency, under `email-templates` (through `juice` and `cheerio`), which parses the CSS of mail templates; the
+    templates are set by the operator (`bin/mail.js`) or by an administrator holding `mail:write`.
+
 ---
 
 ## 5. Known residual risks and planned work
@@ -4486,8 +4534,10 @@ reaches the template check of its running workers at their next template write o
 - HF series keyed by account id instead of username. Until then, a username change moves the
   account's series under the new name (since 2.0.0-rc.66; `bin/gather-former-series.js` gathers
   those that changes made with earlier releases left under a former name).
-- Access requests: a second secret held by the requester, so that the poll key alone no longer
-  retrieves the delivered token.
+- Access requests: since 2.0.0-rc.106 the requester may hold a second secret (the poll proof) and an
+  auth page may claim a request (the decide proof). Both are opt-in: until a platform sets
+  `access.requirePollChallenge` and `access.requireDecideProof`, a request made without them is still
+  served to the poll key alone, and decided by it when no page claimed it.
 - Delegation teardown across cores: a peer check of the delegate's identity.
 - Token hardening: since 2.0.0-rc.92 access tokens and personal session ids are stored as a keyed
   hash and an encrypted copy, the stored access `integrity` is sealed, deleted accesses keep no
@@ -4580,3 +4630,4 @@ This report is updated with every release that carries a security fix:
 | 40 | 2026-12-09 | 2.0.0-rc.40 to 2.0.0-rc.103 | Adds 2.0.0-rc.103: two counted findings (Medium: `bin/observability.js set-header` copied a core's local telemetry headers into the cluster-wide store; Low: the install wizard printed the secrets it generated in a scripted run), counts 103 (53 Medium, 14 Low); lower-severity fixes and hardening (command-line tools, account erasure uploads, restore, encrypted backups, platform store scans, rqlite joins, the platform configuration services); section 5 adds the telemetry headers copied before the release. Deployed on the maintainers' platforms (2026-12-09). |
 | 41 | 2026-12-10 | 2.0.0-rc.40 to 2.0.0-rc.104 | Adds 2.0.0-rc.104: one counted finding (Low: a password-only sign-in could inherit the second factor of an earlier sign-in), counts 104 (15 Low); lower-severity fixes and hardening (OAuth2 token exchange and client-secret checks, erasure ledger records of undone account creations, administrator sessions ended with the second factor, configuration placeholder reports, the sign-in policy in the platform store, the access revocation command); section 5 adds the OAuth2 token exchange on a core that is not the leader. Deployed on the maintainers' platforms (2026-12-10). |
 | 42 | 2026-12-11 | 2.0.0-rc.40 to 2.0.0-rc.105 | Adds 2.0.0-rc.105, a security hotfix of 2.0.0-rc.104: one counted finding (High: a stream query whose `any` part resolved to no stream kept its unchecked `all` entries), counts 105 (31 High). Deployed on the maintainers' platforms (2026-12-11). |
+| 43 | 2026-12-11 | 2.0.0-rc.40 to 2.0.0-rc.106 | Adds 2.0.0-rc.106: no counted finding, counts unchanged (105); new surface reviewed before release (account suspension before erasure, the hostings hierarchy in the platform store and a core's availability to new accounts), opt-in access request proofs, an operator tool hardening, scoped notification fixes, a dependency update (`css-what`); section 5 updates the access request item. Deployed on the maintainers' platforms (2026-12-11). |

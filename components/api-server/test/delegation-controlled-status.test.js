@@ -72,24 +72,36 @@ describe('[DCSA] delegations.controlledStatus needs an active relationship', fun
     return coreRequest.post('/' + kid + '/delegations/controlled-side/status').set('Authorization', token).send({});
   }
 
-  it('[DCSA1] a relationship turned stale answers delegation-not-active, not the account\'s status', async function () {
+  it('[DCSA1] a relationship turned stale answers delegation-not-active, not the account\'s status; one whose delegate was found gone has no control access left', async function () {
     const parent = await makeActor('parent');
     const kid = await createKid(parent);
-    const { control } = await controlOf(kid);
+    const { kidId, control } = await controlOf(kid);
     const before = await status(kid, control.token);
     assert.strictEqual(before.status, 200, JSON.stringify(before.body));
     assert.strictEqual(before.body.hasEmail, false);
 
+    // Stale with its control access still there (as an earlier release left
+    // a relationship whose delegate it found gone).
+    const delegation = require('delegation');
+    const anchor = await delegation.store.findAnchorByRelId(cmcMall, kidId, control.clientData.delegation.relId);
+    await delegation.store.updateAnchorContent(cmcMall, kidId, anchor, { status: 'stale' });
+    const stale = await status(kid, control.token);
+    assert.strictEqual(stale.status, 410, JSON.stringify(stale.body));
+    assert.strictEqual(stale.body.error?.id, 'delegation-not-active');
+    assert.strictEqual(stale.body.hasEmail, undefined);
+    await delegation.store.updateAnchorContent(cmcMall, kidId, anchor, { status: 'active' });
+
     // The delegate leaves the users index without the teardown: the next
-    // token issue turns the relationship stale, the control access stays.
+    // token issue finds it gone, turns the relationship stale and retires
+    // the control access.
     const parentId = await usersRepository.getUserIdForUsername(parent.username);
     await usersRepository.deleteOne(parentId, parent.username);
     const issue = await coreRequest.post('/' + kid + '/delegations/controlled-side/token').set('Authorization', control.token).send({});
     assert.strictEqual(issue.status, 410, JSON.stringify(issue.body));
 
     const after = await status(kid, control.token);
-    assert.strictEqual(after.status, 410, JSON.stringify(after.body));
-    assert.strictEqual(after.body.error?.id, 'delegation-not-active');
+    assert.strictEqual(after.status, 403, JSON.stringify(after.body));
+    assert.strictEqual(after.body.error?.id, 'invalid-access-token');
     assert.strictEqual(after.body.hasEmail, undefined);
   });
 

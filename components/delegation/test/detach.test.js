@@ -780,3 +780,93 @@ describe('[DREL] release of one relationship when its delegate account is delete
     assert.deepEqual(outcome, { released: false });
   });
 });
+
+// ======================================== retire (delegate found gone)
+
+describe('[DRET] retirement of a relationship whose delegate account is gone', function () {
+  const delegate = { username: NAME_A, hostSlug: HOST_SLUG };
+  const childMarker = { kind: C.CLIENTDATA_KIND.DELEGATED_CHILD, relId: 'rel-1', delegate, viaAccessId: 'pat' };
+  async function seed (mall) {
+    await seedActiveRelationship(mall, { patToken: 'sess-pat-ret', withCapability: true });
+    const plain = await mall.accesses.create(USER_B, { type: 'app', name: 'app-by-delegate', clientData: { delegation: childMarker } });
+    const consent = await mall.accesses.create(USER_B, {
+      type: 'shared', name: 'consent-by-delegate', clientData: { cmc: { role: 'counterparty', appCode: 'study' }, delegation: childMarker },
+    });
+    return { plain, consent };
+  }
+
+  it('[DRET1] the token, its session, the control access, the capability and a non-consent grant are gone; the anchor is stale; a consent grant stays with its marker', async function () {
+    const mall = makeFakeMall();
+    const { plain, consent } = await seed(mall);
+    const spies = {};
+    const anchor = await store.findAnchorByRelId(mall, USER_B, 'rel-1');
+    const outcome = await detach.retireRelationship({ mall, destroySession: makeDeps(mall, spies).destroySession }, { bUserId: USER_B, anchor });
+    assert.deepEqual(outcome, { retiredChildAccesses: 1, keptConsentGrants: 1 });
+    assert.deepEqual(spies.destroyed, ['sess-pat-ret']);
+    const left = await mall.accesses.get(USER_B);
+    assert.deepEqual(left.map((a) => a.id), [consent.id], 'only the consent grant remains');
+    assert.equal(left[0].clientData.delegation.relId, 'rel-1', 'it keeps its marker, for the owner\'s review');
+    assert.equal(left.some((a) => a.id === plain.id), false);
+    assert.equal((await store.findAnchorByRelId(mall, USER_B, 'rel-1')).content.status, C.STATUS.STALE);
+  });
+
+  it('[DRET2] idempotent: a second run on the retired anchor changes nothing and does not throw', async function () {
+    const mall = makeFakeMall();
+    await seed(mall);
+    const anchor = await store.findAnchorByRelId(mall, USER_B, 'rel-1');
+    await detach.retireRelationship({ mall }, { bUserId: USER_B, anchor });
+    const before = JSON.stringify(await mall.accesses.get(USER_B));
+    const stale = await store.findAnchorByRelId(mall, USER_B, 'rel-1');
+    const again = await detach.retireRelationship({ mall }, { bUserId: USER_B, anchor: stale });
+    assert.deepEqual(again, { retiredChildAccesses: 0, keptConsentGrants: 1 });
+    assert.equal(JSON.stringify(await mall.accesses.get(USER_B)), before);
+    assert.equal((await store.findAnchorByRelId(mall, USER_B, 'rel-1')).content.status, C.STATUS.STALE);
+  });
+
+  it('[DRET3] the owner\'s detach after a retire completes: the consent grant kept or dropped per keepAccessIds, the anchor deleted', async function () {
+    for (const keep of [true, false]) {
+      const mall = makeFakeMall();
+      const { consent } = await seed(mall);
+      await detach.retireRelationship({ mall }, { bUserId: USER_B, anchor: await store.findAnchorByRelId(mall, USER_B, 'rel-1') });
+      const outcome = await detach.detachDelegate(makeDeps(mall), {
+        bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A, ...(keep ? { keepAccessIds: [consent.id] } : {}),
+      });
+      assert.equal(outcome.keptConsentGrants, keep ? 1 : 0);
+      assert.equal(await store.findAnchorByRelId(mall, USER_B, 'rel-1'), null, 'the anchor is deleted: the name can be invited again');
+      const left = await mall.accesses.get(USER_B);
+      assert.deepEqual(left.map((a) => a.id), keep ? [consent.id] : []);
+      if (keep) assert.equal(left[0].clientData.delegation, undefined, 'a kept grant becomes the owner\'s own');
+    }
+  });
+
+  it('[DRET4] the anchor deleted while the check ran (a release or a detach landing): no throw, what is left of the credentials is removed', async function () {
+    const mall = makeFakeMall();
+    const { plain, consent } = await seed(mall);
+    const anchor = await store.findAnchorByRelId(mall, USER_B, 'rel-1');
+    await store.deleteAnchor(mall, USER_B, anchor);
+    const outcome = await detach.retireRelationship({ mall }, { bUserId: USER_B, anchor });
+    assert.deepEqual(outcome, { retiredChildAccesses: 1, keptConsentGrants: 1 });
+    const left = (await mall.accesses.get(USER_B)).map((a) => a.id);
+    assert.deepEqual(left, [consent.id]);
+    assert.equal(left.includes(plain.id), false);
+    assert.equal(await store.findAnchorByRelId(mall, USER_B, 'rel-1'), null, 'not written back');
+  });
+
+  it('[DRET5] a grant minted by a granted access while the first ones are deleted is retired too', async function () {
+    const mall = makeFakeMall();
+    const { plain } = await seed(mall);
+    const del = mall.accesses.delete.bind(mall.accesses);
+    let late = null;
+    mall.accesses.delete = async (userId, params) => {
+      const r = await del(userId, params);
+      if (params.id === plain.id && late == null) {
+        late = await mall.accesses.create(USER_B, { type: 'app', name: 'app-by-app', clientData: { delegation: childMarker } });
+      }
+      return r;
+    };
+    const outcome = await detach.retireRelationship({ mall }, { bUserId: USER_B, anchor: await store.findAnchorByRelId(mall, USER_B, 'rel-1') });
+    assert.ok(late != null, 'premise: a grant minted during the deletions');
+    assert.deepEqual(outcome, { retiredChildAccesses: 2, keptConsentGrants: 1 });
+    assert.equal((await mall.accesses.get(USER_B)).some((a) => a.id === late.id), false);
+  });
+});

@@ -26,6 +26,7 @@
 //   node bin/admin.js audit export --out <file> [--since <when>] [--until <when>]
 //   node bin/admin.js audit prune --before <when> --dry-run | --yes
 //   node bin/admin.js cmc audit-peers [--username <name>] [--offline] [--json] [--max-hosts <n>]
+//   node bin/admin.js delegation audit-delegates [--username <name>] [--apply] [--offline] [--json]
 //   node bin/admin.js managed-storage status <username>
 //   node bin/admin.js managed-storage root create <username>   # the root access (its token printed)
 //   node bin/admin.js managed-storage root delete <username>   # the root and its children; the data stays
@@ -72,7 +73,7 @@ if (args.config != null && !fs.existsSync(path.resolve(process.cwd(), args.confi
 }
 
 // `service.api`, read by these commands as the api-server has it.
-const readsServiceApi = args.command === 'managed-storage' || args.command === 'cmc';
+const readsServiceApi = args.command === 'managed-storage' || args.command === 'cmc' || args.command === 'delegation';
 
 require('@pryv/boiler').init({
   appName: 'admin',
@@ -124,6 +125,7 @@ require('@pryv/boiler').init({
       case 'accesses': status = await accessesRevokeCommand(ctx, args); break;
       case 'audit': status = args.sub === 'export' ? await auditExportCommand(ctx, args) : args.sub === 'prune' ? await auditPruneCommand(ctx, args) : await auditTailCommand(ctx, args); break;
       case 'cmc': status = await auditPeersCommand(ctx, args); break;
+      case 'delegation': status = await auditDelegatesCommand(ctx, args); break;
       case 'managed-storage': status = await managedStorageCommand(ctx, args); break;
       case 'limits': status = await limitsReportCommand(ctx, args); break;
       default: throw new Error('unknown command');
@@ -1026,6 +1028,63 @@ async function auditPeersCommand ({ config }, a) {
   return recorded ? exitCodeOf(summary) : 1;
 }
 
+/**
+ * The active delegation relationships of this core's accounts whose delegate
+ * account no longer holds them (methods/helpers/delegationAudit.ts). Report
+ * only; --apply retires those found gone and records the confirmed ones.
+ * The run is recorded in the platform trail, counts only.
+ */
+async function auditDelegatesCommand ({ config }, a) {
+  const { auditDelegates, rowLine, exitCodeOf, trailResultOf } = require('../components/api-server/src/methods/helpers/delegationAudit.ts');
+  const { createDelegationVerifier } = require('../components/api-server/src/methods/helpers/delegationVerify.ts');
+  const { getUsersLocalIndex, getStorageLayer } = require('storage');
+  let users = await (await getUsersLocalIndex()).getAllByUsername(); // { username: userId }
+  if (a.username != null) {
+    const name = a.username.toLowerCase();
+    if (users[name] == null) {
+      console.error('admin: not an account of this core: ' + a.username + ' (run this on the account\'s core).');
+      return 1;
+    }
+    users = { [name]: users[name] };
+  }
+  if (refusedUnrecorded(config, 'delegation.delegates-audited')) return 1;
+  // The records' credentials open under the core's token protection, as the server sets it.
+  const tp = require('business/src/accesses/tokenProtection.ts').resolveTokenProtection(config);
+  const delegation = require('delegation');
+  delegation.configureRecordSeal({ seal: (context, value) => tp.sealSecret(context, value), open: (context, stored) => tp.openSecret(context, stored) });
+  const mall = await require('../components/api-server/src/methods/helpers/cmcMall.ts').buildMallForCmc();
+  const sessions = (await getStorageLayer()).sessions;
+  const verifier = createDelegationVerifier({
+    mall,
+    platform: await require('platform').getPlatform(),
+    usersRepository: await require('business/src/users/index.ts').getUsersRepository(),
+    thisCoreId: config.get('core:id') ?? null,
+    fetch: require('business/src/outbound/peerFetch.ts').peerFetch,
+    destroySession: (token) => new Promise((resolve, reject) => sessions.destroy(token, (err) => err != null ? reject(err) : resolve())),
+    logger: require('@pryv/boiler').getLogger('admin-cli:delegation')
+  });
+  const { rows, failures, summary } = await auditDelegates({ mall, accounts: users, verifier, apply: a.apply, offline: a.offline });
+  // Retired credentials: the running core's workers drop them from their
+  // cache and stop their webhooks once told, as after `accesses revoke`.
+  const told = summary.retired > 0 ? await runningCoreTold(config) : null;
+  if (a.json) {
+    for (const row of rows) console.log(JSON.stringify(row));
+    console.log(JSON.stringify({ summary, ...(told != null ? { runningCore: told } : {}) }));
+  } else {
+    for (const row of rows.filter((r) => r.verdict !== 'ok')) console.log(rowLine(row));
+    console.log('accounts ' + summary.accounts + ', active relationships ' + summary.relationships + ': delegate holds it ' + summary.ok +
+      ', delegate gone ' + summary.gone + ', undecided ' + summary.unknown + (a.apply ? '; retired ' + summary.retired + ', account ids recorded ' + summary.backfilled : '; nothing changed (--apply to act)'));
+    if (told != null) console.log(told);
+  }
+  for (const f of failures) console.error('admin: the delegation records of ' + f.username + ' could not be read: ' + f.error);
+  const recorded = await recordAct(config, 'delegation.delegates-audited', {
+    target: a.username != null ? Object.values(users)[0] : null,
+    apply: a.apply ? 'true' : null,
+    offline: a.offline ? 'true' : null
+  }, trailResultOf(summary));
+  return recorded ? exitCodeOf(summary) : 1;
+}
+
 // ------------------------------------------------------------ helpers
 
 /** A user id given as is, or the id of a username of this core. */
@@ -1141,6 +1200,7 @@ const ACT_METHOD_IDS = Object.freeze({
   'managed-storage.root.deleted': 'admin.cli.managedStorage.rootDeleted',
   'trail.exported': 'admin.cli.trail.exported',
   'cmc.peers-audited': 'admin.cli.cmc.peersAudited',
+  'delegation.delegates-audited': 'admin.cli.delegation.delegatesAudited',
   'access.revoked': 'admin.cli.access.revoked',
   // The same id as the daily pass's removals (`trigger: 'cli'` in its result).
   'trail.pruned': 'admin.platformTrail.pruned'
@@ -1255,7 +1315,7 @@ async function storeAct (config, act, fields, result) {
 }
 
 function parseArgs (list) {
-  const out = { command: null, sub: null, action: null, target: null, accessId: null, unusedSince: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, until: null, before: null, dryRun: false, yes: false, out: null, limit: null, username: null, account: null, offline: false, json: false, maxHosts: null, config: null, assume: [] };
+  const out = { command: null, sub: null, action: null, target: null, accessId: null, unusedSince: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, until: null, before: null, dryRun: false, yes: false, out: null, limit: null, username: null, account: null, offline: false, json: false, maxHosts: null, config: null, assume: [], apply: false };
   const rest = [];
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
@@ -1282,6 +1342,7 @@ function parseArgs (list) {
     else if (a === '--username') out.username = value();
     else if (a === '--account') out.account = value();
     else if (a === '--offline') out.offline = true;
+    else if (a === '--apply') out.apply = true;
     else if (a === '--json') out.json = true;
     else if (a === '--max-hosts') out.maxHosts = maxHostsOf(value());
     else if (a === '--config') out.config = value();
@@ -1292,8 +1353,10 @@ function parseArgs (list) {
   }
   out.command = rest.shift() ?? null;
   if (out.command !== 'limits' && out.assume.length > 0) throw new Error('--assume is an option of limits report');
-  if (out.command !== 'cmc' && (out.offline || out.maxHosts != null)) throw new Error('--offline and --max-hosts are options of cmc audit-peers');
-  if (out.json && out.command !== 'limits' && out.command !== 'cmc') throw new Error('--json is an option of limits report and cmc audit-peers');
+  if (out.command !== 'cmc' && out.maxHosts != null) throw new Error('--max-hosts is an option of cmc audit-peers');
+  if (out.command !== 'cmc' && out.command !== 'delegation' && out.offline) throw new Error('--offline is an option of cmc audit-peers and delegation audit-delegates');
+  if (out.command !== 'delegation' && out.apply) throw new Error('--apply is an option of delegation audit-delegates');
+  if (out.json && out.command !== 'limits' && out.command !== 'cmc' && out.command !== 'delegation') throw new Error('--json is an option of limits report, cmc audit-peers and delegation audit-delegates');
   if (out.command !== 'accesses' && out.unusedSince != null) throw new Error('--unused-since is an option of accesses revoke');
   switch (out.command) {
     case 'accesses': {
@@ -1345,6 +1408,10 @@ function parseArgs (list) {
       out.sub = rest.shift() ?? null;
       if (out.sub === 'audit-peers' && rest.length === 0) break;
       throw new Error('cmc audit-peers [--username <name>] [--offline] [--json] [--max-hosts <n>]');
+    case 'delegation':
+      out.sub = rest.shift() ?? null;
+      if (out.sub === 'audit-delegates' && rest.length === 0) break;
+      throw new Error('delegation audit-delegates [--username <name>] [--apply] [--offline] [--json]');
     case 'managed-storage':
       out.sub = rest.shift() ?? null;
       if (out.sub === 'status' && rest.length === 1) { out.target = rest[0]; break; }
@@ -1447,6 +1514,18 @@ function printUsage (stream) {
     '                                                whom they relate to: keep it out of shared logs. Exit 0:',
     '                                                nothing found, 3: findings (not-allowed, unverified), 4: no',
     '                                                finding but incomplete (unreachable, not-checked), 1: failed',
+    '  node bin/admin.js delegation audit-delegates [--username <name>] [--apply] [--offline] [--json]',
+    '                                                the active delegation relationships of this core\'s accounts',
+    '                                                whose delegate account no longer holds them (deleted, its',
+    '                                                name taken by another account); its core is asked through',
+    '                                                the relationship\'s own credential (--offline: not asked,',
+    '                                                undecided); --apply: the credentials of a relationship whose',
+    '                                                delegate is gone are retired (the relationship stays, stale,',
+    '                                                for its owner to detach) and a confirmed one is recorded;',
+    '                                                without it nothing changes. Run it on every core once every',
+    '                                                core is upgraded. The output names accounts: keep it out of',
+    '                                                shared logs. Exit 0: none gone, 3: a delegate gone, 4: none',
+    '                                                gone but some undecided, 1: failed',
     '  node bin/admin.js managed-storage status <username>',
     '                                                the account\'s managed store: enabled (root access), counts',
     '  node bin/admin.js managed-storage root create <username>',

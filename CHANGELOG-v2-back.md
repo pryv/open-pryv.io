@@ -29,6 +29,86 @@
   `updateOne(user, { storageUsed: ... })` wrote nothing (the parent stream is not a field), so
   `[STUJ4]` passed without waiting for its pass.
 
+### Delegation: verification of the delegate account, retirement, durable teardown deliveries
+
+- `delegation/src/verify.ts` (pure): `verifyDelegate(deps, anchor)` answers `ok` (with the delegate's
+  account id), `gone` or `unknown` with a reason (`name-free`, `other-account`, `no-relationship`,
+  `credential-refused`, `within-grace`, `route-absent`, `unreachable`, `peer-<status>`,
+  `malformed-answer`); a missing or stale delegate record is not judged within
+  `DELEGATE_VERIFY_GRACE_SECONDS` (600) of activation. `mirrorStatusAnswer` builds the delegate side's
+  answer. It replaces the host's `delegateGone` (name-only across cores).
+- `delegation/src/detach.ts`: `teardownAnchor` split into shared steps (`removeDelegateToken`,
+  `removeControlCredentials`); new `retireRelationship` (anchor `stale` first, then the delegate token and
+  its session, the non-consent `delegated-child` accesses, the control access and the invite capability;
+  idempotent). `handleIssueToken` takes `verifyDelegate` instead of `delegateGone`: `gone` retires and
+  answers 410, `ok` writes `delegateVerifiedAt` (and the delegate's `userId` when the anchor lacks it)
+  with the bookkeeping patch. New anchor field `delegateVerifiedAt`, mirror field
+  `controlledVerifiedAt` (server written, plugin-internal records); constants
+  `RELATIONSHIP_RECHECK_SECONDS`, `RELATIONSHIP_CHECKS_PER_LIST`.
+- `api-server/src/methods/helpers/delegationVerify.ts`: the host's checks (`locate`, `verifyDelegate`,
+  `settleAnchor`, `settleMirror`, `recheckRelationships`); used at issuance, by the two lists (on the
+  background mall, after the answer), and by `helpers/delegationAudit.ts` (`bin/admin.js delegation
+  audit-delegates`, platform trail act `admin.cli.delegation.delegatesAudited`).
+- `methods/delegations.ts`: the three token-addressed teardown deliveries of a deleted account go
+  through `deliverOrQueue` (one tracked attempt, then `cmc.retryQueue.enqueueDeletionNotice` on a
+  retryable failure, reason `delegation-teardown-delivery-failed`; 403 `invalid-access-token` settles
+  it, another 4xx is final). The invite cancel of a deleted controlled account (core-to-core system
+  route) is still sent once. The outbox log lines read "notice of a deleted account" (rows are no longer
+  CMC revocations only). Nothing is queued when `cmc.retryLoop.enabled` is not true.
+- `handleIssueToken`: the delegate's account id decides over its name when both the anchor and the
+  caller carry one; the anchor is read again after the bookkeeping write and an issue on a relationship
+  retired or deleted meanwhile removes its token and answers 410. `getToken` turns the mirror `stale`
+  only on 401 / 403 `invalid-access-token` or 410 `delegation-not-active`. `retireRelationship`
+  tolerates an anchor deleted meanwhile and reads the granted accesses twice.
+- `methods/delegations.ts`: the same-core token issue and accept response check the suspension of the
+  controlled account (`suspensionOf`) before dispatching, as the method chain does across cores.
+- `delegationVerify.ts` `recheckRelationships`: the last look at each relationship is kept per process
+  (bounded map); one looked at within `UNDECIDED_RETRY_SECONDS` (3600) is skipped, the least recently
+  looked at go first.
+- `bin/admin.js delegation audit-delegates --apply`: `runningCoreTold` after a retirement.
+
+### Password reset and notices: auto-deletion notices, transfer claim mails
+
+- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
+  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
+- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
+
+### Account transfer: the sweep, the record, the links
+
+- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
+  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
+  completes the transfer once the claimant controls the account, cancels it on account use before a
+  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
+  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
+  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
+  schedule never loses it; a closed record is kept as the record.
+- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
+  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
+  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
+  link is the same and a database dump holds none. Rotating the source key invalidates the links in
+  flight.
+- The delegation methods register the owner's side of the handshake for the transfer
+  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
+  delegation on the core, transfers are not offered.
+- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
+  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
+  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
+  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
+  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
+- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
+- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
+  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
+- Platform configuration: `account.autoDeletion.transfer.claimWindowDays` is a data policy key
+  (`business/src/platformConfig/schema.ts`, owner only, live), so the schema holds 46 data policy keys;
+  `config/lockdown-profiles/gitops.yml` lists it. Tests `[PCD]` and `[PDX1]` list it.
+- Platform configuration: the six `sendAccountTransfer*` switches (`MAIL_SWITCH_KINDS`) and the six
+  `accountTransfer*Template` keys (`MAIL_TEMPLATE_KEYS`) are store keys, so `platformConfig/schema.ts` holds 90 keys
+  (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
+  `system-platform-config-services.test.js` samples them.
+
+## 2.0.0-rc.106 - 2026-12-11
+
 ### Webhooks: the start pass when the service runs on its own
 
 - `server.ts`: with `webhooks:inProcess` false, the API worker that would run the service
@@ -136,10 +216,13 @@
   publishes on the keyed `notifications` / `scopedNotifications` channels; the TCP pub/sub broker routes
   them to the API workers holding the socket.io connections and webhooks (`[CWSN11]`: a flush in a
   spawned HFS process reaches a socket.io subscription of the test's API server).
-- Left out: account fields written elsewhere than `account.update` and the email swap (the storage
-  accounting fields are covered by their own entry above). Registration seeding and restore
-  (`setAccountField` / `_importAll`): the account has no listener yet, or is imported as a whole,
-  silent like the rest of a restore. The username change, the
+- Left out: account fields written elsewhere than `account.update` and the email swap. The storage
+  accounting fields (`:_system:dbDocuments`, `:_system:attachedFiles`, written by `updateOne` from the
+  attachment paths of `events.ts` and from `storage/src/Size.ts` at every pass of the storage-used job
+  over every account): a volume decision (each pass would cost a lookup, read-backs and publishes per
+  account for values mostly unchanged), and the attachment writes already notify the event itself.
+  Registration seeding and restore (`setAccountField` / `_importAll`): the account has no listener yet,
+  or is imported as a whole, silent like the rest of a restore. The username change, the
   auto-deletion settings, the group settings and the username change count are stored beside the
   account fields but are not account streams: no scope can name them.
 - Tests `[CWSN6]` to `[CWSN11]` (api-server), `[HFSN1]`, `[HFSN2]` (hfs-server).
@@ -225,45 +308,6 @@
   after the row (also when the write fails), then looks at the row again after 500 ms and writes over
   a suspended row a sweep pass wrote back meanwhile. The admin reset busts the cache whatever row it
   read.
-### Password reset and notices: auto-deletion notices, transfer claim mails
-
-- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
-  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
-- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
-
-### Account transfer: the sweep, the record, the links
-
-- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
-  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
-  completes the transfer once the claimant controls the account, cancels it on account use before a
-  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
-  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
-  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
-  schedule never loses it; a closed record is kept as the record.
-- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
-  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
-  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
-  link is the same and a database dump holds none. Rotating the source key invalidates the links in
-  flight.
-- The delegation methods register the owner's side of the handshake for the transfer
-  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
-  delegation on the core, transfers are not offered.
-- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
-  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
-- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
-  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
-  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
-  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
-- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
-- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
-  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
-- Platform configuration: `account.autoDeletion.transfer.claimWindowDays` is a data policy key
-  (`business/src/platformConfig/schema.ts`, owner only, live), so the schema holds 46 data policy keys;
-  `config/lockdown-profiles/gitops.yml` lists it. Tests `[PCD]` and `[PDX1]` list it.
-- Platform configuration: the six `sendAccountTransfer*` switches (`MAIL_SWITCH_KINDS`) and the six
-  `accountTransfer*Template` keys (`MAIL_TEMPLATE_KEYS`) are store keys, so `platformConfig/schema.ts` holds 90 keys
-  (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
-  `system-platform-config-services.test.js` samples them.
 
 ## 2.0.0-rc.105 - 2026-12-11
 

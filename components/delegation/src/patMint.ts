@@ -40,7 +40,9 @@ import { DelegationErrorIds } from './errorIds.ts';
 import * as store from './store.ts';
 import type { MallLike, AccessRow } from './store.ts';
 import type { AnchorContent, MirrorContent } from './model.ts';
+import type { Verdict } from './verify.ts';
 import { delegationError } from './delegationError.ts';
+import { retireRelationship } from './detach.ts';
 
 /**
  * Refresh the delegate token marker of the access. An access deleted
@@ -85,13 +87,16 @@ type IssueTokenDeps = {
    * left that no access carries. Best effort. Absent → nothing ended.
    */
   destroySession?: (sessionId: string) => Promise<void>;
-  logger?: { warn?: (msg: string, ...rest: unknown[]) => void };
+  logger?: { warn: (msg: string, ...rest: unknown[]) => void };
   /**
-   * True when the anchor's delegate account no longer exists: its name is
-   * free, or held by an account other than the recorded one. A lookup failure
-   * must throw, never answer true. Absent → no check.
+   * Whether the account behind the anchor's delegate name still holds the
+   * relationship (see verify.ts): `gone` retires the relationship's
+   * credentials on the controlled account and nothing is issued; `ok` records
+   * the check (and the delegate's account id when the anchor lacks it);
+   * `unknown` changes nothing. A lookup failure must throw, never answer
+   * `gone`. Absent → no check.
    */
-  delegateGone?: (delegate: AnchorContent['delegate']) => Promise<boolean>;
+  verifyDelegate?: (anchor: AnchorContent) => Promise<Verdict>;
 };
 
 type PeerResult = { ok: boolean; status: number; body: unknown };
@@ -103,7 +108,8 @@ type GetTokenDeps = {
    * Call the controlled-side `issueToken` for a relationship. The api-server
    * wires this to a same-core direct dispatch or a cross-core `postToPeer` to
    * the control endpoint; either way it returns `{ token, apiEndpoint }` on
-   * success (peer 401/403 → the mirror is stale).
+   * success (peer 401/403 `invalid-access-token` or 410
+   * `delegation-not-active` → the mirror is stale).
    */
   callControl: (controlApiEndpoint: string, relId: string) => Promise<PeerResult>;
 };
@@ -134,10 +140,10 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
   relId: string;
   /** The delegate username the caller authenticated as (control marker on the
    * cross-core path; A's own identity on the same-core path). Verified against
-   * the anchor when provided. */
+   * the anchor when the account id does not decide. */
   expectDelegateUsername?: string;
-  /** The delegate account id the caller acts for (same-core path). Verified
-   * against the anchor when both are known. */
+  /** The delegate account id the caller acts for (same-core path). When the
+   * anchor records one too, the id decides and the name is not compared. */
   expectDelegateUserId?: string;
 }): Promise<{ token: string; apiEndpoint: string }> {
   const { mall, now } = deps;
@@ -155,27 +161,40 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
 
   // The delegate identity is taken from the forge-protected anchor, never from
   // caller input, so the PAT's appId + marker can never carry a caller-chosen
-  // identity. When the caller names the delegate it authenticated as, verify it.
+  // identity. When the caller names the delegate it authenticated as, verify it:
+  // by the account id when both sides know it (the relationship is bound to the
+  // account, not its name: a delegate that changed its username keeps it),
+  // otherwise by the name.
   const delegate = content.delegate;
-  if (params.expectDelegateUsername != null &&
+  if (delegate?.userId != null && params.expectDelegateUserId != null) {
+    if (delegate.userId !== params.expectDelegateUserId) {
+      throw delegationError(DelegationErrorIds.DELEGATE_MISMATCH,
+        'The delegate identity does not match this delegation relationship', 403);
+    }
+  } else if (params.expectDelegateUsername != null &&
       delegate?.username?.toLowerCase() !== params.expectDelegateUsername.toLowerCase()) {
-    throw delegationError(DelegationErrorIds.DELEGATE_MISMATCH,
-      'The delegate identity does not match this delegation relationship', 403);
-  }
-  if (delegate?.userId != null && params.expectDelegateUserId != null &&
-      delegate.userId !== params.expectDelegateUserId) {
     throw delegationError(DelegationErrorIds.DELEGATE_MISMATCH,
       'The delegate identity does not match this delegation relationship', 403);
   }
 
   // The control credential outlives nothing it was issued for: when the
-  // delegate account is gone (deleted, its name free or taken by another
-  // account) no token is issued and the anchor turns stale, which tells the
-  // owner. The owner's detach then removes what the delegate granted.
-  if (deps.delegateGone != null && await deps.delegateGone(delegate)) {
-    await store.updateAnchorContent(mall, params.bUserId, anchor, { status: C.STATUS.STALE });
+  // account behind the delegate name no longer holds the relationship
+  // (deleted, its name free or taken by another account) no token is issued,
+  // the relationship's credentials on this account are retired and the
+  // anchor turns stale, which tells the owner. The owner's detach then
+  // reviews the consent grants the delegate gave.
+  const verdict = deps.verifyDelegate != null ? await deps.verifyDelegate(content) : null;
+  if (verdict?.verdict === 'gone') {
+    await retireRelationship({ mall, destroySession: deps.destroySession, logger: deps.logger }, { bUserId: params.bUserId, anchor });
     throw delegationError(DelegationErrorIds.NOT_ACTIVE,
       'The delegate account of this delegation relationship no longer exists', 410);
+  }
+  // A confirmed delegate: the check is recorded, and the account id when the
+  // anchor was written without it (with the bookkeeping below).
+  const verifiedPatch: Partial<AnchorContent> = {};
+  if (verdict?.verdict === 'ok') {
+    verifiedPatch.delegateVerifiedAt = now();
+    if (delegate.userId == null && verdict.userId != null) verifiedPatch.delegate = { ...delegate, userId: verdict.userId };
   }
 
   const appId = delegateAppId(delegate);
@@ -247,16 +266,28 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
   // Anchor bookkeeping: last issuance time + the PAT access id (recorded only:
   // the detach finds the PAT, and its backing session, by its marker).
   // The relationship may have ended while this issue ran (a cancel or detach
-  // deleted the anchor after the read above and swept before the mint): the
-  // token is then removed here, never answered, so no delegate token outlives
-  // its anchor.
+  // deleted the anchor after the read above and swept before the mint; a
+  // check elsewhere found the delegate gone and retired it, the anchor now
+  // `stale`): the token is then removed here, never answered, so no delegate
+  // token outlives its relationship. The write merges onto the anchor as
+  // stored, so it never turns a retired one active again; the anchor is read
+  // once more after it.
+  let ended = false;
   try {
     await store.updateAnchorContent(mall, params.bUserId, anchor, {
       lastTokenIssuedAt: now(),
       patAccessId: pat.id,
+      ...verifiedPatch,
     });
   } catch (err) {
     if (await store.findAnchorByRelId(mall, params.bUserId, params.relId) != null) throw err;
+    ended = true;
+  }
+  if (!ended) {
+    const current = await store.findAnchorByRelId(mall, params.bUserId, params.relId);
+    ended = current == null || (current.content as AnchorContent).status !== C.STATUS.ACTIVE;
+  }
+  if (ended) {
     if (deps.destroySession != null) {
       try { await deps.destroySession(pat.token); } catch (_e) { /* the access delete below is the authoritative kill */ }
     }
@@ -272,10 +303,11 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
 
 /**
  * getToken: A-side wrapper. Loads the mirror's control endpoint server-side and
- * issues the PAT on B. On a peer 401/403 (the control access no longer
- * authorizes: the relationship was torn down on B), or a 410
+ * issues the PAT on B. On a peer 401/403 `invalid-access-token` (the control
+ * access no longer exists: the relationship was torn down on B), or a 410
  * `delegation-not-active` (B holds no active record of it), the mirror is
- * flipped to `stale` and `delegation-not-active` is surfaced.
+ * flipped to `stale` and `delegation-not-active` is surfaced. Any other
+ * refusal answers `delegation-delivery-failed` (503) and changes nothing.
  */
 async function getToken (deps: GetTokenDeps, params: {
   aUserId: string;
@@ -308,10 +340,16 @@ async function getToken (deps: GetTokenDeps, params: {
 
   if (!peer.ok) {
     const peerBody = peer.body as { id?: unknown; error?: { id?: unknown } } | null | undefined;
-    const endedOnPeer = peer.status === 410 && (peerBody?.id ?? peerBody?.error?.id) === DelegationErrorIds.NOT_ACTIVE;
-    if (peer.status === 401 || peer.status === 403 || endedOnPeer) {
+    const peerErrorId = peerBody?.error?.id ?? peerBody?.id;
+    const credentialGone = (peer.status === 401 || peer.status === 403) && peerErrorId === 'invalid-access-token';
+    const endedOnPeer = peer.status === 410 && peerErrorId === DelegationErrorIds.NOT_ACTIVE;
+    if (credentialGone || endedOnPeer) {
       // The control credential is gone on B, or B answers the relationship
       // ended (its record gone, or its delegate account found gone): mark stale.
+      // Only these two answers: a stale mirror reads, on B's side, as "the
+      // delegate no longer holds it" and retires the relationship there, so
+      // any other refusal (a suspended account, an identity mismatch, a
+      // forbidden call) leaves the mirror as it is.
       await store.updateMirrorContent(mall, params.aUserId, mirror, { status: C.STATUS.STALE });
       throw delegationError(DelegationErrorIds.NOT_ACTIVE,
         'This delegation relationship is no longer active on the controlled account', 410,
