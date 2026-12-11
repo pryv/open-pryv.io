@@ -124,6 +124,21 @@ describe('[SINF] Service', () => {
       });
     });
 
+    it('[SN15] advertises features.accessRequestPollChallenge { methods, required } from access.requirePollChallenge; an explicit value wins', async () => {
+      const get = async () => {
+        const res = await coreRequest.get('/' + username + '/service/info');
+        validation.check(res, { status: 200, schema: methodsSchema.get.result });
+        return res.body.features.accessRequestPollChallenge;
+      };
+      assert.deepStrictEqual(await get(), { methods: ['S256'], required: false });
+      await withInjectedConfig({ access: { requirePollChallenge: true } }, async () => {
+        assert.deepStrictEqual(await get(), { methods: ['S256'], required: true });
+      });
+      await withInjectedConfig({ service: { features: { accessRequestPollChallenge: { methods: [], required: false } } } }, async () => {
+        assert.deepStrictEqual(await get(), { methods: [], required: false });
+      });
+    });
+
     it('[SN12] serves service.account (the account app root) when configured, and the result schema accepts it', async () => {
       // The passthrough itself predates `account` (guard); the schema check
       // fails without `account` in the result schema.

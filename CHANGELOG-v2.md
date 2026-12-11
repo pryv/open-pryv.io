@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+### Access requests: optional poll proof
+
+- An app may send `pollChallenge` with `POST /reg/access`: the base64url (no padding) SHA-256 of a
+  verifier it keeps (43 to 128 characters of `A-Z a-z 0-9 - . _ ~`, the RFC 7636 S256 shape;
+  `pollChallengeMethod` is optional and only `S256`). The granted credential (`token`, the
+  token-bearing `apiEndpoint`, or the hand-off key) is then delivered only to a poll that shows the
+  verifier in the `Pryv-Poll-Verifier` request header: the poll key alone, which travels in the auth
+  page URL and the app's return URL, no longer fetches it. A malformed challenge or method answers 400
+  `invalid-parameters` with `data.param`. The 201 echoes `pollChallengeMethod: 'S256'` when the
+  challenge was stored (an older core drops the field and echoes nothing: send the header only after
+  that echo).
+- On such a request, `GET /reg/access/:key`: an ACCEPTED request polled without the header answers
+  `200 { status: 'ACCEPTED', pollChallengeMethod: 'S256' }` and nothing else, and does not start the
+  retention window (`access.terminalRetentionMs`); with the right verifier, the full ACCEPTED body as
+  before, and the window starts. A header that does not match (wrong or malformed) answers 401
+  `invalid-poll-verifier` in every state and leaves the request unchanged. Pending (`NEED_SIGNIN`,
+  `?authPage=1` included) and REFUSED / ERROR polls are unchanged and need no verifier.
+- On such a request, `POST /reg/access/:key` (the deciding post, and a replay of the same decision)
+  answers `{ status }`, plus `reasonId` and `message` for REFUSED / ERROR: never `token`,
+  `apiEndpoint`, `handoff` or `username`. The 409 on a different decision is unchanged. The challenge
+  cannot be removed or changed by the deciding post.
+- Requests without a challenge are unchanged; the header is ignored on them. Not covered by the proof:
+  a token the app chooses (`token`) and `externalId.blindedValue` stay in the pending poll body, which
+  the auth page reads with the key; prefer a generated token.
+- New per-core setting `access.requirePollChallenge` (default `false`): when `true`, a request without
+  `pollChallenge` is refused with 400 `poll-challenge-required` (`data.param: 'pollChallenge'`). Turn
+  it on once every app of the platform sends one, with the same value on every core: the lib-js sign-in
+  button and `AuthController` send one by default (Web Crypto, so https pages), `Service.startAccessRequest`
+  only when asked, and an app posting `/reg/access` itself must add it.
+- `/service/info` advertises `features.accessRequestPollChallenge: { methods: ['S256'], required }`
+  (`required` follows `access.requirePollChallenge`; an explicit `service.features` value wins).
+- Tests `[RAPV1]` to `[RAPV13]`, `[RAL6]`, `[XS12D]`, `[SN15]`.
+
 ### Hostings hierarchy in the platform store; a core opened or closed to new accounts from the administration API
 
 - New platform configuration key `hostings` (`PUT /system/admin/platform-config/hostings`, body
