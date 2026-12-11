@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Test: `[ALRC2]` waits for the batch envelope's audit record
+
+- `api-server/test/audit-lost-rows.test.js` `[ALRC2]` read the envelope's audit row 100 ms after the
+  inner records were counted, but the envelope is written after the answer is sent (`Result.onEnd`),
+  so a slow write read 0 rows (seen once on CI). The test now polls for the row (up to 5 s), writes the
+  envelope 400 ms late on purpose (`failWrites({ keptAfterMs })`) so the wait is always exercised, and
+  checks the envelope is not counted once it is there. No change outside the test.
+
 ### Storage figures: written when they change, scoped notification
 
 - `business/src/users/repository.ts`: `setStorageUsed(userId, { dbDocuments?, attachedFiles? })`
