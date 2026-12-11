@@ -35,10 +35,43 @@
   consent revocations of a deleted account.
 - New operator command `node bin/admin.js delegation audit-delegates [--username <name>] [--apply]
   [--offline] [--json]`: the active relationships of this core's accounts with the verdict on each
-  delegate; `--apply` retires those found gone and records the confirmed ones. Operator action after
-  the upgrade: once every core runs this release, run the report on each core, then `--apply`.
-- No BREAKING change for clients. Tests `[DVER]`, `[DRET]`, `[DVI01]` to `[DVI03]`, `[DVF]`, `[DVL]`,
-  `[DV2C]`, `[DRO]`, `[DAUD]`, `[CRN]`.
+  delegate; `--apply` retires those found gone and records the confirmed ones, then tells the running
+  core (as `accesses revoke` does) so its workers stop accepting the retired tokens at once. Operator
+  action after the upgrade: once every core runs this release, run the report on each core, then
+  `--apply`.
+- Behaviour change: the control credential of a relationship whose delegate was found gone is deleted,
+  so a `controlled-side/*` call with it answers 403 `invalid-access-token`, where the credential of a
+  `stale` relationship answered 410 `delegation-not-active`.
+- Behaviour change: a relationship that the delegate's own record shows `stale`, or no longer holds
+  (outside the first 10 minutes after its activation), is ended on the controlled account too: it reads
+  as "the delegate no longer holds it". So the delegate's record turns `stale` only on an answer that
+  the relationship ended on the controlled account's core: its control credential refused
+  (401 / 403 `invalid-access-token`) or `410 delegation-not-active`. Any other refusal of a token
+  request (the controlled account suspended, an identity mismatch, a forbidden call) answers
+  `503 delegation-delivery-failed` and changes nothing; before, any 401 or 403 marked the record stale.
+- Fixed: a delegate that changed its username got `410 delegation-not-active` on its token requests
+  for the accounts it controls on the same core, and its record of the relationship turned `stale`.
+  The relationship is now matched by the delegate's account id when it is recorded: the token is issued
+  under the new and the former name.
+- Fixed: on the same core, a delegate's token request for a controlled account suspended before its
+  erasure (`account.autoDeletion.suspension.graceDays`) was answered with a token, the lock of the
+  suspended account not applying to that path; it is refused as across cores (the delegate gets
+  `503 delegation-delivery-failed`, the relationship stays active). Same for the accept of an invite
+  of a suspended account.
+- A token issue that runs while a check elsewhere retires the relationship answers 410 and keeps no
+  token; a check on a relationship detached or released meanwhile answers 410, not 500. The lists'
+  checks retry an undecided relationship (its delegate's core unreachable or not upgraded) at most once
+  an hour, so they do not hold back the others.
+- The retry of the teardown deliveries needs the retry loop (`cmc.retryLoop.enabled`, on by default):
+  with it off, a delivery that does not get through is logged and not queued.
+- Known limit: a delegate's core that refuses every notify credential (its token protection key lost,
+  or restored from a backup older than its relationships) has every other core retire the
+  relationships whose delegate lives there, at the next token issue or list check: the refusal reads
+  as "the delegate no longer holds it" and is acted on at once. After such a restore, and before the
+  other cores' accounts reach it again, run `bin/admin.js delegation audit-delegates` (report only) on
+  the other cores.
+- No BREAKING change for clients. Tests `[DVER]`, `[DRET]`, `[DVI01]` to `[DVI03]`, `[DPGN4]`,
+  `[DGTS2]`, `[DCRC6]`, `[DCRC7]`, `[DVF]`, `[DVL]`, `[DV2C]`, `[DRO]`, `[DAUD]`, `[CRN]`.
 
 ### Access requests: a request created at `access.maxRequestBytes` can be accepted
 

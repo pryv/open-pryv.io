@@ -27,7 +27,18 @@
   retryable failure, reason `delegation-teardown-delivery-failed`; 403 `invalid-access-token` settles
   it, another 4xx is final). The invite cancel of a deleted controlled account (core-to-core system
   route) is still sent once. The outbox log lines read "notice of a deleted account" (rows are no longer
-  CMC revocations only).
+  CMC revocations only). Nothing is queued when `cmc.retryLoop.enabled` is not true.
+- `handleIssueToken`: the delegate's account id decides over its name when both the anchor and the
+  caller carry one; the anchor is read again after the bookkeeping write and an issue on a relationship
+  retired or deleted meanwhile removes its token and answers 410. `getToken` turns the mirror `stale`
+  only on 401 / 403 `invalid-access-token` or 410 `delegation-not-active`. `retireRelationship`
+  tolerates an anchor deleted meanwhile and reads the granted accesses twice.
+- `methods/delegations.ts`: the same-core token issue and accept response check the suspension of the
+  controlled account (`suspensionOf`) before dispatching, as the method chain does across cores.
+- `delegationVerify.ts` `recheckRelationships`: the last look at each relationship is kept per process
+  (bounded map); one looked at within `UNDECIDED_RETRY_SECONDS` (3600) is skipped, the least recently
+  looked at go first.
+- `bin/admin.js delegation audit-delegates --apply`: `runningCoreTold` after a retirement.
 
 ### Webhooks: `runsSize` from the configuration on load
 
