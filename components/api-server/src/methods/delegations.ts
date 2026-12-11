@@ -51,9 +51,9 @@ const { accessBaseId } = require('business/src/accesses/refs.ts');
 const { buildSystemInviteDeps, delegationLimits, describeDelegationLimits } = require('./helpers/delegationInvites.ts');
 const { registrationClosedBySetup, REGISTRATION_CLOSED_BY_SETUP } = require('business/src/admin/registrationGate.ts');
 const { setDeletionTeardownStep, trackTeardownDelivery, setDeletionGuard } = require('business/src/auth/deletionTeardown.ts');
+const { suspensionOf } = require('business/src/autoDeletion/suspensionGate.ts') as typeof import('business/src/autoDeletion/suspensionGate.ts');
 const { setTransferDelegation, TRANSFER_INVITE_PURPOSE } = require('./helpers/transferDelegation.ts');
 const { createDelegationVerifier, isNoRecordsError } = require('./helpers/delegationVerify.ts');
-const { suspensionOf } = require('business/src/autoDeletion/suspensionGate.ts') as typeof import('business/src/autoDeletion/suspensionGate.ts');
 // An account-transfer invite is accepted only while its transfer is claimed.
 const acceptCheck = async (input: { bUserId: string; relId: string; delegateUsername: string; purpose?: string; activated?: boolean }): Promise<string | null> =>
   await require('./helpers/autoDeletion.ts').transferInviteRefusal(input);

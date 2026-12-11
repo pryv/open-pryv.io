@@ -213,6 +213,12 @@ class Server {
     // bin/master.js only the API worker it designates runs it.
     if (config.get('webhooks:inProcess') !== false && process.env.PRYV_WEBHOOKS_WORKER !== '0') {
       await this.startWebhooksService();
+    } else if (process.env.PRYV_WEBHOOKS_WORKER !== '0') {
+      // The webhooks service runs on its own: the worker that would run it
+      // resolves the stored scopes; the service reloads each changed webhook.
+      const storageLayer = await require('storage').getStorageLayer();
+      const WebhooksRepository = require('business/src/webhooks/repository.ts').default;
+      await this.reprepareStoredWebhookScopes(new WebhooksRepository(storageLayer.webhooks, storageLayer.events, storageLayer.accesses), storageLayer);
     }
     // Account auto-deletion sweep: one per core, in the worker that runs the
     // core's background loops.
@@ -372,14 +378,19 @@ class Server {
     app.webhooksService = webhooksService;
     // Before loading them: a webhook runs on the resolved form of its scopes
     // stored by the version that prepared them.
+    await this.reprepareStoredWebhookScopes(webhooksService.repository, storageLayer);
+    await webhooksService.start();
+    this.logger.info('Webhooks service started in-process');
+  }
+
+  /** Resolve the scopes of every stored webhook again; a failure never blocks the start. */
+  async reprepareStoredWebhookScopes (repository: unknown, storageLayer: unknown) {
     try {
       const { reprepareStoredWebhookScopes } = require('./methods/helpers/webhookScopes.ts');
-      await reprepareStoredWebhookScopes(webhooksService.repository, storageLayer, getLogger('webhooks_service'));
+      await reprepareStoredWebhookScopes(repository, storageLayer, getLogger('webhooks_service'));
     } catch (err: unknown) {
       this.logger.error('webhook scopes not resolved anew at start: ' + (err instanceof Error ? err.message : String(err)));
     }
-    await webhooksService.start();
-    this.logger.info('Webhooks service started in-process');
   }
 
   async getUserCount () {

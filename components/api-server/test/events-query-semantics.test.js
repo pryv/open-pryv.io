@@ -95,7 +95,7 @@ describe('[QSEM] events.get query semantics', function () {
 
   describe('[QANY] an `any` part that resolves to no stream', function () {
     // An app reading `qany-u` and `qany-t` only; `qany-s` holds events it must never read.
-    let appU, secretId, bothId, uOnlyId;
+    let appU, secretId, bothId;
     const notCase = [{ any: ['qany-u'], all: ['qany-s'], not: ['qany-u'] }];
     const trashedCase = [{ any: ['qany-t'], all: ['qany-s'] }];
 
@@ -106,10 +106,8 @@ describe('[QSEM] events.get query semantics', function () {
       const now = timestamp.now();
       secretId = cuid();
       bothId = cuid();
-      uOnlyId = cuid();
       await user.event({ id: secretId, streamIds: ['qany-s'], type: 'note/txt', content: 'secret', time: now - 8 });
       await user.event({ id: bothId, streamIds: ['qany-u', 'qany-s'], type: 'note/txt', content: 'both', time: now - 7 });
-      await user.event({ id: uOnlyId, streamIds: ['qany-u'], type: 'note/txt', content: 'u', time: now - 6 });
       const trash = await coreRequest.delete('/' + username + '/streams/qany-t').set('Authorization', token);
       assert.strictEqual(trash.status, 200, JSON.stringify(trash.body));
     });
@@ -133,17 +131,19 @@ describe('[QSEM] events.get query semantics', function () {
       }
     });
 
-    it('[QANY3] a notification scope with such a query matches no event', async function () {
+    it('[QANY3] a notification scope with such a query matches no event and is covered by no bulk signal', async function () {
       const { MethodContext } = require('business');
       const storageLayer = await require('storage').getStorageLayer();
       const { prepareScopeQuery } = require('../src/methods/helpers/scopeQueryUtils.ts');
       const { eventMatchesQuery } = require('utils/src/eventMatchQuery.ts');
+      const { coversStream } = require('business/src/notifications/NotificationEngine.ts');
       const context = new MethodContext({ name: 'test', ip: '127.0.0.1' }, username, appU, null, {}, {}, null);
       await context.init();
       await context.retrieveExpandedAccess(storageLayer);
       for (const [label, streams] of [['not', notCase], ['trashed', trashedCase]]) {
         const prepared = await prepareScopeQuery(context, { streams });
         assert.strictEqual(eventMatchesQuery({ streamIds: ['qany-s'], type: 'note/txt' }, prepared), false, label + ' per event');
+        assert.strictEqual(coversStream(['qany-s'], prepared), false, label + ' bulk');
       }
     });
 
@@ -156,12 +156,30 @@ describe('[QSEM] events.get query semantics', function () {
       assert.deepStrictEqual(state.body.events, [], 'the trashed stream holds no event of qany-s');
     });
 
-    it('[QANY5] in a query of several groups, a group whose `any` resolves to nothing is dropped, the others keep their meaning', async function () {
-      const res = await get(streamsQuery([{ any: ['qany-u'] }, ...trashedCase]), appU);
-      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
-      const got = res.body.events.map((e) => e.id);
-      assert.ok(!got.includes(secretId), 'no event of qany-s alone: ' + JSON.stringify(got));
-      assert.deepStrictEqual(got.slice().sort(), [uOnlyId, bothId].sort());
+    it('[QANY5] in a list of queries, one whose `any` resolves to nothing is dropped and the others keep their own `any`', async function () {
+      for (const group of [notCase[0], trashedCase[0]]) {
+        const streams = [{ any: ['qany-u'] }, group];
+        const res = await get(streamsQuery(streams), appU);
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        const got = res.body.events.map((e) => e.id);
+        assert.deepStrictEqual(got, [bothId], JSON.stringify(group));
+        assert.ok(!got.includes(secretId), 'never the event of qany-s alone');
+      }
+      const { MethodContext } = require('business');
+      const storageLayer = await require('storage').getStorageLayer();
+      const { prepareScopeQuery } = require('../src/methods/helpers/scopeQueryUtils.ts');
+      const { eventMatchesQuery } = require('utils/src/eventMatchQuery.ts');
+      const { coversStream } = require('business/src/notifications/NotificationEngine.ts');
+      const context = new MethodContext({ name: 'test', ip: '127.0.0.1' }, username, appU, null, {}, {}, null);
+      await context.init();
+      await context.retrieveExpandedAccess(storageLayer);
+      for (const group of [notCase[0], trashedCase[0]]) {
+        const prepared = await prepareScopeQuery(context, { streams: [{ any: ['qany-u'] }, group] });
+        assert.strictEqual(eventMatchesQuery({ streamIds: ['qany-s'], type: 'note/txt' }, prepared), false, 'per event');
+        assert.strictEqual(eventMatchesQuery({ streamIds: ['qany-u'], type: 'note/txt' }, prepared), true, 'the other group still matches');
+        assert.strictEqual(coversStream(['qany-s'], prepared), false, 'bulk');
+        assert.strictEqual(coversStream(['qany-u'], prepared), true, 'bulk, the other group');
+      }
     });
   });
 

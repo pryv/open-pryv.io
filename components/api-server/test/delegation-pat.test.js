@@ -715,4 +715,62 @@ describe('[DPAT] delegate PAT (in-process integration)', function () {
       assert.deepStrictEqual(found, expected);
     });
   });
+
+  describe('[DPSG] a suspended controlled account on the same core', function () {
+    it('[DPSG1] the delegate gets no token while the account is suspended, the relationship stays active, and gets one once the lock is lifted', async function () {
+      const cache = require('cache').default;
+      const { withInjectedConfig } = require('test-helpers');
+      const { createAutoDeletionState } = require('business/src/autoDeletion/state.ts');
+      const state = createAutoDeletionState(require('storages').userAccountStorage);
+      const owner = await makeActor('dpsg-b-' + cuid().slice(-8));
+      const usersRepository = await require('business/src/users/index.ts').getUsersRepository();
+      const delegate = await makeActor('dpsg-a-' + cuid().slice(-8));
+      const reqRes = await coreRequest.post(owner.delegationsPath + '/attach-request')
+        .set('Authorization', owner.token).send({ delegateUsername: delegate.username });
+      assert.strictEqual(reqRes.status, 201, JSON.stringify(reqRes.body));
+      const accRes = await coreRequest.post(delegate.delegationsPath + '/controlled/' + owner.username + '/accept')
+        .set('Authorization', delegate.token).send({});
+      assert.strictEqual(accRes.status, 200, JSON.stringify(accRes.body));
+
+      const DAY = 24 * 3600;
+      const t0 = Math.floor(Date.now() / 1000);
+      const userId = await usersRepository.getUserIdForUsername(owner.username);
+      assert.ok(userId);
+      await state.setSetting(userId, { mode: 'inactivity', inactivityDays: 100, action: 'delete', updatedAt: t0 }, 'test');
+      await state.saveBookkeeping(userId, null, {
+        appliedPolicy: { source: 'user', mode: 'inactivity', inactivityDays: 100 },
+        policyAppliedAt: t0 - 200 * DAY,
+        lastActivity: { personal: null, app: null, delegate: null, max: null, by: null },
+        deadline: t0 - DAY,
+        deleteAt: t0 - DAY,
+        deadlineReason: 'inactivity',
+        firstNoticeAt: t0 - 60 * DAY,
+        reminders: { deadlineDay: Math.floor((t0 - DAY) / DAY), sent: [] },
+        suspended: { at: t0 - DAY, eraseAt: t0 + 29 * DAY, notifiedAt: t0 - DAY }
+      });
+      cache.unsetUserData(userId);
+      const tokenPath = delegate.delegationsPath + '/controlled/' + owner.username + '/token';
+      await withInjectedConfig({ account: { autoDeletion: { suspension: { graceDays: 30 } } } }, async () => {
+        const premise = await coreRequest.get(owner.eventsPath).set('Authorization', owner.token);
+        assert.strictEqual(premise.body.error?.id, 'account-suspended', 'premise: the account is suspended');
+        // Mutation check (must make DPSG1 fail): drop the suspendedAccountRefusal
+        // call in callControl (api-server/src/methods/delegations.ts).
+        const res = await coreRequest.post(tokenPath).set('Authorization', delegate.token).send({});
+        assert.strictEqual(res.status, 503, JSON.stringify(res.body));
+        assert.strictEqual(res.body.token, undefined);
+        assert.strictEqual(res.body.error?.id, 'delegation-delivery-failed');
+        // Mutation check (must make DPSG1 fail): drop `!suspendedOnPeer` in
+        // getToken (delegation/src/patMint.ts): the mirror would turn stale.
+        const list = await coreRequest.get(delegate.delegationsPath + '/controlled').set('Authorization', delegate.token);
+        const row = (list.body.controlled || []).find((c) => c.controlled?.username === owner.username);
+        assert.ok(row != null, JSON.stringify(list.body));
+        assert.strictEqual(row.status, 'active', 'the relationship is not ended by a suspension: ' + JSON.stringify(row));
+      });
+      // The lock lifted (grace off): the same request is issued.
+      cache.unsetUserData(userId);
+      const ok = await coreRequest.post(tokenPath).set('Authorization', delegate.token).send({});
+      assert.strictEqual(ok.status, 200, JSON.stringify(ok.body));
+      assert.ok(ok.body.token);
+    });
+  });
 });

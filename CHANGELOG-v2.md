@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Operator notices for this release
+
+- **A webhooks service run on its own (`webhooks.inProcess: false`) now gets the stored webhook scopes
+  resolved again at start too**: the API worker that would have run the service (one per core under
+  `bin/master.js`) runs the pass at its start and logs it as 2.0.0-rc.105 does for the in-process
+  service; the service reloads each webhook the pass changed. In 2.0.0-rc.105 only the in-process
+  service ran it, so on a core running the service on its own, webhooks stored before 2.0.0-rc.105
+  kept the resolved form of their scopes stored by the earlier version (see the 2.0.0-rc.105 Security
+  section): their start log line appears at the first start of this release.
+- **What the 2.0.0-rc.105 audit check covers:** `content.scopedStreamCount`, `content.recordCount` and
+  `content.scopedStreamIds` are written on `events.get` audit records since 2.0.0-rc.13; earlier records
+  carry none of them, so the strict criterion of the 2.0.0-rc.105 Security section does not see them.
+  `content.query.streams` is present only when the call passed `streams`, so the wider criterion covers
+  only those calls. A record outside both cannot be classified from the audit record alone.
+
 ### Delegation: a relationship is bound to the delegate account, not its name
 
 - Behaviour change: a delegation relationship whose delegate account no longer holds it (the account
@@ -53,11 +68,6 @@
   for the accounts it controls on the same core, and its record of the relationship turned `stale`.
   The relationship is now matched by the delegate's account id when it is recorded: the token is issued
   under the new and the former name.
-- Fixed: on the same core, a delegate's token request for a controlled account suspended before its
-  erasure (`account.autoDeletion.suspension.graceDays`) was answered with a token, the lock of the
-  suspended account not applying to that path; it is refused as across cores (the delegate gets
-  `503 delegation-delivery-failed`, the relationship stays active). Same for the accept of an invite
-  of a suspended account.
 - A token issue that runs while a check elsewhere retires the relationship answers 410 and keeps no
   token; a check on a relationship detached or released meanwhile answers 410, not 500. The lists'
   checks retry an undecided relationship (its delegate's core unreachable or not upgraded) at most once
@@ -72,6 +82,33 @@
   the other cores.
 - No BREAKING change for clients. Tests `[DVER]`, `[DRET]`, `[DVI01]` to `[DVI03]`, `[DPGN4]`,
   `[DGTS2]`, `[DCRC6]`, `[DCRC7]`, `[DVF]`, `[DVL]`, `[DV2C]`, `[DRO]`, `[DAUD]`, `[CRN]`.
+### Scoped notifications: stream deletions and updates that take an event out of a scope
+
+- `streams.delete` (the final deletion of a trashed stream) now tells the account's scoped listeners
+  (socket.io `subscribe` + `notificationsChanged`, webhooks with `scopes`) of the events it changes,
+  as an events write does: those it moves to the parent stream (`mergeEventsWithParent=true`), those
+  it detaches from the deleted streams (kept on their other streams) and those it deletes. Until now
+  only the coarse `eventsChanged` was sent, so a scope covering the parent or the deleted stream was
+  never told.
+  - A scope on the parent is told of each moved event; a scope on another stream an event keeps is
+    told of it; a scope that can still see the deleted stream (`state: 'all'` or `'trashed'`) is told
+    of each deleted event and, once, that events left it alive (moved or detached).
+  - Above 100 events in one call, the remaining ones are announced by ONE notification to every scope
+    covering the affected streams (the deleted ones, and the streams the remaining events hold),
+    whatever the scope's `types`, `content` or `clientData` conditions. It carries no event, as every
+    notification: a key means "re-read this scope" (`events.get` with `modifiedSince` and
+    `includeDeletions`), never one key per event. A scope is covered when the notification names one of
+    the streams of its `any` part (those its access may read) AND one of each of its `all` entries and
+    forced streams: a scope bound to an access that reads none of these streams is not told, whatever
+    its `all` part names.
+- `events.update`: a scope the updated event leaves (other streams, type, content or clientData) is now
+  told of the update, as well as a scope it enters or still matches. Until now only the scopes
+  matching the event after the update were told.
+- `streams.delete` without merge now lowers the account's `storageUsed.attachedFiles` by the files of
+  the events it deletes, as `events.delete` does (the figure is recomputed by the storage-size job
+  anyway; `events.delete` and `events.deleteAttachment` no longer take a stale figure below 0), and a
+  deleted HF series event now has its series points dropped (a moved or detached one
+  has its cached HF metadata refreshed), as through `events.delete` / `events.update`.
 
 ### Access requests: a request created at `access.maxRequestBytes` can be accepted
 
@@ -177,6 +214,14 @@
 - Fix: a webhook loaded from storage (by the webhooks service at boot and on each reload) kept the
   last 50 runs whatever `webhooks.runsSize` said (20 by default). It now keeps the configured number,
   and a webhook holding more runs (kept before this fix) is cut to it at its next run.
+
+### Portal: platform portal 0.11.0
+
+- The default portal entry serves the published platform portal 0.11.0
+  (https://pryv.github.io/app-web-platform-portal/0.11.0/): the Cores page edits the hostings hierarchy this release
+  adds to the platform store (regions, zones, hostings; a hostings value still in use is refused with the names that
+  use it) and opens or closes a core to new accounts (`cores:availability` with a recent second factor); its key help
+  covers the access request keys of this release. Contract 1, unchanged.
 
 ### Hostings hierarchy in the platform store; a core opened or closed to new accounts from the administration API
 
@@ -316,7 +361,9 @@
   `consent/revoke-cmc` or `consent/back-channel-cmc` into `:_cmc:inbox`; any other event refused), the
   deletion by such an access of the access it holds (`accesses.delete`), and the delegation calls that end a relationship
   or an invite (`controlled-side/release`, `undo-creation`, `detach-notify`, `refuse-response`,
-  `accept-complete`). `controlled-side/token`, `status` and `accept-response` stay refused. So a
+  `accept-complete`). `controlled-side/token`, `status` and `accept-response` stay refused, also
+  when the delegate's account is on the same core as the suspended one (the delegate's token
+  request then answers `503 delegation-delivery-failed` and the relationship stays active). So a
   counterparty's revocation, a member leaving a group or another account's deletion still tears its
   relationships with a suspended account down. Webhooks are not gated (they carry change notices of
   an account that does not change while locked).
