@@ -387,6 +387,28 @@ but incomplete (`unreachable`, `not-checked`); 1: failed. A platform that change
 names accounts and whom they relate to, keep it out of shared logs. Each run is recorded in the platform trail
 (`admin.cli.cmc.peersAudited`: counts, and the account id with `--username`).
 
+## Delegation relationships: `bin/admin.js delegation audit-delegates`
+
+`node bin/admin.js delegation audit-delegates [--username <name>] [--apply] [--offline] [--json]` lists the active
+delegation relationships of this core's accounts (as controlled accounts) whose delegate account no longer holds them:
+deleted, or its name registered again by another account. The delegate's side is asked through the relationship's own
+notify credential (`delegate-side/status`), which only the account the relationship was opened with holds; on this
+core it is read directly. Each relationship gets a verdict: `ok` (the delegate holds it), `gone`, or `unknown` (its
+core is unreachable, runs an older release, or `--offline`). Without `--apply` nothing changes. With `--apply`, a
+`gone` relationship has its credentials on the controlled account retired (the delegate token and its session, the
+control access, what the delegate granted except consent grants) and stays listed `stale` for its owner, who reviews
+the consent grants at detach; an `ok` one gets the delegate's account id recorded when it lacked it; an `unknown` one
+is not touched. Run the report on each core once every core is upgraded, read it, then run it with `--apply`. Exit 0:
+no delegate gone; 3: a delegate gone; 4: none gone but some undecided; 1: failed. The output names accounts: keep it
+out of shared logs. Each run is recorded in the platform trail (`admin.cli.delegation.delegatesAudited`: counts, and
+the account id with `--username`).
+
+The same check runs at every delegate token issue and, after answering, when an account lists its delegates (at most
+10 relationships a call, each at most once a day); a delegate found gone is retired the same way. The end of a
+relationship that the deletion of an account sends to another core (a release, an invite refusal, a detach notice) is
+retried from the core's deletion outbox for 30 hours when it does not get through: the retry loop
+(`cmc.retryLoop.enabled`, on by default) carries these notices too.
+
 ## Moving the platform store between engines
 
 `bin/migrate-platform.js` copies every row, the setup state, the role rows and the live codes and sessions
