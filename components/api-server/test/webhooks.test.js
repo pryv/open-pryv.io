@@ -978,6 +978,64 @@ describe('[WH01] webhooks', () => {
       assert.ok(access != null);
     });
 
+    it('[SNWA8] a scope written as a stream query object is stored as written and survives a stream change, the webhook staying active', async () => {
+      const objectScope = { o: { kind: 'events', query: { streams: [{ any: ['snwn-a'], not: ['snwn-b'] }] } } };
+      const { hookId } = await appWithWebhook(objectScope);
+      const created = await coreRequest.get(`/${username}/webhooks/${hookId}`).set('Authorization', personalToken);
+      assert.deepStrictEqual(created.body.webhook.scopes, objectScope, 'stored as written');
+      const childId = 'snwn-a-obj-' + cuid();
+      const stream = await coreRequest.post(`/${username}/streams`).set('Authorization', personalToken)
+        .send({ id: childId, name: childId, parentId: 'snwn-a' });
+      assert.strictEqual(stream.status, 201, JSON.stringify(stream.body));
+      const after = await coreRequest.get(`/${username}/webhooks/${hookId}`).set('Authorization', personalToken);
+      assert.deepStrictEqual(after.body.webhook.scopes, objectScope, 'still held after the stream change');
+      assert.strictEqual(after.body.webhook.state, 'active');
+    });
+
+    it('[SNWA9] a scope stored resolved by an earlier version to its `all` part alone is resolved anew when the webhooks service starts: it no longer fires for a stream the access cannot read', async () => {
+      const allOnlyQuery = { streams: [{ any: ['snwn-a'], all: ['snwn-c'], not: ['snwn-a'] }] };
+      const { hookId } = await appWithWebhook({ f: { kind: 'events', query: allOnlyQuery }, a: scopesAB.a });
+      const storage = await require('storage').getStorageLayer();
+      const repo = new (require('business').webhooks.Repository)(storage.webhooks, storage.events, storage.accesses);
+      const userId = await (await require('business/src/users/index.ts').getUsersRepository()).getUserIdForUsername(username);
+      const user = { id: userId, username };
+      const notificationEngine = require('business/src/notifications/NotificationEngine.ts').default;
+      const onC = { kind: 'events', event: { streamIds: ['snwn-c'], type: 'note/txt' } };
+      const onA = { kind: 'events', event: { streamIds: ['snwn-a'], type: 'note/txt' } };
+      // The scope keys the running webhook is sent for each change.
+      async function firedKeys (signals) {
+        const hook = await repo.getById(user, hookId);
+        const keys = [];
+        hook.send = (key) => keys.push(key);
+        hook.startListenting(username);
+        try {
+          for (const signal of signals) notificationEngine.onSignal(username, signal);
+        } finally {
+          hook.stop();
+        }
+        return keys;
+      }
+      const { scopes: prepared, accessId } = await repo.getById(user, hookId);
+      assert.deepStrictEqual(await firedKeys([onC]), [], 'as prepared by this version');
+      // As an earlier version stored it: the `all` part alone.
+      await repo.updateOne(user, { scopes: { ...prepared, f: { ...prepared.f, prepared: { streams: [[{ any: ['snwn-c'] }, { not: ['snwn-a'] }]] } } } }, hookId);
+      assert.deepStrictEqual(await firedKeys([onC]), ['f'], 'the earlier form fires for snwn-c');
+
+      const { reprepareStoredWebhookScopes } = require('../src/methods/helpers/webhookScopes.ts');
+      const logged = [];
+      const changed = await reprepareStoredWebhookScopes(repo, storage, { info () {}, warn: (m) => logged.push(m), error: (m) => logged.push('error: ' + m) });
+      assert.ok(changed >= 1, 'changed: ' + changed);
+      assert.deepStrictEqual(logged.filter((m) => m.includes(hookId)), ['webhook ' + hookId + ' (access ' + accessId + '): scope(s) ["f"] resolved anew at start']);
+      const after = await repo.getById(user, hookId);
+      assert.deepStrictEqual(after.scopes, prepared, 'resolved as this version does, the written query kept');
+      assert.strictEqual(after.state, 'active');
+      assert.deepStrictEqual(await firedKeys([onC, onA]), ['a'], 'no longer fires for snwn-c; the other scope still fires');
+      // A second start changes nothing.
+      const logged2 = [];
+      await reprepareStoredWebhookScopes(repo, storage, { info () {}, warn: (m) => logged2.push(m), error: (m) => logged2.push('error: ' + m) });
+      assert.deepStrictEqual(logged2.filter((m) => m.includes(hookId)), []);
+    });
+
     it('[SNWA5] scopes set by the personal token are bound to the webhook\'s access', async () => {
       const { hookId } = await appWithWebhook({ a: scopesAB.a });
       const res = await coreRequest.put(`/${username}/webhooks/${hookId}`).set('Authorization', personalToken)
