@@ -8,14 +8,14 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
-const { getUsersRepository, UserRepositoryOptions, User } = require('business/src/users/index.ts');
+const { getUsersRepository } = require('business/src/users/index.ts');
 const { getMall } = require('mall');
 
 class Size {
   /**
    * Computes and updates storage size for the given user (`dbDocuments`,
-   * `attachedFiles` account fields); returns the per-store information it was
-   * computed from.
+   * `attachedFiles` account fields, each written only when it changed);
+   * returns the per-store information it was computed from.
    */
   async computeForUser (user: { id: string; [k: string]: unknown }) {
     const mall = await getMall();
@@ -29,17 +29,10 @@ class Size {
       if (entry.events?.count) dbDocuments += entry.events?.count;
       if (entry.files?.sizeKb) attachedFiles += entry.files?.sizeKb;
     }
-    const storageUsed = {
-      dbDocuments,
-      attachedFiles
-    };
-    const userObject = new User(user);
+    // Written, and told to the account's scoped listeners, only for a figure
+    // that changed since the last pass: most accounts are left untouched.
     const usersRepository = await getUsersRepository();
-    await usersRepository.updateOne(
-      userObject,
-      storageUsed,
-      UserRepositoryOptions.SYSTEM_USER_ACCESS_ID
-    );
+    await usersRepository.setStorageUsed(user.id, { dbDocuments, attachedFiles });
 
     return storageInfo;
   }

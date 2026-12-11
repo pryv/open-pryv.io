@@ -17,6 +17,24 @@
   `content.query.streams` is present only when the call passed `streams`, so the wider criterion covers
   only those calls. A record outside both cannot be classified from the audit record alone.
 
+### Scoped notifications: the storage figures (`:_system:storageUsed`)
+
+- The account's storage figures `:_system:dbDocuments` and `:_system:attachedFiles` (the children of
+  `:_system:storageUsed`, `account.get` `storageUsed`) now tell the account's scoped listeners
+  (socket.io `subscribe` + `notificationsChanged`, webhooks with `scopes`) when they change: a scope
+  covering `:_system:storageUsed` or one of its children, bound to an access that can read it, is told
+  once per figure that changed. A scope on `*` is not told (the account streams are outside `*`).
+- No coarse `eventsChanged` is sent for them: the background recount sends none, and `events.delete`,
+  `events.deleteAttachment`, `streams.delete` and the uploads send their own, as before.
+- A figure is written only when its value changes. The background recount no longer rewrites every
+  account at each pass, so the `modified` of a figure's event now moves only when its value does (it
+  is when that value was set, as for the other account fields).
+- Uploads now raise `attachedFiles` by the size of the files added (`events.create` and
+  `events.update` with files), as deletions lower it, until the next recount. Before, the figure only
+  went down between two recounts.
+- `events.delete` and `events.deleteAttachment` no longer answer an error when the figure cannot be
+  updated after the deletion: the deletion is done, answered and notified, and the failure is logged.
+
 ### Scoped notifications: stream deletions and updates that take an event out of a scope
 
 - `streams.delete` (the final deletion of a trashed stream) now tells the account's scoped listeners
@@ -232,9 +250,6 @@
   call carrying both fields and `emails` operations sent two); the `add`, `remove` and `resend`
   operations now send it too (they sent none). An `emails` operation refused before writing anything
   (a `resend` inside the cooldown, an unknown address, an unverified address made primary) sends none.
-- Still not notified: the storage accounting fields (`:_system:dbDocuments`,
-  `:_system:attachedFiles`, recomputed by the server in the background; the attachment writes that
-  move them notify their own event).
 - Tests `[CWSN6]` to `[CWSN11]`, `[HFSN1]`, `[HFSN2]`.
 
 ### Scoped notifications: more events the core writes itself reach scoped subscribers and webhooks

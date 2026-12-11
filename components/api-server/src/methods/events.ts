@@ -254,6 +254,20 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   if (quotaProblem != null) throw new Error(quotaProblem);
   getLogger('account-limits').info('account limits: ' + describeAccountLimits(bootLimits));
 
+  /**
+   * Move the account's `storageUsed.attachedFiles` by the bytes a call added
+   * (or, negative, removed), approximately, between two passes of the
+   * storage-size job: written and told to its scoped listeners only when the
+   * figure changes. Logged, never raised: the call's own write is done.
+   */
+  async function adjustAttachedFiles (context: MethodContext, deltaBytes: number, what: string): Promise<void> {
+    try {
+      await usersRepository.adjustAttachedFiles(context.user.id!, deltaBytes);
+    } catch (err) {
+      logger.warn(`${what}: storageUsed not updated: ${(err as Error).message}`);
+    }
+  }
+
   // RETRIEVAL
 
   // Defense-in-depth: strip `:_cmc:_internal:*` ids from
@@ -1238,6 +1252,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     }
     result.event = newEvent as WireEvent;
     if (isHeldLocally(result.event.streamIds)) quotaAdded(context.user.id!, { events: 1, attachmentBytes: totalSize(result.event.attachments ?? []) });
+    if (files.length > 0) await adjustAttachedFiles(context, totalSize(result.event.attachments ?? []), 'events.create');
     return next();
   }
   /**
@@ -1389,6 +1404,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
           await mall.events.addAttachment(context.user.id, newEvent.id!, attachmentItem);
           if (isHeldLocally(context.oldEvent!.streamIds)) quotaAdded(context.user.id!, { attachmentBytes: attachmentItem.size });
         }
+        await adjustAttachedFiles(context, totalSize(attachmentItems), 'events.update');
       }
       // -- write the update onto the event as stored now (a server stamp
       // written since this request read the event is kept), saving tracking
@@ -1638,17 +1654,14 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     try {
       await mall.events.delete(context.user.id, context.oldEvent);
       result.eventDeletion = { id: params.id };
-      const storagedUsed = await usersRepository.getStorageUsedByUserId(context.user.id);
-      // If needed, approximately update account storage size (never below 0:
-      // the stored figure may be stale until the storage-size job's next pass)
-      if (storagedUsed && storagedUsed.attachedFiles) {
-        storagedUsed.attachedFiles = Math.max(0, storagedUsed.attachedFiles - getTotalAttachmentsSize(context.event!.attachments));
-        await usersRepository.updateOne(context.user, storagedUsed, 'system');
-      }
-      next();
     } catch (err) {
-      next(err);
+      return next(err);
     }
+    // The event is gone: its files leave the figure (nothing read or written
+    // for an event without one; never below 0, the stored figure may be stale
+    // until the storage-size job's next pass).
+    await adjustAttachedFiles(context, -getTotalAttachmentsSize(context.event!.attachments), 'events.delete');
+    next();
   }
   function getTotalAttachmentsSize (attachments: Array<{ size?: number }> | undefined) {
     if (attachments == null) {
@@ -1695,10 +1708,8 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
 
     result.event = newEvent;
     result.event!.attachments = setFileReadToken(context.access, result.event!.attachments as Array<{ id: string; readToken?: string }> | undefined);
-    const storagedUsed = await usersRepository.getStorageUsedByUserId(context.user.id);
     // approximately update account storage size (never below 0, as events.delete)
-    storagedUsed.attachedFiles = Math.max(0, (storagedUsed.attachedFiles ?? 0) - (deletedAtt.size ?? 0));
-    await usersRepository.updateOne(context.user, storagedUsed, 'system');
+    await adjustAttachedFiles(context, -(deletedAtt.size ?? 0), 'events.deleteAttachment');
     // Coarse and scoped, as every other events write of this file.
     notifyEventChange(context.user.username, newEvent as NotifiedEvent, 'change');
     next();

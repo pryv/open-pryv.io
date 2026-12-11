@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### Storage figures: written when they change, scoped notification
+
+- `business/src/users/repository.ts`: `setStorageUsed(userId, { dbDocuments?, attachedFiles? })`
+  writes each figure given only when it differs from the stored one (an absent field differs), one
+  field per write, then calls the `coreEventChanged` seam (scoped signal, the field read back by id);
+  returns the keys written, and never touches a figure it was not given. `adjustAttachedFiles(userId,
+  deltaBytes)`: a zero delta reads nothing; otherwise it reads `attachedFiles` and writes
+  `max(0, stored + delta)` the same way when that differs. `updateOne` takes any `{ id }`.
+- `storage/src/Size.ts` (`computeForUser`: the storage-size job and `bin/nightly`) writes through
+  `setStorageUsed`: an unchanged account costs two reads and no write (it cost two writes). `bin/nightly`
+  sets up no API methods, so the notifier is not installed there and its writes tell nobody (said in
+  its header).
+- `events.ts`: one `adjustAttachedFiles` step, logged at `warn` and never raised, for `events.create`
+  and `events.update` with files (raise: the figure only went down between two passes), the final
+  `events.delete` and `events.deleteAttachment` (lower). The final `events.delete` of an event without
+  files reads and writes nothing (it read both figures and rewrote both on every deletion of an
+  account whose `attachedFiles` was not 0). A failed update after the final deletion went to
+  `next(err)` (an error for a completed deletion, the `notify` step skipped), and rejected
+  `events.deleteAttachment` after the file was gone: both now log and continue. `streams.delete`
+  (`deductAttachedFiles`) goes through the same repository method.
+- No coarse signal from these writes, no threshold, no new configuration key. The per-request update
+  stays an unlocked read-modify-write (two concurrent deletions can lose one deduction; the next pass
+  corrects it).
+- Tests `[SUN1]` to `[SUN8]`. `[STUJ2]` to `[STUJ4]` reset the figures through `setStorageUsed`: their
+  `updateOne(user, { storageUsed: ... })` wrote nothing (the parent stream is not a field), so
+  `[STUJ4]` passed without waiting for its pass.
+
 ### Webhooks: the start pass when the service runs on its own
 
 - `server.ts`: with `webhooks:inProcess` false, the API worker that would run the service
@@ -109,13 +136,10 @@
   publishes on the keyed `notifications` / `scopedNotifications` channels; the TCP pub/sub broker routes
   them to the API workers holding the socket.io connections and webhooks (`[CWSN11]`: a flush in a
   spawned HFS process reaches a socket.io subscription of the test's API server).
-- Left out: account fields written elsewhere than `account.update` and the email swap. The storage
-  accounting fields (`:_system:dbDocuments`, `:_system:attachedFiles`, written by `updateOne` from the
-  attachment paths of `events.ts` and from `storage/src/Size.ts` at every pass of the storage-used job
-  over every account): a volume decision (each pass would cost a lookup, read-backs and publishes per
-  account for values mostly unchanged), and the attachment writes already notify the event itself.
-  Registration seeding and restore (`setAccountField` / `_importAll`): the account has no listener yet,
-  or is imported as a whole, silent like the rest of a restore. The username change, the
+- Left out: account fields written elsewhere than `account.update` and the email swap (the storage
+  accounting fields are covered by their own entry above). Registration seeding and restore
+  (`setAccountField` / `_importAll`): the account has no listener yet, or is imported as a whole,
+  silent like the rest of a restore. The username change, the
   auto-deletion settings, the group settings and the username change count are stored beside the
   account fields but are not account streams: no scope can name them.
 - Tests `[CWSN6]` to `[CWSN11]` (api-server), `[HFSN1]`, `[HFSN2]` (hfs-server).
