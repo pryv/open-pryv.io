@@ -4,14 +4,12 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
-import { createRequire } from 'node:module';
 import type { KvStore, ScopedConfig } from 'business/src/platformConfig/index.ts';
-const require = createRequire(import.meta.url);
-const { runPlatformConfigBoot } = require('business/src/platformConfig/boot.ts');
-const { configureTrustedProxies } = require('middleware/src/clientIp.ts');
-const { describePasswordCheckLimit } = require('business/src/auth/passwordCheckLimit.ts');
-const { encryption, isRequestServingProcess } = require('utils');
-const cache = require('cache').default;
+import { runPlatformConfigBoot } from 'business/src/platformConfig/boot.ts';
+import { configureTrustedProxies } from 'middleware/src/clientIp.ts';
+import { describePasswordCheckLimit } from 'business/src/auth/passwordCheckLimit.ts';
+import { encryption, isRequestServingProcess } from 'utils';
+import cache from 'cache';
 
 type LoggerLike = { info: (msg: string) => void; warn: (msg: string) => void; debug: (msg: string) => void };
 
