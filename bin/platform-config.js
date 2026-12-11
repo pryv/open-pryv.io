@@ -404,6 +404,12 @@ async function importCommand ({ config, db, pc }, file, force, allowOrphans, wit
     console.error('platform-config: nothing imported:\n  ' + problems.join('\n  ') + (shortens ? SHORTEN_ELSEWHERE_HINT : ''));
     return 1;
   }
+  // This core's rows: the checks of `core set` (cross-check, the hosting of
+  // `core.hosting` in the hierarchy this core reads, with the imported
+  // platform rows), refused without --force.
+  for (const [key, value] of Object.entries(ownRows)) {
+    for (const p of await coreProblems({ config, db, pc }, key, value, new Map(Object.entries(entries)))) checks.push('row of this core ' + key + ': ' + p);
+  }
   if (crossCheckRefused(checks, force)) {
     console.error('platform-config: nothing imported.');
     return 1;
@@ -635,14 +641,24 @@ async function coreGetCommand (ctx, key) {
   return 0;
 }
 
-/** The problems of a value of a row of this core (its cross-check on what this core reads, the hostings of `core.hosting`). */
-async function coreProblems ({ config, db, pc }, key, value) {
-  if (!pc.isValidKeyName(key) || pc.coreKeyDef(key) == null || pc.valueErrors(key, value, 'core') != null) return [];
-  const reader = await pc.readerWith(config, db);
+/**
+ * The problems of a value of a row of this core (its cross-check on what this
+ * core reads, the hostings of `core.hosting`, a value keeping less long than
+ * this core's own for a key marked `lengthenOnlyLocal`), as the API checks it.
+ * `platformChanges`: the platform rows written with it (an import), read as written.
+ */
+async function coreProblems ({ config, db, pc }, key, value, platformChanges = new Map()) {
+  const def = pc.isValidKeyName(key) ? pc.coreKeyDef(key) : null;
+  if (def == null || pc.valueErrors(key, value, 'core') != null) return [];
+  const reader = await pc.readerWith(config, db, platformChanges);
   const problems = await pc.crossCheckProblems(reader, key, value, 'core');
   if (key === 'core.hosting') {
     const { hostingsOf, placeHosting } = require('../components/business/src/admin/scopes.ts');
     if (placeHosting(hostingsOf(reader), value) == null) problems.push('"' + value + '" is not a hosting of the hierarchy (hostings) this core reads');
+  }
+  if (def.lengthenOnlyLocal === true && def.localCheck != null) {
+    const why = def.localCheck(config, value);
+    if (why != null) problems.push(why + ' (it would not be loaded here)');
   }
   return problems;
 }

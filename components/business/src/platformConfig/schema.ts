@@ -235,6 +235,15 @@ export type KeyDef = {
    * never through a grant scoped to the core.
    */
   platformScope?: boolean;
+  /**
+   * A key of `CORE_SCHEMA` whose row may only keep something at least as long
+   * as this core's own value (its `localCheck`, which reads the files, else
+   * the default): a write the `localCheck` refuses is refused (409
+   * `platform-config-lengthen-only`), and such a row put straight into the
+   * store is not loaded (the `localCheck` at each load). Removing the row is
+   * accepted: the core's own value applies again.
+   */
+  lengthenOnlyLocal?: boolean;
 };
 
 /** The problems of the administration configuration (portal keys), its module loaded at use (no import cycle). */
@@ -1328,6 +1337,23 @@ const CORE = (schema: Record<string, unknown>, appliesAt: AppliesAt, extra: Part
   ({ schema, appliesAt, sensitive: false, capability: 'coreConfig', ...extra });
 const STEP_UP = Object.freeze({ stepUp: true });
 
+/**
+ * The retention of the access deletion records on this core: the master's
+ * purge removes a record for good (an audit page then names the removed
+ * access by its id only), so a row applies, and is written, only when it
+ * keeps the records at least as long as this core's own value (its files,
+ * else 0); 0 keeps them forever, the longest. With the shipped 0, a row can
+ * only hold 0. Reads this core's own value.
+ */
+function deletionRecordsRetentionCheck (config: LocalReader, value: unknown): string | null {
+  const read = typeof config.getLocal === 'function' ? config.getLocal.bind(config) : config.get.bind(config);
+  const raw = read('accesses:deletionRecords:retentionDays');
+  const local = typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : 0;
+  if (value === 0 || typeof value !== 'number') return null;
+  if (local === 0) return 'this core keeps the access deletion records forever (its own files): a row may only keep them forever (0)';
+  return value < local ? `this core keeps the access deletion records ${local} days (its own files): a row may only keep them at least as long` : null;
+}
+
 /** `http.trustedProxies` as the boot checks it (middleware/src/clientIp.ts): an entry that cannot be used, or a list trusting every client. */
 function trustedProxiesProblem (value: unknown): string | null {
   return checkTrustedProxiesConfig(value, 0).problems[0]?.message ?? null;
@@ -1336,7 +1362,9 @@ function trustedProxiesProblem (value: unknown): string | null {
 export const CORE_SCHEMA: SchemaMap = Object.freeze({
   // Placement: which scoped administrator grants cover the core.
   'core.hosting': CORE({ type: 'string', pattern: HOSTING_KEY }, 'live', { stepUp: true, platformScope: true }),
-  // The access cache: built at the start of each process (cache/src/index.ts); at most 300 s (its reader's cap).
+  // The access cache: read again by each process right after its load of the store (api-server
+  // storeConfigBoot.ts, hfs-server application.ts, previews-server server.ts; the previews worker
+  // takes a change at a restart of the service); at most 300 s (its reader's cap).
   'caching.isActive': CORE(BOOL, 'restart'),
   'caching.accessMaxAgeSeconds': CORE(INT(1, 300), 'restart'),
   // Read at each call by the API workers (methods/utility.ts, API.ts readCallLimits, streamLimits.ts,
@@ -1362,31 +1390,36 @@ export const CORE_SCHEMA: SchemaMap = Object.freeze({
   // Access requests (routes/reg/access.ts, read per request).
   'access.maxLiveRequestsPerIp': CORE(INT(1, 100000), 'live'),
   'access.unopenedRequestTtl': CORE(INT(30, 86400), 'live'),
-  'access.openedOnlyByAuthPage': CORE(BOOL, 'live', STEP_UP),
-  'access.requesterDisplay': CORE({ enum: ['declared', 'off'] }, 'live', STEP_UP),
+  // The strict value only: a row closes them on a core, opening them again stays a file line.
+  'access.openedOnlyByAuthPage': CORE({ enum: [true] }, 'live', STEP_UP),
+  'access.requesterDisplay': CORE({ enum: ['off'] }, 'live', STEP_UP),
   'accesses.maxAliasesPerAccount': CORE(INT(1, 100000), 'live'),
   // Read once by the master's purge job when it starts (accesses/deletionRecordsPurge.ts); 0 keeps them.
-  'accesses.deletionRecords.retentionDays': CORE(INT(0, 36500), 'host-restart', STEP_UP),
-  // The DNS server is built by the master.
+  // Owner only, and a row never keeps them shorter than this core's files.
+  'accesses.deletionRecords.retentionDays': CORE(INT(0, 36500), 'host-restart',
+    { stepUp: true, ownerOnly: true, localCheck: deletionRecordsRetentionCheck, lengthenOnlyLocal: true }),
+  // The DNS server is built by the master. A row cannot turn a rate limit off (0 stays a file line).
   'dns.defaultTTL': CORE(INT(30, 86400), 'host-restart'),
-  'dns.responseRateLimit.perSecond': CORE(INT(0, 100000), 'host-restart', STEP_UP),
+  'dns.responseRateLimit.perSecond': CORE(INT(1, 100000), 'host-restart', STEP_UP),
   'dns.responseRateLimit.slip': CORE(INT(0, 10), 'host-restart', STEP_UP),
-  'dns.responseRateLimit.missesPerSecond': CORE(INT(0, 1000000), 'host-restart', STEP_UP),
-  // The master forks the workers (a restart of the workers keeps their number).
+  'dns.responseRateLimit.missesPerSecond': CORE(INT(1, 1000000), 'host-restart', STEP_UP),
+  // The master forks the workers (a restart of the workers keeps their number); the API workers
+  // dispatch previews as the master decided at its start (PRYV_PREVIEWS_WORKER).
   'cluster.apiWorkers': CORE(INT(1, 64), 'host-restart', STEP_UP),
   'cluster.hfsWorkers': CORE(INT(0, 16), 'host-restart', STEP_UP),
   'cluster.previewsWorker': CORE(BOOL, 'host-restart', STEP_UP),
   // platform/src/Platform.ts, at each cache insert.
   'cluster.userCoreCache.positiveTtlMs': CORE(INT(0, 600000), 'live'),
   'cluster.userCoreCache.negativeTtlMs': CORE(INT(0, 600000), 'live'),
-  // Compiled once per process at its setup (API, HFS; the previews worker until the service restarts).
+  // Compiled once per process, after its load of the store (API: storeConfigBoot.ts; HFS; the
+  // previews worker, which takes a change at a restart of the service).
   'http.trustedProxies': CORE({ type: 'array', maxItems: 50, items: { type: 'string', minLength: 1, maxLength: 100 } }, 'restart',
     { stepUp: true, ownerOnly: true, valueCheck: trustedProxiesProblem }),
   'http.responseIdleTimeoutMs': CORE(INT(1000, 3600000), 'restart'),
   // The master's integrity monitor; 0 turns it off, else a minute at least (integrityMonitor.ts).
   'storages.platform.integrityCheckIntervalMs': CORE({ type: 'integer', minimum: 0, maximum: 86400000, not: { minimum: 1, maximum: 59999 } }, 'host-restart'),
-  // api-server/src/server.ts, at the start of each API worker; 0: no limit.
-  'auth.passwordCheckConcurrency': CORE(INT(0, 64), 'restart', STEP_UP),
+  // api-server/src/storeConfigBoot.ts, at the start of each API worker. A row cannot turn the limit off (0 stays a file line).
+  'auth.passwordCheckConcurrency': CORE(INT(1, 64), 'restart', STEP_UP),
   'auth.passwordCheckQueue': CORE(INT(0, 10000), 'restart', STEP_UP),
   // Read by the previews worker when it starts (a restart of the workers does not replace it).
   'eventFiles.previewsMaxInputPixels': CORE(INT(1000000, 1000000000), 'host-restart'),

@@ -54,7 +54,9 @@ import * as storages from 'storages';
  * 403 `platform-config-pinned`; the schema (400) and the key's cross-check
  * on this core's configuration (400 `platform-config-cross-check`); the
  * guard of `core.hosting` (409 `core-hosting-unknown`: not a hosting of the
- * hierarchy this core reads); a recent second factor for a key marked
+ * hierarchy this core reads); a key marked `lengthenOnlyLocal` (the access
+ * deletion records' retention): a value keeping less long than this core's
+ * own (409 `platform-config-lengthen-only`); a recent second factor for a key marked
  * `sensitive` or `stepUp`, and always for `platformScope` and the seed.
  * `validateOnly` (method `system.coreConfig.validate`, not recorded):
  * every check, nothing written, no second factor asked. `ifRev`: as for the
@@ -216,6 +218,21 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       { httpStatus: 409, data: { key, hostings: known.sort() } });
   }
 
+  /**
+   * A key whose row may only keep at least as long as this core's own value
+   * (`lengthenOnlyLocal`): a value its `localCheck` refuses here is refused
+   * (409 `platform-config-lengthen-only`, `data.local`: this core's value).
+   */
+  function shortensLocal (key: string, def: KeyDef, value: unknown) {
+    if (def.lengthenOnlyLocal !== true || def.localCheck == null) return null;
+    const why = def.localCheck(config, value);
+    if (why == null) return null;
+    return new APIError('platform-config-lengthen-only',
+      `The value of "${key}" in a row of this core may only keep at least as long as this core's own value: ${why}. ` +
+      'To keep them shorter, change the line in this core\'s files.',
+      { httpStatus: 409, data: { key, local: config.getLocal(configPath(key)) ?? null } });
+  }
+
   async function reloadQuietly (): Promise<void> {
     try {
       await reloadAfterWrite(config, db());
@@ -308,6 +325,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     }
     const hosting = hostingRefusal(key, params.value);
     if (hosting != null) return hosting;
+    const shortens = shortensLocal(key, def, params.value);
+    if (shortens != null) return shortens;
     const needsStepUp = def.sensitive || def.stepUp === true || def.platformScope === true;
     if (dryRun) {
       if (rev.ifRev != null) {
