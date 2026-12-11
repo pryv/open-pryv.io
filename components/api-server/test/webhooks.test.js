@@ -1151,6 +1151,34 @@ describe('[WH01] webhooks', () => {
       }
       assert.deepStrictEqual(prepared, MATCHES_NOTHING);
     });
+
+    it('[WHRS4] with the webhooks service run on its own (`webhooks.inProcess: false`), the api-server still resolves the stored scopes again when it starts', async function () {
+      this.timeout(90_000);
+      const { DynamicInstanceManager } = require('test-helpers');
+      const { fileURLToPath } = require('node:url');
+      const res = await coreRequest.post(`/${username}/webhooks`).set('Authorization', appToken)
+        .send({ url: 'https://whrs.example/hook-' + cuid(), scopes: { leakNot: scopes.leakNot } });
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      const hookId = res.body.webhook.id;
+      const hook = await repo.getById(user, hookId);
+      await hook.update({ scopes: { leakNot: { ...hook.scopes.leakNot, prepared: { streams: [[{ any: ['whrs-s'] }]] } } } });
+      const manager = new DynamicInstanceManager({ serverFilePath: fileURLToPath(new URL('../bin/server', import.meta.url)) });
+      const settings = structuredClone(helpers.dependencies.settings);
+      settings.webhooks = { ...(settings.webhooks || {}), inProcess: false };
+      let prepared;
+      try {
+        await manager.ensureStartedAsync(settings);
+        const until = Date.now() + 30_000;
+        do {
+          prepared = (await repo.getById(user, hookId)).scopes.leakNot.prepared;
+          if (JSON.stringify(prepared) === JSON.stringify(MATCHES_NOTHING)) break;
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        } while (Date.now() < until);
+      } finally {
+        await manager.stopAsync();
+      }
+      assert.deepStrictEqual(prepared, MATCHES_NOTHING);
+    });
   });
 
   describe('[SNWD] scoped webhooks of a DPoP-bound access', () => {
