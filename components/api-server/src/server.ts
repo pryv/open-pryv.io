@@ -370,6 +370,14 @@ class Server {
       settings: config
     });
     app.webhooksService = webhooksService;
+    // Before loading them: a webhook runs on the resolved form of its scopes
+    // stored by the version that prepared them.
+    try {
+      const { reprepareStoredWebhookScopes } = require('./methods/helpers/webhookScopes.ts');
+      await reprepareStoredWebhookScopes(webhooksService.repository, storageLayer, getLogger('webhooks_service'));
+    } catch (err: unknown) {
+      this.logger.error('webhook scopes not resolved anew at start: ' + (err instanceof Error ? err.message : String(err)));
+    }
     await webhooksService.start();
     this.logger.info('Webhooks service started in-process');
   }

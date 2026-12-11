@@ -143,8 +143,11 @@ function toStreamGroups (items: Array<{ any?: string[]; not?: string[]; storeId?
  */
 async function prepareScopeQuery (context: MethodContext, rawScope: RawScopeQuery): Promise<EventMatchQuery> {
   await eventsGetUtils.init();
+  // A copy: the steps rewrite the stream queries in place (store id, forbidden
+  // streams), and the raw query is prepared again on every stream or access
+  // change, where the rewritten form fails validation and the scope was dropped.
   const params: { streams?: unknown; state?: string; arrayOfStreamQueriesWithStoreId?: unknown[] } = {
-    streams: rawScope.streams,
+    streams: structuredClone(rawScope.streams),
     state: rawScope.state
   };
   const result = {};
