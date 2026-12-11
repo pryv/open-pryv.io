@@ -164,4 +164,77 @@ describe('[RALG] credentials kept out of the server logs', function () {
     assert.ok(lines.length > 0, 'logs were captured');
     assert.deepStrictEqual(lines.filter((l) => l.text.includes(name) || l.text.includes(purpose)), []);
   });
+
+  it('[RAL6] a poll verifier, right or wrong, is never logged; a mismatch logs a reference to the request', async function () {
+    const proof = () => {
+      const verifier = crypto.randomBytes(32).toString('base64url');
+      return { verifier, challenge: crypto.createHash('sha256').update(verifier, 'ascii').digest('base64url') };
+    };
+    const { verifier, challenge } = proof();
+    const wrong = proof().verifier;
+    let key;
+    const lines = await captureLogs(async () => {
+      key = await createRequest({ pollChallenge: challenge });
+      const poll = (v) => coreRequest.get('/reg/access/' + key).set('Pryv-Poll-Verifier', v);
+      assert.strictEqual((await poll(verifier)).status, 201);
+      const token = await mintApp();
+      assert.strictEqual((await accept(key, token)).status, 200);
+      assert.strictEqual((await poll(wrong)).status, 401);
+      assert.strictEqual((await poll(verifier)).body.token, token);
+    });
+    assert.ok(traceLines(lines).length > 0, 'the polls are traced');
+    assert.deepStrictEqual(lines.filter((l) => l.text.includes(verifier) || l.text.includes(wrong) || l.text.includes(key)), []);
+    const mismatch = lines.filter((l) => l.text.includes('poll verifier mismatch'));
+    assert.strictEqual(mismatch.length, 1, inspect(lines));
+    assert.ok(mismatch[0].text.includes(keyRef(key)), mismatch[0].text);
+  });
+
+  it('[RAL7] decide-proof challenges and verifiers are never logged; a refused claim or verifier logs a reference to the request', async function () {
+    const proof = () => {
+      const verifier = crypto.randomBytes(32).toString('base64url');
+      return { verifier, challenge: crypto.createHash('sha256').update(verifier, 'ascii').digest('base64url') };
+    };
+    const page = proof();
+    const intruder = proof();
+    let key;
+    const lines = await captureLogs(async () => {
+      key = await createRequest();
+      const read = (challenge) => coreRequest.get('/reg/access/' + key + '?authPage=1').set('Pryv-Decide-Challenge', challenge);
+      assert.strictEqual((await read(page.challenge)).status, 201);
+      assert.strictEqual((await read(intruder.challenge)).status, 409);
+      const decide = (verifier) => coreRequest.post('/reg/access/' + key).set('Pryv-Decide-Verifier', verifier)
+        .send({ status: 'REFUSED', reasonId: 'ral7', message: 'no' });
+      assert.strictEqual((await decide(intruder.verifier)).status, 401);
+      assert.strictEqual((await decide(page.verifier)).status, 403);
+    });
+    assert.ok(traceLines(lines).length > 0, 'the requests are traced');
+    const secrets = [page.verifier, page.challenge, intruder.verifier, intruder.challenge, key];
+    assert.deepStrictEqual(lines.filter((l) => secrets.some((s) => l.text.includes(s))), []);
+    for (const what of ['claim refused', 'decide verifier mismatch']) {
+      const found = lines.filter((l) => l.text.includes(what));
+      assert.strictEqual(found.length, 1, what + ': ' + inspect(lines));
+      assert.ok(found[0].text.includes(keyRef(key)), found[0].text);
+    }
+  });
+
+  it('[RAL8] a posted apiEndpoint that is not the account\'s is logged by reference and reason, never by value', async function () {
+    let key, token;
+    const host = 'ral8-' + cuid().slice(-8) + '.example';
+    const lines = await captureLogs(async () => {
+      key = await createRequest();
+      token = await mintApp();
+      // refused later in the post (a malformed delegation hint): no warning
+      const refused = await coreRequest.post('/reg/access/' + key)
+        .send({ status: 'ACCEPTED', username, token, apiEndpoint: 'https://' + token + '@' + host + '/', delegation: 'not-a-hint' });
+      assert.strictEqual(refused.status, 400, JSON.stringify(refused.body));
+      const res = await coreRequest.post('/reg/access/' + key)
+        .send({ status: 'ACCEPTED', username, token, apiEndpoint: 'https://' + token + '@' + host + '/' });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+    });
+    assert.deepStrictEqual(lines.filter((l) => l.text.includes(key) || l.text.includes(token) || l.text.includes(host)), []);
+    const warned = lines.filter((l) => l.text.includes('is not the platform endpoint of the account'));
+    assert.strictEqual(warned.length, 1, inspect(lines));
+    assert.strictEqual(warned[0].level, 'warn');
+    assert.ok(warned[0].text.includes(keyRef(key)) && warned[0].text.includes('host differs'), warned[0].text);
+  });
 });

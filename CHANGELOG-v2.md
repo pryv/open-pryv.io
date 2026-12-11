@@ -2,44 +2,6 @@
 
 ## Unreleased
 
-### Operator notices for this release
-
-- **Security fix, `events.get` stream queries and notification scopes** (below): check the audit records and
-  the start log as the Security section says.
-- **At start, the webhooks service resolves the scopes of every stored webhook again** and logs each webhook it
-  changed (`webhook <id> (access <id>): scope(s) [...] resolved anew at start`, never its URL or secret).
-
-### Security
-
-- `events.get`, socket.io scopes and webhook scopes: a stream query whose `any` part resolves to no stream now
-  matches nothing. Until now such a query kept only its `all` entries, which are not checked against the
-  access's permissions: an access reading one stream could read the events of another stream of the account
-  named by its id (and be notified of them through a scope), with a query such as
-  `{ any: [<readable>], all: [<other>], not: [<readable>] }`, or with `any` naming a trashed stream it reads
-  (default `state`). The `any` part resolves to no stream when every id it names is also in `not`, or is trashed
-  while the query does not ask for trashed streams. A query whose `any` part resolves keeps its meaning: its
-  `all` and `not` parts only narrow it.
-  - What could be read: events of any ordinary stream of the account (confirmed). Possibly also, by reading of
-    the code and not confirmed: the reserved streams of the local store (the cross-account messaging streams,
-    among them the inbox, whose accepts carry the access granted on the other account; shared-secret items, in
-    their redacted form, never the secret; account-delegation streams), and, in another store where the access
-    reads one stream, other streams of that store (for instance the audit records of other accesses).
-  - It did not need intent: a query, socket.io scope or webhook scope `{ any: [<t>], all: [<s>] }` started
-    returning, or being told of, every event of `<s>` once `<t>` was trashed.
-  - Present in every earlier 2.0.0 release candidate; by reading of the code, in the 1.x line since 1.6.7 for
-    `events.get`.
-  - Webhooks matched on the resolved form of their scopes stored by the version that prepared them: the webhooks
-    service now resolves them again at start (see the operator notices), so a webhook stored with such a scope
-    stops being sent these events on the first start of this release.
-  - What operators can check: (1) the audit records of `events.get` with `content.scopedStreamCount = 0`,
-    `content.recordCount > 0` and `content.scopedStreamIds` other than `['*']` (a read that returns records
-    through a resolved `any` always has a scoped stream), and, more widely, those whose `content.query.streams`
-    holds a group with `all`: compare the `all` ids with the permissions the access then had. The per-stream
-    list of `bin/breach-scope.js` is empty for such records: take the streams from the `all` ids. (2) The start
-    log lines above: a listed webhook may have been sent such events (or had a scope written as an object, see
-    below); its `webhooks.create` / `webhooks.update` audit records date it. (3) Socket.io scopes leave no
-    record. A hit naming a cross-account messaging stream may concern the accesses held on other accounts.
-
 ### Scoped notifications: stream deletions and updates that take an event out of a scope
 
 - `streams.delete` (the final deletion of a trashed stream) now tells the account's scoped listeners
@@ -76,6 +38,96 @@
   anyway; `events.delete` and `events.deleteAttachment` no longer take a stale figure below 0), and a
   deleted HF series event now has its series points dropped (a moved or detached one
   has its cached HF metadata refreshed), as through `events.delete` / `events.update`.
+
+### Access requests: the posted `apiEndpoint` of an ACCEPTED decision is checked
+
+- `POST /reg/access/:key` with `status: 'ACCEPTED'` (inline token, server-converted hand-off, or
+  page-created hand-off) compares the posted `apiEndpoint` with the account's endpoint built from
+  `service.api` for the posted `username` (`https://{username}.domain/` or `https://host/{username}/`;
+  the token part, a query made of a single `auth` parameter, a trailing slash and the host's case are
+  not compared). Any other query, and any fragment, is a mismatch, and so is a `username` that is not a
+  plain account name (letters, digits, hyphens): it would otherwise move the expected host or path. The
+  poll serves that value to the app, which then talks to it, so it should not be a host of the poster's
+  choosing.
+- New per-core setting `access.checkApiEndpoint`: `'log'` (default) stores a mismatching endpoint as
+  posted and, once the decision is written, logs a warning that names the request by reference and the
+  part that differs (username, protocol, host, path, query), never the value; `'enforce'` refuses it
+  with 400 `invalid-parameters`
+  (`data.param: 'apiEndpoint'`) and leaves the request pending. Any other value counts as `'log'`.
+  `'log'` is the default because some auth pages post another legitimate form (an access alias in
+  place of the username, a core-specific or hosting-specific address, a third-party page's own
+  form): read the warnings, then enforce. A platform without a `service.api` template is not checked.
+- Tests `[RAEP1]` to `[RAEP3]`, `[RAL8]`.
+
+### Access requests: optional decide proof
+
+- An auth page may claim a pending request on its first read: `GET /reg/access/:key` with the
+  `Pryv-Decide-Challenge` request header, the base64url (no padding) SHA-256 of a verifier it keeps
+  (S256, the shape of the poll proof). The first challenge binds the request (the same write opens it,
+  whatever `access.openedOnlyByAuthPage` says); the pending body then carries
+  `decideChallengeMethod: 'S256'` (an older core ignores the header and echoes nothing: send the
+  verifier only after that echo). The same challenge again is echoed again (a reload); another one
+  answers 409 `access-request-claimed` and changes nothing; a malformed one answers 400
+  `invalid-parameters` with `data.param: 'Pryv-Decide-Challenge'`. A read without the header is
+  unchanged (the app's polls); on a decided request the header is ignored. The challenge is never
+  served and cannot be changed or removed by the deciding post.
+- A claimed request is decided (`ACCEPTED`, `REFUSED`, `ERROR`, the first decision and its replay
+  alike) only by a `POST /reg/access/:key` that shows the verifier in `Pryv-Decide-Verifier`; without
+  it, or with a wrong, malformed, empty or repeated one, 401 `invalid-decide-verifier` and the request
+  is unchanged. The key alone, which travels in the auth page URL, no longer accepts or refuses it, and
+  the replay of an accepted request no longer hands its credential back to a key holder. Answers of a
+  proven post are unchanged.
+- Requests no page claims are unchanged; a stray `Pryv-Decide-Verifier` is ignored on them.
+- New per-core setting `access.requireDecideProof` (default `false`): when `true`, a decision on an
+  unclaimed request is refused with 400 `decide-proof-required` (`data.param: 'Pryv-Decide-Challenge'`).
+  Turn it on, with the same value on every core, once every auth page of the platform claims requests
+  (app-web-user-account from the release that ships the claim; app-web-auth3 never will; check each
+  page listed in `access.trustedAuthUrls`).
+- `/service/info` advertises `features.accessRequestDecideProof: { methods: ['S256'], required }`
+  (`required` follows `access.requireDecideProof`; an explicit `service.features` value wins).
+- Not covered: whoever opens the auth URL first claims the request (a key read live from a proxy log, or
+  an intercepted cross-device link, before the user's page loads); a link scanner that runs the page's
+  script spends the link; a request can still be refused or left unclaimed before the page claims it.
+- Tests `[RADP1]` to `[RADP16]`, `[XIDFF10]`, `[RAL7]`, `[XS12E]`, `[SN16]`.
+
+### Access requests: optional poll proof
+
+- An app may send `pollChallenge` with `POST /reg/access`: the base64url (no padding) SHA-256 of a
+  verifier it keeps (43 to 128 characters of `A-Z a-z 0-9 - . _ ~`, the RFC 7636 S256 shape;
+  `pollChallengeMethod` is optional and only `S256`). The granted credential (`token`, the
+  token-bearing `apiEndpoint`, or the hand-off key) is then delivered only to a poll that shows the
+  verifier in the `Pryv-Poll-Verifier` request header: the poll key alone, which travels in the auth
+  page URL and the app's return URL, no longer fetches it. A malformed challenge or method answers 400
+  `invalid-parameters` with `data.param`. The 201 echoes `pollChallengeMethod: 'S256'` when the
+  challenge was stored (an older core drops the field and echoes nothing: send the header only after
+  that echo).
+- On such a request, `GET /reg/access/:key`: an ACCEPTED request polled without the header answers
+  `200 { status: 'ACCEPTED', pollChallengeMethod: 'S256' }` and nothing else, and does not start the
+  retention window (`access.terminalRetentionMs`); with the right verifier, the full ACCEPTED body as
+  before, and the window starts. A header that does not match (wrong or malformed) answers 401
+  `invalid-poll-verifier` in every state and leaves the request unchanged. Pending (`NEED_SIGNIN`,
+  `?authPage=1` included) and REFUSED / ERROR polls are unchanged and need no verifier.
+- On such a request, `POST /reg/access/:key` (the deciding post, and a replay of the same decision)
+  answers `{ status }`, plus `reasonId` and `message` for REFUSED / ERROR: never `token`,
+  `apiEndpoint`, `handoff` or `username`. The 409 on a different decision is unchanged. The challenge
+  cannot be removed or changed by the deciding post.
+- Requests without a challenge are unchanged; the header is ignored on them. Not covered by the proof:
+  a token the app chooses (`token`) and `externalId.blindedValue` stay in the pending poll body, which
+  the auth page reads with the key; prefer a generated token.
+- New per-core setting `access.requirePollChallenge` (default `false`): when `true`, a request without
+  `pollChallenge` is refused with 400 `poll-challenge-required` (`data.param: 'pollChallenge'`). Turn
+  it on once every app of the platform sends one, with the same value on every core: the lib-js sign-in
+  button and `AuthController` send one by default (Web Crypto, so https pages), `Service.startAccessRequest`
+  only when asked, and an app posting `/reg/access` itself must add it.
+- `/service/info` advertises `features.accessRequestPollChallenge: { methods: ['S256'], required }`
+  (`required` follows `access.requirePollChallenge`; an explicit `service.features` value wins).
+- Tests `[RAPV1]` to `[RAPV13]`, `[RAL6]`, `[XS12D]`, `[SN15]`.
+
+### Webhooks: the `runs` kept follow `webhooks.runsSize`
+
+- Fix: a webhook loaded from storage (by the webhooks service at boot and on each reload) kept the
+  last 50 runs whatever `webhooks.runsSize` said (20 by default). It now keeps the configured number,
+  and a webhook holding more runs (kept before this fix) is cut to it at its next run.
 
 ### Hostings hierarchy in the platform store; a core opened or closed to new accounts from the administration API
 
@@ -387,6 +439,53 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   2.0.0-rc.103), and are listed by the `gitops` lockdown profile.
 - **Auto-deletion reminder copies** (2.0.0-rc.104): the beneficiary of a transfer gets no copy of a reminder (told at
   the trigger).
+
+## 2.0.0-rc.105 - 2026-12-11
+
+### Operator notices for this release
+
+- **Security fix, `events.get` stream queries and notification scopes** (below): check the audit records and
+  the start log as the Security section says.
+- **At start, the webhooks service resolves the scopes of every stored webhook again** and logs each webhook it
+  changed (`webhook <id> (access <id>): scope(s) [...] resolved anew at start`, never its URL or secret).
+- No migration and no dependency change: pull the new image, or check out the tag on a native install.
+
+### Security
+
+- `events.get`, socket.io scopes and webhook scopes: a stream query whose `any` part resolves to no stream now
+  matches nothing. Until now such a query kept only its `all` entries, which are not checked against the
+  access's permissions: an access reading one stream could read the events of another stream of the account
+  named by its id (and be notified of them through a scope), with a query such as
+  `{ any: [<readable>], all: [<other>], not: [<readable>] }`, or with `any` naming a trashed stream it reads
+  (default `state`). The `any` part resolves to no stream when every id it names is also in `not`, or is trashed
+  while the query does not ask for trashed streams. A query whose `any` part resolves keeps its meaning: its
+  `all` and `not` parts only narrow it.
+  - What could be read: events of any ordinary stream of the account (confirmed). Possibly also, by reading of
+    the code and not confirmed: the reserved streams of the local store (the cross-account messaging streams,
+    among them the inbox, whose accepts carry the access granted on the other account; shared-secret items, in
+    their redacted form, never the secret; account-delegation streams), and, in another store where the access
+    reads one stream, other streams of that store (for instance the audit records of other accesses).
+  - It did not need intent: a query, socket.io scope or webhook scope `{ any: [<t>], all: [<s>] }` started
+    returning, or being told of, every event of `<s>` once `<t>` was trashed.
+  - Present in every earlier 2.0.0 release candidate; by reading of the code, in the 1.x line since 1.6.7 for
+    `events.get`.
+  - Webhooks matched on the resolved form of their scopes stored by the version that prepared them: the webhooks
+    service now resolves them again at start (see the operator notices), so a webhook stored with such a scope
+    stops being sent these events on the first start of this release.
+  - What operators can check: (1) the audit records of `events.get` with `content.scopedStreamCount = 0`,
+    `content.recordCount > 0` and `content.scopedStreamIds` other than `['*']` (a read that returns records
+    through a resolved `any` always has a scoped stream), and, more widely, those whose `content.query.streams`
+    holds a group with `all`: compare the `all` ids with the permissions the access then had. The per-stream
+    list of `bin/breach-scope.js` is empty for such records: take the streams from the `all` ids. (2) The start
+    log lines above: a listed webhook may have been sent such events (or had a scope written as an object, see
+    below); its `webhooks.create` / `webhooks.update` audit records date it. (3) Socket.io scopes leave no
+    record. A hit naming a cross-account messaging stream may concern the accesses held on other accounts.
+- Scoped subscriptions and scoped webhooks written as stream query objects (`{ any, all, not }`) are no longer
+  dropped at the first stream or access change of the account: preparing a scope rewrote its query in place, and
+  preparing it again then failed. `getSubscriptions` lists such a scope as it was written; a webhook stores and
+  returns it as written. A webhook scope still stored in its rewritten form is dropped at the first start of this
+  release (logged, and the webhook set `inactive` when it was its only scope): set it again with
+  `webhooks.update`.
 
 ## 2.0.0-rc.104 - 2026-12-10
 

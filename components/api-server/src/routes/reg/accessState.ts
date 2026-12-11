@@ -92,6 +92,11 @@ type BuildStateParams = {
    * set only when sent and kept by the operator mode. Not updatable, and not
    * served once the request is decided (only the pending poll body has it). */
   requesterDisplay?: StoredRequesterDisplay;
+  /** S256 challenge of a verifier only the requester holds (RFC 7636 shape),
+   * validated by the route; set only when sent. Once set, the granted
+   * credential is served only to a poll that shows the verifier. Not
+   * updatable. */
+  pollChallenge?: string;
 };
 
 type StoredExternalId = { namespace: string; label: string; blindedValue: string; mode: 'hint' | 'forced' };
@@ -139,6 +144,13 @@ type AccessState = {
   externalIdDeclined?: true;
   /** See `BuildStateParams.requesterDisplay`. */
   requesterDisplay?: StoredRequesterDisplay;
+  /** See `BuildStateParams.pollChallenge`. Never part of a poll body. */
+  pollChallenge?: string;
+  /** S256 challenge of a verifier the auth page that first read the request
+   * holds (see `claim`). Once set, only a post that shows the verifier
+   * decides the request. Never part of any body, not updatable, never
+   * replaced or removed. */
+  decideChallenge?: string;
   [k: string]: unknown;
 };
 
@@ -249,7 +261,70 @@ function buildState (params: BuildStateParams, opts: { unopenedTtlMs?: number } 
   if (params.cmcInvites !== undefined) state.cmcInvites = params.cmcInvites;
   if (params.externalId !== undefined) state.externalId = params.externalId;
   if (params.requesterDisplay !== undefined) state.requesterDisplay = params.requesterDisplay;
+  if (typeof params.pollChallenge === 'string') state.pollChallenge = params.pollChallenge;
   return { key, state, expiresAt };
+}
+
+// ----------------------------------------------------------------------
+// Poll proof.
+//
+// The key reaches places a credential must not (the auth page URL, the app's
+// return URL, proxy logs), so a request may carry the S256 challenge of a
+// verifier only the requester holds (the PKCE shape, RFC 7636). The core
+// keeps the challenge, never the verifier.
+// ----------------------------------------------------------------------
+
+/** A challenge: base64url (no padding) of a SHA-256 digest. Shared by the
+ * poll proof and the decide proof. */
+const S256_CHALLENGE_RE = /^[A-Za-z0-9_-]{43}$/;
+/** A verifier: 43 to 128 characters of the RFC 7636 unreserved set. */
+const S256_VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
+
+function isChallenge (value: unknown): value is string {
+  return typeof value === 'string' && S256_CHALLENGE_RE.test(value);
+}
+
+/** Kept under its first name for the poll proof's callers. */
+const isPollChallenge = isChallenge;
+
+/** The S256 challenge of `verifier`. */
+function pollChallengeOf (verifier: string): string {
+  return crypto.createHash('sha256').update(verifier, 'ascii').digest('base64url');
+}
+
+/** Constant-time equality of two challenges (ASCII strings). */
+function sameChallenge (a: string, b: string): boolean {
+  const left = Buffer.from(a, 'ascii');
+  const right = Buffer.from(b, 'ascii');
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+
+/**
+ * Whether `verifier` (the raw header value, any type) proves `challenge`.
+ * False for a missing or malformed challenge, and for a malformed verifier.
+ */
+function verifiesChallenge (challenge: unknown, verifier: unknown): boolean {
+  if (!isChallenge(challenge)) return false;
+  if (typeof verifier !== 'string' || !S256_VERIFIER_RE.test(verifier)) return false;
+  return sameChallenge(pollChallengeOf(verifier), challenge);
+}
+
+/**
+ * Whether `verifier` (the raw header value, any type) proves the challenge
+ * the request was created with. False for a request without a challenge,
+ * and for a malformed verifier.
+ */
+function verifiesPollChallenge (state: AccessState, verifier: unknown): boolean {
+  return verifiesChallenge(state.pollChallenge, verifier);
+}
+
+/**
+ * Whether `verifier` (the raw header value, any type) proves the challenge
+ * the auth page claimed the request with. False for an unclaimed request,
+ * and for a malformed verifier.
+ */
+function verifiesDecideChallenge (state: AccessState, verifier: unknown): boolean {
+  return verifiesChallenge(state.decideChallenge, verifier);
 }
 
 /**
@@ -348,6 +423,46 @@ async function markOpened (key: string, state: AccessState): Promise<void> {
   if (next.ipRef != null && expiresAt !== state.expiresAt) await moveIpPlace(next.ipRef, key, expiresAt);
 }
 
+/** What `claim` did: bound the request ('claimed'), found it bound to the
+ * same challenge ('same') or to another one ('other'), found it decided
+ * ('decided', with the decided state), or found no request ('unknown'). */
+type ClaimOutcome =
+  | { kind: 'claimed' | 'same' | 'decided'; state: AccessState }
+  | { kind: 'other' | 'unknown' };
+
+/**
+ * Decide proof: bind a pending request to the S256 `challenge` of a verifier
+ * the auth page keeps, on the page's first read. From then on only a post
+ * that shows the verifier decides the request, and no other challenge can
+ * bind it. The write also opens the request as `markOpened` does (full
+ * lifetime from creation), in the same compare-and-set on the state as read;
+ * on a lost race the request is read again, so a concurrent decision is
+ * never overwritten and two concurrent claims bind exactly one challenge.
+ * Not subject to the size ceiling: it adds a constant few bytes, and a
+ * request created at the ceiling must still be claimable.
+ */
+async function claim (key: string, state: AccessState | null, challenge: string): Promise<ClaimOutcome> {
+  let current = state;
+  for (let tries = 0; tries < UPDATE_TRIES; tries++) {
+    if (current == null) return { kind: 'unknown' };
+    if (current.status !== 'NEED_SIGNIN') return { kind: 'decided', state: current };
+    if (current.decideChallenge != null) {
+      return sameChallenge(current.decideChallenge, challenge) ? { kind: 'same', state: current } : { kind: 'other' };
+    }
+    const now = Date.now();
+    const createdAt = typeof current.createdAt === 'number' ? current.createdAt : now;
+    const expiresAt = Math.max(current.expiresAt, createdAt + DEFAULT_TTL_MS);
+    const next: AccessState = { ...current, decideChallenge: challenge, openedAt: current.openedAt ?? now, expiresAt };
+    const written = await getKv().set(NAMESPACE + key, next, { ttlMs: Math.max(1, expiresAt - now), ifEquals: current });
+    if (written === true) {
+      if (next.ipRef != null && expiresAt !== current.expiresAt) await moveIpPlace(next.ipRef, key, expiresAt);
+      return { kind: 'claimed', state: next };
+    }
+    current = await get(key);
+  }
+  throw new Error('access request not claimed: the request kept changing');
+}
+
 // ----------------------------------------------------------------------
 // Per-address budget.
 //
@@ -437,7 +552,11 @@ async function moveIpPlace (ipRef: string, key: string, expiresAt: number): Prom
  *
  * The server's record of what the APP asked for (`requestedPermissions`,
  * `consent`, `requestingAppId`, the URLs, the expiry) is not the poster's
- * to change, nor is the identity the app declared (`requesterDisplay`).
+ * to change, nor is the identity the app declared (`requesterDisplay`), nor
+ * the poll challenge (`pollChallenge`), which would otherwise let a key holder
+ * drop the proof the credential is waiting behind, nor the decide challenge
+ * (`decideChallenge`), which would let a key holder unbind the request from
+ * the auth page that claimed it.
  *
  * `delegation` is the display hint an auth page posts when it granted the
  * access on an account the user controls; the route validates its shape
@@ -477,6 +596,12 @@ function decidedRejection (current: AccessState): Error {
   return Object.assign(new Error('This access request was already decided.'), { accessStateRejection: 'decided', decidedState: current });
 }
 
+/** Thrown by `update` when the request is bound to another decide challenge
+ * than the one the caller checked (an auth page claimed it in between). */
+function claimedRejection (): Error {
+  return Object.assign(new Error('This access request was claimed by an auth page.'), { accessStateRejection: 'claimed' });
+}
+
 /** How many times `update` re-reads a pending request that changed under it. */
 const UPDATE_TRIES = 5;
 
@@ -491,8 +616,13 @@ const UPDATE_TRIES = 5;
  * that is not a string throws an 'invalid-field' rejection, a result over
  * `maxBytes` a 'too-large' one; both leave the request as it was. Answers
  * null for an unknown or expired key.
+ *
+ * `expectDecideChallenge`, when given (null: unclaimed), is the decide
+ * challenge the caller checked the proof against. A request found bound to
+ * another one (claimed since the caller read it) throws a 'claimed'
+ * rejection before anything is written or served, decided or not.
  */
-async function update (key: string, update: Partial<AccessState>, opts: { maxBytes?: number } = {}): Promise<AccessState | null> {
+async function update (key: string, update: Partial<AccessState>, opts: { maxBytes?: number; expectDecideChallenge?: string | null } = {}): Promise<AccessState | null> {
   for (const field of STRING_UPDATABLE_FIELDS) {
     if (update[field] !== undefined && typeof update[field] !== 'string') {
       throw rejection('invalid-field', field + ' must be a string');
@@ -501,6 +631,9 @@ async function update (key: string, update: Partial<AccessState>, opts: { maxByt
   for (let tries = 0; tries < UPDATE_TRIES; tries++) {
     const stored = await get(key);
     if (!stored) return null;
+    if (opts.expectDecideChallenge !== undefined && (stored.decideChallenge ?? null) !== opts.expectDecideChallenge) {
+      throw claimedRejection();
+    }
     if (TERMINAL_STATUSES.includes(stored.status)) throw decidedRejection(stored);
     const state = await writeOutcome(key, stored, update, opts);
     // Not written: the request changed since it was read (a poll opened it,
@@ -578,5 +711,5 @@ async function clear (): Promise<void> {
   }
 }
 
-export { buildState, persist, persistNew, create, get, markDelivered, markOpened, update, remove, clear, ipRefOf, reserveIpPlace, releaseIpPlace, TERMINAL_STATUSES, _setKvClientForTests };
-export type { AccessState };
+export { buildState, persist, persistNew, create, get, markDelivered, markOpened, claim, update, remove, clear, ipRefOf, reserveIpPlace, releaseIpPlace, isChallenge, isPollChallenge, pollChallengeOf, verifiesChallenge, verifiesPollChallenge, verifiesDecideChallenge, TERMINAL_STATUSES, _setKvClientForTests };
+export type { AccessState, ClaimOutcome };

@@ -10,6 +10,7 @@ import type { AppLike, PryvRequest } from '../_types.ts';
 import type { Response, NextFunction, Application as ExpressApp } from 'express';
 import * as sharedSecrets from 'shared-secrets';
 import { createHandoff, parseHandoffField, tokenlessEndpointError } from './credentialHandoff.ts';
+import { apiEndpointMismatch, checkApiEndpointModeOf } from './acceptedEndpoint.ts';
 import type { AccessState } from './accessState.ts';
 const require = createRequire(import.meta.url);
 /**
@@ -132,6 +133,19 @@ function refusalOf (err: unknown): 'invalid-field' | 'too-large' | null {
   return kind === 'invalid-field' || kind === 'too-large' ? kind : null;
 }
 
+/** The store refused the outcome because an auth page claimed the request
+ * after the route checked the decide proof against the unclaimed state. */
+function isClaimedRefusal (err: unknown): boolean {
+  return (err as { accessStateRejection?: string } | null)?.accessStateRejection === 'claimed';
+}
+
+/** 401, not 403: 403 on this route is the REFUSED / ERROR state. */
+function respondInvalidDecideVerifier (res: Response) {
+  return res.status(401).json({
+    error: { id: 'invalid-decide-verifier', message: 'This access request can only be decided by the auth page session that opened it.' }
+  });
+}
+
 /** The stored state carried by the store's "already decided" refusal, else null. */
 function decidedStateOf (err: unknown): AccessState | null {
   const e = err as { accessStateRejection?: string; decidedState?: AccessState } | null;
@@ -224,6 +238,17 @@ const DEFAULT_MAX_LIVE_REQUESTS_PER_IP = 50;
  * auth page read a request right away; one nobody reads holds its place for
  * this long rather than the full request lifetime. */
 const DEFAULT_UNOPENED_REQUEST_TTL_S = 600;
+/** Request header carrying the poll verifier (lower case, as node exposes
+ * it). A header, not a query parameter: URLs are what leaks (logs, history,
+ * Referer), and the request trace prints URLs, not headers. */
+const POLL_VERIFIER_HEADER = 'pryv-poll-verifier';
+/** Decide proof: the auth page claims a pending request on its first read
+ * with the S256 challenge of a verifier it keeps, and shows the verifier with
+ * its decision. Headers for the same reason as the poll verifier. */
+const DECIDE_CHALLENGE_HEADER = 'pryv-decide-challenge';
+const DECIDE_VERIFIER_HEADER = 'pryv-decide-verifier';
+/** The header names as the API documents them (error `data.param`). */
+const DECIDE_CHALLENGE_PARAM = 'Pryv-Decide-Challenge';
 
 export default function (expressApp: ExpressApp, app: AppLike) {
   // Read per request, so a config change (or a test override) applies.
@@ -266,6 +291,18 @@ export default function (expressApp: ExpressApp, app: AppLike) {
   // own polls no longer give it its full lifetime.
   function openedOnlyByAuthPage (): boolean {
     return app.config.get('access:openedOnlyByAuthPage') === true;
+  }
+
+  // Read per request, same reason as terminalRetentionMs. When true, a
+  // request without `pollChallenge` is refused.
+  function requirePollChallenge (): boolean {
+    return app.config.get('access:requirePollChallenge') === true;
+  }
+
+  // Read per request, same reason as terminalRetentionMs. When true, a
+  // decision on a request no auth page claimed is refused.
+  function requireDecideProof (): boolean {
+    return app.config.get('access:requireDecideProof') === true;
   }
 
   // Read per request, same reason as terminalRetentionMs.
@@ -459,6 +496,45 @@ export default function (expressApp: ExpressApp, app: AppLike) {
         });
       }
 
+      // Poll proof: the S256 challenge of a verifier the app keeps. With it,
+      // the granted credential is served only to a poll that shows the
+      // verifier, so the key alone (it travels in URLs) no longer fetches it.
+      // Same `!= null` rule as `consent`; the 201 echo is the app's detection
+      // signal. `plain` is not offered.
+      let pollChallenge: string | undefined;
+      if (req.body.pollChallenge != null) {
+        if (!accessState.isPollChallenge(req.body.pollChallenge)) {
+          return res.status(400).json({
+            error: {
+              id: 'invalid-parameters',
+              message: 'pollChallenge must be the base64url (no padding) SHA-256 of the verifier: 43 characters of A-Z a-z 0-9 - _',
+              data: { param: 'pollChallenge' }
+            }
+          });
+        }
+        pollChallenge = req.body.pollChallenge;
+      }
+      if (req.body.pollChallengeMethod != null) {
+        if (pollChallenge == null || req.body.pollChallengeMethod !== 'S256') {
+          return res.status(400).json({
+            error: {
+              id: 'invalid-parameters',
+              message: "pollChallengeMethod must be 'S256', sent with pollChallenge",
+              data: { param: 'pollChallengeMethod' }
+            }
+          });
+        }
+      }
+      if (pollChallenge == null && requirePollChallenge()) {
+        return res.status(400).json({
+          error: {
+            id: 'poll-challenge-required',
+            message: 'This core requires a pollChallenge on every access request (access:requirePollChallenge); use a client that sends one.',
+            data: { param: 'pollChallenge' }
+          }
+        });
+      }
+
       const { key, state, expiresAt } = accessState.buildState({
         ...req.body,
         consent: consentForm,
@@ -467,7 +543,8 @@ export default function (expressApp: ExpressApp, app: AppLike) {
         credentialHandoff,
         cmcInvites,
         externalId,
-        requesterDisplay
+        requesterDisplay,
+        pollChallenge
       }, { unopenedTtlMs: unopenedRequestTtlSeconds() * 1000 });
       // The creator's address bucket, when a per-address budget applies. The
       // address honours `http.trustedProxies` only, so a forged
@@ -623,6 +700,10 @@ export default function (expressApp: ExpressApp, app: AppLike) {
       // an older core or with `access:requesterDisplay: off`, and without
       // `logoUri` when the logo host is not listed.
       if (state.requesterDisplay !== undefined) created.requesterDisplay = state.requesterDisplay;
+      // Echoed only when the challenge was stored (detection signal): an older
+      // core drops the field and echoes nothing, and the app then sends no
+      // verifier on its polls.
+      if (state.pollChallenge !== undefined) created.pollChallengeMethod = 'S256';
       res.status(201).json(created);
     } catch (err) { next(err); }
   });
@@ -630,16 +711,75 @@ export default function (expressApp: ExpressApp, app: AppLike) {
   /**
    * GET /reg/access/:key: poll the access request's state. Answers with the
    * state's own status code (201 pending, 200 ACCEPTED, 403 REFUSED or
-   * ERROR), or 400 `unknown-access-key` for an unknown or expired key.
+   * ERROR), or 400 `unknown-access-key` for an unknown or expired key. With
+   * `Pryv-Decide-Challenge` on a pending request: claims it (echo
+   * `decideChallengeMethod`), 409 `access-request-claimed` when another
+   * challenge holds it, 400 when malformed.
    */
   expressApp.get('/reg/access/:key', async (req: PryvRequest, res: Response, next: NextFunction) => {
     try {
-      const state = await accessState.get(req.params.key);
+      let state: AccessState | null = await accessState.get(req.params.key);
       if (!state) {
         return res.status(400).json({
           error: { id: 'unknown-access-key', message: 'Unknown or expired access key' }
         });
       }
+
+      // Poll proof. On a request created with a challenge, a verifier that is
+      // shown must match, whatever the state (a 401 changes nothing in the
+      // request: the verifier has 256 bits, and burning the request on a
+      // mismatch would let a key holder kill it). Ignored on a request
+      // without a challenge. The value is never logged.
+      const challenged = state.pollChallenge != null;
+      const shownVerifier = req.headers[POLL_VERIFIER_HEADER];
+      let verified = false;
+      if (challenged && shownVerifier !== undefined) {
+        if (!accessState.verifiesPollChallenge(state, shownVerifier)) {
+          logger.info('poll verifier mismatch on access request ' + keyRef(req.params.key));
+          return res.status(401).json({
+            error: { id: 'invalid-poll-verifier', message: 'The poll verifier does not match this access request.' }
+          });
+        }
+        verified = true;
+      }
+
+      // Decide proof: the auth page claims a pending request on its first
+      // read. The first challenge binds it; the same one again is echoed (a
+      // reload); another one is refused with 409, the request unchanged. On a
+      // decided request the header is ignored. The value is never logged.
+      const claimHeader = req.headers[DECIDE_CHALLENGE_HEADER];
+      let claimed = false;
+      if (claimHeader !== undefined && state.status === 'NEED_SIGNIN') {
+        if (!accessState.isChallenge(claimHeader)) {
+          return res.status(400).json({
+            error: {
+              id: 'invalid-parameters',
+              message: DECIDE_CHALLENGE_PARAM + ' must be the base64url (no padding) SHA-256 of the verifier: 43 characters of A-Z a-z 0-9 - _',
+              data: { param: DECIDE_CHALLENGE_PARAM }
+            }
+          });
+        }
+        const outcome = await accessState.claim(req.params.key, state, claimHeader);
+        if (outcome.kind === 'unknown') {
+          return res.status(400).json({
+            error: { id: 'unknown-access-key', message: 'Unknown or expired access key' }
+          });
+        }
+        if (outcome.kind === 'other') {
+          logger.info('claim refused on access request ' + keyRef(req.params.key) + ': already claimed');
+          return res.status(409).json({
+            error: { id: 'access-request-claimed', message: 'This access request was already opened by another auth page session.' }
+          });
+        }
+        // 'decided': a decision landed meanwhile; served as any decided read.
+        state = outcome.state as AccessState;
+        claimed = outcome.kind !== 'decided';
+      }
+
+      // An accepted request with a challenge, polled without the verifier:
+      // the outcome only, no credential, and the retention window does not
+      // start (the requester still has to collect it).
+      const withheld = challenged && !verified && state.status === 'ACCEPTED';
 
       const response: Record<string, unknown> = {
         status: state.status
@@ -689,6 +829,13 @@ export default function (expressApp: ExpressApp, app: AppLike) {
         // The identity the app declared, for the auth page to show as a claim.
         // Absent otherwise, and on every poll after the decision.
         if (state.requesterDisplay != null) response.requesterDisplay = state.requesterDisplay;
+        // Only to the read that carried the challenge the request is bound
+        // to: "send the verifier with your decision". The page's detection
+        // signal (an older core ignores the header and echoes nothing).
+        if (claimed) response.decideChallengeMethod = 'S256';
+      } else if (withheld) {
+        // "Accepted; show the verifier to collect."
+        response.pollChallengeMethod = 'S256';
       } else if (state.status === 'ACCEPTED') {
         // Either a one-time `handoff` key (no token here) or the inline
         // token; `delegation` rides at the top level in either shape.
@@ -702,10 +849,11 @@ export default function (expressApp: ExpressApp, app: AppLike) {
       // First read of a decided outcome starts the retention window: the
       // credential stays readable briefly (clients poll it more than once),
       // then the key is gone, instead of lingering for the full request TTL.
-      await accessState.markDelivered(req.params.key, state, terminalRetentionMs());
+      if (!withheld) await accessState.markDelivered(req.params.key, state, terminalRetentionMs());
       // First read of a pending request gives it its full lifetime: any
-      // read, or with `access:openedOnlyByAuthPage` only the auth page's.
-      if (!openedOnlyByAuthPage() || req.query.authPage === '1') {
+      // read, or with `access:openedOnlyByAuthPage` only the auth page's. A
+      // claim already opened it, whatever that setting says.
+      if (!claimed && (!openedOnlyByAuthPage() || req.query.authPage === '1')) {
         await accessState.markOpened(req.params.key, state);
       }
 
@@ -717,6 +865,8 @@ export default function (expressApp: ExpressApp, app: AppLike) {
    * POST /reg/access/:key: decide the access request (ACCEPTED, REFUSED or
    * ERROR). A malformed post answers 400 and leaves the request pending; a
    * different decision on a decided request answers 409 (see answerDecided).
+   * A claimed request needs `Pryv-Decide-Verifier` (401 otherwise), see
+   * decideProofRefusal.
    */
   expressApp.post('/reg/access/:key', async (req: PryvRequest, res: Response, next: NextFunction) => {
     try {
@@ -740,6 +890,13 @@ export default function (expressApp: ExpressApp, app: AppLike) {
           error: { id: 'unknown-access-key', message: 'Unknown or expired access key' }
         });
       }
+      // Decide proof, before anything else is read from the request or the
+      // body: a request an auth page claimed is decided (first decision and
+      // replay alike) only by a post that shows its verifier; with
+      // `access:requireDecideProof`, an unclaimed request is not decided at
+      // all. A refusal leaves the request as it was.
+      const proofRefusal = decideProofRefusal(req, pending);
+      if (proofRefusal != null) return proofRefusal(res);
       // The first decision wins (see answerDecided).
       if (accessState.TERMINAL_STATUSES.includes(pending.status)) {
         return answerDecided(res, pending, status);
@@ -752,6 +909,9 @@ export default function (expressApp: ExpressApp, app: AppLike) {
       // Forced mode: only the account holding the request's external id may
       // receive the credential (checked below, after the consent check).
       const isForced = pending.externalId?.mode === 'forced';
+      // Set when the posted apiEndpoint is not the account's and the check
+      // only logs: the warning is written once the outcome is.
+      let endpointMismatch: string | null = null;
 
       // A hand-off describes an accepted grant only (like the delegation hint).
       // Refuse it on any other status BEFORE anything is written: `handoff` is
@@ -814,6 +974,27 @@ export default function (expressApp: ExpressApp, app: AppLike) {
             return res.status(400).json({
               error: { id: 'invalid-parameters', message: 'a request with a forced external id cannot use a UI-created handoff; post the token inline' }
             });
+          }
+        }
+        // The poll serves `apiEndpoint` to the app, which then talks to it:
+        // compare it with the platform's endpoint for `username` before any
+        // check reads an access or a secret is created. `access:checkApiEndpoint`
+        // 'enforce' refuses a mismatch; 'log' (default) stores it as posted
+        // and leaves a warning naming the request and the reason class only,
+        // once the outcome is written (a post refused later logs nothing).
+        if (req.body.apiEndpoint != null) {
+          const mismatch = apiEndpointMismatch(req.body.apiEndpoint, req.body.username, app.config.get('service:api'));
+          if (mismatch != null) {
+            if (checkApiEndpointModeOf(app.config.get('access:checkApiEndpoint')) === 'enforce') {
+              return res.status(400).json({
+                error: {
+                  id: 'invalid-parameters',
+                  message: "apiEndpoint must be the platform's API endpoint of the account (" + mismatch + ' differs)',
+                  data: { param: 'apiEndpoint' }
+                }
+              });
+            }
+            endpointMismatch = mismatch;
           }
         }
       }
@@ -1012,10 +1193,16 @@ export default function (expressApp: ExpressApp, app: AppLike) {
       try {
         // Same size ceiling as at creation: this post rewrites the same
         // entry, and whoever holds the key needs no credentials to send it.
-        state = await accessState.update(req.params.key, update, { maxBytes: maxRequestBytes() });
+        // Written only if the request is still bound to the decide challenge
+        // checked above: an auth page claiming it meanwhile wins.
+        state = await accessState.update(req.params.key, update, { maxBytes: maxRequestBytes(), expectDecideChallenge: pending.decideChallenge ?? null });
       } catch (err) {
         const refusal = refusalOf(err);
         if (refusal != null) return respondRefusal(res, refusal, err as Error);
+        if (isClaimedRefusal(err)) {
+          logger.info('decide verifier missing on access request ' + keyRef(req.params.key) + ': claimed while deciding');
+          return respondInvalidDecideVerifier(res);
+        }
         // Decided by a concurrent post since it was read above.
         const decided = decidedStateOf(err);
         if (decided != null) return answerDecided(res, decided, status);
@@ -1026,14 +1213,23 @@ export default function (expressApp: ExpressApp, app: AppLike) {
           error: { id: 'unknown-access-key', message: 'Unknown or expired access key' }
         });
       }
+      if (endpointMismatch != null) {
+        logger.warn('apiEndpoint posted on access request ' + keyRef(req.params.key) + ' is not the platform endpoint of the account (' +
+          endpointMismatch + ' differs); stored as posted (access:checkApiEndpoint is log)');
+      }
       respondWithState(res, state);
     } catch (err) { next(err); }
   });
 
-  /** The answer to a decision post: the decided state, as the poll serves it. */
+  /**
+   * The answer to a decision post: the decided state, as the poll serves it.
+   * On a request created with a poll challenge, the outcome only: the
+   * credential goes to a poll that shows the verifier, never to whoever holds
+   * the key (the poster sent it, and a replay must not hand it back).
+   */
   function respondWithState (res: Response, state: AccessState) {
     let response: Record<string, unknown>;
-    if (state.status === 'ACCEPTED') {
+    if (state.status === 'ACCEPTED' && state.pollChallenge == null) {
       response = acceptedBody(state);
     } else {
       response = { status: state.status };
@@ -1043,6 +1239,28 @@ export default function (expressApp: ExpressApp, app: AppLike) {
       }
     }
     res.status(state.code).json(response);
+  }
+
+  /**
+   * The decide-proof gate of a decision post, or null when it may proceed.
+   * Claimed request: the verifier must prove its challenge (401 otherwise;
+   * the value is never logged). Unclaimed request: as before, unless
+   * `access:requireDecideProof` (400, whatever header was sent).
+   */
+  function decideProofRefusal (req: PryvRequest, pending: AccessState): ((res: Response) => unknown) | null {
+    if (pending.decideChallenge != null) {
+      if (accessState.verifiesDecideChallenge(pending, req.headers[DECIDE_VERIFIER_HEADER])) return null;
+      logger.info('decide verifier mismatch on access request ' + keyRef(req.params.key));
+      return respondInvalidDecideVerifier;
+    }
+    if (!requireDecideProof()) return null;
+    return (res) => res.status(400).json({
+      error: {
+        id: 'decide-proof-required',
+        message: 'This core requires the auth page to claim an access request before deciding it (access:requireDecideProof); use an auth page that sends ' + DECIDE_CHALLENGE_PARAM + '.',
+        data: { param: DECIDE_CHALLENGE_PARAM }
+      }
+    });
   }
 
   /**
