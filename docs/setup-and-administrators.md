@@ -387,6 +387,42 @@ but incomplete (`unreachable`, `not-checked`); 1: failed. A platform that change
 names accounts and whom they relate to, keep it out of shared logs. Each run is recorded in the platform trail
 (`admin.cli.cmc.peersAudited`: counts, and the account id with `--username`).
 
+## Delegation relationships: `bin/admin.js delegation audit-delegates`
+
+`node bin/admin.js delegation audit-delegates [--username <name>] [--apply] [--offline] [--json]` lists the active
+delegation relationships of this core's accounts (as controlled accounts) whose delegate account no longer holds them:
+deleted, or its name registered again by another account. The delegate's side is asked through the relationship's own
+notify credential (`delegate-side/status`), which only the account the relationship was opened with holds; on this
+core it is read directly. Each relationship gets a verdict: `ok` (the delegate holds it), `gone`, or `unknown` (its
+core is unreachable, runs an older release, or `--offline`). Without `--apply` nothing changes. With `--apply`, a
+`gone` relationship has its credentials on the controlled account retired (the delegate token and its session, the
+control access, what the delegate granted except consent grants) and stays listed `stale` for its owner, who reviews
+the consent grants at detach; an `ok` one gets the delegate's account id recorded when it lacked it; an `unknown` one
+is not touched. After retiring credentials, `--apply` tells the running core through the pub/sub broker, as `accesses
+revoke` does; when it cannot (the line `Running core: not told` says why), restart the core's API to stop the retired
+tokens at once. Run the report on each core once every core is upgraded, read it, then run it with `--apply`. Exit 0:
+no delegate gone; 3: a delegate gone; 4: none gone but some undecided; 1: failed. The output names accounts: keep it
+out of shared logs. Each run is recorded in the platform trail (`admin.cli.delegation.delegatesAudited`: counts, and
+the account id with `--username`).
+
+A full run makes one bounded call (3 s at most) to the delegate's core for each relationship across cores: on a large
+core, run it with `--offline` first to see the relationships of this core alone. A relationship that stays `unknown`
+for good (`no-notify-endpoint`: a cross-core relationship whose record holds no notify endpoint of the delegate) is
+ended only by its owner's detach.
+
+The same check runs at every delegate token issue and, after answering, when an account lists its delegates (at most
+10 relationships a call, each at most once a day, an undecided one at most once an hour); a delegate found gone is
+retired the same way. The end of a relationship that the deletion of an account sends to another core (a release, an
+invite refusal, a detach notice) is retried from the core's deletion outbox for 30 hours when it does not get through:
+the retry loop (`cmc.retryLoop.enabled`, on by default) carries these notices too; with it off they are sent once and
+not queued.
+
+A core that refuses every relationship credential (its token protection key lost, or restored from a backup older
+than its relationships) is read by the other cores as "the delegate no longer holds it": they retire the
+relationships whose delegate lives there at the next token issue or list check, and this cannot be undone. After
+restoring such a core, and before the other cores' accounts reach it again, run `audit-delegates` without `--apply` on
+the other cores: `credential-refused` rows show the relationships at stake.
+
 ## Moving the platform store between engines
 
 `bin/migrate-platform.js` copies every row, the setup state, the role rows and the live codes and sessions

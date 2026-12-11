@@ -19,8 +19,10 @@ const tryCoerceStringValues = require('../schema/validation.ts').tryCoerceString
  *
  * Client-facing paths (personal token): request/accept/refuse/cancel + the two
  * lists. Controlled-side paths (`/controlled-side/*`) are reached core-to-core
- * by a delegate's core using a plugin-minted capability bearer; they authorize
- * on the forge-protected marker inside the method, not on stream permissions.
+ * by a delegate's core using a plugin-minted capability bearer, and the
+ * delegate-side path (`/delegate-side/status`) by a controlled account's core
+ * with the relationship's notify bearer; they authorize on the forge-protected
+ * marker inside the method, not on stream permissions.
  */
 export default function (expressApp: ExpressApp, app: AppLike) {
   const api = app.api;
@@ -87,6 +89,11 @@ export default function (expressApp: ExpressApp, app: AppLike) {
     api.call(req.context, req.body, methodCallback(res, next, 200));
   });
   expressApp.post(Paths.Delegations + '/controlled-side/undo-creation', setMethodId('delegations.undoCreation'), loadAccessMiddleware, function (req: PryvRequest, res: Response, next: NextFunction) {
+    api.call(req.context, req.body, methodCallback(res, next, 200));
+  });
+
+  // ---- delegate-side (core-to-core, notify bearer) ----
+  expressApp.post(Paths.Delegations + '/delegate-side/status', setMethodId('delegations.getRelationshipStatus'), loadAccessMiddleware, function (req: PryvRequest, res: Response, next: NextFunction) {
     api.call(req.context, req.body, methodCallback(res, next, 200));
   });
 }

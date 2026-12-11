@@ -11,7 +11,77 @@
   service ran it, so on a core running the service on its own, webhooks stored before 2.0.0-rc.105
   kept the resolved form of their scopes stored by the earlier version (see the 2.0.0-rc.105 Security
   section): their start log line appears at the first start of this release.
+- **What the 2.0.0-rc.105 audit check covers:** `content.scopedStreamCount`, `content.recordCount` and
+  `content.scopedStreamIds` are written on `events.get` audit records since 2.0.0-rc.13; earlier records
+  carry none of them, so the strict criterion of the 2.0.0-rc.105 Security section does not see them.
+  `content.query.streams` is present only when the call passed `streams`, so the wider criterion covers
+  only those calls. A record outside both cannot be classified from the audit record alone.
 
+### Delegation: a relationship is bound to the delegate account, not its name
+
+- Behaviour change: a delegation relationship whose delegate account no longer holds it (the account
+  deleted, its name possibly registered again by another account, on this core or another one) no
+  longer keeps a working delegate token on the controlled account. As soon as the delegate is found
+  gone (at a delegate token issue, when the controlled account lists its delegates, or by the operator
+  tool below), the relationship turns `stale` (as before) and its credentials on the controlled account
+  are removed: the delegate token and its session, the control access, and the accesses the delegate
+  granted except consent grants. The consent grants and the `stale` relationship stay for the owner,
+  who reviews them at detach (`keepAccessIds`), as before. Before, a `stale` relationship kept them
+  until the owner's detach, and a delegate on another core was checked by its name only: a name
+  registered again there passed the check.
+- How the delegate is checked: the controlled account's core asks the delegate's core, with the
+  relationship's own notify credential (held only by the account the relationship was opened with,
+  erased with it), whether it still holds the relationship; on the same core it reads the delegate's
+  record directly. An answer that settles nothing (the delegate's core unreachable, an older release, an
+  odd answer) changes nothing: the token is issued as before. A confirmed delegate's account id is
+  recorded on a relationship made before it was.
+- New core-to-core call `POST /:username/delegations/delegate-side/status` (method
+  `delegations.getRelationshipStatus`), authenticated by the relationship's notify credential only
+  (any other token: 403); answers `{ status, userId }`, `status` being the delegate's record of the
+  relationship (`active`, `invite`, `stale`, or `none`). Refused on a suspended account. Not a client
+  method.
+- `delegations.listDelegates` and `delegations.listControlled` check, after answering, the active
+  relationships not checked in the last day (at most 10 a call): a delegate found gone, or a controlled
+  account that no longer holds the relationship, shows `stale` from the next call on.
+- The end of a relationship that the deletion of an account sends to another core (the release of a
+  deleted delegate, the refusal of its pending invites, the detach notice of a deleted controlled
+  account) is no longer sent once: when it does not get through (unreachable, timeout, 5xx, 408 or
+  429) it is queued in the core's deletion outbox and retried by the retry loop for 30 hours, like the
+  consent revocations of a deleted account.
+- New operator command `node bin/admin.js delegation audit-delegates [--username <name>] [--apply]
+  [--offline] [--json]`: the active relationships of this core's accounts with the verdict on each
+  delegate; `--apply` retires those found gone and records the confirmed ones, then tells the running
+  core (as `accesses revoke` does) so its workers stop accepting the retired tokens at once. Operator
+  action after the upgrade: once every core runs this release, run the report on each core, then
+  `--apply`.
+- Behaviour change: the control credential of a relationship whose delegate was found gone is deleted,
+  so a `controlled-side/*` call with it answers 403 `invalid-access-token`, where the credential of a
+  `stale` relationship answered 410 `delegation-not-active`.
+- Behaviour change: a relationship that the delegate's own record shows `stale`, or no longer holds
+  (outside the first 10 minutes after its activation), is ended on the controlled account too: it reads
+  as "the delegate no longer holds it". So the delegate's record turns `stale` only on an answer that
+  the relationship ended on the controlled account's core: its control credential refused
+  (401 / 403 `invalid-access-token`) or `410 delegation-not-active`. Any other refusal of a token
+  request (the controlled account suspended, an identity mismatch, a forbidden call) answers
+  `503 delegation-delivery-failed` and changes nothing; before, any 401 or 403 marked the record stale.
+- Fixed: a delegate that changed its username got `410 delegation-not-active` on its token requests
+  for the accounts it controls on the same core, and its record of the relationship turned `stale`.
+  The relationship is now matched by the delegate's account id when it is recorded: the token is issued
+  under the new and the former name.
+- A token issue that runs while a check elsewhere retires the relationship answers 410 and keeps no
+  token; a check on a relationship detached or released meanwhile answers 410, not 500. The lists'
+  checks retry an undecided relationship (its delegate's core unreachable or not upgraded) at most once
+  an hour, so they do not hold back the others.
+- The retry of the teardown deliveries needs the retry loop (`cmc.retryLoop.enabled`, on by default):
+  with it off, a delivery that does not get through is logged and not queued.
+- Known limit: a delegate's core that refuses every notify credential (its token protection key lost,
+  or restored from a backup older than its relationships) has every other core retire the
+  relationships whose delegate lives there, at the next token issue or list check: the refusal reads
+  as "the delegate no longer holds it" and is acted on at once. After such a restore, and before the
+  other cores' accounts reach it again, run `bin/admin.js delegation audit-delegates` (report only) on
+  the other cores.
+- No BREAKING change for clients. Tests `[DVER]`, `[DRET]`, `[DVI01]` to `[DVI03]`, `[DPGN4]`,
+  `[DGTS2]`, `[DCRC6]`, `[DCRC7]`, `[DVF]`, `[DVL]`, `[DV2C]`, `[DRO]`, `[DAUD]`, `[CRN]`.
 ### Scoped notifications: stream deletions and updates that take an event out of a scope
 
 - `streams.delete` (the final deletion of a trashed stream) now tells the account's scoped listeners
@@ -220,6 +290,14 @@
   last 50 runs whatever `webhooks.runsSize` said (20 by default). It now keeps the configured number,
   and a webhook holding more runs (kept before this fix) is cut to it at its next run.
 
+### Portal: platform portal 0.11.0
+
+- The default portal entry serves the published platform portal 0.11.0
+  (https://pryv.github.io/app-web-platform-portal/0.11.0/): the Cores page edits the hostings hierarchy this release
+  adds to the platform store (regions, zones, hostings; a hostings value still in use is refused with the names that
+  use it) and opens or closes a core to new accounts (`cores:availability` with a recent second factor); its key help
+  covers the access request keys of this release. Contract 1, unchanged.
+
 ### Hostings hierarchy in the platform store; a core opened or closed to new accounts from the administration API
 
 - New platform configuration key `hostings` (`PUT /system/admin/platform-config/hostings`, body
@@ -358,7 +436,9 @@
   `consent/revoke-cmc` or `consent/back-channel-cmc` into `:_cmc:inbox`; any other event refused), the
   deletion by such an access of the access it holds (`accesses.delete`), and the delegation calls that end a relationship
   or an invite (`controlled-side/release`, `undo-creation`, `detach-notify`, `refuse-response`,
-  `accept-complete`). `controlled-side/token`, `status` and `accept-response` stay refused. So a
+  `accept-complete`). `controlled-side/token`, `status` and `accept-response` stay refused, also
+  when the delegate's account is on the same core as the suspended one (the delegate's token
+  request then answers `503 delegation-delivery-failed` and the relationship stays active). So a
   counterparty's revocation, a member leaving a group or another account's deletion still tears its
   relationships with a suspended account down. Webhooks are not gated (they carry change notices of
   an account that does not change while locked).

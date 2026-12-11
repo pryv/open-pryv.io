@@ -203,6 +203,20 @@ const DEFAULT_ACCOUNT_CREATION_MAX_PER_DAY = 20;
 // margin.
 const UNDO_CREATION_WINDOW_SECONDS = 600;
 
+// --- Verification of the delegate account ---
+
+// How long after a relationship turned active a missing (or not yet active)
+// record on the delegate's side is not read as "gone": an accept or an
+// account creation writes the controlled account's record before the
+// delegate's one.
+const DELEGATE_VERIFY_GRACE_SECONDS = 600;
+// How long a verification of a relationship is trusted by the lists: a
+// relationship checked less than this ago is not checked again when listed.
+const RELATIONSHIP_RECHECK_SECONDS = 24 * 60 * 60;
+// Relationships one list call checks at most (oldest check first), after its
+// answer is sent.
+const RELATIONSHIP_CHECKS_PER_LIST = 10;
+
 export {
   // namespaces (reserved roots)
   NS,
@@ -252,4 +266,9 @@ export {
 
   // undo of a created account
   UNDO_CREATION_WINDOW_SECONDS,
+
+  // verification of the delegate account
+  DELEGATE_VERIFY_GRACE_SECONDS,
+  RELATIONSHIP_RECHECK_SECONDS,
+  RELATIONSHIP_CHECKS_PER_LIST,
 };

@@ -24,6 +24,10 @@
  * `admin.cli.cmc.peersAudited`: a run of `bin/admin.js cmc audit-peers` (which
  * reads every account's counterparties and may contact their platforms):
  * counts only, never a name or a host.
+ * `admin.cli.delegation.delegatesAudited`: a run of `bin/admin.js delegation
+ * audit-delegates` (which checks the delegate of every active delegation
+ * relationship of this core's accounts, and with --apply retires the
+ * credentials of those whose delegate is gone): counts only, never a name.
  * `admin.cli.access.revoked`: one access of an account revoked with
  * `bin/admin.js accesses revoke` (the account by id, the access id, its type
  * and the ids deleted with it, never a token nor a name).
@@ -32,6 +36,7 @@ export const CLI_ACTS: readonly string[] = Object.freeze([
   'admin.cli.dnsRecords.set',
   'admin.cli.dnsRecords.delete',
   'admin.cli.cmc.peersAudited',
+  'admin.cli.delegation.delegatesAudited',
   'admin.cli.access.revoked'
 ]);
 export const all: readonly string[] = Object.freeze([

@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+### Delegation: verification of the delegate account, retirement, durable teardown deliveries
+
+- `delegation/src/verify.ts` (pure): `verifyDelegate(deps, anchor)` answers `ok` (with the delegate's
+  account id), `gone` or `unknown` with a reason (`name-free`, `other-account`, `no-relationship`,
+  `credential-refused`, `within-grace`, `route-absent`, `unreachable`, `peer-<status>`,
+  `malformed-answer`); a missing or stale delegate record is not judged within
+  `DELEGATE_VERIFY_GRACE_SECONDS` (600) of activation. `mirrorStatusAnswer` builds the delegate side's
+  answer. It replaces the host's `delegateGone` (name-only across cores).
+- `delegation/src/detach.ts`: `teardownAnchor` split into shared steps (`removeDelegateToken`,
+  `removeControlCredentials`); new `retireRelationship` (anchor `stale` first, then the delegate token and
+  its session, the non-consent `delegated-child` accesses, the control access and the invite capability;
+  idempotent). `handleIssueToken` takes `verifyDelegate` instead of `delegateGone`: `gone` retires and
+  answers 410, `ok` writes `delegateVerifiedAt` (and the delegate's `userId` when the anchor lacks it)
+  with the bookkeeping patch. New anchor field `delegateVerifiedAt`, mirror field
+  `controlledVerifiedAt` (server written, plugin-internal records); constants
+  `RELATIONSHIP_RECHECK_SECONDS`, `RELATIONSHIP_CHECKS_PER_LIST`.
+- `api-server/src/methods/helpers/delegationVerify.ts`: the host's checks (`locate`, `verifyDelegate`,
+  `settleAnchor`, `settleMirror`, `recheckRelationships`); used at issuance, by the two lists (on the
+  background mall, after the answer), and by `helpers/delegationAudit.ts` (`bin/admin.js delegation
+  audit-delegates`, platform trail act `admin.cli.delegation.delegatesAudited`).
+- `methods/delegations.ts`: the three token-addressed teardown deliveries of a deleted account go
+  through `deliverOrQueue` (one tracked attempt, then `cmc.retryQueue.enqueueDeletionNotice` on a
+  retryable failure, reason `delegation-teardown-delivery-failed`; 403 `invalid-access-token` settles
+  it, another 4xx is final). The invite cancel of a deleted controlled account (core-to-core system
+  route) is still sent once. The outbox log lines read "notice of a deleted account" (rows are no longer
+  CMC revocations only). Nothing is queued when `cmc.retryLoop.enabled` is not true.
+- `handleIssueToken`: the delegate's account id decides over its name when both the anchor and the
+  caller carry one; the anchor is read again after the bookkeeping write and an issue on a relationship
+  retired or deleted meanwhile removes its token and answers 410. `getToken` turns the mirror `stale`
+  only on 401 / 403 `invalid-access-token` or 410 `delegation-not-active`. `retireRelationship`
+  tolerates an anchor deleted meanwhile and reads the granted accesses twice.
+- `methods/delegations.ts`: the same-core token issue and accept response check the suspension of the
+  controlled account (`suspensionOf`) before dispatching, as the method chain does across cores.
+- `delegationVerify.ts` `recheckRelationships`: the last look at each relationship is kept per process
+  (bounded map); one looked at within `UNDECIDED_RETRY_SECONDS` (3600) is skipped, the least recently
+  looked at go first.
+- `bin/admin.js delegation audit-delegates --apply`: `runningCoreTold` after a retirement.
+
 ### Webhooks: the start pass when the service runs on its own
 
 - `server.ts`: with `webhooks:inProcess` false, the API worker that would run the service
@@ -174,6 +212,11 @@
   here, is wired since: see the section above.)
 - The expiry scrub reaches the users repository per notification, inside the notifier (which never
   throws): a repository failure costs a scrubbed item its signal, never the scrub pass. Test `[SSXS3]`.
+
+### Portal default version 0.11.0
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.11.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
 
 ### Dependency security update: `css-what` 8.1.0
 

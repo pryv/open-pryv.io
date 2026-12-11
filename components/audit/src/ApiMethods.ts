@@ -101,6 +101,7 @@ const ALL_METHODS = [
   'delegations.notifyDetach',
   'delegations.releaseControl',
   'delegations.controlledStatus',
+  'delegations.getRelationshipStatus',
   'delegations.undoCreation',
   'system.checkPlatformIntegrity',
   'system.createUser',
