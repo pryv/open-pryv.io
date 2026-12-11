@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 41 (2026-12-10), covering releases 2.0.0-rc.40 to 2.0.0-rc.104.
+**Report revision:** 42 (2026-12-11), covering releases 2.0.0-rc.40 to 2.0.0-rc.105.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -78,7 +78,9 @@ consent, OAuth2, platform and other components against the code, with the review
 made in December 2026, added the four fixed in 2.0.0-rc.102, and a check of the documentation of the
 command-line tools against the code, with the review of its fixes, made in December 2026, added the
 two fixed in 2.0.0-rc.103, and a review of how an administrator session records a second factor, made in
-December 2026 alongside the work on the sign-in policy settings, added the one fixed in 2.0.0-rc.104; they were
+December 2026 alongside the work on the sign-in policy settings, added the one fixed in 2.0.0-rc.104, and the
+independent review of a fix to how scoped notifications follow stream changes, made in December 2026, added the
+one fixed in 2.0.0-rc.105; they were
 fixed under the same rules (tests that fail without the fix, independent
 review before merge).
 
@@ -90,17 +92,17 @@ tests on both storage engines and an independent review before every merge.
 observations triaged at the end (section 4.2). Every finding has a released fix, and every fix is
 deployed on the platforms the maintainers operate.
 
-The review and its follow-ups recorded 104 findings, each rated and described individually in
+The review and its follow-ups recorded 105 findings, each rated and described individually in
 section 4 and counted below; the further lower-severity fixes listed under each release, and the
 items reported through the public issue tracker or privately, are described but not counted:
 
 | Severity | Fixed | Open | Accepted |
 |---|---|---|---|
 | Critical | 6 | 0 | 0 |
-| High | 30 | 0 | 0 |
+| High | 31 | 0 | 0 |
 | Medium | 53 | 0 | 0 |
 | Low | 15 | 0 | 0 |
-| **Total** | **104** | **0** | **0** |
+| **Total** | **105** | **0** | **0** |
 
 Six of the fixed findings have a second, longer-term step planned for a later major version
 (section 5); the second step of a seventh, the 2.0.0-rc.51 backup finding, shipped in
@@ -180,6 +182,7 @@ its applicability is stated with it.
 | 2.0.0-rc.102 | 2026-12-09 | 1 High (delegation records could be forged through `events.update`), 3 Medium (relationship accesses could write consent decisions, and an invite's app scope could be chosen by its writer or its accepter; OAuth2 `client_credentials` access tokens could not be revoked; child accesses of an access holding forced streams could read outside those streams); lower-severity fixes (consent steps run again by the retry loop checked against their writer; a DPoP-bound refresh token presented without its key no longer spent; invitation rows replicated to every core without the plain username in hashed mode; more credential forms masked in logs; a cancelled delegation request no longer leaves the delegate's token); hardening: forwarding headers from a trusted proxy read from their last entry; operator action: list the delegation records written before this release with the query of its notes and review them with the account owners; run `bin/access-scope-audit.js` on each core and recreate or update the children it lists; in hashed mode, once every core runs this release, run `bin/platform-pii-migrate.js up` once; behind a chain of proxies that append to `X-Forwarded-Host` / `X-Forwarded-Proto`, have the edge proxy overwrite them (see that release below); pull the new image, or check out the tag on a native install (no dependency change) | yes (2026-12-09) |
 | 2.0.0-rc.103 | 2026-12-09 | 1 Medium (`bin/observability.js set-header` copied a core's local telemetry headers into the cluster-wide store), 1 Low (the install wizard printed the secrets it generated in a scripted run); lower-severity fixes (a `--user` given without its value no longer runs a command-line tool on every account; the pepper rotation re-keys every platform row of an account; an upload landing during an account erasure leaves no file; a restore checks every account before writing; a run of an encrypted backup decrypted alone stays bound to its run; exact case-sensitive platform store prefix scans; an empty voting rqlite core no longer bootstraps a cluster of its own); new administration surface reviewed before release (mail, Let's Encrypt, OAuth, cross-account messaging, delegation, shared secrets and setup settings in the platform store, owner-only where they decide where secrets go or who is trusted); operator action: on each core whose files set telemetry headers, run `bin/observability.js show` and clear and rotate a flagged header not meant to be shared; rotate the secrets of an installation set up by a scripted wizard run whose log is kept; one PostgreSQL migration at the first start (with `migrations.autoRunOnStart: false`, run `node bin/migrate.js up` before starting this release); pull the new image, or check out the tag on a native install (no dependency change) | yes (2026-12-09) |
 | 2.0.0-rc.104 | 2026-12-10 | 1 Low (a password-only sign-in could inherit the second factor of an earlier sign-in); lower-severity fixes and hardening (the OAuth2 token exchange decides on the leader's record of a resource server that was ever revoked and checks a secret not yet replicated against it, and successful client-secret checks are remembered per worker for a bounded time; the erasure of an account created by a delegate and rolled back or undone is recorded in the erasure ledger, so a restore no longer brings it back unasked; removing an account's second factor ends its administrator sessions; a configuration placeholder is reported with its value only); new administration surface reviewed before release (the sign-in policy in the platform store, a core's own value a minimum; an operator command that revokes one access); operator action: none for the finding; write the sign-in policy keys only once every core runs this release, and copy the `gitops` lockdown profile of this release again where it is used; pull the new image, or check out the tag on a native install (no migration, no dependency change) | yes (2026-12-10) |
+| 2.0.0-rc.105 | 2026-12-11 | 1 High (a stream query whose `any` part resolved to no stream kept its unchecked `all` entries: `events.get`, socket.io and webhook scopes); security hotfix of 2.0.0-rc.104 (stored webhook scopes resolved again at start); operator action: review the `events.get` audit records and the start log lines its release notes name; pull the new image, or check out the tag on a native install (no migration, no dependency change) | yes (2026-12-11) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -4366,6 +4369,28 @@ the platform store; an operator command that revokes one access).
   `accesses.delete` does, records it in the account's audit trail and in the platform trail, and refuses personal
   sessions, platform accesses of the managed store, account-delegation accesses and consent relationship accesses.
 
+### Fixed in 2.0.0-rc.105 (deployed)
+
+2.0.0-rc.105 is a security hotfix of 2.0.0-rc.104. It fixes one counted finding (High), found by the independent
+review of a fix to how scoped notifications (socket.io and webhooks) follow stream changes, made in December 2026.
+
+#### A stream query whose `any` part resolved to no stream kept its unchecked `all` entries
+
+- **Severity:** High (counted). Data of another stream of the same account; precondition: an access that reads one
+  stream of the account, and the id of the other stream.
+- **What could happen:** in `events.get` and in notification scopes (socket.io, webhooks), a stream query whose
+  `any` part resolved to no stream (each id also in `not`, or trashed under the default `state`) kept its `all`
+  entries alone, which are not permission-checked; an access reading one stream of an account could read, and be
+  notified of, the events of another stream of that account named by its id, possibly including reserved streams
+  (not confirmed). It could also happen without intent, once a stream named in `any` was trashed.
+- **Affected:** every earlier 2.0.0 release candidate (in the 1.x line since 1.6.7 for `events.get`, by reading of
+  the code).
+- **What changed:** fixed in 2.0.0-rc.105: such a query matches nothing, and stored webhook scopes are resolved
+  again at start.
+- **Operator action:** the checks the release notes of 2.0.0-rc.105 give (`CHANGELOG-v2.md`, Security): the
+  `events.get` audit records that returned records with no scoped stream, and the start log lines naming the
+  webhooks whose stored scopes were resolved anew; socket.io scopes leave no record.
+
 ---
 
 ## 5. Known residual risks and planned work
@@ -4554,3 +4579,4 @@ This report is updated with every release that carries a security fix:
 | 39 | 2026-12-09 | 2.0.0-rc.40 to 2.0.0-rc.102 | Adds 2.0.0-rc.102: four counted findings (High: delegation records could be forged through `events.update`; Medium: relationship accesses could write consent decisions, and an invite's app scope could be chosen by its writer or its accepter; OAuth2 `client_credentials` access tokens could not be revoked; child accesses of an access holding forced streams could read outside those streams), counts 101 (30 High, 52 Medium); lower-severity fixes and hardening (consent re-runs, delegation cancels, OAuth2 refresh and client authentication, forwarding headers, invitation rows in hashed mode, log masking); section 5 adds the delegation records written before the release and updates the child access item. Deployed on the maintainers' platforms (2026-12-09). |
 | 40 | 2026-12-09 | 2.0.0-rc.40 to 2.0.0-rc.103 | Adds 2.0.0-rc.103: two counted findings (Medium: `bin/observability.js set-header` copied a core's local telemetry headers into the cluster-wide store; Low: the install wizard printed the secrets it generated in a scripted run), counts 103 (53 Medium, 14 Low); lower-severity fixes and hardening (command-line tools, account erasure uploads, restore, encrypted backups, platform store scans, rqlite joins, the platform configuration services); section 5 adds the telemetry headers copied before the release. Deployed on the maintainers' platforms (2026-12-09). |
 | 41 | 2026-12-10 | 2.0.0-rc.40 to 2.0.0-rc.104 | Adds 2.0.0-rc.104: one counted finding (Low: a password-only sign-in could inherit the second factor of an earlier sign-in), counts 104 (15 Low); lower-severity fixes and hardening (OAuth2 token exchange and client-secret checks, erasure ledger records of undone account creations, administrator sessions ended with the second factor, configuration placeholder reports, the sign-in policy in the platform store, the access revocation command); section 5 adds the OAuth2 token exchange on a core that is not the leader. Deployed on the maintainers' platforms (2026-12-10). |
+| 42 | 2026-12-11 | 2.0.0-rc.40 to 2.0.0-rc.105 | Adds 2.0.0-rc.105, a security hotfix of 2.0.0-rc.104: one counted finding (High: a stream query whose `any` part resolved to no stream kept its unchecked `all` entries), counts 105 (31 High). Deployed on the maintainers' platforms (2026-12-11). |

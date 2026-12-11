@@ -27,7 +27,7 @@ const userStorage = require('test-helpers').dependencies.storage.user.events;
 const { getAPIVersion } = require('middleware/src/project_version.ts');
 
 describe('[WHBK] Webhook', () => {
-  const MADE_UP_IDS = ['doesnotmatter', 'wxb-user', 'wcad-fire-user', 'whsg-user', 'pcwh-user'];
+  const MADE_UP_IDS = ['doesnotmatter', 'wxb-user', 'wcad-fire-user', 'whsg-user', 'pcwh-user', 'wrsz-user'];
   // The accounts these tests make up are indexed while they run: the
   // database refuses rows of an id its users index lacks.
   before(async () => {
@@ -553,6 +553,42 @@ describe('[WHBK] Webhook', () => {
       assert.ok(warnings[0].includes("'localhost'") && !warnings[0].includes(postPath), warnings[0]);
       webhook.stop();
       await repo.deleteOne(user, webhook.id);
+    });
+  });
+
+  // `webhooks.runsSize` is a setting of the core, not stored with the webhook:
+  // a webhook loaded from storage (as the webhooks service does at boot and on
+  // each reload) takes the configured value.
+  describe('[WRSZ] the runs kept by a webhook loaded from storage', () => {
+    const user = { id: 'wrsz-user', username: 'wrsz-user' };
+    const repo = new WebhooksRepository(storage, userStorage);
+    let restoreConfig, stored;
+
+    before(async () => {
+      restoreConfig = require('test-helpers').injectTestConfigSnapshot({ webhooks: { runsSize: 3 } });
+      // 5 runs kept under a larger runsSize than the one configured now
+      const runs = [5, 4, 3, 2, 1].map((t) => ({ status: 200, timestamp: t }));
+      stored = new Webhook({ accessId: cuid(), url: 'https://hooks.example.com/wrsz', webhooksRepository: repo, user, runs, runCount: 5, lastRun: runs[0] });
+      await stored.save();
+    });
+
+    after(async () => {
+      if (restoreConfig != null) restoreConfig();
+      await repo.deleteForUser(user);
+    });
+
+    it('[WRSZ1] takes the configured runsSize', async () => {
+      const loaded = await repo.getById(user, stored.id);
+      assert.strictEqual(loaded.runsSize, 3);
+      const listed = await repo.get(user, { id: stored.accessId, isPersonal: () => true });
+      assert.deepEqual(listed.map((w) => w.runsSize), [3]);
+    });
+
+    it('[WRSZ2] keeps no more runs than the configured runsSize', async () => {
+      const loaded = await repo.getById(user, stored.id);
+      loaded.runCount++;
+      loaded.addRun({ status: 200, timestamp: 6 });
+      assert.deepEqual(loaded.runs.map((r) => r.timestamp), [6, 5, 4]);
     });
   });
 

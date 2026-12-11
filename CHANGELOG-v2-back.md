@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Webhooks: `runsSize` from the configuration on load
+
+- `runsSize` is not stored with a webhook (`Webhook.forStorage`), so a webhook built from storage got
+  the code default 50. `webhooks/repository.ts` `initWebhook` (used by `getAll`, `get`, `getById`)
+  now sets it from `webhooks:runsSize`. `Webhook.addRun` cuts `runs` by length instead of by
+  `runCount`, so runs stored under a larger size shrink to the configured one. Tests `[WRSZ1]`,
+  `[WRSZ2]`.
+
 ### Platform configuration: object rows that replace the files' value; hostings readers follow the store
 
 - boiler: `Config.replaceScopeConfig(scope, tree, { atomicPaths })` keeps per scope the paths whose
