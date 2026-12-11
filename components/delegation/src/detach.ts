@@ -405,18 +405,31 @@ async function retireRelationship (deps: CredentialDeps, params: {
   const content = params.anchor.content as AnchorContent;
   const relId = content.relId;
   if (content.status !== C.STATUS.STALE) {
-    await store.updateAnchorContent(deps.mall, params.bUserId, params.anchor, { status: C.STATUS.STALE });
+    try {
+      await store.updateAnchorContent(deps.mall, params.bUserId, params.anchor, { status: C.STATUS.STALE });
+    } catch (err) {
+      // The anchor deleted meanwhile (a release or the owner's detach landing
+      // while the check ran): that teardown removes the credentials too; the
+      // steps below are idempotent and finish whatever it has not reached yet.
+      if (await store.findAnchorByRelId(deps.mall, params.bUserId, relId) != null) throw err;
+    }
   }
   await removeDelegateToken(deps, params.bUserId, relId);
   // Read after the token is gone: a grant minted while it was being removed
-  // is caught here, by its marker.
-  const children = await store.findMarkerAccesses(deps.mall, params.bUserId, relId, C.CLIENTDATA_KIND.DELEGATED_CHILD);
+  // is caught here, by its marker; read once more after the deletions, for a
+  // grant minted meanwhile by a granted access.
+  const seen = new Set<string>();
   let retired = 0;
   let kept = 0;
-  for (const child of children) {
-    if (isConsentGrant(child)) { kept++; continue; }
-    await store.deleteAccessById(deps.mall, params.bUserId, child.id);
-    retired++;
+  for (let pass = 0; pass < 2; pass++) {
+    const children = await store.findMarkerAccesses(deps.mall, params.bUserId, relId, C.CLIENTDATA_KIND.DELEGATED_CHILD);
+    for (const child of children) {
+      if (seen.has(child.id)) continue;
+      seen.add(child.id);
+      if (isConsentGrant(child)) { kept++; continue; }
+      await store.deleteAccessById(deps.mall, params.bUserId, child.id);
+      retired++;
+    }
   }
   await removeControlCredentials(deps, params.bUserId, relId);
   return { retiredChildAccesses: retired, keptConsentGrants: kept };

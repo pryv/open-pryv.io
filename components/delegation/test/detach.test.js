@@ -838,4 +838,35 @@ describe('[DRET] retirement of a relationship whose delegate account is gone', f
       if (keep) assert.equal(left[0].clientData.delegation, undefined, 'a kept grant becomes the owner\'s own');
     }
   });
+
+  it('[DRET4] the anchor deleted while the check ran (a release or a detach landing): no throw, what is left of the credentials is removed', async function () {
+    const mall = makeFakeMall();
+    const { plain, consent } = await seed(mall);
+    const anchor = await store.findAnchorByRelId(mall, USER_B, 'rel-1');
+    await store.deleteAnchor(mall, USER_B, anchor);
+    const outcome = await detach.retireRelationship({ mall }, { bUserId: USER_B, anchor });
+    assert.deepEqual(outcome, { retiredChildAccesses: 1, keptConsentGrants: 1 });
+    const left = (await mall.accesses.get(USER_B)).map((a) => a.id);
+    assert.deepEqual(left, [consent.id]);
+    assert.equal(left.includes(plain.id), false);
+    assert.equal(await store.findAnchorByRelId(mall, USER_B, 'rel-1'), null, 'not written back');
+  });
+
+  it('[DRET5] a grant minted by a granted access while the first ones are deleted is retired too', async function () {
+    const mall = makeFakeMall();
+    const { plain } = await seed(mall);
+    const del = mall.accesses.delete.bind(mall.accesses);
+    let late = null;
+    mall.accesses.delete = async (userId, params) => {
+      const r = await del(userId, params);
+      if (params.id === plain.id && late == null) {
+        late = await mall.accesses.create(USER_B, { type: 'app', name: 'app-by-app', clientData: { delegation: childMarker } });
+      }
+      return r;
+    };
+    const outcome = await detach.retireRelationship({ mall }, { bUserId: USER_B, anchor: await store.findAnchorByRelId(mall, USER_B, 'rel-1') });
+    assert.ok(late != null, 'premise: a grant minted during the deletions');
+    assert.deepEqual(outcome, { retiredChildAccesses: 2, keptConsentGrants: 1 });
+    assert.equal((await mall.accesses.get(USER_B)).some((a) => a.id === late.id), false);
+  });
 });
