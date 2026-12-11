@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Access requests: a request created at `access.maxRequestBytes` can be accepted
+
+- `access.maxRequestBytes` (default 16384) is the size limit of an access request as created
+  (`POST /reg/access`, 413 `payload-too-large` over it, unchanged). The decision
+  (`POST /reg/access/:key`) is now checked against that limit plus a fixed 8 KiB headroom
+  instead of the limit itself: a request created just under the limit could be opened and claimed
+  but its accept answered 413, since the claim and the accept (`username`, `token`, `apiEndpoint`,
+  the delegation hint, the consent-invite outcomes) are written over it. The headroom covers the
+  largest legitimate accept (about 6.3 KB: a 60-character username, a 256-character token and its
+  `apiEndpoint` on a 253-character host, the delegation hint and 8 invite outcomes at their caps); a
+  decision past it is still refused with 413 and leaves the request pending.
+- One stored request is now bounded by `access.maxRequestBytes` + 8 KiB: with the defaults, 10000
+  live requests hold at most about 240 MB of serialized state (was about 160 MB).
+- Test `[RAHR]`; `[RAC7]` adjusted to the headroom.
+
 ### Access requests: the posted `apiEndpoint` of an ACCEPTED decision is checked
 
 - `POST /reg/access/:key` with `status: 'ACCEPTED'` (inline token, server-converted hand-off, or
