@@ -9,7 +9,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Config, PLATFORM_STORE_SCOPE } from '../src/config.ts';
+import { Config, PLATFORM_STORE_SCOPE, CORE_STORE_SCOPE, STORE_CACHE_SCOPE, STORE_SCOPES, isStoreScope } from '../src/config.ts';
 
 const DEFAULT_CONFIG = `
 services:
@@ -151,7 +151,7 @@ describe('[BCFL] boiler config: override and bootstrap layers', function () {
         extras: [{ scope: 'base-file', file: path.join(dir, 'base-config.yml') }]
       }, logging);
       config.injectTestConfig({ f: 'test', o: { l: ['x', 'y'] } });
-      assert.deepStrictEqual(Object.keys(config.store.stores).slice(0, 2), ['memory', PLATFORM_STORE_SCOPE]);
+      assert.deepStrictEqual(Object.keys(config.store.stores).slice(0, 4), ['memory', CORE_STORE_SCOPE, PLATFORM_STORE_SCOPE, STORE_CACHE_SCOPE]);
       assert.strictEqual(config.get('a'), 'override');
       assert.strictEqual(config.get('e'), 'env');
 
@@ -165,8 +165,8 @@ describe('[BCFL] boiler config: override and bootstrap layers', function () {
       assert.strictEqual(config.getScopeAndValue('a', PLATFORM_STORE_SCOPE).scope, 'override-file');
       assert.strictEqual(config.getLocal('e'), 'env');
       assert.strictEqual(config.getLocal('n'), undefined);
-      // still second after a replacement
-      assert.deepStrictEqual(Object.keys(config.store.stores).slice(0, 2), ['memory', PLATFORM_STORE_SCOPE]);
+      // still at its rank after a replacement
+      assert.deepStrictEqual(Object.keys(config.store.stores).slice(0, 4), ['memory', CORE_STORE_SCOPE, PLATFORM_STORE_SCOPE, STORE_CACHE_SCOPE]);
 
       config.replaceScopeConfig(PLATFORM_STORE_SCOPE, {});
       assert.strictEqual(config.get('a'), 'override');
@@ -180,6 +180,28 @@ describe('[BCFL] boiler config: override and bootstrap layers', function () {
         if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
       }
     }
+  });
+
+  it('[BCFL6] the three store scopes: this core\'s rows over the platform rows over the cache; none of them is local', function () {
+    const config = new Config().initSync({ baseConfigDir: dir, skipOverrideConfig: true }, logging);
+    config.injectTestConfig({ a: 'test', b: 'test', c: 'test', d: 'test' });
+    assert.deepStrictEqual([...STORE_SCOPES], [CORE_STORE_SCOPE, PLATFORM_STORE_SCOPE, STORE_CACHE_SCOPE]);
+    for (const s of STORE_SCOPES) assert.strictEqual(isStoreScope(s), true, s);
+    for (const s of ['memory', 'test', 'override-file', 'default-file', undefined]) assert.strictEqual(isStoreScope(s), false, String(s));
+    config.replaceScopeConfig(STORE_CACHE_SCOPE, { a: 'cache', b: 'cache', c: 'cache' });
+    config.replaceScopeConfig(PLATFORM_STORE_SCOPE, { a: 'platform', b: 'platform' });
+    config.replaceScopeConfig(CORE_STORE_SCOPE, { a: 'core' });
+    assert.deepStrictEqual(['a', 'b', 'c', 'd'].map((k) => config.get(k)), ['core', 'platform', 'cache', 'test']);
+    assert.deepStrictEqual(['a', 'b', 'c'].map((k) => config.getScopeAndValue(k).scope), [CORE_STORE_SCOPE, PLATFORM_STORE_SCOPE, STORE_CACHE_SCOPE]);
+    // "Local": what the files and the other scopes give, never a store scope (the cache included).
+    for (const k of ['a', 'b', 'c', 'd']) {
+      assert.strictEqual(config.getLocal(k), 'test', k);
+      assert.strictEqual(config.getScopeAndValue(k, STORE_SCOPES).scope, 'test', k);
+    }
+    // One scope skipped (a string): the others still answer.
+    assert.strictEqual(config.getScopeAndValue('a', PLATFORM_STORE_SCOPE).scope, CORE_STORE_SCOPE);
+    for (const s of STORE_SCOPES) config.replaceScopeConfig(s, {});
+    assert.strictEqual(config.get('a'), 'test');
   });
 
   it('[BCFL4] config.set() writes the memory scope, never the platform-store scope', function () {

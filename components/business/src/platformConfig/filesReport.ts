@@ -5,6 +5,7 @@
  * Refer to LICENSE file
  */
 import { isDeepStrictEqual } from 'node:util';
+import { STORE_SCOPES } from '@pryv/boiler';
 import { keyDef, valueErrors, rowNotApplied, configStoreSettings, isPinnedLocal, NOT_IN_STORE, BOOT_REQUIRED_KEYS } from './index.ts';
 import type { Entry, NotApplied, LocalConfig } from './index.ts';
 import { EXTRA_TOP_LEVEL_KEYS, findRule, matchScore } from '../effectiveConfig/classification.ts';
@@ -53,7 +54,7 @@ const OPERATOR_SCOPES: Readonly<Record<string, string>> = Object.freeze({
   base: 'base-file'
 });
 /** Scopes that are neither the operator's nor a fallback (above the files, or tests). */
-const NOT_FALLBACK = new Set(['memory', 'platform-store', 'test']);
+const NOT_FALLBACK = new Set(['memory', ...STORE_SCOPES, 'test']);
 const MAX_DEPTH = 12;
 
 function isPlainObject (v: unknown): v is Record<string, unknown> {

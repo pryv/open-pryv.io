@@ -12,9 +12,14 @@ const require = createRequire(import.meta.url);
  * Load configuration in the following order (1st prevails)
  *
  * .0 'memory' -> empty, use when doing 'config.set()'
+ * .0a 'core-store' -> empty at start; filled from the platform store's rows
+ *                       of this core (per-core values), replaced on each change
  * .0b 'platform-store' -> empty at start; filled from the platform store's
  *                       platform-wide rows once the storages are ready
  *                       (business/src/platformConfig), replaced on each change
+ * .0c 'store-cache' -> empty unless a cached copy of the store's values is
+ *                       loaded (below the rows, emptied once they are loaded)
+ *                       The three are `STORE_SCOPES`: `getLocal()` skips them
  * .1 'override-file' -> Loaded from override-config.yml (if present;
  *                       skipped when `options.skipOverrideConfig: true`,
  *                       which the test harness sets so a developer's
@@ -45,6 +50,17 @@ nconf.formats.yaml = require('./lib/nconf-yaml.ts');
 
 /** Name of the scope holding the values of the platform store. */
 const PLATFORM_STORE_SCOPE = 'platform-store';
+/** Name of the scope holding the platform store's rows of this core only (above the platform rows). */
+const CORE_STORE_SCOPE = 'core-store';
+/** Name of the scope holding a cached copy of the store's values (below the platform rows, empty unless filled). */
+const STORE_CACHE_SCOPE = 'store-cache';
+/** The scopes whose values come from the platform store: none of them is "local" to this core. */
+const STORE_SCOPES: readonly string[] = Object.freeze([CORE_STORE_SCOPE, PLATFORM_STORE_SCOPE, STORE_CACHE_SCOPE]);
+
+/** Whether a scope holds values of the platform store (`STORE_SCOPES`). */
+function isStoreScope (scope: unknown): boolean {
+  return typeof scope === 'string' && STORE_SCOPES.includes(scope);
+}
 
 /**
  * Default values for Logger
@@ -162,7 +178,11 @@ class Config {
     // once the storages are ready. Above every file, the environment and the
     // test scope: a row of the store wins over any local value except one set
     // with config.set() ('memory').
+    // The rows of this core only ('core-store') sit above the platform rows;
+    // a cached copy of the store's values ('store-cache') just below them.
+    store.use(CORE_STORE_SCOPE, { type: 'literal', store: {} });
     store.use(PLATFORM_STORE_SCOPE, { type: 'literal', store: {} });
+    store.use(STORE_CACHE_SCOPE, { type: 'literal', store: {} });
 
     // 1. eventual override-config.yml, then bootstrap-config.yml: both skipped
     // when the test harness requests it (via `skipOverrideConfig: true`) so a
@@ -355,24 +375,25 @@ class Config {
   }
 
   /**
-   * The value as this process resolves it without the platform-store scope:
-   * what the files, the environment and the other scopes give.
+   * The value as this process resolves it without the scopes of the platform
+   * store (`STORE_SCOPES`): what the files, the environment and the other
+   * scopes give.
    */
   getLocal (key?: string) {
     if (!this.store) { throw (new Error('Config not yet initialized')); }
-    return resolve(this.store, key, PLATFORM_STORE_SCOPE, this.atomicPaths);
+    return resolve(this.store, key, STORE_SCOPES, this.atomicPaths);
   }
 
   /**
    * The highest-priority scope that defines `key`, with that scope's own value
    * (a copy, not merged with lower scopes as get() does) and a description of
    * its store; null when no scope defines it.
-   * @param [skipScope] - a scope left out (e.g. the platform-store one)
+   * @param [skipScope] - a scope, or a list of scopes, left out (e.g. `STORE_SCOPES`)
    */
-  getScopeAndValue (key: string, skipScope?: string): { value: unknown; scope: string; info: string } | null {
+  getScopeAndValue (key: string, skipScope?: string | readonly string[]): { value: unknown; scope: string; info: string } | null {
     if (!this.store) { throw (new Error('Config not yet initialized')); }
     for (const scopeName of Object.keys(this.store.stores)) {
-      if (scopeName === skipScope) continue;
+      if (isSkipped(scopeName, skipScope)) continue;
       const store = this.store.stores[scopeName];
       const value = store.get(key);
       if (typeof value !== 'undefined') {
@@ -428,8 +449,14 @@ class Config {
   }
 }
 
-export { Config, PLATFORM_STORE_SCOPE };
+export { Config, PLATFORM_STORE_SCOPE, CORE_STORE_SCOPE, STORE_CACHE_SCOPE, STORE_SCOPES, isStoreScope };
 export type { ExtraDef };
+
+/** Whether `scope` is `skip`, or one of its scopes when it is a list. */
+function isSkipped (scope: string, skip: string | readonly string[] | undefined): boolean {
+  if (skip == null) return false;
+  return typeof skip === 'string' ? scope === skip : skip.includes(scope);
+}
 
 // --- value resolution across scopes ---- //
 
@@ -452,13 +479,13 @@ export type { ExtraDef };
  * `P` (an ancestor, or the whole configuration) merges as above, then sets
  * `P` in the result to the value a read of `P` gives.
  */
-function resolve (provider: NconfStore, key?: string, skipScope?: string, atomic?: ReadonlyMap<string, readonly string[]>): unknown {
+function resolve (provider: NconfStore, key?: string, skipScope?: string | readonly string[], atomic?: ReadonlyMap<string, readonly string[]>): unknown {
   const objects: Record<string, unknown>[] = [];
   let found: unknown;
   // Atomic paths inside `key`, defined by a scope read: set again once merged.
   const inside: string[] = [];
   for (const [name, scope] of Object.entries(provider.stores)) {
-    if (name === skipScope) continue;
+    if (isSkipped(name, skipScope)) continue;
     let cut = false;
     for (const p of atomic?.get(name) ?? []) {
       if (typeof scope.get(p) === 'undefined') continue;

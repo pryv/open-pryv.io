@@ -70,7 +70,7 @@ function layered ({ defaults = {}, operator = {}, scope = 'base' } = {}) {
     getLocal: local,
     getScopeAndValue: (p, skip) => {
       for (const [name, tree] of [['platform-store', store], [scope, operator], ['default-file', defaults]]) {
-        if (name === skip) continue;
+        if (name === skip || (Array.isArray(skip) && skip.includes(name))) continue;
         const v = at(tree, p);
         if (v !== undefined) return { scope: name, value: clone(v), info: '' };
       }

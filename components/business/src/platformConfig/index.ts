@@ -6,7 +6,7 @@
  */
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { getLogger, PLATFORM_STORE_SCOPE } from '@pryv/boiler';
+import { getLogger, PLATFORM_STORE_SCOPE, STORE_SCOPES, isStoreScope } from '@pryv/boiler';
 import { createValidator } from 'utils/src/jsonValidator.ts';
 import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
 import { SCHEMA, isValidKeyName, floorRank, operatorValue } from './schema.ts';
@@ -88,8 +88,8 @@ export type ScopedConfig = {
   getLocal (key: string): unknown;
   /** `atomicPaths`: the paths whose value in the scope replaces the lower scopes' one whole (`KeyDef.replaces`). */
   replaceScopeConfig (scope: string, configObject: Record<string, unknown>, opts?: { atomicPaths?: string[] }): void;
-  /** The scope a value comes from (without `skipScope`); absent: not known. */
-  getScopeAndValue? (key: string, skipScope?: string): { scope: string; value: unknown } | null;
+  /** The scope a value comes from (without `skipScope`, a scope or a list of scopes); absent: not known. */
+  getScopeAndValue? (key: string, skipScope?: string | readonly string[]): { scope: string; value: unknown } | null;
 };
 
 export type UpdatedBy = { kind: 'session' | 'admin-key' | 'setup' | 'cli'; userId?: string; coreId: string };
@@ -661,7 +661,7 @@ const SHIPPED_SCOPES: ReadonlySet<string> = new Set(['defaults', 'default-file',
 export function seedCandidate (config: Pick<ScopedConfig, 'getLocal' | 'getScopeAndValue'>, key: string): { value: unknown } | { skip: string } {
   const value = config.getLocal(configPath(key));
   if (value == null || value === '') return { skip: 'no local value' };
-  const from = config.getScopeAndValue?.(configPath(key), PLATFORM_STORE_SCOPE)?.scope;
+  const from = config.getScopeAndValue?.(configPath(key), STORE_SCOPES)?.scope;
   if (from != null && SHIPPED_SCOPES.has(from)) return { skip: 'default value: nothing to take over' };
   if (valueErrors(key, value) != null) return { skip: 'the local value does not match the schema' };
   return { value };
@@ -755,7 +755,7 @@ export type LocalConfig = Pick<ScopedConfig, 'get' | 'getLocal' | 'getScopeAndVa
  */
 export function operatorLocal (config: Pick<ScopedConfig, 'getLocal' | 'getScopeAndValue'>, path: string): unknown {
   if (typeof config.getScopeAndValue !== 'function') return config.getLocal(path);
-  const found = config.getScopeAndValue(path, PLATFORM_STORE_SCOPE);
+  const found = config.getScopeAndValue(path, STORE_SCOPES);
   if (found == null || SHIPPED_SCOPES.has(found.scope)) return undefined;
   return config.getLocal(path);
 }
@@ -1073,7 +1073,7 @@ export function eventTypesSources (config: Pick<ScopedConfig, 'get' | 'getLocal'
   const path = 'service:eventTypes';
   const found = typeof config.getScopeAndValue === 'function' ? config.getScopeAndValue(path) : null;
   const local = typeof config.getLocal === 'function' ? config.getLocal(path) : config.get(path);
-  if (found == null || found.scope !== PLATFORM_STORE_SCOPE || typeof found.value !== 'string') {
+  if (found == null || !isStoreScope(found.scope) || typeof found.value !== 'string') {
     const url = found?.value ?? local;
     return typeof url === 'string' ? [{ url, guarded: false }] : [];
   }
