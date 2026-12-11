@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Webhooks: the start pass when the service runs on its own
+
+- `server.ts`: with `webhooks:inProcess` false, the API worker that would run the service
+  (`PRYV_WEBHOOKS_WORKER` not `'0'`) builds a webhooks repository and runs `reprepareStoredWebhookScopes`
+  at start (new method `reprepareStoredWebhookScopes`, shared with `startWebhooksService`; a failure is
+  logged and never blocks the start). The changed webhooks reach the standalone service through the
+  `webhooks` pubsub reload messages (broker). Test `[WHRS4]` (a real `bin/server` with
+  `webhooks.inProcess: false` resolves a stored scope anew).
+
 ### Webhooks: `runsSize` from the configuration on load
 
 - `runsSize` is not stored with a webhook (`Webhook.forStorage`), so a webhook built from storage got

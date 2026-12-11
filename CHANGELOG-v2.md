@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Operator notices for this release
+
+- **A webhooks service run on its own (`webhooks.inProcess: false`) now gets the stored webhook scopes
+  resolved again at start too**: the API worker that would have run the service (one per core under
+  `bin/master.js`) runs the pass at its start and logs it as 2.0.0-rc.105 does for the in-process
+  service; the service reloads each webhook the pass changed. In 2.0.0-rc.105 only the in-process
+  service ran it, so on a core running the service on its own, webhooks stored before 2.0.0-rc.105
+  kept the resolved form of their scopes stored by the earlier version (see the 2.0.0-rc.105 Security
+  section): their start log line appears at the first start of this release.
+
 ### Scoped notifications: stream deletions and updates that take an event out of a scope
 
 - `streams.delete` (the final deletion of a trashed stream) now tells the account's scoped listeners
