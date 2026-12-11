@@ -26,6 +26,7 @@ import { getLogger } from '@pryv/boiler';
 import { ErrorIds } from 'errors';
 import timestamp from 'unix-timestamp';
 import { withPrimaryLock } from './primaryLock.ts';
+import { coreEventChanged } from '../notifications/coreEventChanges.ts';
 import { mintToken, hashToken, hashEquals } from './tokens.ts';
 import { storeKeyHash } from '../auth/storeKeyHash.ts';
 import { mintCodeForMail, tryCode, discardCode, discardCodeQuietly, probeNothing, normalizeVerifyCode } from './verificationCode.ts';
@@ -150,6 +151,8 @@ async function legacyEmailSwap (deps: Deps, ctx: UserContext, oldValue: string |
     isActive: true
   }]);
   await deps.usersRepository.updateOne(ctx.user, { email: newValue }, ctx.accessId);
+  // The account field is an event (its id is the field name).
+  coreEventChanged(ctx.userId, { id: C.UNIQUE_FIELD });
 }
 
 /**

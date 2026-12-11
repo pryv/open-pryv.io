@@ -20,7 +20,7 @@ import { registerDerivedField } from 'storages/datastores/account/index.ts';
 /** Event type of the read-only verification event (data-types `verification/email`). */
 export const VERIFICATION_EVENT_TYPE = 'verification/email';
 /** Field name of that derived event: id `:system:emailVerification`, in the `:system:email` stream. */
-export const VERIFICATION_FIELD = 'emailVerification';
+export const VERIFICATION_FIELD = C.VERIFICATION_FIELD;
 
 type ContainerEvent = Awaited<ReturnType<typeof getRawEvents>>[number] & { trashed?: boolean };
 

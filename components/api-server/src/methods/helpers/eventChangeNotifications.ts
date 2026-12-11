@@ -77,13 +77,18 @@ type StoredEventChangeNotifier = (user: { id: string; username: string }, eventI
  * scope on a transient value can be skipped, one on the final value told
  * twice); the last signal always reads a state at least as new as its write.
  * A failed read is logged at `warn`: scoped listeners then miss that write.
+ * With `coarse: false`, the scoped signal only: for a caller that sends the
+ * coarse one itself, once per call.
  */
-function createStoredEventChangeNotifier (readStoredEvent: ReadStoredEvent, logger?: NotifierLogger): StoredEventChangeNotifier {
+function createStoredEventChangeNotifier (readStoredEvent: ReadStoredEvent, logger?: NotifierLogger, opts: { coarse?: boolean } = {}): StoredEventChangeNotifier {
+  const coarse = opts.coarse !== false;
   return function notifyStoredEventChange (user: { id: string; username: string }, eventId: string | null | undefined): Promise<void> {
-    try {
-      pubsub.notifications.emit(user.username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
-    } catch (err: unknown) {
-      logger?.debug?.('event change notification failed', { eventId, error: String((err as Error)?.message ?? err) });
+    if (coarse) {
+      try {
+        pubsub.notifications.emit(user.username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
+      } catch (err: unknown) {
+        logger?.debug?.('event change notification failed', { eventId, error: String((err as Error)?.message ?? err) });
+      }
     }
     if (typeof eventId !== 'string' || eventId.length === 0) return Promise.resolve();
     return (async () => {
@@ -101,8 +106,8 @@ function createStoredEventChangeNotifier (readStoredEvent: ReadStoredEvent, logg
  * A stored-event notifier reading the row back through the mall, for a
  * method or helper that writes an event and holds no notifier of its own.
  */
-function createMallEventChangeNotifier (logger?: NotifierLogger): StoredEventChangeNotifier {
-  return createStoredEventChangeNotifier(async (userId: string, eventId: string) => (await getMall()).events.getOne(userId, eventId), logger);
+function createMallEventChangeNotifier (logger?: NotifierLogger, opts: { coarse?: boolean } = {}): StoredEventChangeNotifier {
+  return createStoredEventChangeNotifier(async (userId: string, eventId: string) => (await getMall()).events.getOne(userId, eventId), logger, opts);
 }
 
 /**
@@ -120,5 +125,29 @@ function notifierByUserId (notifyStored: StoredEventChangeNotifier, usernameFor:
   };
 }
 
-export { notifyEventChange, createStoredEventChangeNotifier, createMallEventChangeNotifier, notifierByUserId };
+/**
+ * The scoped notifier the business layer's writes go through (see
+ * `business/src/notifications/coreEventChanges.ts`): a written event is told
+ * from the row as stored, read back by id, as for `notifierByUserId`; a
+ * deleted one from the event as it was, as `events.delete` tells it. The
+ * username is looked up from the user id. The scoped signal only, one per
+ * write: the method that made the writes sends the coarse one, once, as an
+ * events API call does. Never throws. The signals of one entry are not
+ * ordered between a write and a deletion (the deletion's path does no read
+ * back): harmless, a subscriber gets scope keys and reads again.
+ */
+function coreEventChangeNotifier (usernameFor: (userId: string) => Promise<string | null | undefined>, logger?: NotifierLogger) {
+  const notifyWritten = notifierByUserId(createMallEventChangeNotifier(logger, { coarse: false }), usernameFor);
+  return function notifyCoreEventChange (userId: string, event: NotifiedEvent | null | undefined, changeType: ChangeType): void {
+    if (changeType !== 'delete') return notifyWritten(userId, event);
+    Promise.resolve()
+      .then(() => usernameFor(userId))
+      .then((username) => {
+        if (username != null) emitScopedEventChange(username, event, 'delete');
+      })
+      .catch(() => { /* notify is best-effort */ });
+  };
+}
+
+export { notifyEventChange, createStoredEventChangeNotifier, createMallEventChangeNotifier, notifierByUserId, coreEventChangeNotifier };
 export type { NotifiedEvent };
