@@ -333,7 +333,8 @@ when either gives the portal an address.
 `admin-lockdown-capability` (`data.capability`) for a capability that is not editable, 403 `admin-lockdown-key`
 (`data.key`) for a read-only platform configuration key, 403 `admin-lockdown-permission` (`data.permission`) for the
 acts of a refused permission (`dns:zone`: the bare domain's `@` row written or deleted, a static entry of the files
-moved to the store; with the admin key, also a new record under a name the platform answers itself), and 500
+moved to the store; with the admin key, also a new record under a name the platform answers itself;
+`cores:availability`: a core opened or closed to new accounts), and 500
 `admin-lockdown-invalid` while the block is invalid. The portal reads `portalContext.lockdown` to hide or disable
 what is refused.
 

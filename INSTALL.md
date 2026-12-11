@@ -485,7 +485,9 @@ admin:
   A key the core's release does not know stops it at boot: a list written for a newer release stops an older core
   (on a rollback, remove the newer keys).
 - `permissions.refused` refuses the acts only that permission allows, the rest of its capability staying editable
-  (403 `admin-lockdown-permission`). `dns:zone` is the one this release knows: the bare domain's row `@` written or
+  (403 `admin-lockdown-permission`). This release knows two. `cores:availability`: a core opened or closed to new
+  accounts (`PUT /system/admin/cores/:coreId/availability`), the restart of a core's workers staying allowed; the
+  `gitops` profile refuses it (`core.available` in each core's files decides). `dns:zone`: the bare domain's row `@` written or
   deleted, a static entry of the files moved to the store; ordinary runtime records stay writable. While it is
   refused, `/reg/records` (admin key) also refuses a new row under a name the platform answers itself (a core id,
   `reg`, `access`, `mfa`, `lsc`, a hosted site, the issuer label), which the administration routes refuse to

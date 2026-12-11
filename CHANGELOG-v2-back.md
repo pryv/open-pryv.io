@@ -28,6 +28,10 @@
   `Platform.registerSelf` reads the row first, carries `closed` over and records `availableFile`;
   the join acknowledgement (`ackHandler`) sets `available` from them. A re-issued row
   (`registerNewCore`) drops `closed` (unavailable until the acknowledgement anyway).
+  `registerSelf` reads the row right before its write (core-info rows have no compare-and-set: a
+  closure written by another core in that one round trip is still lost). `unregisterNewCore` leaves a
+  joined row (`release` present) and its DNS entries alone. `firstRow` in `hostingsInUse`: where no
+  row exists, cores are judged as if no hierarchy were there before.
 - `check-config.js` notes that a store row may replace the files' `hostings`; the default configuration
   and the install wizard's appendix say so, and the appendix drops `available: true` from its examples.
 
