@@ -1,9 +1,39 @@
 # Changelog - API Changes
 
-## Unreleased
+## 2.0.0-rc.106 - 2026-12-11
 
 ### Operator notices for this release
 
+Each point is detailed in its section below (or in CHANGELOG-v2-back).
+
+- **Account suspension before erasure is opt-in:** `account.autoDeletion.suspension.graceDays` defaults to `0`
+  (nothing changes). Set it only once every core runs this release. Above 0, a due deletion suspends the account:
+  its accesses answer the new error `403 account-suspended` (sign-in / sign-out, the schedule read,
+  `account.reactivate` and the other calls its section lists excepted) and it is erased `graceDays` later unless reactivated. **Rollback warning:** an earlier
+  release ignores the suspension and erases a suspended account at its next pass; before going back, set
+  `account.autoDeletion.dryRun: true` or reset the suspended accounts.
+- **Mail templates:** a new template `account-suspended` (en, fr) and changed `account-deletion-blocked`,
+  `account-deletion-scheduled` and `account-deletion-reminder` (new variables). A platform whose templates are in
+  the platform store runs `bin/mail.js templates set` for these four once every core runs this release (compare
+  its stored versions with the new ones first and keep its own edits), or `seed` on an empty store; nothing else
+  picks them up.
+- **Access requests, new per-core keys, nothing enforced by default:** `access.requirePollChallenge` and
+  `access.requireDecideProof` (default `false`) refuse a request without the poll proof, or a decision without the
+  decide proof; turn each on, with the same value on every core, only once every app (poll proof) or every auth
+  page (decide proof) of the platform sends it. `access.checkApiEndpoint` (default `log`) writes a warning line for
+  an accepted decision whose `apiEndpoint` is not the account's; `enforce` refuses it (400): read the warnings
+  first.
+- **Access request memory:** a decision may now add a fixed 8 KiB over `access.maxRequestBytes`. With the
+  defaults, the worst case of the live requests a core holds goes from about 160 MB to about 240 MB of serialized
+  state.
+- **Hostings in the platform store and cores closed to new accounts:** write `hostings` only once every core runs
+  this release. A core of an earlier release rewrites its row without an administrator's closure at its next
+  start. A core whose `admin.lockdown.permissions.refused` names `cores:availability` does not start on an earlier
+  release (remove the name before a rollback). The `gitops` lockdown profile of this release lists `hostings` and
+  the suspension keys read-only and refuses `cores:availability`: copy it again (on a rollback, put the earlier
+  one back).
+- **`bin/bootstrap.js revoke-token`** (and the rollback of `new-core`) no longer removes the row or the DNS
+  entries of a core that joined, closed or not: only a pre-registered core that never started is undone.
 - **A webhooks service run on its own (`webhooks.inProcess: false`) now gets the stored webhook scopes
   resolved again at start too**: the API worker that would have run the service (one per core under
   `bin/master.js`) runs the pass at its start and logs it as 2.0.0-rc.105 does for the in-process
@@ -11,11 +41,21 @@
   service ran it, so on a core running the service on its own, webhooks stored before 2.0.0-rc.105
   kept the resolved form of their scopes stored by the earlier version (see the 2.0.0-rc.105 Security
   section): their start log line appears at the first start of this release.
+- **Notifications:** more writes the core makes itself reach scoped socket.io subscribers and scoped webhooks
+  (`streams.delete`, the scope an `events.update` takes an event out of, account fields, the emails container,
+  series durations, shared-secret items, developer-space records, cross-account messaging records,
+  `events.deleteAttachment`); unscoped listeners may receive more `eventsChanged` than before.
 - **What the 2.0.0-rc.105 audit check covers:** `content.scopedStreamCount`, `content.recordCount` and
   `content.scopedStreamIds` are written on `events.get` audit records since 2.0.0-rc.13; earlier records
   carry none of them, so the strict criterion of the 2.0.0-rc.105 Security section does not see them.
   `content.query.streams` is present only when the call passed `streams`, so the wider criterion covers
   only those calls. A record outside both cannot be classified from the audit record alone.
+- **Portal:** the default portal entry serves the published platform portal 0.11.0 (hostings editor, core
+  availability).
+- **Dependency update:** `css-what` 8.1.0 through the root `package.json` `overrides` (`package.json` and
+  `package-lock.json` change, nothing else).
+- No migration. Pull the new image, or check out the tag and run `npm install` on a native install (one dependency
+  changed).
 
 ### Scoped notifications: stream deletions and updates that take an event out of a scope
 

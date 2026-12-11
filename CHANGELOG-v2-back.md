@@ -1,6 +1,6 @@
 # Changelog - Internal (no API impact)
 
-## Unreleased
+## 2.0.0-rc.106 - 2026-12-11
 
 ### Webhooks: the start pass when the service runs on its own
 
