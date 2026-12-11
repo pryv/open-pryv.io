@@ -2526,7 +2526,8 @@ describe('[RGAC] Register access authorization', () => {
     }
 
     const decide = (key, body) => coreRequest.post('/reg/access/' + key).send(body);
-    const hostile = ['https://tok@evil.example/', 'https://tok@other-user.pryv.me/', 'http://tok@USER.pryv.me/', 'https://tok@USER.pryv.me/x/', 'not a url'];
+    const hostile = ['https://tok@evil.example/', 'https://tok@other-user.pryv.me/', 'http://tok@USER.pryv.me/', 'https://tok@USER.pryv.me/x/', 'not a url',
+      'https://tok@USER.pryv.me/?@evil.example/', 'https://tok@USER.pryv.me/#@evil.example/'];
 
     it('[RAEP1] the endpoint is compared with the service.api template for the username, the token part aside', () => {
       const sub = 'https://{username}.pryv.me/';
@@ -2546,11 +2547,35 @@ describe('[RGAC] Register access authorization', () => {
         ['https://core.example.com:8443/bob/', path, 'path'],
         ['javascript:alert(1)', sub, 'protocol'],
         ['not a url', sub, 'not-a-url'],
-        [42, sub, 'not-a-url']
+        [42, sub, 'not-a-url'],
+        // a host or a fragment hidden after the path, read by a client that splits on '@'
+        ['https://alice.pryv.me/?@evil.example/', sub, 'query'],
+        ['https://alice.pryv.me/#@evil.example/', sub, 'query'],
+        ['https://alice.pryv.me/#', sub, 'query'],
+        ['https://alice.pryv.me/?x=1', sub, 'query'],
+        ['https://alice.pryv.me/?auth=tok&x=1', sub, 'query'],
+        ['https://alice.pryv.me/?auth=tok&auth=tok2', sub, 'query']
       ];
       for (const [posted, format, reason] of cases) {
         assert.strictEqual(apiEndpointMismatch(posted, 'alice', format), reason, String(posted) + ' ' + format);
       }
+      // the posted username builds the expected URL: it cannot move its host or path
+      // Mutation check (must make RAEP1 and RAEP2 fail): drop the plain-name check
+      // on `username` in apiEndpointMismatch (routes/reg/acceptedEndpoint.ts).
+      const steered = [
+        ['https://tok@evil.example/x.pryv.me/', 'evil.example/x', sub],
+        ['https://tok@evil.example/', 'evil.example#', sub],
+        ['https://tok@evil.example/?.pryv.me/', 'evil.example?', sub],
+        ['https://core.example.com:8443/x/', '../x', path],
+        ['https://core.example.com:8443/$&/', '$&', path],
+        ['https://alice.pryv.me/', '', sub],
+        ['https://alice.pryv.me/', 42, sub]
+      ];
+      for (const [posted, name, format] of steered) {
+        assert.strictEqual(apiEndpointMismatch(posted, name, format), 'username', JSON.stringify(name));
+      }
+      // a template that does not build a URL with a valid name: nothing matches it
+      assert.strictEqual(apiEndpointMismatch('https://alice.pryv.me:99999/', 'alice', 'https://{username}.pryv.me:99999/'), 'not-a-url');
       // no template holding {username}: nothing to compare with
       assert.strictEqual(apiEndpointMismatch('https://evil.example/', 'alice', undefined), null);
       assert.strictEqual(apiEndpointMismatch('https://evil.example/', 'alice', 'https://core.example.com/'), null);
@@ -2587,6 +2612,14 @@ describe('[RGAC] Register access authorization', () => {
           const res = await decide(key, { status: 'ACCEPTED', username, token, apiEndpoint });
           assert.strictEqual(res.status, 200, apiEndpoint + ' ' + JSON.stringify(res.body));
           assert.strictEqual(res.body.apiEndpoint, apiEndpoint);
+        }
+        // a posted username that would steer the expected host: refused, not matched
+        for (const [name, apiEndpoint] of [['evil.example/x', 'https://tok@evil.example/x.pryv.me/'], ['evil.example#', 'https://tok@evil.example/']]) {
+          const key = await create({});
+          const res = await decide(key, { status: 'ACCEPTED', username: name, token, apiEndpoint });
+          assert.strictEqual(res.status, 400, name + ' ' + JSON.stringify(res.body));
+          assert.deepStrictEqual(res.body.error.data, { param: 'apiEndpoint' });
+          assert.strictEqual((await accessState.get(key)).status, 'NEED_SIGNIN', 'still pending');
         }
         // REFUSED carries no endpoint to check
         assert.strictEqual((await decide(await create({}), { status: 'REFUSED', reasonId: 'x', message: 'x' })).status, 403);

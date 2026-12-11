@@ -223,6 +223,10 @@ describe('[RALG] credentials kept out of the server logs', function () {
     const lines = await captureLogs(async () => {
       key = await createRequest();
       token = await mintApp();
+      // refused later in the post (a malformed delegation hint): no warning
+      const refused = await coreRequest.post('/reg/access/' + key)
+        .send({ status: 'ACCEPTED', username, token, apiEndpoint: 'https://' + token + '@' + host + '/', delegation: 'not-a-hint' });
+      assert.strictEqual(refused.status, 400, JSON.stringify(refused.body));
       const res = await coreRequest.post('/reg/access/' + key)
         .send({ status: 'ACCEPTED', username, token, apiEndpoint: 'https://' + token + '@' + host + '/' });
       assert.strictEqual(res.status, 200, JSON.stringify(res.body));

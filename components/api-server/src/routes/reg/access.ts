@@ -909,6 +909,9 @@ export default function (expressApp: ExpressApp, app: AppLike) {
       // Forced mode: only the account holding the request's external id may
       // receive the credential (checked below, after the consent check).
       const isForced = pending.externalId?.mode === 'forced';
+      // Set when the posted apiEndpoint is not the account's and the check
+      // only logs: the warning is written once the outcome is.
+      let endpointMismatch: string | null = null;
 
       // A hand-off describes an accepted grant only (like the delegation hint).
       // Refuse it on any other status BEFORE anything is written: `handoff` is
@@ -977,7 +980,8 @@ export default function (expressApp: ExpressApp, app: AppLike) {
         // compare it with the platform's endpoint for `username` before any
         // check reads an access or a secret is created. `access:checkApiEndpoint`
         // 'enforce' refuses a mismatch; 'log' (default) stores it as posted
-        // and leaves a warning naming the request and the reason class only.
+        // and leaves a warning naming the request and the reason class only,
+        // once the outcome is written (a post refused later logs nothing).
         if (req.body.apiEndpoint != null) {
           const mismatch = apiEndpointMismatch(req.body.apiEndpoint, req.body.username, app.config.get('service:api'));
           if (mismatch != null) {
@@ -990,8 +994,7 @@ export default function (expressApp: ExpressApp, app: AppLike) {
                 }
               });
             }
-            logger.warn('apiEndpoint posted on access request ' + keyRef(req.params.key) + ' is not the platform endpoint of the account (' +
-              mismatch + ' differs); stored as posted (access:checkApiEndpoint is log)');
+            endpointMismatch = mismatch;
           }
         }
       }
@@ -1209,6 +1212,10 @@ export default function (expressApp: ExpressApp, app: AppLike) {
         return res.status(400).json({
           error: { id: 'unknown-access-key', message: 'Unknown or expired access key' }
         });
+      }
+      if (endpointMismatch != null) {
+        logger.warn('apiEndpoint posted on access request ' + keyRef(req.params.key) + ' is not the platform endpoint of the account (' +
+          endpointMismatch + ' differs); stored as posted (access:checkApiEndpoint is log)');
       }
       respondWithState(res, state);
     } catch (err) { next(err); }

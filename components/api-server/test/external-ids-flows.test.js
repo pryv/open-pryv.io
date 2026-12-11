@@ -301,7 +301,7 @@ describe('[XIDF] external ids in the sign-in and registration flows (hint and fo
       assert.strictEqual((await accept(await forcedRequest(), holder)).status, 200);
     });
 
-    it('[XIDFF9] a claimed forced request is checked as an unclaimed one once the page shows its verifier', async function () {
+    it('[XIDFF10] a claimed forced request is checked as an unclaimed one once the page shows its verifier', async function () {
       const verifier = crypto.randomBytes(32).toString('base64url');
       const challenge = crypto.createHash('sha256').update(verifier, 'ascii').digest('base64url');
       const key = await forcedRequest();

@@ -1278,8 +1278,8 @@ access:
   requireDecideProof: false
   # The apiEndpoint an auth page posts with an ACCEPTED decision is served to
   # the app, which then talks to it. It is compared with the account's
-  # endpoint built from service.api (the token part, a trailing slash and the
-  # host's case aside). 'log' stores a mismatching one as posted and logs a
+  # endpoint built from service.api (the token part, a lone auth= query, a
+  # trailing slash and the host's case aside). 'log' stores a mismatching one as posted and logs a
   # warning; 'enforce' refuses it (400 invalid-parameters, data.param
   # apiEndpoint). Keep 'log' while an auth page of the platform posts another
   # form: an access alias in place of the username, a core-specific or
