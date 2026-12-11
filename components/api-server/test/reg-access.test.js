@@ -2066,6 +2066,39 @@ describe('[RGAC] Register access authorization', () => {
       assert.strictEqual(accepted.status, 200);
       assert.deepStrictEqual(accepted.body, { status: 'ACCEPTED', username, token, apiEndpoint: apiEndpoint(token) });
     });
+
+    it('[RAPV12] a browser preflight for the poll lets the verifier header through', async () => {
+      const { key } = await createChallenged();
+      const res = await coreRequest.options('/reg/access/' + key)
+        .set('Origin', 'https://app.example.com')
+        .set('Access-Control-Request-Method', 'GET')
+        .set('Access-Control-Request-Headers', 'pryv-poll-verifier');
+      assert.ok(res.status === 200 || res.status === 204, 'status ' + res.status);
+      const allowed = String(res.headers['access-control-allow-headers'] || '').toLowerCase();
+      assert.ok(allowed.split(/\s*,\s*/).includes('pryv-poll-verifier'), 'allow-headers: ' + allowed);
+    });
+
+    it('[RAPV13] an empty or repeated header counts as present and does not match', async () => {
+      const proof = newProof();
+      const state = { pollChallenge: proof.challenge };
+      assert.strictEqual(accessState.verifiesPollChallenge(state, proof.verifier), true);
+      for (const shown of ['', [proof.verifier], proof.verifier + ', ' + proof.verifier, undefined, null]) {
+        assert.strictEqual(accessState.verifiesPollChallenge(state, shown), false, JSON.stringify(shown));
+      }
+
+      const { key, verifier } = await createChallenged();
+      const token = 'rapv13-token-' + cuid();
+      await decide(key, inlineAccept(token));
+      const repeated = await poll(key, [verifier, verifier]);
+      assert.strictEqual(repeated.status, 401, JSON.stringify(repeated.body));
+      assert.strictEqual(repeated.body.error.id, 'invalid-poll-verifier');
+      const empty = await poll(key, '');
+      assert.strictEqual(empty.status, 401, JSON.stringify(empty.body));
+      assert.strictEqual(empty.body.error.id, 'invalid-poll-verifier');
+      const ok = await poll(key, verifier);
+      assert.strictEqual(ok.status, 200);
+      assert.strictEqual(ok.body.token, token);
+    });
   });
 
   describe('POST /reg/access/:key (errors)', () => {

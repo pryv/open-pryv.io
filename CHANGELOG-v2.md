@@ -28,10 +28,12 @@
   the auth page reads with the key; prefer a generated token.
 - New per-core setting `access.requirePollChallenge` (default `false`): when `true`, a request without
   `pollChallenge` is refused with 400 `poll-challenge-required` (`data.param: 'pollChallenge'`). Turn
-  it on once every app of the platform sends one, with the same value on every core.
+  it on once every app of the platform sends one, with the same value on every core: the lib-js sign-in
+  button and `AuthController` send one by default (Web Crypto, so https pages), `Service.startAccessRequest`
+  only when asked, and an app posting `/reg/access` itself must add it.
 - `/service/info` advertises `features.accessRequestPollChallenge: { methods: ['S256'], required }`
   (`required` follows `access.requirePollChallenge`; an explicit `service.features` value wins).
-- Tests `[RAPV1]` to `[RAPV11]`, `[RAL6]`, `[XS12D]`, `[SN15]`.
+- Tests `[RAPV1]` to `[RAPV13]`, `[RAL6]`, `[XS12D]`, `[SN15]`.
 
 ### Hostings hierarchy in the platform store; a core opened or closed to new accounts from the administration API
 
