@@ -60,7 +60,8 @@ async function auditDelegates (params: {
     } catch (err) {
       const id = (err as { id?: string } | null)?.id;
       if (id === 'unknown-referenced-resource' || id === 'unknown-resource') continue;
-      failures.push({ username, error: err instanceof Error ? err.message : String(err) });
+      // The error's name only: a storage message can quote more than wanted.
+      failures.push({ username, error: 'read failed: ' + (err instanceof Error ? err.name : 'unknown') });
       continue;
     }
     for (const row of stored) {

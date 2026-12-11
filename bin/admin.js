@@ -1064,13 +1064,17 @@ async function auditDelegatesCommand ({ config }, a) {
     logger: require('@pryv/boiler').getLogger('admin-cli:delegation')
   });
   const { rows, failures, summary } = await auditDelegates({ mall, accounts: users, verifier, apply: a.apply, offline: a.offline });
+  // Retired credentials: the running core's workers drop them from their
+  // cache and stop their webhooks once told, as after `accesses revoke`.
+  const told = summary.retired > 0 ? await runningCoreTold(config) : null;
   if (a.json) {
     for (const row of rows) console.log(JSON.stringify(row));
-    console.log(JSON.stringify({ summary }));
+    console.log(JSON.stringify({ summary, ...(told != null ? { runningCore: told } : {}) }));
   } else {
     for (const row of rows.filter((r) => r.verdict !== 'ok')) console.log(rowLine(row));
     console.log('accounts ' + summary.accounts + ', active relationships ' + summary.relationships + ': delegate holds it ' + summary.ok +
       ', delegate gone ' + summary.gone + ', undecided ' + summary.unknown + (a.apply ? '; retired ' + summary.retired + ', account ids recorded ' + summary.backfilled : '; nothing changed (--apply to act)'));
+    if (told != null) console.log(told);
   }
   for (const f of failures) console.error('admin: the delegation records of ' + f.username + ' could not be read: ' + f.error);
   const recorded = await recordAct(config, 'delegation.delegates-audited', {

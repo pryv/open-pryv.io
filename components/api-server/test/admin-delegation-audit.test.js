@@ -171,7 +171,16 @@ describe('[DAUD] delegation audit-delegates', function () {
     const applied = runCli(['delegation', 'audit-delegates', '--username', s.owner.username, '--apply']);
     assert.strictEqual(applied.status, 3, applied.stdout + applied.stderr);
     assert.match(applied.stdout, /retired 1, account ids recorded 1/);
+    // Credentials were retired: the running core is told (its workers drop
+    // them from their cache and stop their webhooks), or the operator is told
+    // it was not, as after `accesses revoke`.
+    assert.match(applied.stdout, /Running core: (told \(its workers drop the access from their cache|not told \(.*restart it to apply the revocation at once)/);
     assert.strictEqual((await anchorOf(s.owner, s.relReplaced)).content.status, 'stale');
+    // Nothing retired: nothing to tell.
+    const noop = runCli(['delegation', 'audit-delegates', '--username', s.owner.username, '--apply', '--json']);
+    const summaryLine = JSON.parse(noop.stdout.trim().split('\n').at(-1));
+    assert.strictEqual(summaryLine.summary.retired, 0, noop.stdout);
+    assert.strictEqual(summaryLine.runningCore, undefined);
     assert.strictEqual(runCli(['cmc', 'audit-peers', '--apply']).status, 2);
     assert.strictEqual(runCli(['delegation', 'audit-delegates', '--max-hosts', '3']).status, 2);
     assert.strictEqual(runCli(['delegation', 'audit-delegates', '--username', 'daud-nobody-' + cuid().slice(-6)]).status, 1);
