@@ -669,12 +669,13 @@ async function processDeliveryEvent (params: {
   return { outcome: 'rescheduled', retryEventId: retryEvent.id, attempts: v.attempts };
 }
 
-// -- Revoke notices of deleted accounts --------------------------------------
+// -- Notices of deleted accounts ---------------------------------------------
 //
-// The account and its own queue are gone, so these notices wait in a
-// core-level outbox (one row each, see the baseStorage DeletionNoticesLocalDB)
-// handed in by the host. Same schedule and verdicts as a delivery record;
-// a delivered row is deleted at once.
+// The account and its own queue are gone, so these notices (consent
+// revocations, and the delegation teardown deliveries the host queues) wait
+// in a core-level outbox (one row each, see the baseStorage
+// DeletionNoticesLocalDB) handed in by the host. Same schedule and verdicts
+// as a delivery record; a delivered row is deleted at once.
 
 type DeletionNotice = {
   id: string;
@@ -700,8 +701,10 @@ type DeletionOutbox = {
 };
 
 /**
- * Queue the revoke notice of a deleted account whose first attempts failed
- * retryably; first due on the delivery schedule. Returns the row.
+ * Queue a notice of a deleted account whose first attempts failed retryably
+ * (a consent revocation; the end of a delegation relationship: its release,
+ * invite refusal or detach notice); first due on the delivery schedule.
+ * Returns the row.
  */
 async function enqueueDeletionNotice (params: {
   deletedUserId: string;
@@ -731,7 +734,7 @@ async function enqueueDeletionNotice (params: {
     createdAt: now,
   };
   await deps.outbox.insert(row);
-  deps.logger?.info?.('cmc/retry: revoke notice of a deleted account queued', {
+  deps.logger?.info?.('cmc/retry: notice of a deleted account queued', {
     deletionNoticeId: row.id,
     deletedUserId: row.deletedUserId,
     accessId: row.accessId,
@@ -786,7 +789,7 @@ async function runDeletionOutboxPass (params: {
           lastFailureReason: NOTICE_CREDENTIAL_UNREADABLE_REASON,
           lastFailureDetail: { retiredAt: now },
         });
-        deps.logger?.warn?.('cmc/retry: a revoke notice of a deleted account whose stored endpoint does not open was retired, not sent (the counterparty was never told)', {
+        deps.logger?.warn?.('cmc/retry: a notice of a deleted account whose stored endpoint does not open was retired, not sent (the counterparty was never told)', {
           ...logOf(row), attempts: row.attempts,
         });
         summary.failedPermanent += 1;
@@ -801,7 +804,7 @@ async function runDeletionOutboxPass (params: {
           lastFailureReason: STALE_REASON,
           lastFailureDetail: { enqueuedAt: row.createdAt, retiredAt: now },
         });
-        deps.logger?.warn?.('cmc/retry: a revoke notice of a deleted account older than its schedule was retired, not sent (the counterparty was never told)', {
+        deps.logger?.warn?.('cmc/retry: a notice of a deleted account older than its schedule was retired, not sent (the counterparty was never told)', {
           ...logOf(row), host, attempts: row.attempts,
         });
         summary.failedPermanent += 1;
@@ -817,11 +820,11 @@ async function runDeletionOutboxPass (params: {
       });
       if (v.outcome === 'succeeded') {
         await outbox.delete(row.id);
-        deps.logger?.info?.('cmc/retry: revoke notice of a deleted account delivered', { ...logOf(row), host, attempts: v.attempts });
+        deps.logger?.info?.('cmc/retry: notice of a deleted account delivered', { ...logOf(row), host, attempts: v.attempts });
         summary.succeeded += 1;
       } else if (v.outcome === 'failed-permanent' && isPeerAccessGone(v)) {
         await outbox.delete(row.id);
-        deps.logger?.info?.('cmc/retry: revoke notice of a deleted account settled, peer access already gone', { ...logOf(row), host, status: v.status });
+        deps.logger?.info?.('cmc/retry: notice of a deleted account settled, peer access already gone', { ...logOf(row), host, status: v.status });
         summary.settled += 1;
       } else if (v.outcome === 'failed-permanent') {
         await outbox.update({
@@ -832,7 +835,7 @@ async function runDeletionOutboxPass (params: {
           lastFailureReason: v.refused === true ? 'cmc-handler-destination-refused' : (row.lastFailureReason ?? 'cmc-revoke-delivery-failed'),
           lastFailureDetail: v.detail ?? null,
         });
-        deps.logger?.warn?.('cmc/retry: revoke notice of a deleted account failed-permanent (the counterparty was never told)', {
+        deps.logger?.warn?.('cmc/retry: notice of a deleted account failed-permanent (the counterparty was never told)', {
           ...logOf(row), host, attempts: v.attempts, reason: v.reason, status: v.status,
         });
         summary.failedPermanent += 1;
@@ -843,7 +846,7 @@ async function runDeletionOutboxPass (params: {
           nextAttemptAfter: v.nextAttemptAfter!,
           lastFailureDetail: v.detail ?? null,
         });
-        deps.logger?.debug?.('cmc/retry: revoke notice of a deleted account rescheduled', { deletionNoticeId: row.id, attempts: v.attempts });
+        deps.logger?.debug?.('cmc/retry: notice of a deleted account rescheduled', { deletionNoticeId: row.id, attempts: v.attempts });
         summary.rescheduled += 1;
       }
     } catch (err: unknown) {

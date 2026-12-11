@@ -697,7 +697,7 @@ describe('[DPAT] delegate PAT (in-process integration)', function () {
           'delegations.refuseAttach', 'delegations.requestAttach'],
         genuineLoginOnly: ['delegations.cancelInvite', 'delegations.detachDelegate'],
         delegationCredential: ['delegations.acceptComplete', 'delegations.acceptResponse', 'delegations.controlledStatus',
-          'delegations.issueToken', 'delegations.notifyDetach', 'delegations.refuseResponse', 'delegations.releaseControl',
+          'delegations.getRelationshipStatus', 'delegations.issueToken', 'delegations.notifyDetach', 'delegations.refuseResponse', 'delegations.releaseControl',
           'delegations.undoCreation'],
         unclassified: []
       };

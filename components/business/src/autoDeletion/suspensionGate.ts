@@ -57,8 +57,9 @@ const delegationMarker = (kind: string) => (a: AccessLike): boolean => a?.client
  *    invite capability); they answer flags. `undoCreation` erases an account
  *    only while it is what its creation left, minutes old and never used:
  *    never an account old enough to be suspended. `issueToken`,
- *    `controlledStatus` and `acceptResponse` (a token, a fact of the account,
- *    a control endpoint) stay refused.
+ *    `controlledStatus`, `getRelationshipStatus` and `acceptResponse` (a token, a fact
+ *    of the account, a control endpoint) stay refused (a refused
+ *    `getRelationshipStatus` leaves the controlled account's check undecided).
  */
 export const PEER_WRITE_METHODS: Readonly<Record<string, (access: AccessLike) => boolean>> = Object.freeze({
   'events.create': isRelationshipAccess,

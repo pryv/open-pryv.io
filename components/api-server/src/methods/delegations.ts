@@ -52,6 +52,7 @@ const { buildSystemInviteDeps, delegationLimits, describeDelegationLimits } = re
 const { registrationClosedBySetup, REGISTRATION_CLOSED_BY_SETUP } = require('business/src/admin/registrationGate.ts');
 const { setDeletionTeardownStep, trackTeardownDelivery, setDeletionGuard } = require('business/src/auth/deletionTeardown.ts');
 const { setTransferDelegation, TRANSFER_INVITE_PURPOSE } = require('./helpers/transferDelegation.ts');
+const { createDelegationVerifier, isNoRecordsError } = require('./helpers/delegationVerify.ts');
 // An account-transfer invite is accepted only while its transfer is claimed.
 const acceptCheck = async (input: { bUserId: string; relId: string; delegateUsername: string; purpose?: string; activated?: boolean }): Promise<string | null> =>
   await require('./helpers/autoDeletion.ts').transferInviteRefusal(input);
@@ -290,26 +291,20 @@ export default async function produceDelegationsApiMethods (api: { register (...
     try { return new URL(url).host; } catch (_e) { return null; }
   }
 
-  /**
-   * True when an anchor's delegate account no longer exists: its name is free
-   * on the platform, or (when the account lives on this core and the anchor
-   * recorded its id) held by another account. An account on another core can
-   * only be checked by name. A lookup failure throws: it must never read as
-   * "gone".
-   */
-  async function delegateGone (delegate: { username?: string; userId?: string } | null | undefined): Promise<boolean> {
-    const name = String(delegate?.username ?? '');
-    if (name.length === 0) return false;
-    let onThisCore = platform.isSingleCore === true;
-    if (!onThisCore) {
-      const coreId = await platform.getUserCore(name);
-      if (coreId == null) return true;
-      onThisCore = thisCoreId != null && coreId === thisCoreId;
-    }
-    if (!onThisCore) return false;
-    const id = await usersRepository.getUserIdForUsername(name);
-    if (id == null) return true;
-    return delegate?.userId != null && id !== delegate.userId;
+  // Whether the account behind a delegate's name still holds the
+  // relationship (helpers/delegationVerify.ts): checked at every token
+  // issuance (a lookup failure throws, never "gone"), and by the lists after
+  // their answer, on the mall for background work.
+  const verifierDeps = { platform, usersRepository, thisCoreId: thisCoreId ?? null, fetch: peerFetch, destroySession, logger: getLogger('delegations:verify'), now: nowSeconds };
+  const verifier = createDelegationVerifier({ ...verifierDeps, mall });
+  const listVerifier = createDelegationVerifier({ ...verifierDeps, mall: await buildBackgroundMallForCmc() });
+  const verifyDelegate = (content: Record<string, unknown>) => verifier.verifyDelegate(content);
+
+  /** After a list's answer: the relationships of the account not checked lately (not awaited). */
+  function recheckAfterList (kind: 'delegates' | 'controlled', userId: string): void {
+    listVerifier.recheckRelationships(kind, userId).catch((err: unknown) => {
+      logger.warn('delegation: relationship checks after a list failed', { kind, error: err instanceof Error ? err.name : 'unknown' });
+    });
   }
 
   // ---- cross-core delivery ------------------------------------------------
@@ -646,7 +641,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
       if (target.isSelf && target.userId != null) {
         try {
           const res = await delegation.handleIssueToken(
-            { mall, now: nowSeconds, mintSession, sessionAlive, destroySession, delegateGone, logger },
+            { mall, now: nowSeconds, mintSession, sessionAlive, destroySession, verifyDelegate, logger },
             {
               bUserId: target.userId,
               bUsername: controlledUsername,
@@ -869,6 +864,8 @@ export default async function produceDelegationsApiMethods (api: { register (...
         // Only when a read was cut: the key is absent otherwise.
         if (r.truncated === true) result.truncated = true;
         next();
+        // Delegates not checked lately: the next list shows one found gone as stale.
+        recheckAfterList('delegates', String(context.user.id));
       } catch (err) { next(toApiError(err)); }
     });
 
@@ -881,6 +878,8 @@ export default async function produceDelegationsApiMethods (api: { register (...
         result.controlled = r.controlled;
         if (r.truncated === true) result.truncated = true;
         next();
+        // Controlled accounts not checked lately: one that no longer holds the relationship turns stale.
+        recheckAfterList('controlled', String(context.user.id));
       } catch (err) { next(toApiError(err)); }
     });
 
@@ -1041,16 +1040,17 @@ export default async function produceDelegationsApiMethods (api: { register (...
   // the delegate PAT on B (session-backed personal access). Also reachable as a
   // direct public call by a control bearer — that is fine, it IS the credential.
   // The delegate identity compared here is the control marker's, stamped from
-  // the anchor: it cannot tell whether the delegate account still exists, so
-  // the delegateGone check does (a bearer kept past the delegate account's
-  // deletion mints nothing).
+  // the anchor: it cannot tell whether the account behind the name still
+  // holds the relationship, so the verifyDelegate check does (a bearer kept
+  // past the delegate account's deletion mints nothing, and the
+  // relationship's credentials here are retired).
   api.register('delegations.issueToken',
     requireMarker('control'),
     async function (context: MethodContext, _params: unknown, result: Record<string, unknown>, next: MethodNext) {
       try {
         const marker = context.access?.clientData?.delegation;
         const res = await delegation.handleIssueToken(
-          { mall, now: nowSeconds, mintSession, sessionAlive, destroySession, delegateGone, logger },
+          { mall, now: nowSeconds, mintSession, sessionAlive, destroySession, verifyDelegate, logger },
           {
             bUserId: context.user.id,
             bUsername: context.user.username,
@@ -1119,6 +1119,31 @@ export default async function produceDelegationsApiMethods (api: { register (...
           aUserId: context.user.id, relId: String(relId),
         });
         Object.assign(result, res);
+        next();
+      } catch (err) { next(toApiError(err)); }
+    });
+
+  // getRelationshipStatus: B's core → A's core (bearer = notify marker), at
+  // `delegate-side/status`. Whether this account holds the relationship the
+  // notify credential names: the status of its record of it (`none` when it
+  // has none) and the account's id. Read only. A later account of the same
+  // name holds no such credential, so it can never answer for the
+  // relationship (see delegation/src/verify.ts).
+  api.register('delegations.getRelationshipStatus',
+    requireMarker('notify'),
+    async function (context: MethodContext, _params: unknown, result: Record<string, unknown>, next: MethodNext) {
+      try {
+        const relId = String(context.access?.clientData?.delegation?.relId ?? '');
+        let status: string | null = null;
+        if (relId !== '') {
+          try {
+            const rows = await delegation.store.listMirrorsStored(mall, context.user.id, { relId, limit: 2 });
+            status = rows[0]?.content?.status ?? null;
+          } catch (err) {
+            if (!isNoRecordsError(err)) throw err;
+          }
+        }
+        Object.assign(result, delegation.mirrorStatusAnswer(status, String(context.user.id)));
         next();
       } catch (err) { next(toApiError(err)); }
     });
@@ -1300,13 +1325,44 @@ export default async function produceDelegationsApiMethods (api: { register (...
   // personal token and what it granted: on this core they are removed here,
   // on another core the release is sent through the relationship's control
   // access. As a controlled account it tells each delegate the relationship is
-  // gone. Best-effort: a failure is logged, the deletion goes on, and a
-  // delivery to another core is not awaited by its step: the deletion waits
-  // for it a few seconds at most (trackTeardownDelivery).
-  function sendWithoutWaiting (what: string, delivery: Promise<{ ok: boolean; status?: number }>): void {
-    trackTeardownDelivery(delivery
-      .then((r) => { if (!r.ok) logger.warn('account deletion: ' + what + ' not delivered', { status: r.status }); })
-      .catch((err: unknown) => { logger.warn('account deletion: ' + what + ' failed', { error: String((err as Error)?.message ?? err) }); }));
+  // gone. A failure is logged and the deletion goes on. A delivery to another
+  // core is not awaited by its step (the deletion waits for it a few seconds
+  // at most, trackTeardownDelivery); one that fails for a reason worth a
+  // retry (unreachable, timeout, 5xx, 408 / 429) is queued in the core's
+  // deletion outbox, which the retry loop delivers for up to 30 hours (the
+  // row needs nothing of the account, so it is written even after the wait).
+  // An answer that the credential is already gone settles it; another 4xx is
+  // the peer's answer, not retried.
+  function deliverOrQueue (account: { id: string }, what: string, delivery: { apiEndpoint: string; path: string; body: Record<string, unknown> }): void {
+    const outbound = { fetch: peerFetch, logger: getLogger('delegations:outbound') };
+    trackTeardownDelivery((async () => {
+      let r: { ok: boolean; status?: number; reason?: string; body?: unknown; retryAfterMs?: number };
+      try {
+        r = await postToPeer({ ...delivery, deps: outbound });
+      } catch (_e) {
+        // An endpoint that does not parse: nothing to retry.
+        logger.warn('account deletion: ' + what + ' not sent (its endpoint does not parse)');
+        return;
+      }
+      if (r.ok) return;
+      if (cmc.outbound.isPeerAccessGone(r)) {
+        logger.info('account deletion: ' + what + ' settled, the credential is already gone on the other side');
+        return;
+      }
+      if (!cmc.isRetryableFailure(r)) {
+        logger.warn('account deletion: ' + what + ' not delivered', { status: r.status });
+        return;
+      }
+      await cmc.retryQueue.enqueueDeletionNotice({
+        deletedUserId: account.id,
+        accessId: null,
+        delivery,
+        failureReason: 'delegation-teardown-delivery-failed',
+        failureDetail: { peerReason: r.reason, status: r.status, ...(typeof r.retryAfterMs === 'number' ? { retryAfterMs: r.retryAfterMs } : {}) },
+        deps: { outbox: await getDeletionNoticesLocal(), logger: getLogger('delegations:outbound') },
+      });
+      logger.info('account deletion: ' + what + ' not delivered, queued for retry', { status: r.status });
+    })().catch((err: unknown) => { logger.warn('account deletion: ' + what + ' failed', { error: err instanceof Error ? err.name : 'unknown' }); }));
   }
 
   // Nothing is sent back to the account being deleted: its records are erased next.
@@ -1339,15 +1395,14 @@ export default async function produceDelegationsApiMethods (api: { register (...
       if (outcome.released) logger.info('account deletion: delegation released on a controlled account of this core', { relId: mirror.relId });
       return;
     }
-    const outbound = { fetch: peerFetch, logger: getLogger('delegations:outbound') };
     if (mirror.status === delegation.STATUS.ACTIVE && mirror.controlApiEndpoint != null) {
-      sendWithoutWaiting('delegation release', postToPeer({
-        apiEndpoint: mirror.controlApiEndpoint, path: 'delegations/controlled-side/release', body: {}, deps: outbound,
-      }));
+      deliverOrQueue(account, 'delegation release', {
+        apiEndpoint: mirror.controlApiEndpoint, path: 'delegations/controlled-side/release', body: {},
+      });
     } else if (mirror.status === delegation.STATUS.INVITE && mirror.capabilityUrl != null) {
-      sendWithoutWaiting('delegation invite refusal', postToPeer({
-        apiEndpoint: mirror.capabilityUrl, path: 'delegations/controlled-side/refuse-response', body: { relId: mirror.relId }, deps: outbound,
-      }));
+      deliverOrQueue(account, 'delegation invite refusal', {
+        apiEndpoint: mirror.capabilityUrl, path: 'delegations/controlled-side/refuse-response', body: { relId: mirror.relId },
+      });
     }
   }
 
@@ -1355,24 +1410,33 @@ export default async function produceDelegationsApiMethods (api: { register (...
     const delegateUsername = String(anchor.delegate?.username ?? '');
     const target = await resolveTarget(delegateUsername);
     if (!target.found) return;
-    let delivery: Promise<{ ok: boolean; status?: number }>;
     if (anchor.status === delegation.STATUS.INVITE) {
-      delivery = makeDeliverInvite()(target, {
+      // The invite cancel goes through the core-to-core system endpoint, not
+      // a relationship credential: sent once (the delegate's record expires
+      // with the invite, and its accept is then refused).
+      const delivery = makeDeliverInvite()(target, {
         action: 'cancel',
         relId: anchor.relId,
         controlled: { username: account.username, hostSlug: (await selfIdentity(account.username)).hostSlug },
         delegateUsername,
       });
-    } else if (anchor.notifyApiEndpoint != null) {
-      delivery = makeNotifyDetach(delegateUsername)(anchor.notifyApiEndpoint, anchor.relId);
-    } else {
+      if (target.isSelf) {
+        await delivery;
+      } else {
+        trackTeardownDelivery(delivery
+          .then((r: { ok: boolean; status?: number }) => { if (!r.ok) logger.warn('account deletion: delegation invite cancel not delivered', { status: r.status }); })
+          .catch((err: unknown) => { logger.warn('account deletion: delegation invite cancel failed', { error: err instanceof Error ? err.name : 'unknown' }); }));
+      }
       return;
     }
+    if (anchor.notifyApiEndpoint == null) return;
     if (target.isSelf) {
-      await delivery;
-    } else {
-      sendWithoutWaiting('delegation detach notice', delivery);
+      await makeNotifyDetach(delegateUsername)(anchor.notifyApiEndpoint, anchor.relId);
+      return;
     }
+    deliverOrQueue(account, 'delegation detach notice', {
+      apiEndpoint: anchor.notifyApiEndpoint, path: 'delegations/controlled-side/detach-notify', body: {},
+    });
   }
 
   /**
