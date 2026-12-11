@@ -28,7 +28,7 @@ const HOUR = 3600 * 1000;
 const TABLE = {
   owner: [...PERMISSIONS],
   operator: ['setup:read', 'roles:read', 'users:read', 'invitations:read', 'cores:read', 'cores:write', 'cores:availability', 'config:read', 'config:write',
-    'configEffective:read', 'certs:read', 'certs:write', 'dns:read', 'dns:write', 'mail:read', 'mail:write', 'observability:read',
+    'coreConfig:write', 'configEffective:read', 'certs:read', 'certs:write', 'dns:read', 'dns:write', 'mail:read', 'mail:write', 'observability:read',
     'observability:write', 'migrations:read', 'integrity:read', 'extId:read', 'extId:write', 'oauthClients:read', 'publishers:read'],
   support: ['users:read', 'users:write', 'users:delete', 'users:resetMfa', 'invitations:read', 'invitations:write', 'extId:read',
     'extId:release', 'autoDeletion:clear'],
@@ -98,7 +98,7 @@ describe('[ADRO] administrator roles', function () {
 
     it('[ADRO2] every permission is in owner; only owner holds the owner-only names', () => {
       assert.deepEqual(sorted(new Set(ROLE_PERMISSIONS.owner)), [...PERMISSIONS].sort());
-      assert.deepEqual(sorted(OWNER_ONLY_PERMISSIONS), ['bootstrap:issue', 'claimCodes:mint', 'config:security', 'delegation:write', 'dns:zone', 'roles:grant', 'setup:write', 'users:erase']);
+      assert.deepEqual(sorted(OWNER_ONLY_PERMISSIONS), ['bootstrap:issue', 'claimCodes:mint', 'config:security', 'coreConfig:security', 'delegation:write', 'dns:zone', 'roles:grant', 'setup:write', 'users:erase']);
       for (const role of ROLES.filter((r) => r !== 'owner')) {
         for (const p of OWNER_ONLY_PERMISSIONS) assert.ok(!ROLE_PERMISSIONS[role].includes(p), `${role} holds ${p}`);
       }
@@ -318,6 +318,26 @@ describe('[ADRO] administrator roles', function () {
         core: GVA, policy: policyOf({ requireLocalScope: ['users:erase'], localGrants: [{ userId: 'u1', role: 'owner' }] }), userId: 'u1'
       });
       assert.ok(local.has('users:erase'), 'the core\'s own owner grant');
+    });
+
+    it('[ADRO22] coreConfig:write and coreConfig:security: given by a grant scoped to the core (owner, operator), never to another core; requireLocalScope withholds them', () => {
+      for (const scope of ['platform', 'core:core-gva', 'hosting:ch-gva', 'zone:ch', 'region:europe']) {
+        const owner = permissionsOf(rowOf({ role: 'owner', scope }), NOW, { core: GVA });
+        assert.ok(owner.has('coreConfig:write') && owner.has('coreConfig:security'), scope);
+        const operator = permissionsOf(rowOf({ role: 'operator', scope }), NOW, { core: GVA });
+        assert.ok(operator.has('coreConfig:write'), scope);
+        assert.ok(!operator.has('coreConfig:security'), 'owner only: ' + scope);
+      }
+      assert.ok(!permissionsOf(rowOf({ role: 'owner', scope: 'core:core-gva' }), NOW, { core: FRA }).has('coreConfig:write'), 'another core');
+      for (const role of ['support', 'auditor', 'viewer', 'app-reviewer']) {
+        assert.ok(!permissionsOf(rowOf({ role, scope: 'platform' }), NOW, { core: GVA }).has('coreConfig:write'), role);
+      }
+      const withheld = effectivePermissions(rowOf({ role: 'operator', scope: 'platform' }), NOW, { core: GVA, policy: policyOf({ requireLocalScope: ['coreConfig:write'] }), userId: 'u1' });
+      assert.deepEqual(withheld.denied, [{ permission: 'coreConfig:write', reason: 'local-policy' }]);
+      const local = permissionsOf(rowOf({ role: 'viewer', scope: 'platform' }), NOW, {
+        core: GVA, policy: policyOf({ localGrants: [{ userId: 'u1', role: 'operator' }] }), userId: 'u1'
+      });
+      assert.ok(local.has('coreConfig:write'), 'a local grant gives it');
     });
 
     it('[ADRO15] a permission given by one grant is not reported as denied by another', () => {

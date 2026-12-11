@@ -82,7 +82,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly AdminPermission[]>
   owner: PERMISSIONS,
   operator: Object.freeze([
     'setup:read', 'roles:read', 'users:read', 'invitations:read', 'cores:read', 'cores:write', 'cores:availability', 'config:read',
-    'config:write', 'configEffective:read', 'certs:read', 'certs:write', 'dns:read', 'dns:write', 'mail:read',
+    'config:write', 'coreConfig:write', 'configEffective:read', 'certs:read', 'certs:write', 'dns:read', 'dns:write', 'mail:read',
     'mail:write', 'observability:read', 'observability:write', 'migrations:read', 'integrity:read', 'extId:read',
     'extId:write', 'oauthClients:read', 'publishers:read'
   ] as const),

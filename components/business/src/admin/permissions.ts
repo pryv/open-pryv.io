@@ -44,6 +44,13 @@ export const PERMISSIONS = Object.freeze([
   // allow-lists, who administers the platform): owner only, platform-only,
   // checked by the write's method besides `config:write`.
   'config:security',
+  // The rows of one core in the platform store (`core-config/<coreId>/<key>`,
+  // per-core keys), written through that core: not platform-only, so a grant
+  // scoped to the core (its hosting, zone or region) or a local grant gives it.
+  'coreConfig:write',
+  // The per-core keys marked `ownerOnly`: owner only, checked by the write's
+  // method besides `coreConfig:write`; not platform-only either.
+  'coreConfig:security',
   'configEffective:read',
   'certs:read',
   'certs:write',
@@ -126,7 +133,8 @@ export const PLATFORM_ONLY_WRITES: ReadonlySet<AdminPermission> = new Set<AdminP
  * its object is one account, served on that account's home core only, so an
  * owner grant scoped to a core (or a local owner grant) gives it on that
  * core, as the registry-only `users:delete` of `support` is given. A core
- * withholds it with `admin.localPolicy.requireLocalScope`.
+ * withholds it with `admin.localPolicy.requireLocalScope`. `coreConfig:security`
+ * likewise: its object is one core's rows, written through that core.
  */
 export const OWNER_ONLY_PERMISSIONS: ReadonlySet<AdminPermission> = new Set<AdminPermission>([
   'claimCodes:mint',
@@ -136,7 +144,8 @@ export const OWNER_ONLY_PERMISSIONS: ReadonlySet<AdminPermission> = new Set<Admi
   'bootstrap:issue',
   'users:erase',
   'dns:zone',
-  'config:security'
+  'config:security',
+  'coreConfig:security'
 ]);
 
 /**

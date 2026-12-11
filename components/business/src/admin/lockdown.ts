@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import { APIError } from 'errors';
 import { CAPABILITY_NAMES } from './capabilities.ts';
-import { SCHEMA } from '../platformConfig/schema.ts';
+import { SCHEMA, CORE_SCHEMA } from '../platformConfig/schema.ts';
 import type { AdminPermission } from './permissions.ts';
 
 /**
@@ -236,10 +236,12 @@ export function parseLockdown (raw: unknown, schemaKeys: ReadonlySet<string> | n
 
 /**
  * The platform configuration keys the store may hold in this release (the
- * keys of the platform configuration schema): `platformConfig.readonly`
- * keys are checked against them.
+ * keys of the platform configuration schema and the per-core keys, one
+ * namespace): `platformConfig.readonly` keys are checked against them. A key
+ * listed there is read-only through this core whether the write is a
+ * platform row or a row of this core.
  */
-const PLATFORM_CONFIG_KEYS: ReadonlySet<string> = new Set(Object.keys(SCHEMA));
+const PLATFORM_CONFIG_KEYS: ReadonlySet<string> = new Set([...Object.keys(SCHEMA), ...Object.keys(CORE_SCHEMA)]);
 
 // --- Reading, cached per configuration object --- //
 

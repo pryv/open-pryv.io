@@ -21,7 +21,8 @@ import { lockdownRefusal, lockdownKeyRefusal, NEVER_LOCKED_CAPABILITIES } from '
  * - the permission's capability `readonly` or `hidden`: 403
  *   `admin-lockdown-capability`;
  * - a PUT or DELETE of a platform configuration key listed in
- *   `platformConfig.readonly`: 403 `admin-lockdown-key`;
+ *   `platformConfig.readonly`, as a platform row or a row of a core: 403
+ *   `admin-lockdown-key`;
  * - an invalid `admin.lockdown` (changed under a running process): 500
  *   `admin-lockdown-invalid` for every such write (fail closed).
  * Never refused: reads, the routes without a permission (sessions), routes
@@ -40,6 +41,8 @@ export type AdminLockdownOptions = {
 
 /** The route that writes one platform configuration key, by its last path segment. */
 const PLATFORM_CONFIG_KEY_PATH = /^\/system\/admin\/platform-config\/([^/]+)\/?$/i;
+/** The route that writes one key of a row of a core (`/system/admin/core-config/:coreId/:key`). */
+const CORE_CONFIG_KEY_PATH = /^\/system\/admin\/core-config\/[^/]+\/([^/]+)\/?$/i;
 
 function decodeSegment (segment: string): string | null {
   try {
@@ -64,8 +67,8 @@ export default function adminLockdown (opts: AdminLockdownOptions): RequestHandl
 
       const refusal = lockdownRefusal(config, capability);
       if (refusal != null) return next(refusal);
-      if (permission === 'config:write' && (method === 'PUT' || method === 'DELETE')) {
-        const m = PLATFORM_CONFIG_KEY_PATH.exec(req.path);
+      if ((permission === 'config:write' || permission === 'coreConfig:write') && (method === 'PUT' || method === 'DELETE')) {
+        const m = (permission === 'config:write' ? PLATFORM_CONFIG_KEY_PATH : CORE_CONFIG_KEY_PATH).exec(req.path);
         const key = m != null ? decodeSegment(m[1]) : null;
         const keyRefusal = key != null ? lockdownKeyRefusal(config, key) : null;
         if (keyRefusal != null) return next(keyRefusal);

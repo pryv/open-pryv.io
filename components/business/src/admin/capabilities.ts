@@ -27,6 +27,8 @@ const CAPABILITIES: readonly CapabilityDef[] = Object.freeze([
   { name: 'invitations' },
   { name: 'cores' },
   { name: 'config' },
+  // The rows of one core in the platform store (per-core keys).
+  { name: 'coreConfig' },
   { name: 'configEffective' },
   { name: 'certs', offered: (c) => c.get('letsEncrypt:enabled') === true },
   { name: 'dns', offered: (c) => c.get('dns:active') === true },
