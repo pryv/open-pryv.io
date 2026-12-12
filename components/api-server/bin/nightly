@@ -3,7 +3,10 @@
 // Binary for nightly tasks setup: one storage-size pass (account.get
 // storageUsed) over this core's accounts. The core runs the same pass on its
 // own (account.storageUsed.intervalHours, default 24); this script is for an
-// operator who turned that off and schedules it themselves.
+// operator who turned that off and schedules it themselves. A figure is
+// written only when it changed; run from here, its change is not told to the
+// account's scoped listeners (this process sets up no API methods, which
+// install that notifier): they see it at their next read.
 
 const { getApplication } = require('api-server/src/application.ts');
 const { getLogger } = require('@pryv/boiler');

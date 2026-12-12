@@ -38,6 +38,7 @@ const cmc = require('cmc');
 const emailsContainer = require('business/src/emails/container.ts');
 const emailsConstants = require('business/src/emails/constants.ts');
 const { isEmailHeldByAnother } = require('business/src/emails/heldAddress.ts') as typeof import('business/src/emails/heldAddress.ts');
+const { coreEventChanged } = require('business/src/notifications/coreEventChanges.ts') as typeof import('business/src/notifications/coreEventChanges.ts');
 const { getLogger, getConfig } = require('@pryv/boiler');
 const cmcLogger = getLogger('cmc:provisioning');
 const logger = getLogger('users:repository');
@@ -176,6 +177,10 @@ export type CmcRetryOrphansSummary = {
 };
 
 type UserData = { id: string; username: string; password?: string; [k: string]: unknown };
+/** The storage accounting figures (`account.get` `storageUsed`), account fields written by the core. */
+const STORAGE_FIGURE_KEYS = ['dbDocuments', 'attachedFiles'] as const;
+type StorageFigureKey = typeof STORAGE_FIGURE_KEYS[number];
+export type StorageFigures = Partial<Record<StorageFigureKey, number>>;
 /** A step of a username change that did not complete; the change itself stands. */
 export type UsernameChangeWarning = { step: string; message: string };
 /** `reconcileEmailRows`: `heldBy` (cleartext mode) names the other holders of each held address, with the spelling each holds. */
@@ -709,6 +714,44 @@ class UsersRepository {
     };
   }
 
+  /**
+   * Write the storage accounting figures given (`dbDocuments`,
+   * `attachedFiles`), each only when it differs from the stored one (an
+   * absent field differs), and tell the account's scoped listeners of each
+   * figure written (no coarse signal: the caller sends its own when it has
+   * one). A figure not given is not touched. Returns the keys written.
+   */
+  async setStorageUsed (userId: string, figures: StorageFigures): Promise<string[]> {
+    const written: string[] = [];
+    for (const key of STORAGE_FIGURE_KEYS) {
+      const figure = figures[key];
+      if (figure == null) continue;
+      if (await this.writeStorageFigure(userId, key, await this.getOnePropertyValue(userId, key), figure)) written.push(key);
+    }
+    return written;
+  }
+
+  /**
+   * Move `attachedFiles` by `deltaBytes` (never below 0), as a write of the
+   * figure through {@link setStorageUsed}: written and notified only when it
+   * changes. A zero delta reads nothing. Returns whether it was written.
+   */
+  async adjustAttachedFiles (userId: string, deltaBytes: number): Promise<boolean> {
+    if (!Number.isFinite(deltaBytes) || deltaBytes === 0) return false;
+    const stored = await this.getOnePropertyValue(userId, 'attachedFiles');
+    const current = typeof stored === 'number' ? stored : 0;
+    const figure = Math.max(0, current + deltaBytes);
+    if (figure === current) return false;
+    return await this.writeStorageFigure(userId, 'attachedFiles', stored, figure);
+  }
+
+  private async writeStorageFigure (userId: string, key: StorageFigureKey, stored: unknown, figure: number): Promise<boolean> {
+    if (stored === figure) return false;
+    await this.updateOne({ id: userId }, { [key]: figure }, UserRepositoryOptions.SYSTEM_USER_ACCESS_ID);
+    coreEventChanged(userId, { id: key });
+    return true;
+  }
+
   async getOnePropertyValue (userId: string, propertyKey: string) {
     const query = {
       limit: 1,
@@ -978,7 +1021,7 @@ class UsersRepository {
     }
   }
 
-  async updateOne (user: UserData, update: Partial<UserData>, accessId: string) {
+  async updateOne (user: Pick<UserData, 'id'>, update: Partial<UserData>, accessId: string) {
     // change password into hash if it exists
     if (update.password) {
       await this.setUserPassword(user.id, update.password, accessId);

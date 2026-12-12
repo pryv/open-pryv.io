@@ -71,14 +71,20 @@ describe('[ALRC] lost audit records are counted', function () {
     observability._reset();
   });
 
-  /** Fails the audit writes of the test user, except for the actions in `keep`. */
-  function failWrites ({ keep = [] } = {}) {
+  /**
+   * Fails the audit writes of the test user, except for the actions in `keep`,
+   * which are written `keptAfterMs` later.
+   */
+  function failWrites ({ keep = [], keptAfterMs = 0 } = {}) {
     auditStorage.forUser = async function (userId, ...rest) {
       const real = await originalForUser.call(auditStorage, userId, ...rest);
       if (userId !== username) return real;
       return {
         createEvent: async (event) => {
-          if (keep.includes(event.content.action)) return real.createEvent(event);
+          if (keep.includes(event.content.action)) {
+            await new Promise((resolve) => setTimeout(resolve, keptAfterMs));
+            return real.createEvent(event);
+          }
           throw new Error('simulated audit storage failure');
         }
       };
@@ -107,6 +113,20 @@ describe('[ALRC] lost audit records are counted', function () {
     const userDb = await originalForUser.call(auditStorage, username);
     const events = await userDb.getEvents({ query: [] });
     return events.filter((e) => e.content?.action === action).length;
+  }
+
+  /**
+   * The rows of `action` once there are `expected`, or what there is after 5 s.
+   * The record of a call is written after its answer is sent, so the answer
+   * alone does not say it is there.
+   */
+  async function auditRowsReaching (action, expected) {
+    let rows = await auditRows(action);
+    for (let i = 0; i < 100 && rows < expected; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      rows = await auditRows(action);
+    }
+    return rows;
   }
 
   function create (content) {
@@ -146,7 +166,7 @@ describe('[ALRC] lost audit records are counted', function () {
   it('[ALRC2] a batch: one count per lost inner record, the envelope written and not counted', async function () {
     const before = totals();
     const envelopes = await auditRows('callBatch');
-    failWrites({ keep: ['callBatch'] });
+    failWrites({ keep: ['callBatch'], keptAfterMs: 400 });
     const res = await coreRequest.post('/' + username).set('Authorization', token).send([
       { method: 'events.create', params: { streamIds: [streamId], type: 'note/txt', content: 'alrc2-a' } },
       { method: 'events.create', params: { streamIds: ['alrc-unknown'], type: 'note/txt', content: 'alrc2-b' } },
@@ -159,8 +179,11 @@ describe('[ALRC] lost audit records are counted', function () {
     assert.deepStrictEqual(await settled(before, 3), {
       total: 3, byKind: { valid: 2, error: 1 }, byReason: { 'storage-write-failed': 3 }
     });
+    // The envelope is written after the answer, here later than the inner
+    // records are counted (`keptAfterMs`): it is waited for, not assumed.
+    assert.strictEqual(await auditRowsReaching('callBatch', envelopes + 1), envelopes + 1);
     auditStorage.forUser = originalForUser;
-    assert.strictEqual(await auditRows('callBatch'), envelopes + 1);
+    assert.deepStrictEqual(since(before), { total: 3, byKind: { valid: 2, error: 1 }, byReason: { 'storage-write-failed': 3 } }, 'the envelope is not counted');
   });
 
   it('[ALRC3] a refused single call: one error record lost', async function () {

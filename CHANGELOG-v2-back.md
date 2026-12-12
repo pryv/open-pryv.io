@@ -2,53 +2,6 @@
 
 ## Unreleased
 
-### Delegation: verification of the delegate account, retirement, durable teardown deliveries
-
-- `delegation/src/verify.ts` (pure): `verifyDelegate(deps, anchor)` answers `ok` (with the delegate's
-  account id), `gone` or `unknown` with a reason (`name-free`, `other-account`, `no-relationship`,
-  `credential-refused`, `within-grace`, `route-absent`, `unreachable`, `peer-<status>`,
-  `malformed-answer`); a missing or stale delegate record is not judged within
-  `DELEGATE_VERIFY_GRACE_SECONDS` (600) of activation. `mirrorStatusAnswer` builds the delegate side's
-  answer. It replaces the host's `delegateGone` (name-only across cores).
-- `delegation/src/detach.ts`: `teardownAnchor` split into shared steps (`removeDelegateToken`,
-  `removeControlCredentials`); new `retireRelationship` (anchor `stale` first, then the delegate token and
-  its session, the non-consent `delegated-child` accesses, the control access and the invite capability;
-  idempotent). `handleIssueToken` takes `verifyDelegate` instead of `delegateGone`: `gone` retires and
-  answers 410, `ok` writes `delegateVerifiedAt` (and the delegate's `userId` when the anchor lacks it)
-  with the bookkeeping patch. New anchor field `delegateVerifiedAt`, mirror field
-  `controlledVerifiedAt` (server written, plugin-internal records); constants
-  `RELATIONSHIP_RECHECK_SECONDS`, `RELATIONSHIP_CHECKS_PER_LIST`.
-- `api-server/src/methods/helpers/delegationVerify.ts`: the host's checks (`locate`, `verifyDelegate`,
-  `settleAnchor`, `settleMirror`, `recheckRelationships`); used at issuance, by the two lists (on the
-  background mall, after the answer), and by `helpers/delegationAudit.ts` (`bin/admin.js delegation
-  audit-delegates`, platform trail act `admin.cli.delegation.delegatesAudited`).
-- `methods/delegations.ts`: the three token-addressed teardown deliveries of a deleted account go
-  through `deliverOrQueue` (one tracked attempt, then `cmc.retryQueue.enqueueDeletionNotice` on a
-  retryable failure, reason `delegation-teardown-delivery-failed`; 403 `invalid-access-token` settles
-  it, another 4xx is final). The invite cancel of a deleted controlled account (core-to-core system
-  route) is still sent once. The outbox log lines read "notice of a deleted account" (rows are no longer
-  CMC revocations only). Nothing is queued when `cmc.retryLoop.enabled` is not true.
-- `handleIssueToken`: the delegate's account id decides over its name when both the anchor and the
-  caller carry one; the anchor is read again after the bookkeeping write and an issue on a relationship
-  retired or deleted meanwhile removes its token and answers 410. `getToken` turns the mirror `stale`
-  only on 401 / 403 `invalid-access-token` or 410 `delegation-not-active`. `retireRelationship`
-  tolerates an anchor deleted meanwhile and reads the granted accesses twice.
-- `methods/delegations.ts`: the same-core token issue and accept response check the suspension of the
-  controlled account (`suspensionOf`) before dispatching, as the method chain does across cores.
-- `delegationVerify.ts` `recheckRelationships`: the last look at each relationship is kept per process
-  (bounded map); one looked at within `UNDECIDED_RETRY_SECONDS` (3600) is skipped, the least recently
-  looked at go first.
-- `bin/admin.js delegation audit-delegates --apply`: `runningCoreTold` after a retirement.
-
-### Webhooks: the start pass when the service runs on its own
-
-- `server.ts`: with `webhooks:inProcess` false, the API worker that would run the service
-  (`PRYV_WEBHOOKS_WORKER` not `'0'`) builds a webhooks repository and runs `reprepareStoredWebhookScopes`
-  at start (new method `reprepareStoredWebhookScopes`, shared with `startWebhooksService`; a failure is
-  logged and never blocks the start). The changed webhooks reach the standalone service through the
-  `webhooks` pubsub reload messages (broker). Test `[WHRS4]` (a real `bin/server` with
-  `webhooks.inProcess: false` resolves a stored scope anew).
-
 ### Platform configuration: rows of one core
 
 - boiler: two more scopes of store values, `core-store` (above `platform-store`) and `store-cache`
@@ -93,6 +46,130 @@
   load), on `accesses.deletionRecords.retentionDays`, now also `ownerOnly`. `bin/platform-config.js`
   `core set` and `import --with-core-rows` run the same checks (`coreProblems`: cross-check,
   `core.hosting` in the hierarchy read with the imported platform rows, the retention).
+
+### Test: `[ALRC2]` waits for the batch envelope's audit record
+
+- `api-server/test/audit-lost-rows.test.js` `[ALRC2]` read the envelope's audit row 100 ms after the
+  inner records were counted, but the envelope is written after the answer is sent (`Result.onEnd`),
+  so a slow write read 0 rows (seen once on CI). The test now polls for the row (up to 5 s), writes the
+  envelope 400 ms late on purpose (`failWrites({ keptAfterMs })`) so the wait is always exercised, and
+  checks the envelope is not counted once it is there. No change outside the test.
+
+### Storage figures: written when they change, scoped notification
+
+- `business/src/users/repository.ts`: `setStorageUsed(userId, { dbDocuments?, attachedFiles? })`
+  writes each figure given only when it differs from the stored one (an absent field differs), one
+  field per write, then calls the `coreEventChanged` seam (scoped signal, the field read back by id);
+  returns the keys written, and never touches a figure it was not given. `adjustAttachedFiles(userId,
+  deltaBytes)`: a zero delta reads nothing; otherwise it reads `attachedFiles` and writes
+  `max(0, stored + delta)` the same way when that differs. `updateOne` takes any `{ id }`.
+- `storage/src/Size.ts` (`computeForUser`: the storage-size job and `bin/nightly`) writes through
+  `setStorageUsed`: an unchanged account costs two reads and no write (it cost two writes). `bin/nightly`
+  sets up no API methods, so the notifier is not installed there and its writes tell nobody (said in
+  its header).
+- `events.ts`: one `adjustAttachedFiles` step, logged at `warn` and never raised, for `events.create`
+  and `events.update` with files (raise: the figure only went down between two passes), the final
+  `events.delete` and `events.deleteAttachment` (lower). The final `events.delete` of an event without
+  files reads and writes nothing (it read both figures and rewrote both on every deletion of an
+  account whose `attachedFiles` was not 0). A failed update after the final deletion went to
+  `next(err)` (an error for a completed deletion, the `notify` step skipped), and rejected
+  `events.deleteAttachment` after the file was gone: both now log and continue. `streams.delete`
+  (`deductAttachedFiles`) goes through the same repository method.
+- No coarse signal from these writes, no threshold, no new configuration key. The per-request update
+  stays an unlocked read-modify-write (two concurrent deletions can lose one deduction; the next pass
+  corrects it).
+- Tests `[SUN1]` to `[SUN8]`. `[STUJ2]` to `[STUJ4]` reset the figures through `setStorageUsed`: their
+  `updateOne(user, { storageUsed: ... })` wrote nothing (the parent stream is not a field), so
+  `[STUJ4]` passed without waiting for its pass.
+
+### Delegation: verification of the delegate account, retirement, durable teardown deliveries
+
+- `delegation/src/verify.ts` (pure): `verifyDelegate(deps, anchor)` answers `ok` (with the delegate's
+  account id), `gone` or `unknown` with a reason (`name-free`, `other-account`, `no-relationship`,
+  `credential-refused`, `within-grace`, `route-absent`, `unreachable`, `peer-<status>`,
+  `malformed-answer`); a missing or stale delegate record is not judged within
+  `DELEGATE_VERIFY_GRACE_SECONDS` (600) of activation. `mirrorStatusAnswer` builds the delegate side's
+  answer. It replaces the host's `delegateGone` (name-only across cores).
+- `delegation/src/detach.ts`: `teardownAnchor` split into shared steps (`removeDelegateToken`,
+  `removeControlCredentials`); new `retireRelationship` (anchor `stale` first, then the delegate token and
+  its session, the non-consent `delegated-child` accesses, the control access and the invite capability;
+  idempotent). `handleIssueToken` takes `verifyDelegate` instead of `delegateGone`: `gone` retires and
+  answers 410, `ok` writes `delegateVerifiedAt` (and the delegate's `userId` when the anchor lacks it)
+  with the bookkeeping patch. New anchor field `delegateVerifiedAt`, mirror field
+  `controlledVerifiedAt` (server written, plugin-internal records); constants
+  `RELATIONSHIP_RECHECK_SECONDS`, `RELATIONSHIP_CHECKS_PER_LIST`.
+- `api-server/src/methods/helpers/delegationVerify.ts`: the host's checks (`locate`, `verifyDelegate`,
+  `settleAnchor`, `settleMirror`, `recheckRelationships`); used at issuance, by the two lists (on the
+  background mall, after the answer), and by `helpers/delegationAudit.ts` (`bin/admin.js delegation
+  audit-delegates`, platform trail act `admin.cli.delegation.delegatesAudited`).
+- `methods/delegations.ts`: the three token-addressed teardown deliveries of a deleted account go
+  through `deliverOrQueue` (one tracked attempt, then `cmc.retryQueue.enqueueDeletionNotice` on a
+  retryable failure, reason `delegation-teardown-delivery-failed`; 403 `invalid-access-token` settles
+  it, another 4xx is final). The invite cancel of a deleted controlled account (core-to-core system
+  route) is still sent once. The outbox log lines read "notice of a deleted account" (rows are no longer
+  CMC revocations only). Nothing is queued when `cmc.retryLoop.enabled` is not true.
+- `handleIssueToken`: the delegate's account id decides over its name when both the anchor and the
+  caller carry one; the anchor is read again after the bookkeeping write and an issue on a relationship
+  retired or deleted meanwhile removes its token and answers 410. `getToken` turns the mirror `stale`
+  only on 401 / 403 `invalid-access-token` or 410 `delegation-not-active`. `retireRelationship`
+  tolerates an anchor deleted meanwhile and reads the granted accesses twice.
+- `methods/delegations.ts`: the same-core token issue and accept response check the suspension of the
+  controlled account (`suspensionOf`) before dispatching, as the method chain does across cores.
+- `delegationVerify.ts` `recheckRelationships`: the last look at each relationship is kept per process
+  (bounded map); one looked at within `UNDECIDED_RETRY_SECONDS` (3600) is skipped, the least recently
+  looked at go first.
+- `bin/admin.js delegation audit-delegates --apply`: `runningCoreTold` after a retirement.
+
+### Password reset and notices: auto-deletion notices, transfer claim mails
+
+- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
+  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
+- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
+
+### Account transfer: the sweep, the record, the links
+
+- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
+  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
+  completes the transfer once the claimant controls the account, cancels it on account use before a
+  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
+  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
+  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
+  schedule never loses it; a closed record is kept as the record.
+- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
+  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
+  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
+  link is the same and a database dump holds none. Rotating the source key invalidates the links in
+  flight.
+- The delegation methods register the owner's side of the handshake for the transfer
+  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
+  delegation on the core, transfers are not offered.
+- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
+  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
+  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
+  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
+  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
+- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
+- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
+  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
+- Platform configuration: `account.autoDeletion.transfer.claimWindowDays` is a data policy key
+  (`business/src/platformConfig/schema.ts`, owner only, live), so the schema holds 46 data policy keys;
+  `config/lockdown-profiles/gitops.yml` lists it. Tests `[PCD]` and `[PDX1]` list it.
+- Platform configuration: the six `sendAccountTransfer*` switches (`MAIL_SWITCH_KINDS`) and the six
+  `accountTransfer*Template` keys (`MAIL_TEMPLATE_KEYS`) are store keys, so `platformConfig/schema.ts` holds 90 keys
+  (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
+  `system-platform-config-services.test.js` samples them.
+
+## 2.0.0-rc.106 - 2026-12-11
+
+### Webhooks: the start pass when the service runs on its own
+
+- `server.ts`: with `webhooks:inProcess` false, the API worker that would run the service
+  (`PRYV_WEBHOOKS_WORKER` not `'0'`) builds a webhooks repository and runs `reprepareStoredWebhookScopes`
+  at start (new method `reprepareStoredWebhookScopes`, shared with `startWebhooksService`; a failure is
+  logged and never blocks the start). The changed webhooks reach the standalone service through the
+  `webhooks` pubsub reload messages (broker). Test `[WHRS4]` (a real `bin/server` with
+  `webhooks.inProcess: false` resolves a stored scope anew).
 
 ### Webhooks: `runsSize` from the configuration on load
 
@@ -284,45 +361,6 @@
   after the row (also when the write fails), then looks at the row again after 500 ms and writes over
   a suspended row a sweep pass wrote back meanwhile. The admin reset busts the cache whatever row it
   read.
-### Password reset and notices: auto-deletion notices, transfer claim mails
-
-- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
-  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
-- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
-
-### Account transfer: the sweep, the record, the links
-
-- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
-  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
-  completes the transfer once the claimant controls the account, cancels it on account use before a
-  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
-  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
-  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
-  schedule never loses it; a closed record is kept as the record.
-- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
-  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
-  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
-  link is the same and a database dump holds none. Rotating the source key invalidates the links in
-  flight.
-- The delegation methods register the owner's side of the handshake for the transfer
-  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
-  delegation on the core, transfers are not offered.
-- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
-  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
-- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
-  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
-  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
-  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
-- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
-- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
-  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
-- Platform configuration: `account.autoDeletion.transfer.claimWindowDays` is a data policy key
-  (`business/src/platformConfig/schema.ts`, owner only, live), so the schema holds 46 data policy keys;
-  `config/lockdown-profiles/gitops.yml` lists it. Tests `[PCD]` and `[PDX1]` list it.
-- Platform configuration: the six `sendAccountTransfer*` switches (`MAIL_SWITCH_KINDS`) and the six
-  `accountTransfer*Template` keys (`MAIL_TEMPLATE_KEYS`) are store keys, so `platformConfig/schema.ts` holds 90 keys
-  (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
-  `system-platform-config-services.test.js` samples them.
 
 ## 2.0.0-rc.105 - 2026-12-11
 

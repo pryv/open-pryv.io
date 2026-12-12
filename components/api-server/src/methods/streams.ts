@@ -678,16 +678,12 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     return (attachments ?? []).reduce((total: number, att) => total + (att?.size ?? 0), 0);
   }
   // The account's `storageUsed.attachedFiles`, approximately, as events.delete
-  // keeps it between two passes of the storage-size job. Logged, never raised.
+  // keeps it between two passes of the storage-size job (written, and told to
+  // its scoped listeners, only when it changes). Logged, never raised.
   async function deductAttachedFiles (context: MethodContext, bytes: number): Promise<void> {
-    if (bytes <= 0) return;
     try {
       const usersRepository = await getUsersRepository();
-      const storageUsed = await usersRepository.getStorageUsedByUserId(context.user.id);
-      if (storageUsed?.attachedFiles) {
-        storageUsed.attachedFiles = Math.max(0, storageUsed.attachedFiles - bytes);
-        await usersRepository.updateOne(context.user, storageUsed, 'system');
-      }
+      await usersRepository.adjustAttachedFiles(context.user.id, -bytes);
     } catch (err) {
       logger.warn('stream deletion: storageUsed not updated: ' + (err as Error).message);
     }

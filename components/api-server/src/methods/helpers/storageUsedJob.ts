@@ -16,7 +16,9 @@ import { getUsersRepository } from 'business/src/users/index.ts';
  * answers. Nothing else writes it, so without this job every account reads
  * 0 / 0. It runs in the API worker the master designates for the core's
  * background loops, a first pass after a boot delay, then one pass every
- * `account.storageUsed.intervalHours` (0 turns it off).
+ * `account.storageUsed.intervalHours` (0 turns it off). A figure is written,
+ * and told to the account's scoped listeners, only when it changed since the
+ * last pass; the pass sends no coarse signal.
  * `components/api-server/bin/nightly` runs the same pass once, by hand.
  */
 

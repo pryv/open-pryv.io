@@ -66,7 +66,7 @@ describe('[STUJ] storage-size job', function () {
   it('[STUJ2] a pass writes the account\'s real figures (dbDocuments counts its streams and events)', async function () {
     const repository = await getUsersRepository();
     const userId = await repository.getUserIdForUsername(username);
-    await repository.updateOne(await repository.getUserById(userId), { storageUsed: { dbDocuments: 0, attachedFiles: 0 } }, 'system');
+    await repository.setStorageUsed(userId, { dbDocuments: 0, attachedFiles: 0 });
     assert.strictEqual((await storageUsed()).dbDocuments, 0);
     const logger = quietLogger();
     const r = await computeStorageUsedForAllAccounts(logger);
@@ -89,7 +89,8 @@ describe('[STUJ] storage-size job', function () {
       return original.call(this, id, ...rest);
     };
     try {
-      await repository.updateOne(await original.call(repository, userId), { storageUsed: { dbDocuments: 0, attachedFiles: 0 } }, 'system');
+      await repository.setStorageUsed(userId, { dbDocuments: 0, attachedFiles: 0 });
+      assert.strictEqual((await storageUsed()).dbDocuments, 0);
       const logger = quietLogger();
       const r = await computeStorageUsedForAllAccounts(logger);
       assert.strictEqual(r.failed, 1, JSON.stringify(r));
@@ -104,7 +105,8 @@ describe('[STUJ] storage-size job', function () {
   it('[STUJ4] the started job runs its first pass after the delay, then stops on request', async function () {
     const repository = await getUsersRepository();
     const userId = await repository.getUserIdForUsername(username);
-    await repository.updateOne(await repository.getUserById(userId), { storageUsed: { dbDocuments: 0, attachedFiles: 0 } }, 'system');
+    await repository.setStorageUsed(userId, { dbDocuments: 0, attachedFiles: 0 });
+    assert.strictEqual((await storageUsed()).dbDocuments, 0);
     const job = startStorageUsedJob({ get: () => undefined }, { firstPassDelayMs: 50 });
     try {
       let figures = await storageUsed();
