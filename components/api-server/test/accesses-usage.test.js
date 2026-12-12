@@ -258,6 +258,8 @@ describe('[AUG] accesses usage for the owner', function () {
       'system.certs.renew', 'system.mail.sendTest', 'system.users.validate', 'system.delegation.invite', 'system.cores.ack', 'system.audit.read',
       'system.dnsZone.refresh', 'system.platformConfig.history', 'system.platformConfig.validate', 'system.platformConfig.seed', 'system.mailTemplates.validate',
       'system.coreWorkers.restart',
+      // the rows of one core, as the platform rows above
+      'system.coreConfig.history', 'system.coreConfig.validate', 'system.coreConfig.seed',
       // acts of the shell tool and admin-key writes under /reg (platform trail only)
       'admin.cli.setup.finished', 'admin.cli.role.granted', 'admin.cli.sessions.revoked', 'system.reg.servers.rename',
       'admin.cli.managedStorage.rootCreated', 'admin.cli.managedStorage.rootDeleted',
@@ -272,6 +274,8 @@ describe('[AUG] accesses usage for the owner', function () {
       'admin.cli.delegation.delegatesAudited',
       // the erasure ledger's retention shortened by the shell tool, a hostings hierarchy written with --allow-orphans
       'admin.cli.platformConfig.ledgerRetentionShortened', 'admin.cli.platformConfig.orphansAllowed',
+      // the rows of a core written, removed or pruned by the shell tool (`set` classifies as a write by its name)
+      'admin.cli.coreConfig.unset', 'admin.cli.coreConfig.prune',
       // app review acts over /system/admin/oauth
       'system.oauthClients.approve', 'system.oauthClients.unvalidate', 'system.oauthClients.suspend', 'system.oauthClients.resume',
       'system.oauthClients.approveSubmission', 'system.oauthClients.rejectSubmission',

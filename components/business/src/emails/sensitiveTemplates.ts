@@ -11,6 +11,8 @@
  * hosts such a template may link to, and the shipped name of a renamed type.
  */
 
+import { enabledMailKinds, MAIL_KINDS } from './mailCapability.ts';
+
 type ConfigReader = { get: (key: string) => unknown };
 
 /** `services.email.<key>` naming a template, and the name it has in the shipped set. */
@@ -129,6 +131,29 @@ export function templateLinkHosts (config: ConfigReader): string[] {
     if (linkHostEntryProblem(name) == null) hosts.add(String(name).toLowerCase());
   }
   return [...hosts];
+}
+
+/**
+ * The mail classes switched on (`enabledMailKinds`), each with the template
+ * name it is sent under (`services.email.<kind>Template`, else the shipped
+ * name), and the registration code's template while the registration gate
+ * mails it.
+ */
+export function enabledMailTemplates (config: ConfigReader): Array<{ label: string; type: string }> {
+  const out: Array<{ label: string; type: string }> = [];
+  const named = (key: string, shipped: string): string => {
+    const name = config.get('services:email:' + key);
+    return typeof name === 'string' && name !== '' ? name : shipped;
+  };
+  for (const kind of enabledMailKinds(config)) {
+    const key = kind + 'Template';
+    const shipped = SENSITIVE_TEMPLATES[key] ?? OTHER_TEMPLATES[key];
+    if (shipped != null) out.push({ label: MAIL_KINDS[kind] + ' mail', type: named(key, shipped) });
+  }
+  if (config.get('account:emailVerification:requireAtRegistration') === true) {
+    out.push({ label: 'registration code mail (account.emailVerification.requireAtRegistration)', type: named('emailChallengeTemplate', 'email-challenge') });
+  }
+  return out;
 }
 
 /** The rules of `mail/src/templateSet.ts` for this core's configuration. */

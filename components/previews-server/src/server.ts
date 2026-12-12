@@ -62,6 +62,9 @@ async function start () {
   // read at each use of a personal token; the auto-deletion lock), loaded
   // before it serves and checked every platform.configPollSeconds.
   await require('business/src/platformConfig/boot.ts').runPlatformConfigBoot({ config, logger: getLogger('platform-config') });
+  // The access cache read `caching.*` when its module was loaded, before this
+  // load: it takes the loaded values (a row of this core) once, here.
+  await require('cache').default.loadConfiguration();
   const initContextMiddleware = middleware.initContext(storageLayer, customAuthStepExt && customAuthStepExt.fn);
   const loadAccessMiddleware = middleware.loadAccess(storageLayer);
   const { expressApp, routesDefined } = require('./expressApp.ts').default(await middleware.commonHeaders(), require('./middleware/errors.ts').default(logger), middleware.requestTrace(null, logger));

@@ -22,6 +22,16 @@
 //   node bin/platform-config.js history               # the last changes, newest first
 //   node bin/platform-config.js revert <rev>          # write back the values a change replaced
 //   node bin/platform-config.js files-report          # what each line of this core's files does now
+//   node bin/platform-config.js core list             # this core's own rows (per-core keys)
+//   node bin/platform-config.js core get <key>
+//   node bin/platform-config.js core set <key> <value>
+//   node bin/platform-config.js core unset <key>      # the key reads the platform row, else the files, again
+//   node bin/platform-config.js core history          # the last changes of this core's rows
+//   node bin/platform-config.js core prune <coreId>   # the rows of a core that left the platform
+//
+// `core ...` acts on the rows of THIS core only (the trust of its files), as
+// the API does through each core; each write is recorded in this core's
+// platform trail (admin.cli.coreConfig.*).
 //
 // A key with no row reads the configuration files and the environment, as
 // before; a row replaces that value on every core. `set`, `import` and
@@ -118,10 +128,11 @@ require('@pryv/boiler').init({
       case 'unset': status = await unsetCommand(ctx, args.key, args.shortenLedgerRetention, args.allowOrphans); break;
       case 'seed': status = await seedCommand(ctx, args.keys, args.allowOrphans); break;
       case 'export': status = await exportCommand(ctx); break;
-      case 'import': status = await importCommand(ctx, args.file, args.force, args.allowOrphans); break;
+      case 'import': status = await importCommand(ctx, args.file, args.force, args.allowOrphans, args.withCoreRows); break;
       case 'history': status = await historyCommand(ctx); break;
       case 'revert': status = await revertCommand(ctx, args.rev, args.force, args.allowOrphans); break;
       case 'files-report': status = await filesReportCommand(ctx); break;
+      case 'core': status = await coreCommand(ctx, args); break;
       default: throw new Error('unknown command');
     }
     await exitOnceWritten(status);
@@ -332,13 +343,23 @@ async function seedCommand ({ config, db, pc }, keys, allowOrphans) {
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
 }
 
-/** Rows of this release's keys under `entries`; rows of other keys apart, under `otherKeys` (import leaves them out). */
+/**
+ * Rows of this release's keys under `entries`; rows of other keys apart, under
+ * `otherKeys` (import leaves them out); the rows of each core under
+ * `cores: { <coreId>: { key: value } }`.
+ */
 async function exportCommand ({ db, pc }) {
   const entries = {};
   const otherKeys = {};
   for (const e of await pc.listEntries(db)) (pc.keyDef(e.key) != null ? entries : otherKeys)[e.key] = e.value;
   const doc = { rev: await pc.currentRev(db), entries };
   if (Object.keys(otherKeys).length > 0) doc.otherKeys = otherKeys;
+  const cores = {};
+  for (const coreId of await coreRows().coresWithRows(db)) {
+    const rows = await pc.listCoreEntries(db, coreId);
+    if (rows.length > 0) cores[coreId] = Object.fromEntries(rows.map((e) => [e.key, e.value]));
+  }
+  if (Object.keys(cores).length > 0) doc.cores = cores;
   console.log(JSON.stringify(doc, null, 2));
   return 0;
 }
@@ -349,11 +370,26 @@ async function exportCommand ({ db, pc }) {
  * written one by one: if the store fails part way, the keys already written
  * stay, and both lists are printed.
  */
-async function importCommand ({ config, db, pc }, file, force, allowOrphans) {
+async function importCommand ({ config, db, pc }, file, force, allowOrphans, withCoreRows) {
   const doc = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), file), 'utf8'));
-  const entries = doc != null && typeof doc.entries === 'object' && doc.entries != null ? doc.entries : doc;
+  const exported = doc != null && typeof doc.entries === 'object' && doc.entries != null;
+  const entries = exported ? doc.entries : doc;
   if (entries == null || typeof entries !== 'object' || Array.isArray(entries)) throw new Error('the file must hold { "entries": { key: value } } or { key: value }');
   if (doc.otherKeys != null) console.log('Not imported (keys this release does not know): ' + Object.keys(doc.otherKeys).join(', '));
+  // The rows of cores: this core's only, with --with-core-rows (a core writes its own rows).
+  const thisCore = String(config.get('core:id') || 'single');
+  const cores = exported && doc.cores != null && typeof doc.cores === 'object' ? doc.cores : {};
+  const others = Object.keys(cores).filter((id) => !withCoreRows || id !== thisCore);
+  if (others.length > 0) {
+    console.log('Not imported (rows of cores' + (withCoreRows ? ' other than this one: import them on each core' : ': --with-core-rows imports this core\'s') + '): ' + others.join(', '));
+  }
+  const ownRows = withCoreRows && cores[thisCore] != null && typeof cores[thisCore] === 'object' ? cores[thisCore] : {};
+  for (const [key, value] of Object.entries(ownRows)) {
+    if (!pc.isValidKeyName(key) || pc.coreKeyDef(key) == null || pc.valueErrors(key, value, 'core') != null) {
+      console.error('platform-config: nothing imported: the row of this core "' + key + '" is not a per-core key of this release or its value is refused by the schema');
+      return 1;
+    }
+  }
   const problems = [];
   const checks = [];
   let shortens = false;
@@ -367,6 +403,12 @@ async function importCommand ({ config, db, pc }, file, force, allowOrphans) {
   if (problems.length > 0) {
     console.error('platform-config: nothing imported:\n  ' + problems.join('\n  ') + (shortens ? SHORTEN_ELSEWHERE_HINT : ''));
     return 1;
+  }
+  // This core's rows: the checks of `core set` (cross-check, the hosting of
+  // `core.hosting` in the hierarchy this core reads, with the imported
+  // platform rows), refused without --force.
+  for (const [key, value] of Object.entries(ownRows)) {
+    for (const p of await coreProblems({ config, db, pc }, key, value, new Map(Object.entries(entries)))) checks.push('row of this core ' + key + ': ' + p);
   }
   if (crossCheckRefused(checks, force)) {
     console.error('platform-config: nothing imported.');
@@ -395,6 +437,12 @@ async function importCommand ({ config, db, pc }, file, force, allowOrphans) {
   }
   log(config, 'import ' + keys.join(',') + (orphans.change != null ? ' --allow-orphans' : ''));
   console.log(keys.length + ' key(s) imported (revision ' + rev + ').');
+  for (const [key, value] of Object.entries(ownRows)) {
+    const { before, rev: coreRev } = await coreRows().setCoreEntry(db, thisCore, key, value, by(config), writeOptions(config));
+    await recordCoreAct(config, 'admin.cli.coreConfig.set', { coreId: thisCore, key }, before?.value ?? null, value);
+    console.log('row of this core: ' + key + ' = ' + JSON.stringify(value) + ' (revision ' + coreRev + ')');
+  }
+  if (Object.keys(ownRows).length > 0) log(config, 'import --with-core-rows ' + Object.keys(ownRows).join(','));
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
 }
 
@@ -486,7 +534,16 @@ async function filesReportCommand ({ config, db, pc }) {
   const { filesReport } = require('../components/business/src/platformConfig/filesReport.ts');
   const { scopesFromStores } = require('../components/business/src/effectiveConfig/snapshot.ts');
   const rows = new Map((await pc.listEntries(db)).map((e) => [e.key, e]));
-  const lines = filesReport({ scopes: scopesFromStores(config.store.stores), rows, config, notApplied: await pc.notAppliedRows(config, db) });
+  const coreId = String(config.get('core:id') || 'single');
+  const coreRowsOf = new Map((await pc.listCoreEntries(db, coreId)).map((e) => [e.key, e]));
+  const lines = filesReport({
+    scopes: scopesFromStores(config.store.stores),
+    rows,
+    config,
+    notApplied: await pc.notAppliedRows(config, db),
+    coreRows: coreRowsOf,
+    coreNotApplied: await pc.notAppliedCoreRows(config, db, coreId)
+  });
   const count = { floor: 0, movable: 0, removable: 0 };
   for (const line of lines) {
     count[line.status]++;
@@ -495,6 +552,199 @@ async function filesReportCommand ({ config, db, pc }) {
   console.log(lines.length + ' key(s) set in this core\'s files, environment or command line: ' +
     count.removable + ' removable, ' + count.movable + ' movable to the platform store, ' + count.floor + ' staying.');
   return 0;
+}
+
+// ------------------------------------------------------------ rows of this core
+
+function coreRows () {
+  return require('../components/business/src/platformConfig/coreRows.ts');
+}
+
+function thisCoreId (config) {
+  return String(config.get('core:id') || 'single');
+}
+
+/** `core list | get | set | unset | history | prune`: the rows of this core (prune: of a core that left). */
+async function coreCommand (ctx, args) {
+  switch (args.sub) {
+    case 'list': return await coreListCommand(ctx);
+    case 'get': return await coreGetCommand(ctx, args.key);
+    case 'set': return await coreSetCommand(ctx, args.key, args.value, args.force);
+    case 'unset': return await coreUnsetCommand(ctx, args.key);
+    case 'history': return await coreHistoryCommand(ctx);
+    case 'prune': return await corePruneCommand(ctx, args.coreId);
+    default: throw new Error('unknown core command');
+  }
+}
+
+/** What this core reads for a key that a row of a core may hold, and where it comes from. */
+async function coreView ({ config, db, pc }, key, row, notApplied, platformRows, platformNotApplied) {
+  const def = pc.coreKeyDef(key);
+  const local = config.getLocal(pc.configPath(key));
+  const valid = row != null && def != null && pc.valueErrors(key, row.value, 'core') == null;
+  const why = valid ? notApplied.get(key) ?? null : null;
+  const platform = !pc.isCoreKey(key) ? platformRows.get(key) ?? null : null;
+  const platformApplied = platform != null && pc.valueErrors(key, platform.value) == null && !platformNotApplied.has(key);
+  const source = valid && why == null ? 'core-db' : platformApplied ? 'platform-db' : 'local';
+  const effective = source === 'core-db' ? row.value : source === 'platform-db' ? platform.value : local;
+  return { def, local, valid, notApplied: why, source, effective };
+}
+
+async function coreContext ({ config, db, pc }) {
+  const coreId = thisCoreId(config);
+  return {
+    coreId,
+    rows: new Map((await pc.listCoreEntries(db, coreId)).map((e) => [e.key, e])),
+    notApplied: await pc.notAppliedCoreRows(config, db, coreId),
+    platformRows: new Map((await pc.listEntries(db)).map((e) => [e.key, e])),
+    platformNotApplied: await pc.notAppliedRows(config, db)
+  };
+}
+
+async function coreListCommand (ctx) {
+  const { pc } = ctx;
+  const c = await coreContext(ctx);
+  console.log('core ' + c.coreId + ', revision ' + await pc.currentRev(ctx.db));
+  for (const key of pc.coreRowKeys()) {
+    const row = c.rows.get(key) ?? null;
+    const v = await coreView(ctx, key, row, c.notApplied, c.platformRows, c.platformNotApplied);
+    const flags = [v.def.appliesAt, pc.isCoreKey(key) ? 'per-core key' : 'platform key, per-core row accepted'].join(', ');
+    let line = key + ' = ' + JSON.stringify(v.effective) + '  [' + v.source + ', ' + flags + ']';
+    if (row != null && !v.valid) line += '  (the row of this core is refused by the schema)';
+    if (v.notApplied != null) line += '  (the row of this core holds ' + JSON.stringify(row.value) + ', not applied: ' + v.notApplied.detail + ')';
+    console.log(line);
+  }
+  for (const [key, row] of c.rows) {
+    if (pc.coreKeyDef(key) == null) console.log(key + ' = ' + JSON.stringify(row.value) + '  [not a per-core key of this release: ignored here]');
+  }
+  return 0;
+}
+
+async function coreGetCommand (ctx, key) {
+  const { pc } = ctx;
+  if (!pc.isValidKeyName(key)) throw new pc.UnknownKeyError(key);
+  const c = await coreContext(ctx);
+  const row = c.rows.get(key) ?? null;
+  if (pc.coreKeyDef(key) == null && row == null) throw new pc.UnknownKeyError(key);
+  const v = await coreView(ctx, key, row, c.notApplied, c.platformRows, c.platformNotApplied);
+  console.log(JSON.stringify({
+    coreId: c.coreId,
+    key,
+    source: v.source,
+    effective: v.effective,
+    value: row?.value,
+    notApplied: v.notApplied?.detail,
+    local: v.local,
+    updatedAt: row?.updatedAt,
+    updatedBy: row?.updatedBy
+  }, null, 2));
+  return 0;
+}
+
+/**
+ * The problems of a value of a row of this core (its cross-check on what this
+ * core reads, the hostings of `core.hosting`, a value keeping less long than
+ * this core's own for a key marked `lengthenOnlyLocal`), as the API checks it.
+ * `platformChanges`: the platform rows written with it (an import), read as written.
+ */
+async function coreProblems ({ config, db, pc }, key, value, platformChanges = new Map()) {
+  const def = pc.isValidKeyName(key) ? pc.coreKeyDef(key) : null;
+  if (def == null || pc.valueErrors(key, value, 'core') != null) return [];
+  const reader = await pc.readerWith(config, db, platformChanges);
+  const problems = await pc.crossCheckProblems(reader, key, value, 'core');
+  if (key === 'core.hosting') {
+    const { hostingsOf, placeHosting } = require('../components/business/src/admin/scopes.ts');
+    if (placeHosting(hostingsOf(reader), value) == null) problems.push('"' + value + '" is not a hosting of the hierarchy (hostings) this core reads');
+  }
+  if (def.lengthenOnlyLocal === true && def.localCheck != null) {
+    const why = def.localCheck(config, value);
+    if (why != null) problems.push(why + ' (it would not be loaded here)');
+  }
+  return problems;
+}
+
+async function coreSetCommand (ctx, key, raw, force) {
+  const { config, db, pc } = ctx;
+  const value = parseValue(raw);
+  if (crossCheckRefused((await coreProblems(ctx, key, value)).map((p) => key + ': ' + p), force)) return 1;
+  const coreId = thisCoreId(config);
+  try {
+    const { before, rev } = await coreRows().setCoreEntry(db, coreId, key, value, by(config), writeOptions(config));
+    await recordCoreAct(config, 'admin.cli.coreConfig.set', { coreId, key }, before?.value ?? null, value);
+    log(config, 'core set ' + key);
+    console.log(key + ' = ' + JSON.stringify(value) + ' in the row of core ' + coreId + ' (revision ' + rev + '). This core reads it within platform.configPollSeconds' +
+      whenAppliedCore(pc, key));
+    return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
+  } catch (err) {
+    if (err instanceof pc.InvalidValueError) {
+      console.error('platform-config: ' + err.message + ': ' + err.errors.map((e) => (e.path || '#') + ' ' + (e.message || e.code)).join('; '));
+      return 1;
+    }
+    throw err;
+  }
+}
+
+function whenAppliedCore (pc, key) {
+  const appliesAt = pc.coreKeyDef(key)?.appliesAt;
+  if (appliesAt === 'restart') return '; read at boot by the workers: restart them (the portal, or POST /system/admin/core/restart-workers).';
+  if (appliesAt === 'host-restart') return '; read at boot by the master process: restart the service on this host.';
+  return '.';
+}
+
+async function coreUnsetCommand ({ config, db }, key) {
+  const coreId = thisCoreId(config);
+  const { before, rev } = await coreRows().unsetCoreEntry(db, coreId, key, by(config), writeOptions(config));
+  if (before == null) {
+    console.log(key + ' has no row of core ' + coreId + ': nothing to do.');
+    return 0;
+  }
+  await recordCoreAct(config, 'admin.cli.coreConfig.unset', { coreId, key }, before.value, null);
+  log(config, 'core unset ' + key);
+  console.log(key + ' removed from the rows of core ' + coreId + ' (revision ' + rev + '): this core reads the platform row, else its files, again.');
+  return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
+}
+
+async function coreHistoryCommand ({ config, db }) {
+  const entries = await coreRows().listCoreHistory(db, thisCoreId(config));
+  if (entries.length === 0) console.log('No change of the rows of this core recorded.');
+  for (const h of entries) {
+    console.log('revision ' + h.rev + ' at ' + iso(h.at) + ' by ' + h.updatedBy.kind + (h.updatedBy.userId != null ? ' ' + h.updatedBy.userId : '') + ' on ' + h.updatedBy.coreId);
+    for (const c of h.changes) console.log('  ' + c.key + ': ' + shownHistoryValue(c.before) + ' -> ' + shownHistoryValue(c.after));
+  }
+  return 0;
+}
+
+/** Removes the rows, restart revision and history of a core that has no core-info row left (never this core). */
+async function corePruneCommand ({ config, db, pc }, coreId) {
+  if (!pc.isValidCoreId(coreId)) throw new Error('"' + coreId + '" is not a core id');
+  if (coreId === thisCoreId(config)) {
+    console.error('platform-config: refused: ' + coreId + ' is this core (remove its rows one by one with `core unset`).');
+    return 1;
+  }
+  if (await db.getCoreInfo(coreId) != null) {
+    console.error('platform-config: refused: core ' + coreId + ' is still registered in the platform (its core-info row): its rows are written through it.');
+    return 1;
+  }
+  const removed = await coreRows().pruneCore(db, coreId);
+  if (removed > 0) {
+    await recordCoreAct(config, 'admin.cli.coreConfig.prune', { coreId }, null, null, { removed });
+    log(config, 'core prune ' + coreId);
+  }
+  console.log(removed + ' row(s) of core ' + coreId + ' removed.');
+  return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
+}
+
+/** The platform-trail record of a write of the rows of a core (best-effort: a failure is counted, exit 3). */
+async function recordCoreAct (config, act, target, before, after, extra = {}) {
+  try {
+    const plan = shellTrail().shellTrailPlan(config, act);
+    if (plan == null) return;
+    if (plan.problem != null) throw new Error(plan.problem);
+    await shellTrail().writeShellRecord(plan, 'platform-config-cli', { target, diff: { before, after }, ...extra });
+  } catch (err) {
+    recordsMissing++;
+    console.error('platform-config: the platform-trail record of the write was not written: ' + ((err && err.message) || err));
+  }
 }
 
 // ------------------------------------------------------------ helpers
@@ -609,7 +859,7 @@ function log (config, act) {
 }
 
 function parseArgs (list) {
-  const out = { command: null, key: null, value: null, file: null, keys: null, config: null, rev: null, force: false, shortenLedgerRetention: false, allowOrphans: false };
+  const out = { command: null, sub: null, key: null, value: null, file: null, keys: null, config: null, rev: null, coreId: null, force: false, shortenLedgerRetention: false, allowOrphans: false, withCoreRows: false };
   const rest = [];
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
@@ -623,6 +873,7 @@ function parseArgs (list) {
     else if (a === '--force') out.force = true;
     else if (a === '--shorten-ledger-retention') out.shortenLedgerRetention = true;
     else if (a === '--allow-orphans') out.allowOrphans = true;
+    else if (a === '--with-core-rows') out.withCoreRows = true;
     else if (a.startsWith('--')) throw new Error('unknown option ' + a);
     else rest.push(a);
   }
@@ -635,10 +886,24 @@ function parseArgs (list) {
     case 'set': exactly(2, 'set <key> <value>'); out.key = rest[0]; out.value = rest[1]; break;
     case 'import': exactly(1, 'import <file>'); out.file = rest[0]; break;
     case 'seed': exactly(0, 'seed [--keys a,b]'); break;
+    case 'core': {
+      out.sub = rest.shift() ?? null;
+      switch (out.sub) {
+        case 'list': case 'history': exactly(0, 'core ' + out.sub + ' takes no argument'); break;
+        case 'get': case 'unset': exactly(1, 'core ' + out.sub + ' <key>'); out.key = rest[0]; break;
+        case 'set': exactly(2, 'core set <key> <value>'); out.key = rest[0]; out.value = rest[1]; break;
+        case 'prune': exactly(1, 'core prune <coreId>'); out.coreId = rest[0]; break;
+        default: throw new Error('unknown core command ' + JSON.stringify(out.sub) + ' (list, get, set, unset, history, prune)');
+      }
+      break;
+    }
     default: throw new Error('unknown command ' + JSON.stringify(out.command));
   }
+  if (out.withCoreRows && out.command !== 'import') throw new Error('--with-core-rows goes with import');
   if (out.keys != null && out.command !== 'seed') throw new Error('--keys goes with seed');
-  if (out.force && !['set', 'import', 'revert'].includes(out.command)) throw new Error('--force goes with set, import or revert');
+  if (out.force && !['set', 'import', 'revert'].includes(out.command) && !(out.command === 'core' && out.sub === 'set')) {
+    throw new Error('--force goes with set, import, revert or core set');
+  }
   if (out.shortenLedgerRetention && (!['set', 'unset'].includes(out.command) || out.key !== SHORTEN_KEY)) {
     throw new Error('--shorten-ledger-retention goes with set or unset of ' + SHORTEN_KEY + ' only');
   }
@@ -673,10 +938,21 @@ function printUsage (stream) {
     '                                                line: removable (equal to the default or to the store row',
     '                                                applied here), movable (the store can hold it), or floor',
     '                                                (stays, with the reason); no value printed',
+    '  node bin/platform-config.js core list           this core\'s own rows (per-core keys, and the platform keys',
+    '                                                that accept a row of a core): value and where it comes from',
+    '  node bin/platform-config.js core get <key>',
+    '  node bin/platform-config.js core set <key> <value>',
+    '                                                a row of this core, over the platform row and the files',
+    '  node bin/platform-config.js core unset <key>    remove it: the platform row, else the files, again',
+    '  node bin/platform-config.js core history        the last changes of this core\'s rows (100 kept)',
+    '  node bin/platform-config.js core prune <coreId> remove the rows, restart revision and history of a core that',
+    '                                                left the platform (no core-info row left; never this core)',
     '',
     'Options:',
     '  --config <file>   a host-config file layered on top (multi-core joiner), as for bin/master.js',
-    '  --force           set, import, revert: write a value although the boot checks of its area on this',
+    '  --with-core-rows  import: also write the rows of this core of an export (`cores.<this core>`); the',
+    '                    rows of the other cores are written on each of them',
+    '  --force           set, import, revert, core set: write a value although the boot checks of its area on this',
     '                    core refuse it (as the API does, they refuse it without this option)',
     '  --shorten-ledger-retention',
     '                    set, unset of accountErasure.ledger.retentionDays only: lower or remove its store',

@@ -213,6 +213,19 @@ describe('[MAILCLI] bin/mail.js CLI', () => {
     assert.ok(!/INVALID reset-password\/en\/subject/.test(invalid.stdout));
   });
 
+  it('[MCL14] templates validate lists the types sent from the shipped set because the store has none for them', async () => {
+    await platformDB.setMailTemplate('welcome-email', 'en', 'subject', '| Mine');
+    await platformDB.setMailTemplate('welcome-email', 'en', 'html', 'p Mine');
+    const res = runCli(['templates', 'validate']);
+    assert.strictEqual(res.status, 0, 'a fallback changes no exit code: ' + res.stdout + res.stderr);
+    for (const type of ['account-deletion-reminder', 'account-suspended', 'oauth-review-decision']) {
+      for (const lang of ['en', 'fr']) {
+        assert.match(res.stdout, new RegExp('^SHIPPED-FALLBACK ' + type + '/' + lang + ': not in the platform store, the shipped ' + type + '/' + lang + ' is sent', 'm'));
+      }
+    }
+    assert.ok(!/SHIPPED-FALLBACK welcome-email/.test(res.stdout), 'stored in English only: ' + res.stdout);
+  });
+
   it('[MCLI7] templates seed without --from seeds the bundled set', async () => {
     const res = runCli(['templates', 'seed']);
     assert.strictEqual(res.status, 0, res.stderr);

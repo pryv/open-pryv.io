@@ -94,6 +94,7 @@ function withTimeouts (smtp: Record<string, unknown>): Record<string, unknown> {
 type TemplateRow = import('./templateSet.ts').TemplateRow;
 type TemplateRules = import('./templateSet.ts').TemplateRules;
 type RowStatus = import('./templateSet.ts').RowStatus;
+type ShippedFallback = import('./templateSet.ts').ShippedFallback;
 type MailFrom = string | { name?: string; address: string };
 type DeliveryOpts = {
   getAllMailTemplates: () => Promise<TemplateRow[]>;
@@ -227,11 +228,14 @@ async function materialiseTemplates (tmpDir: string, getAllMailTemplates: () => 
     return false;
   });
   // Only allowed templates reach the compiler; their segments are plain
-  // names, so the paths below stay inside tmpDir.
-  const { templates, status } = await effectiveTemplates(wellFormed, rules) as { templates: TemplateRow[]; status: RowStatus[] };
+  // names, so the paths below stay inside tmpDir. A type missing from the
+  // store, or stored without the default language, is sent from the shipped
+  // set (templateSet.ts; the master's boot names them once).
+  const { templates, status, fallback } = await effectiveTemplates(wellFormed, rules, { fillMissing: true }) as { templates: TemplateRow[]; status: RowStatus[]; fallback: ShippedFallback[] };
   for (const { row, ok, problems, replacedBy } of status) {
     if (!ok) logger.warn(`mail template ${describe(row)} is not used${replacedBy != null ? `, the shipped ${replacedBy} is sent in its place` : ''}: ${problems.join('; ')}`);
   }
+  if (fallback.length > 0) logger.debug(`not in the platform store, sent from the shipped set: ${fallback.map((f) => f.type + '/' + f.lang).join(', ')}`);
   for (const { type, lang, part, pug } of templates) {
     const dir = path.join(tmpDir, type, lang);
     await fs.mkdir(dir, { recursive: true });

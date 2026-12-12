@@ -426,7 +426,8 @@ if (cluster.isPrimary) {
       try {
         const platformDB = require('../storages/index.ts').platformDB;
         const { seedIfEmpty } = require('../components/mail/src/TemplateSeeder.ts');
-        const rules = require('../components/business/src/emails/sensitiveTemplates.ts').mailTemplateRules(config);
+        const { mailTemplateRules, enabledMailTemplates } = require('../components/business/src/emails/sensitiveTemplates.ts');
+        const rules = mailTemplateRules(config);
         // Empty `templatesRootDir` means "the template set bundled with the mail component".
         const bundledTemplatesDir = path.resolve(__dirname, '../components/mail/templates');
         const templatesRootDir = config.get('services:email:templatesRootDir') || bundledTemplatesDir;
@@ -435,23 +436,16 @@ if (cluster.isPrimary) {
         // Stored templates that are not allowed are replaced by the shipped
         // ones when mail is sent; say so at boot rather than at the first send.
         const { describe } = require('../components/mail/src/templateValidator.ts');
-        const { effectiveTemplates } = require('../components/mail/src/templateSet.ts');
-        const { status } = await effectiveTemplates(await platformDB.getAllMailTemplates(), rules);
+        const { effectiveTemplates, coverageWarnings } = require('../components/mail/src/templateSet.ts');
+        const { templates, status, fallback } = await effectiveTemplates(await platformDB.getAllMailTemplates(), rules, { fillMissing: true });
         for (const { row, ok, problems, replacedBy } of status) {
           if (ok) continue;
           const instead = replacedBy != null ? `the shipped ${replacedBy} (subject and body) is sent in its place` : 'no shipped template replaces it';
           warn(`mail template ${describe(row)} is not used, ${instead}: ${problems.join('; ')} (fix it with bin/mail.js templates set; list them with bin/mail.js templates validate)`);
         }
-        // The registration gate mails a code on every sign-up. If an operator
-        // deleted that template through the CLI, every registration would fail
-        // at delivery time with nothing pointing at the cause.
-        if (config.get('account:emailVerification:requireAtRegistration') === true) {
-          const type = config.get('services:email:emailChallengeTemplate') || 'email-challenge';
-          const lang = config.get('services:email:defaultLang') || 'en';
-          if ((await platformDB.getMailTemplate(type, lang, 'html')) == null) {
-            warn(`registration email gate is on but mail template ${type}/${lang}/html is missing from PlatformDB; every registration will fail until it is added (bin/mail.js templates set)`);
-          }
-        }
+        // The types sent from the shipped set (none stored), and the mails
+        // switched on with no template at all (every send of them fails).
+        for (const line of coverageWarnings(templates, fallback, enabledMailTemplates(config), rules.defaultLang)) warn(line);
       } catch (e) {
         log(`Mail template seed skipped: ${e.message}`);
       }
@@ -816,6 +810,21 @@ if (cluster.isPrimary) {
       if (process.env.DEBUG) console.error(err.stack);
     }
 
+    // `core.hosting` may come from a row of this core in the platform store:
+    // the master writes this core's core-info row again when a load changes it.
+    try {
+      const { getPlatform } = require('../components/platform/src/index.ts');
+      (await getPlatform()).followHostingRow();
+    } catch (err) {
+      warn('[core-hosting] a change of this core\'s hosting in the platform store is not followed (the core-info row keeps the hosting read at start): ' + err.message);
+    }
+
+    // Read once, before the API workers are forked: each API worker is told
+    // whether the previews worker runs (PRYV_PREVIEWS_WORKER), so a worker
+    // forked by a restart of the workers dispatches previews as the master
+    // decided at its start, not as a row of this core changed since.
+    const previewsEnabled = Boolean(config.get('cluster:previewsWorker') ?? true);
+
     // --- API workers ---
     const configuredApiWorkers = config.get('cluster:apiWorkers');
     const numApiWorkers = (configuredApiWorkers != null)
@@ -857,6 +866,7 @@ if (cluster.isPrimary) {
         // The loop of the worker it replaces ends with that worker: the new
         // one starts its own after it (cmc/src/bootRetryLoop.ts).
         PRYV_CMC_LOOP_AFTER_PID: runsCmcLoop && replacing != null ? String(replacing.process.pid) : '',
+        PRYV_PREVIEWS_WORKER: previewsEnabled ? '1' : '0',
         ...observabilityEnv
       });
       workerTypes.set(worker.id, 'api');
@@ -891,7 +901,6 @@ if (cluster.isPrimary) {
 
     // --- Previews worker ---
     let previewsWorkerId = 0;
-    const previewsEnabled = config.get('cluster:previewsWorker') ?? true;
 
     if (previewsEnabled) {
       forkPreviewsWorker();

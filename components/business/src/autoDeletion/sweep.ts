@@ -22,7 +22,8 @@
  *    sends that reminder again; none is ever skipped. A recipient the mail
  *    server refuses is logged once per account and lead; a transport failure
  *    stops the mail of the rest of the pass (one summary line), the reminders
- *    stay due for the next one;
+ *    stay due for the next one; a mail the core has no template for is not
+ *    sent nor recorded, the rest of the pass's mail goes on;
  *  - the account is due: its activity is read again (a sign-in since the
  *    evaluation wins), the deletion guards are asked (a refusal is recorded as
  *    `blocked`, mailed to the holder once, and asked again on every later
@@ -133,9 +134,11 @@ export type SuspensionRecord = {
 /**
  * `off`: this mail is switched off by the operator (not a failure).
  * `rejected`: the mail server refused this recipient (this account only).
+ * `no-template`: the core has no template for this mail (that mail only, the
+ * rest of the pass's mail goes on); not sent, so never recorded as a notice.
  * `failed`: the mail could not be handed over (the transport is down).
  */
-export type SendOutcome = 'sent' | 'off' | 'rejected' | 'failed';
+export type SendOutcome = 'sent' | 'off' | 'rejected' | 'no-template' | 'failed';
 
 /** `guard`: the deletion guard that objected, when one did. */
 export type Objection = { reason: string; message: string; guard?: string };
@@ -240,6 +243,8 @@ export type PassResult = {
   remindersOff: number;
   /** Mails not attempted this pass after a transport failure (that one included). */
   mailHeld: number;
+  /** Mails not sent because the core has no template for them. */
+  mailNoTemplate: number;
   erased: number;
   /** Unfinished erasures completed. */
   completed: number;
@@ -284,6 +289,7 @@ function emptyResult (dryRun: boolean, skipped = false): PassResult {
     reminderFailures: 0,
     remindersOff: 0,
     mailHeld: 0,
+    mailNoTemplate: 0,
     erased: 0,
     completed: 0,
     blocked: 0,
@@ -401,6 +407,10 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     if (ctx.mailDown) {
       logger.warn(`auto-deletion sweep: the mail transport failed; ${r.mailHeld} mail(s) of this pass not sent, sent at the next pass (the deletions they announce wait for them)`);
     }
+    if (r.mailNoTemplate > 0) {
+      logger.warn(`auto-deletion sweep: ${r.mailNoTemplate} mail(s) of this pass not sent, this core has no template for them (named above); ` +
+        'retried at every pass, the deletions they announce wait for them: add the templates with bin/mail.js templates set');
+    }
     if (r.reminders > 0 || r.erased > 0 || r.completed > 0 || r.blocked > 0 || r.deferred > 0 || r.failed > 0 || r.reminderFailures > 0) {
       logger.info(`auto-deletion sweep: ${r.accounts} account(s) with a schedule, ${r.reminders} reminder(s) sent, ${r.reminderFailures} refused, ${r.erased} account(s) erased, ${r.completed} unfinished erasure(s) completed, ${r.blocked} newly blocked, ${r.deferred} left for the next pass (maxDeletionsPerPass), ${r.failed} failure(s)`);
     }
@@ -460,6 +470,9 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     if (outcome === 'failed') {
       ctx.mailDown = true;
       ctx.result.mailHeld++;
+    } else if (outcome === 'no-template') {
+      // A gap in the template set, not an outage: the other mails go on.
+      ctx.result.mailNoTemplate++;
     }
     return outcome;
   }

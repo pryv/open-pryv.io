@@ -67,6 +67,16 @@ export function isRecipientDeferred (err: unknown): boolean {
   return err != null && typeof err === 'object' && (err as { [RECIPIENT_DEFERRED]?: boolean })[RECIPIENT_DEFERRED] === true;
 }
 
+// Set on the error `sendmail` reports when this core has no template for the
+// mail (in-process delivery): a gap in the template set, not a transport
+// failure. The error itself stays the generic one.
+const TEMPLATE_MISSING = Symbol.for('pryv.mailing.templateMissing');
+
+/** True when `err` is a `sendmail` failure caused by a missing template (neither in the language asked nor the default one). */
+export function isTemplateMissing (err: unknown): boolean {
+  return err != null && typeof err === 'object' && (err as { [TEMPLATE_MISSING]?: boolean })[TEMPLATE_MISSING] === true;
+}
+
 /**
  * The client-facing answer for a recipient address the SMTP server rejected,
  * on a request where the address is the caller's own input.
@@ -278,7 +288,9 @@ function _sendmailInProcess (emailSettings: EmailSettings, template: string, rec
       if (err && err.id === 'unknown-resource') {
         const message = 'in-process mail: no template found for ' + template + '/' + lang;
         logger.error('Sending email failed (in-process): ' + message);
-        return callback(markLogged(errors.unexpectedError(message)));
+        const failure = markLogged(errors.unexpectedError(message));
+        Object.defineProperty(failure, TEMPLATE_MISSING, { value: true, enumerable: false });
+        return callback(failure);
       }
       // Transport/config errors can carry internal detail (SMTP host,
       // connection failures): same operator-only rule as parseError.

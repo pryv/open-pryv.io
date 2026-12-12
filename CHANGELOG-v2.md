@@ -16,6 +16,134 @@
   of them fails (for example a statement time limit), the read goes on as before. Reads without
   `limit` and the SQLite engine are unchanged. No migration.
 
+### Mail templates missing from the platform store: the shipped ones are sent
+
+- **Operator notice:** with `services.email.method: in-process`, a mail type the platform store holds no
+  template for at all is now sent from the templates shipped with the release, in every language they
+  come in (English and French), as a seed would have given, instead of failing with
+  `Cannot find template`. This covers the types added by releases after the store was seeded (the
+  seeder only fills an empty store), for example `account-deletion-scheduled`,
+  `account-deletion-reminder`, `account-deletion-blocked`, `account-suspended` and
+  `oauth-review-decision`, and the renamed ones (`services.email.<kind>Template`). A type stored in
+  some languages keeps them: only a missing default language (`services.email.defaultLang`) is filled
+  in from the shipped one (in English when the release ships none in it), and its other missing
+  languages fall back to the default one as before. A stored template still wins; a stored template that
+  is not allowed is replaced as before. To send your own text,
+  store it with `bin/mail.js templates set` (or `templates seed --from <dir>`); to stop a mail, switch it
+  off with its `services.email.send<Kind>` setting, not by deleting its template.
+- The core lists the mails switched on that are sent from the shipped set once at start (a warning
+  naming each type and language), and `bin/mail.js templates validate` lists every type and language
+  sent from it as `SHIPPED-FALLBACK <type>/<lang>` (no change to its exit code). A mail switched on that
+  is left without any template in the default language (neither stored nor shipped) is named in a start
+  warning too; the former warning about the registration code template is part of it. The admin template
+  list (`GET /system/admin/mail/templates`) reads the rows as a send does: a subject or body stored alone
+  in the default language, which the shipped pair replaces, is `inUse: false` there too.
+- **Stalled auto-deletions resume:** on a store missing `account-deletion-reminder`, no reminder could be
+  sent, so no account under a schedule ever became due and none was erased. With this release the
+  reminders go out: each stalled account gets one reminder (the most imminent one) and is erased
+  `account.autoDeletion.reminders.minNoticeDays` later (default 7 days), at most
+  `account.autoDeletion.maxDeletionsPerPass` per pass. Three precisions:
+  - with `account.autoDeletion.suspension.graceDays` above 0, such an account is suspended at that point
+    rather than erased, and erased `graceDays` later unless reactivated (suspensions are capped by
+    `maxDeletionsPerPass` too);
+  - a schedule with no reminder still ahead counts its notice from the confirmation mail, which the sweep
+    does not send again: such an account stays held until a notice goes out (a change of its setting
+    sends the confirmation);
+  - reminders are not capped per pass: the first pass after the upgrade sends every stalled reminder at
+    once (plan for the burst on your mail relay); only the erasures that follow are capped.
+
+  To see which accounts this affects first, upgrade with `account.autoDeletion.dryRun: true` (a pass then
+  logs the reminders and erasures it would do and sends, erases and writes nothing), then remove it.
+- A missing template no longer reads as a mail transport outage in the auto-deletion sweep: before, the
+  first mail without a template stopped every other auto-deletion mail of the pass and the log blamed the
+  transport. Now only that mail is not sent (a warning names the template and language, and the pass ends
+  with a summary line); it is not recorded as sent, so the deletion it announces still waits for it.
+
+### Platform configuration: values of one core in the platform store
+
+- New: the platform store holds values of one core besides the platform-wide ones, as rows of that
+  core. A core reads its own row of a key over the platform row, which it reads over its files and
+  environment; `platform.configStore.localOnly` pins and `platform.configStore.ignore` cover both. Each
+  row is checked on its own at each load (schema, the core's own minimum, the key's checks on that
+  core's configuration with the platform rows applied): a row of a core it does not apply leaves the
+  platform row, else the files, in force. Nothing is written at upgrade.
+- Routes, served by the core concerned only (another `:coreId` answers 409
+  `core-config-wrong-core` with `data.coreId` the id of the core that answered):
+  - `GET /system/admin/core-config/:coreId` (`config:read`, method `system.coreConfig.list`): `coreId`,
+    `rev`, `entries` (each per-core key and each platform key that accepts a row of a core: `key`,
+    `family` (`core` / `platform`), `effective`, `source` (`core-db` / `platform-db` / `local`),
+    `appliesAt`, `sensitive`, `stepUp`, `capability`, `ownerOnly`, `platformScope`, `locked`,
+    `pinnedLocal`, the core's row `value` / `updatedAt` / `updatedBy`, `notApplied`, `clampedBy`,
+    `localOverride`, `platformRow`), `restartPending` / `hostRestartPending` (booleans, this core),
+    `configStore`.
+  - `GET .../history` (`system.coreConfig.history`): the last 100 changes of the core's rows, newest
+    first, each change `revertible` or `notRevertible`.
+  - `GET .../:key` (`system.coreConfig.get`), `PUT .../:key` body `{ value, ifRev?, validateOnly? }`
+    (`coreConfig:write`; `system.coreConfig.set`, or `system.coreConfig.validate` for the dry run, not
+    recorded), `DELETE .../:key?ifRev=` (`system.coreConfig.delete`), `POST .../seed` body `{ keys }`
+    (`system.coreConfig.seed`, always a recent second factor: copies the core's local values where it
+    has no row).
+  - Refusals as for the platform rows: 404 unknown key, 400 schema or `platform-config-cross-check`,
+    403 `platform-config-pinned`, 403 `{ stepUp: true }`, 409 `platform-config-rev-moved`; and 409
+    `core-hosting-unknown` (`data.hostings`: the hostings of the hierarchy) for `core.hosting`; 409
+    `platform-config-lengthen-only` (`data.local`: the core's own value) for a retention a row may
+    only lengthen (below). A dry run makes every check, the permission ones included.
+- New administrator permissions `coreConfig:write` (owner, operator) and `coreConfig:security` (owner
+  only), neither platform-only: a grant scoped to the core, its hosting, zone or region, or a local
+  grant, gives them on that core; a core withholds them with `admin.localPolicy.requireLocalScope`.
+  A key marked `ownerOnly` needs `coreConfig:security`. New capability `coreConfig` (lockdown:
+  `admin.lockdown.capabilities.coreConfig: readonly` refuses the writes; `platformConfig.readonly`
+  accepts the per-core keys). The `gitops` lockdown profile sets `coreConfig: readonly`. A core of an
+  earlier release refuses a lockdown naming `coreConfig`: apply such a lockdown once every core runs
+  this release.
+- `core.hosting` (which `hosting:`, `zone:` and `region:` grants cover the core) needs
+  `config:security` from a grant at scope platform and a recent second factor whatever the caller
+  holds (an owner scoped to the core is refused, 403 `data.permission: 'config:security'`), and names
+  a hosting of the hierarchy (with no hierarchy only its removal is accepted). Applied at once: the
+  grants follow, and the core's master writes its core-info row again with the new hosting.
+- The per-core keys of this release (`appliesAt` in brackets; S: a recent second factor, O: owner
+  only): `core.hosting` [live, S]; `caching.isActive`, `caching.accessMaxAgeSeconds` (1 to 300)
+  [restart]; `limits.batch.maxTotalItems`, `limits.requests.maxInflightPerUser`,
+  `.maxInflightPerAccess`, `limits.json.maxDepth` (8 at least), `.maxObjectKeys` (100 at least: they
+  bound the administration calls too), `limits.streams.maxDepth`,
+  `.maxPerAccount`, `limits.audit.maxConcurrentReadsPerAccess`, `.maxReadWaitMs`,
+  `limits.routing.unknownNamesPerClientPerMinute` [live; a row cannot turn a limit off];
+  `socketIO.maxConnectionsPerAccess`, `.maxConnectionsPerUser`, `.maxInflightCallsPerConnection`,
+  `.maxScopesPerConnection` [live], `socketIO.maxMessageBytes` [restart];
+  `access.maxLiveRequestsPerIp`, `access.unopenedRequestTtl` [live], `access.openedOnlyByAuthPage`
+  (`true` only) and `access.requesterDisplay` (`off` only) [live, S: a row closes them on the core,
+  opening them again stays a file line]; `accesses.maxAliasesPerAccount` [live],
+  `accesses.deletionRecords.retentionDays` [host-restart, O, S; a row keeps the records at least as
+  long as the core's own value, 0 (forever, the shipped value) being the longest: with the shipped 0
+  a row may only hold 0; to keep them shorter, change the core's files]; `dns.defaultTTL`
+  [host-restart], `dns.responseRateLimit.perSecond`, `.missesPerSecond` (1 at least: a row cannot
+  turn the rate limit off), `.slip` [host-restart, S];
+  `cluster.apiWorkers`, `cluster.hfsWorkers`, `cluster.previewsWorker` [host-restart, S: the API
+  workers dispatch previews as the master decided at its start],
+  `cluster.userCoreCache.positiveTtlMs`, `.negativeTtlMs` [live]; `http.trustedProxies` [restart, O,
+  S; an entry the boot refuses, or a list trusting every client, is refused; the previews worker
+  takes it at a restart of the service], `http.responseIdleTimeoutMs` [restart];
+  `storages.platform.integrityCheckIntervalMs` (0, or a minute to a day) [host-restart];
+  `auth.passwordCheckConcurrency` (1 at least), `auth.passwordCheckQueue`
+  [restart, S]; `eventFiles.previewsMaxInputPixels`, `eventFiles.previewsRenderConcurrency`
+  [host-restart: the previews worker is not replaced by a restart of the workers];
+  `oauth.audienceBoundSessions` (`true` only: turning the binding off stays a file line) [live, O, S].
+  `services.email.from.name` and `services.email.from.address` also accept a row of a core.
+- `GET /system/admin/platform-config`: a key that accepts a row of a core has `perCore: true`, and
+  `coreOverride: { value }` when the row of the core answering hides the platform row;
+  `restartPending` / `hostRestartPending` count the changes of each core's own rows too.
+- `bin/platform-config.js core list | get <key> | set <key> <value> | unset <key> | history` (the rows
+  of the core whose shell runs it, recorded in its platform trail as `admin.cli.coreConfig.set` /
+  `.unset`), `core prune <coreId>` (the rows of a core that left the platform, `admin.cli.coreConfig.prune`);
+  `export` adds `cores: { <coreId>: { key: value } }`, `import --with-core-rows` writes the rows of the
+  core it runs on, after the checks of `core set` (refused without `--force`). The configuration
+  rows of the platform store are not in the platform backup of `bin/backup.js`: keep an export with
+  the backups (INSTALL.md).
+- The files report (`GET /system/admin/config/effective` `files`, `bin/platform-config.js
+  files-report`): a line of a per-core key is `movable` (a row of this core), `removable` when equal to
+  the row of this core it applies, `floor` when that row is not applied.
+- Tests `[BCFL6]`, `[PCC1]` to `[PCC7]`, `[PCK1]` to `[PCK18]`, `[PCR1]` to `[PCR11]`, `[ADRO22]`.
+
 ### Scoped notifications: the storage figures (`:_system:storageUsed`)
 
 - The account's storage figures `:_system:dbDocuments` and `:_system:attachedFiles` (the children of

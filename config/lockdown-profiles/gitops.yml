@@ -6,7 +6,9 @@
 # store through the API, so no store value ever hides a file value.
 # So: bootstrap is not shown, and every platform configuration key the platform store can
 # hold in this release is read-only through the API (reads still work), the hostings
-# hierarchy included. A core is not opened or closed to new accounts through the API either
+# hierarchy included. The rows of one core (per-core keys, the capability coreConfig) are not
+# written through the API either: each core's own values stay in its files. A core is not
+# opened or closed to new accounts through the API either
 # (the acts of the permission cores:availability are refused: core.available in its files
 # decides); the restart of a core's workers stays allowed.
 # The DNS zone the files define is kept the same way: the acts of the permission dns:zone are
@@ -27,7 +29,8 @@
 # written for a newer release stops an older one (on a rollback, remove the newer keys).
 # Likewise a release that predates `permissions` refuses to start with it (on such a
 # rollback, remove the `permissions` entry), and one that predates cores:availability refuses
-# that name (on such a rollback, remove it from `refused`).
+# that name (on such a rollback, remove it from `refused`), and one that predates the
+# capability coreConfig refuses it (on such a rollback, remove that line).
 #
 # Copy the `admin.lockdown` block into this core's configuration file (override-config.yml),
 # then restart the core. Lockdown is per core and is never edited through the API.
@@ -36,6 +39,7 @@ admin:
   lockdown:
     capabilities:
       bootstrap: hidden
+      coreConfig: readonly
     platformConfig:
       readonly:
         - access.defaultAuthUrl

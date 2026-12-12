@@ -158,7 +158,8 @@ describe('[MAST] mail templates that carry a secret, over /system', function () 
     assert.ok(of('reset-password', 'html').problems.length > 0);
     assert.deepEqual([of('reset-password', 'subject').sensitive, of('reset-password', 'subject').inUse, of('reset-password', 'subject').problems], [true, false, []]);
     assert.deepEqual([of('my-own', 'html').sensitive, of('my-own', 'html').inUse, of('my-own', 'html').warnings.length], [true, true, 1]);
-    assert.deepEqual([of('mfa-change', 'html').sensitive, of('mfa-change', 'html').secretLocals, of('mfa-change', 'html').inUse], [false, [], true]);
+    // A body stored without its subject: the shipped pair is sent, as for a send.
+    assert.deepEqual([of('mfa-change', 'html').sensitive, of('mfa-change', 'html').secretLocals, of('mfa-change', 'html').inUse], [false, [], false]);
     assert.match(of('mfa-change', 'html').sha256, /^[0-9a-f]{64}$/);
     assert.equal(of('mfa-change', 'html').length, 'p Hello'.length);
   });

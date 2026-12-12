@@ -4,7 +4,8 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
-import { SCHEMA } from './schema.ts';
+import { SCHEMA, CORE_SCHEMA } from './schema.ts';
+import type { SchemaMap } from './schema.ts';
 
 /**
  * This core's switch over the platform-wide configuration held in the
@@ -50,9 +51,21 @@ function readLocal (config: ConfigReader, path: string): unknown {
   return typeof config.getLocal === 'function' ? config.getLocal(path) : config.get(path);
 }
 
-/** Whether `entry` names a schema key or is a dotted prefix of one. */
+/** The keys an entry may name: the platform keys and the per-core keys (both pinned the same way). */
+let schemas: readonly SchemaMap[] = [SCHEMA, CORE_SCHEMA];
+
+/** Tests only (index.ts `setSchemaForTests` / `setCoreSchemaForTests`): the schemas entries are checked against. */
+export function setSwitchSchemasForTests (platform: SchemaMap, core: SchemaMap): void {
+  schemas = [platform, core];
+}
+
+function knownKeys (): string[] {
+  return schemas.flatMap((s) => Object.keys(s));
+}
+
+/** Whether `entry` names a schema key (platform or per-core) or is a dotted prefix of one. */
 function namesSchemaKeys (entry: string): boolean {
-  return Object.keys(SCHEMA).some((key) => key === entry || key.startsWith(entry + '.'));
+  return knownKeys().some((key) => key === entry || key.startsWith(entry + '.'));
 }
 
 function resolve (config: ConfigReader): { settings: ConfigStoreSettings; report: ConfigStoreReport } {
@@ -76,7 +89,7 @@ function resolve (config: ConfigReader): { settings: ConfigStoreSettings; report
       for (const entry of rawList) {
         if (typeof entry !== 'string' || !namesSchemaKeys(entry)) {
           problem('platform.configStore.localOnly', `holds ${JSON.stringify(entry)}, which names no key the platform store holds in this release ` +
-            `(known: ${Object.keys(SCHEMA).sort().join(', ')})`);
+            `(known: ${knownKeys().sort().join(', ')})`);
         } else if (!localOnly.includes(entry)) {
           localOnly.push(entry);
         }

@@ -64,6 +64,19 @@ describe('[MAILADM] /system/admin/mail/* admin-key-gated routes', () => {
     assert.strictEqual(row.length, pug.length);
   });
 
+  it('[MA81] the list says a stored half pair of the default language is not in use (the shipped pair is sent), as validate does', async () => {
+    await platformDB.setMailTemplate('account-suspended', 'en', 'subject', '| Only a subject');
+    await platformDB.setMailTemplate('mfa-change', 'en', 'subject', '| Mine');
+    await platformDB.setMailTemplate('mfa-change', 'en', 'html', 'p Mine');
+    const res = await coreRequest.get('/system/admin/mail/templates').set(authHeaders());
+    assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+    const of = (type, part) => res.body.templates.find((r) => r.type === type && r.lang === 'en' && r.part === part);
+    assert.strictEqual(res.body.templates.length, 3, 'stored rows only');
+    assert.strictEqual(of('account-suspended', 'subject').inUse, false);
+    assert.strictEqual(of('mfa-change', 'subject').inUse, true);
+    assert.strictEqual(of('mfa-change', 'html').inUse, true);
+  });
+
   it('[MA04] GET single template returns raw Pug as text/plain', async () => {
     const type = 'get-' + cuid();
     const pug = '| raw-pug-' + cuid();

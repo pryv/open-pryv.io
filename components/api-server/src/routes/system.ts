@@ -357,7 +357,8 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   }
   expressApp.get(Paths.System + '/admin/mail/templates', setMethodId('system.mailTemplates.list'), async (req: PryvRequest, res: Response, next: NextFunction) => {
     try {
-      const { status } = await effectiveTemplates(await storedMailTemplates(), mailTemplateRules(config)) as { status: Array<MailTemplateCheck & { row: MailTemplateRow; inUse: boolean }> };
+      // As the send path reads them: a stored half pair replaced by the shipped one is not in use.
+      const { status } = await effectiveTemplates(await storedMailTemplates(), mailTemplateRules(config), { fillMissing: true }) as { status: Array<MailTemplateCheck & { row: MailTemplateRow; inUse: boolean }> };
       const secretTypes: Set<string> = sensitiveMailTypes(config);
       for (const s of status) if (s.secretLocals.length > 0) secretTypes.add(s.row.type);
       res.status(200).json({
@@ -858,6 +859,7 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   require('./system-admin-roles.ts').default(expressApp, app);
   require('./system-admin-audit.ts').default(expressApp, app);
   require('./system-admin-config.ts').default(expressApp, app);
+  require('./system-admin-core-config.ts').default(expressApp, app);
   require('./system-admin-oauth.ts').default(expressApp, app);
   require('./system-admin-ops.ts').default(expressApp, app);
   require('./system-admin-erasure.ts').default(expressApp, app);

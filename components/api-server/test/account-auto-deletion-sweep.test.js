@@ -970,6 +970,28 @@ describe('[ADSW] account auto-deletion sweep', function () {
     assert.equal(s.lines.filter((l) => l.msg.includes('mail transport failed')).length, 1);
   });
 
+  it('[ADSW31] a mail without a template is not a transport failure: the rest of the pass is sent, nothing recorded for it, never erased without its reminder', async function () {
+    const users = [await freshUser(), await freshUser(), await freshUser()];
+    for (const u of users) await state.setSetting(u.id, inactivity(100), 'test');
+    const attempted = [];
+    const s = await sweepFor(users, {
+      sendReminder: async (account) => { attempted.push(account.username); return account.username === users[0].username ? 'no-template' : 'sent'; }
+    });
+    await s.run(T0);
+    const r = await s.run(T0 + 40 * DAY);
+    assert.deepEqual(attempted, users.map((u) => u.username), 'every reminder of the pass attempted');
+    assert.equal(r.mailHeld, 0);
+    assert.equal(r.mailNoTemplate, 1);
+    assert.equal(r.reminders, 2);
+    assert.equal(s.lines.filter((l) => l.msg.includes('mail transport failed')).length, 0);
+    assert.equal(s.lines.filter((l) => l.level === 'warn' && l.msg.includes('no template for them')).length, 1);
+    assert.deepEqual((await state.getBookkeeping(users[0].id)).reminders.sent, [], 'no notice recorded');
+    for (const u of users.slice(1)) assert.deepEqual((await state.getBookkeeping(u.id)).reminders.sent.map((x) => x.leadDays), [60]);
+    for (const d of [70, 93, 99, 100, 120]) await s.run(T0 + d * DAY);
+    assert.ok(await exists(users[0]), 'no reminder ever went out: kept');
+    assert.equal(await exists(users[1]), false);
+  });
+
   it('[ADSW16] a use of the account between the evaluation and the erasure wins', async function () {
     const u = await freshUser();
     await state.setSetting(u.id, inactivity(100), 'test');
@@ -1326,6 +1348,40 @@ describe('[ADSW] account auto-deletion sweep', function () {
         const listed = await reminderCopyAddresses(u.id, primary, [proved.toUpperCase(), null]);
         assert.deepEqual(listed.sort(), [byOperator, other.username + '@acsw.example.com'].sort());
       });
+    });
+
+    it('[ACRM7] in-process, a reminder template missing on this core: every reminder of the pass is tried, none recorded, no transport failure; sent once the template is there', async function () {
+      const mail = require('mail');
+      const missing = 'acrm-missing-' + cuid.slug().toLowerCase();
+      const rows = [];
+      await mail.close();
+      // Pre-initialised: the sends use this set, which has nothing for `missing`
+      // (a name no shipped template stands for).
+      await mail.init({ getAllMailTemplates: async () => rows, smtp: { jsonTransport: true }, defaultLang: 'en', rules: () => ({ defaultLang: 'en' }) });
+      try {
+        await withInjectedConfig({
+          services: { email: { method: 'in-process', smtp: { host: 'smtp.acrm.invalid' }, sendAccountDeletionReminder: true, accountDeletionReminderTemplate: missing } }
+        }, async () => {
+          const users = [await freshUser(), await freshUser()];
+          for (const u of users) await state.setSetting(u.id, inactivity(100), 'test');
+          const s = await realMailSweep(users);
+          await s.run(T0);
+          const r = await s.run(T0 + 40 * DAY);
+          assert.equal(r.mailHeld, 0, 'not a transport failure');
+          assert.equal(r.mailNoTemplate, 2, 'both reminders tried');
+          assert.equal(r.reminders, 0);
+          assert.equal(s.lines.filter((l) => l.msg.includes('mail transport failed')).length, 0);
+          for (const u of users) assert.deepEqual((await state.getBookkeeping(u.id)).reminders.sent, [], 'no notice recorded');
+          rows.push({ type: missing, lang: 'en', part: 'subject', pug: '| Reminder' }, { type: missing, lang: 'en', part: 'html', pug: 'p #{USERNAME} #{DEADLINE}' });
+          await mail.refresh();
+          const again = await s.run(T0 + 40.25 * DAY);
+          assert.equal(again.reminders, 2);
+          assert.equal(again.mailNoTemplate, 0);
+          for (const u of users) assert.deepEqual((await state.getBookkeeping(u.id)).reminders.sent.map((x) => x.leadDays), [60]);
+        });
+      } finally {
+        await mail.close();
+      }
     });
   });
 });

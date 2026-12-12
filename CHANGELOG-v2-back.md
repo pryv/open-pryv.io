@@ -44,6 +44,74 @@
   joined), `any` with `not`, a failing probe (`get` and `getStreamed` keep the join), and a `fromTime`
   window with fewer matches than the page (joined).
 
+### Mail: shipped fallback for missing template types, missing template told apart from an outage
+
+- `mail/src/templateSet.ts`: `effectiveTemplates(rows, rules, { fillMissing })` returns `fallback`
+  too. With `fillMissing`, every type the core sends (the shipped types under their own names, and the
+  configured names of `rules.shippedTypes`) with no stored row at all gets the shipped template of every
+  shipped language; one with stored rows but no subject and html in the default language gets the
+  shipped template of that language only. A default language not shipped gets the English one. Each is
+  validated by the same rules as a stored one. Used by the renderer (`emailTemplatesDelivery.ts`), the
+  master's start report, `bin/mail.js templates validate` and the admin template list
+  (`routes/system.ts`); the seeder does not fill. New `mailsWithoutTemplate` and `coverageWarnings` (the
+  start lines; the fallback line lists only the mails switched on).
+- `business/src/emails/sensitiveTemplates.ts`: `enabledMailTemplates(config)`, the mail classes switched
+  on with the template name each is sent under, and the registration code's while the gate is on.
+- `api-server/src/methods/helpers/mailing.ts`: the in-process failure for a missing template carries a
+  non-enumerable mark, read with `isTemplateMissing(err)`.
+- `api-server/src/methods/helpers/autoDeletion.ts`: `sendAutoDeletionMail` answers the new outcome
+  `no-template` for it (logged with the template and language), and reminder copies stop on it.
+  `business/src/autoDeletion/sweep.ts`: `SendOutcome` (and `TransferSendOutcome`) gain `no-template`;
+  it does not set the pass's mail-down state, is counted in `PassResult.mailNoTemplate` with one summary
+  warning per pass, and records no notice.
+- Tests: `[MTS9]` to `[MTS12]`, `[MFCD8]`, `[MA81]`, `[MTRI]`, `[ADSW31]`, `[ACRM7]`, `[MCL14]`; `[MLFL13]` now checks the
+  shipped welcome template is sent for a configured name with no stored template, `[MLIP2]` the mark.
+
+### Platform configuration: rows of one core
+
+- boiler: two more scopes of store values, `core-store` (above `platform-store`) and `store-cache`
+  (below it, empty in this release). `STORE_SCOPES`, `isStoreScope` exported; `getLocal()` skips the
+  three, `getScopeAndValue(key, skip)` takes a scope or a list. Every reader of "local" in
+  `platformConfig` (`operatorLocal`, `seedCandidate`, `eventTypesSources`, the files report's
+  fallback scopes) treats them alike; the effective configuration labels them `core-db` and
+  `store-cache`.
+- platformConfig: `CORE_SCHEMA` (per-core keys, capability `coreConfig`), `KeyDef.perCore` (a platform
+  key that accepts a row of a core) and `platformScope`; `coreKeyDef`, `defOf(family, key)`;
+  `valueErrors`, `rowNotApplied`, `crossCheckProblems`, `seedCandidate` take the family. `loadScope`
+  judges the platform rows, then this core's rows over them (`judgeRows`), and replaces the three
+  scopes with no await between them; its state gains `coreKeys`. `readerWith` applies this core's rows
+  too. `listExactPrefix` (the store's prefix listing reads `_` as a wildcard, a core id may hold one).
+  `restartPending` takes the higher of the platform's and the core's restart revisions.
+  `platform.configStore.localOnly` and `admin.lockdown.platformConfig.readonly` accept the per-core
+  keys.
+- `platformConfig/coreRows.ts`: `setCoreEntry`, `unsetCoreEntry`, `seedCore`, `listCoreHistory`,
+  `coreRevertProblem`, `coreRestartRevs`, `coresWithRows`, `pruneCore`. Rows
+  `core-config/<coreId>/<key>`, `core-config-restart-rev/<coreId>`,
+  `core-config-history/<coreId>/<rev>`; the shared revision `platform-config-rev` is bumped by every
+  change.
+- api-server: `methods/systemCoreConfig.ts`, `routes/system-admin-core-config.ts`, their route table
+  entries and audit method ids; the helpers both platform configuration method files use move to
+  `methods/helpers/platformConfigShared.ts` (no change of behaviour). The lockdown step refuses a
+  read-only key on the per-core route too.
+- platform: `Platform.followHostingRow()` (called by the master): after each load of the scope, the
+  core-info row as stored is compared with `core.hosting` (not with what the master wrote last: a
+  worker starting writes the row too), and `registerSelf` writes it again when they differ (it reads
+  the row right before its write, as before); no row (the core was removed meanwhile): nothing written.
+- api-server: `storeConfigBoot.ts` `loadStoreConfigAndReaders`, the API worker's load of the store,
+  then the readers set up before it take the loaded values once: `configureTrustedProxies` (the
+  express app is built before the load), `cache.loadConfiguration()` (run at module load), the
+  password-check slots (moved from before the load). Without it a row of `http.trustedProxies`,
+  `caching.*` or `auth.passwordCheck*` was listed as in force while the worker kept the files' value.
+  hfs-server and previews-server re-read the cache configuration after their load too. A worker that
+  initialised the platform before its load writes its core-info row again after it.
+- bin/master.js hands `PRYV_PREVIEWS_WORKER` (`1` / `0`, read once at its start) to each API worker
+  it forks; `previewsIngress.ts` `previewsWorkerRuns` reads it, else `cluster.previewsWorker`.
+- platformConfig: `KeyDef.lengthenOnlyLocal` (a per-core key whose row may only keep at least as long
+  as the core's own value: its `localCheck` at write, 409 `platform-config-lengthen-only`, and at each
+  load), on `accesses.deletionRecords.retentionDays`, now also `ownerOnly`. `bin/platform-config.js`
+  `core set` and `import --with-core-rows` run the same checks (`coreProblems`: cross-check,
+  `core.hosting` in the hierarchy read with the imported platform rows, the retention).
+
 ### Test: `[ALRC2]` waits for the batch envelope's audit record
 
 - `api-server/test/audit-lost-rows.test.js` `[ALRC2]` read the envelope's audit row 100 ms after the

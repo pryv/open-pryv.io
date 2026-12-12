@@ -21,7 +21,7 @@ const { getAPIVersion } = require('middleware/src/project_version.ts');
 const { trustedProxiesSummary } = require('middleware/src/clientIp.ts');
 const { WebhooksService } = require('webhooks/src/service.ts');
 const { buildHfsIngress } = require('./hfsIngress.ts');
-const { buildPreviewsIngress } = require('./previewsIngress.ts');
+const { buildPreviewsIngress, previewsWorkerRuns } = require('./previewsIngress.ts');
 const { usernameInHost } = require('business/src/usernameSubdomains.ts');
 const { buildHostedSitesIngress, checkHostedSitesAtBoot } = require('./hostedSitesIngress.ts');
 const { guardIngress } = require('./ingressGuard.ts');
@@ -31,8 +31,7 @@ const { parseAdapterRoutes, checkAdapterRoutesAtBoot } = require('business/src/a
 const { buildAdapterIngress, attachAdapterContinueCheck, adapterAddressingFor } = require('./adapterIngress.ts');
 const { getPlatform } = require('platform');
 const { checkValidityWindow, clockSkewSecondsFromConfig } = require('business/src/acme/certUtils.ts');
-const { describePasswordCheckLimit } = require('business/src/auth/passwordCheckLimit.ts');
-const { encryption, isRequestServingProcess } = require('utils');
+const { loadStoreConfigAndReaders } = require('./storeConfigBoot.ts');
 type ApiSurface = { register: (...args: unknown[]) => void; getMethodKeys?: () => string[] };
 type AppInstance = {
   api: ApiSurface;
@@ -69,21 +68,17 @@ class Server {
     await app.initiate();
     const config = await getConfig();
     this.config = config;
-    // Password-check (bcrypt) slots of this worker. Only an API worker of the
-    // clustered server applies them: command-line tools, the master and the
-    // single-process entry points stay unlimited. Read before the platform
-    // store is loaded: `passwordCheckConcurrency` and `passwordCheckQueue` are
-    // per core, never store keys (the `auth` keys the store holds are read at use).
-    if (isRequestServingProcess()) {
-      const limit = describePasswordCheckLimit(config.get('auth')).settings;
-      encryption.configureBcryptLimit(limit);
-      this.logger.debug(`password checks: ${limit.concurrency} at a time, ${limit.queue} waiting`);
-    }
     // setup test notification bus (IPC-based)
     await this.setupTestsNotificationBus();
-    // Platform-wide configuration held in the platform store, then this
-    // core's lockdown: both before any method is registered or served.
-    await require('business/src/platformConfig/boot.ts').runPlatformConfigBoot({ config, logger: this.logger });
+    // A lazy initialisation of the platform while the routes were set up would
+    // have written this core's core-info row with the files' `core.hosting`:
+    // written again below, once the rows of this core are loaded.
+    const platformEarly = require('platform').platform.initialized === true;
+    // The configuration held in the platform store (the platform's rows, then
+    // this core's), with the readers set up before it (trusted proxies, access
+    // cache, password-check slots), then this core's lockdown: all before any
+    // method is registered or served.
+    await loadStoreConfigAndReaders({ config, logger: this.logger });
     await require('business/src/admin/lockdownBoot.ts').runLockdownBoot({ config, logger: this.logger });
     // register API methods
     await this.registerApiMethods();
@@ -106,6 +101,7 @@ class Server {
     // core id or a user's) stops the boot, so this core never advertises it half-way.
     const sites = parseHostedSites(config);
     const platform = await getPlatform();
+    if (platformEarly) await platform.registerSelf();
     // The username-rewriter (expressApp.ts) skips the platform's names: keep
     // them current, so a DNS record written on another core is learnt within
     // the interval (unref'd timer, a failed read keeps the previous names).
@@ -128,8 +124,9 @@ class Server {
     // worker. Not built when the worker is disabled: those URLs then reach
     // express and get its 404.
     const toExpress = app.expressApp;
-    // Same reading as bin/master.js, which forks the worker on `?? true`.
-    const previewsDispatch = !(config.get('cluster:previewsWorker') ?? true)
+    // What bin/master.js decided when it forked the previews worker (it hands
+    // it to each API worker it forks), else the same reading (`?? true`).
+    const previewsDispatch = !previewsWorkerRuns(config)
       ? null
       : buildPreviewsIngress({
         previewsHost: (config.get('http:ip') as string) || '127.0.0.1',
@@ -249,6 +246,7 @@ class Server {
     await require('./methods/systemAdminRoles.ts').default(app.systemAPI);
     await require('./methods/systemAdminAudit.ts').default(app.systemAPI);
     await require('./methods/systemPlatformConfig.ts').default(app.systemAPI);
+    await require('./methods/systemCoreConfig.ts').default(app.systemAPI);
     await require('./methods/systemAdminOauth.ts').default(app.systemAPI);
     await require('./methods/systemAdminOps.ts').default(app.systemAPI);
     await require('./methods/systemAdminErasure.ts').default(app.systemAPI);

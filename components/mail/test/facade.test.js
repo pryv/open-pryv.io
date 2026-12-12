@@ -83,6 +83,25 @@ describe('[MAILFCD] mail façade', () => {
     assert.strictEqual(res.sent, true);
   });
 
+  it('[MFCD8] a type with no stored row is sent in the holder\'s shipped language; a type stored in English only is sent in English', async () => {
+    await mail.init({
+      getAllMailTemplates: async () => [
+        { type: 'welcome-email', lang: 'en', part: 'subject', pug: '| Stored welcome' },
+        { type: 'welcome-email', lang: 'en', part: 'html', pug: 'p Stored welcome' }
+      ],
+      smtp: { jsonTransport: true },
+      from: { name: 'Pryv Test', address: 'test@example.com' },
+      defaultLang: 'en',
+      rules: () => ({ defaultLang: 'en' })
+    });
+    const subjectOf = async (type, lang) => JSON.parse((await mail.send({
+      type, lang, recipient: { name: 'Alice', email: 'alice@example.com' }, substitutions: { USERNAME: 'alice', ERASE_DATE: 'D' }
+    })).result.message).subject;
+    assert.match(await subjectOf('account-suspended', 'fr'), /compte/, 'the shipped French text');
+    assert.doesNotMatch(await subjectOf('account-suspended', 'en'), /compte/, 'the shipped English text');
+    assert.strictEqual(await subjectOf('welcome-email', 'fr'), 'Stored welcome', 'stored in English only: English for French');
+  });
+
   it('[MFCD4] send() rejects missing required fields', async () => {
     await mail.init({
       getAllMailTemplates: async () => STUB_TEMPLATES,

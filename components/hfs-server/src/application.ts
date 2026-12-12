@@ -65,6 +65,9 @@ async function createContext (config: ConfigLike) {
   // boot only, but the session lifetime (`auth.sessionMaxAge`) is read at
   // each use of a personal token here too.
   await require('business/src/platformConfig/boot.ts').runPlatformConfigBoot({ config, logger: getLogger('platform-config') });
+  // The access cache read `caching.*` when its module was loaded, before this
+  // load: it takes the loaded values (a row of this core) once, here.
+  await require('cache').default.loadConfiguration();
   const influx = storages.seriesConnection;
   if (!influx) {
     throw new Error('Series storage not available.');

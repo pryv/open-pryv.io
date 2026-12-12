@@ -5,7 +5,8 @@
  * Refer to LICENSE file
  */
 import { isDeepStrictEqual } from 'node:util';
-import { keyDef, valueErrors, rowNotApplied, configStoreSettings, isPinnedLocal, NOT_IN_STORE, BOOT_REQUIRED_KEYS } from './index.ts';
+import { STORE_SCOPES } from '@pryv/boiler';
+import { keyDef, coreKeyDef, isCoreKey, valueErrors, rowNotApplied, configStoreSettings, isPinnedLocal, NOT_IN_STORE, BOOT_REQUIRED_KEYS } from './index.ts';
 import type { Entry, NotApplied, LocalConfig } from './index.ts';
 import { EXTRA_TOP_LEVEL_KEYS, findRule, matchScore } from '../effectiveConfig/classification.ts';
 import { encodePath } from '../effectiveConfig/snapshot.ts';
@@ -18,7 +19,8 @@ import type { ConfigScope } from '../effectiveConfig/snapshot.ts';
  *
  * - `removable`: the line changes nothing, it can be removed: its value is
  *   the default (what the core reads without it), or the platform store
- *   row this core applies;
+ *   row this core applies (a row of this core first, for the keys a row of
+ *   a core may hold; a per-core key line is `movable` to a row of this core);
  * - `movable`: a key the platform store can hold, set here with its own
  *   value: move it (`bin/platform-config.js seed`, the portal), then remove
  *   the line (the reason says when a boot check of this release still
@@ -53,7 +55,7 @@ const OPERATOR_SCOPES: Readonly<Record<string, string>> = Object.freeze({
   base: 'base-file'
 });
 /** Scopes that are neither the operator's nor a fallback (above the files, or tests). */
-const NOT_FALLBACK = new Set(['memory', 'platform-store', 'test']);
+const NOT_FALLBACK = new Set(['memory', ...STORE_SCOPES, 'test']);
 const MAX_DEPTH = 12;
 
 function isPlainObject (v: unknown): v is Record<string, unknown> {
@@ -101,9 +103,13 @@ export type FilesReportInput = {
   config: LocalConfig;
   /** The rows this core does not apply (`notAppliedRows`; without it, the keys' cross-checks are not run). */
   notApplied?: ReadonlyMap<string, NotApplied>;
+  /** This core's own rows (per-core keys, and the platform keys marked `perCore`), by key. */
+  coreRows?: ReadonlyMap<string, Entry>;
+  /** This core's own rows it does not apply (`notAppliedCoreRows`; without it, the keys' cross-checks are not run). */
+  coreNotApplied?: ReadonlyMap<string, NotApplied>;
 };
 
-export function filesReport ({ scopes, rows, config, notApplied: rowsNotApplied }: FilesReportInput): FilesReportLine[] {
+export function filesReport ({ scopes, rows, config, notApplied: rowsNotApplied, coreRows, coreNotApplied }: FilesReportInput): FilesReportLine[] {
   const defaultTree = scopes.find((s) => s.name === 'default-file')?.tree ?? {};
   const knownTop = new Set<string>([...Object.keys(defaultTree), ...EXTRA_TOP_LEVEL_KEYS]);
   const operator = scopes.filter((s) => Object.prototype.hasOwnProperty.call(OPERATOR_SCOPES, s.name));
@@ -141,9 +147,22 @@ export function filesReport ({ scopes, rows, config, notApplied: rowsNotApplied 
       if (isDeepStrictEqual(def.value, value)) return { status: 'removable', reason: 'equal to the default: the core reads the same value without this line' };
       break;
     }
-    if (keyDef(name) == null) return { status: 'floor', reason: floorReason(segments) };
+    if (keyDef(name) == null && coreKeyDef(name) == null) return { status: 'floor', reason: floorReason(segments) };
     if (settings.ignore) return { status: 'floor', reason: 'this core loads no value from the platform store (platform.configStore.ignore)' };
     if (isPinnedLocal(settings, name)) return { status: 'floor', reason: 'this core takes the key from its own files (platform.configStore.localOnly)' };
+    // A row of this core first (a per-core key, or a platform key marked `perCore`), then the platform row.
+    const coreRow = coreKeyDef(name) != null ? coreRows?.get(name) : undefined;
+    if (coreRow != null && valueErrors(name, coreRow.value, 'core') == null) {
+      const notApplied = coreNotApplied != null ? coreNotApplied.get(name) ?? null : rowNotApplied(config, coreRow, settings, 'core');
+      if (notApplied == null) {
+        if (isDeepStrictEqual(coreRow.value, value)) return { status: 'removable', reason: 'equal to the row of this core in the platform store, which this core applies' };
+        return { status: 'movable', reason: 'the row of this core in the platform store (another value) applies: this line is used only if the row is removed' };
+      }
+      if (isCoreKey(name)) return { status: 'floor', reason: 'the row of this core in the platform store is not applied (' + notApplied.detail + ')' };
+    }
+    if (isCoreKey(name)) {
+      return { status: 'movable', reason: 'the platform store can hold it for this core (the portal\'s per-core settings, or bin/platform-config.js core set)' };
+    }
     const bootRequired = BOOT_REQUIRED_KEYS.includes(name);
     const row = rows.get(name);
     const MINIMUM = 'this line is this core\'s minimum (a platform store row laxer than it is not applied here): removing it drops this core\'s minimum';

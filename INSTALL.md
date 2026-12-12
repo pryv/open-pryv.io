@@ -559,10 +559,26 @@ you boot.
 Templates for every mail type ship with the server (English and French, in
 `components/mail/templates/`) and are seeded into PlatformDB the first time a
 core boots with an empty template set. A mail type added by a later release is
-not seeded on an existing deployment: add its template with
-`bin/mail.js templates set` (each release that adds one says so in its
-changelog). Edit them afterwards with `bin/mail.js templates set`, or point
-`services.email.templatesRootDir` at your own Pug directory to seed that instead.
+not seeded on an existing deployment: until you store your own, a mail type the
+platform store holds no template for at all is sent from the templates shipped
+with the release, in every language they come in, as a seed would have given. A
+type stored in some languages only keeps them; when the default language
+(`defaultLang`) is not among them, the shipped template of that language fills
+it, and the other missing languages fall back to it. A default language the
+release does not ship gets the English text. The same holds for a type whose
+templates were deleted: to stop a mail, switch it off with its
+`services.email.send<Kind>` setting. The core lists the ones switched on once at
+start (a warning), and `node bin/mail.js templates validate` lists them all
+(`SHIPPED-FALLBACK`). A stored
+template always wins over the shipped one. To send your own text, store it with
+`bin/mail.js templates set`, or point `services.email.templatesRootDir` at your
+own Pug directory to seed that instead (`bin/mail.js templates seed --from <dir>`
+on an existing deployment: it overwrites only the types found in that
+directory). Storing one language of a type that had none switches it to the
+partly stored rule above: store every language you send, or seed from a
+directory that holds them all. A mail switched on that is left without any
+template in the default language (neither stored nor shipped) fails at every
+send; the core says so at start.
 
 **Templates that carry a one-time secret.** The password reset, address
 verification, welcome, registration code and account transfer (named, claim) mails
@@ -629,7 +645,8 @@ with the release are sent in its place (a language the release does not ship fal
 to the default one); a template of a type of your own has no replacement: its mail uses
 the one of the default language, or is not sent. The core says so at start, and the row
 stays as it is. `node bin/mail.js templates validate` lists the refused rows
-(`INVALID`, exit code 2), what is sent instead (`REPLACED`), the templates of these
+(`INVALID`, exit code 2), what is sent instead (`REPLACED`), the types sent from the
+shipped set because the store has none for them (`SHIPPED-FALLBACK`), the templates of these
 mails that are not the shipped ones (`DIFFERS`: review them) and the addresses of other hosts in
 their text (`HOST`). Run it after an upgrade, once every core runs the new release:
 a core of an earlier release still accepts an `operator`'s edit. Templates held by
@@ -641,7 +658,8 @@ decision about a developer's application, or about a publisher account that
 entered the developer space, is mailed to the account (switch
 `services.email.sendOauthReviewDecision`, on by default; template name
 `services.email.oauthReviewDecisionTemplate`). A deployment whose templates
-were seeded before this release does not have it: add it with
+were seeded before it was added sends the shipped templates; to send your own
+text, add it with
 `bin/mail.js templates set` (from `components/mail/templates/oauth-review-decision/`,
 `en` and `fr`). With `mandrill`, create a template of that name in your
 Mandrill account; its merge variables are listed in `config/default-config.yml`
@@ -2014,7 +2032,7 @@ The platform store holds what the accounts' own stores rebuild, and what nothing
    - `node bin/reconcile-user-cores.js --fields`, then `--fields --apply`: the unique rows (unique account fields, primary and extra emails that are not pending, aliases) and the indexed rows of every account. It claims, never writes over another holder: resolve the conflicts it lists by hand (exit 2 while any remains). It deletes nothing; rows an account owns but no longer holds are listed. When it lists most accounts as unreadable, it writes nothing: check the storage path and `--config` first.
    - `node bin/reconcile-user-cores.js --ext-ids --dry-run`, then without `--dry-run`: the external ids. It needs the namespace rows (with their salts) from a copy of the store; without them the ids are reported under "namespace missing".
    - `node bin/backfill-access-index.js --resync`: the breach-scope index of the accesses.
-   - `node bin/platform-config.js import <file>` with an export taken before (`node bin/platform-config.js export`), or `seed` to copy this core's configuration where no row exists.
+   - `node bin/platform-config.js import <file>` with an export taken before (`node bin/platform-config.js export`), or `seed` to copy this core's configuration where no row exists. The configuration rows of the platform store (the platform's and each core's) are not part of the platform backup of `bin/backup.js`: keep an export with your backups. An export holds the rows of every core (`cores`); `import --with-core-rows` writes the rows of the core it runs on, so import it on each core.
 5. **Check**: `node bin/integrity-check.js --platform`, and once the API runs again `GET /system/check-platform-integrity` (it compares the whole platform store with this core's accounts, so it is meaningful on a single core only); a second `--fields` report finds nothing to heal.
 
 Only a copy of the platform store restores, otherwise they are lost:
@@ -2022,7 +2040,7 @@ Only a copy of the platform store restores, otherwise they are lost:
 - **Third-party sign-in bindings** (`sso-*`, the link from a provider's subject to its account): a sign-in through the provider no longer finds the account, and no tool writes a binding back.
 - **Administrator roles**: grant them again (`node bin/admin.js roles grant <userId | username> --role <role> --scope <scope>`).
 - **OAuth clients** and their revocations, developer apps and publisher decisions, revoked DPoP keys: register the clients again (`bin/oauth-client.js`); tokens and codes in flight are lost too, so apps sign in again.
-- **Platform-wide settings** set through the API or the CLI and never exported.
+- **Platform-wide and per-core settings** set through the API or the CLI and never exported (`bin/platform-config.js export`).
 - **The erasure ledger**: without it a later restore of an older backup no longer knows which of its accounts were erased since.
 - **External-id namespace salts**: the ids of a namespace whose salt is lost cannot be matched again.
 - **Operator DNS records** (`bin/dns-records.js`, the bare domain's `@` included: without it every core serves its own files for the bare domain) and the consumed state of invitation tokens.

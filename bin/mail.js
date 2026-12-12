@@ -199,18 +199,22 @@ async function templateRules () {
 }
 
 // Report-only: the stored templates that are not allowed (not used for
-// sending), what is sent in their place, the ones to review (a mail that
+// sending), what is sent in their place, the types sent from the shipped set
+// because the store has none for them, the ones to review (a mail that
 // carries a one-time secret, whose template is not the shipped one), and the
 // addresses of other hosts in the text of a secret template.
 async function runValidate (platformDB) {
   const config = await require('@pryv/boiler').getConfig();
   const rules = mailTemplateRules(config);
   const sensitive = sensitiveMailTypes(config);
-  const { status } = await effectiveTemplates(await platformDB.getAllMailTemplates(), rules);
+  const { status, fallback } = await effectiveTemplates(await platformDB.getAllMailTemplates(), rules, { fillMissing: true });
   const invalid = status.filter((s) => !s.ok);
   for (const { row, problems } of invalid) console.log(`INVALID ${describe(row)}: ${problems.join('; ')}`);
   for (const { row, inUse, replacedBy } of status) {
     if (!inUse && replacedBy != null) console.log(`REPLACED ${describe(row)}: the shipped ${replacedBy} is sent in its place`);
+  }
+  for (const { type, lang, from } of fallback) {
+    console.log(`SHIPPED-FALLBACK ${type}/${lang}: not in the platform store, the shipped ${from} is sent (store your own with templates set)`);
   }
   for (const { row, inUse, secretLocals } of status) {
     if (!inUse || !(sensitive.has(row.type) || secretLocals.length > 0)) continue;
@@ -323,7 +327,7 @@ function printUsage (stream) {
   stream.write('  node bin/mail.js templates set <type> <lang> <part> --file <path>\n');
   stream.write('  node bin/mail.js templates delete <type> <lang> [part]\n');
   stream.write('  node bin/mail.js templates seed [--from <dir>]   (default: the bundled template set)\n');
-  stream.write('  node bin/mail.js templates validate   (report-only: rows not allowed, replaced, to review; exit 2 when one is not allowed)\n');
+  stream.write('  node bin/mail.js templates validate   (report-only: rows not allowed, replaced, types sent from the shipped set, to review; exit 2 when one is not allowed)\n');
   stream.write('  node bin/mail.js send-test <type> <lang> <recipient-email>\n');
   stream.write('\n');
   stream.write('<part> is "html" or "subject" (without the .pug suffix).\n');

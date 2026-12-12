@@ -26,7 +26,7 @@ import type { Policy, Evaluation } from 'business/src/autoDeletion/deadline.ts';
 import { activityOf } from 'business/src/accesses/accountActivity.ts';
 import type { AccountActivity } from 'business/src/accesses/accountActivity.ts';
 import { buildMallForCmc } from './cmcMall.ts';
-import { sendmail, isLoggedMailFailure, isRecipientRejected, isRecipientDeferred } from './mailing.ts';
+import { sendmail, isLoggedMailFailure, isRecipientRejected, isRecipientDeferred, isTemplateMissing, mailLanguage } from './mailing.ts';
 import { availableActions, availableTriggers, autoDeletionConfig, transferIdentityKey, transferLinkKey } from './autoDeletionPolicy.ts';
 import { TRANSFER_INVITE_PURPOSE } from './transferDelegation.ts';
 
@@ -278,19 +278,23 @@ export const AUTO_DELETION_MAILS = Object.freeze({
   transferCompleted: { flag: 'accountTransferCompleted', templateKey: 'accountTransferCompletedTemplate', template: 'account-transfer-completed' }
 } satisfies Record<string, { flag: MailKind; templateKey: string; template: string }>);
 export type AutoDeletionMail = keyof typeof AUTO_DELETION_MAILS;
-export type MailOutcome = 'sent' | 'off' | 'rejected' | 'failed';
+export type MailOutcome = 'sent' | 'off' | 'rejected' | 'no-template' | 'failed';
 
 /**
  * Send one auto-deletion mail to the account's address (or to `to`: a
  * transfer beneficiary). `off`: the mail is switched off, or the account
  * cannot receive mail. `rejected`: the mail server refused (or deferred) this
  * recipient, or the account's own address is held by another account.
- * `failed`: any other failure, the transport's. Never throws: a
- * failure is logged.
+ * `no-template`: this core has no template for the mail (in the account's
+ * language nor the default one), a gap in its template set, not an outage:
+ * not sent, never recorded as sent. `failed`: any other failure, the
+ * transport's. Never throws: a failure is logged.
  */
 export async function sendAutoDeletionMail (config: ConfigLike, kind: AutoDeletionMail, user: UserRef, facts: AccountFacts,
   substitutionsFor: (lang: string) => Record<string, string>, to?: { email: string }): Promise<MailOutcome> {
   const mail = AUTO_DELETION_MAILS[kind];
+  let template: string = mail.template;
+  let lang = '';
   try {
     const emailSettings = config.get('services:email') as EmailSettings | null | undefined;
     if (emailSettings == null) return 'off';
@@ -305,9 +309,9 @@ export async function sendAutoDeletionMail (config: ConfigLike, kind: AutoDeleti
     if (to != null && (facts.mail === 'not-configured' || to.email === '')) return 'off';
     if (!isMailKindSwitchedOn(emailSettings, mail.flag)) return 'off';
     if (to == null && await isStoredEmailHeldElsewhere(user.username, facts.email, `auto-deletion ${kind} mail`, logger)) return 'rejected';
-    const lang = facts.language || emailSettings.defaultLang || 'en';
+    lang = facts.language || emailSettings.defaultLang || 'en';
     const configured = (emailSettings as Record<string, unknown>)[mail.templateKey];
-    const template = typeof configured === 'string' && configured !== '' ? configured : mail.template;
+    if (typeof configured === 'string' && configured !== '') template = configured;
     const recipient = to != null ? { email: to.email, name: to.email, type: 'to' } : { email: facts.email as string, name: user.username, type: 'to' };
     await new Promise<void>((resolve, reject) => {
       sendmail(emailSettings, template, recipient, substitutionsFor(lang), lang,
@@ -315,6 +319,11 @@ export async function sendAutoDeletionMail (config: ConfigLike, kind: AutoDeleti
     });
     return 'sent';
   } catch (err: unknown) {
+    if (isTemplateMissing(err)) {
+      logger.warn(`auto-deletion ${kind} mail for user "${user.username}" not sent: no mail template "${template}" in language "${mailLanguage(lang)}" nor in the default language ` +
+        '(add it with bin/mail.js templates set); not recorded as sent, so what it announces waits for it');
+      return 'no-template';
+    }
     if (!isLoggedMailFailure(err)) {
       logger.warn(`auto-deletion ${kind} mail for user "${user.username}" not sent: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -375,7 +384,7 @@ export async function sendReminderCopies (config: ConfigLike, user: UserRef, fac
     if (outcome === 'sent') sent++;
     // Not reported to the sweep: the pass's mail-down state is the primary
     // mails' (the next account's primary finds a failed transport itself).
-    if (outcome === 'failed' || outcome === 'off') break;
+    if (outcome === 'failed' || outcome === 'off' || outcome === 'no-template') break;
   }
   return sent;
 }
