@@ -140,7 +140,10 @@ describe('[MTST] the templates mails are rendered from', () => {
     assert.strictEqual(lines.length, 2, lines.join('\n'));
     assert.match(lines[0], /not in the platform store, sent from the templates shipped with this release: .*account-deletion-reminder \(fr, en\)/);
     const renamed = await effectiveTemplates([], { defaultLang: 'de', shippedTypes: { 'my-reminder': 'account-deletion-reminder' } }, { fillMissing: true });
-    assert.match(coverageWarnings(renamed.templates, renamed.fallback, [], 'de')[0], /my-reminder \(en from shipped account-deletion-reminder\/en, fr from shipped account-deletion-reminder\/fr, de from shipped account-deletion-reminder\/en\)/);
+    assert.ok(fallback.some((f) => f.type === 'account-suspended'), 'filled for sending');
+    assert.ok(!/account-suspended/.test(lines[0]), 'a mail not switched on is not listed: ' + lines[0]);
+    assert.deepStrictEqual(coverageWarnings(templates, fallback, [], 'en'), [], 'nothing switched on, nothing to say');
+    assert.match(coverageWarnings(renamed.templates, renamed.fallback, [{ label: 'reminder', type: 'my-reminder' }], 'de')[0], /my-reminder \(en from shipped account-deletion-reminder\/en, fr from shipped account-deletion-reminder\/fr, de from shipped account-deletion-reminder\/en\)/);
     assert.ok(!/welcome-email/.test(lines[0]), lines[0]);
     assert.match(lines[1], /without a template in the default language en .*: custom mail \(template nowhere-shipped\)$/);
     assert.deepStrictEqual(mailsWithoutTemplate(templates, needed, 'en').map((m) => m.type), ['nowhere-shipped']);

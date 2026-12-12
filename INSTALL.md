@@ -567,15 +567,18 @@ type stored in some languages only keeps them; when the default language
 it, and the other missing languages fall back to it. A default language the
 release does not ship gets the English text. The same holds for a type whose
 templates were deleted: to stop a mail, switch it off with its
-`services.email.send<Kind>` setting. The core lists these types once at start (a warning), and
-`node bin/mail.js templates validate` lists them (`SHIPPED-FALLBACK`). A stored
+`services.email.send<Kind>` setting. The core lists the ones switched on once at
+start (a warning), and `node bin/mail.js templates validate` lists them all
+(`SHIPPED-FALLBACK`). A stored
 template always wins over the shipped one. To send your own text, store it with
 `bin/mail.js templates set`, or point `services.email.templatesRootDir` at your
 own Pug directory to seed that instead (`bin/mail.js templates seed --from <dir>`
 on an existing deployment: it overwrites only the types found in that
-directory). A mail switched on that has no template at all, neither stored nor
-shipped (a template name of your own), fails at every send; the core says so at
-start.
+directory). Storing one language of a type that had none switches it to the
+partly stored rule above: store every language you send, or seed from a
+directory that holds them all. A mail switched on that is left without any
+template in the default language (neither stored nor shipped) fails at every
+send; the core says so at start.
 
 **Templates that carry a one-time secret.** The password reset, address
 verification, welcome, registration code and account transfer (named, claim) mails

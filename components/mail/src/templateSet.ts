@@ -194,15 +194,18 @@ export function mailsWithoutTemplate<T extends { type: string }> (templates: Tem
 
 /**
  * The boot's lines about the template set (`effectiveTemplates` with
- * `fillMissing`): the types sent from the shipped set because the store has
- * none, and the mails switched on (`needed`) left without any template in the
- * default language.
+ * `fillMissing`): of the mails switched on (`needed`), those sent from the
+ * shipped set because the store has none, and those left without any
+ * template in the default language.
  */
 export function coverageWarnings (templates: TemplateRow[], fallback: ShippedFallback[], needed: Array<{ label: string; type: string }>, defaultLang: string): string[] {
   const lines: string[] = [];
-  if (fallback.length > 0) {
+  // Only the mails switched on: one switched off is never sent, whatever its template.
+  const sent = new Set(needed.map((m) => m.type));
+  const listed = fallback.filter((f) => sent.has(f.type));
+  if (listed.length > 0) {
     const byType = new Map<string, string[]>();
-    for (const f of fallback) {
+    for (const f of listed) {
       const shown = f.from === f.type + '/' + f.lang ? f.lang : `${f.lang} from shipped ${f.from}`;
       byType.set(f.type, [...(byType.get(f.type) ?? []), shown]);
     }

@@ -17,18 +17,29 @@
   is not allowed is replaced as before. To send your own text,
   store it with `bin/mail.js templates set` (or `templates seed --from <dir>`); to stop a mail, switch it
   off with its `services.email.send<Kind>` setting, not by deleting its template.
-- The core lists these types once at start (a warning naming each one and the shipped template sent),
-  and `bin/mail.js templates validate` lists them as `SHIPPED-FALLBACK <type>/<lang>` (no change to its
-  exit code). A mail switched on that has no template at all, neither stored nor shipped (a template name
-  of your own), is named in a start warning too; the former warning about the registration code template
-  is part of it.
+- The core lists the mails switched on that are sent from the shipped set once at start (a warning
+  naming each type and language), and `bin/mail.js templates validate` lists every type and language
+  sent from it as `SHIPPED-FALLBACK <type>/<lang>` (no change to its exit code). A mail switched on that
+  is left without any template in the default language (neither stored nor shipped) is named in a start
+  warning too; the former warning about the registration code template is part of it. The admin template
+  list (`GET /system/admin/mail/templates`) reads the rows as a send does: a subject or body stored alone
+  in the default language, which the shipped pair replaces, is `inUse: false` there too.
 - **Stalled auto-deletions resume:** on a store missing `account-deletion-reminder`, no reminder could be
   sent, so no account under a schedule ever became due and none was erased. With this release the
   reminders go out: each stalled account gets one reminder (the most imminent one) and is erased
   `account.autoDeletion.reminders.minNoticeDays` later (default 7 days), at most
-  `account.autoDeletion.maxDeletionsPerPass` per pass. To see which accounts this affects first, upgrade
-  with `account.autoDeletion.dryRun: true` (a pass then logs the reminders and erasures it would do and
-  sends, erases and writes nothing), then remove it.
+  `account.autoDeletion.maxDeletionsPerPass` per pass. Three precisions:
+  - with `account.autoDeletion.suspension.graceDays` above 0, such an account is suspended at that point
+    rather than erased, and erased `graceDays` later unless reactivated (suspensions are capped by
+    `maxDeletionsPerPass` too);
+  - a schedule with no reminder still ahead counts its notice from the confirmation mail, which the sweep
+    does not send again: such an account stays held until a notice goes out (a change of its setting
+    sends the confirmation);
+  - reminders are not capped per pass: the first pass after the upgrade sends every stalled reminder at
+    once (plan for the burst on your mail relay); only the erasures that follow are capped.
+
+  To see which accounts this affects first, upgrade with `account.autoDeletion.dryRun: true` (a pass then
+  logs the reminders and erasures it would do and sends, erases and writes nothing), then remove it.
 - A missing template no longer reads as a mail transport outage in the auto-deletion sweep: before, the
   first mail without a template stopped every other auto-deletion mail of the pass and the log blamed the
   transport. Now only that mail is not sent (a warning names the template and language, and the pass ends
