@@ -6,15 +6,21 @@
 
 - `storages/engines/postgresql/src/dataStore/localUserEventsPG.ts`: `get` and `getStreamed` call
   `streamFiltersCheckedPerEvent` before building the query. For a paged read (`limit` set) whose
-  stream filter is one stream query (the only case PostgreSQL turns into a join), each `any` list is
-  measured: a count of its `event_streams` rows bounded at `max(2 * (skip + limit), 1000)`; when that
-  bound is reached, a sample of the 1000 latest events matching the other conditions and how many of
-  them are in the streams. The list is checked event by event (`EXISTS (... OFFSET 0)`, which
-  PostgreSQL keeps as a subplan instead of a join) when the walk is expected to read fewer events than
-  the list has links (a second bounded count), or when fewer than 1000 events match the other
-  conditions; otherwise the query is unchanged. `NOT` lists, OR-ed stream queries, reads without a
-  limit and the managed store's other paths are unchanged; the managed store shares the code and
-  benefits too.
+  stream filter is one stream query (the only case PostgreSQL turns into a join), its first two `any`
+  lists are measured: a count of the list's `event_streams` rows stopped at `F = max(2 * (skip +
+  limit), 1000)` (below it the join is kept); then a slice of the account's 1000 first rows in the
+  read's order on `idx_event_time_id` (only the read's `toTime` applied there, so it reads at most 1000
+  rows), with every other condition and the list applied on the slice. A slice that is not full (the
+  walk reads fewer rows): checked per event. No match in a full slice: join kept. Otherwise the walk
+  is expected to read `(skip + limit) * 1000 / matches` rows; checked per event when that is at most
+  `F`, or at most `10 F` and a second count (stopped there) shows at least that many links; join kept
+  otherwise. Per event is `EXISTS (... OFFSET 0)`, which PostgreSQL keeps as a subplan instead of a
+  join. A probe that fails (a statement time limit, say) leaves the query unchanged. `NOT` lists,
+  OR-ed stream queries and reads without a limit are unchanged; the managed store shares the code.
+- Worst case of the walk: the slice measures the density of matches at the head of the read's order
+  only; a list whose matching events all sit there (a page past the last match of a recent burst)
+  makes the walk read every row of the account matching the other conditions, about what a whole-
+  account plan cost before, where the join would have read the list's links only.
 - Why: the planner multiplies the user's and the streams' frequencies on `event_streams` (an account
   and streams outside the most-common values get 1 000 rows expected for 440 000), and it sizes the
   semi join against the distinct event ids of the whole table, not the account's. Both errors grow
@@ -24,10 +30,15 @@
   5 000: 3 685 ms, 69 ms; skip 50 000: 3 385 ms, 581 ms; 20 medium streams skip 1 000: 831 ms, 71 ms;
   a selective stream (3 600 links) stays on the join (19 ms before, 28 ms after); small accounts
   unchanged (1.6 ms, 2.0 ms). With default statistics the plan before depended on the ANALYZE
-  sample: the same first page measured 7 ms or 3.8 s on two runs.
-- Tests: `storages/engines/postgresql/test/events-stream-filter-plan.test.js` `[PGSF1-4]` assert the
+  sample: the same first page measured 7 ms or 3.8 s on two runs. Filters the time walk cannot serve
+  stay on the join: a `content` condition matching 72 events of the account with 10 small streams
+  (37 000 links) 250 ms before and after, a type rare in the account but common on the core 18 ms
+  before and after (the slice reads 1000 rows, under 3 ms of probes).
+- Tests: `storages/engines/postgresql/test/events-stream-filter-plan.test.js` `[PGSF1-9]` assert the
   plan shape (`EXPLAIN (FORMAT JSON)`: `event_streams` under a subplan, or in a join), not a timing,
-  and that `get` and the cursor return the expected events in both shapes.
+  and that `get`, the cursor and the same statement in the join form return the expected events:
+  slice not full (a time window), `skip` with ascending order, two `any` lists (one per event, one
+  joined), `any` with `not`, and a failing probe.
 
 ### Test: `[ALRC2]` waits for the batch envelope's audit record
 

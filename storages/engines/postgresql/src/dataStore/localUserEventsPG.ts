@@ -743,16 +743,32 @@ const NO_PER_EVENT: ReadonlySet<string[]> = new Set();
  * checking each event's link stops after `skip + limit` matches: measured 3.4 s
  * instead of 8 ms for the first 500 events of a 1 000 000-event account.
  *
- * So a paged read measures before it plans: per `any` list, a count of its
- * links (bounded) and, when there are many, a sample of the account's latest
- * events matching the other conditions, to estimate how many events the walk
- * reads. The walk is kept (the link checked per event) when it reads fewer
- * events than the streams have links; otherwise the planner keeps its join.
- * Neither changes the result, only the plan. The extra statements read at most
- * a few thousand index entries in the common case.
+ * So a paged read measures before it plans, for its first `any` lists:
+ * 1. a count of the list's links, stopped at `max(2 * (skip + limit), 1000)`;
+ *    below that, the join reads them all cheaply and is kept;
+ * 2. a slice of the account's 1000 rows first in the read's order (on the time
+ *    index, bounded by `toTime` only, so it reads at most 1000 rows), and among
+ *    them the events matching every condition of the read. A slice that is not
+ *    full means the walk reads fewer than 1000 rows: checked per event. No
+ *    match in a full slice: the join is kept. Otherwise the walk is expected to
+ *    read `(skip + limit) * 1000 / matches` rows;
+ * 3. the walk is chosen when it is expected to read fewer rows than the list
+ *    has links (a second count, stopped at that number and never above ten
+ *    times the first bound); otherwise the join is kept.
+ * Neither shape changes the result, only the plan. The probes are advisory:
+ * one that fails (a statement time limit, say) leaves the read as it was.
+ *
+ * Worst case of the walk: the slice measures the density of matches at the
+ * head of the read's order only. A list whose matching events all sit there
+ * and stop (a page past the last match of a recent burst) makes the walk read
+ * every row of the account matching the other conditions, about what a plan
+ * reading the whole account cost before; the join would have read the list's
+ * links only.
  */
 const PER_EVENT_MIN_LINKS = 1000;
-const PER_EVENT_SAMPLE = 1000;
+const PER_EVENT_SLICE = 1000;
+const PER_EVENT_MAX_LISTS = 2;
+const PER_EVENT_MAX_COUNT_FACTOR = 10;
 
 async function streamFiltersCheckedPerEvent (t: EventTables, db: DbLike, userId: string, localQuery: LocalQueryItem[], localOptions: LocalOptions): Promise<ReadonlySet<string[]>> {
   if (localOptions.limit == null) return NO_PER_EVENT;
@@ -761,40 +777,70 @@ async function streamFiltersCheckedPerEvent (t: EventTables, db: DbLike, userId:
   if (groups.length !== 1) return NO_PER_EVENT; // several stream queries: OR-ed, never turned into joins
   const anyLists = groups[0].map((item) => item.any).filter((any): any is string[] => any != null && any.length > 0 && !any.includes('*'));
   if (anyLists.length === 0) return NO_PER_EVENT;
+  try {
+    return await measureStreamFilters(t, db, userId, localQuery, localOptions, streamsItem!, anyLists.slice(0, PER_EVENT_MAX_LISTS));
+  } catch {
+    return NO_PER_EVENT; // advisory: the read goes on as it was
+  }
+}
 
-  const wanted = (localOptions.skip ?? 0) + localOptions.limit;
+async function measureStreamFilters (t: EventTables, db: DbLike, userId: string, localQuery: LocalQueryItem[], localOptions: LocalOptions,
+  streamsItem: LocalQueryItem, anyLists: string[][]): Promise<ReadonlySet<string[]>> {
+  const wanted = (localOptions.skip ?? 0) + (localOptions.limit ?? 0);
   const fewLinks = Math.max(2 * wanted, PER_EVENT_MIN_LINKS);
   const otherConditions = localQuery.filter((item) => item !== streamsItem);
+  // The slice: the account's first rows in the read's order, on the time index
+  // (user, time, id), with the read's upper time bound only.
+  const sliceItems = otherConditions.filter((item) => item.type === 'lowerOrEqual' && (item.content as { field?: string })?.field === 'time');
+  const params: unknown[] = [userId];
+  const sliceConditions = ['e.user_id = $1', ...conditionsOf(t, sliceItems, params)];
+  const matchConditions = ['e.deleted IS NULL', 'e.head_id IS NULL', ...conditionsOf(t, otherConditions, params)];
+  const direction = localOptions.sort?.time === 1 ? 'ASC' : 'DESC';
+  const slice = `SELECT * FROM ${t.events} e WHERE ${sliceConditions.join(' AND ')} ORDER BY e.time ${direction}, e.id ${direction} LIMIT ${PER_EVENT_SLICE}`;
+  const listParam = `$${params.length + 1}`;
+
   const perEvent = new Set<string[]>();
   for (const any of anyLists) {
     const links = async (atMost: number): Promise<number> => Number((await db.query(
       `SELECT count(*)::int AS n FROM (SELECT 1 FROM ${t.eventStreams} WHERE user_id = $1 AND stream_id = ANY($2::text[]) LIMIT $3) l`,
       [userId, any, atMost])).rows[0]?.n ?? 0);
-    // Few links: the join reads them all, cheaply.
     if (await links(fewLinks) < fewLinks) continue;
-    // The latest events matching the other conditions, and how many are in the streams.
-    const sample = buildEventQuery(t, userId, otherConditions, { sort: localOptions.sort, limit: PER_EVENT_SAMPLE }, NO_PER_EVENT, 'e.user_id, e.id');
     const res = await db.query(
-      `SELECT count(*)::int AS n, count(*) FILTER (WHERE EXISTS (SELECT 1 FROM ${t.eventStreams} es WHERE es.user_id = s.user_id AND es.event_id = s.id ` +
-      `AND es.stream_id = ANY($${sample.params.length + 1}::text[])))::int AS hits FROM (${sample.sql}) s`,
-      [...sample.params, any]);
-    const read = Number(res.rows[0]?.n ?? 0);
+      `SELECT count(*)::int AS sliced, count(*) FILTER (WHERE ${matchConditions.join(' AND ')} AND EXISTS (SELECT 1 FROM ${t.eventStreams} es ` +
+      `WHERE es.user_id = e.user_id AND es.event_id = e.id AND es.stream_id = ANY(${listParam}::text[])))::int AS hits FROM (${slice}) e`,
+      [...params, any]);
+    const sliced = Number(res.rows[0]?.sliced ?? 0);
     const hits = Number(res.rows[0]?.hits ?? 0);
-    // Fewer matching events than the sample: the walk reads at most those.
-    if (read < PER_EVENT_SAMPLE) { perEvent.add(any); continue; }
-    const walkReads = Math.ceil(wanted * read / (hits + 0.5));
-    if (walkReads <= fewLinks || await links(walkReads) >= walkReads) perEvent.add(any);
+    if (sliced < PER_EVENT_SLICE) { perEvent.add(any); continue; } // the walk reads fewer rows than the slice
+    if (hits === 0) continue;
+    const walkReads = Math.ceil(wanted * PER_EVENT_SLICE / (hits + 0.5));
+    if (walkReads <= fewLinks) { perEvent.add(any); continue; }
+    if (walkReads > PER_EVENT_MAX_COUNT_FACTOR * fewLinks) continue;
+    if (await links(walkReads) >= walkReads) perEvent.add(any);
   }
   return perEvent;
+}
+
+/** SQL conditions of query items, their values appended to `params` (numbered from its length). */
+function conditionsOf (t: EventTables, items: LocalQueryItem[], params: unknown[]): string[] {
+  const conditions: string[] = [];
+  let idx = params.length + 1;
+  for (const item of items) {
+    const result = convertQueryItem(t, item, idx, params, NO_PER_EVENT);
+    if (result) {
+      conditions.push(result.condition);
+      idx = result.nextIdx;
+    }
+  }
+  return conditions;
 }
 
 /**
  * @param perEvent the `any` lists of the stream filter to check event by event
  *   (see `streamFiltersCheckedPerEvent`)
- * @param columns the selected columns (the sample of `streamFiltersCheckedPerEvent` reads the keys only)
  */
 function buildEventQuery (t: EventTables, userId: string, localQuery: LocalQueryItem[], localOptions: LocalOptions,
-  perEvent: ReadonlySet<string[]> = NO_PER_EVENT, columns: string = 'e.*'): { sql: string, params: unknown[] } {
+  perEvent: ReadonlySet<string[]> = NO_PER_EVENT): { sql: string, params: unknown[] } {
   const conditions: string[] = ['e.user_id = $1', 'e.deleted IS NULL', 'e.head_id IS NULL'];
   const params: unknown[] = [userId];
   let idx = 2;
@@ -807,7 +853,7 @@ function buildEventQuery (t: EventTables, userId: string, localQuery: LocalQuery
     }
   }
 
-  let sql = `SELECT ${columns} FROM ${t.events} e WHERE ${conditions.join(' AND ')}`;
+  let sql = `SELECT e.* FROM ${t.events} e WHERE ${conditions.join(' AND ')}`;
 
   // Sort
   if (localOptions.sort) {

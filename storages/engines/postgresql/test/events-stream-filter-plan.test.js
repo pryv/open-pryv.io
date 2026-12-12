@@ -66,20 +66,25 @@ describe('[PGSF] PostgreSQL events read: stream filter checked per event or join
     await db.close();
   });
 
-  /** The events read, through `get` and through the cursor of `getStreamed`, and the last read statement. */
-  async function read (streams, options) {
-    const query = { state: 'default', types: ['note/txt'], streams };
+  /**
+   * The events read, through `get` and through the cursor of `getStreamed`, and the last read
+   * statement; the same statement without the per-event form (the join) reads the same events.
+   */
+  async function read (streams, options, extra = {}) {
+    const query = { state: 'default', types: ['note/txt'], streams, ...extra };
     statements.length = 0;
     const viaGet = (await store.get(userId, query, options)).map((e) => e.id);
     const main = statements.filter((s) => s.sql.startsWith('SELECT e.* ')).pop();
     const viaCursor = [];
     for await (const e of await store.getStreamed(userId, query, options)) viaCursor.push(e.id);
     assert.deepStrictEqual(viaCursor, viaGet, 'the cursor reads the same events');
+    const joined = (await db.query(main.sql.replaceAll(' OFFSET 0)', ')'), main.params)).rows.map((r) => r.id);
+    assert.deepStrictEqual(viaGet, joined, 'the join reads the same events');
     return { ids: viaGet, main };
   }
 
-  /** How the plan looks up event_streams: 'per event' (a subplan run for each event) or 'join'. */
-  async function linkLookup ({ sql, params }) {
+  /** How the plan looks up event_streams, per reference: 'per event' (a subplan run for each event) or 'join'. */
+  async function linkLookups ({ sql, params }) {
     const plan = (await db.query('EXPLAIN (FORMAT JSON) ' + sql, params)).rows[0]['QUERY PLAN'][0].Plan;
     const found = [];
     (function walk (node, inSubPlan) {
@@ -87,13 +92,22 @@ describe('[PGSF] PostgreSQL events read: stream filter checked per event or join
       if (node['Relation Name'] === 'event_streams') found.push(sub ? 'per event' : 'join');
       for (const child of node.Plans ?? []) walk(child, sub);
     })(plan, false);
+    return found.sort();
+  }
+
+  async function linkLookup (main) {
+    const found = await linkLookups(main);
     assert.strictEqual(found.length, 1, 'event_streams is read once in the plan: ' + JSON.stringify(found));
     return found[0];
   }
 
-  function expected (stream, skip, limit) {
+  /** The ids of `stream` (or of any stream `accept` accepts) in the read's order, one page. */
+  function expected (stream, skip, limit, { ascending = false, accept = (i) => streamOf(i) === stream } = {}) {
     const ids = [];
-    for (let i = RECENT; i >= 1; i--) if (streamOf(i) === stream) ids.push('pgsf-' + i);
+    for (let k = 1; k <= RECENT; k++) {
+      const i = ascending ? k : RECENT + 1 - k;
+      if (accept(i)) ids.push('pgsf-' + i);
+    }
     return ids.slice(skip, skip + limit);
   }
 
@@ -126,5 +140,48 @@ describe('[PGSF] PostgreSQL events read: stream filter checked per event or join
     const either = await read([[{ any: ['big'] }], [{ any: ['small'] }]], { sortAscending: false, skip: 0, limit: 20 });
     assert.deepStrictEqual(either.ids, expected('big', 0, 20));
     assert.doesNotMatch(either.main.sql, /OFFSET 0\)/);
+  });
+
+  it('[PGSF5] a time window holding fewer rows than the slice: checked per event', async function () {
+    // 500 recent rows and the 20 older ones up to `toTime`: the slice is not full. With a full
+    // slice, 4 matches would mean a walk of about 5 700 rows for 1 200 links: joined.
+    const { ids, main } = await read([[{ any: ['sparse'] }]], { sortAscending: false, skip: 0, limit: 20 }, { fromTime: 1e9 + 490, toTime: 1e9 + 500 });
+    assert.deepStrictEqual(ids, ['pgsf-500', 'pgsf-497', 'pgsf-493', 'pgsf-490']);
+    assert.strictEqual(await linkLookup(main), 'per event');
+  });
+
+  it('[PGSF6] per event with skip, in ascending order', async function () {
+    const { ids, main } = await read([[{ any: ['big'] }]], { sortAscending: true, skip: 50, limit: 20 });
+    assert.deepStrictEqual(ids, expected('big', 50, 20, { ascending: true }));
+    assert.strictEqual(await linkLookup(main), 'per event');
+  });
+
+  it('[PGSF7] two `any` lists (the `all` form): the large one per event, the small one joined', async function () {
+    const { ids, main } = await read([[{ any: ['big', 'small'] }, { any: ['small'] }]], { sortAscending: false, skip: 0, limit: 20 });
+    assert.deepStrictEqual(ids, Array.from({ length: 20 }, (_, k) => 'pgsf-small-' + (20 - k)));
+    assert.deepStrictEqual(await linkLookups(main), ['join', 'per event']);
+  });
+
+  it('[PGSF8] `any` with `not`: the `any` list per event, the `not` list as before', async function () {
+    const { ids, main } = await read([[{ any: ['big', 'sparse'], not: ['sparse'] }]], { sortAscending: false, skip: 10, limit: 20 });
+    assert.deepStrictEqual(ids, expected('big', 10, 20));
+    assert.ok((await linkLookups(main)).includes('per event'));
+    assert.match(main.sql, /NOT EXISTS \(SELECT 1 FROM event_streams es WHERE [^)]*\)\)/);
+  });
+
+  it('[PGSF9] a probe that fails leaves the read as it was', async function () {
+    const failing = Object.create(userEvents);
+    let probes = 0;
+    failing.init({
+      query: (sql, params) => {
+        if (!sql.startsWith('SELECT e.* ')) { probes++; return Promise.reject(new Error('canceling statement due to statement timeout')); }
+        return db.query(sql, params);
+      },
+      queryIterable: (sql, params, batch) => db.queryIterable(sql, params, batch),
+      withTransaction: (fn) => db.withTransaction(fn)
+    }, FILES, {}, () => {}, {});
+    const got = await failing.get(userId, { state: 'default', types: ['note/txt'], streams: [[{ any: ['big'] }]] }, { sortAscending: false, skip: 0, limit: 20 });
+    assert.ok(probes > 0);
+    assert.deepStrictEqual(got.map((e) => e.id), expected('big', 0, 20));
   });
 });

@@ -9,10 +9,12 @@
   PostgreSQL misjudged how many of the account's events the streams hold (typical for an account on a
   core holding many larger ones). Measured on a 1 000 000-event account: 3.4 s for the first 500
   events instead of 13 ms, 3.4 s instead of 0.6 s at `skip` 50 000.
-- The read now first counts the streams' events (bounded) and samples the account's latest matching
-  events, then either walks the events in time order checking their streams, or lets PostgreSQL join
-  as before. Same results; the extra statements read at most a few thousand index entries in the
-  common case. Reads without `limit` and the SQLite engine are unchanged. No migration.
+- The read now first counts the streams' events and looks at the account's 1 000 latest events (both
+  bounded), then either walks the events in time order checking their streams, or lets PostgreSQL
+  join as before. Same results. The extra statements read a bounded number of rows: at most 1 000
+  events and, per stream list, up to ten times `max(2 * (skip + limit), 1 000)` index entries; if one
+  of them fails (for example a statement time limit), the read goes on as before. Reads without
+  `limit` and the SQLite engine are unchanged. No migration.
 
 ### Scoped notifications: the storage figures (`:_system:storageUsed`)
 
