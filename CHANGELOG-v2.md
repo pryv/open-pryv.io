@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### PostgreSQL: faster paged `events.get` with `streams` on large accounts
+
+- A paged `events.get` (`limit`, with or without `skip`) filtered by `streams`, with or without
+  `types`, could read and sort every event of the streams or of the account to return one page, when
+  PostgreSQL misjudged how many of the account's events the streams hold (typical for an account on a
+  core holding many larger ones). Measured on a 1 000 000-event account: 3.4 s for the first 500
+  events instead of 13 ms, 3.4 s instead of 0.6 s at `skip` 50 000.
+- The read now first counts the streams' events (bounded) and samples the account's latest matching
+  events, then either walks the events in time order checking their streams, or lets PostgreSQL join
+  as before. Same results; the extra statements read at most a few thousand index entries in the
+  common case. Reads without `limit` and the SQLite engine are unchanged. No migration.
+
 ### Scoped notifications: the storage figures (`:_system:storageUsed`)
 
 - The account's storage figures `:_system:dbDocuments` and `:_system:attachedFiles` (the children of

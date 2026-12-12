@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### PostgreSQL: paged events reads with a stream filter measure before they plan
+
+- `storages/engines/postgresql/src/dataStore/localUserEventsPG.ts`: `get` and `getStreamed` call
+  `streamFiltersCheckedPerEvent` before building the query. For a paged read (`limit` set) whose
+  stream filter is one stream query (the only case PostgreSQL turns into a join), each `any` list is
+  measured: a count of its `event_streams` rows bounded at `max(2 * (skip + limit), 1000)`; when that
+  bound is reached, a sample of the 1000 latest events matching the other conditions and how many of
+  them are in the streams. The list is checked event by event (`EXISTS (... OFFSET 0)`, which
+  PostgreSQL keeps as a subplan instead of a join) when the walk is expected to read fewer events than
+  the list has links (a second bounded count), or when fewer than 1000 events match the other
+  conditions; otherwise the query is unchanged. `NOT` lists, OR-ed stream queries, reads without a
+  limit and the managed store's other paths are unchanged; the managed store shares the code and
+  benefits too.
+- Why: the planner multiplies the user's and the streams' frequencies on `event_streams` (an account
+  and streams outside the most-common values get 1 000 rows expected for 440 000), and it sizes the
+  semi join against the distinct event ids of the whole table, not the account's. Both errors grow
+  with the core, not the account, and push a paged read to read and sort everything. Measured on a
+  scratch database (3.4 M events, one 1 M-event account; PostgreSQL 16.8, cursor path, median of 3):
+  first page of 500 with two dominant types and 10 large streams 3 422 ms before, 13 ms after; skip
+  5 000: 3 685 ms, 69 ms; skip 50 000: 3 385 ms, 581 ms; 20 medium streams skip 1 000: 831 ms, 71 ms;
+  a selective stream (3 600 links) stays on the join (19 ms before, 28 ms after); small accounts
+  unchanged (1.6 ms, 2.0 ms). With default statistics the plan before depended on the ANALYZE
+  sample: the same first page measured 7 ms or 3.8 s on two runs.
+- Tests: `storages/engines/postgresql/test/events-stream-filter-plan.test.js` `[PGSF1-4]` assert the
+  plan shape (`EXPLAIN (FORMAT JSON)`: `event_streams` under a subplan, or in a join), not a timing,
+  and that `get` and the cursor return the expected events in both shapes.
+
 ### Test: `[ALRC2]` waits for the batch envelope's audit record
 
 - `api-server/test/audit-lost-rows.test.js` `[ALRC2]` read the envelope's audit row 100 ms after the

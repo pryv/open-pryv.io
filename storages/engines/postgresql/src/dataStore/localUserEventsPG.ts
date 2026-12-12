@@ -194,7 +194,8 @@ const USER_EVENTS_IMPL = {
   async get (this: Store, userId: string, query: unknown, options: unknown): Promise<EventLike[]> {
     const localQuery = localStoreEventQueries.localStorePrepareQuery(query);
     const localOptions = localStoreEventQueries.localStorePrepareOptions(options);
-    const { sql, params } = buildEventQuery(this.t, userId, localQuery, localOptions);
+    const perEvent = await streamFiltersCheckedPerEvent(this.t, this.db, userId, localQuery, localOptions);
+    const { sql, params } = buildEventQuery(this.t, userId, localQuery, localOptions, perEvent);
     const res = await this.db.query(sql, params);
     return res.rows.map(rowToEvent).filter((e): e is EventLike => e !== null);
   },
@@ -206,7 +207,8 @@ const USER_EVENTS_IMPL = {
   async getStreamed (this: Store, userId: string, query: unknown, options: unknown): Promise<ReadableType> {
     const localQuery = localStoreEventQueries.localStorePrepareQuery(query);
     const localOptions = localStoreEventQueries.localStorePrepareOptions(options);
-    const { sql, params } = buildEventQuery(this.t, userId, localQuery, localOptions);
+    const perEvent = await streamFiltersCheckedPerEvent(this.t, this.db, userId, localQuery, localOptions);
+    const { sql, params } = buildEventQuery(this.t, userId, localQuery, localOptions, perEvent);
     return readableStreamFromCursor(this.db, sql, params);
   },
 
@@ -723,20 +725,89 @@ export type { EventTables };
 
 // ---- Query building helpers ----
 
-function buildEventQuery (t: EventTables, userId: string, localQuery: LocalQueryItem[], localOptions: LocalOptions): { sql: string, params: unknown[] } {
+const NO_PER_EVENT: ReadonlySet<string[]> = new Set();
+
+/**
+ * A stream filter is the condition `EXISTS (... event_streams ...)`. Alone in
+ * the query (no `OR` between stream queries), PostgreSQL turns it into a join
+ * and picks the plan from its estimates. Two of them fail on large accounts:
+ * - the rows of `event_streams` for (user, streams): the planner multiplies
+ *   the frequency of the user by that of the streams, so for an account and
+ *   streams outside the statistics' most-common values (any account on a core
+ *   with many larger ones) it can expect 1 000 rows where there are 440 000;
+ * - the share of the account's events in the streams: it is computed against
+ *   the distinct event ids of the whole table, so it shrinks with the size of
+ *   the core, not of the account.
+ * A paged read (`limit`, `skip`) then reads and sorts every event of the
+ * streams, or every event of the account, where walking the time index and
+ * checking each event's link stops after `skip + limit` matches: measured 3.4 s
+ * instead of 8 ms for the first 500 events of a 1 000 000-event account.
+ *
+ * So a paged read measures before it plans: per `any` list, a count of its
+ * links (bounded) and, when there are many, a sample of the account's latest
+ * events matching the other conditions, to estimate how many events the walk
+ * reads. The walk is kept (the link checked per event) when it reads fewer
+ * events than the streams have links; otherwise the planner keeps its join.
+ * Neither changes the result, only the plan. The extra statements read at most
+ * a few thousand index entries in the common case.
+ */
+const PER_EVENT_MIN_LINKS = 1000;
+const PER_EVENT_SAMPLE = 1000;
+
+async function streamFiltersCheckedPerEvent (t: EventTables, db: DbLike, userId: string, localQuery: LocalQueryItem[], localOptions: LocalOptions): Promise<ReadonlySet<string[]>> {
+  if (localOptions.limit == null) return NO_PER_EVENT;
+  const streamsItem = localQuery.find((item) => item.type === 'streamsQuery');
+  const groups = ((streamsItem?.content ?? []) as Array<StreamFilterItem[] | null>).filter((g) => g != null);
+  if (groups.length !== 1) return NO_PER_EVENT; // several stream queries: OR-ed, never turned into joins
+  const anyLists = groups[0].map((item) => item.any).filter((any): any is string[] => any != null && any.length > 0 && !any.includes('*'));
+  if (anyLists.length === 0) return NO_PER_EVENT;
+
+  const wanted = (localOptions.skip ?? 0) + localOptions.limit;
+  const fewLinks = Math.max(2 * wanted, PER_EVENT_MIN_LINKS);
+  const otherConditions = localQuery.filter((item) => item !== streamsItem);
+  const perEvent = new Set<string[]>();
+  for (const any of anyLists) {
+    const links = async (atMost: number): Promise<number> => Number((await db.query(
+      `SELECT count(*)::int AS n FROM (SELECT 1 FROM ${t.eventStreams} WHERE user_id = $1 AND stream_id = ANY($2::text[]) LIMIT $3) l`,
+      [userId, any, atMost])).rows[0]?.n ?? 0);
+    // Few links: the join reads them all, cheaply.
+    if (await links(fewLinks) < fewLinks) continue;
+    // The latest events matching the other conditions, and how many are in the streams.
+    const sample = buildEventQuery(t, userId, otherConditions, { sort: localOptions.sort, limit: PER_EVENT_SAMPLE }, NO_PER_EVENT, 'e.user_id, e.id');
+    const res = await db.query(
+      `SELECT count(*)::int AS n, count(*) FILTER (WHERE EXISTS (SELECT 1 FROM ${t.eventStreams} es WHERE es.user_id = s.user_id AND es.event_id = s.id ` +
+      `AND es.stream_id = ANY($${sample.params.length + 1}::text[])))::int AS hits FROM (${sample.sql}) s`,
+      [...sample.params, any]);
+    const read = Number(res.rows[0]?.n ?? 0);
+    const hits = Number(res.rows[0]?.hits ?? 0);
+    // Fewer matching events than the sample: the walk reads at most those.
+    if (read < PER_EVENT_SAMPLE) { perEvent.add(any); continue; }
+    const walkReads = Math.ceil(wanted * read / (hits + 0.5));
+    if (walkReads <= fewLinks || await links(walkReads) >= walkReads) perEvent.add(any);
+  }
+  return perEvent;
+}
+
+/**
+ * @param perEvent the `any` lists of the stream filter to check event by event
+ *   (see `streamFiltersCheckedPerEvent`)
+ * @param columns the selected columns (the sample of `streamFiltersCheckedPerEvent` reads the keys only)
+ */
+function buildEventQuery (t: EventTables, userId: string, localQuery: LocalQueryItem[], localOptions: LocalOptions,
+  perEvent: ReadonlySet<string[]> = NO_PER_EVENT, columns: string = 'e.*'): { sql: string, params: unknown[] } {
   const conditions: string[] = ['e.user_id = $1', 'e.deleted IS NULL', 'e.head_id IS NULL'];
   const params: unknown[] = [userId];
   let idx = 2;
 
   for (const item of localQuery) {
-    const result = convertQueryItem(t, item, idx, params);
+    const result = convertQueryItem(t, item, idx, params, perEvent);
     if (result) {
       conditions.push(result.condition);
       idx = result.nextIdx;
     }
   }
 
-  let sql = `SELECT e.* FROM ${t.events} e WHERE ${conditions.join(' AND ')}`;
+  let sql = `SELECT ${columns} FROM ${t.events} e WHERE ${conditions.join(' AND ')}`;
 
   // Sort
   if (localOptions.sort) {
@@ -767,7 +838,7 @@ function buildEventQuery (t: EventTables, userId: string, localQuery: LocalQuery
   return { sql, params };
 }
 
-function convertQueryItem (t: EventTables, item: LocalQueryItem, idx: number, params: unknown[]): { condition: string, nextIdx: number } | null {
+function convertQueryItem (t: EventTables, item: LocalQueryItem, idx: number, params: unknown[], perEvent: ReadonlySet<string[]>): { condition: string, nextIdx: number } | null {
   const content = item.content as { field: string; value: unknown };
   switch (item.type) {
     case 'equal': {
@@ -830,7 +901,7 @@ function convertQueryItem (t: EventTables, item: LocalQueryItem, idx: number, pa
       };
     }
     case 'streamsQuery': {
-      return convertStreamsQuery(t, item.content as StreamFilterItem[][], idx, params);
+      return convertStreamsQuery(t, item.content as StreamFilterItem[][], idx, params, perEvent);
     }
     case 'jsonCondition': {
       return convertJsonCondition(item.content as NormalizedCondition, idx, params);
@@ -910,7 +981,7 @@ function convertJsonCondition (condition: NormalizedCondition, idx: number, para
   }
 }
 
-function convertStreamsQuery (t: EventTables, streamQueriesArray: StreamFilterItem[][], idx: number, params: unknown[]): { condition: string, nextIdx: number } | null {
+function convertStreamsQuery (t: EventTables, streamQueriesArray: StreamFilterItem[][], idx: number, params: unknown[], perEvent: ReadonlySet<string[]>): { condition: string, nextIdx: number } | null {
   if (!streamQueriesArray || streamQueriesArray.length === 0) return null;
 
   const orParts: string[] = [];
@@ -926,8 +997,10 @@ function convertStreamsQuery (t: EventTables, streamQueriesArray: StreamFilterIt
           params.push(sid);
           return `$${idx++}`;
         });
+        // `OFFSET 0` keeps the subquery from being turned into a join: the
+        // link is then looked up for each event read (see streamFiltersCheckedPerEvent).
         andParts.push(
-          `EXISTS (SELECT 1 FROM ${t.eventStreams} es WHERE es.user_id = e.user_id AND es.event_id = e.id AND es.stream_id IN (${placeholders.join(', ')}))`
+          `EXISTS (SELECT 1 FROM ${t.eventStreams} es WHERE es.user_id = e.user_id AND es.event_id = e.id AND es.stream_id IN (${placeholders.join(', ')})${perEvent.has(item.any) ? ' OFFSET 0' : ''})`
         );
       }
       if (item.not && item.not.length > 0) {
