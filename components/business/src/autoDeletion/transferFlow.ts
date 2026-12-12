@@ -33,7 +33,7 @@ export type TransferNotice = {
   reason?: string;
 };
 
-export type TransferSendOutcome = 'sent' | 'off' | 'rejected' | 'failed';
+export type TransferSendOutcome = 'sent' | 'off' | 'rejected' | 'no-template' | 'failed';
 
 export type TransferAccount = { id: string; username: string };
 

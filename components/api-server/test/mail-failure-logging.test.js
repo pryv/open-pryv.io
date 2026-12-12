@@ -282,7 +282,7 @@ describe('[MLFL] failed mail sends are logged once, at the right level', functio
       }
     });
 
-    it('[MLFL13] a missing template: 201, logged once at error, no unexpected error', async function () {
+    it('[MLFL13] a template missing from the platform store: sent from the shipped welcome template (here refused by the server, logged once at warn)', async function () {
       const missing = 'mlfl-missing-' + cuid.slug().toLowerCase();
       const restore = injectTestConfigSnapshot(mailConfig(rejectingTransport(), { welcomeTemplate: missing }));
       try {
@@ -290,7 +290,8 @@ describe('[MLFL] failed mail sends are logged once, at the right level', functio
           const res = await request.post('/users').send(registerBody());
           assert.strictEqual(res.status, 201, JSON.stringify(res.body));
         });
-        assertLoggedOnceAsError(lines, /no template found for mlfl-missing-/);
+        assertLoggedOnceAsRejected(lines);
+        assert.ok(!lines.some((l) => /no template found/.test(l.text)), show(lines));
       } finally {
         restore();
       }

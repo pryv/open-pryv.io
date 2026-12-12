@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Mail templates missing from the platform store: the shipped ones are sent
+
+- **Operator notice:** with `services.email.method: in-process`, a mail type the platform store holds no
+  template for in the default language (`services.email.defaultLang`) is now sent from the template
+  shipped with the release in that language (in English when the release ships none in it), instead of
+  failing with `Cannot find template`. This covers the types added by releases after the store was
+  seeded (the seeder only fills an empty store), for example `account-deletion-scheduled`,
+  `account-deletion-reminder`, `account-deletion-blocked`, `account-suspended` and
+  `oauth-review-decision`, and the renamed ones (`services.email.<kind>Template`). A stored template
+  still wins; a stored template that is not allowed is replaced as before. Only the default language is
+  filled in: a holder of another language gets that one until you store theirs. To send your own text,
+  store it with `bin/mail.js templates set` (or `templates seed --from <dir>`); to stop a mail, switch it
+  off with its `services.email.send<Kind>` setting, not by deleting its template.
+- The core lists these types once at start (a warning naming each one and the shipped template sent),
+  and `bin/mail.js templates validate` lists them as `SHIPPED-FALLBACK <type>/<lang>` (no change to its
+  exit code). A mail switched on that has no template at all, neither stored nor shipped (a template name
+  of your own), is named in a start warning too; the former warning about the registration code template
+  is part of it.
+- **Stalled auto-deletions resume:** on a store missing `account-deletion-reminder`, no reminder could be
+  sent, so no account under a schedule ever became due and none was erased. With this release the
+  reminders go out: each stalled account gets one reminder (the most imminent one) and is erased
+  `account.autoDeletion.reminders.minNoticeDays` later (default 7 days), at most
+  `account.autoDeletion.maxDeletionsPerPass` per pass. To see which accounts this affects first, upgrade
+  with `account.autoDeletion.dryRun: true` (a pass then logs the reminders and erasures it would do and
+  sends, erases and writes nothing), then remove it.
+- A missing template no longer reads as a mail transport outage in the auto-deletion sweep: before, the
+  first mail without a template stopped every other auto-deletion mail of the pass and the log blamed the
+  transport. Now only that mail is not sent (a warning names the template and language, and the pass ends
+  with a summary line); it is not recorded as sent, so the deletion it announces still waits for it.
+
 ### Scoped notifications: the storage figures (`:_system:storageUsed`)
 
 - The account's storage figures `:_system:dbDocuments` and `:_system:attachedFiles` (the children of

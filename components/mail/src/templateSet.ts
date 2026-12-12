@@ -58,6 +58,29 @@ export async function readShipped (type: string, lang: string, part: string, rul
   } catch { return null; }
 }
 
+/** A mail type sent from the shipped set because the store holds no template for it in the default language. */
+export type ShippedFallback = {
+  type: string;
+  lang: string;
+  /** `type/lang` of the shipped template it is sent from. */
+  from: string;
+};
+
+/**
+ * The mail types this core sends, by the names it sends them under: each
+ * renamed type's configured name (`rules.shippedTypes`), and every other type
+ * the release ships under its own name.
+ */
+async function typesSent (rules: TemplateRules): Promise<string[]> {
+  const renamed = rules.shippedTypes ?? {};
+  const targets = new Set(Object.values(renamed));
+  const types = new Set(Object.keys(renamed).filter(isSegment));
+  let shipped: string[] = [];
+  try { shipped = await listDirs(SHIPPED_TEMPLATES_DIR); } catch { /* no shipped set: nothing to add */ }
+  for (const type of shipped) if (!targets.has(type)) types.add(type);
+  return [...types].sort();
+}
+
 /**
  * The templates mails are rendered from, given the stored rows. A refused row
  * is never used, and never loses the mail: every part of its (type, lang) is
@@ -66,8 +89,17 @@ export async function readShipped (type: string, lang: string, part: string, rul
  * rows, gets the shipped English one there. Without a shipped counterpart, a
  * refused subject or html leaves its whole (type, lang) out (a mail needs
  * both), any other refused part itself alone. Nothing stored is changed.
+ *
+ * With `fillMissing` (the send path, and what reports on it), a type this
+ * core sends (see `typesSent`) that has no subject and html in the default
+ * language, refused rows aside (no row at all: a type added by a later
+ * release, or one deleted), gets the shipped template of the default
+ * language there (the English one when the release ships none in that
+ * language), listed in `fallback`. Stored rows still win; a stored row of that
+ * language left without its other part is not used. The seeder leaves it off:
+ * it stores what its directory holds, nothing more.
  */
-export async function effectiveTemplates (rows: TemplateRow[], rules: TemplateRules = {}): Promise<{ templates: TemplateRow[]; status: RowStatus[] }> {
+export async function effectiveTemplates (rows: TemplateRow[], rules: TemplateRules = {}, options: { fillMissing?: boolean } = {}): Promise<{ templates: TemplateRow[]; status: RowStatus[]; fallback: ShippedFallback[] }> {
   const defaultLang = rules.defaultLang ?? 'en';
   const status: RowStatus[] = rows.map((row) => {
     const result = validateMailTemplate(row, rules);
@@ -106,7 +138,59 @@ export async function effectiveTemplates (rows: TemplateRow[], rules: TemplateRu
       if (s.row.type === type && ((!s.ok && s.replacedBy == null) || s.row.lang === defaultLang)) Object.assign(s, { inUse: false, replacedBy: shippedType(type, rules) + '/en' });
     }
   }
-  return { templates, status };
+  const fallback: ShippedFallback[] = [];
+  if (options.fillMissing === true && isSegment(defaultLang)) {
+    for (const type of await typesSent(rules)) {
+      const inDefault = (t: TemplateRow) => t.type === type && t.lang === defaultLang;
+      if (['subject', 'html'].every((part) => templates.some((t) => inDefault(t) && t.part === part))) continue;
+      let lang = defaultLang;
+      let shipped = await shippedParts(type, lang, rules);
+      if (shipped == null && lang !== 'en') {
+        lang = 'en';
+        shipped = await shippedParts(type, lang, rules);
+      }
+      if (shipped == null) continue;
+      const from = shippedType(type, rules) + '/' + lang;
+      templates = templates.filter((t) => !inDefault(t));
+      for (const { part, pug } of shipped) templates.push({ type, lang: defaultLang, part, pug });
+      for (const s of status) {
+        if (s.inUse && s.row.type === type && s.row.lang === defaultLang) Object.assign(s, { inUse: false, replacedBy: from });
+      }
+      fallback.push({ type, lang: defaultLang, from });
+    }
+  }
+  return { templates, status, fallback };
+}
+
+/**
+ * Of `needed` (the mails switched on, by the name each is sent under), those
+ * left without a subject and html in `lang` among `templates`: neither stored
+ * nor shipped, their sends fail.
+ */
+export function mailsWithoutTemplate<T extends { type: string }> (templates: TemplateRow[], needed: T[], lang: string): T[] {
+  return needed.filter(({ type }) => !['subject', 'html'].every((part) => templates.some((t) => t.type === type && t.lang === lang && t.part === part)));
+}
+
+/**
+ * The boot's lines about the template set (`effectiveTemplates` with
+ * `fillMissing`): the types sent from the shipped set because the store has
+ * none, and the mails switched on (`needed`) left without any template in the
+ * default language.
+ */
+export function coverageWarnings (templates: TemplateRow[], fallback: ShippedFallback[], needed: Array<{ label: string; type: string }>, defaultLang: string): string[] {
+  const lines: string[] = [];
+  if (fallback.length > 0) {
+    lines.push('mail templates not in the platform store, sent from the templates shipped with this release: ' +
+      fallback.map((f) => `${f.type}/${f.lang} (shipped ${f.from})`).join(', ') + '. To send your own text, store it with ' +
+      'bin/mail.js templates set (or templates seed --from <dir>); to stop a mail, switch it off (services.email.send<Kind>: false)');
+  }
+  const missing = mailsWithoutTemplate(templates, needed, defaultLang);
+  if (missing.length > 0) {
+    lines.push(`mails switched on without a template in the default language ${defaultLang} (neither in the platform store nor shipped ` +
+      'with this release): every send of them fails until one is added with bin/mail.js templates set: ' +
+      missing.map((m) => `${m.label} (template ${m.type})`).join(', '));
+  }
+  return lines;
 }
 
 /** The `<type>/<lang>/<part>.pug` files of a directory, as rows. */

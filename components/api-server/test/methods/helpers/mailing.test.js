@@ -315,9 +315,13 @@ describe('[MAIL] Mailing helper methods', () => {
 
     it('[MLIP2] surfaces a clean error when the template is not found', (done) => {
       mailing.sendmail(emailSettings, 'does-not-exist', recipient, substitutions, lang, (err) => {
-        assert.ok(err, 'expected an error for missing template');
-        assert.match(err.message || String(err), /no template found for does-not-exist\/en/);
-        done();
+        try {
+          assert.ok(err, 'expected an error for missing template');
+          assert.match(err.message || String(err), /no template found for does-not-exist\/en/);
+          assert.strictEqual(mailing.isTemplateMissing(err), true, 'told apart from a transport failure');
+          assert.strictEqual(mailing.isRecipientRejected(err), false);
+          done();
+        } catch (e) { done(e); }
       });
     });
   });

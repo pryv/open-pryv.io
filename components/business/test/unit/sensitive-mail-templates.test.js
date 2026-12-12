@@ -11,7 +11,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { sensitiveMailTypes, templateLinkHosts, mailTemplateRules, linkHostEntryProblem, templateLinkHostsProblems } = require('../../src/emails/sensitiveTemplates.ts');
+const { sensitiveMailTypes, templateLinkHosts, mailTemplateRules, linkHostEntryProblem, templateLinkHostsProblems, enabledMailTemplates } = require('../../src/emails/sensitiveTemplates.ts');
 
 const { SCHEMA, configPath } = require('../../src/platformConfig/index.ts');
 
@@ -90,6 +90,23 @@ describe('[MTRU] what the configuration says about mail templates', () => {
     assert.ok(keys.length >= 16, String(keys.length));
     const { shippedTypes } = mailTemplateRules(configOf(Object.fromEntries(keys.map(([key]) => ['services:email:' + key, 'x-' + key.toLowerCase()]))));
     for (const [key, name] of keys) assert.strictEqual(shippedTypes['x-' + key.toLowerCase()], name, key);
+  });
+
+  it('[MTRI] the mails switched on, each under the template name it is sent with, and the registration code while the gate is on', () => {
+    const all = enabledMailTemplates(configOf({}));
+    assert.strictEqual(all.length, 16, JSON.stringify(all));
+    assert.ok(all.some((m) => m.label === 'auto-deletion reminder mail' && m.type === 'account-deletion-reminder'));
+    assert.ok(!all.some((m) => m.type === 'email-challenge'), 'the registration gate is off');
+    const some = enabledMailTemplates(configOf({
+      'services:email:sendAccountDeletionReminder': false,
+      'services:email:accountSuspendedTemplate': 'my-suspended',
+      'services:email:emailChallengeTemplate': 'my-code',
+      'account:emailVerification:requireAtRegistration': true
+    }));
+    assert.ok(!some.some((m) => m.type === 'account-deletion-reminder'), 'switched off');
+    assert.ok(some.some((m) => m.label === 'auto-deletion suspension mail' && m.type === 'my-suspended'));
+    assert.ok(some.some((m) => m.type === 'my-code' && /registration code/.test(m.label)));
+    assert.deepStrictEqual(enabledMailTemplates(configOf({ 'services:email:enabled': false })), []);
   });
 
   it('[MTRE] every platform store key the rules read is owner-only with a second factor, and no other key changes them', () => {

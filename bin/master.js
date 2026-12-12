@@ -426,7 +426,8 @@ if (cluster.isPrimary) {
       try {
         const platformDB = require('../storages/index.ts').platformDB;
         const { seedIfEmpty } = require('../components/mail/src/TemplateSeeder.ts');
-        const rules = require('../components/business/src/emails/sensitiveTemplates.ts').mailTemplateRules(config);
+        const { mailTemplateRules, enabledMailTemplates } = require('../components/business/src/emails/sensitiveTemplates.ts');
+        const rules = mailTemplateRules(config);
         // Empty `templatesRootDir` means "the template set bundled with the mail component".
         const bundledTemplatesDir = path.resolve(__dirname, '../components/mail/templates');
         const templatesRootDir = config.get('services:email:templatesRootDir') || bundledTemplatesDir;
@@ -435,23 +436,16 @@ if (cluster.isPrimary) {
         // Stored templates that are not allowed are replaced by the shipped
         // ones when mail is sent; say so at boot rather than at the first send.
         const { describe } = require('../components/mail/src/templateValidator.ts');
-        const { effectiveTemplates } = require('../components/mail/src/templateSet.ts');
-        const { status } = await effectiveTemplates(await platformDB.getAllMailTemplates(), rules);
+        const { effectiveTemplates, coverageWarnings } = require('../components/mail/src/templateSet.ts');
+        const { templates, status, fallback } = await effectiveTemplates(await platformDB.getAllMailTemplates(), rules, { fillMissing: true });
         for (const { row, ok, problems, replacedBy } of status) {
           if (ok) continue;
           const instead = replacedBy != null ? `the shipped ${replacedBy} (subject and body) is sent in its place` : 'no shipped template replaces it';
           warn(`mail template ${describe(row)} is not used, ${instead}: ${problems.join('; ')} (fix it with bin/mail.js templates set; list them with bin/mail.js templates validate)`);
         }
-        // The registration gate mails a code on every sign-up. If an operator
-        // deleted that template through the CLI, every registration would fail
-        // at delivery time with nothing pointing at the cause.
-        if (config.get('account:emailVerification:requireAtRegistration') === true) {
-          const type = config.get('services:email:emailChallengeTemplate') || 'email-challenge';
-          const lang = config.get('services:email:defaultLang') || 'en';
-          if ((await platformDB.getMailTemplate(type, lang, 'html')) == null) {
-            warn(`registration email gate is on but mail template ${type}/${lang}/html is missing from PlatformDB; every registration will fail until it is added (bin/mail.js templates set)`);
-          }
-        }
+        // The types sent from the shipped set (none stored), and the mails
+        // switched on with no template at all (every send of them fails).
+        for (const line of coverageWarnings(templates, fallback, enabledMailTemplates(config), rules.defaultLang)) warn(line);
       } catch (e) {
         log(`Mail template seed skipped: ${e.message}`);
       }

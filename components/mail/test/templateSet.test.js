@@ -11,7 +11,7 @@ const assert = require('node:assert');
 
 require('test-helpers/src/api-server-tests-config.ts');
 
-const { effectiveTemplates, readShipped } = require('../src/templateSet.ts');
+const { effectiveTemplates, readShipped, coverageWarnings, mailsWithoutTemplate } = require('../src/templateSet.ts');
 
 const BAD = '| <img src="//other.example/?t=#{RESET_TOKEN}">';
 const row = (type, lang, part, pug) => ({ type, lang, part, pug });
@@ -88,6 +88,59 @@ describe('[MTST] the templates mails are rendered from', () => {
       ['de', false, 'reset-password/en'], ['de', false, 'reset-password/en'],
       ['fr', false, 'reset-password/fr'], ['fr', false, 'reset-password/fr']
     ]);
+  });
+
+  it('[MTS9] a type the store has no template for is sent from the shipped one of the default language; stored rows still win', async () => {
+    const rows = [...pair('welcome-email', 'en', '| Mine', 'p Mine'), ...pair('account-deletion-reminder', 'fr', '| Le mien', 'p Le mien')];
+    const without = await effectiveTemplates(rows);
+    assert.strictEqual(textOf(without.templates, 'account-suspended', 'en', 'html'), undefined, 'not filled unless asked');
+    assert.deepStrictEqual(without.fallback, []);
+    const { templates, status, fallback } = await effectiveTemplates(rows, {}, { fillMissing: true });
+    assert.strictEqual(textOf(templates, 'welcome-email', 'en', 'subject'), '| Mine', 'a stored template wins');
+    assert.strictEqual(textOf(templates, 'account-deletion-reminder', 'fr', 'html'), 'p Le mien');
+    for (const type of ['account-deletion-reminder', 'account-suspended', 'oauth-review-decision']) {
+      assert.strictEqual(textOf(templates, type, 'en', 'html'), await readShipped(type, 'en', 'html'), type);
+      assert.strictEqual(textOf(templates, type, 'en', 'subject'), await readShipped(type, 'en', 'subject'), type);
+      assert.ok(fallback.some((f) => f.type === type && f.lang === 'en' && f.from === type + '/en'), type);
+    }
+    assert.strictEqual(textOf(templates, 'account-suspended', 'fr', 'html'), undefined, 'the default language only');
+    assert.ok(!fallback.some((f) => f.type === 'welcome-email'));
+    assert.ok(status.every((s) => s.inUse && s.replacedBy == null));
+  });
+
+  it('[MTS10] the fill follows the renamed types, the default language, and replaces a half stored pair', async () => {
+    const renamed = await effectiveTemplates([], { shippedTypes: { 'my-reminder': 'account-deletion-reminder' } }, { fillMissing: true });
+    assert.strictEqual(textOf(renamed.templates, 'my-reminder', 'en', 'html'), await readShipped('account-deletion-reminder', 'en', 'html'));
+    assert.strictEqual(textOf(renamed.templates, 'account-deletion-reminder', 'en', 'html'), undefined, 'not under the name this core does not send');
+    assert.ok(renamed.fallback.some((f) => f.type === 'my-reminder' && f.from === 'account-deletion-reminder/en'));
+    const fr = await effectiveTemplates([], { defaultLang: 'fr' }, { fillMissing: true });
+    assert.strictEqual(textOf(fr.templates, 'account-suspended', 'fr', 'html'), await readShipped('account-suspended', 'fr', 'html'));
+    const de = await effectiveTemplates([], { defaultLang: 'de' }, { fillMissing: true });
+    assert.strictEqual(textOf(de.templates, 'account-suspended', 'de', 'html'), await readShipped('account-suspended', 'en', 'html'), 'not shipped in de: the English one');
+    assert.ok(de.fallback.some((f) => f.type === 'account-suspended' && f.lang === 'de' && f.from === 'account-suspended/en'));
+    const half = await effectiveTemplates([row('account-suspended', 'en', 'subject', '| Only a subject')], {}, { fillMissing: true });
+    assert.strictEqual(textOf(half.templates, 'account-suspended', 'en', 'subject'), await readShipped('account-suspended', 'en', 'subject'));
+    assert.deepStrictEqual(half.status.map((s) => [s.inUse, s.replacedBy]), [[false, 'account-suspended/en']]);
+  });
+
+  it('[MTS11] a refused row keeps its replacement, the fill does not list it again', async () => {
+    const { templates, status, fallback } = await effectiveTemplates(pair('reset-password', 'en', '| S', BAD), {}, { fillMissing: true });
+    assert.strictEqual(textOf(templates, 'reset-password', 'en', 'html'), await readShipped('reset-password', 'en', 'html'));
+    assert.deepStrictEqual(status.map((s) => s.replacedBy), ['reset-password/en', 'reset-password/en']);
+    assert.ok(!fallback.some((f) => f.type === 'reset-password'));
+  });
+
+  it('[MTS12] the boot lines: the types sent from the shipped set, and the mails switched on with no template at all', async () => {
+    const { templates, fallback } = await effectiveTemplates(pair('welcome-email', 'en', '| Mine', 'p Mine'), {}, { fillMissing: true });
+    const needed = [{ label: 'welcome mail', type: 'welcome-email' }, { label: 'auto-deletion reminder mail', type: 'account-deletion-reminder' }, { label: 'custom mail', type: 'nowhere-shipped' }];
+    const lines = coverageWarnings(templates, fallback, needed, 'en');
+    assert.strictEqual(lines.length, 2, lines.join('\n'));
+    assert.match(lines[0], /not in the platform store, sent from the templates shipped with this release: .*account-deletion-reminder\/en \(shipped account-deletion-reminder\/en\)/);
+    assert.ok(!/welcome-email/.test(lines[0]), lines[0]);
+    assert.match(lines[1], /without a template in the default language en .*: custom mail \(template nowhere-shipped\)$/);
+    assert.deepStrictEqual(mailsWithoutTemplate(templates, needed, 'en').map((m) => m.type), ['nowhere-shipped']);
+    const stored = await effectiveTemplates(pair('nowhere-shipped', 'en', '| S', 'p H'), {}, { fillMissing: false });
+    assert.deepStrictEqual(coverageWarnings(stored.templates, stored.fallback, needed.slice(2), 'en'), [], 'nothing to say');
   });
 
   it('[MTS6] rows with a bad segment are left out, whatever their type', async () => {
