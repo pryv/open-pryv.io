@@ -160,7 +160,7 @@ export default function platformConfigConformance (getDB) {
       assert.equal(config.get('service:name'), 'Stored');
       assert.equal(config.get('service:home'), 'https://local.example', 'the local value stays for a refused row');
       assert.deepEqual(JSON.parse(await db.getPlatformKv('core-config-rev/core-a')).rev, 2);
-      assert.deepEqual(pc.loadedState(), { rev: 2, keys: state.keys });
+      assert.deepEqual(pc.loadedState(), { rev: 2, keys: state.keys, coreKeys: [] });
       await pc.unsetEntry(db, 'service.name', BY);
       await pc.unsetEntry(db, 'auth.passwordComplexityMinLength', BY);
       await pc.loadScope(config, db, 'core-a');
@@ -262,7 +262,7 @@ export default function platformConfigConformance (getDB) {
         assert.deepEqual((await pc.localOverrides(pinned, db)).map((o) => o.key), ['service.home'], 'a pinned row hides nothing');
         const ignoring = fakeConfig({ ...local, platform: { configStore: { ignore: true } } });
         const state = await pc.loadScope(ignoring, db, 'core-b');
-        assert.deepEqual(state, { rev: 3, keys: [] });
+        assert.deepEqual(state, { rev: 3, keys: [], coreKeys: [] });
         assert.deepEqual(ignoring.storeTree(), {});
         assert.equal(ignoring.get('service:name'), 'Local');
         assert.deepEqual(await pc.localOverrides(ignoring, db), []);
