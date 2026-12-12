@@ -228,9 +228,9 @@ async function materialiseTemplates (tmpDir: string, getAllMailTemplates: () => 
     return false;
   });
   // Only allowed templates reach the compiler; their segments are plain
-  // names, so the paths below stay inside tmpDir. A type the store has no
-  // template for in the default language is sent from the shipped set (the
-  // master's boot names them once).
+  // names, so the paths below stay inside tmpDir. A type missing from the
+  // store, or stored without the default language, is sent from the shipped
+  // set (templateSet.ts; the master's boot names them once).
   const { templates, status, fallback } = await effectiveTemplates(wellFormed, rules, { fillMissing: true }) as { templates: TemplateRow[]; status: RowStatus[]; fallback: ShippedFallback[] };
   for (const { row, ok, problems, replacedBy } of status) {
     if (!ok) logger.warn(`mail template ${describe(row)} is not used${replacedBy != null ? `, the shipped ${replacedBy} is sent in its place` : ''}: ${problems.join('; ')}`);

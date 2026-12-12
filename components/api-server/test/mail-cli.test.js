@@ -219,10 +219,11 @@ describe('[MAILCLI] bin/mail.js CLI', () => {
     const res = runCli(['templates', 'validate']);
     assert.strictEqual(res.status, 0, 'a fallback changes no exit code: ' + res.stdout + res.stderr);
     for (const type of ['account-deletion-reminder', 'account-suspended', 'oauth-review-decision']) {
-      assert.match(res.stdout, new RegExp('^SHIPPED-FALLBACK ' + type + '/en: not in the platform store, the shipped ' + type + '/en is sent', 'm'));
+      for (const lang of ['en', 'fr']) {
+        assert.match(res.stdout, new RegExp('^SHIPPED-FALLBACK ' + type + '/' + lang + ': not in the platform store, the shipped ' + type + '/' + lang + ' is sent', 'm'));
+      }
     }
-    assert.ok(!/SHIPPED-FALLBACK welcome-email/.test(res.stdout), res.stdout);
-    assert.ok(!/SHIPPED-FALLBACK [^\n]*\/fr/.test(res.stdout), 'the default language only');
+    assert.ok(!/SHIPPED-FALLBACK welcome-email/.test(res.stdout), 'stored in English only: ' + res.stdout);
   });
 
   it('[MCLI7] templates seed without --from seeds the bundled set', async () => {

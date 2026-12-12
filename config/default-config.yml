@@ -746,10 +746,11 @@ services:
     # account-transfer-named, -claim, -started, -cancelled, -lapsed,
     # -completed, oauth-review-decision; en + fr).
     # A deployment seeded before a template was added to that set does not get
-    # it stored: a mail PlatformDB has no template for in defaultLang is sent
-    # from the bundled one of that language (English when none is bundled in
-    # it); the core lists those at start and `bin/mail.js templates validate`
-    # as SHIPPED-FALLBACK. Store your own with `bin/mail.js templates set`; stop
+    # it stored: a type PlatformDB has no row for is sent from the bundled
+    # templates in every bundled language; a type stored without defaultLang
+    # gets the bundled one of that language there (English when none is
+    # bundled in it). The core lists those at start and `bin/mail.js
+    # templates validate` as SHIPPED-FALLBACK. Store your own with `bin/mail.js templates set`; stop
     # a mail with its send<Kind> switch, not by deleting its template. After
     # the first boot, edits go through `bin/mail.js templates set` or the admin
     # API; a later change of this key does not re-seed. A file that is not

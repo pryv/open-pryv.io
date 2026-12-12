@@ -81,6 +81,13 @@ async function typesSent (rules: TemplateRules): Promise<string[]> {
   return [...types].sort();
 }
 
+/** The languages the release ships a type in (its configured name mapped back). */
+async function shippedLanguages (type: string, rules: TemplateRules): Promise<string[]> {
+  const shipped = shippedType(type, rules);
+  if (!isSegment(shipped)) return [];
+  try { return (await listDirs(join(SHIPPED_TEMPLATES_DIR, shipped))).filter(isSegment).sort(); } catch { return []; }
+}
+
 /**
  * The templates mails are rendered from, given the stored rows. A refused row
  * is never used, and never loses the mail: every part of its (type, lang) is
@@ -91,13 +98,16 @@ async function typesSent (rules: TemplateRules): Promise<string[]> {
  * both), any other refused part itself alone. Nothing stored is changed.
  *
  * With `fillMissing` (the send path, and what reports on it), a type this
- * core sends (see `typesSent`) that has no subject and html in the default
- * language, refused rows aside (no row at all: a type added by a later
- * release, or one deleted), gets the shipped template of the default
- * language there (the English one when the release ships none in that
- * language), listed in `fallback`. Stored rows still win; a stored row of that
- * language left without its other part is not used. The seeder leaves it off:
- * it stores what its directory holds, nothing more.
+ * core sends (see `typesSent`) with no stored row at all (a type added by a
+ * later release, or one deleted) gets the shipped template of every language
+ * the release ships it in, as a seed would have given. A type with stored
+ * rows but no subject and html in the default language, refused rows aside,
+ * gets the shipped template of the default language there only (its other
+ * languages fall back to that one). In both cases the default language gets
+ * the English template when the release ships none in it. Each is listed in
+ * `fallback`. Stored rows still win; a stored row of the default language
+ * left without its other part is not used. The seeder leaves it off: it
+ * stores what its directory holds, nothing more.
  */
 export async function effectiveTemplates (rows: TemplateRow[], rules: TemplateRules = {}, options: { fillMissing?: boolean } = {}): Promise<{ templates: TemplateRow[]; status: RowStatus[]; fallback: ShippedFallback[] }> {
   const defaultLang = rules.defaultLang ?? 'en';
@@ -141,6 +151,17 @@ export async function effectiveTemplates (rows: TemplateRow[], rules: TemplateRu
   const fallback: ShippedFallback[] = [];
   if (options.fillMissing === true && isSegment(defaultLang)) {
     for (const type of await typesSent(rules)) {
+      // Nothing stored for the type at all: every language the release ships,
+      // as a seed would have given.
+      if (!rows.some((r) => r.type === type)) {
+        for (const lang of await shippedLanguages(type, rules)) {
+          if (lang === defaultLang) continue; // filled below
+          const shipped = await shippedParts(type, lang, rules);
+          if (shipped == null) continue;
+          for (const { part, pug } of shipped) templates.push({ type, lang, part, pug });
+          fallback.push({ type, lang, from: shippedType(type, rules) + '/' + lang });
+        }
+      }
       const inDefault = (t: TemplateRow) => t.type === type && t.lang === defaultLang;
       if (['subject', 'html'].every((part) => templates.some((t) => inDefault(t) && t.part === part))) continue;
       let lang = defaultLang;
@@ -180,8 +201,13 @@ export function mailsWithoutTemplate<T extends { type: string }> (templates: Tem
 export function coverageWarnings (templates: TemplateRow[], fallback: ShippedFallback[], needed: Array<{ label: string; type: string }>, defaultLang: string): string[] {
   const lines: string[] = [];
   if (fallback.length > 0) {
+    const byType = new Map<string, string[]>();
+    for (const f of fallback) {
+      const shown = f.from === f.type + '/' + f.lang ? f.lang : `${f.lang} from shipped ${f.from}`;
+      byType.set(f.type, [...(byType.get(f.type) ?? []), shown]);
+    }
     lines.push('mail templates not in the platform store, sent from the templates shipped with this release: ' +
-      fallback.map((f) => `${f.type}/${f.lang} (shipped ${f.from})`).join(', ') + '. To send your own text, store it with ' +
+      [...byType].map(([type, langs]) => `${type} (${langs.join(', ')})`).join(', ') + '. To send your own text, store it with ' +
       'bin/mail.js templates set (or templates seed --from <dir>); to stop a mail, switch it off (services.email.send<Kind>: false)');
   }
   const missing = mailsWithoutTemplate(templates, needed, defaultLang);

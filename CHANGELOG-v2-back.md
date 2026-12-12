@@ -6,9 +6,10 @@
 
 - `mail/src/templateSet.ts`: `effectiveTemplates(rows, rules, { fillMissing })` returns `fallback`
   too. With `fillMissing`, every type the core sends (the shipped types under their own names, and the
-  configured names of `rules.shippedTypes`) without a stored subject and html in the default language
-  gets the shipped template of that language (else the English one), validated by the same rules as a
-  stored one. Used by the renderer (`emailTemplatesDelivery.ts`), the master's start report and
+  configured names of `rules.shippedTypes`) with no stored row at all gets the shipped template of every
+  shipped language; one with stored rows but no subject and html in the default language gets the
+  shipped template of that language only. A default language not shipped gets the English one. Each is
+  validated by the same rules as a stored one. Used by the renderer (`emailTemplatesDelivery.ts`), the master's start report and
   `bin/mail.js templates validate`; the seeder does not fill. New `mailsWithoutTemplate` and
   `coverageWarnings` (the start lines).
 - `business/src/emails/sensitiveTemplates.ts`: `enabledMailTemplates(config)`, the mail classes switched
@@ -20,7 +21,7 @@
   `business/src/autoDeletion/sweep.ts`: `SendOutcome` (and `TransferSendOutcome`) gain `no-template`;
   it does not set the pass's mail-down state, is counted in `PassResult.mailNoTemplate` with one summary
   warning per pass, and records no notice.
-- Tests: `[MTS9]` to `[MTS12]`, `[MTRI]`, `[ADSW31]`, `[ACRM7]`, `[MCL14]`; `[MLFL13]` now checks the
+- Tests: `[MTS9]` to `[MTS12]`, `[MFCD8]`, `[MTRI]`, `[ADSW31]`, `[ACRM7]`, `[MCL14]`; `[MLFL13]` now checks the
   shipped welcome template is sent for a configured name with no stored template, `[MLIP2]` the mark.
 
 ### Test: `[ALRC2]` waits for the batch envelope's audit record

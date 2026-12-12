@@ -559,12 +559,15 @@ you boot.
 Templates for every mail type ship with the server (English and French, in
 `components/mail/templates/`) and are seeded into PlatformDB the first time a
 core boots with an empty template set. A mail type added by a later release is
-not seeded on an existing deployment: until you store your own, a mail the
-platform store has no template for (in the default language, `defaultLang`) is
-sent from the template shipped with the release in that language (in English
-when the release ships none in it). The same holds for a type whose template was
-deleted: to stop a mail, switch it off with its `services.email.send<Kind>`
-setting. The core lists these types once at start (a warning), and
+not seeded on an existing deployment: until you store your own, a mail type the
+platform store holds no template for at all is sent from the templates shipped
+with the release, in every language they come in, as a seed would have given. A
+type stored in some languages only keeps them; when the default language
+(`defaultLang`) is not among them, the shipped template of that language fills
+it, and the other missing languages fall back to it. A default language the
+release does not ship gets the English text. The same holds for a type whose
+templates were deleted: to stop a mail, switch it off with its
+`services.email.send<Kind>` setting. The core lists these types once at start (a warning), and
 `node bin/mail.js templates validate` lists them (`SHIPPED-FALLBACK`). A stored
 template always wins over the shipped one. To send your own text, store it with
 `bin/mail.js templates set`, or point `services.email.templatesRootDir` at your
@@ -652,8 +655,8 @@ decision about a developer's application, or about a publisher account that
 entered the developer space, is mailed to the account (switch
 `services.email.sendOauthReviewDecision`, on by default; template name
 `services.email.oauthReviewDecisionTemplate`). A deployment whose templates
-were seeded before it was added sends the shipped template in the default
-language; to send your own text, or the French one, add it with
+were seeded before it was added sends the shipped templates; to send your own
+text, add it with
 `bin/mail.js templates set` (from `components/mail/templates/oauth-review-decision/`,
 `en` and `fr`). With `mandrill`, create a template of that name in your
 Mandrill account; its merge variables are listed in `config/default-config.yml`
