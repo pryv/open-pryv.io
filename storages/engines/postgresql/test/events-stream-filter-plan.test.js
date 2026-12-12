@@ -202,4 +202,13 @@ describe('[PGSF] PostgreSQL events read: stream filter checked per event or join
     assert.ok(ids.length > 0 && ids.length < 20, 'fewer matches than the page: ' + ids.length);
     assert.strictEqual(await linkLookup(main), 'join');
   });
+
+  it('[PGSF11] an OR-ed stream query that keeps every event (`*`) makes the whole filter keep every event', async function () {
+    for (const streams of [[[{ any: ['*'] }], [{ any: ['small'] }]], [[{ any: ['small'] }], [{ any: ['*'] }]]]) {
+      const { ids, main } = await read(streams, { sortAscending: false, skip: 0, limit: 20 });
+      assert.deepStrictEqual(ids, expected(null, 0, 20, { accept: () => true }));
+      assert.doesNotMatch(main.sql, /event_streams/);
+      assert.strictEqual(main.params.length, (main.sql.match(/\$\d+/g) ?? []).length, 'no parameter left over');
+    }
+  });
 });

@@ -1050,6 +1050,7 @@ function convertStreamsQuery (t: EventTables, streamQueriesArray: StreamFilterIt
   if (!streamQueriesArray || streamQueriesArray.length === 0) return null;
 
   const orParts: string[] = [];
+  const paramsBefore = params.length;
 
   for (const streamQuery of streamQueriesArray) {
     if (streamQuery == null) continue;
@@ -1079,9 +1080,13 @@ function convertStreamsQuery (t: EventTables, streamQueriesArray: StreamFilterIt
       }
     }
 
-    if (andParts.length > 0) {
-      orParts.push('(' + andParts.join(' AND ') + ')');
+    if (andParts.length === 0) {
+      // A block with no condition (`*`, or nothing) keeps every event, and so
+      // does the whole OR: drop the filter and the parameters already pushed.
+      params.length = paramsBefore;
+      return null;
     }
+    orParts.push('(' + andParts.join(' AND ') + ')');
   }
 
   if (orParts.length === 0) return null;

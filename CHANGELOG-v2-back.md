@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### PostgreSQL: an OR-ed stream query that keeps every event keeps every event
+
+- `storages/engines/postgresql/src/dataStore/localUserEventsPG.ts` `convertStreamsQuery`: a stream query block with
+  no condition (`any: ['*']`, or nothing) was dropped from the OR, so `[[{ any: ['*'] }], [{ any: ['a'] }]]` matched
+  only `a`. Such a block now makes the whole filter keep every event (and the parameters already pushed are taken
+  back), as the SQLite engine does. Not reachable through `events.get`, which turns `*` into stream ids before the
+  store; a store-level guard. Test `[PGSF11]`.
+
 ### PostgreSQL: paged events reads with a stream filter measure before they plan
 
 - `storages/engines/postgresql/src/dataStore/localUserEventsPG.ts`: `get` and `getStreamed` call
