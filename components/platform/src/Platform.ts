@@ -198,6 +198,8 @@ class Platform {
   #userCoreMisses: Map<string, { coreId: string | null; expiresAt: number }> = new Map();
   #userCoreReads: Map<string, Promise<string | null>> = new Map();
   #userCoreGeneration = 0;
+  /** The hosting this process last wrote in this core's core-info row ('' none; null: never written). */
+  #publishedHosting: string | null = null;
 
   constructor () {
     this.#initialized = false;
@@ -1094,6 +1096,7 @@ class Platform {
     info.available = availableFile && closed == null;
     if (closed != null) info.closed = closed;
     await this.#db.setCoreInfo(this.coreId, info);
+    this.#publishedHosting = info.hosting ?? '';
     // Refresh the in-memory coreId→URL cache so this core's own entry is
     // visible immediately. Changes made by OTHER cores are picked up by the
     // periodic refresh (`startCoreUrlRefresh`, multi-core).
@@ -1106,6 +1109,42 @@ class Platform {
       ' — these values MUST be identical across cores in a multi-core deployment. ' +
       'Compare hashes across core logs to detect drift.');
     await this.#warnPlatformConfigOverrides();
+  }
+
+  /**
+   * Follows `core.hosting` when a row of this core in the platform store
+   * changes it: after each load of the configuration scope in this process,
+   * reads this core's core-info row as stored and writes it again
+   * (`registerSelf`, which reads the row right before its write) when its
+   * hosting differs from the one this process now reads, so the other cores
+   * (registration, the hostings guard, the cores list) see the new hosting.
+   * Compared with the stored row, not with what this process wrote last:
+   * another process of the core (a worker starting) may have written the row
+   * since. Called by the process that registers the core for good (the
+   * master); one check at a time, a change seen meanwhile is handled at the
+   * next load (the periodic check reloads in full every few checks).
+   * Answers the removal of the listener.
+   */
+  followHostingRow (): () => void {
+    const { onScopeLoaded } = require('business/src/platformConfig/index.ts');
+    let running: Promise<void> | null = null;
+    return onScopeLoaded(() => {
+      if (this.#config == null || this.#db == null || this.#publishedHosting == null || running != null) return;
+      const db = this.#db;
+      const hosting = (this.#config.get('core:hosting') as string) || '';
+      running = (async () => {
+        const info = await db.getCoreInfo(this.coreId);
+        // No row: the core was removed from the platform meanwhile, not this listener's to undo.
+        if (info == null) return;
+        const stored = info.hosting || '';
+        if (stored === hosting) return;
+        await this.registerSelf();
+        logger.info(`[core-hosting] this core's hosting is now ${JSON.stringify(hosting || 'default')} (its core-info row held ${JSON.stringify(stored || 'default')}): the row is written again`);
+      })()
+        .catch((err: Error) => logger.warn('[core-hosting] the core-info row was not checked or written again (the next load retries): ' + err.message))
+        .finally(() => { running = null; });
+      return running;
+    });
   }
 
   /**

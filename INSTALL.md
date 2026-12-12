@@ -2029,7 +2029,7 @@ The platform store holds what the accounts' own stores rebuild, and what nothing
    - `node bin/reconcile-user-cores.js --fields`, then `--fields --apply`: the unique rows (unique account fields, primary and extra emails that are not pending, aliases) and the indexed rows of every account. It claims, never writes over another holder: resolve the conflicts it lists by hand (exit 2 while any remains). It deletes nothing; rows an account owns but no longer holds are listed. When it lists most accounts as unreadable, it writes nothing: check the storage path and `--config` first.
    - `node bin/reconcile-user-cores.js --ext-ids --dry-run`, then without `--dry-run`: the external ids. It needs the namespace rows (with their salts) from a copy of the store; without them the ids are reported under "namespace missing".
    - `node bin/backfill-access-index.js --resync`: the breach-scope index of the accesses.
-   - `node bin/platform-config.js import <file>` with an export taken before (`node bin/platform-config.js export`), or `seed` to copy this core's configuration where no row exists.
+   - `node bin/platform-config.js import <file>` with an export taken before (`node bin/platform-config.js export`), or `seed` to copy this core's configuration where no row exists. The configuration rows of the platform store (the platform's and each core's) are not part of the platform backup of `bin/backup.js`: keep an export with your backups. An export holds the rows of every core (`cores`); `import --with-core-rows` writes the rows of the core it runs on, so import it on each core.
 5. **Check**: `node bin/integrity-check.js --platform`, and once the API runs again `GET /system/check-platform-integrity` (it compares the whole platform store with this core's accounts, so it is meaningful on a single core only); a second `--fields` report finds nothing to heal.
 
 Only a copy of the platform store restores, otherwise they are lost:
@@ -2037,7 +2037,7 @@ Only a copy of the platform store restores, otherwise they are lost:
 - **Third-party sign-in bindings** (`sso-*`, the link from a provider's subject to its account): a sign-in through the provider no longer finds the account, and no tool writes a binding back.
 - **Administrator roles**: grant them again (`node bin/admin.js roles grant <userId | username> --role <role> --scope <scope>`).
 - **OAuth clients** and their revocations, developer apps and publisher decisions, revoked DPoP keys: register the clients again (`bin/oauth-client.js`); tokens and codes in flight are lost too, so apps sign in again.
-- **Platform-wide settings** set through the API or the CLI and never exported.
+- **Platform-wide and per-core settings** set through the API or the CLI and never exported (`bin/platform-config.js export`).
 - **The erasure ledger**: without it a later restore of an older backup no longer knows which of its accounts were erased since.
 - **External-id namespace salts**: the ids of a namespace whose salt is lost cannot be matched again.
 - **Operator DNS records** (`bin/dns-records.js`, the bare domain's `@` included: without it every core serves its own files for the bare domain) and the consumed state of invitation tokens.

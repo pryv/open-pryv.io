@@ -72,8 +72,11 @@ type Leaf = { segments: string[], value: unknown, rule: Rule | null, kind: Redac
 
 const SCOPE_LABELS: Record<string, string> = {
   memory: 'derived',
-  // Values held in the platform store (business/src/platformConfig).
+  // Values held in the platform store (business/src/platformConfig): this
+  // core's own rows, the platform rows, and a cached copy of them.
+  'core-store': 'core-db',
   'platform-store': 'platform-db',
+  'store-cache': 'store-cache',
   'override-file': 'override-file',
   'bootstrap-file': 'bootstrap-file',
   test: 'test',

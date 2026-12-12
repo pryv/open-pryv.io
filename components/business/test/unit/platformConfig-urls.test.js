@@ -235,7 +235,7 @@ describe('[PCB] sign-in pages, allow-lists and portal addresses in the platform 
     const shipped = { 'access:logoHosts': 'default-file', 'portal:spaces': 'defaults', 'service:assets:definitions': 'service-defaults' };
     const config = {
       ...fakeConfig({ access: { logoHosts: [] }, oauth: { logoHosts: [] }, portal: { spaces: ['admin'] }, service: { assets: { definitions: 'https://assets.example.com/' } } }),
-      getScopeAndValue: (path, skipScope) => ({ scope: skipScope !== 'platform-store' ? 'platform-store' : shipped[path] ?? 'override-file' })
+      getScopeAndValue: (path, skipScope) => ({ scope: !(Array.isArray(skipScope) && skipScope.includes('platform-store')) ? 'platform-store' : shipped[path] ?? 'override-file' })
     };
     const out = await pc.seed(config, db, BY, ['access.logoHosts', 'oauth.logoHosts', 'portal.spaces', 'service.assets.definitions']);
     assert.deepEqual(out.written, ['oauth.logoHosts'], 'a list the files set to empty is a value');

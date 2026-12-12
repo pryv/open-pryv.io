@@ -27,9 +27,18 @@
  * (which the API refuses), recorded the same way with the cores and grants
  * it left out.
  */
+/**
+ * `admin.cli.coreConfig.set` / `.unset` / `.prune`: a write of
+ * `bin/platform-config.js core ...` on the rows of a core (this core's own
+ * rows; `prune` the rows of a core that left the platform), recorded the
+ * same way with the core, the key and the values before and after.
+ */
 export const CLI_ACTS: readonly string[] = Object.freeze([
   'admin.cli.platformConfig.ledgerRetentionShortened',
-  'admin.cli.platformConfig.orphansAllowed'
+  'admin.cli.platformConfig.orphansAllowed',
+  'admin.cli.coreConfig.set',
+  'admin.cli.coreConfig.unset',
+  'admin.cli.coreConfig.prune'
 ]);
 export const all: readonly string[] = Object.freeze([
   'system.platformConfig.list',
@@ -46,6 +55,14 @@ export const all: readonly string[] = Object.freeze([
   'system.coreWorkers.restart',
   // a core opened or closed to new accounts (its core-info row)
   'system.cores.setAvailability',
+  // the rows of one core (per-core keys), through that core
+  'system.coreConfig.list',
+  'system.coreConfig.get',
+  'system.coreConfig.history',
+  'system.coreConfig.set',
+  'system.coreConfig.validate',
+  'system.coreConfig.delete',
+  'system.coreConfig.seed',
   ...CLI_ACTS
 ]);
 export const notAudited: readonly string[] = Object.freeze([
@@ -53,12 +70,19 @@ export const notAudited: readonly string[] = Object.freeze([
   'system.platformConfig.get',
   'system.platformConfig.history',
   'system.platformConfig.validate',
-  'system.coreWorkers.get'
+  'system.coreWorkers.get',
+  'system.coreConfig.list',
+  'system.coreConfig.get',
+  'system.coreConfig.history',
+  'system.coreConfig.validate'
 ]);
 export const withoutUser: readonly string[] = Object.freeze([
   'system.platformConfig.set',
   'system.platformConfig.delete',
   'system.platformConfig.seed',
+  'system.coreConfig.set',
+  'system.coreConfig.delete',
+  'system.coreConfig.seed',
   'system.coreWorkers.restart',
   'system.cores.setAvailability',
   ...CLI_ACTS

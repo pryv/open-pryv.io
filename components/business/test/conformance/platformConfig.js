@@ -43,13 +43,17 @@ export default function platformConfigConformance (getDB) {
   /** A configuration with a local layer and the platform-store scope above it. */
   function fakeConfig (local = {}) {
     let store = {};
+    let coreStore = {};
     const at = (tree, path) => path.split(':').reduce((n, s) => (n == null ? undefined : n[s]), tree);
     return {
       replaceScopeConfig (scope, obj) {
-        assert.equal(scope, 'platform-store');
-        store = obj;
+        assert.ok(['core-store', 'platform-store', 'store-cache'].includes(scope), scope);
+        if (scope === 'platform-store') store = obj;
+        if (scope === 'core-store') coreStore = obj;
       },
       get (path) {
+        const c = at(coreStore, path);
+        if (c !== undefined) return c;
         const v = at(store, path);
         return v !== undefined ? v : at(local, path);
       },

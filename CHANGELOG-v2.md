@@ -34,6 +34,91 @@
   transport. Now only that mail is not sent (a warning names the template and language, and the pass ends
   with a summary line); it is not recorded as sent, so the deletion it announces still waits for it.
 
+### Platform configuration: values of one core in the platform store
+
+- New: the platform store holds values of one core besides the platform-wide ones, as rows of that
+  core. A core reads its own row of a key over the platform row, which it reads over its files and
+  environment; `platform.configStore.localOnly` pins and `platform.configStore.ignore` cover both. Each
+  row is checked on its own at each load (schema, the core's own minimum, the key's checks on that
+  core's configuration with the platform rows applied): a row of a core it does not apply leaves the
+  platform row, else the files, in force. Nothing is written at upgrade.
+- Routes, served by the core concerned only (another `:coreId` answers 409
+  `core-config-wrong-core` with `data.coreId` the id of the core that answered):
+  - `GET /system/admin/core-config/:coreId` (`config:read`, method `system.coreConfig.list`): `coreId`,
+    `rev`, `entries` (each per-core key and each platform key that accepts a row of a core: `key`,
+    `family` (`core` / `platform`), `effective`, `source` (`core-db` / `platform-db` / `local`),
+    `appliesAt`, `sensitive`, `stepUp`, `capability`, `ownerOnly`, `platformScope`, `locked`,
+    `pinnedLocal`, the core's row `value` / `updatedAt` / `updatedBy`, `notApplied`, `clampedBy`,
+    `localOverride`, `platformRow`), `restartPending` / `hostRestartPending` (booleans, this core),
+    `configStore`.
+  - `GET .../history` (`system.coreConfig.history`): the last 100 changes of the core's rows, newest
+    first, each change `revertible` or `notRevertible`.
+  - `GET .../:key` (`system.coreConfig.get`), `PUT .../:key` body `{ value, ifRev?, validateOnly? }`
+    (`coreConfig:write`; `system.coreConfig.set`, or `system.coreConfig.validate` for the dry run, not
+    recorded), `DELETE .../:key?ifRev=` (`system.coreConfig.delete`), `POST .../seed` body `{ keys }`
+    (`system.coreConfig.seed`, always a recent second factor: copies the core's local values where it
+    has no row).
+  - Refusals as for the platform rows: 404 unknown key, 400 schema or `platform-config-cross-check`,
+    403 `platform-config-pinned`, 403 `{ stepUp: true }`, 409 `platform-config-rev-moved`; and 409
+    `core-hosting-unknown` (`data.hostings`: the hostings of the hierarchy) for `core.hosting`; 409
+    `platform-config-lengthen-only` (`data.local`: the core's own value) for a retention a row may
+    only lengthen (below). A dry run makes every check, the permission ones included.
+- New administrator permissions `coreConfig:write` (owner, operator) and `coreConfig:security` (owner
+  only), neither platform-only: a grant scoped to the core, its hosting, zone or region, or a local
+  grant, gives them on that core; a core withholds them with `admin.localPolicy.requireLocalScope`.
+  A key marked `ownerOnly` needs `coreConfig:security`. New capability `coreConfig` (lockdown:
+  `admin.lockdown.capabilities.coreConfig: readonly` refuses the writes; `platformConfig.readonly`
+  accepts the per-core keys). The `gitops` lockdown profile sets `coreConfig: readonly`. A core of an
+  earlier release refuses a lockdown naming `coreConfig`: apply such a lockdown once every core runs
+  this release.
+- `core.hosting` (which `hosting:`, `zone:` and `region:` grants cover the core) needs
+  `config:security` from a grant at scope platform and a recent second factor whatever the caller
+  holds (an owner scoped to the core is refused, 403 `data.permission: 'config:security'`), and names
+  a hosting of the hierarchy (with no hierarchy only its removal is accepted). Applied at once: the
+  grants follow, and the core's master writes its core-info row again with the new hosting.
+- The per-core keys of this release (`appliesAt` in brackets; S: a recent second factor, O: owner
+  only): `core.hosting` [live, S]; `caching.isActive`, `caching.accessMaxAgeSeconds` (1 to 300)
+  [restart]; `limits.batch.maxTotalItems`, `limits.requests.maxInflightPerUser`,
+  `.maxInflightPerAccess`, `limits.json.maxDepth` (8 at least), `.maxObjectKeys` (100 at least: they
+  bound the administration calls too), `limits.streams.maxDepth`,
+  `.maxPerAccount`, `limits.audit.maxConcurrentReadsPerAccess`, `.maxReadWaitMs`,
+  `limits.routing.unknownNamesPerClientPerMinute` [live; a row cannot turn a limit off];
+  `socketIO.maxConnectionsPerAccess`, `.maxConnectionsPerUser`, `.maxInflightCallsPerConnection`,
+  `.maxScopesPerConnection` [live], `socketIO.maxMessageBytes` [restart];
+  `access.maxLiveRequestsPerIp`, `access.unopenedRequestTtl` [live], `access.openedOnlyByAuthPage`
+  (`true` only) and `access.requesterDisplay` (`off` only) [live, S: a row closes them on the core,
+  opening them again stays a file line]; `accesses.maxAliasesPerAccount` [live],
+  `accesses.deletionRecords.retentionDays` [host-restart, O, S; a row keeps the records at least as
+  long as the core's own value, 0 (forever, the shipped value) being the longest: with the shipped 0
+  a row may only hold 0; to keep them shorter, change the core's files]; `dns.defaultTTL`
+  [host-restart], `dns.responseRateLimit.perSecond`, `.missesPerSecond` (1 at least: a row cannot
+  turn the rate limit off), `.slip` [host-restart, S];
+  `cluster.apiWorkers`, `cluster.hfsWorkers`, `cluster.previewsWorker` [host-restart, S: the API
+  workers dispatch previews as the master decided at its start],
+  `cluster.userCoreCache.positiveTtlMs`, `.negativeTtlMs` [live]; `http.trustedProxies` [restart, O,
+  S; an entry the boot refuses, or a list trusting every client, is refused; the previews worker
+  takes it at a restart of the service], `http.responseIdleTimeoutMs` [restart];
+  `storages.platform.integrityCheckIntervalMs` (0, or a minute to a day) [host-restart];
+  `auth.passwordCheckConcurrency` (1 at least), `auth.passwordCheckQueue`
+  [restart, S]; `eventFiles.previewsMaxInputPixels`, `eventFiles.previewsRenderConcurrency`
+  [host-restart: the previews worker is not replaced by a restart of the workers];
+  `oauth.audienceBoundSessions` (`true` only: turning the binding off stays a file line) [live, O, S].
+  `services.email.from.name` and `services.email.from.address` also accept a row of a core.
+- `GET /system/admin/platform-config`: a key that accepts a row of a core has `perCore: true`, and
+  `coreOverride: { value }` when the row of the core answering hides the platform row;
+  `restartPending` / `hostRestartPending` count the changes of each core's own rows too.
+- `bin/platform-config.js core list | get <key> | set <key> <value> | unset <key> | history` (the rows
+  of the core whose shell runs it, recorded in its platform trail as `admin.cli.coreConfig.set` /
+  `.unset`), `core prune <coreId>` (the rows of a core that left the platform, `admin.cli.coreConfig.prune`);
+  `export` adds `cores: { <coreId>: { key: value } }`, `import --with-core-rows` writes the rows of the
+  core it runs on, after the checks of `core set` (refused without `--force`). The configuration
+  rows of the platform store are not in the platform backup of `bin/backup.js`: keep an export with
+  the backups (INSTALL.md).
+- The files report (`GET /system/admin/config/effective` `files`, `bin/platform-config.js
+  files-report`): a line of a per-core key is `movable` (a row of this core), `removable` when equal to
+  the row of this core it applies, `floor` when that row is not applied.
+- Tests `[BCFL6]`, `[PCC1]` to `[PCC7]`, `[PCK1]` to `[PCK18]`, `[PCR1]` to `[PCR11]`, `[ADRO22]`.
+
 ### Scoped notifications: the storage figures (`:_system:storageUsed`)
 
 - The account's storage figures `:_system:dbDocuments` and `:_system:attachedFiles` (the children of

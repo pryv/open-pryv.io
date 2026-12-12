@@ -12,6 +12,7 @@ import type { SystemRouteEntry } from './common.ts';
  * this core's workers that applies a key read at boot, and the availability
  * of a core to new accounts (`cores:write`: the lockdown of `cores` refuses
  * them; the methods ask a recent second factor).
+ * And the rows of one core (`../system-admin-core-config.ts`).
  * None is break-glass. `history` is listed before `:key` (first match wins).
  */
 export const PLATFORM_CONFIG_ROUTES: readonly SystemRouteEntry[] = Object.freeze([
@@ -23,5 +24,12 @@ export const PLATFORM_CONFIG_ROUTES: readonly SystemRouteEntry[] = Object.freeze
   { method: 'PUT', path: '/system/admin/cores/:coreId/availability', methodId: 'system.cores.setAvailability', rule: { auth: 'admin', permission: 'cores:write' } },
   { method: 'POST', path: '/system/admin/platform-config/seed', methodId: 'system.platformConfig.seed', rule: { auth: 'admin', permission: 'config:write' } },
   { method: 'PUT', path: '/system/admin/platform-config/:key', methodId: 'system.platformConfig.set', rule: { auth: 'admin', permission: 'config:write' } },
-  { method: 'DELETE', path: '/system/admin/platform-config/:key', methodId: 'system.platformConfig.delete', rule: { auth: 'admin', permission: 'config:write' } }
+  { method: 'DELETE', path: '/system/admin/platform-config/:key', methodId: 'system.platformConfig.delete', rule: { auth: 'admin', permission: 'config:write' } },
+  // The rows of one core (`../system-admin-core-config.ts`): written with `coreConfig:write` (not platform-only).
+  { method: 'GET', path: '/system/admin/core-config/:coreId', methodId: 'system.coreConfig.list', rule: { auth: 'admin', permission: 'config:read' } },
+  { method: 'GET', path: '/system/admin/core-config/:coreId/history', methodId: 'system.coreConfig.history', rule: { auth: 'admin', permission: 'config:read' } },
+  { method: 'GET', path: '/system/admin/core-config/:coreId/:key', methodId: 'system.coreConfig.get', rule: { auth: 'admin', permission: 'config:read' } },
+  { method: 'POST', path: '/system/admin/core-config/:coreId/seed', methodId: 'system.coreConfig.seed', rule: { auth: 'admin', permission: 'coreConfig:write' } },
+  { method: 'PUT', path: '/system/admin/core-config/:coreId/:key', methodId: 'system.coreConfig.set', rule: { auth: 'admin', permission: 'coreConfig:write' } },
+  { method: 'DELETE', path: '/system/admin/core-config/:coreId/:key', methodId: 'system.coreConfig.delete', rule: { auth: 'admin', permission: 'coreConfig:write' } }
 ] as SystemRouteEntry[]);
