@@ -172,16 +172,34 @@ describe('[PGSF] PostgreSQL events read: stream filter checked per event or join
   it('[PGSF9] a probe that fails leaves the read as it was', async function () {
     const failing = Object.create(userEvents);
     let probes = 0;
+    const mains = [];
     failing.init({
       query: (sql, params) => {
-        if (!sql.startsWith('SELECT e.* ')) { probes++; return Promise.reject(new Error('canceling statement due to statement timeout')); }
+        if (!sql.startsWith('SELECT e.* ')) { probes++; return Promise.reject(Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })); }
+        mains.push(sql);
         return db.query(sql, params);
       },
-      queryIterable: (sql, params, batch) => db.queryIterable(sql, params, batch),
+      queryIterable: (sql, params, batch) => { mains.push(sql); return db.queryIterable(sql, params, batch); },
       withTransaction: (fn) => db.withTransaction(fn)
     }, FILES, {}, () => {}, {});
-    const got = await failing.get(userId, { state: 'default', types: ['note/txt'], streams: [[{ any: ['big'] }]] }, { sortAscending: false, skip: 0, limit: 20 });
-    assert.ok(probes > 0);
+    const query = { state: 'default', types: ['note/txt'], streams: [[{ any: ['big'] }]] };
+    const options = { sortAscending: false, skip: 0, limit: 20 };
+    const got = await failing.get(userId, query, options);
+    const streamed = [];
+    for await (const e of await failing.getStreamed(userId, query, options)) streamed.push(e.id);
+    assert.strictEqual(probes, 2, 'one failed probe per read');
     assert.deepStrictEqual(got.map((e) => e.id), expected('big', 0, 20));
+    assert.deepStrictEqual(streamed, expected('big', 0, 20));
+    assert.strictEqual(mains.length, 2);
+    for (const sql of mains) assert.doesNotMatch(sql, /OFFSET 0\)/, 'the read keeps the join');
+  });
+
+  it('[PGSF10] a `fromTime` window holding fewer matches than the page, in a full slice: joined', async function () {
+    // Descending, no `toTime`: the slice is the 1 000 latest rows; about 8 of them are in `big`
+    // and after `fromTime`. Past the window the walk would find none, so the join is kept.
+    const { ids, main } = await read([[{ any: ['big'] }]], { sortAscending: false, skip: 0, limit: 20 }, { fromTime: 1e9 + 4190 });
+    assert.deepStrictEqual(ids, expected('big', 0, 20, { accept: (i) => i >= 4190 && streamOf(i) === 'big' }));
+    assert.ok(ids.length > 0 && ids.length < 20, 'fewer matches than the page: ' + ids.length);
+    assert.strictEqual(await linkLookup(main), 'join');
   });
 });

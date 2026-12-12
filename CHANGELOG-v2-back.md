@@ -14,8 +14,11 @@
   walk reads fewer rows): checked per event. No match in a full slice: join kept. Otherwise the walk
   is expected to read `(skip + limit) * 1000 / matches` rows; checked per event when that is at most
   `F`, or at most `10 F` and a second count (stopped there) shows at least that many links; join kept
-  otherwise. Per event is `EXISTS (... OFFSET 0)`, which PostgreSQL keeps as a subplan instead of a
-  join. A probe that fails (a statement time limit, say) leaves the query unchanged. `NOT` lists,
+  otherwise. A read with `fromTime` (a bound on `end_time`, which cannot stop a walk on the time
+  index) whose full slice holds fewer matches than `skip + limit` keeps the join. Per event is
+  `EXISTS (... OFFSET 0)`, which PostgreSQL keeps as a subplan instead of a join. A probe that fails
+  (a statement time limit, say) leaves the query unchanged and is logged at warn level (logger
+  `events-pg`) with its statement text and error code, never its parameters. `NOT` lists,
   OR-ed stream queries and reads without a limit are unchanged; the managed store shares the code.
 - Worst case of the walk: the slice measures the density of matches at the head of the read's order
   only; a list whose matching events all sit there (a page past the last match of a recent burst)
@@ -34,11 +37,12 @@
   stay on the join: a `content` condition matching 72 events of the account with 10 small streams
   (37 000 links) 250 ms before and after, a type rare in the account but common on the core 18 ms
   before and after (the slice reads 1000 rows, under 3 ms of probes).
-- Tests: `storages/engines/postgresql/test/events-stream-filter-plan.test.js` `[PGSF1-9]` assert the
+- Tests: `storages/engines/postgresql/test/events-stream-filter-plan.test.js` `[PGSF1-10]` assert the
   plan shape (`EXPLAIN (FORMAT JSON)`: `event_streams` under a subplan, or in a join), not a timing,
   and that `get`, the cursor and the same statement in the join form return the expected events:
   slice not full (a time window), `skip` with ascending order, two `any` lists (one per event, one
-  joined), `any` with `not`, and a failing probe.
+  joined), `any` with `not`, a failing probe (`get` and `getStreamed` keep the join), and a `fromTime`
+  window with fewer matches than the page (joined).
 
 ### Test: `[ALRC2]` waits for the batch envelope's audit record
 

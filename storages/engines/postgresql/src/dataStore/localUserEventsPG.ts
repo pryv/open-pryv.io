@@ -29,6 +29,7 @@ const ds = require('@pryv/datastore');
 const errors = ds.errors;
 const { DatabasePG } = require('../DatabasePG.ts');
 const { checkedColumn } = require('../columnNames.ts');
+const { _internals } = require('../_internals.ts');
 const timestamp = require('unix-timestamp');
 const { deletionSettingsOf, keepsHistory } = require('../../../../shared/DeletionModesFields.ts');
 const { localStoreEventQueries } = require('../../../../shared/localStoreEventQueries.ts');
@@ -750,13 +751,16 @@ const NO_PER_EVENT: ReadonlySet<string[]> = new Set();
  *    index, bounded by `toTime` only, so it reads at most 1000 rows), and among
  *    them the events matching every condition of the read. A slice that is not
  *    full means the walk reads fewer than 1000 rows: checked per event. No
- *    match in a full slice: the join is kept. Otherwise the walk is expected to
- *    read `(skip + limit) * 1000 / matches` rows;
+ *    match in a full slice: the join is kept; so it is when the read has a
+ *    `fromTime` (a bound on `end_time`, which cannot stop the walk) and the
+ *    slice holds fewer matches than `skip + limit`. Otherwise the walk is
+ *    expected to read `(skip + limit) * 1000 / matches` rows;
  * 3. the walk is chosen when it is expected to read fewer rows than the list
  *    has links (a second count, stopped at that number and never above ten
  *    times the first bound); otherwise the join is kept.
  * Neither shape changes the result, only the plan. The probes are advisory:
- * one that fails (a statement time limit, say) leaves the read as it was.
+ * one that fails (a statement time limit, say) leaves the read as it was, and
+ * is logged at warn level with its statement text only.
  *
  * Worst case of the walk: the slice measures the density of matches at the
  * head of the read's order only. A list whose matching events all sit there
@@ -769,6 +773,7 @@ const PER_EVENT_MIN_LINKS = 1000;
 const PER_EVENT_SLICE = 1000;
 const PER_EVENT_MAX_LISTS = 2;
 const PER_EVENT_MAX_COUNT_FACTOR = 10;
+const probesLogger = _internals.lazyLogger('events-pg');
 
 async function streamFiltersCheckedPerEvent (t: EventTables, db: DbLike, userId: string, localQuery: LocalQueryItem[], localOptions: LocalOptions): Promise<ReadonlySet<string[]>> {
   if (localOptions.limit == null) return NO_PER_EVENT;
@@ -777,16 +782,27 @@ async function streamFiltersCheckedPerEvent (t: EventTables, db: DbLike, userId:
   if (groups.length !== 1) return NO_PER_EVENT; // several stream queries: OR-ed, never turned into joins
   const anyLists = groups[0].map((item) => item.any).filter((any): any is string[] => any != null && any.length > 0 && !any.includes('*'));
   if (anyLists.length === 0) return NO_PER_EVENT;
+  const probe = { sql: '' };
+  const probeDb: DbLike = Object.assign(Object.create(db), {
+    query: (sql: string, params: unknown[]) => { probe.sql = sql; return db.query(sql, params); }
+  });
   try {
-    return await measureStreamFilters(t, db, userId, localQuery, localOptions, streamsItem!, anyLists.slice(0, PER_EVENT_MAX_LISTS));
-  } catch {
-    return NO_PER_EVENT; // advisory: the read goes on as it was
+    return await measureStreamFilters(t, probeDb, userId, localQuery, localOptions, streamsItem!, anyLists.slice(0, PER_EVENT_MAX_LISTS));
+  } catch (err) {
+    // Advisory: the read goes on as it was. Logged with the statement text and
+    // the error code only (the message and the parameters may hold values).
+    probesLogger.warn(`stream filter probe failed (${(err as { code?: string })?.code ?? (err as Error)?.name ?? 'error'}), the read keeps the join: ${probe.sql}`);
+    return NO_PER_EVENT;
   }
 }
 
 async function measureStreamFilters (t: EventTables, db: DbLike, userId: string, localQuery: LocalQueryItem[], localOptions: LocalOptions,
   streamsItem: LocalQueryItem, anyLists: string[][]): Promise<ReadonlySet<string[]>> {
   const wanted = (localOptions.skip ?? 0) + (localOptions.limit ?? 0);
+  // A lower time bound (`fromTime`) is a condition on `end_time`, which the time
+  // index cannot stop a walk at: past the window the density is zero.
+  const hasFromTime = localQuery.some((item) => (item.type === 'greaterOrEqual' || item.type === 'greaterOrEqualOrNull') &&
+    (item.content as { field?: string })?.field === 'endTime');
   const fewLinks = Math.max(2 * wanted, PER_EVENT_MIN_LINKS);
   const otherConditions = localQuery.filter((item) => item !== streamsItem);
   // The slice: the account's first rows in the read's order, on the time index
@@ -813,6 +829,9 @@ async function measureStreamFilters (t: EventTables, db: DbLike, userId: string,
     const hits = Number(res.rows[0]?.hits ?? 0);
     if (sliced < PER_EVENT_SLICE) { perEvent.add(any); continue; } // the walk reads fewer rows than the slice
     if (hits === 0) continue;
+    // A `fromTime` window with fewer matches in the slice than the page: the
+    // walk may never fill the page and read the whole account. Keep the join.
+    if (hasFromTime && hits < wanted) continue;
     const walkReads = Math.ceil(wanted * PER_EVENT_SLICE / (hits + 0.5));
     if (walkReads <= fewLinks) { perEvent.add(any); continue; }
     if (walkReads > PER_EVENT_MAX_COUNT_FACTOR * fewLinks) continue;
