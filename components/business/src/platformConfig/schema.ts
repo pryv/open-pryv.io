@@ -1416,8 +1416,9 @@ export const CORE_SCHEMA: SchemaMap = Object.freeze({
   'http.trustedProxies': CORE({ type: 'array', maxItems: 50, items: { type: 'string', minLength: 1, maxLength: 100 } }, 'restart',
     { stepUp: true, ownerOnly: true, valueCheck: trustedProxiesProblem }),
   'http.responseIdleTimeoutMs': CORE(INT(1000, 3600000), 'restart'),
-  // The master's integrity monitor; 0 turns it off, else a minute at least (integrityMonitor.ts).
-  'storages.platform.integrityCheckIntervalMs': CORE({ type: 'integer', minimum: 0, maximum: 86400000, not: { minimum: 1, maximum: 59999 } }, 'host-restart'),
+  // The master's integrity monitor (integrityMonitor.ts): a minute to a day. A row cannot turn the check off
+  // (0 stays a file line).
+  'storages.platform.integrityCheckIntervalMs': CORE(INT(60000, 86400000), 'host-restart'),
   // api-server/src/storeConfigBoot.ts, at the start of each API worker. A row cannot turn the limit off (0 stays a file line).
   'auth.passwordCheckConcurrency': CORE(INT(1, 64), 'restart', STEP_UP),
   'auth.passwordCheckQueue': CORE(INT(0, 10000), 'restart', STEP_UP),
