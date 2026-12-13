@@ -30,6 +30,10 @@ http:
   # their recorded address. Behind a proxy on another host or a Docker bridge
   # (e.g. Dokku), list it: ['172.17.0.1'], ['loopback', '10.0.0.0/8'].
   # [] = never read the header.
+  # Can also be set per core in the platform store (per-core row, owner only,
+  # recent second factor; an entry trusting every client is refused): it
+  # replaces this value on that core at the next restart of its workers (the
+  # previews worker: at a restart of the service).
   trustedProxies: ['loopback']
   # A connection with no traffic either way for this many milliseconds is
   # closed: a client that stops reading a response would otherwise hold its
@@ -37,6 +41,8 @@ http:
   # The timer runs on traffic, so a call silent for longer (server still
   # working, no response byte yet) is cut too: keep it above your slowest call
   # and above the worker ingress's 60 s upstream timer. 0 = no timeout.
+  # Can also be set per core in the platform store (per-core row, 1000 to
+  # 3600000; applies when the workers restart).
   responseIdleTimeoutMs: 120000
 
 # === PER-CORE / BOOTSTRAP: storage engines ===
@@ -61,6 +67,9 @@ storages:
     # PER-CORE. The master re-runs the boot-time platform DB integrity check
     # (this core's copy, read-only) at this interval and logs an ERROR when it
     # fails, INFO once when it passes again. 0 disables. Default: 1 hour.
+    # Can also be set per core in the platform store (per-core row, 60000 to
+    # 86400000: turning the check off stays a line of the files; applies when
+    # the service restarts on the host).
     integrityCheckIntervalMs: 3600000
   series:
     engine: postgresql      # seriesStorage. Default since 2026-05-12; raw deploys typically don't ship influxd. Set `engine: influxdb` here in override-config.yml to opt back in (requires a running influxd on http.ip:storages.engines.influxdb.port).
@@ -237,6 +246,9 @@ eventFiles:
   # preview answers 413 (a small file can declare a huge canvas).
   previewsMaxInputPixels: 100000000
   # Previews rendered at once by the previews worker; the others wait.
+  # previewsMaxInputPixels and previewsRenderConcurrency can also be set per
+  # core in the platform store (per-core rows: 1000000 to 1000000000, 1 to 16):
+  # the previews worker takes them when the service restarts on the host.
   previewsRenderConcurrency: 2
 
 # === BOOTSTRAP → PLATFORM-WIDE ===
@@ -325,6 +337,9 @@ auth:
   # starving the rest of the worker. Raise the concurrency only with spare CPU
   # cores per worker, and keep it below UV_THREADPOOL_SIZE (16 in the Docker
   # image, 4 otherwise). passwordCheckConcurrency: 0 disables the limit.
+  # Both can also be set per core in the platform store (per-core rows, recent
+  # second factor; the concurrency at least 1 there: turning the limit off
+  # stays a line of the files); applied when the workers restart.
   passwordCheckConcurrency: 2
   passwordCheckQueue: 50
   # How many times an account may change its username (account.changeUsername,
@@ -779,6 +794,9 @@ services:
       auth:
         user: ''
         pass: ''
+    # The sender: a platform store value (owner only) replaces it on every
+    # core; a per-core row (owner, also one scoped to that core) replaces it on
+    # one core, over the platform value. Applied when the workers restart.
     from:
       name: ''
       address: ''
@@ -1085,6 +1103,8 @@ custom:
   dataStores: []
 
 # === PER-CORE: local cache toggle ===
+# Both keys can also be set per core in the platform store (per-core rows;
+# accessMaxAgeSeconds 1 to 300 there), applied when the workers restart.
 caching:
   isActive: true
   # Max age (seconds) of cached accesses, streams and username lookups. Bounds
@@ -1136,6 +1156,10 @@ uploads:
   maxFiles: 10
 
 # === PER-CORE: request bounds ===
+# batch, requests, json, streams, audit and routing can also be set per core
+# in the platform store (per-core rows, applied at once; at least 1 there, json
+# maxDepth at least 8 and maxObjectKeys at least 100: turning a limit off stays
+# a line of the files). account, fields, accesses and events stay in the files.
 limits:
   batch:
     # Most result items all the calls of one batch call (POST /<username>/,
@@ -1228,6 +1252,9 @@ limits:
     unknownNamesPerClientPerMinute: 60
 
 # === PER-CORE: socket.io ===
+# Each key can also be set per core in the platform store (per-core rows, at
+# least 1 there): the ceilings at once, maxMessageBytes (1024 to 100000000)
+# when the workers restart.
 socketIO:
   # Largest socket.io message (and polling payload) accepted, in bytes; past
   # it the connection is closed.
@@ -1247,6 +1274,11 @@ socketIO:
 # PLATFORM-WIDE (an access request may land on any core): defaultAuthUrl,
 # trustedAuthUrls, returnOrigins, logoHosts. A value written to the platform
 # store (owner only) replaces this one on every core at once. The rest is PER-CORE.
+# maxLiveRequestsPerIp, unopenedRequestTtl, openedOnlyByAuthPage and
+# requesterDisplay can also be set per core in the platform store (per-core
+# rows, applied at once; openedOnlyByAuthPage true only and requesterDisplay
+# 'off' only there, with a recent second factor: going back stays a line of the
+# files).
 # Other keys (defaultAuthUrl, trustedAuthUrls, returnOrigins,
 # terminalRetentionMs, handoffTtl, maxLiveRequests, maxRequestBytes) keep
 # their defaults when absent; see the bin/init.js appendix.
@@ -1314,6 +1346,11 @@ access:
 # deletion (once a day). Past it, an audit page or an event's author shows a
 # removed access by id only, and a breach can no longer be scoped from that
 # access id. 0 = kept until the account is deleted.
+# Both keys can also be set per core in the platform store (per-core rows).
+# A row of retentionDays (owner only, recent second factor, read when the
+# service restarts on the host) only keeps the records at least as long as
+# this value (0, forever, the longest: with 0 here a row may only hold 0); to
+# keep them shorter, change this line. maxAliasesPerAccount applies at once.
 accesses:
   deletionRecords:
     retentionDays: 0
@@ -1368,6 +1405,13 @@ core:
                          # leader, but never counts toward quorum. Recommended
                          # for the extra cores of a 2-core deployment; promote
                          # to voter only at >=3 cores (see SINGLE-TO-MULTIPLE.md)
+# core.hosting can also be set in the platform store as a per-core row of this
+# core: it decides which hosting:, zone: and region: administrator grants cover
+# the core, so the row needs config:security from a grant at scope platform
+# (an owner of the whole platform, not one scoped to the core) and a recent
+# second factor, and must name a hosting of the hostings hierarchy. Applied at
+# once: the grants follow and the core's entry in the platform store is
+# written again with it.
 
 # === MIXED ===
 # `dns.domain` is BOOTSTRAP → PLATFORM-WIDE (seeded from YAML, PlatformDB authoritative after first boot — targeted for v2).
@@ -1404,6 +1448,10 @@ dns:
   # lookups still running included. Past it such queries are refused the same
   # way until the next second; known names and TCP are still answered. Bounds a
   # forged flood of random names spread over many networks. 0 = no limit.
+  # defaultTTL and responseRateLimit can also be set per core in the platform
+  # store (per-core rows, read when the service restarts on the host; the rate
+  # limits with a recent second factor, perSecond and missesPerSecond at least
+  # 1 there: turning the limit off stays a line of the files).
   responseRateLimit:
     perSecond: 20
     slip: 2
@@ -1591,6 +1639,10 @@ hostings: null           # null = auto-generate; or { regions: { ... } }
 # `ca` and `tokens` paths are only used by the bootstrap CLI (and the matching
 # ack endpoint on the issuing core) — see bin/bootstrap.js. Single-core and
 # DNSless multi-core deployments can ignore them.
+# apiWorkers (1 to 64), hfsWorkers (0 to 16) and previewsWorker can also be
+# set per core in the platform store (per-core rows, recent second factor),
+# read when the service restarts on the host (a restart of the workers keeps
+# their number); so can userCoreCache below (applied at once).
 cluster:
   apiWorkers: 2
   hfsWorkers: 1
@@ -1692,8 +1744,12 @@ platform:
   # `node bin/platform-config.js files-report` says which lines of this core's files the
   # store makes removable.
   configPollSeconds: 15
-  # PER-CORE: how this core uses the platform-wide configuration held in the platform store
-  # (read from this core's files only, never from the store).
+  # The platform store also holds rows of ONE core (per-core rows: `bin/platform-config.js core
+  # set`, `/system/admin/core-config/<coreId>` on that core): for the keys whose comment here
+  # says so, this core reads its own row over the platform row, which it reads over these
+  # files. A rollback to an earlier release ignores the per-core rows (they stay in the store).
+  # PER-CORE: how this core uses the configuration held in the platform store (both kinds of
+  # rows; read from this core's files only, never from the store).
   # - `ignore`: true: this core loads no value from the store and keeps its files' values
   #   (one warning at boot). The escape hatch for a harmful store value: the platform
   #   configuration routes of this core still work, so the value can be removed through it.
@@ -2061,7 +2117,9 @@ oauth:
   # server's exchange. Set false, per core, only while a resource server does
   # not exchange yet: such tokens then work directly at the API. true or false
   # (the strings "true" / "false" too); absent reads as true; any other value
-  # stops the boot.
+  # stops the boot. A per-core row of the platform store (owner only, recent
+  # second factor) may set true for one core, applied at once; false stays a
+  # line of the files.
   audienceBoundSessions: true
   # Per-user issuer: true makes an account's own host (https://<name>.<dns.domain>,
   # the account served by this core) its OAuth issuer: the discovery documents
