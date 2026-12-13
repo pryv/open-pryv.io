@@ -353,7 +353,7 @@ node bin/platform-config.js seed
 - Keys read at boot: `restartPending` (in the list) names the cores whose workers started before the last change of
   a key read by the workers at boot (`appliesAt: restart`, e.g. `service.eventTypes`); `hostRestartPending` the
   cores whose master process started before the last change of a key it reads itself (`appliesAt: host-restart`,
-  none yet): restart the service on that host (systemd, Docker, Dokku). The master process loads the store's
+  per-core keys only, below): restart the service on that host (systemd, Docker, Dokku). The master process loads the store's
   values too, right after it reaches the store (what it reads before, how to reach the store and the core's
   identity, stays in the files).
 - Restart a core's workers without stopping it: `POST /system/admin/core/restart-workers` on that core (permission
@@ -455,6 +455,21 @@ node bin/platform-config.js seed
   `cluster.peerKey`, `accountErasure.ledger.hmacKey`, the rqlite password): 8 hex characters of an HMAC keyed by
   the secret itself, equal on two cores holding the same secret, no value leaves the core.
   `GET /system/admin/cores` lists them per core (`secretFingerprints`), with the core's `release`.
+- Per-core rows: the platform store also holds values of ONE core, for the per-core keys (`core.hosting`, the access
+  cache, the call, JSON, stream, audit-read and routing limits, the socket.io budgets, some access request settings,
+  `accesses.*`, the DNS server's TTL and rate limits, the number of workers, `http.trustedProxies`,
+  `http.responseIdleTimeoutMs`, the password-check slots, the previews limits, `oauth.audienceBoundSessions`) and
+  `services.email.from.*`; the comments of `config/default-config.yml` say which keys and their bounds. A core reads
+  its own row over the platform row, which it reads over its files; `platform.configStore` (`ignore`, `localOnly`)
+  covers both. Written through that core only (`/system/admin/core-config/<coreId>/<key>` on that core; another core
+  answers 409 `core-config-wrong-core`), or from its shell: `node bin/platform-config.js core list | get <key> | set
+  <key> <value> | unset <key> | history`, and `core prune <coreId>` for a core that left the platform. Permissions
+  `coreConfig:write` (owner, operator) and `coreConfig:security` (owner, for the keys marked `ownerOnly`), given by a
+  grant scoped to the core too; `core.hosting` needs `config:security` from a grant at scope platform and a recent
+  second factor, and must name a hosting of the hierarchy (409 `core-hosting-unknown`). A row cannot turn a limit off
+  (0 stays a file line), and a row of `accesses.deletionRecords.retentionDays` only keeps the records at least as long
+  as the core's own value (409 `platform-config-lengthen-only`). Nothing is written at upgrade. A rollback to an
+  earlier release ignores the per-core rows: they stay in the store, unread, and the core runs on its files.
 - Observability settings (enabled, endpoint, reporting interval, application name, log level) can also be changed
   from the administration portal (platform scope, recent second factor); the OTLP headers only from
   `bin/observability.js set-header`. A new endpoint is used by every core at its next restart with the headers that
@@ -481,9 +496,13 @@ admin:
 - `readonly` and `hidden` refuse the capability's writes (403 `admin-lockdown-capability`), for administrators and
   the admin key alike; `hidden` also takes the module out of the portal. Reads keep working. Setup, administrator
   roles and claim codes are never locked.
-- `platformConfig.readonly` keys cannot be written to the platform store through the API (403 `admin-lockdown-key`).
-  A key the core's release does not know stops it at boot: a list written for a newer release stops an older core
-  (on a rollback, remove the newer keys).
+- `platformConfig.readonly` keys cannot be written to the platform store through the API (403 `admin-lockdown-key`),
+  as a platform row nor as this core's per-core row. A key the core's release does not know stops it at boot: a list
+  written for a newer release stops an older core (on a rollback, remove the newer keys).
+- The capability `coreConfig` (the per-core rows of this core; the `gitops` profile sets it `readonly`) is known from
+  this release only: a core of an earlier release refuses to start with a lockdown naming it. Add it (or copy the
+  `gitops` profile of this release) only once every core runs this release, and remove it before a rollback.
+  `hidden` refuses the writes as `readonly` does; the reads are gated by `config:read`, so they still answer.
 - `permissions.refused` refuses the acts only that permission allows, the rest of its capability staying editable
   (403 `admin-lockdown-permission`). This release knows two. `cores:availability`: a core opened or closed to new
   accounts (`PUT /system/admin/cores/:coreId/availability`), the restart of a core's workers staying allowed; the
