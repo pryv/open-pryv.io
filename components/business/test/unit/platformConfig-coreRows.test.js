@@ -330,7 +330,7 @@ describe('[PCK] the keys a row of a core may hold in this release', function () 
     assert.notEqual(errs('http.trustedProxies', ['::/1']), null, 'trusts every client');
     assert.notEqual(errs('http.trustedProxies', ['not-an-address']), null);
     assert.notEqual(errs('http.trustedProxies', ['::ffff:10.0.0.0/8']), null, 'matches no client');
-    assert.equal(errs('storages.platform.integrityCheckIntervalMs', 0), null, '0: off');
+    assert.notEqual(errs('storages.platform.integrityCheckIntervalMs', 0), null, 'turning the check off stays a file line');
     assert.equal(errs('storages.platform.integrityCheckIntervalMs', 60000), null);
     assert.notEqual(errs('storages.platform.integrityCheckIntervalMs', 30000), null, 'a minute at least');
     assert.notEqual(errs('oauth.audienceBoundSessions', false), null, 'turning it off stays a file line');

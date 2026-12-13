@@ -123,7 +123,8 @@
   `cluster.userCoreCache.positiveTtlMs`, `.negativeTtlMs` [live]; `http.trustedProxies` [restart, O,
   S; an entry the boot refuses, or a list trusting every client, is refused; the previews worker
   takes it at a restart of the service], `http.responseIdleTimeoutMs` [restart];
-  `storages.platform.integrityCheckIntervalMs` (0, or a minute to a day) [host-restart];
+  `storages.platform.integrityCheckIntervalMs` (a minute to a day: a row cannot turn the check off,
+  0 stays a file line) [host-restart];
   `auth.passwordCheckConcurrency` (1 at least), `auth.passwordCheckQueue`
   [restart, S]; `eventFiles.previewsMaxInputPixels`, `eventFiles.previewsRenderConcurrency`
   [host-restart: the previews worker is not replaced by a restart of the workers];

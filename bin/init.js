@@ -867,6 +867,11 @@ function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite'
 # Optional sections — wizard did NOT prompt for these. Uncomment + edit
 # the blocks you want to enable. See config/default-config.yml in the
 # image for the complete field surface + defaults.
+# Many keys can also be held in the platform store, for every core or as
+# a row of one core (per-core rows: http.trustedProxies, caching, some
+# limits and access request settings, the cluster workers...): the
+# comments of default-config.yml say which; such a row replaces the line
+# here.
 # Each block starts at its top-level key. When that key is already in
 # this file (written above, or in another block you uncommented), merge
 # the block into the existing one, key by key at every level: a key
