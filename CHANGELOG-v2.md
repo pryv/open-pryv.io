@@ -1,6 +1,37 @@
 # Changelog - API Changes
 
-## Unreleased
+## 2.0.0-rc.107 - 2026-12-13
+
+### Operator notices for this release
+
+Each point is detailed in its section below (or in CHANGELOG-v2-back).
+
+- **Delegation, an operator step:** once every core runs this release, run `node bin/admin.js delegation
+  audit-delegates` on each core (a report: it changes nothing), read it, then run it again with `--apply`: it
+  retires the relationships whose delegate account is gone and tells the running core. The retry of the teardown
+  deliveries needs `cmc.retryLoop.enabled` (on by default). Known limit: after a core is restored from a backup
+  older than its relationships (or loses its token protection key), the other cores retire the relationships whose
+  delegate lives there; run the report only (no `--apply`) on the other cores first.
+- **Mail templates missing from the platform store** (`services.email.method: in-process`): a mail type with no
+  stored template is now sent from the templates shipped with the release. The core names these types in a warning
+  at start, and `bin/mail.js templates validate` lists each as `SHIPPED-FALLBACK <type>/<lang>` (its exit code is
+  unchanged). To send your own text, store it with `bin/mail.js templates set`. On a store missing
+  `account-deletion-reminder`, the stalled reminders all go out at the first pass and the erasures follow
+  `account.autoDeletion.reminders.minNoticeDays` later (at most `account.autoDeletion.maxDeletionsPerPass` per
+  pass): to see the accounts concerned first, upgrade with `account.autoDeletion.dryRun: true`, then remove it.
+- **Values of one core in the platform store:** nothing is written at upgrade; write rows of a core only once every
+  core runs this release (an earlier release ignores them). The `gitops` lockdown profile of this release sets
+  `admin.lockdown.capabilities.coreConfig: readonly`, and a core of an earlier release does not start with a
+  lockdown naming `coreConfig`: copy the profile again, and remove that line before a rollback. The configuration
+  rows are not in the platform backup of `bin/backup.js`: keep a `bin/platform-config.js export` with the backups.
+- **Storage figures:** scoped listeners of `:_system:storageUsed` (socket.io, webhooks) are told when the figures
+  change; a figure's `modified` now moves only with its value, and uploads raise `attachedFiles` until the next
+  recount.
+- **PostgreSQL:** a paged `events.get` with `streams` is faster on large accounts (same results, no migration).
+- **Portal:** the default portal entry serves the published platform portal 0.12.0 (a "Per core" tab, the hosting
+  of a core on the Cores page).
+- No migration, no dependency change. Pull the new image, or check out the tag and run `npm install` on a native
+  install.
 
 ### PostgreSQL: faster paged `events.get` with `streams` on large accounts
 

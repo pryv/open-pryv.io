@@ -1,6 +1,6 @@
 # Changelog - Internal (no API impact)
 
-## Unreleased
+## 2.0.0-rc.107 - 2026-12-13
 
 ### PostgreSQL: an OR-ed stream query that keeps every event keeps every event
 
