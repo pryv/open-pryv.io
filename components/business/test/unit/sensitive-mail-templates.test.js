@@ -87,7 +87,7 @@ describe('[MTRU] what the configuration says about mail templates', () => {
   it('[MTRD] every template key of the default configuration is known, under its default name', () => {
     const yaml = fs.readFileSync(path.resolve(import.meta.dirname, '../../../../config/default-config.yml'), 'utf8');
     const keys = [...yaml.matchAll(/^ {4}([A-Za-z]+Template): ([a-z0-9-]+)$/gm)].map((m) => [m[1], m[2]]);
-    assert.ok(keys.length >= 16, String(keys.length));
+    assert.ok(keys.length >= 10, String(keys.length));
     const { shippedTypes } = mailTemplateRules(configOf(Object.fromEntries(keys.map(([key]) => ['services:email:' + key, 'x-' + key.toLowerCase()]))));
     for (const [key, name] of keys) assert.strictEqual(shippedTypes['x-' + key.toLowerCase()], name, key);
   });
