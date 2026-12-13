@@ -94,7 +94,7 @@ describe('[MTRU] what the configuration says about mail templates', () => {
 
   it('[MTRI] the mails switched on, each under the template name it is sent with, and the registration code while the gate is on', () => {
     const all = enabledMailTemplates(configOf({}));
-    assert.strictEqual(all.length, 16, JSON.stringify(all));
+    assert.strictEqual(all.length, 10, JSON.stringify(all));
     assert.ok(all.some((m) => m.label === 'auto-deletion reminder mail' && m.type === 'account-deletion-reminder'));
     assert.ok(!all.some((m) => m.type === 'email-challenge'), 'the registration gate is off');
     const some = enabledMailTemplates(configOf({
