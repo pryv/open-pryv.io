@@ -145,6 +145,14 @@
   the row of this core it applies, `floor` when that row is not applied.
 - Tests `[BCFL6]`, `[PCC1]` to `[PCC7]`, `[PCK1]` to `[PCK18]`, `[PCR1]` to `[PCR11]`, `[ADRO22]`.
 
+### Portal: platform portal 0.12.0
+
+- The default portal entry serves the published platform portal 0.12.0
+  (https://pryv.github.io/app-web-platform-portal/0.12.0/): a "Per core" tab in Platform configuration shows and
+  edits the values of each core (one column per core, each core read and written at its own address, "Set on every
+  core", per-core take-over from the files and restart flags), the platform tab says where a core overrides a key,
+  and the Cores page changes a core's hosting among the hostings of the hierarchy. Contract 1, unchanged.
+
 ### Scoped notifications: the storage figures (`:_system:storageUsed`)
 
 - The account's storage figures `:_system:dbDocuments` and `:_system:attachedFiles` (the children of

@@ -120,6 +120,11 @@
   `core set` and `import --with-core-rows` run the same checks (`coreProblems`: cross-check,
   `core.hosting` in the hierarchy read with the imported platform rows, the retention).
 
+### Portal default version 0.12.0
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.12.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
+
 ### Test: `[ALRC2]` waits for the batch envelope's audit record
 
 - `api-server/test/audit-lost-rows.test.js` `[ALRC2]` read the envelope's audit row 100 ms after the
