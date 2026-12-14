@@ -90,12 +90,43 @@ function createConfig (options = {}) {
     }
   }
 
+  // Test files named on the command line replace the default spec: mocha
+  // otherwise adds them to it and runs the whole component.
+  if (cliTestFiles(process.argv.slice(2)).length > 0) {
+    delete config.spec;
+    return config;
+  }
+
   const shard = parseShard(process.env.MOCHA_SHARD);
   if (shard != null) {
     config.spec = shardFiles(expandSpec(config.spec), shard.index, shard.total);
   }
 
   return config;
+}
+
+// Options whose next argument is a value that may be a file, not a test file.
+const FILE_VALUE_OPTIONS = new Set(['--require', '-r', '--file', '--config', '--package', '--ignore', '--exclude', '--spec']);
+
+/**
+ * The positional arguments of the mocha command line that name existing
+ * script files (relative to the current directory).
+ * @param {string[]} argv
+ * @returns {string[]}
+ */
+function cliTestFiles (argv) {
+  const fs = require('fs');
+  const files = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg.startsWith('-')) continue;
+    if (i > 0 && FILE_VALUE_OPTIONS.has(argv[i - 1])) continue;
+    if (!/\.[cm]?[jt]s$/.test(arg)) continue;
+    try {
+      if (fs.statSync(arg).isFile()) files.push(arg);
+    } catch (e) { /* not a file */ }
+  }
+  return files;
 }
 
 /**

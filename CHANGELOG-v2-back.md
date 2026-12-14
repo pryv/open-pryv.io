@@ -51,6 +51,8 @@
   its first pass over the data the tests share: it resumed an erasure a test had left unfinished on
   purpose, which made `[ERLR8]` fail now and then (its restore found that erasure running again).
   Production is unchanged (the variable is read under `NODE_ENV=test` only).
+- Test files named on the command line now replace the component's default spec (`.mocharc.js`):
+  `just test api-server test/x.test.js` runs that file only; mocha used to add it to the whole suite.
 
 ## 2.0.0-rc.107 - 2026-12-13
 
