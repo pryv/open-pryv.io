@@ -137,6 +137,21 @@ describe('[MSSL] mfa/smsSendLimits', () => {
     assert.notStrictEqual(smsDestination({ number: 'a' }), smsDestination({ number: 'b' }));
   });
 
+  it('[MSSLK] the destination hash is an HMAC under the key root\'s purpose key, not under the admin key string', async () => {
+    const { createHmac } = require('node:crypto');
+    const { getConfigSync } = require('@pryv/boiler');
+    const { purposeKey } = require('../../../src/keys/keyRoot.ts');
+    const { DESTINATION_KEY_PURPOSE } = require('../../../src/mfa/smsSendLimits.ts');
+    assert.strictEqual(DESTINATION_KEY_PURPOSE, 'mfa-sms-destination-v1');
+    await limiter().reserve(send('s1', 'alice', '+41791234567'));
+    const keys = [...clusterKv._masterStoreForTests().keys()];
+    const config = getConfigSync();
+    const expected = createHmac('sha256', purposeKey(config, DESTINATION_KEY_PURPOSE)).update('mfa-sms-destination:+41791234567').digest('hex');
+    const former = createHmac('sha256', config.get('auth:adminAccessKey')).update('mfa-sms-destination:+41791234567').digest('hex');
+    assert.include(keys, 'mfa-sms-send/destination/' + expected);
+    assert.notInclude(keys, 'mfa-sms-send/destination/' + former);
+  });
+
   it('[MSSL9] the SMS method checks the limits before it sends, and sends nothing when refused', async () => {
     const calls = [];
     const service = { challenge: async (...args) => { calls.push(args); }, verify: async () => {} };

@@ -20,6 +20,7 @@
 
 import { MethodContext } from 'business';
 import { resolveUserCore, type UserCorePlatform } from './userCore.ts';
+import { accessBaseId } from 'business/src/accesses/refs.ts';
 
 import type { Permission } from 'business/src/types/public.ts';
 
@@ -186,12 +187,16 @@ async function loadRemoteAccess (
   // is a core answering something we cannot read, which is the operator's
   // problem, not the page's. Blaming the page here would make it delete a
   // possibly good access.
-  if (typeof body?.id !== 'string' || typeof body?.type !== 'string') {
+  // access-info answers the wire id (`<base>:<serial>` once the access was
+  // updated in place); the local path, and the injected-permission check
+  // that names the access, use the base id.
+  const baseId = typeof body?.id === 'string' ? accessBaseId(body.id) : null;
+  if (baseId == null || typeof body?.type !== 'string') {
     return { failure: { kind: 'unavailable', reason: 'core-unreachable', detail: 'access-info answered 2xx without an id and type' } };
   }
   return {
     access: {
-      id: body.id,
+      id: baseId,
       type: body.type,
       permissions: (body.permissions as Permission[] | undefined) ?? null
     }

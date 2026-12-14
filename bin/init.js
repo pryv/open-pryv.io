@@ -942,8 +942,9 @@ function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite'
 # # and is ENABLED BY DEFAULT (works out of the box, no external service). SMS
 # # stays off until configured. Set active: false to disable MFA entirely.
 # # methods.totp.secretsKey is a base64 32-byte at-rest key for TOTP secrets;
-# # leave empty to derive it from auth.adminAccessKey (rotating that key then
-# # invalidates enrolments). Legacy single-valued mode is still honoured.
+# # leave empty to derive it from auth.keyRoot (else auth.adminAccessKey:
+# # rotating that key then invalidates enrolments). Legacy single-valued mode
+# # is still honoured.
 # # services:
 # #   mfa:
 # #     active: true
@@ -955,7 +956,7 @@ function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite'
 # #         digits: 6
 # #         periodSeconds: 30
 # #         driftSteps: 1
-# #         secretsKey: ''         # base64 32-byte; '' => derive from adminAccessKey
+# #         secretsKey: ''         # base64 32-byte; '' => derive from auth.keyRoot
 # #       sms:
 # #         active: false
 # #         mode: single           # single | challenge-verify
@@ -1400,10 +1401,11 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 
 # # auth.accessTokensKey — SECRET. Access tokens and session ids are stored as
 # # a keyed hash plus an encrypted copy, with keys derived from this base64
-# # 32-byte key, or from auth.adminAccessKey when empty (the default). A core
-# # finding tokens under another key refuses to start: changing either key
-# # needs \`node bin/access-tokens.js rekey\` (core stopped). Set it to rotate
-# # auth.adminAccessKey independently.
+# # 32-byte key, or from auth.keyRoot when empty (the default). A core finding
+# # tokens under another key refuses to start: setting or changing this key
+# # needs \`node bin/access-tokens.js rekey\` (core stopped). auth.keyRoot (written
+# # above, generated) is the root of the derived keys, the same on every core,
+# # and cannot be changed in this release: auth.adminAccessKey rotates freely.
 # # auth:
 # #   accessTokensKey: ''
 
@@ -1468,8 +1470,8 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # GET /system/admin/erasures and POST /system/admin/erasures/lookup, tool
 # # bin/erasures.js; bin/backup.js --restore refuses an account erased after
 # # its backup unless --restore-erased. hmacKey: base64 of 32 bytes, the same
-# # on every core (empty = derived from auth.adminAccessKey: set it before
-# # rotating the admin key); this wizard writes a generated one above (section
+# # on every core (empty = derived from auth.keyRoot, else auth.adminAccessKey);
+# # this wizard writes a generated one above (section
 # # "Erasure ledger key"): keep it. Platform-wide: the same values on every core.
 # # accountErasure:
 # #   ledger:
@@ -2311,6 +2313,9 @@ async function main () {
   // and the admin key is refused on the core-to-core routes.
   const clusterPeerKey = genSecret(32);
   const rqlitePassword = platformEngine === 'rqlite' ? genSecret(32) : null;
+  // The key root of a new platform, generated whatever the answer above: the
+  // derived keys never depend on the admin key, which then rotates freely.
+  const keyRoot = genSecret(32);
   console.log();
 
   // 7. app-web-user-account deployment URL.
@@ -2683,6 +2688,7 @@ async function main () {
     auth: {
       adminAccessKey,
       adminAccessKeyScope: adminKeyScope,
+      keyRoot,
       filesReadTokenSecret,
       passwordResetPageURL,
       emailVerificationPageURL,
@@ -2949,7 +2955,10 @@ async function main () {
 
   yamlBody += section(yaml, 'Auth secrets + trusted apps',
     ['adminAccessKey + filesReadTokenSecret MUST be backed up — losing them locks',
-      'you out of audit + cert decryption. trustedApps controls which origins',
+      'you out of audit + cert decryption. keyRoot is the root of the keys of stored',
+      'tokens, TOTP secrets and the erasure ledger: IDENTICAL on every core (a core',
+      'that joins later receives it in its bootstrap bundle, v6), never changed, backed up.',
+      'trustedApps controls which origins',
       'can use /reg/access (the auth-UI popup flow).',
       'adminAccessKeyScope: full (the admin key opens every route that takes it) or',
       'break-glass (recovery and status routes only; the rest needs an administrator session).'],
@@ -3301,6 +3310,7 @@ async function main () {
       ['platform.piiHmacKey', config.platform.piiHmacKey]);
     if (leConfig) generated.push(['letsEncrypt.atRestKey', leConfig.atRestKey]);
   }
+  generated.push(['auth.keyRoot', keyRoot]);
   if (rqlitePassword != null) generated.push(['storages.engines.rqlite.auth.password', rqlitePassword]);
   generated.push(['cluster.peerKey', clusterPeerKey]);
   generated.push(['accountErasure.ledger.hmacKey', config.accountErasure.ledger.hmacKey]);

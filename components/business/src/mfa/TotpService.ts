@@ -53,7 +53,7 @@ class TotpService implements MfaMethod {
     const key = await resolveTotpKey(this.cfg);
     if (key == null) {
       throw errors.invalidOperation(
-        'TOTP is enabled but no secret-encryption key is configured (set services.mfa.methods.totp.secretsKey or auth.adminAccessKey).',
+        'TOTP is enabled but no secret-encryption key is configured (set services.mfa.methods.totp.secretsKey, auth.keyRoot or auth.adminAccessKey).',
         { id: 'mfa-totp-key-missing' }
       );
     }

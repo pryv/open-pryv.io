@@ -62,6 +62,8 @@ interface NewCoreOpts {
   secrets: {
     adminAccessKey: string;
     filesReadTokenSecret: string;
+    /** `auth.keyRoot` of the issuing core. */
+    keyRoot?: string | null;
     letsEncryptAtRestKey?: string | null;
     piiHmacKey?: string | null;
     /** `cluster.peerKey` and `cluster.peerAuth` of the issuing core. */
@@ -132,6 +134,7 @@ const OVERRIDE_HEADER_SUFFIX =
  * @param opts.secrets
  * @param opts.secrets.adminAccessKey
  * @param opts.secrets.filesReadTokenSecret
+ * @param [opts.secrets.keyRoot=null] - propagated to bundle.platformSecrets.auth.keyRoot when set
  * @param [opts.secrets.letsEncryptAtRestKey=null] - propagated to bundle.platformSecrets.letsEncrypt.atRestKey when set
  * @param [opts.secrets.piiHmacKey=null] - propagated to bundle.platformSecrets.platform.piiHmacKey when set
  * @param [opts.secrets.peer=null] - propagated to bundle.platformSecrets.cluster when set
@@ -208,7 +211,7 @@ async function newCore (opts: NewCoreOpts) {
 
     const ackUrl = ackUrlBase.replace(/\/+$/, '') + ACK_PATH;
     const platformSecrets: {
-      auth: { adminAccessKey: string; filesReadTokenSecret: string };
+      auth: { adminAccessKey: string; filesReadTokenSecret: string; keyRoot?: string };
       letsEncrypt?: { atRestKey: string };
       platform?: { piiHmacKey: string };
       cluster?: { peerKey: string; peerAuth: string };
@@ -220,6 +223,7 @@ async function newCore (opts: NewCoreOpts) {
         filesReadTokenSecret: secrets.filesReadTokenSecret
       }
     };
+    if (secrets.keyRoot != null) platformSecrets.auth.keyRoot = secrets.keyRoot;
     if (secrets.letsEncryptAtRestKey != null) {
       platformSecrets.letsEncrypt = { atRestKey: secrets.letsEncryptAtRestKey };
     }

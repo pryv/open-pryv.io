@@ -35,7 +35,8 @@
  *
  * Key root, layered:
  *   1. `auth.accessTokensKey` (base64, 32 bytes) when set;
- *   2. else `auth.adminAccessKey`;
+ *   2. else the platform key root: `auth.keyRoot`, else `auth.adminAccessKey`
+ *      (see `../keys/keyRoot.ts`);
  *   3. else no key: refused (no unkeyed fallback, a process with another key
  *      would find no token at all).
  * Six keys are HKDF-derived from the root with their own labels. The `kid`
@@ -48,6 +49,7 @@ import type { ConfigLike } from '@pryv/boiler';
 import type { TokenProtection } from 'storages/interfaces/_shared/tokenProtection.ts';
 import { SEALED_PREFIX, isSealedValue } from 'storages/interfaces/_shared/tokenProtection.ts';
 import { deriveKey, encrypt, decrypt, envelopeVersion, KEY_BYTES, ENVELOPE_VERSION } from '../acme/AtRestEncryption.ts';
+import { readKeyRoot } from '../keys/keyRoot.ts';
 
 const PURPOSE_ACCESS_HASH = 'access-token-hash-v1';
 const PURPOSE_ACCESS_ENC = 'access-token-enc-v1';
@@ -85,7 +87,7 @@ function openV2 (encoded: string, key: Buffer, context: string): string {
 
 /**
  * Build the protection object from a key root (the dedicated 32-byte key, or
- * the `auth.adminAccessKey` string).
+ * the platform key root string: `auth.keyRoot`, else `auth.adminAccessKey`).
  */
 function createTokenProtection (root: string | Buffer): TokenProtection {
   if (root == null || root.length === 0) throw new Error('token protection: a key root is required');
@@ -180,7 +182,7 @@ function createTokenProtection (root: string | Buffer): TokenProtection {
 }
 
 /** The key root from configured values (see the module note for the order). */
-function keyRootFrom (accessTokensKey: unknown, adminAccessKey: unknown): string | Buffer {
+function keyRootFrom (accessTokensKey: unknown, rootIkm: unknown): string | Buffer {
   if (accessTokensKey != null && accessTokensKey !== '') {
     if (typeof accessTokensKey !== 'string') throw new Error('auth.accessTokensKey must be a base64 string');
     const buf = Buffer.from(accessTokensKey, 'base64');
@@ -189,20 +191,20 @@ function keyRootFrom (accessTokensKey: unknown, adminAccessKey: unknown): string
     }
     return buf;
   }
-  if (typeof adminAccessKey === 'string' && adminAccessKey.length > 0) return adminAccessKey;
-  throw new Error('access tokens at rest: no key, set auth.adminAccessKey (or auth.accessTokensKey)');
+  if (typeof rootIkm === 'string' && rootIkm.length > 0) return rootIkm;
+  throw new Error('access tokens at rest: no key, set auth.keyRoot or auth.adminAccessKey (or auth.accessTokensKey)');
 }
 
 /** The protection object of the configured key root. Throws when none is set. */
 function resolveTokenProtection (config: ConfigLike): TokenProtection {
-  return createTokenProtection(keyRootFrom(config.get('auth:accessTokensKey'), config.get('auth:adminAccessKey')));
+  return createTokenProtection(keyRootFrom(config.get('auth:accessTokensKey'), readKeyRoot(config)?.ikm));
 }
 
 /**
- * The protection objects a previous key file may stand for: its content as an
- * `auth.adminAccessKey` value, and, when it decodes to 32 bytes, as an
- * `auth.accessTokensKey` value. The caller keeps the one whose `kid` matches
- * the stored rows.
+ * The protection objects a previous key file may stand for: its content as a
+ * key root string (`auth.keyRoot`, or `auth.adminAccessKey` without it), and,
+ * when it decodes to 32 bytes, as an `auth.accessTokensKey` value. The caller
+ * keeps the one whose `kid` matches the stored rows.
  */
 function candidateProtectionsFromKeyText (text: string): TokenProtection[] {
   const value = text.trim();

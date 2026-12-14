@@ -158,7 +158,7 @@ describe('[TKPA] accesses/tokenProtection', () => {
         probeTokensAtRest: async () => probe,
         protectTokensAtRest: async () => { out.protected++; return protect; }
       };
-      const p = tokensAtRestAtBoot({ tokensAtRest, autoRun, log: (m) => out.log.push(m), warn: (m) => out.warn.push(m) });
+      const p = tokensAtRestAtBoot({ tokensAtRest, autoRun, log: (m) => out.log.push(m), warn: (m) => out.warn.push(m), keyRootGuard: null });
       return p.then(() => out);
     }
 

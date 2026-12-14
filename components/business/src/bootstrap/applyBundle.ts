@@ -51,7 +51,7 @@ interface BundleShape {
   cluster: { ca: { certPem: string }; ackUrl: string; joinToken: string; domain?: string };
   rqlite: { raftPort: number; httpPort: number };
   platformSecrets: {
-    auth: { adminAccessKey: string; filesReadTokenSecret: string };
+    auth: { adminAccessKey: string; filesReadTokenSecret: string; keyRoot?: string };
     letsEncrypt?: { atRestKey?: string };
     platform?: { piiHmacKey?: string };
     cluster?: { peerKey: string; peerAuth: string };
@@ -377,10 +377,12 @@ function bootstrapConfig (bundle: BundleShape, tlsPaths: TlsPaths, asNonVoter: b
       // for a >=3-core HA cluster.
       nonVoter: asNonVoter ? true : undefined
     }),
-    auth: {
+    auth: pruneNull({
       adminAccessKey: bundle.platformSecrets.auth.adminAccessKey,
-      filesReadTokenSecret: bundle.platformSecrets.auth.filesReadTokenSecret
-    },
+      filesReadTokenSecret: bundle.platformSecrets.auth.filesReadTokenSecret,
+      // Bundle v6: the key root of the platform, when the issuing core has one.
+      keyRoot: bundle.platformSecrets.auth.keyRoot
+    }),
     storages: {
       engines: {
         rqlite: rqliteOverride

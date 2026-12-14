@@ -1496,7 +1496,7 @@ const LIST_ITEMS = 'held by the list key in the schema: its items are written wi
 
 const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [SECRET, [
-    'invitationTokens', 'auth.adminAccessKey', 'auth.filesReadTokenSecret', 'services.mfa.methods.totp.secretsKey',
+    'invitationTokens', 'auth.adminAccessKey', 'auth.keyRoot', 'auth.filesReadTokenSecret', 'services.mfa.methods.totp.secretsKey',
     'account.autoDeletion.transfer.identitySecretsKey', 'accountErasure.ledger.hmacKey', 'platform.piiHmacKey',
     'letsEncrypt.atRestKey', 'observability.otlp.headers', 'oauth.extensionOptions', 'custom.dataStores.*.settings'
   ]],

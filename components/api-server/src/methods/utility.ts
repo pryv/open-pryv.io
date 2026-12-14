@@ -19,6 +19,7 @@ const { getPasswordRules } = require('business/src/users/index.ts');
 const updateAccessUsageStats = require('./helpers/updateAccessUsageStats.ts').default;
 const { resetAuditEnrichment } = require('./helpers/auditedCall.ts') as typeof import('./helpers/auditedCall.ts');
 const { withoutCredentialUrls } = require('business/src/accesses/credentialUrls.ts');
+const { composeWireAccess } = require('business/src/accesses/refs.ts') as typeof import('business/src/accesses/refs.ts');
 
 type AuditModule = {
   validApiCall: (ctx: unknown, result: unknown) => Promise<void>;
@@ -76,6 +77,20 @@ export default async function (api: { register: (...args: unknown[]) => void; ca
     for (const prop of accessInfoProps) {
       const accessProp = context.access[prop];
       if (accessProp != null) { result[prop] = accessProp; }
+    }
+    // The same wire ids as accesses.get (`<base>:<serial>` once the access was
+    // updated in place), so the id can be passed back to accesses.update /
+    // accesses.delete as is.
+    const wire = composeWireAccess({
+      id: context.access.id as string,
+      serial: context.access.serial as number | null | undefined,
+      createdBy: context.access.createdBy as string | null | undefined,
+      createdBySerial: context.access.createdBySerial as number | null | undefined,
+      modifiedBy: context.access.modifiedBy as string | null | undefined,
+      modifiedBySerial: context.access.modifiedBySerial as number | null | undefined
+    });
+    for (const prop of ['id', 'createdBy', 'modifiedBy']) {
+      if (result[prop] != null) result[prop] = wire[prop];
     }
     // As accesses.get: clientData can hold endpoints another account stamped
     // there (a peer's back-channel), whose tokens are not the holder's to read.

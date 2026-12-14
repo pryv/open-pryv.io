@@ -163,13 +163,15 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       const rqliteAuth = { username: 'pryv', password: 'an-rqlite-password-0123456789abcdef', enforce: false };
       const ledgerHmacKey = Buffer.alloc(32, 9).toString('base64');
       const opts = optsIn(tmp, makeFakeDB(), {});
-      opts.secrets = Object.assign({}, opts.secrets, { peer, rqliteAuth, ledgerHmacKey });
+      const keyRoot = 'the-key-root-of-core-a-0123456789abcdef';
+      opts.secrets = Object.assign({}, opts.secrets, { peer, rqliteAuth, ledgerHmacKey, keyRoot });
       const result = await cliOps.newCore(opts);
       const decoded = Bundle.validate(BundleEncryption.decrypt(fs.readFileSync(opts.outPath, 'utf8'), result.passphrase));
       assert.equal(decoded.version, Bundle.BUNDLE_VERSION);
       assert.deepEqual(decoded.platformSecrets.cluster, peer);
       assert.deepEqual(decoded.platformSecrets.rqlite, { auth: rqliteAuth });
       assert.deepEqual(decoded.platformSecrets.accountErasure, { ledger: { hmacKey: ledgerHmacKey } }, 'the erasure ledger key too');
+      assert.equal(decoded.platformSecrets.auth.keyRoot, keyRoot, 'the key root too');
 
       const dir2 = path.join(tmp, 'second');
       const opts2 = optsIn(dir2, makeFakeDB(), {});
@@ -179,6 +181,7 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.equal(decoded2.platformSecrets.cluster, undefined);
       assert.equal(decoded2.platformSecrets.rqlite, undefined);
       assert.equal(decoded2.platformSecrets.accountErasure, undefined);
+      assert.equal(decoded2.platformSecrets.auth.keyRoot, undefined);
     });
 
     it('reuses an existing CA on the second call and reports caCreated:false', async () => {

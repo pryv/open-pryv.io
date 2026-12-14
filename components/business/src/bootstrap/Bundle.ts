@@ -48,9 +48,15 @@ import type {} from 'node:fs';
  *     set; joiner copies it into its bootstrap config, so every core matches
  *     the same ledger rows. A v4 joiner refuses a v5 bundle rather than drop
  *     the key and derive another one.
+ * v6: optional `platformSecrets.auth.keyRoot`: the root of the derived keys
+ *     (stored tokens, TOTP secrets, the erasure ledger, ...), a string used
+ *     as is. Issuing core embeds it when its own config has it set; joiner
+ *     copies it into its bootstrap config, so it derives the same keys. A
+ *     platform without it sends none: the joiner derives from the admin key
+ *     the bundle carries, like the issuer. A v5 joiner refuses a v6 bundle.
  */
 
-const BUNDLE_VERSION = 5;
+const BUNDLE_VERSION = 6;
 
 // The values of `cluster.peerAuth` and the rule of `storages.engines.rqlite.auth.username`
 // (kept here so this module stays free of dependencies).
@@ -71,7 +77,7 @@ type AssembleInput = {
   cluster: { domain: string; ackUrl: string; joinToken: string; caCertPem: string };
   node: { id: string; ip?: string | null; hosting?: string | null; url?: string | null; certPem: string; keyPem: string };
   platformSecrets: {
-    auth: { adminAccessKey: string; filesReadTokenSecret: string };
+    auth: { adminAccessKey: string; filesReadTokenSecret: string; keyRoot?: string | null };
     letsEncrypt?: { atRestKey?: string };
     platform?: { piiHmacKey?: string };
     cluster?: PeerSecrets | null;
@@ -82,7 +88,7 @@ type AssembleInput = {
 };
 
 type PlatformSecretsAssembled = {
-  auth: { adminAccessKey: string; filesReadTokenSecret: string };
+  auth: { adminAccessKey: string; filesReadTokenSecret: string; keyRoot?: string };
   letsEncrypt?: { atRestKey: string };
   platform?: { piiHmacKey: string };
   cluster?: PeerSecrets;
@@ -119,6 +125,7 @@ type BundleShape = {
  * @param input.platformSecrets.auth
  * @param input.platformSecrets.auth.adminAccessKey
  * @param input.platformSecrets.auth.filesReadTokenSecret
+ * @param [input.platformSecrets.auth.keyRoot] - omitted when the issuing core has none
  * @param [input.platformSecrets.letsEncrypt]
  * @param [input.platformSecrets.letsEncrypt.atRestKey] - base64 32-byte key; omitted when issuing core has no LE atRestKey set
  * @param [input.platformSecrets.platform] - `{ piiHmacKey }`; omitted when the issuing core has none
@@ -146,6 +153,8 @@ function assemble (input: AssembleInput): BundleShape {
       filesReadTokenSecret: input.platformSecrets.auth.filesReadTokenSecret
     }
   };
+  const keyRoot = input.platformSecrets.auth.keyRoot;
+  if (keyRoot != null) platformSecrets.auth.keyRoot = keyRoot;
   const atRestKey = input.platformSecrets.letsEncrypt?.atRestKey;
   if (atRestKey != null) {
     platformSecrets.letsEncrypt = { atRestKey };
@@ -224,6 +233,10 @@ function validate (bundleIn: unknown): BundleShape {
   }
   requireAll(bundle.platformSecrets, REQUIRED_PLATFORM_SECRETS, 'bundle.platformSecrets');
   requireAll(bundle.platformSecrets.auth, REQUIRED_AUTH_SECRETS, 'bundle.platformSecrets.auth');
+  const keyRoot = (bundle.platformSecrets.auth as Record<string, unknown>).keyRoot;
+  if (keyRoot !== undefined && (typeof keyRoot !== 'string' || keyRoot.length === 0)) {
+    throw new Error('Bundle.validate: bundle.platformSecrets.auth.keyRoot must be a non-empty string');
+  }
   if (bundle.platformSecrets.letsEncrypt != null) {
     if (typeof bundle.platformSecrets.letsEncrypt !== 'object') {
       throw new Error('Bundle.validate: bundle.platformSecrets.letsEncrypt must be an object');

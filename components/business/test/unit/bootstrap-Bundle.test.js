@@ -327,7 +327,7 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
       const input = validInput();
       input.platformSecrets.accountErasure = { ledger: { hmacKey: LEDGER_KEY } };
       const b = Bundle.assemble(input);
-      assert.equal(b.version, 5);
+      assert.ok(b.version >= 5);
       assert.deepEqual(b.platformSecrets.accountErasure, { ledger: { hmacKey: LEDGER_KEY } });
       assert.equal(Bundle.validate(b), b);
       const without = Bundle.assemble(validInput());
@@ -342,6 +342,33 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
         const b = Bundle.assemble(validInput());
         b.platformSecrets.accountErasure = value;
         assert.throws(() => Bundle.validate(b), /platformSecrets\.accountErasure/, JSON.stringify(value));
+      }
+    });
+  });
+
+  describe('[BV6] version 6: the key root', () => {
+    const KEY_ROOT = 'the former admin key value 0123456789';
+
+    it('[BV61] carries platformSecrets.auth.keyRoot when given, omits it otherwise; a v5 bundle still validates', () => {
+      const input = validInput();
+      input.platformSecrets.auth.keyRoot = KEY_ROOT;
+      const b = Bundle.assemble(input);
+      assert.equal(b.version, 6);
+      assert.equal(b.platformSecrets.auth.keyRoot, KEY_ROOT);
+      assert.equal(Bundle.validate(b), b);
+      const without = Bundle.assemble(validInput());
+      assert.equal('keyRoot' in without.platformSecrets.auth, false);
+      assert.equal(Bundle.validate(without), without);
+      const v5 = Bundle.assemble(validInput());
+      v5.version = 5;
+      assert.equal(Bundle.validate(v5), v5);
+    });
+
+    it('[BV62] refuses an empty or non-string key root', () => {
+      for (const value of ['', 42, null, {}]) {
+        const b = Bundle.assemble(validInput());
+        b.platformSecrets.auth.keyRoot = value;
+        assert.throws(() => Bundle.validate(b), /platformSecrets\.auth\.keyRoot must be a non-empty string/, JSON.stringify(value));
       }
     });
   });

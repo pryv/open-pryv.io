@@ -8,6 +8,7 @@ import type { ConfigLike } from '@pryv/boiler';
 import { normalizeAutoDeletionConfig } from 'business/src/autoDeletion/config.ts';
 import type { AutoDeletionConfig } from 'business/src/autoDeletion/config.ts';
 import { resolveLinkKey, resolveIdentityKey } from 'business/src/autoDeletion/state.ts';
+import { readKeyRoot } from 'business/src/keys/keyRoot.ts';
 import { describeMailCapability, isMailKindSwitchedOnInConfig } from 'business/src/emails/mailCapability.ts';
 
 /**
@@ -50,12 +51,12 @@ export function transferAvailable (config: ConfigLike): boolean {
 
 /** Key of the transfer links (null: none can be made). */
 export function transferLinkKey (config: ConfigLike): Buffer | null {
-  return resolveLinkKey(autoDeletionConfig(config).transfer.identitySecretsKey, config.get('auth:adminAccessKey'));
+  return resolveLinkKey(autoDeletionConfig(config).transfer.identitySecretsKey, readKeyRoot(config)?.ikm);
 }
 
 /** Key of the beneficiary identity envelopes (null: none can be stored). */
 export function transferIdentityKey (config: ConfigLike): Buffer | null {
-  return resolveIdentityKey(autoDeletionConfig(config).transfer.identitySecretsKey, config.get('auth:adminAccessKey'));
+  return resolveIdentityKey(autoDeletionConfig(config).transfer.identitySecretsKey, readKeyRoot(config)?.ikm);
 }
 
 /** Triggers offered: no inactivity without access tracking (it cannot be measured). */

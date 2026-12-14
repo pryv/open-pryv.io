@@ -7,6 +7,7 @@
 
 import { describeAdminConfig, adminMfaRequired, portalUrl } from './config.ts';
 import { deriveHostnames } from '../acme/deriveHostnames.ts';
+import { describeKeyRoot } from '../keys/keyRoot.ts';
 
 /**
  * The checks summary of the setup step "Checks": read-only, from the
@@ -152,5 +153,13 @@ export function setupChecks (input: SetupChecksInput): SetupCheck[] {
   add('admin-key', 'info', 'Admin key scope', cfg.adminAccessKeyScope === 'break-glass'
     ? 'break-glass: the admin key reaches only the break-glass routes; administration goes through administrator sessions.'
     : 'full: the admin key still authenticates every /system route (auth.adminAccessKeyScope).');
+
+  // --- key root --- //
+  const keyRoot = describeKeyRoot(config);
+  if (keyRoot.source === 'keyRoot' && keyRoot.warnings.length === 0) {
+    add('key-root', 'ok', 'Key root', 'auth.keyRoot is set and differs from the admin key.');
+  } else if (keyRoot.warnings.length > 0) {
+    add('key-root', 'warn', 'Key root', keyRoot.warnings.join(' '));
+  }
   return checks;
 }

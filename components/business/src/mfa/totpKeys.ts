@@ -5,7 +5,8 @@
  * Refer to LICENSE file
  */
 import { getConfig } from '@pryv/boiler';
-import { deriveKey, KEY_BYTES } from '../acme/AtRestEncryption.ts';
+import { KEY_BYTES } from '../acme/AtRestEncryption.ts';
+import { purposeKey } from '../keys/keyRoot.ts';
 
 const TOTP_KEY_PURPOSE = 'mfa-totp-secrets-v1';
 
@@ -15,14 +16,16 @@ type TotpCfg = { secretsKey?: string; [k: string]: unknown };
  * Resolve the 32-byte key that encrypts TOTP secrets at rest, in this order:
  *   1. `services.mfa.methods.totp.secretsKey` (base64 32-byte) when set; one
  *      that does not decode to 32 bytes throws;
- *   2. else HKDF-derive from `auth.adminAccessKey` (purpose-labeled, the same
- *      precedent as Platform's per-purpose at-rest keys);
+ *   2. else HKDF-derive from the platform key root (`auth.keyRoot`, else
+ *      `auth.adminAccessKey`; purpose-labeled, the same precedent as
+ *      Platform's per-purpose at-rest keys);
  *   3. else null: the caller refuses TOTP enrolment (fail closed), never
  *      breaking login for users who are not enrolled.
  *
- * Rotating `auth.adminAccessKey` invalidates derived TOTP secrets (users fall
- * back to recovery codes and re-enrol); set `secretsKey` for independent
- * rotation.
+ * Changing the key root invalidates derived TOTP secrets (users fall back to
+ * recovery codes and re-enrol): a core whose root is not the platform's
+ * refuses to start (`../keys/keyRootGuard.ts`). With `auth.keyRoot` set,
+ * `auth.adminAccessKey` rotates freely.
  */
 async function resolveTotpKey (totpCfg: TotpCfg | null | undefined): Promise<Buffer | null> {
   const secretsKey = totpCfg?.secretsKey;
@@ -33,12 +36,7 @@ async function resolveTotpKey (totpCfg: TotpCfg | null | undefined): Promise<Buf
     }
     return buf;
   }
-  const config = await getConfig();
-  const adminKey = config.get('auth:adminAccessKey');
-  if (typeof adminKey === 'string' && adminKey.length > 0) {
-    return deriveKey(adminKey, TOTP_KEY_PURPOSE);
-  }
-  return null;
+  return purposeKey(await getConfig(), TOTP_KEY_PURPOSE);
 }
 
 export { resolveTotpKey, TOTP_KEY_PURPOSE };
