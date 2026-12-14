@@ -15,7 +15,7 @@ import type { NormalizedCondition, ScalarValue } from '../../../../shared/conten
 
 import type { StoredEvent } from '../../../../interfaces/_shared/domain.ts';
 import type { SummarizeParams, SummaryGroup } from '../../../../interfaces/auditStorage/UserAuditDatabase.ts';
-import type { AuditChainSwitch, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, ChainOrigin, CheckpointReason } from '../../../../interfaces/auditStorage/auditChain.ts';
+import type { AuditChainSwitch, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainCut, ChainOrigin, CheckpointReason } from '../../../../interfaces/auditStorage/auditChain.ts';
 
 // EventRow equals the canonical SqliteStmt's default row shape, so the
 // shared statement type applies unparameterized.
@@ -735,6 +735,44 @@ type CheckpointRow = { seq: number, row_hash: string, time_ms: number, reason: C
 AuditUserDatabase.prototype.auditCheckpoints = async function (this: UserDatabaseInstance): Promise<AuditCheckpoint[]> {
   return this.db.prepare<CheckpointRow>('SELECT * FROM audit_checkpoints ORDER BY seq ASC, reason ASC').all()
     .map((c) => ({ seq: c.seq, rowHash: c.row_hash, timeMs: c.time_ms, reason: c.reason, keyId: c.key_id, signature: c.signature }));
+};
+
+/**
+ * Stores a checkpoint (kept as it is when one of the same seq and reason
+ * exists) and moves the head's last checkpoint forward, in one write
+ * transaction of its own: never the one of a chained write. Refused when
+ * `(seq, rowHash)` is not a chain row of this trail.
+ */
+AuditUserDatabase.prototype.writeCheckpoint = async function (this: UserDatabaseInstance, cp: AuditCheckpoint): Promise<{ stored: boolean }> {
+  let stored = false;
+  const run = this.db.transaction(() => {
+    const row = this.db.prepare<{ row_hash: string }>('SELECT row_hash FROM audit_chain WHERE seq = ?').get(cp.seq);
+    if (row == null || row.row_hash !== cp.rowHash) throw new Error(`the checkpoint at seq ${cp.seq} does not match the audit chain of the trail: not stored`);
+    stored = this.db.prepare('INSERT INTO audit_checkpoints (seq, row_hash, time_ms, reason, key_id, signature) VALUES (?, ?, ?, ?, ?, ?) ' +
+      'ON CONFLICT (seq, reason) DO NOTHING').run(cp.seq, cp.rowHash, cp.timeMs, cp.reason, cp.keyId, cp.signature).changes > 0;
+    this.db.prepare('UPDATE audit_chain_head SET last_checkpoint_seq = ?, last_checkpoint_ms = ? WHERE id = 1 AND (last_checkpoint_seq IS NULL OR last_checkpoint_seq < ?)')
+      .run(cp.seq, cp.timeMs, cp.seq);
+  });
+  await concurrentSafeWrite.execute(() => { run.immediate(); });
+  return { stored };
+};
+
+/**
+ * The cut of a prune: the chained record of highest seq among the records
+ * `pruneThrough(boundary, count)` would remove (same prefix), null when none
+ * is chained; `continuous` when every seq after `afterSeq` up to it is in the
+ * chain. One read transaction.
+ */
+AuditUserDatabase.prototype.chainCutThrough = async function (this: UserDatabaseInstance, boundary: { time: number, id: string }, count: number, afterSeq: number = 0): Promise<AuditChainCut | null> {
+  const prefix = 'SELECT eventid FROM events WHERE time <= @time AND (time < @time OR eventid <= @id) ORDER BY time ASC, eventid ASC LIMIT @limit';
+  const read = this.db.transaction((): AuditChainCut | null => {
+    const cut = this.db.prepare<{ seq: number, row_hash: string }>(`SELECT seq, row_hash FROM audit_chain WHERE eventid IN (${prefix}) ORDER BY seq DESC LIMIT 1`)
+      .get({ time: boundary.time, id: boundary.id, limit: count });
+    if (cut == null) return null;
+    const n = Number(this.db.prepare<{ n: number }>('SELECT count(*) AS n FROM audit_chain WHERE seq > ? AND seq <= ?').get(afterSeq, cut.seq)?.n ?? 0);
+    return { seq: cut.seq, rowHash: cut.row_hash, continuous: n === cut.seq - afterSeq };
+  });
+  return read();
 };
 
 AuditUserDatabase.prototype.getAllActions = function (this: UserDatabaseInstance): EventRow[] {

@@ -74,11 +74,13 @@ export interface AuditStorage {
 }
 
 /**
- * The audit chain's read surface on a per-user database (all or none, feature
+ * The audit chain's surface on a per-user database (all or none, feature
  * detected): the head of the trail, the chain rows in seq order joined with
- * their records, the records outside the chain, the stored checkpoints.
+ * their records, the records outside the chain, the stored checkpoints; the
+ * storing of a checkpoint and the cut of a prune.
  */
-const AUDIT_CHAIN_READ_METHODS: readonly string[] = Object.freeze(['auditChainHead', 'auditChainRows', 'auditUnchainedRows', 'auditCheckpoints']);
+const AUDIT_CHAIN_READ_METHODS: readonly string[] = Object.freeze(['auditChainHead', 'auditChainRows', 'auditUnchainedRows', 'auditCheckpoints',
+  'writeCheckpoint', 'chainCutThrough']);
 
 /*
  * The offline verifier does not go through an `AuditStorage` (its `init`

@@ -10,7 +10,7 @@ import type { Readable as ReadableType } from 'node:stream';
 import type { DatabasePG } from './DatabasePG.ts';
 
 import type { AuditEvent, SummarizeParams, SummaryGroup, PruneBoundary, PruneRange } from '../../../interfaces/auditStorage/UserAuditDatabase.ts';
-import type { AuditChainSwitch, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, ChainOrigin, CheckpointReason, UnchainedReason } from '../../../interfaces/auditStorage/auditChain.ts';
+import type { AuditChainSwitch, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainCut, ChainOrigin, CheckpointReason, UnchainedReason } from '../../../interfaces/auditStorage/auditChain.ts';
 const require = createRequire(import.meta.url);
 
 const { Readable } = require('stream');
@@ -480,6 +480,44 @@ class UserAuditDatabasePG {
       keyId: c.key_id == null ? null : String(c.key_id),
       signature: c.signature == null ? null : String(c.signature)
     }));
+  }
+
+  /**
+   * Stores a checkpoint (kept as it is when one of the same seq and reason
+   * exists) and moves the head's last checkpoint forward: one statement on
+   * the write pool, outside the trail's lock. Refused when `(seq, rowHash)`
+   * is not a chain row of this trail.
+   */
+  async writeCheckpoint (cp: AuditCheckpoint): Promise<{ stored: boolean }> {
+    const res = await this.db.query(
+      'WITH ok AS (SELECT 1 FROM audit_chain WHERE user_id = $1 AND seq = $2 AND row_hash = $3), ' +
+      'ins AS (INSERT INTO audit_checkpoints (user_id, seq, row_hash, time_ms, reason, key_id, signature) SELECT $1, $2, $3, $4, $5, $6, $7 FROM ok ' +
+      'ON CONFLICT (user_id, seq, reason) DO NOTHING RETURNING 1), ' +
+      'upd AS (UPDATE audit_chain_head SET last_checkpoint_seq = $2, last_checkpoint_ms = $4 WHERE user_id = $1 AND EXISTS (SELECT 1 FROM ok) ' +
+      'AND (last_checkpoint_seq IS NULL OR last_checkpoint_seq < $2) RETURNING 1) ' +
+      'SELECT (SELECT count(*) FROM ok)::int AS ok, (SELECT count(*) FROM ins)::int AS stored',
+      [this.userId, cp.seq, cp.rowHash, cp.timeMs, cp.reason, cp.keyId, cp.signature]);
+    const r = res.rows[0];
+    if (Number(r.ok) === 0) throw new Error(`the checkpoint at seq ${cp.seq} does not match the audit chain of the trail: not stored`);
+    return { stored: Number(r.stored) > 0 };
+  }
+
+  /**
+   * The cut of a prune: the chained record of highest seq among the records
+   * `pruneThrough(boundary, count)` would remove (same prefix), null when
+   * none is chained; `continuous` when every seq after `afterSeq` up to it is
+   * in the chain. One statement (one snapshot).
+   */
+  async chainCutThrough (boundary: PruneBoundary, count: number, afterSeq: number = 0): Promise<AuditChainCut | null> {
+    const res = await this.db.query(
+      'WITH prefix AS (SELECT eventid FROM audit_events WHERE user_id = $1 AND (time, eventid) <= ($2::float8, $3::text) ORDER BY time ASC, eventid ASC LIMIT $4), ' +
+      'cut AS (SELECT c.seq, c.row_hash FROM audit_chain c JOIN prefix p ON c.eventid = p.eventid WHERE c.user_id = $1 ORDER BY c.seq DESC LIMIT 1) ' +
+      'SELECT cut.seq, cut.row_hash, (SELECT count(*) FROM audit_chain c2 WHERE c2.user_id = $1 AND c2.seq > $5 AND c2.seq <= cut.seq)::bigint AS n FROM cut',
+      [this.userId, boundary.time, boundary.id, count, afterSeq]);
+    const r = res.rows[0];
+    if (r == null) return null;
+    const seq = Number(r.seq);
+    return { seq, rowHash: String(r.row_hash), continuous: Number(r.n) === seq - afterSeq };
   }
 
   /** Migration copy only (as on SQLite): never chained. */

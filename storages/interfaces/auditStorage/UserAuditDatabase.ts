@@ -14,7 +14,7 @@
 
 import type { Readable } from 'stream';
 import type { StoredEvent } from '../_shared/domain.ts';
-import type { AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint } from './auditChain.ts';
+import type { AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainCut } from './auditChain.ts';
 
 type QueryClause = { type: string; content: unknown };
 type StreamFilter = unknown;
@@ -240,6 +240,23 @@ export interface UserAuditDatabase {
   auditUnchainedRows? (afterId: string | null, limit: number): Promise<AuditEvent[]>;
   /** The stored checkpoints, in seq order. */
   auditCheckpoints? (): Promise<AuditCheckpoint[]>;
+  /**
+   * Stores a checkpoint of the trail (idempotent on `(seq, reason)`: an
+   * existing one is kept) and moves the head's `last_checkpoint_*` forward
+   * when its seq is higher. Refuses (throws) a checkpoint whose `(seq,
+   * rowHash)` is not a chain row of the trail. Never under the trail's write
+   * lock: a chained write is not delayed by it. Returns whether it was stored.
+   */
+  writeCheckpoint? (checkpoint: AuditCheckpoint): Promise<{ stored: boolean }>;
+  /**
+   * The cut of a prune, read before anything is removed: among the oldest
+   * records up to `boundary` in the order `(time ASC, id ASC)`, at most
+   * `count` of them (what `pruneThrough` removes with the same arguments),
+   * the chained record of highest seq; null when none of them is chained.
+   * `continuous` tells whether every seq from `afterSeq + 1` to the cut's is
+   * in the chain.
+   */
+  chainCutThrough? (boundary: PruneBoundary, count: number, afterSeq?: number): Promise<AuditChainCut | null>;
 }
 
 const REQUIRED_METHODS: string[] = [

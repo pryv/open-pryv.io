@@ -454,5 +454,66 @@ export default function auditChainConformance (getStorage, getUserId, cleanupFn,
       assert.deepStrictEqual(await db.auditChainHead(), head);
       assert.strictEqual(await db.countEvents(), 2);
     });
+
+    it('[ACH17] a checkpoint is stored once per seq and reason, moves the head\'s last checkpoint forward only, and one not matching the chain is refused', async () => {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      const positions = [];
+      for (let i = 0; i < 4; i++) positions.push(await db.createEvent(auditRow(uid('acc17'), 1765000000 + i)));
+      const cp = (p, reason, timeMs, extra = {}) => ({ seq: p.seq, rowHash: p.rowHash, timeMs, reason, keyId: null, signature: null, ...extra });
+      assert.deepStrictEqual(await db.writeCheckpoint(cp(positions[2], 'periodic', 1765000100000, { keyId: 'sha256:' + 'ab'.repeat(32), signature: 'c2ln' })), { stored: true });
+      assert.deepStrictEqual(await db.writeCheckpoint(cp(positions[2], 'periodic', 1765000999000)), { stored: false }, 'the first one is kept');
+      assert.deepStrictEqual(await db.writeCheckpoint(cp(positions[2], 'manual', 1765000200000)), { stored: true }, 'another reason at the same seq');
+      let head = await db.auditChainHead();
+      assert.deepStrictEqual([head.lastCheckpointSeq, head.lastCheckpointMs], [3, 1765000100000]);
+      // An older seq does not move the head back.
+      assert.deepStrictEqual(await db.writeCheckpoint(cp(positions[0], 'prune', 1765000300000)), { stored: true });
+      head = await db.auditChainHead();
+      assert.deepStrictEqual([head.lastCheckpointSeq, head.lastCheckpointMs], [3, 1765000100000]);
+      const next = await db.createEvent(auditRow(uid('acc17'), 1765000010));
+      assert.deepStrictEqual([next.seq, next.lastCheckpointSeq, next.lastCheckpointMs], [5, 3, 1765000100000], 'the next position carries the last checkpoint');
+      await assert.rejects(() => db.writeCheckpoint(cp({ seq: 2, rowHash: positions[0].rowHash }, 'manual', 1)), /does not match/);
+      await assert.rejects(() => db.writeCheckpoint(cp({ seq: 99, rowHash: positions[0].rowHash }, 'manual', 1)), /does not match/);
+      const stored = await db.auditCheckpoints();
+      assert.deepStrictEqual(stored.map((c) => [c.seq, c.reason, c.timeMs, c.keyId, c.signature]), [
+        [1, 'prune', 1765000300000, null, null],
+        [3, 'manual', 1765000200000, null, null],
+        [3, 'periodic', 1765000100000, 'sha256:' + 'ab'.repeat(32), 'c2ln']
+      ]);
+      assert.strictEqual(stored[1].rowHash, positions[2].rowHash);
+      await checkTrail(db, userId);
+    });
+
+    it('[ACH18] the cut of a prune is the chained record of highest seq among the records the prune removes; the records kept below it stay chained', async () => {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      // Times out of seq order: seq 2 is newer than seq 3.
+      const ids = [uid('acc18'), uid('acc18'), uid('acc18'), uid('acc18')];
+      const times = [1765000010, 1765000030, 1765000020, 1765000040];
+      const unchainedId = uid('acc18u');
+      storage.useAuditChain(false);
+      try {
+        await db.createEvent(auditRow(unchainedId, 1765000001));
+      } finally {
+        storage.useAuditChain(true);
+      }
+      const positions = [];
+      for (let i = 0; i < 4; i++) positions.push(await db.createEvent(auditRow(ids[i], times[i])));
+      // Only the record outside the chain: no cut.
+      assert.strictEqual(await db.chainCutThrough({ time: 1765000001, id: unchainedId }, 1), null);
+      // The three oldest records: outside the chain, seq 1, seq 3.
+      const boundary = { time: times[2], id: ids[2] };
+      assert.deepStrictEqual(await db.chainCutThrough(boundary, 3), { seq: 3, rowHash: positions[2].rowHash, continuous: true });
+      assert.deepStrictEqual(await db.chainCutThrough(boundary, 2), { seq: 1, rowHash: positions[0].rowHash, continuous: true }, 'what the limit leaves out is not cut');
+      assert.deepStrictEqual(await db.chainCutThrough(boundary, 3, 1), { seq: 3, rowHash: positions[2].rowHash, continuous: true });
+      assert.strictEqual((await db.pruneThrough(boundary, 3)).removed, 3);
+      const left = await db.auditChainRows(null, 10);
+      assert.deepStrictEqual(left.map((r) => r.seq), [2, 4], 'seq 2 is kept below the cut');
+      assert.strictEqual(left[0].rowHash, positions[1].rowHash);
+      // A chain row missing between the previous cut and the next one: not continuous.
+      const boundary2 = { time: times[3], id: ids[3] };
+      assert.deepStrictEqual(await db.chainCutThrough(boundary2, 2, 3), { seq: 4, rowHash: positions[3].rowHash, continuous: true });
+      assert.deepStrictEqual(await db.chainCutThrough(boundary2, 2, 0), { seq: 4, rowHash: positions[3].rowHash, continuous: false });
+    });
   });
 }

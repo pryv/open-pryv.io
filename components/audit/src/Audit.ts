@@ -21,6 +21,7 @@ const { AuditAccessIds } = require('./MethodContextUtils.ts');
 const lossCounter = require('./lossCounter.ts');
 const { isErasedAccountRefusal } = require('./erasedAccountRefusal.ts') as typeof import('./erasedAccountRefusal.ts');
 const { applyAuditChainConfig } = require('./chainActivation.ts') as typeof import('./chainActivation.ts');
+const { createAuditCheckpointer, setAuditCheckpointer, getAuditCheckpointer } = require('./auditCheckpoints.ts') as typeof import('./auditCheckpoints.ts');
 const { userLocalDirectory } = require('storage');
 const util = require('util');
 const { createId: cuid } = require('@paralleldrive/cuid2');
@@ -66,6 +67,16 @@ type AuditStorage = {
   acceptsPlatformTrail? (): boolean;
 };
 const PLATFORM_TRAIL_USER_ID: string = CONSTANTS.PLATFORM_TRAIL_USER_ID;
+
+/**
+ * After a stored record: a checkpoint of the trail when one is due (signed
+ * checkpoints only). Never throws: the record is stored whatever happens here.
+ */
+async function checkpointAfter (trail: unknown, userId: string, position: unknown): Promise<void> {
+  const checkpointer = getAuditCheckpointer();
+  if (checkpointer == null || position == null) return;
+  await checkpointer.afterWrite(trail as import('./auditCheckpoints.ts').CheckpointTrail, userId, position as import('storages/interfaces/auditStorage/auditChain.ts').AuditChainPosition);
+}
 
 /** Tracing must not replace the error of the write it traces. */
 function endSpan (tracing: Tracing, name: string): void {
@@ -147,7 +158,10 @@ class Audit {
     this.#checksErasedMark = !this.#keepsErasedTrails && refuses === false;
     if (refuses != null) logger.info('Audit records of accounts that are erased: ' + (refuses ? 'refused' : this.#checksErasedMark ? 'refused once the account is marked erased' : 'accepted'));
     const chained = applyAuditChainConfig(this._storage, config);
-    if (chained != null) logger.info('Audit chain: ' + (chained ? 'on, hash-only (no checkpoint key)' : 'off'));
+    // The key file was checked at boot (config validation): a throw here refuses the start.
+    const checkpointer = createAuditCheckpointer(config, logger);
+    setAuditCheckpointer(checkpointer);
+    if (chained != null) logger.info('Audit chain: ' + (chained ? 'on, ' + checkpointer.describe() : 'off'));
     else if (this._storage != null && config.get('audit:chain:active') === true) logger.warn('Audit chain: on in the configuration, but the audit storage cannot chain: records are not chained');
     this.#keepsPlatformTrail = this._storage?.acceptsPlatformTrail?.() === true;
     if (this._storage != null && !this.#keepsPlatformTrail) logger.info('Audit records of calls without an account: syslog only (the audit storage does not keep the platform trail)');
@@ -291,7 +305,8 @@ class Audit {
     try {
       if (this.#checksErasedMark && await userLocalDirectory.isErasedAndGone(userId)) throw new userLocalDirectory.ErasedUserError(userId);
       const userStorage = await storage.forUser(userId);
-      await userStorage.createEvent(event);
+      const position = await userStorage.createEvent(event);
+      await checkpointAfter(userStorage, userId, position);
     } catch (err) {
       if (this.#keepsErasedTrails || !isErasedAccountRefusal(err)) throw err;
       logger.warn('Audit record not written: account ' + userId + ' is erased, or not in the users index');
@@ -305,7 +320,8 @@ class Audit {
    */
   async #storePlatformTrail (storage: AuditStorage, event: AuditEventLike): Promise<void> {
     const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
-    await trail.createEvent(forPlatformTrail(event));
+    const position = await trail.createEvent(forPlatformTrail(event));
+    await checkpointAfter(trail, PLATFORM_TRAIL_USER_ID, position);
   }
 
   /** Validates the record, gives it an id, and tells where it has to go. */

@@ -42,7 +42,7 @@
  * then one finding carrying `suppressed`).
  */
 
-import type { AuditChainHead, AuditChainRow } from './auditChain.ts';
+import type { AuditChainHead, AuditChainRow, AuditCheckpoint } from './auditChain.ts';
 import { CHAIN_VERSION, ORIGINS, canonicalAuditRecord, rowHash, genesisHash, restartHash } from './auditChain.ts';
 import { isPlatformTrail } from './AuditStorage.ts';
 
@@ -68,6 +68,8 @@ interface AuditTrailReader {
   chainRows (afterSeq: number | null, limit: number): Promise<AuditChainRow[]>;
   unchainedRows (afterId: string | null, limit: number): Promise<AuditRecordLike[]>;
   rowStats (): Promise<TrailRowStats>;
+  /** The stored checkpoints of the trail, in seq order (none when absent, or when their table is). */
+  checkpoints? (): Promise<AuditCheckpoint[]>;
 }
 
 /** An audit store opened read-only (see the engines' `openAuditReadOnly`). */

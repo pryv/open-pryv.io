@@ -30,7 +30,7 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { existsSync, statSync } from 'node:fs';
-import type { AuditChainHead, AuditChainRow } from '../../../interfaces/auditStorage/auditChain.ts';
+import type { AuditChainHead, AuditChainRow, AuditCheckpoint } from '../../../interfaces/auditStorage/auditChain.ts';
 import type { AuditReadOnlyStore, AuditTrailReader, AuditRecordLike, TrailRowStats } from '../../../interfaces/auditStorage/auditChainVerify.ts';
 import { AuditStoreUnreadableError } from '../../../interfaces/auditStorage/auditChainVerify.ts';
 import { AuditUserDatabase } from './userSQLite/UserDatabase.ts';
@@ -52,6 +52,7 @@ type ReadOnlyHandle = {
   auditChainHead: () => Promise<AuditChainHead | null>;
   auditChainRows: (afterSeq: number | null, limit: number) => Promise<AuditChainRow[]>;
   auditUnchainedRows: (afterId: string | null, limit: number) => Promise<AuditRecordLike[]>;
+  auditCheckpoints: () => Promise<AuditCheckpoint[]>;
 };
 
 const NOOP = (): void => {};
@@ -127,7 +128,7 @@ function openAuditReadOnly (options: ReadOnlyOptions): AuditReadOnlyStore {
     try {
       try {
         handle.db.prepare('BEGIN').run();
-        tables = new Set(handle.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('events', 'audit_chain', 'audit_chain_head')")
+        tables = new Set(handle.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('events', 'audit_chain', 'audit_chain_head', 'audit_checkpoints')")
           .all().map((r) => String(r.name)));
       } catch (err) {
         throw new AuditStoreUnreadableError(`cannot read ${dbPath} read-only: ${(err as Error)?.message ?? String(err)}`, REMEDY);
@@ -138,6 +139,7 @@ function openAuditReadOnly (options: ReadOnlyOptions): AuditReadOnlyStore {
         sidecarTables: chained ? 'present' : 'absent',
         head: async () => tables.has('audit_chain_head') ? await handle.auditChainHead() : null,
         chainRows: async (afterSeq, limit) => chained ? await handle.auditChainRows(afterSeq, limit) : [],
+        checkpoints: async () => tables.has('audit_checkpoints') ? await handle.auditCheckpoints() : [],
         unchainedRows: async (afterId, limit) => chained
           ? await handle.auditUnchainedRows(afterId, limit)
           : handle.db.prepare('SELECT * FROM events WHERE eventid > ? ORDER BY eventid ASC LIMIT ?').all(afterId ?? '', limit).map((r) => fromDB(r)),
@@ -161,4 +163,9 @@ function openAuditReadOnly (options: ReadOnlyOptions): AuditReadOnlyStore {
   };
 }
 
-export { openAuditReadOnly };
+/** The audit file of a trail under the users' base directory (nothing opened, nothing created). */
+function auditTrailFile (base: string, userId: string, storageId: string = 'audit'): string {
+  return path.join(shardPath(base, userId), databaseFileName(storageId));
+}
+
+export { openAuditReadOnly, auditTrailFile };

@@ -42,7 +42,7 @@ type ReadOnlyOptions = {
 type QueryResultLike = { rows: Array<Record<string, unknown>> };
 type ClientLike = { query: (sql: string, values?: unknown[]) => Promise<QueryResultLike>, release: (err?: Error) => void };
 type PoolLike = { connect: () => Promise<ClientLike>, query: (sql: string, values?: unknown[]) => Promise<QueryResultLike>, end: () => Promise<void>, on: (ev: string, fn: (err: Error) => void) => void };
-type Tables = { events: boolean, chain: boolean, head: boolean };
+type Tables = { events: boolean, chain: boolean, head: boolean, checkpoints: boolean };
 
 const NOOP = (): void => {};
 const SILENT = { debug: NOOP, info: NOOP, warn: NOOP, error: NOOP };
@@ -70,13 +70,13 @@ function openAuditReadOnly (options: ReadOnlyOptions): AuditReadOnlyStore {
         let row: Record<string, unknown>;
         try {
           row = (await pool.query("SELECT to_regclass('audit_events') IS NOT NULL AS events, to_regclass('audit_chain') IS NOT NULL AS chain, " +
-            "to_regclass('audit_chain_head') IS NOT NULL AS head")).rows[0];
+            "to_regclass('audit_chain_head') IS NOT NULL AS head, to_regclass('audit_checkpoints') IS NOT NULL AS checkpoints")).rows[0];
         } catch (err) {
           throw new AuditStoreUnreadableError(`cannot read the PostgreSQL database ${options.database} at ${options.host}:${options.port}: ` +
             ((err as Error)?.message ?? String(err)), 'check the connection settings and that the role may read the audit tables');
         }
         if (row.events !== true) throw new AuditStoreUnreadableError(`the PostgreSQL database ${options.database} holds no audit records table`);
-        return { events: true, chain: row.chain === true, head: row.head === true };
+        return { events: true, chain: row.chain === true, head: row.head === true, checkpoints: row.checkpoints === true };
       })();
     }
     return tablesPromise;
@@ -102,6 +102,7 @@ function openAuditReadOnly (options: ReadOnlyOptions): AuditReadOnlyStore {
         sidecarTables: t.chain ? 'present' : 'absent',
         head: async () => t.head ? await udb.auditChainHead() : null,
         chainRows: async (afterSeq, limit) => t.chain ? await udb.auditChainRows(afterSeq, limit) : [],
+        checkpoints: async () => t.checkpoints ? await udb.auditCheckpoints() : [],
         unchainedRows: async (afterId, limit): Promise<AuditRecordLike[]> => (t.chain
           ? await udb.auditUnchainedRows(afterId, limit)
           : (await client.query('SELECT * FROM audit_events WHERE user_id = $1 AND eventid > $2 ORDER BY eventid ASC LIMIT $3',
