@@ -240,7 +240,6 @@ admin:
         - sharedSecrets.enabled
         - sharedSecrets.maxSizeBytes
         - sharedSecrets.maxTtl
-        - storages.contentIndexes
         - updates.ignoreProtectedFields
         - uploads.maxFiles
         - uploads.maxSizeMb

@@ -20,9 +20,9 @@ import { parseTrustedApps } from '../auth/trustedApps.ts';
 import { HOSTING_DOMAINS } from '../emails/sensitiveTemplates.ts';
 import { describeHostings } from '../admin/scopes.ts';
 import { checkTrustedProxiesConfig } from 'middleware/src/clientIp.ts';
-import { parseJsonPath } from 'utils/src/eventMatchQuery.ts';
 import { unenforceableQuotas, LOCAL_USAGE_METHODS, ACCOUNT_LIMIT_DEFAULTS } from '../limits/accountLimits.ts';
 import type { AccountLimits } from '../limits/accountLimits.ts';
+import { cacheFilePath } from './cachePath.ts';
 
 /**
  * The local data store module of this process, once the storages started
@@ -30,6 +30,12 @@ import type { AccountLimits } from '../limits/accountLimits.ts';
  * what the account quotas' local check asks whether this core can count them.
  */
 let dataStoreProbe: (() => unknown) | null = null;
+/**
+ * What the quotas' local check answers before the data store started (the
+ * boot cache is read at the start of each process): not a refusal, the
+ * entry waits (bootCache.ts `applyWaitingEntries`).
+ */
+export const DATA_STORE_NOT_STARTED = 'this core\'s data store is not started yet: the quota applies once the platform store is loaded';
 export function setDataStoreProbe (probe: (() => unknown) | null): void {
   dataStoreProbe = probe;
 }
@@ -558,8 +564,9 @@ const MANAGED_STORAGE_KEYS: Record<string, KeyDef> = {
  * Left in the files (see `NOT_IN_STORE`): what governs the record of the
  * administrators' own acts or the proof of erasures (`audit.active`,
  * `audit.onUserDelete`, `accountErasure.ledger.enabled`; and the retention of
- * the platform trail, per core), `integrity.algorithm` (a change re-hashes
- * every stored checksum) and
+ * the platform trail, per core), `storages.contentIndexes` (reconciled when
+ * each process starts the storages, before the platform store answers),
+ * `integrity.algorithm` (a change re-hashes every stored checksum) and
  * `webhooks.allowedPrivateHosts` (opens a core's private network).
  */
 const GUARDED = Object.freeze({ stepUp: true, ownerOnly: true });
@@ -1324,59 +1331,21 @@ const HOSTINGS_KEYS: Record<string, KeyDef> = {
  *   strict value only: a row turns a check on, turning one off stays a file
  *   line. `accesses` is also written by the master (its jobs): a restart of
  *   the service.
- * - `storages.contentIndexes`: reconciled by each process that starts the
- *   storages (PostgreSQL base storage only); the list replaces the files'
- *   list. A new index is built when the first process restarts.
+ *
+ * Every early key has the local check `earlyLocalCheck`: a core without a
+ * boot cache (`platform.configStore.cacheFile: false`) cannot apply such a
+ * row, which is then listed as not applied there.
  */
-const CONTENT_INDEXES_VALUE = Object.freeze({
-  type: 'array',
-  maxItems: 50,
-  items: {
-    type: 'object',
-    additionalProperties: false,
-    required: ['path'],
-    properties: {
-      field: { enum: ['content', 'clientData'] },
-      path: { type: 'string', minLength: 1, maxLength: 200, pattern: '^[^' + CONTROL + ']+$' },
-      types: { type: 'array', maxItems: 50, items: { type: 'string', minLength: 1, maxLength: 200, pattern: '^[a-zA-Z0-9*/:_-]+$' } }
-    }
-  }
-});
-
-/** A content index declaration the engine cannot build (the path grammar of the content queries, `utils` eventMatchQuery), or null. */
-function contentIndexesProblem (value: unknown): string | null {
-  if (!Array.isArray(value)) return 'a list of declarations';
-  for (const d of value as Array<{ path?: unknown }>) {
-    try {
-      parseJsonPath(String(d?.path));
-    } catch (err) {
-      return `path ${JSON.stringify(d?.path)}: ${(err as Error).message}`;
-    }
-  }
-  return null;
-}
-
-/** Only an engine with content indexes (PostgreSQL) reconciles them: elsewhere a row has nothing to apply. */
-function contentIndexesLocalCheck (config: LocalReader): string | null {
-  const read = typeof config.getLocal === 'function' ? config.getLocal.bind(config) : config.get.bind(config);
-  const engine = read('storages:base:engine');
-  return engine === 'postgresql' ? null : `this core's base storage (${String(engine)}) has no content indexes`;
+function earlyLocalCheck (config: LocalReader): string | null {
+  return cacheFilePath(config) == null
+    ? 'this core has no boot cache (platform.configStore.cacheFile: false, or no data directory): a key read before the platform store answers cannot take a row here'
+    : null;
 }
 
 const EARLY_KEYS: Record<string, KeyDef> = {
-  'integrity.isActive.events': { schema: ONLY(true), appliesAt: 'restart', sensitive: false, ...GUARDED, capability: 'config', early: true },
-  'integrity.isActive.attachments': { schema: ONLY(true), appliesAt: 'restart', sensitive: false, ...GUARDED, capability: 'config', early: true },
-  'integrity.isActive.accesses': { schema: ONLY(true), appliesAt: 'host-restart', sensitive: false, ...GUARDED, capability: 'config', early: true },
-  'storages.contentIndexes': {
-    schema: CONTENT_INDEXES_VALUE,
-    appliesAt: 'restart',
-    sensitive: false,
-    stepUp: true,
-    capability: 'config',
-    early: true,
-    valueCheck: contentIndexesProblem,
-    localCheck: contentIndexesLocalCheck
-  }
+  'integrity.isActive.events': { schema: ONLY(true), appliesAt: 'restart', sensitive: false, ...GUARDED, capability: 'config', early: true, localCheck: earlyLocalCheck },
+  'integrity.isActive.attachments': { schema: ONLY(true), appliesAt: 'restart', sensitive: false, ...GUARDED, capability: 'config', early: true, localCheck: earlyLocalCheck },
+  'integrity.isActive.accesses': { schema: ONLY(true), appliesAt: 'host-restart', sensitive: false, ...GUARDED, capability: 'config', early: true, localCheck: earlyLocalCheck }
 };
 
 /**
@@ -1402,7 +1371,7 @@ function quotaLocalCheck (key: string) {
       return 'this core runs a data store of its own (custom.dataStores): set the quota in its files, where its boot checks the store';
     }
     const store = dataStoreProbe?.() as Record<string, unknown> | null | undefined;
-    if (store == null) return 'this core\'s data store is not started yet: the quota applies once the platform store is loaded';
+    if (store == null) return DATA_STORE_NOT_STARTED;
     const missing = LOCAL_USAGE_METHODS.filter((m) => typeof store[m] !== 'function');
     return unenforceableQuotas({ ...ACCOUNT_LIMIT_DEFAULTS, maxEvents: 0, maxAttachmentBytes: 0, [name]: value as number }, missing);
   };
@@ -1560,16 +1529,21 @@ export const CORE_SCHEMA: SchemaMap = Object.freeze({
   // Read when each process sets up its logger (boiler logging.ts), before any row: through the boot
   // cache, at the next start of the workers (the master's at a restart of the service). A debug level
   // may log request details: a recent second factor.
-  'logs.console.level': CORE({ enum: ['error', 'warn', 'info', 'debug'] }, 'restart', { stepUp: true, early: true }),
-  'logs.file.level': CORE({ enum: ['error', 'warn', 'info', 'debug'] }, 'restart', { stepUp: true, early: true })
+  'logs.console.level': CORE({ enum: ['error', 'warn', 'info', 'debug'] }, 'restart', { stepUp: true, early: true, localCheck: earlyLocalCheck }),
+  'logs.file.level': CORE({ enum: ['error', 'warn', 'info', 'debug'] }, 'restart', { stepUp: true, early: true, localCheck: earlyLocalCheck })
 });
 
 /**
- * The keys a boot check of this release requires a local value for
+ * The keys a boot check of this release requires a value for
  * (config/plugins/config-validation.js: the service fields, the pages the
  * mails link to, required while those mails are on, and the trusted
- * applications): a store row does not lift the requirement, so their line
- * stays in the files even when it equals the row (see filesReport.ts).
+ * applications). The value may come from the files, the boot cache or the
+ * store: one missing at the checks waits for the store's load, one the boot
+ * cache gave is checked again after it (platformConfig/deferred.ts), and a
+ * file line equal to the row is `removable` with a caveat (filesReport.ts).
+ * Removing the row is refused unless forced (API 409
+ * `core-config-boot-required`, `bin/platform-config.js --force`): the
+ * cores whose files lack the line lose the value at once.
  */
 export const BOOT_REQUIRED_KEYS: readonly string[] = Object.freeze([
   'service.name', 'service.home', 'service.support', 'service.terms', 'service.eventTypes',
@@ -1627,6 +1601,7 @@ const YAML_EVIDENCE = 'YAML-only by decision: governs the record of the administ
 const YAML_PRIVATE_NETWORK = 'YAML-only by decision: opens a core\'s private network (instance metadata included) to the calls the core makes; each core\'s network differs, and a row written by an administration session would open it on every core';
 const YAML_REHASH = 'YAML-only by decision: changes how every stored checksum is computed (needs a migration), set on every core alike';
 const LIST_ITEMS = 'held by the list key in the schema: its items are written with it, never one by one';
+const BEFORE_STORE = 'not in the store yet: reconciled when each process starts the storages, before the platform store answers (a process on a stale list would drop the indexes it does not declare)';
 
 const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [SECRET, [
@@ -1688,7 +1663,8 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [YAML_CODE, ['custom.dataStores', 'custom.dataStores.*.id', 'custom.dataStores.*.name', 'custom.dataStores.*.path']],
   [YAML_SOURCE, ['serviceInfoUrl']],
   [YAML_MOUNT, ['managedStorage.active']],
-  [LIST_ITEMS, ['managedStorage.userAccess.permissions.**', 'storages.contentIndexes.**']],
+  [LIST_ITEMS, ['managedStorage.userAccess.permissions.**']],
+  [BEFORE_STORE, ['storages.contentIndexes.**']],
   [NOT_DECIDED, ['reporting.**']]
 ];
 

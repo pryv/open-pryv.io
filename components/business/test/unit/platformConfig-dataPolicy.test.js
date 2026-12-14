@@ -111,10 +111,9 @@ const KEYS = {
   // Read before the store answers: through the boot cache ([PCB]).
   'integrity.isActive.events': [R, OWNER],
   'integrity.isActive.attachments': [R, OWNER],
-  'integrity.isActive.accesses': ['host-restart', OWNER],
-  'storages.contentIndexes': [R, ['stepUp']]
+  'integrity.isActive.accesses': ['host-restart', OWNER]
 };
-const FAMILIES = /^(versioning|integrity|uploads|webhooks|accessTracking|user-account|updates|audit|managedStorage|account|accountErasure|storages\.contentIndexes)\.|^auth\.usernameChangeLimit$|^storages\.contentIndexes$/;
+const FAMILIES = /^(versioning|integrity|uploads|webhooks|accessTracking|user-account|updates|audit|managedStorage|account|accountErasure|storages\.contentIndexes)\.|^auth\.usernameChangeLimit$/;
 
 describe('[PCD] data policy in the platform store', function () {
   it('[PCD1] the keys of the data policy: when each applies, who may write it, its capability; none is sensitive', () => {
@@ -210,8 +209,8 @@ describe('[PCD] data policy in the platform store', function () {
     const EVIDENCE = ['audit.active', 'audit.onUserDelete', 'audit.platformTrail.retentionDays', 'audit.platformTrail.pruneOnlyExported',
       'audit.platformTrail.filter.methods.include', 'audit.storage.filter.methods.exclude', 'audit.syslog.active',
       'accountErasure.ledger.enabled', 'accountErasure.ledger.hmacKey'];
-    // (integrity.isActive.* and storages.contentIndexes take a row through the boot cache, [PCK19]; the algorithm re-hashes every checksum.)
-    const BEFORE_THE_STORE = ['integrity.algorithm'];
+    // (integrity.isActive.* take a row through the boot cache, [PCK19]; the algorithm re-hashes every checksum.)
+    const BEFORE_THE_STORE = ['integrity.algorithm', 'storages.contentIndexes'];
     for (const key of [...EVIDENCE, ...BEFORE_THE_STORE]) {
       assert.equal(pc.keyDef(key), null, key + ' is not a key of the store');
       for (const other of Object.keys(SCHEMA)) assert.ok(!other.startsWith(key + '.') && !key.startsWith(other + '.'), key + ' / ' + other);

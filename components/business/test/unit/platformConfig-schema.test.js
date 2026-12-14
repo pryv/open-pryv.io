@@ -203,8 +203,8 @@ describe('[PLCS] platform configuration schema', function () {
     // Let's Encrypt turned on where the files hold its at-rest key, never off where the files turn it on ([PSV6], [PSV12]).
     const checked = (key) => key === 'oauth.clientRegistration.mode' || /^oauth\.clientRegistration\.levels\.[A-Za-z]+\.scopeTemplate$/.test(key) ||
       key === 'accountErasure.ledger.retentionDays' || key === 'letsEncrypt.enabled' ||
-      // The content indexes on an engine that has them; the account quotas where the data store counts them ([PCK19]).
-      key === 'storages.contentIndexes' || /^limits\.(account|fields|accesses|events)\./.test(key);
+      // The keys read before the store answers, where a boot cache is ([PCK22]); the account quotas where the data store counts them ([PCK20]).
+      SCHEMA[key].early === true || /^limits\.(account|fields|accesses|events)\./.test(key);
     for (const [key, d] of Object.entries(SCHEMA)) if (!checked(key)) assert.equal(d.localCheck, undefined, key);
     // The scope templates: checked by the installed OAuth grammar; with none installed (here), never refused.
     for (const [key, d] of Object.entries(SCHEMA)) {

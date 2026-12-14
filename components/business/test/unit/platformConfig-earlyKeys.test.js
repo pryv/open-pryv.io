@@ -22,7 +22,7 @@ describe('[PCK] the keys read before the store answers, and the account limits',
   const local = (tree) => ({ get: () => { throw new Error('local only'); }, getLocal: (p) => p.split(':').reduce((n, s) => (n == null ? undefined : n[s]), tree) });
   after(() => setDataStoreProbe(null));
 
-  it('[PCK19] integrity switches, content indexes, log levels: early, the strict value only for a switch, the declarations the engine builds', () => {
+  it('[PCK19] integrity switches, log levels: early, the strict value only for a switch; the content indexes stay in the files', () => {
     for (const k of ['integrity.isActive.events', 'integrity.isActive.attachments', 'integrity.isActive.accesses']) {
       assert.equal(SCHEMA[k].early, true, k);
       assert.deepEqual([SCHEMA[k].stepUp, SCHEMA[k].ownerOnly], [true, true], k);
@@ -31,24 +31,35 @@ describe('[PCK] the keys read before the store answers, and the account limits',
     }
     assert.equal(SCHEMA['integrity.isActive.accesses'].appliesAt, 'host-restart', 'the master writes accesses too');
     assert.equal(SCHEMA['integrity.algorithm'], undefined);
-    const ci = 'storages.contentIndexes';
-    assert.equal(SCHEMA[ci].early, true);
-    assert.ok(ok(ci, []));
-    assert.ok(ok(ci, [{ field: 'content', path: 'drug.codes.atc', types: ['medication/exposure-assertion-v1'] }, { path: 'a' }]));
-    for (const bad of [[{ field: 'other', path: 'a' }], [{ types: ['x/y'] }], [{ path: 'a', extra: 1 }], [{ path: 'a', types: ["x'y"] }],
-      Array.from({ length: 51 }, () => ({ path: 'a' }))]) {
-      assert.ok(!ok(ci, bad), JSON.stringify(bad).slice(0, 80));
-    }
-    assert.equal(SCHEMA[ci].localCheck(local({ storages: { base: { engine: 'postgresql' } } }), []), null);
-    assert.match(SCHEMA[ci].localCheck(local({ storages: { base: { engine: 'sqlite' } } }), []), /no content indexes/);
+    // Reconciled before the store answers, by a process that drops what it does not declare: not a row in this release.
+    assert.equal(SCHEMA['storages.contentIndexes'], undefined);
+    assert.match(pc.NOT_IN_STORE['storages.contentIndexes.**'] ?? '', /reconciled when each process starts the storages/);
     for (const k of ['logs.console.level', 'logs.file.level']) {
       assert.ok(ok(k, 'debug', 'core'));
       assert.ok(!ok(k, 'verbose', 'core'));
       assert.equal(CORE_SCHEMA[k].early, true);
     }
     const early = [...Object.entries(SCHEMA), ...Object.entries(CORE_SCHEMA)].filter(([, d]) => d.early === true).map(([k]) => k).sort();
-    assert.deepEqual(early, ['integrity.isActive.accesses', 'integrity.isActive.attachments', 'integrity.isActive.events', 'logs.console.level', 'logs.file.level', 'storages.contentIndexes'],
+    assert.deepEqual(early, ['integrity.isActive.accesses', 'integrity.isActive.attachments', 'integrity.isActive.events', 'logs.console.level', 'logs.file.level'],
       'the list is frozen: a key read before the store answers is a decision');
+  });
+
+  it('[PCK22] a core without a boot cache cannot apply a key read before the store answers: listed as not applied there', () => {
+    const early = [...Object.entries(SCHEMA), ...Object.entries(CORE_SCHEMA)].filter(([, d]) => d.early === true);
+    const withCache = local({ storages: { engines: { sqlite: { path: '/data/pryv/users' } } } });
+    const off = local({ storages: { engines: { sqlite: { path: '/data/pryv/users' } } }, platform: { configStore: { cacheFile: false } } });
+    const noDataDir = local({});
+    for (const [key, def] of early) {
+      const family = Object.prototype.hasOwnProperty.call(CORE_SCHEMA, key) ? 'core' : 'platform';
+      const value = family === 'core' ? 'debug' : true;
+      assert.equal(pc.rowNotApplied(withCache, { key, value }, undefined, family), null, key + ': applied where the cache is');
+      for (const [name, reader] of [['cacheFile: false', off], ['no data directory', noDataDir]]) {
+        const why = pc.rowNotApplied(reader, { key, value }, undefined, family);
+        assert.equal(why?.reason, 'not-applicable', key + ', ' + name);
+        assert.match(why.detail, /no boot cache/, key + ', ' + name);
+      }
+      assert.equal(typeof def.localCheck, 'function', key);
+    }
   });
 
   it('[PCK20] account limits: platform rows with a second factor; a field limit is never turned off by a row; a counted quota applies only where the data store counts it', () => {
