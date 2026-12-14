@@ -46,8 +46,10 @@ describe('[AUSC] audit storage scope', function () {
       for (const m of read('storages/engines/postgresql/src/' + file).matchAll(/\b(?:FROM|INTO|JOIN|UPDATE)\s+([a-z_]+)\b/g)) tables.add(m[1]);
     }
     // `audit_event_streams`: the index of records by access (kept by triggers
-    // on audit_events); `terms`: the recursive query listing its access ids.
-    assert.deepStrictEqual([...tables].sort(), ['audit_event_streams', 'audit_events', 'terms', 'users_index']);
+    // on audit_events); `terms`: the recursive query listing its access ids;
+    // `audit_chain*`, `audit_checkpoints`: the audit chain of the records;
+    // `gone`: the records a prune removes (a CTE).
+    assert.deepStrictEqual([...tables].sort(), ['audit_chain', 'audit_chain_head', 'audit_checkpoints', 'audit_event_streams', 'audit_events', 'gone', 'terms', 'users_index']);
     const indexReads = read('storages/engines/postgresql/src/UserAuditDatabasePG.ts').match(/users_index/g);
     assert.strictEqual(indexReads.length, 1, 'the guarded insert only');
   });
@@ -68,7 +70,11 @@ describe('[AUSC] audit storage scope', function () {
       }
       const tables = auditDb.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
       const own = tables.filter((name) => name !== 'events' && !name.startsWith('events_'));
-      assert.deepStrictEqual(own, [], 'the audit file holds no other collection');
+      // Beside the records, only their audit chain.
+      assert.deepStrictEqual(own.sort(), ['audit_chain', 'audit_chain_head', 'audit_checkpoints'], 'the audit file holds no other collection');
+      // The users' own events never get the audit chain.
+      const eventTables = eventsDb.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
+      assert.ok(!eventTables.some((name) => name.startsWith('audit_')), 'no audit chain table in the user events file');
     } finally {
       await auditStorage.deleteUser(userId);
       await local.deleteUser(userId);

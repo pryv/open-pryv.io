@@ -263,15 +263,17 @@ describe('[PCR] the rows of one core through the API', function () {
     if (config.get('audit:active') !== true || storage?.acceptsPlatformTrail?.() !== true) return;
     const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
     const deadline = Date.now() + 5000;
+    // The record of a call is written after its response: wait for the one of the last write itself.
+    const isLastSet = (r) => r.key === 'pcr.size' && r.after === 13;
     let records = [];
-    while (records.length < 2 && Date.now() < deadline) {
+    while (!(records.length >= 2 && records.some(isLastSet)) && Date.now() < deadline) {
       const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
       records = (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-system.coreConfig.set', 'action-system.coreConfig.seed'] }]] }] }))
         .filter((e) => e.time >= since).map((e) => e.content.record);
-      if (records.length < 2) await new Promise((resolve) => setTimeout(resolve, 50));
+      if (!records.some(isLastSet)) await new Promise((resolve) => setTimeout(resolve, 50));
     }
     assert.ok(records.length >= 2, JSON.stringify(records));
-    const set = records.find((r) => r.key === 'pcr.size' && r.after === 13);
+    const set = records.find(isLastSet);
     assert.ok(set != null, JSON.stringify(records));
     assert.deepEqual({ target: set.target, before: set.before }, { target: { coreId }, before: 12 });
   });
