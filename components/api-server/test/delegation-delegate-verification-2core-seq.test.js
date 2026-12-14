@@ -30,7 +30,7 @@ const require = createRequire(import.meta.url);
 /* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
 
 const { getConfig } = require('@pryv/boiler');
-const { injectTestConfigSnapshot } = require('test-helpers');
+const { injectTestConfigSnapshot, snapshotMemoryConfig } = require('test-helpers');
 const { platform } = require('platform');
 const { setPeerTransportForTests, getPeerTransportForTests, peerFetch } = require('business/src/outbound/peerFetch.ts');
 
@@ -42,7 +42,7 @@ describe('[DV2C] delegation across cores: the delegate account is verified, tear
   this.timeout(60_000);
 
   let config, fixtures, usersRepository, mall, delegation, cmc, adminKey;
-  let savedCore, restoreDomain, savedTransport, savedPlatformData;
+  let restoreCore, restoreDomain, savedTransport, savedPlatformData;
   let peerCalls; // { path, status }
   let peerMode; // 'deliver' | 'down' | 'timeout' | { status, body }
   const remote = new Set(); // usernames routed to THERE
@@ -94,7 +94,7 @@ describe('[DV2C] delegation across cores: the delegate account is verified, tear
     adminKey = config.get('auth:adminAccessKey');
     usersRepository = await require('business/src/users/index.ts').getUsersRepository();
 
-    savedCore = { isSingleCore: config.get('core:isSingleCore'), url: config.get('core:url'), id: config.get('core:id') };
+    restoreCore = snapshotMemoryConfig(['core:isSingleCore', 'core:id', 'core:url']);
     await resetPlatformRegistry();
     config.set('core:isSingleCore', false);
     config.set('core:id', HERE);
@@ -118,9 +118,7 @@ describe('[DV2C] delegation across cores: the delegate account is verified, tear
     setPeerTransportForTests(savedTransport);
     for (const username of remote) { try { await platform.setUserCore(username, HERE); } catch (_e) { /* best-effort */ } }
     if (fixtures != null) { try { await fixtures.clean(); } catch (_e) { /* best-effort */ } }
-    config.set('core:isSingleCore', savedCore.isSingleCore);
-    config.set('core:id', savedCore.id);
-    config.set('core:url', savedCore.url);
+    if (restoreCore != null) restoreCore();
     if (restoreDomain != null) restoreDomain();
     try { await resetPlatformRegistry(); } catch (_e) { /* best-effort */ }
     try { await platform.registerSelf(); } catch (_e) { /* best-effort */ }

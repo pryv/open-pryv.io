@@ -13,6 +13,11 @@
   this core's rows.
 - `bin/check-config.js` is unchanged: it already reports a `core.id` off the core id grammar
   (`^[a-z0-9][a-z0-9-]{0,62}$`, stricter than the store's pattern) as a problem.
+- Tests: the multi-core suites (`reg-multicore*`, the two-core `-seq` files) restored `core.id`,
+  `core.url` and `core.isSingleCore` by copying the merged value into the memory scope, which then
+  hid every later test-scope injection of `core.id` in the same process (the API refusal test failed
+  in CI shard 3/4 only). test-helpers `snapshotMemoryConfig` / `withMemoryConfig` restore or set the
+  memory scope's own values; the refusal test sets its `core.id` there.
 
 ### Password reset and notices: auto-deletion notices, transfer claim mails
 
