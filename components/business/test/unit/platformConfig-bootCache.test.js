@@ -347,8 +347,8 @@ describe('[PCB] the boot cache of the platform configuration', function () {
     assert.equal(config.get('svc:name'), 'Files');
     assert.deepEqual(bootCache.bootCacheState().dropped.sort(), ['core:node.size', 'platform:svc.home', 'platform:svc.name']);
 
-    assert.equal(bootCache.removeCachedKey(config, 'platform', 'svc.name'), true);
-    assert.equal(bootCache.removeCachedKey(config, 'platform', 'svc.name'), false, 'gone');
+    assert.deepEqual(bootCache.removeCachedKey(config, 'platform', 'svc.name'), { removed: true, problem: null });
+    assert.deepEqual(bootCache.removeCachedKey(config, 'platform', 'svc.name'), { removed: false, problem: null }, 'gone');
     const shown = bootCache.describeCacheFile(config);
     assert.equal(shown.problem, null, 'still signed');
     assert.deepEqual(shown.entries.map((e) => e.family + ':' + e.key), ['platform:svc.home', 'core:node.size']);
@@ -442,11 +442,14 @@ describe('[PCB] the boot cache of the platform configuration', function () {
   it('[PCB15] an entry whose check needs the storages waits (not dropped, the revision kept) and is judged once they started while the store does not answer', async function () {
     this.timeout(10000);
     const { DATA_STORE_NOT_STARTED } = require('business/src/platformConfig/schema.ts');
-    let started = false;
+    // Started when the master wrote the cache (its load applied the row), not yet when the next process reads it.
+    let started = true;
     const quota = { schema: { type: 'integer', minimum: 0, maximum: 100 }, appliesAt: 'live', sensitive: false, capability: 'config', localCheck: () => started ? null : DATA_STORE_NOT_STARTED };
     pc.setSchemaForTests({ ...PLATFORM, 'svc.quota': quota });
     try {
       await writeCache({ platform: { 'svc.name': 'Stored', 'svc.quota': 7 } });
+      assert.equal(JSON.parse(fs.readFileSync(cacheFile, 'utf8')).platform['svc.quota'], 7);
+      started = false;
       // A process that has not loaded the store yet.
       pc.setLoadedStateForTests(null);
       const config = boilerConfig();
