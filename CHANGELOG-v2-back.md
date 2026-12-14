@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Per-core configuration: a core id the platform store cannot name
+
+- `platformConfig/index.ts`: `coreIdRowsProblem(coreId)` and `STORE_CORE_ID_PATTERN` (the pattern
+  `isValidCoreId` checks). The platform configuration boot step logs one warning per process,
+  `[platform-config-core-id]`, naming `core.id` and the pattern (no other value; a long id is cut),
+  when this core's id cannot name its rows: they are not applied, the platform rows still are.
+- `bin/platform-config.js`: `core list | get | set | unset | history` stop with the same message on
+  such a core (`core prune <coreId>` checks its argument, as before); `files-report` runs without
+  this core's rows.
+- `bin/check-config.js` is unchanged: it already reports a `core.id` off the core id grammar
+  (`^[a-z0-9][a-z0-9-]{0,62}$`, stricter than the store's pattern) as a problem.
+
 ### Password reset and notices: auto-deletion notices, transfer claim mails
 
 - `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a

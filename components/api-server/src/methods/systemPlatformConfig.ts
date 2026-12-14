@@ -13,7 +13,7 @@ import {
   schema, keyDef, configPath, isValidKeyName, valueErrors, listEntries, getEntry, setEntry, unsetEntry, currentRev, coresBehind,
   notAppliedRows, configStoreSettings, isPinnedLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL,
   restartPending, listHistory, revertProblem, crossCheckProblems, readerWith, seed, seedCandidate, LengthenOnlyError, lengthenOnlyRefusal,
-  operatorLocal, rowNotApplied, listCoreEntries, notAppliedCoreRows
+  operatorLocal, rowNotApplied, listCoreEntries, notAppliedCoreRows, isValidCoreId
 } from 'business/src/platformConfig/index.ts';
 import type { ScopedConfig, Entry, KeyDef, KvStore, NotApplied, UpdatedBy, WriteOptions, FloorOrder } from 'business/src/platformConfig/index.ts';
 import { askMaster } from './helpers/workersRestart.ts';
@@ -465,7 +465,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       const notApplied = await notAppliedRows(config, db());
       // This core's own rows of the keys marked `perCore` (`coreOverride`: the row of this core that hides the platform row).
       const coreId = coreIdOf(config);
-      const ownRows = new Map((await listCoreEntries(db(), coreId)).map((e) => [e.key, e]));
+      // A core whose id cannot name rows in the store has none (its boot warned of it).
+      const ownRows = new Map(isValidCoreId(coreId) ? (await listCoreEntries(db(), coreId)).map((e) => [e.key, e]) : []);
       const ownNotApplied = ownRows.size > 0 ? await notAppliedCoreRows(config, db(), coreId) : new Map<string, NotApplied>();
       const entries = [];
       for (const key of Object.keys(schema()).sort()) {

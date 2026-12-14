@@ -535,14 +535,16 @@ async function filesReportCommand ({ config, db, pc }) {
   const { scopesFromStores } = require('../components/business/src/effectiveConfig/snapshot.ts');
   const rows = new Map((await pc.listEntries(db)).map((e) => [e.key, e]));
   const coreId = String(config.get('core:id') || 'single');
-  const coreRowsOf = new Map((await pc.listCoreEntries(db, coreId)).map((e) => [e.key, e]));
+  // A core whose id cannot name rows in the store has none.
+  const ownRows = pc.isValidCoreId(coreId);
+  const coreRowsOf = new Map(ownRows ? (await pc.listCoreEntries(db, coreId)).map((e) => [e.key, e]) : []);
   const lines = filesReport({
     scopes: scopesFromStores(config.store.stores),
     rows,
     config,
     notApplied: await pc.notAppliedRows(config, db),
     coreRows: coreRowsOf,
-    coreNotApplied: await pc.notAppliedCoreRows(config, db, coreId)
+    coreNotApplied: ownRows ? await pc.notAppliedCoreRows(config, db, coreId) : undefined
   });
   const count = { floor: 0, movable: 0, removable: 0 };
   for (const line of lines) {
@@ -566,6 +568,10 @@ function thisCoreId (config) {
 
 /** `core list | get | set | unset | history | prune`: the rows of this core (prune: of a core that left). */
 async function coreCommand (ctx, args) {
+  if (args.sub !== 'prune') {
+    const problem = ctx.pc.coreIdRowsProblem(thisCoreId(ctx.config));
+    if (problem != null) throw new Error(problem);
+  }
   switch (args.sub) {
     case 'list': return await coreListCommand(ctx);
     case 'get': return await coreGetCommand(ctx, args.key);

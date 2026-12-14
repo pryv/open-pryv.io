@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Per-core configuration: a core id the platform store cannot name
+
+- On a core whose `core.id` does not match `^[A-Za-z0-9._-]{1,128}$` (the core ids of the platform
+  store's keys; the boot's validation already refuses an id off the stricter core id grammar, so
+  this concerns a process started without it), every `system.coreConfig.*` method
+  (list, get, history, set, validate, delete, seed) answers `400 invalid-operation` with
+  `data: { setting: 'core.id', pattern }` and a message saying that per-core rows do not apply on
+  this core, instead of `500`. `system.platformConfig.list` answers without this core's rows instead
+  of `500`; the effective configuration's files report leaves them out without logging a store failure.
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:
