@@ -18,7 +18,7 @@ const portAllocator = require('./portAllocator.ts');
 const parallelTestHelper = require('./parallelTestHelper.ts');
 const parallelWorkerSetup = require('./parallelWorkerSetup.ts');
 const systemStreamFilters = require('./systemStreamFilters.ts');
-const { withInjectedConfig, injectTestConfigSnapshot } = require('./withInjectedConfig.ts');
+const { withInjectedConfig, injectTestConfigSnapshot, snapshotMemoryConfig, withMemoryConfig } = require('./withInjectedConfig.ts');
 const { listeningAgent } = require('./listeningAgent.ts');
 const { pollUntil } = require('./pollUntil.ts');
 const { uniqueName } = require('./uniqueName.ts');
@@ -56,6 +56,8 @@ export {
   dependencies,
   withInjectedConfig,
   injectTestConfigSnapshot,
+  snapshotMemoryConfig,
+  withMemoryConfig,
   listeningAgent,
   pollUntil,
   uniqueName,

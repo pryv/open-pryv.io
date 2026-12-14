@@ -36,7 +36,7 @@ const require = createRequire(import.meta.url);
 /* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
 
 const { getConfig } = require('@pryv/boiler');
-const { injectTestConfigSnapshot } = require('test-helpers');
+const { injectTestConfigSnapshot, snapshotMemoryConfig } = require('test-helpers');
 const { platform } = require('platform');
 
 const DOMAIN = 'test-delegation-xcore.pryv.li';
@@ -51,13 +51,14 @@ describe('[DXCU] cross-core delegation peer-URL resolution', function () {
   let fixtures;
   let bob; // the controlled account (B), local to this core
   let remoteDelegate; // the delegate (A) username, mapped to CORE_B
-  let savedConfig; // core:* only — see the note on restoreDomain
+  let restoreCore; // core:* only, see the note on restoreDomain
   // `dns:domain` goes through the test-scope snapshot helper, NOT config.set().
   // config.set() is the highest nconf priority, so restoring the domain that
-  // way would MASK the value a later file injects into the test scope — which
+  // way would MASK the value a later file injects into the test scope, which
   // is how this file first broke [OB03] three files down the alphabet. The
   // core:* keys have no such choice: the core-identity plugin claims them with
-  // config.set() at boot, so only config.set() can move them.
+  // config.set() at boot, so only config.set() can move them; they are put
+  // back as the memory scope held them (cleared when it held none).
   let restoreDomain;
   let realFetch;
   let inviteCalls; // every POST to a /system/delegation/invite endpoint
@@ -85,11 +86,7 @@ describe('[DXCU] cross-core delegation peer-URL resolution', function () {
     await initCore();
     config = await getConfig();
 
-    savedConfig = {
-      isSingleCore: config.get('core:isSingleCore'),
-      coreUrl: config.get('core:url'),
-      coreId: config.get('core:id'),
-    };
+    restoreCore = snapshotMemoryConfig(['core:isSingleCore', 'core:id', 'core:url']);
 
     await resetPlatformRegistry(); // drop core rows left by an earlier run
 
@@ -134,9 +131,7 @@ describe('[DXCU] cross-core delegation peer-URL resolution', function () {
 
   after(async function () {
     if (realFetch != null) global.fetch = realFetch;
-    config.set('core:isSingleCore', savedConfig.isSingleCore);
-    config.set('core:id', savedConfig.coreId);
-    config.set('core:url', savedConfig.coreUrl);
+    if (restoreCore != null) restoreCore();
     if (restoreDomain != null) restoreDomain();
     try { await resetPlatformRegistry(); } catch (_e) { /* best-effort */ }
     try { await platform.registerSelf(); } catch (_e) { /* best-effort */ }

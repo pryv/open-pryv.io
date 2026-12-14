@@ -19,7 +19,7 @@ const { uniqueName } = require('test-helpers/src/uniqueName.ts');
  * Run with test schemas (the keys of the release: [PCK]).
  */
 
-const { withInjectedConfig } = require('test-helpers');
+const { withInjectedConfig, withMemoryConfig } = require('test-helpers');
 const roles = require('business/src/admin/roles.ts');
 const sessions = require('business/src/admin/sessions.ts');
 const pc = require('business/src/platformConfig/index.ts');
@@ -334,5 +334,38 @@ describe('[PCR] the rows of one core through the API', function () {
     await pc.loadScope(config, db, coreId);
     assert.equal(config.get('pcr:size'), undefined);
     assert.equal((await get('/history')).body.entries.length, 0);
+  });
+
+  it('[COID2] a core whose core.id is off the store\'s core id pattern: every per-core read and write is 400 invalid-operation naming core.id, nothing is written; the platform list still answers', async () => {
+    // Set in the memory scope (where config.set() writes, above every injected
+    // scope): an earlier file of the same process may have left a core.id
+    // there, which an injection of the test scope would not override.
+    await withMemoryConfig({ 'core:id': 'bad id' }, async () => {
+      assert.equal(config.get('core:id'), 'bad id');
+      const refused = [
+        await get(),
+        await get('/pcr.size'),
+        await get('/history'),
+        await put('pcr.size', 3),
+        await put('pcr.size', 3, { extra: { validateOnly: true } }),
+        await del('pcr.size'),
+        await coreRequest.post(base() + '/seed').set('authorization', adminKey).send({ keys: ['pcr.size'] }),
+        await coreRequest.get('/system/admin/core-config/' + encodeURIComponent('bad id')).set('authorization', adminKey),
+        await put('pcr.size', 3, { core: encodeURIComponent('bad id') })
+      ];
+      for (const res of refused) {
+        assert.equal(res.status, 400, JSON.stringify(res.body));
+        assert.equal(res.body.error.id, 'invalid-operation');
+        assert.deepEqual(res.body.error.data, { setting: 'core.id', pattern: pc.STORE_CORE_ID_PATTERN });
+        assert.match(res.body.error.message, /Per-core rows do not apply on this core: core\.id /);
+      }
+      const list = await coreRequest.get('/system/admin/platform-config').set('authorization', adminKey);
+      assert.equal(list.status, 200, JSON.stringify(list.body));
+    });
+    for (const prefix of [pc.CORE_ROW_PREFIX, pc.CORE_HISTORY_PREFIX, pc.CORE_RESTART_REV_PREFIX]) {
+      assert.equal((await db.listPlatformKvEntries(prefix)).length, 0, prefix + ': nothing written');
+    }
+    // Back to this core's id: its rows are served again.
+    assert.equal((await get()).status, 200);
   });
 });

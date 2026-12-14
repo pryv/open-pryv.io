@@ -20,7 +20,7 @@ const require = createRequire(import.meta.url);
  */
 
 const assert = require('node:assert');
-const { listeningAgent } = require('test-helpers');
+const { listeningAgent, snapshotMemoryConfig } = require('test-helpers');
 const cuid = require('cuid');
 const charlatan = require('charlatan');
 
@@ -46,9 +46,7 @@ describe('[RGMD] register: multi-core (dnsLess=false path)', function () {
   let savedPlatformData;
   let preExistingUserIds;
   let savedMemoryService;
-  let savedCoreUrl;
-  let savedCoreId;
-  let savedIsSingleCore;
+  let restoreCore;
 
   function getPlatformDB () {
     return require('storages').platformDB;
@@ -67,9 +65,7 @@ describe('[RGMD] register: multi-core (dnsLess=false path)', function () {
     // across describes. (`dns.domain` only lives in the test scope.)
     const memoryService = config.store.stores.memory.get('service');
     savedMemoryService = memoryService === undefined ? undefined : structuredClone(memoryService);
-    savedCoreUrl = config.get('core:url');
-    savedCoreId = config.get('core:id');
-    savedIsSingleCore = config.get('core:isSingleCore');
+    restoreCore = snapshotMemoryConfig(['core:url', 'core:id', 'core:isSingleCore']);
     const allData = await getPlatformDB().exportAll();
     savedPlatformData = allData.filter(e => e.username != null);
     // Users present before this suite keep their platform entries (restored
@@ -95,16 +91,15 @@ describe('[RGMD] register: multi-core (dnsLess=false path)', function () {
     }
     config.injectTestConfig({});
     // Restore mutated keys to their pre-describe values. Only the keys config
-    // plugins claim with set() at boot (service, core:*) are restored with
-    // set(); dns:domain came from the test scope, emptied above.
-    // The memory scope's own `service` as it was: a copy of the whole merged
-    // `service` object there would hide the platform store.
+    // plugins claim with set() at boot (service, core:*) are restored in the
+    // memory scope; dns:domain came from the test scope, emptied above.
+    // The memory scope's own values as they were: a copy of a merged value
+    // there (the whole `service` object, a default core:id) would hide the
+    // platform store and every later injection of the test scope.
     const memory = config.store.stores.memory;
     if (savedMemoryService === undefined) memory.clear('service');
     else memory.set('service', savedMemoryService);
-    config.set('core:url', savedCoreUrl || null);
-    config.set('core:id', savedCoreId || null);
-    config.set('core:isSingleCore', savedIsSingleCore != null ? savedIsSingleCore : true);
+    if (restoreCore != null) restoreCore();
     await platform.registerSelf();
     await accessState.clear();
     if (savedIntegrityCheck != null) {

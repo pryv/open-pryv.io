@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 43 (2026-12-11), covering releases 2.0.0-rc.40 to 2.0.0-rc.106.
+**Report revision:** 44 (2026-12-13), covering releases 2.0.0-rc.40 to 2.0.0-rc.107.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -184,6 +184,7 @@ its applicability is stated with it.
 | 2.0.0-rc.104 | 2026-12-10 | 1 Low (a password-only sign-in could inherit the second factor of an earlier sign-in); lower-severity fixes and hardening (the OAuth2 token exchange decides on the leader's record of a resource server that was ever revoked and checks a secret not yet replicated against it, and successful client-secret checks are remembered per worker for a bounded time; the erasure of an account created by a delegate and rolled back or undone is recorded in the erasure ledger, so a restore no longer brings it back unasked; removing an account's second factor ends its administrator sessions; a configuration placeholder is reported with its value only); new administration surface reviewed before release (the sign-in policy in the platform store, a core's own value a minimum; an operator command that revokes one access); operator action: none for the finding; write the sign-in policy keys only once every core runs this release, and copy the `gitops` lockdown profile of this release again where it is used; pull the new image, or check out the tag on a native install (no migration, no dependency change) | yes (2026-12-10) |
 | 2.0.0-rc.105 | 2026-12-11 | 1 High (a stream query whose `any` part resolved to no stream kept its unchecked `all` entries: `events.get`, socket.io and webhook scopes); security hotfix of 2.0.0-rc.104 (stored webhook scopes resolved again at start); operator action: review the `events.get` audit records and the start log lines its release notes name; pull the new image, or check out the tag on a native install (no migration, no dependency change) | yes (2026-12-11) |
 | 2.0.0-rc.106 | 2026-12-11 | no counted finding; includes the 2.0.0-rc.105 fix; new surface reviewed before release (account suspension before erasure, opt-in; the hostings hierarchy in the platform store and a core's availability to new accounts); opt-in hardening of access requests (poll proof, decide proof, check of the posted `apiEndpoint`); `bin/bootstrap.js revoke-token` no longer undoes a core that joined; scoped notification fixes (functional); dependency update (`css-what` 8.1.0); operator action: where mail templates are in the platform store, `bin/mail.js templates set` for the suspension templates; write `hostings` only once every core runs this release, and copy the `gitops` lockdown profile of this release again where it is used; pull the new image, or check out the tag and run `npm install` on a native install (no migration, one dependency changed) | yes (2026-12-11) |
+| 2.0.0-rc.107 | 2026-12-13 | no counted finding; a delegation relationship is bound to the delegate account (completion of the 2.0.0-rc.47 teardown: the delegate checked through the relationship's own credential, its credentials removed when it is gone, the cross-core teardown retried); new administration surface reviewed before release (values of one core in the platform store); mail types missing from the platform store sent from the shipped templates (stalled automatic deletions resume); functional fixes (storage figures notified, paged event reads with a stream filter on PostgreSQL); operator action: once every core runs this release, `bin/admin.js delegation audit-delegates` on each core, then with `--apply`; copy the `gitops` lockdown profile of this release again where it is used; pull the new image, or check out the tag (no migration, no dependency change) | yes (2026-12-13) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -4439,6 +4440,41 @@ functional fixes to scoped notifications.
     dependency, under `email-templates` (through `juice` and `cheerio`), which parses the CSS of mail templates; the
     templates are set by the operator (`bin/mail.js`) or by an administrator holding `mail:write`.
 
+### Fixed in 2.0.0-rc.107 (deployed)
+
+2.0.0-rc.107 adds no counted finding. It completes the delegation hardening of 2.0.0-rc.47 (a relationship is bound
+to the delegate account, not its name), ships new administration surface reviewed before release (values of one core
+in the platform store), and fixes mail sending when a template type is missing from the platform store, which had
+held back the automatic deletion of accounts on such platforms.
+
+#### Lower-severity fixes and hardening in this release (not counted)
+
+- **Delegation relationships bound to the delegate account** (completion of the 2.0.0-rc.47 teardown, listed in
+  section 5 until this release): a relationship whose delegate account was deleted could keep a working delegate
+  token on the controlled account when the end of the relationship did not reach that account's core, and a delegate
+  on another core was checked by its name only, so a name registered again there passed the check. The delegate is
+  now checked through the relationship's own credential (held only by the account the relationship was opened with,
+  erased with it) at every delegate token issue, when the controlled account lists its delegates, and by
+  `bin/admin.js delegation audit-delegates`; a delegate found gone has the relationship's credentials on the
+  controlled account removed. The end of a relationship sent to another core by an account deletion is retried for
+  30 hours when it does not get through. **Operator action:** once every core runs this release, run
+  `node bin/admin.js delegation audit-delegates` on each core, read it, then run it with `--apply`.
+- **Values of one core in the platform store** (new administration surface, reviewed before release): rows of one
+  core, read by that core over the platform rows, written through that core only (`coreConfig:write`; owner-only
+  keys need `coreConfig:security`), each change recorded in the platform trail. The keys that close a protection
+  (access request switches, OAuth audience binding) accept a row that closes it only, a retention accepts a row that
+  lengthens it only, a rate limit accepts no row that turns it off, and the trusted proxy list refuses an entry the
+  boot refuses or a list trusting every client; `core.hosting` needs a platform-scope `config:security` grant and a
+  recent second factor. `admin.localPolicy.requireLocalScope` withholds the new permissions from platform grants on a
+  core, and the `gitops` lockdown profile makes the capability read-only.
+- **Mail templates missing from the platform store** (functional fix): a mail type the store held no template for
+  failed to send; for the auto-deletion reminders this held back every scheduled deletion on such a platform, the
+  account kept past the date its owner or the operator set. The shipped templates are now sent for a missing type,
+  listed at start and by `bin/mail.js templates validate`; the stalled deletions resume after one reminder.
+- **Scoped notifications of the storage figures** and **faster paged event reads with a stream filter on
+  PostgreSQL** (functional fixes, not audit findings): the storage figures tell scoped listeners when they change;
+  a paged `events.get` filtered by streams no longer reads and sorts every event of the streams to return one page.
+
 ---
 
 ## 5. Known residual risks and planned work
@@ -4538,7 +4574,13 @@ reaches the template check of its running workers at their next template write o
   auth page may claim a request (the decide proof). Both are opt-in: until a platform sets
   `access.requirePollChallenge` and `access.requireDecideProof`, a request made without them is still
   served to the poll key alone, and decided by it when no page claimed it.
-- Delegation teardown across cores: a peer check of the delegate's identity.
+- Delegation across cores: since 2.0.0-rc.107 the delegate is checked through the relationship's own
+  credential. A delegate token in continuous use stays valid until the next check (a token issue, a list of the
+  delegates, the operator's audit); an undecided answer (the delegate's core unreachable or of an earlier
+  release) changes nothing; consent grants a gone delegate made wait for the owner's review. A core that refuses
+  every relationship credential (its token protection key lost, or restored from a backup older than its
+  relationships) has the other cores retire the relationships whose delegate lives there: after such a restore,
+  run `bin/admin.js delegation audit-delegates` (report only) on the other cores first.
 - Token hardening: since 2.0.0-rc.92 access tokens and personal session ids are stored as a keyed
   hash and an encrypted copy, the stored access `integrity` is sealed, deleted accesses keep no
   token and pending deletion notices are sealed (section 4); the minimum length for caller-chosen
@@ -4631,3 +4673,4 @@ This report is updated with every release that carries a security fix:
 | 41 | 2026-12-10 | 2.0.0-rc.40 to 2.0.0-rc.104 | Adds 2.0.0-rc.104: one counted finding (Low: a password-only sign-in could inherit the second factor of an earlier sign-in), counts 104 (15 Low); lower-severity fixes and hardening (OAuth2 token exchange and client-secret checks, erasure ledger records of undone account creations, administrator sessions ended with the second factor, configuration placeholder reports, the sign-in policy in the platform store, the access revocation command); section 5 adds the OAuth2 token exchange on a core that is not the leader. Deployed on the maintainers' platforms (2026-12-10). |
 | 42 | 2026-12-11 | 2.0.0-rc.40 to 2.0.0-rc.105 | Adds 2.0.0-rc.105, a security hotfix of 2.0.0-rc.104: one counted finding (High: a stream query whose `any` part resolved to no stream kept its unchecked `all` entries), counts 105 (31 High). Deployed on the maintainers' platforms (2026-12-11). |
 | 43 | 2026-12-11 | 2.0.0-rc.40 to 2.0.0-rc.106 | Adds 2.0.0-rc.106: no counted finding, counts unchanged (105); new surface reviewed before release (account suspension before erasure, the hostings hierarchy in the platform store and a core's availability to new accounts), opt-in access request proofs, an operator tool hardening, scoped notification fixes, a dependency update (`css-what`); section 5 updates the access request item. Deployed on the maintainers' platforms (2026-12-11). |
+| 44 | 2026-12-13 | 2.0.0-rc.40 to 2.0.0-rc.107 | Adds 2.0.0-rc.107: no counted finding, counts unchanged (105); the delegation relationship bound to the delegate account (completion of a 2.0.0-rc.47 hardening), new administration surface reviewed before release (values of one core in the platform store), the mail template fallback and functional fixes; section 5 updates the delegation item. Deployed on the maintainers' platforms (2026-12-13). |
