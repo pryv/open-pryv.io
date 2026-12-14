@@ -79,17 +79,20 @@ interface UserDatabaseInstance {
 }
 
 const DB_OPTIONS = {};
+/** A read-only opening (the offline verifier): never creates the file, never writes it. */
+const READ_ONLY_DB_OPTIONS = { readonly: true, fileMustExist: true };
 
 const tableSchemas: Record<string, TableSchema> = {
   events: eventsSchema.dbSchema
 };
 
 /**
- * Per-user SQLite database wrapper.
+ * Per-user SQLite database wrapper. With `readOnly`, the file is opened
+ * read-only and must exist; `init` must then not be called (it writes).
  */
-function UserDatabase (this: UserDatabaseInstance, logger: LoggerFactory, params: { dbPath: string }): void {
+function UserDatabase (this: UserDatabaseInstance, logger: LoggerFactory, params: { dbPath: string, readOnly?: boolean }): void {
   this.logger = logger.getLogger('user-database');
-  this.db = new SQLite3(params.dbPath, DB_OPTIONS);
+  this.db = new SQLite3(params.dbPath, params.readOnly === true ? READ_ONLY_DB_OPTIONS : DB_OPTIONS);
 }
 
 UserDatabase.prototype.init = async function (this: UserDatabaseInstance): Promise<void> {
@@ -560,7 +563,7 @@ function readableEventsStreamForIterator (iterateSource: Iterator<EventRow>): No
  * actions and accesses its records name. The user's own events use
  * `UserDatabase`, without them.
  */
-function AuditUserDatabase (this: UserDatabaseInstance, logger: LoggerFactory, params: { dbPath: string, userId?: string, chain?: AuditChainSwitch }): void {
+function AuditUserDatabase (this: UserDatabaseInstance, logger: LoggerFactory, params: { dbPath: string, userId?: string, chain?: AuditChainSwitch, readOnly?: boolean }): void {
   UserDatabase.call(this, logger, params);
   this.userId = params.userId;
   this.chain = params.chain ?? { on: false };

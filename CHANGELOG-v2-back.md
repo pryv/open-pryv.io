@@ -38,6 +38,35 @@
 - Cost measured on a laptop (500 writes): PostgreSQL `createEvent` about 0.35 to 0.45 ms more per record, SQLite about
   0.05 ms; the count of the records written before the chain, on a 200 000-record trail, 19 ms (PostgreSQL) and
   under 1 ms (SQLite), once per trail.
+- PostgreSQL: a record written outside the chain is counted as such only once it is stored; a failure of that write
+  (the users-index refusal, a duplicate id) is thrown uncounted, as on the chained path. The "found stored" rule for a
+  conflicting id applies after a failed chained transaction only: on the queue and lock-timeout paths nothing was
+  inserted before, so a duplicate id is refused. Tests `[PGCL1]` (reason counted), `[PGCL7]`.
+
+### Audit chain: offline verifier `bin/audit-chain.js verify`
+
+- New `storages/interfaces/auditStorage/auditChainVerify.ts`: walks each trail in seq order from seq 1, recomputes
+  every row hash from the record as stored, checks every link (the row before, the genesis, or the restart hash of
+  the row's own seq) and the head, and lists the records outside the chain. FAIL classes `row-mismatch`,
+  `row-missing`, `link-broken`, `seq-gap`, `genesis-mismatch`, `genesis-unverifiable` (the head was lost: the chain's
+  start values are unknown, and every record outside the chain fails), `head-mismatch`, `restart`, `unchained-row`
+  (after the chain's start, more before it than its genesis counted, or after `--chain-since`); WARN `no-chain` (the
+  chain's tables absent or empty: reported `NOT CHAINED`, never as verified) and `row-hidden`. No check of record
+  times along the chain (they are not in seq order across fallbacks and processes). Checkpoints and anchors are
+  not checked yet.
+- New optional engine export `openAuditReadOnly(options)` (both engines, feature-detected by the command; no `init`
+  of the engine): SQLite opens each audit file `readonly` + `fileMustExist`, never runs the file's setup, walks the
+  users' directory without creating it, one read transaction per trail; PostgreSQL uses a pool of its own with
+  `default_transaction_read_only`, each trail in `REPEATABLE READ READ ONLY`, paged `SELECT`s only (a role holding
+  `SELECT` on the audit tables suffices), the chain's tables looked up with `to_regclass`. The SQLite
+  `AuditUserDatabase` takes `readOnly`; `UserAuditDatabasePG` exports `fromDB`; `Storage.ts` exports
+  `databaseFileName`.
+- Tests: `[ACVU]` (trails in memory, the reference vectors through the verifier), `[SQCV]` / `[PGCV]` (tamper battery
+  on each engine: each stored field edited, records deleted, swapped, inserted, renamed, a chain grafted from another
+  trail, the head removed, lost and restarted, a taken seq, the chain's tables empty or removed), `[ACCL]` (the
+  command: exit codes, text and JSON, the SQLite file unchanged byte for byte, no table created, a read-only
+  directory, a verify while the trail is written, a SELECT-only PostgreSQL role, a database without the chain's
+  tables).
 
 ### PostgreSQL: an OR-ed stream query that keeps every event keeps every event
 

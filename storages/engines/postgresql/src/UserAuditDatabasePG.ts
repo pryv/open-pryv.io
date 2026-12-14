@@ -1122,4 +1122,4 @@ function convertCondition (item: QueryItem, idx: number, values: unknown[]): { c
   }
 }
 
-export { UserAuditDatabasePG, buildSelectQuery, streamIndexTerms, MULTI_MAX_IDS, AUDIT_CHAIN_LOCK_CLASS, _setAuditChainLockTimeoutTestOnly, _setAuditChainQueueCapTestOnly };
+export { UserAuditDatabasePG, fromDB, buildSelectQuery, streamIndexTerms, MULTI_MAX_IDS, AUDIT_CHAIN_LOCK_CLASS, _setAuditChainLockTimeoutTestOnly, _setAuditChainQueueCapTestOnly };

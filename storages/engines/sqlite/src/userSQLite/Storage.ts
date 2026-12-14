@@ -197,7 +197,7 @@ class SqliteStorage {
 
   /** The database file path, without creating its directory. */
   existingPathForUser (userId: string): string {
-    return path.join(_internals.userLocalDirectory.getPathForUser(userId), this.id + '-' + this.getVersion() + '.sqlite');
+    return path.join(_internals.userLocalDirectory.getPathForUser(userId), databaseFileName(this.id));
   }
 }
 
@@ -212,4 +212,9 @@ async function open (storage: SqliteStorage, userId: string, logger: Logger): Pr
   return db;
 }
 
-export { SqliteStorage };
+/** The file name of a storage's database in a user's directory. */
+function databaseFileName (storageId: string): string {
+  return storageId + '-' + VERSION + '.sqlite';
+}
+
+export { SqliteStorage, databaseFileName };

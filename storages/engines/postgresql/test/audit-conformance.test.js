@@ -13,6 +13,7 @@ const { DatabasePG } = require('../src/DatabasePG.ts');
 const { AuditStoragePG } = require('../src/AuditStoragePG.ts');
 const conformanceTests = require('storages/interfaces/auditStorage/conformance/AuditStorage.test.js').default;
 const auditChainConformance = require('storages/interfaces/auditStorage/conformance/AuditChain.test.js').default;
+const auditChainVerifyConformance = require('storages/interfaces/auditStorage/conformance/AuditChainVerify.test.js').default;
 
 /** A storage on its own pool, the users index in the same database. */
 async function newStorage () {
@@ -142,6 +143,53 @@ describe('[PGCH] PostgreSQL audit chain conformance', function () {
       // the record's own insert fails, as without the chain.
       refusedVectors: ['R12-non-ascii-nfc', 'R12b-non-ascii-nfd', 'R18-lone-surrogates-content'],
       nulFreeVariants: true
+    }
+  );
+});
+
+describe('[PGCV] PostgreSQL audit chain verifier conformance', function () {
+  before(function () {
+    if (process.env.STORAGE_ENGINE !== 'postgresql') return this.skip();
+  });
+
+  let db;
+  const CHAIN_TABLES = ['audit_events', 'audit_chain', 'audit_chain_head', 'audit_checkpoints'];
+
+  auditChainVerifyConformance(
+    async () => {
+      const made = await newStorage();
+      db = made.db;
+      return made.storage;
+    },
+    () => 'pg-verify-' + cuid(),
+    async (userId) => {
+      if (db) await removeTrails(db, userId);
+    },
+    {
+      openReadOnly: async () => require('../src/auditChainReadOnly.ts').openAuditReadOnly(helpers.state.config),
+      tamper: async (_storage, userId) => ({
+        deleteRecord: async (eventId) => { await db.query('DELETE FROM audit_events WHERE user_id = $1 AND eventid = $2', [userId, eventId]); },
+        renameRecord: async (eventId, newId) => { await db.query('UPDATE audit_events SET eventid = $3 WHERE user_id = $1 AND eventid = $2', [userId, eventId, newId]); },
+        deleteChainRow: async (seq) => { await db.query('DELETE FROM audit_chain WHERE user_id = $1 AND seq = $2', [userId, seq]); },
+        swapChainRecords: async (a, b) => {
+          await db.withTransaction(async (client) => {
+            const idOf = async (seq) => (await client.query('SELECT eventid FROM audit_chain WHERE user_id = $1 AND seq = $2', [userId, seq])).rows[0].eventid;
+            const [ia, ib] = [await idOf(a), await idOf(b)];
+            const set = (id, seq) => client.query('UPDATE audit_chain SET eventid = $3 WHERE user_id = $1 AND seq = $2', [userId, seq, id]);
+            await set('swap-' + ia, a);
+            await set(ia, b);
+            await set(ib, a);
+          });
+        },
+        dropHead: async () => { await db.query('DELETE FROM audit_chain_head WHERE user_id = $1', [userId]); },
+        rewindHead: async (seq, rowHash) => { await db.query('UPDATE audit_chain_head SET seq = $2, row_hash = $3 WHERE user_id = $1', [userId, seq, rowHash]); },
+        graftFrom: async (donor) => {
+          await db.withTransaction(async (client) => {
+            for (const table of CHAIN_TABLES) await client.query(`DELETE FROM ${table} WHERE user_id = $1`, [userId]);
+            for (const table of CHAIN_TABLES) await client.query(`UPDATE ${table} SET user_id = $1 WHERE user_id = $2`, [userId, donor]);
+          });
+        }
+      })
     }
   );
 });

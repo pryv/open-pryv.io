@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### New command: `bin/audit-chain.js verify`
+
+- Verifies the audit chain of a core's audit store offline, opened read-only (nothing created or changed; on
+  PostgreSQL a role holding `SELECT` on the audit tables suffices): reports edited, deleted, reordered, hidden or
+  inserted audit records and the records outside the chain, per trail, as text or `--json`; `--user <id>`,
+  `--chain-since <time>`, `--config <file>`. Exit 0 nothing found, 1 a failure found, 2 could not run. Useful once
+  `audit.chain.active` is on.
+
 ### PostgreSQL: faster paged `events.get` with `streams` on large accounts
 
 - A paged `events.get` (`limit`, with or without `skip`) filtered by `streams`, with or without

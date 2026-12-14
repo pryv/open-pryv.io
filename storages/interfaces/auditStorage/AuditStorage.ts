@@ -80,6 +80,13 @@ export interface AuditStorage {
  */
 const AUDIT_CHAIN_READ_METHODS: readonly string[] = Object.freeze(['auditChainHead', 'auditChainRows', 'auditUnchainedRows', 'auditCheckpoints']);
 
+/*
+ * The offline verifier does not go through an `AuditStorage` (its `init`
+ * writes): an engine module may export `openAuditReadOnly(options)`, which
+ * opens its audit records read-only without initialising anything and
+ * returns an `AuditReadOnlyStore` (see `auditChainVerify.ts`).
+ */
+
 /** Whether a per-user audit database has the whole read surface of the audit chain. */
 function hasAuditChainReads (userDb: unknown): boolean {
   return userDb != null && AUDIT_CHAIN_READ_METHODS.every((m) => typeof (userDb as Record<string, unknown>)[m] === 'function');
