@@ -11,6 +11,7 @@ import { PLATFORM_TRAIL_USER_ID } from 'storages/interfaces/auditStorage/AuditSt
 import { platformTrailRetentionDays, platformTrailPruneOnlyExported, platformTrailKeeps, prunePlatformTrail, PRUNED_METHOD_ID } from 'audit/src/platformTrailRetention.ts';
 import type { PrunableTrail, ExpiringState, PrunedRecord, PruneOutcome } from 'audit/src/platformTrailRetention.ts';
 import { getAuditCheckpointer, createAuditCheckpointer } from 'audit/src/auditCheckpoints.ts';
+import type { AuditCheckpointer } from 'audit/src/auditCheckpoints.ts';
 import { recordAdminAct } from './adminAudit.ts';
 import type { AdminAuditContext } from './adminAudit.ts';
 
@@ -66,6 +67,16 @@ export async function prunePlatformTrailPass (config: ConfigLike, options: { now
   const platformDB = storages.platformDB as unknown as Partial<ExpiringState> | null;
   const state = typeof platformDB?.setAccessStateIfAbsent === 'function' && typeof platformDB.deleteAccessState === 'function' ? platformDB as ExpiringState : null;
   if (state == null) logger.warn('the platform store keeps no expiring state: the platform trail retention pass runs at every sweep, with no window of a day');
+  // The anchor at the cut, signed with the core's checkpoint key when it has
+  // one (the audit's own checkpointer). One that cannot be built (the key
+  // file gone since the boot) removes nothing.
+  let checkpointer: AuditCheckpointer;
+  try {
+    checkpointer = getAuditCheckpointer() ?? createAuditCheckpointer(config, logger);
+  } catch (err) {
+    logger.error('platform trail retention: nothing removed: the audit chain checkpointer cannot be built: ' + (err instanceof Error ? err.message : String(err)));
+    return { status: 'unanchored', removed: 0, capped: false };
+  }
   return await prunePlatformTrail({
     retentionDays,
     pruneOnlyExported: platformTrailPruneOnlyExported(config),
@@ -74,8 +85,7 @@ export async function prunePlatformTrailPass (config: ConfigLike, options: { now
     state,
     coreId: String(config.get('core:id') ?? 'single'),
     record: options.record ?? ((record) => recordPruned(config, record)),
-    // The anchor at the cut, signed with the core's checkpoint key when it has one (the audit's own checkpointer).
-    checkpointer: getAuditCheckpointer() ?? createAuditCheckpointer(config, logger),
+    checkpointer,
     logger,
     now: options.now,
     batchSize: options.batchSize,

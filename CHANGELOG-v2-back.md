@@ -92,24 +92,44 @@
   of `anchorCommand` (argument list, no shell, one process at a time, killed after 10 s); each destination queues at
   most 1000 lines, a full queue drops and counts. Never awaited by a write. Counters `auditAnchorTrouble`,
   `auditCheckpointTrouble`.
-- Engines (both): `writeCheckpoint` (idempotent on seq and reason, refused when it does not match a chain row, moves
-  the head's last checkpoint forward; PostgreSQL one statement on the write pool) and `chainCutThrough(boundary,
-  count, afterSeq)` (the cut of a prune, and whether the chain is continuous up to it); both join the chain surface
-  (`AUDIT_CHAIN_READ_METHODS`). The read-only openings of the verifier read the checkpoints. `auditChain.ts`:
+- Engines (both): `writeCheckpoint` (one per seq and reason: an unsigned row replaced by a signed one, any other
+  existing row kept and returned as `existing` for the checkpointer to compare, which logs an ERROR and throws on a
+  different one; refused when it does not match a chain row; moves the head's last checkpoint forward only when it
+  stored; PostgreSQL one statement on the write pool) and `chainCutThrough(boundary, count, afterSeq)` (the cut of a
+  prune as a seq ceiling: just below the lowest seq above the previous cut whose record is not in the time prefix, and
+  whether the chain is continuous up to it); both join the chain surface (`AUDIT_CHAIN_READ_METHODS`).
+  `pruneRange` / `pruneThrough` take an optional ceiling (a record chained above it is never removed);
+  `auditChainRowsOf(eventIds)` (optional) reads the chain rows of given records; `importAllEvents` refuses the
+  platform trail (`platformTrailImportError`). The read-only openings of the verifier read the checkpoints. `auditChain.ts`:
   `signCheckpoint`, `checkpointSignatureValid`, `auditChainKey`, `auditChainKeyId` (the SHA-256 fingerprint of the
   public key, as the backup run signatures), anchor line format.
 - Platform trail retention: the record of a removal now carries the anchor at the cut (`result.anchor`: a checkpoint,
   reason `prune`, signed with the core's key when it has one, plus `from`: `genesis`, `prune-anchor` or `gap`, what it
-  vouches for below it); it is stored after the record is read back and before any removal (new outcome `unanchored`
-  when it cannot be: nothing removed). A removal of records kept below an earlier cut reuses that anchor.
+  vouches for below it, and `unverified`: the earlier prune anchors a signing core could not verify with its own key,
+  inherited, at most 16, beyond that `from: gap`); it is stored after the record is read back and before any removal
+  (new outcome `unanchored` when it cannot be: nothing removed). The cut is a seq ceiling (no chained record kept
+  below it; the record's `removed` / `first` / `last` describe what really goes). Before signing, the range from the
+  previous anchor up to the cut is verified with the verifier's own checks (`verifyChainRange` in
+  `auditChainVerify.ts`: own hash, link, stored checkpoints of the range); a failure other than missing seqs removes
+  nothing (`unanchored`, ERROR); missing seqs, a restart in the range, or a genesis whose start values are lost give
+  `from: gap`. The previous anchor counts only when the core's own key signed it, and its record's `from` /
+  `unverified` are read from the chained record of lowest seq holding it, verified up to the first checkpoint the
+  core's key signed after it. With a key, the head is signed (`periodic`) right after the record, and that is a
+  condition of the removal. When the ceiling is not above the previous anchor, that anchor is reused. A checkpointer
+  that cannot be built in the daily pass removes nothing (ERROR).
 - Verifier: stored checkpoints checked against the chain (`checkpoint-mismatch`) and against the public keys given
   (`checkpoint-bad-signature`; WARN `unsigned-cut`, `unsigned-checkpoint`, `unknown-key`, with keys given
   `no-checkpoint` and `tail-unsigned`); anchor lines checked against the chain and the stored checkpoints
   (`anchor-mismatch`); anchors of trails the store does not hold reported (`anchoredTrailsAbsent`, WARN). The platform
-  trail is walked from its latest prune anchor (with keys given, the latest they signed), the records kept below the
-  cut checked against their own hash only; the record of that prune must be in the chain, and a cut made before the
-  first anchor stays a `seq-gap` for good. Report fields `checkpoints`, `anchors`, `walkFrom`, `straddlers`,
-  `publicKeys`.
+  trail is walked from its latest prune anchor (with keys given, the latest they signed; a later one no key given signed
+  is named in the `seq-gap` hint), chain rows left at or below the cut checked against their own hash only (WARN
+  `below-cut`, count in `straddlers`); the record of that prune must be in the chain, a cut made before the first
+  anchor stays a `seq-gap` for good, and with keys given each anchor that record lists as `unverified` must be a stored
+  prune checkpoint signed by a key given (else `seq-gap`). Stored checkpoints indexed by seq and reason for the anchor
+  lines. Report fields `checkpoints`, `anchors`, `walkFrom`, `straddlers`, `publicKeys`.
+- CLI: `checkpoint --reanchor` (every stored signed checkpoint sent to the anchor again); help: a public key is enough
+  for `--pubkey`, the anchors file is read whole. Key file checks warn when the file or its directory can be written
+  by other users; `keygen` recommends `keyId`.
 - Configuration: `describeAuditChainConfig` (boot and `bin/check-config.js`), classification rules for the six
   `audit.chain.checkpoint.*` keys (the two periods platform-scoped and listed as evidence settings kept in the files,
   the key, key id and anchor per core; `anchorCommand` opaque), `privateKeyFile` in the name exceptions; none in the
@@ -120,9 +140,12 @@
 - Tests: `[ACH17]`, `[ACH18]` (engines), `[ACKP]` (trigger with an injected clock, a head rebuilt after a loss, the
   anchor file and command, a failing or hanging anchor never delays a write), `[ACCK]` (keygen, checkpoint, verify
   `--pubkey` / `--anchors`), `[ACVU18-22]`, `[ACV17]`, `[ACV18]` (a chain recomputed without the key, cut and appended
-  to, a forged signature, a key rotation, checkpoints removed but anchored), `[ACPA]` (prune then verify, signed and
-  hash-only; tamper below and above the cut; two prunes, the second removing the record of the first; no stored
-  anchor, no removal; a cut before the first anchor), `[CKBVK]`.
+  to, a forged signature, a key rotation, checkpoints removed but anchored), `[ACH19]`, `[ACPA]` (prune then verify,
+  signed and hash-only; interleaved times; two prunes, the second removing the record of the first; no stored anchor,
+  no removal; a cut before the first anchor; record times set old by hand and an edit in the range: nothing signed nor
+  removed; a backdated record at the head waits; a forged unsigned anchor not laundered; a key rotation; signing
+  turned on after hash-only prunes; the record of a prune rewritten; no signed head, no removal; no import; an
+  anchor line whose stored checkpoint was deleted; two processes due on one trail), `[CKBVK]`.
 
 ### Key root apart from the admin key
 

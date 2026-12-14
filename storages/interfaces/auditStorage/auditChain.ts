@@ -104,13 +104,17 @@ interface AuditCheckpoint {
 }
 
 /**
- * The cut of a prune (`chainCutThrough`): the chained record of highest seq
- * among the records the prune removes, and whether every seq after `afterSeq`
- * up to it is in the chain (nothing removed there before without an anchor).
+ * The cut of a prune (`chainCutThrough`), a seq ceiling: `seq` is the highest
+ * seq a prune may remove, the chain row just below the lowest seq above
+ * `afterSeq` whose record is not old enough, so that no chained record is
+ * kept below the cut. `rowHash` is the hash of that row, null when the
+ * ceiling is not above `afterSeq` (no chained record above the previous cut
+ * may go: `seq` is then `afterSeq`). `continuous`: every seq after `afterSeq`
+ * up to the ceiling is in the chain (nothing removed there without an anchor).
  */
 interface AuditChainCut {
   seq: number;
-  rowHash: string;
+  rowHash: string | null;
   continuous: boolean;
 }
 

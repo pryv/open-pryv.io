@@ -39,12 +39,17 @@
  * trail cannot be checked and is counted only.
  *
  * The platform trail's oldest records are removed by its retention, each
- * prune leaving an anchor (a checkpoint, reason `prune`) at its cut: its chain
- * is walked from the latest one (with keys given, the latest they signed),
- * the records kept below it checked against their own hash only, and the
- * record of that prune must say the chain was whole below it (from genesis,
- * or from an anchor that said so in turn): a cut made with no anchor stays a
- * `seq-gap` for good.
+ * prune leaving an anchor (a checkpoint, reason `prune`) at its cut, a seq
+ * ceiling below which no chained record is kept: its chain is walked from the
+ * latest one (with keys given, the latest they signed); a chain row left at
+ * or below it is the rest of an interrupted removal (its own hash checked,
+ * one `below-cut` WARN). The record of that prune must say the chain was
+ * whole below it (from genesis, or from an anchor that said so in turn): a
+ * cut made with no anchor stays a `seq-gap` for good; with keys given, every
+ * earlier anchor that record lists as `unverified` (not signed by the key of
+ * the process that pruned) must be a stored `prune` checkpoint signed by a
+ * key given, else `seq-gap` too. The same walk, over a range, is what the
+ * server runs before it signs a cut (`verifyChainRange`).
  *
  * Classes of findings:
  * - FAIL: `row-mismatch`, `row-missing`, `link-broken`, `seq-gap`,
@@ -54,7 +59,8 @@
  * - WARN: `no-chain` (a trail without a head row nor a chain row: never
  *   called verified), `row-hidden`, `unsigned-cut` (a prune anchor written
  *   without a key), `unsigned-checkpoint`, `unknown-key` (signed by a key not
- *   given), with public keys given: `no-checkpoint` (none signed by them)
+ *   given), `below-cut` (chain rows left at or below the start anchor), with
+ *   public keys given: `no-checkpoint` (none signed by them)
  *   and `tail-unsigned` (the records after the last one they signed);
  *   `anchored-trail-absent` (anchors of a trail the store no longer holds,
  *   on the report, not on a trail);
@@ -120,7 +126,7 @@ class AuditStoreUnreadableError extends Error {
 type FindingLevel = 'FAIL' | 'WARN' | 'ERROR';
 type FindingClass = 'row-mismatch' | 'row-missing' | 'link-broken' | 'seq-gap' | 'genesis-mismatch' | 'genesis-unverifiable' | 'head-mismatch' |
   'restart' | 'unchained-row' | 'checkpoint-mismatch' | 'checkpoint-bad-signature' | 'anchor-mismatch' |
-  'no-chain' | 'row-hidden' | 'unsigned-cut' | 'unsigned-checkpoint' | 'unknown-key' | 'no-checkpoint' | 'tail-unsigned' | 'store-unreadable';
+  'no-chain' | 'row-hidden' | 'unsigned-cut' | 'unsigned-checkpoint' | 'unknown-key' | 'no-checkpoint' | 'tail-unsigned' | 'below-cut' | 'store-unreadable';
 
 /**
  * Why records outside the chain are failures; `not-reached`: records of the
@@ -179,7 +185,7 @@ interface AuditTrailReport {
   anchors: { checked: number, belowCut: number };
   /** The platform trail: the prune anchor its chain is verified from (null: from genesis). */
   walkFrom: { from: 'prune-anchor', seq: number } | null;
-  /** Chain rows kept at or below that anchor's seq, checked against their own hash only. */
+  /** Chain rows left at or below that anchor's seq (the rest of an interrupted removal, WARN `below-cut`), checked against their own hash only. */
   straddlers: number;
   findings: AuditChainFinding[];
 }
@@ -310,6 +316,160 @@ const PRUNE_HINT = 'on the platform trail, a retention prune removes the oldest 
 /** The method id of the record of a platform trail prune, which holds the prune anchor in `content.record.result.anchor`. */
 const PRUNED_ACTION = 'admin.platformTrail.pruned';
 
+type ChainProblem = { class: FindingClass, message: string };
+/** The start values of a chain (the head's), for the genesis link of seq 1. */
+type GenesisValues = { preChainCount: number, startedMs: number };
+
+/**
+ * The check of one chain row on its own: a known version and origin, its
+ * record present, its hash recomputed from the record as stored. Null when
+ * it holds. `usable`: the record can be read further (version known, present).
+ */
+function chainRowProblem (row: AuditChainRow): (ChainProblem & { usable: boolean }) | null {
+  if (row.chainVersion !== CHAIN_VERSION || !ORIGINS.includes(row.origin)) {
+    return { class: 'row-mismatch', usable: false, message: `seq ${row.seq}: unknown chain version ${row.chainVersion} or origin ${JSON.stringify(row.origin)}` };
+  }
+  if (row.event == null) return { class: 'row-missing', usable: false, message: `seq ${row.seq}: the record ${row.eventId} is gone` };
+  let recomputed: string | null = null;
+  let why = 'the record differs from what was chained';
+  try {
+    recomputed = rowHash(row.seq, row.origin, row.prevHash, canonicalAuditRecord(row.event));
+  } catch (err) {
+    why = 'the record or the chain row cannot be hashed: ' + ((err as Error)?.message ?? String(err));
+  }
+  if (recomputed !== row.rowHash) return { class: 'row-mismatch', usable: true, message: `seq ${row.seq}: ${why} (record ${row.eventId})` };
+  return null;
+}
+
+/**
+ * The check of one chain row's link: a restart row to the restart hash of its
+ * own seq, seq 1 to the genesis of the trail (`'genesis-unknown'` when its
+ * start values are), any other row to `prev`'s hash (unchecked without it).
+ */
+function chainLinkProblem (userId: string, row: AuditChainRow, prev: { seq: number, rowHash: string } | null, genesis: GenesisValues | null): ChainProblem | 'genesis-unknown' | null {
+  if (row.origin === 'restart') {
+    return row.prevHash !== restartHash(userId, row.seq)
+      ? { class: 'link-broken', message: `seq ${row.seq}: the restart marker's link is not the restart hash of its seq` }
+      : null;
+  }
+  if (row.seq === 1) {
+    if (genesis == null) return 'genesis-unknown';
+    return row.prevHash !== genesisHash(userId, genesis.preChainCount, genesis.startedMs)
+      ? { class: 'genesis-mismatch', message: 'seq 1: the link is not the genesis of this trail (its id, the rows before the chain and the start time)' }
+      : null;
+  }
+  if (prev != null && row.prevHash !== prev.rowHash) return { class: 'link-broken', message: `seq ${row.seq}: the link is not the hash of seq ${prev.seq}` };
+  return null;
+}
+
+/** What `verifyChainRange` found over (afterSeq, upTo]. */
+interface ChainRangeCheck {
+  /** Failures other than missing seqs, in the order met (at most `FINDINGS_PER_CLASS_MAX` listed, `failureCount` exact). */
+  failures: Array<ChainProblem & { seq: number }>;
+  failureCount: number;
+  /** Seqs of the range with no chain row. */
+  missing: number;
+  /** Restart rows met (each a break of the chain: nothing vouches across it). */
+  restarts: number;
+  /** Seq 1 is in the range and the trail's start values are unknown. */
+  genesisUnverifiable: boolean;
+  /** The rows met, in seq order, when `keepRows` was asked. */
+  rows: AuditChainRow[];
+}
+
+/**
+ * The verifier's walk over a range of a trail's chain, (afterSeq, upTo]:
+ * every row's own hash, every link (from `afterHash` at `afterSeq`, or from
+ * the genesis when `afterSeq` is 0), every stored checkpoint of the range
+ * against the row it names. Used by the server before it signs a prune
+ * anchor over that range. Reads through `readRows` (the engine's
+ * `auditChainRows`), page by page.
+ */
+async function verifyChainRange (readRows: (afterSeq: number, limit: number) => Promise<AuditChainRow[]>, userId: string, options: {
+  afterSeq: number,
+  afterHash: string | null,
+  genesis: GenesisValues | null,
+  upTo: number,
+  checkpoints?: AuditCheckpoint[],
+  pageSize?: number,
+  keepRows?: boolean
+}): Promise<ChainRangeCheck> {
+  const pageSize = options.pageSize ?? PAGE_SIZE;
+  const { afterSeq, upTo } = options;
+  const out: ChainRangeCheck = { failures: [], failureCount: 0, missing: 0, restarts: 0, genesisUnverifiable: false, rows: [] };
+  const fail = (seq: number, p: ChainProblem): void => {
+    out.failureCount++;
+    if (out.failures.length < FINDINGS_PER_CLASS_MAX) out.failures.push({ seq, ...p });
+  };
+  const inRange = (options.checkpoints ?? []).filter((c) => c.seq > afterSeq && c.seq <= upTo);
+  const wanted = new Set(inRange.map((c) => c.seq));
+  const hashAt = new Map<number, string>();
+  let prev: { seq: number, rowHash: string } | null = afterSeq > 0 && options.afterHash != null ? { seq: afterSeq, rowHash: options.afterHash } : null;
+  let lastSeq = afterSeq;
+  let expected = afterSeq + 1;
+  let cursor = afterSeq;
+  let done = upTo <= afterSeq;
+  while (!done) {
+    const page = await readRows(cursor, pageSize);
+    for (const row of page) {
+      const seq = row.seq;
+      if (Number.isSafeInteger(seq) && seq > upTo) { done = true; break; }
+      if (!Number.isSafeInteger(seq) || seq <= lastSeq) {
+        fail(Number.isFinite(seq) ? seq : lastSeq, { class: 'link-broken', message: `seq ${String(seq)} repeated or out of order (record ${row.eventId})` });
+        continue;
+      }
+      let linkCheckable = true;
+      if (seq > expected) {
+        out.missing += seq - expected;
+        linkCheckable = false;
+      }
+      const own = chainRowProblem(row);
+      if (own != null) fail(seq, own);
+      if (row.origin === 'restart') out.restarts++;
+      if (linkCheckable || row.origin === 'restart') {
+        // Without `afterHash`, the first row's link is taken as given (no `prev`).
+        const link = chainLinkProblem(userId, row, prev, options.genesis);
+        if (link === 'genesis-unknown') out.genesisUnverifiable = true;
+        else if (link != null) fail(seq, link);
+      }
+      if (wanted.has(seq)) hashAt.set(seq, row.rowHash);
+      if (options.keepRows === true) out.rows.push(row);
+      prev = row;
+      lastSeq = seq;
+      expected = seq + 1;
+    }
+    if (done || page.length < pageSize) break;
+    const last = page[page.length - 1].seq;
+    if (!Number.isFinite(last) || !(last > cursor)) break;
+    cursor = last;
+  }
+  if (expected <= upTo) out.missing += upTo - expected + 1;
+  for (const cp of inRange) {
+    const h = hashAt.get(cp.seq);
+    if (h == null) fail(cp.seq, { class: 'checkpoint-mismatch', message: `checkpoint (${cp.reason}) at seq ${cp.seq}: the chain has no row there` });
+    else if (h !== cp.rowHash) fail(cp.seq, { class: 'checkpoint-mismatch', message: `checkpoint (${cp.reason}) at seq ${cp.seq}: the chain's row differs from the one checkpointed` });
+  }
+  return out;
+}
+
+/** An entry of `anchor.unverified` in the record of a prune: an earlier prune anchor the process that pruned could not verify with its own key. */
+type UnverifiedAnchor = { seq: number, keyId: string | null };
+
+/** The `unverified` list of a record's anchor: a well-formed list, or null when malformed. Absent reads as empty. */
+function unverifiedOf (anchor: { unverified?: unknown } | null | undefined): UnverifiedAnchor[] | null {
+  const list = anchor?.unverified;
+  if (list == null) return [];
+  if (!Array.isArray(list)) return null;
+  const out: UnverifiedAnchor[] = [];
+  for (const e of list) {
+    if (e == null || typeof e !== 'object' || !Number.isSafeInteger((e as UnverifiedAnchor).seq)) return null;
+    const keyId = (e as UnverifiedAnchor).keyId;
+    if (keyId != null && typeof keyId !== 'string') return null;
+    out.push({ seq: (e as UnverifiedAnchor).seq, keyId: keyId ?? null });
+  }
+  return out;
+}
+
 /** Verify one trail; reads it through `reader` (one snapshot), changes nothing. */
 async function verifyAuditTrail (reader: AuditTrailReader, userId: string, options: VerifyOptions = {}): Promise<AuditTrailReport> {
   const pageSize = options.pageSize ?? PAGE_SIZE;
@@ -388,21 +548,32 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
 
   // The platform trail's oldest records are removed by its retention: its
   // chain is verified from the latest prune anchor (with keys given, the
-  // latest one signed by them), not from genesis. The records kept below
-  // that cut ("straddlers": kept by the time order of the prune, below the
-  // cut in seq order) are checked against their own hash only.
+  // latest one signed by them), not from genesis. A chain row left at or
+  // below that cut is the rest of an interrupted removal (a prune keeps no
+  // chained record below its cut): its own hash is checked, no link.
   const keyMode = publicKeys != null && publicKeys.size > 0;
   let start: AuditCheckpoint | null = null;
+  let skipped: AuditCheckpoint | null = null; // the latest prune anchor no key given signed (with keys only)
   if (isPlatformTrail(userId)) {
     for (const cp of checkpoints) {
-      if (cp.reason !== 'prune' || (start != null && cp.seq <= start.seq)) continue;
+      if (cp.reason !== 'prune') continue;
       const key = cp.keyId != null ? publicKeys?.get(cp.keyId) : undefined;
-      if (keyMode && (key == null || !checkpointSignatureValid(userId, cp, key))) continue;
-      start = cp;
+      if (keyMode && (key == null || !checkpointSignatureValid(userId, cp, key))) {
+        if (skipped == null || cp.seq > skipped.seq) skipped = cp;
+        continue;
+      }
+      if (start == null || cp.seq > start.seq) start = cp;
     }
   }
+  if (skipped != null && start != null && skipped.seq <= start.seq) skipped = null;
+  // S1: why a walk with keys may start lower than the latest prune anchor.
+  const skippedHint = skipped == null
+    ? null
+    : `a prune anchor at seq ${skipped.seq} is not signed by a key given (${skipped.keyId ?? 'no signature'}): give every public key the core signed with`;
+  const gapHint = (): string | undefined => skippedHint ?? (isPlatformTrail(userId) ? PRUNE_HINT : undefined);
   if (start != null) report.walkFrom = { from: 'prune-anchor', seq: start.seq };
   let vouched: string | null = null; // what the record holding the start's anchor says it vouches for
+  let vouchedUnverified: UnverifiedAnchor[] | null = []; // the earlier anchors that record lists as unverified (null: malformed)
   let lastBelow: number | null = null;
 
   // The row hashes the checkpoints and anchors name, kept as the walk meets them.
@@ -453,7 +624,7 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
           seq: expected,
           count: seq - expected,
           message: `seq ${expected}${seq - expected > 1 ? ' to ' + (seq - 1) : ''} missing from the chain`,
-          ...(isPlatformTrail(userId) ? { hint: PRUNE_HINT } : {})
+          ...(gapHint() != null ? { hint: gapHint() } : {})
         });
         linkCheckable = false; // the row before this one is not there
       }
@@ -471,28 +642,10 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
   }
 
   function checkLink (row: AuditChainRow): void {
-    if (row.origin === 'restart') {
-      if (row.prevHash !== restartHash(userId, row.seq)) {
-        F.push({ level: 'FAIL', class: 'link-broken', seq: row.seq, eventId: row.eventId, message: `seq ${row.seq}: the restart marker's link is not the restart hash of its seq` });
-      }
-      return;
-    }
-    if (row.seq === 1) {
-      if (!known) { genesisUnverifiable = true; return; }
-      if (row.prevHash !== genesisHash(userId, head!.preChainCount as number, head!.startedMs as number)) {
-        F.push({
-          level: 'FAIL',
-          class: 'genesis-mismatch',
-          seq: 1,
-          eventId: row.eventId,
-          message: 'seq 1: the link is not the genesis of this trail (its id, the rows before the chain and the start time)'
-        });
-      }
-      return;
-    }
-    if (prev != null && row.prevHash !== prev.rowHash) {
-      F.push({ level: 'FAIL', class: 'link-broken', seq: row.seq, eventId: row.eventId, message: `seq ${row.seq}: the link is not the hash of seq ${prev.seq}` });
-    }
+    const genesis = known ? { preChainCount: head!.preChainCount as number, startedMs: head!.startedMs as number } : null;
+    const p = chainLinkProblem(userId, row, prev, genesis);
+    if (p === 'genesis-unknown') { genesisUnverifiable = true; return; }
+    if (p != null) F.push({ level: 'FAIL', class: p.class, seq: row.seq, eventId: row.eventId, message: p.message });
   }
 
   function checkRow (row: AuditChainRow): void {
@@ -507,31 +660,10 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
           : `restart at seq ${row.seq}: the head of this trail was lost and rebuilt`
       });
     }
-    if (row.chainVersion !== CHAIN_VERSION || !ORIGINS.includes(row.origin)) {
-      F.push({
-        level: 'FAIL',
-        class: 'row-mismatch',
-        seq: row.seq,
-        eventId: row.eventId,
-        message: `seq ${row.seq}: unknown chain version ${row.chainVersion} or origin ${JSON.stringify(row.origin)}`
-      });
-      return;
-    }
-    if (row.event == null) {
-      F.push({ level: 'FAIL', class: 'row-missing', seq: row.seq, eventId: row.eventId, message: `seq ${row.seq}: the record ${row.eventId} is gone` });
-      return;
-    }
-    const e = row.event;
-    let recomputed: string | null = null;
-    let why = 'the record differs from what was chained';
-    try {
-      recomputed = rowHash(row.seq, row.origin, row.prevHash, canonicalAuditRecord(e));
-    } catch (err) {
-      why = 'the record or the chain row cannot be hashed: ' + ((err as Error)?.message ?? String(err));
-    }
-    if (recomputed !== row.rowHash) {
-      F.push({ level: 'FAIL', class: 'row-mismatch', seq: row.seq, eventId: row.eventId, message: `seq ${row.seq}: ${why} (record ${row.eventId})` });
-    }
+    const own = chainRowProblem(row);
+    if (own != null) F.push({ level: 'FAIL', class: own.class, seq: row.seq, eventId: row.eventId, message: own.message });
+    if (own != null && !own.usable) return;
+    const e = row.event as AuditRecordLike;
     if (e.deleted != null || e.headId != null || e.trashed === true) {
       F.push({
         level: 'WARN',
@@ -545,10 +677,23 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
     if (typeof e.time === 'number' && (minChainedTime == null || e.time < minChainedTime)) minChainedTime = e.time;
     // The record of the prune whose anchor the walk starts from: what it vouches for below the cut.
     if (start != null && vouched == null && row.seq > start.seq) {
-      const content = e.content as { action?: unknown, record?: { result?: { anchor?: { seq?: unknown, rowHash?: unknown, from?: unknown } } } } | undefined;
+      const content = e.content as { action?: unknown, record?: { result?: { anchor?: { seq?: unknown, rowHash?: unknown, from?: unknown, unverified?: unknown } } } } | undefined;
       const a = content?.action === PRUNED_ACTION ? content.record?.result?.anchor : undefined;
-      if (a != null && a.seq === start.seq && a.rowHash === start.rowHash) vouched = typeof a.from === 'string' ? a.from : 'unknown';
+      if (a != null && a.seq === start.seq && a.rowHash === start.rowHash) {
+        vouched = typeof a.from === 'string' ? a.from : 'unknown';
+        vouchedUnverified = unverifiedOf(a);
+      }
     }
+  }
+
+  if (start != null && report.straddlers > 0) {
+    F.push({
+      level: 'WARN',
+      class: 'below-cut',
+      seq: start.seq,
+      count: report.straddlers,
+      message: `${report.straddlers} chain rows left at or below the prune anchor at seq ${start.seq}: the rest of an interrupted removal, checked against their own hash only`
+    });
   }
 
   if (start != null) {
@@ -558,7 +703,14 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
         class: 'seq-gap',
         seq: 1,
         message: `the walk starts at the prune anchor at seq ${start.seq}, but the record of that prune is not in the chain: nothing vouches for the records removed`,
-        hint: PRUNE_HINT
+        hint: gapHint()
+      });
+    } else if (vouchedUnverified == null) {
+      F.push({
+        level: 'FAIL',
+        class: 'seq-gap',
+        seq: 1,
+        message: `the record of the prune at seq ${start.seq} lists its unverified prune anchors in a form that cannot be read: nothing vouches for the records removed`
       });
     } else if (vouched !== 'genesis' && vouched !== 'prune-anchor') {
       F.push({
@@ -569,6 +721,31 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
           `whatever anchors came after (the prune anchor at seq ${start.seq} says ${JSON.stringify(vouched)})`,
         hint: 'a permanent finding of this trail: the operator explains it once, as a restart'
       });
+    }
+    // The earlier prune anchors the pruning process could not verify with its own key: each must be signed by a key given.
+    const storedPrunes = new Map<number, AuditCheckpoint>(checkpoints.filter((c) => c.reason === 'prune').map((c) => [c.seq, c]));
+    for (const u of vouchedUnverified ?? []) {
+      const cp = storedPrunes.get(u.seq);
+      if (keyMode) {
+        const key = cp?.keyId != null ? publicKeys?.get(cp.keyId) : undefined;
+        if (cp == null || key == null || !checkpointSignatureValid(userId, cp, key)) {
+          F.push({
+            level: 'FAIL',
+            class: 'seq-gap',
+            seq: u.seq,
+            message: `the prune anchor at seq ${start.seq} rests on the prune anchor at seq ${u.seq} (${u.keyId ?? 'unsigned'}), which no key given vouches for` +
+              (cp == null ? ' (it is not stored)' : ''),
+            hint: 'a permanent finding of this trail unless the public key that signed it is given: the operator explains it once, as a restart'
+          });
+        }
+      } else if (cp == null) {
+        F.push({
+          level: 'WARN',
+          class: 'unsigned-cut',
+          seq: u.seq,
+          message: `the prune anchor at seq ${start.seq} rests on the prune anchor at seq ${u.seq} (${u.keyId ?? 'unsigned'}), not stored and not checked: give the public keys (--pubkey)`
+        });
+      }
     }
   }
 
@@ -649,6 +826,7 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
   }
 
   // ---- The anchor lines (copies kept outside the store): each matches the chain and a stored checkpoint ----
+  const storedBySeqReason = new Map<string, AuditCheckpoint>(checkpoints.map((c) => [c.seq + ' ' + c.reason, c]));
   for (const a of anchors) {
     const problems: string[] = [];
     const h = hashAt.get(a.seq) ?? (start != null && a.seq === start.seq ? start.rowHash : undefined);
@@ -656,7 +834,7 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
     else report.anchors.checked++;
     if (h == null && !(start != null && a.seq < start.seq)) problems.push('the chain has no row there');
     else if (h != null && h !== a.rowHash) problems.push('the chain\'s row differs from the one anchored');
-    const stored = checkpoints.find((c) => c.seq === a.seq && c.reason === a.reason);
+    const stored = storedBySeqReason.get(a.seq + ' ' + a.reason);
     if (stored == null) problems.push('the checkpoint is not stored in the trail');
     else if (stored.rowHash !== a.rowHash || stored.timeMs !== a.timeMs || stored.keyId !== a.keyId || stored.signature !== a.signature) problems.push('the stored checkpoint differs');
     const key = publicKeys?.get(a.keyId);
@@ -854,8 +1032,7 @@ function formatAuditChainReport (report: AuditChainVerifyReport): string {
       lines.push(`trail ${t.userId}: ${t.status === 'pass' ? 'PASS' : 'FAIL'} (${t.rows} rows: ${t.chainRows} in the chain, head at seq ${t.headSeq ?? '(missing)'})`);
       lines.push(`  INFO rows before the chain: ${before}; restored rows: ${t.restoreRows}`);
       if (t.walkFrom != null) {
-        lines.push(`  INFO verified from the prune anchor at seq ${t.walkFrom.seq} (the records before it were removed by the retention); ` +
-          `records kept below it (own hash only): ${t.straddlers}`);
+        lines.push(`  INFO verified from the prune anchor at seq ${t.walkFrom.seq} (the records before it were removed by the retention)`);
       }
       if (t.checkpoints.stored > 0 || t.anchors.checked > 0 || t.anchors.belowCut > 0) {
         lines.push(`  INFO checkpoints: ${t.checkpoints.stored} stored, ${t.checkpoints.signatureVerified} with a signature verified` +
@@ -907,5 +1084,5 @@ function formatAuditChainReport (report: AuditChainVerifyReport): string {
   return lines.join('\n') + '\n';
 }
 
-export { verifyAuditTrail, verifyAuditStore, verifyExitCode, formatAuditChainReport, AuditStoreUnreadableError, PAGE_SIZE as AUDIT_CHAIN_VERIFY_PAGE_SIZE, ID_LIST_MAX, FINDINGS_PER_CLASS_MAX };
-export type { AuditTrailReader, AuditReadOnlyStore, AuditChainFinding, AuditTrailReport, AuditChainVerifyReport, AuditChainVerifySummary, TrailRowStats, SidecarTables, AuditRecordLike, VerifyOptions, StoreVerifyOptions };
+export { verifyAuditTrail, verifyAuditStore, verifyChainRange, unverifiedOf, verifyExitCode, formatAuditChainReport, AuditStoreUnreadableError, PAGE_SIZE as AUDIT_CHAIN_VERIFY_PAGE_SIZE, ID_LIST_MAX, FINDINGS_PER_CLASS_MAX };
+export type { AuditTrailReader, AuditReadOnlyStore, AuditChainFinding, AuditTrailReport, AuditChainVerifyReport, AuditChainVerifySummary, TrailRowStats, SidecarTables, AuditRecordLike, VerifyOptions, StoreVerifyOptions, ChainRangeCheck, UnverifiedAnchor, GenesisValues };

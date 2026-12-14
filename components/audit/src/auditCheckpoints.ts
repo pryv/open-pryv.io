@@ -33,8 +33,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { createPublicKey } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
-import { auditChainKey, auditChainKeyId, signCheckpoint, anchorLineOf } from 'storages/interfaces/auditStorage/auditChain.ts';
+import { auditChainKey, auditChainKeyId, signCheckpoint, anchorLineOf, checkpointSignatureValid } from 'storages/interfaces/auditStorage/auditChain.ts';
 import type { AuditChainPosition, AuditCheckpoint, CheckpointReason } from 'storages/interfaces/auditStorage/auditChain.ts';
 
 type ConfigReader = { get: (key: string) => unknown };
@@ -42,7 +43,7 @@ type LoggerLike = { info: (msg: string) => void; warn: (msg: string) => void; er
 type Problem = { message: string; path: string[] };
 
 /** A trail that can store a checkpoint (the engines' per-user audit database). */
-export type CheckpointTrail = { writeCheckpoint?: (cp: AuditCheckpoint) => Promise<{ stored: boolean }> };
+export type CheckpointTrail = { writeCheckpoint?: (cp: AuditCheckpoint) => Promise<{ stored: boolean, existing?: AuditCheckpoint | null }> };
 
 export const CHECKPOINT_EVERY_ROWS_DEFAULT = 1000;
 export const CHECKPOINT_EVERY_SECONDS_DEFAULT = 3600;
@@ -181,6 +182,14 @@ export function describeAuditChainConfig (config: ConfigReader): { problems: Pro
     try {
       const mode = fs.statSync(path.resolve(keyFile)).mode;
       if ((mode & 0o044) !== 0) warnings.push(`${dotted(KEYS.privateKeyFile)}: ${keyFile} can be read by other users than its owner (mode ${(mode & 0o777).toString(8)}): make it readable by the core's user only (chmod 600).`);
+      if ((mode & 0o022) !== 0) warnings.push(`${dotted(KEYS.privateKeyFile)}: ${keyFile} can be written by other users than its owner (mode ${(mode & 0o777).toString(8)}): a replaced key signs with a key no auditor knows (chmod 600; set ${dotted(KEYS.keyId)}).`);
+      const dir = path.dirname(path.resolve(keyFile));
+      const dirMode = fs.statSync(dir).mode;
+      // A directory others may write lets them replace the file (the sticky bit aside).
+      if ((dirMode & 0o022) !== 0 && (dirMode & 0o1000) === 0) {
+        warnings.push(`${dotted(KEYS.privateKeyFile)}: the directory ${dir} can be written by other users than its owner (mode ${(dirMode & 0o777).toString(8)}): ` +
+          `the key file can be replaced; keep it in a directory only the core's user can write, and set ${dotted(KEYS.keyId)}.`);
+      }
     } catch { /* read above */ }
   }
   if (anchorFile != null && !fs.existsSync(path.dirname(path.resolve(anchorFile)))) {
@@ -326,6 +335,7 @@ export class AuditCheckpointer {
   readonly everyRows: number;
   readonly everySeconds: number;
   readonly privateKey: KeyObject | null;
+  readonly publicKey: KeyObject | null;
   /** `sha256:<hex>` of the public key, null without a key. */
   readonly keyId: string | null;
   readonly anchor: AuditAnchor | null;
@@ -338,6 +348,7 @@ export class AuditCheckpointer {
     this.everyRows = opts.everyRows ?? CHECKPOINT_EVERY_ROWS_DEFAULT;
     this.everySeconds = opts.everySeconds ?? CHECKPOINT_EVERY_SECONDS_DEFAULT;
     this.privateKey = opts.privateKey ?? null;
+    this.publicKey = this.privateKey != null ? createPublicKey(this.privateKey) : null;
     this.keyId = this.privateKey != null ? auditChainKeyId(this.privateKey) : null;
     this.anchor = opts.anchor != null && opts.anchor.active ? opts.anchor : null;
     this.now = opts.now ?? Date.now;
@@ -364,12 +375,45 @@ export class AuditCheckpointer {
     return cp;
   }
 
-  /** Stores `cp` in the trail, then anchors it when it is signed and was stored now. Throws when it is not stored. */
+  /** Whether `cp` carries a signature by this process's own key that verifies (false without a key). */
+  verifies (userId: string, cp: AuditCheckpoint): boolean {
+    if (this.publicKey == null || cp.signature == null || cp.keyId !== this.keyId) return false;
+    try {
+      return checkpointSignatureValid(userId, cp, this.publicKey);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Stores `cp` in the trail, then anchors it when it is signed and was
+   * stored now. Resolves true when stored (an unsigned row at its seq and
+   * reason replaced by it, logged), false when an equal one was there (the
+   * same row, unsigned for an unsigned one, or signed by this key). Throws
+   * when it is not stored, a different row being there (logged as an ERROR).
+   */
   async store (trail: CheckpointTrail, userId: string, cp: AuditCheckpoint): Promise<boolean> {
     if (typeof trail.writeCheckpoint !== 'function') throw new Error('the audit storage cannot store checkpoints');
-    const { stored } = await trail.writeCheckpoint(cp);
-    if (stored && cp.signature != null && this.anchor != null) this.anchor.push(anchorLineOf(userId, cp));
-    return stored;
+    const { stored, existing } = await trail.writeCheckpoint(cp);
+    if (stored) {
+      if (existing != null) {
+        this.#logger?.warn(`audit chain: an unsigned checkpoint (${cp.reason}) of trail ${JSON.stringify(userId)} at seq ${cp.seq} was replaced by a signed one`);
+      }
+      if (cp.signature != null && this.anchor != null) this.anchor.push(anchorLineOf(userId, cp));
+      return true;
+    }
+    if (existing == null || this.#sameAs(userId, existing, cp)) return false;
+    const what = `audit chain: another checkpoint (${cp.reason}) of trail ${JSON.stringify(userId)} is stored at seq ${cp.seq} ` +
+      `(${existing.rowHash !== cp.rowHash ? 'another row hash' : existing.signature == null ? 'unsigned' : 'signed by ' + String(existing.keyId)}): kept, this one not stored`;
+    this.#logger?.error(what);
+    throw new Error(what);
+  }
+
+  /** A stored checkpoint stands for `cp`: the same row, and unsigned for an unsigned one, or signed by this process's key. */
+  #sameAs (userId: string, existing: AuditCheckpoint, cp: AuditCheckpoint): boolean {
+    if (existing.rowHash !== cp.rowHash) return false;
+    if (cp.signature == null) return true;
+    return this.verifies(userId, existing);
   }
 
   /**

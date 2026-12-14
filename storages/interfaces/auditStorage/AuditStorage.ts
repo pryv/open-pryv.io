@@ -37,6 +37,16 @@ function platformTrailDeletionError (): Error {
     { code: 'PLATFORM_TRAIL_NOT_AN_ACCOUNT' });
 }
 
+/**
+ * The refusal of `importAllEvents` on the platform trail: an imported record
+ * carries an old time with a new position in the audit chain, which the
+ * prune of that trail must never meet.
+ */
+function platformTrailImportError (): Error {
+  return Object.assign(new Error('"' + PLATFORM_TRAIL_USER_ID + '" is the trail of the administration acts of this core: records are never imported into it'),
+    { code: 'PLATFORM_TRAIL_NO_IMPORT' });
+}
+
 export interface AuditStorage {
   init(): Promise<AuditStorage>;
   getVersion(): string;
@@ -119,6 +129,7 @@ export {
   PLATFORM_TRAIL_USER_ID,
   isPlatformTrail,
   platformTrailDeletionError,
+  platformTrailImportError,
   AUDIT_CHAIN_READ_METHODS,
   hasAuditChainReads
 };

@@ -11,7 +11,7 @@
 //
 //   node bin/audit-chain.js verify [--user <id>]... [--chain-since <ISO time>] [--pubkey <pem>]... [--anchors <file>] [--json] [--config <file>]
 //   node bin/audit-chain.js keygen --out <file>
-//   node bin/audit-chain.js checkpoint [--user <id>]... [--config <file>]
+//   node bin/audit-chain.js checkpoint [--user <id>]... [--reanchor] [--config <file>]
 //
 // `verify` opens the audit store of this core's configuration READ-ONLY (it
 // creates and changes nothing: no table, no migration, no scrub; on
@@ -51,9 +51,12 @@ verify options:
                           of the core chained its records: any record outside the chain with a
                           later time, or with none, is a failure
   --pubkey <file>         a public key (PEM) the checkpoint signatures are checked against
-                          (repeatable: every key the core signed with)
+                          (repeatable: every key the core ever signed with). The public key is
+                          enough: whoever verifies needs no private key (a private key file is
+                          accepted, only its public half is used)
   --anchors <file>        the anchor lines (copies of the signed checkpoints kept outside the store):
-                          each must match the chain and a stored checkpoint
+                          each must match the chain and a stored checkpoint. The file is read
+                          whole into memory: split a large one (by trail) and verify per --user
   --json                  the report as JSON on stdout
   --config <file>         the configuration file of the core (as for bin/master.js)
 
@@ -62,6 +65,10 @@ keygen options:
 
 checkpoint options:
   --user <id>             sign this trail only (repeatable)
+  --reanchor              also send every signed checkpoint stored for these trails to the anchor
+                          again (the anchor file and/or command): fills the holes a failed or
+                          dropped anchor line left; the copy then holds duplicates, which verify
+                          accepts
   --config <file>         the configuration file of the core (as for bin/master.js)
 
   -h, --help              this help
@@ -73,7 +80,7 @@ Exit codes: 0 nothing found or done, 1 a failure was found (verify) or a trail c
 const COMMANDS = ['verify', 'keygen', 'checkpoint'];
 
 function parseArgs (argv) {
-  const out = { command: null, users: [], chainSince: null, json: false, out: null, pubkeys: [], anchors: null, help: false, error: null };
+  const out = { command: null, users: [], chainSince: null, json: false, out: null, pubkeys: [], anchors: null, reanchor: false, help: false, error: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const value = () => {
@@ -85,6 +92,8 @@ function parseArgs (argv) {
       out.help = true;
     } else if (a === '--json') {
       out.json = true;
+    } else if (a === '--reanchor') {
+      out.reanchor = true;
     } else if (a === '--user') {
       const v = value();
       if (v != null) out.users.push(v);
@@ -106,9 +115,9 @@ function parseArgs (argv) {
     }
   }
   if (out.error == null && out.command != null) {
-    const allowed = { verify: ['users', 'chainSince', 'json', 'pubkeys', 'anchors'], keygen: ['out'], checkpoint: ['users'] }[out.command] ?? [];
-    const given = { users: out.users.length > 0, chainSince: out.chainSince != null, json: out.json, out: out.out != null, pubkeys: out.pubkeys.length > 0, anchors: out.anchors != null };
-    const flag = { users: '--user', chainSince: '--chain-since', json: '--json', out: '--out', pubkeys: '--pubkey', anchors: '--anchors' };
+    const allowed = { verify: ['users', 'chainSince', 'json', 'pubkeys', 'anchors'], keygen: ['out'], checkpoint: ['users', 'reanchor'] }[out.command] ?? [];
+    const given = { users: out.users.length > 0, chainSince: out.chainSince != null, json: out.json, out: out.out != null, pubkeys: out.pubkeys.length > 0, anchors: out.anchors != null, reanchor: out.reanchor };
+    const flag = { users: '--user', chainSince: '--chain-since', json: '--json', out: '--out', pubkeys: '--pubkey', anchors: '--anchors', reanchor: '--reanchor' };
     const stray = Object.keys(given).find((k) => given[k] && !allowed.includes(k));
     if (stray != null) out.error = `${flag[stray]} is not an option of ${out.command}`;
   }
@@ -297,7 +306,8 @@ function keygen (out) {
   }
   const keyId = auditChainKeyId(publicKey);
   process.stderr.write(`keygen: private key written to ${file} (mode 600). Set audit.chain.checkpoint.privateKeyFile to it ` +
-    `(keep it off the database volume) and, to assert it, audit.chain.checkpoint.keyId to ${keyId}.\n` +
+    '(keep it off the database volume, in a directory only the core\'s user can write) and audit.chain.checkpoint.keyId to ' +
+    `${keyId} (recommended: the core then refuses to start with any other key file).\n` +
     'keygen: the public key follows on stdout: give it to whoever verifies (verify --pubkey <file>), and keep every public key after a rotation.\n' +
     `keygen: key id ${keyId}\n`);
   process.stdout.write(publicKey.export({ type: 'spki', format: 'pem' }));
@@ -316,6 +326,8 @@ async function checkpoint (config, getLogger) {
   if (problems.length > 0) throw usageError(problems.map((p) => p.message).join('; '));
   const checkpointer = createAuditCheckpointer(config, getLogger('audit-chain'));
   if (!checkpointer.signing) throw usageError('no checkpoint key is configured (audit.chain.checkpoint.privateKeyFile): the chain is hash-only, nothing to sign');
+  if (args.reanchor && checkpointer.anchor == null) throw usageError('--reanchor: no anchor is configured (audit.chain.checkpoint.anchorFile, anchorCommand)');
+  const { anchorLineOf } = require('../storages/interfaces/auditStorage/auditChain.ts');
   const storages = require('storages');
   await storages.init(config);
   const storage = storages.auditStorage;
@@ -328,7 +340,16 @@ async function checkpoint (config, getLogger) {
     const missing = userIds.filter((u) => !known.has(u));
     if (missing.length > 0) throw usageError(`no audit trail in this store for: ${missing.join(', ')}`);
   }
-  const counts = { signed: 0, upToDate: 0, notChained: 0, failed: 0 };
+  const counts = { signed: 0, upToDate: 0, notChained: 0, failed: 0, reanchored: 0 };
+  // --reanchor: every signed checkpoint stored for the trail, sent to the anchor again (after the trail's own signing).
+  const reanchor = async (trail, userId) => {
+    if (!args.reanchor || typeof trail.auditCheckpoints !== 'function') return;
+    for (const cp of await trail.auditCheckpoints()) {
+      if (cp.signature == null) continue;
+      checkpointer.anchor.push(anchorLineOf(userId, cp));
+      counts.reanchored++;
+    }
+  };
   for (const userId of userIds) {
     // Never open (and so create the journal of) a file of the server's as another OS user.
     const owner = fileOwnerProblem(storage, userId);
@@ -348,12 +369,14 @@ async function checkpoint (config, getLogger) {
       if (head.seq <= (head.lastCheckpointSeq ?? 0)) {
         counts.upToDate++;
         process.stdout.write(`trail ${userId}: up to date (checkpoint at seq ${head.lastCheckpointSeq})\n`);
+        await reanchor(trail, userId);
         continue;
       }
       const cp = checkpointer.build(userId, head.seq, head.rowHash, 'manual');
       const stored = await checkpointer.store(trail, userId, cp);
       counts[stored ? 'signed' : 'upToDate']++;
       process.stdout.write(`trail ${userId}: ${stored ? 'signed' : 'up to date'} at seq ${head.seq}\n`);
+      await reanchor(trail, userId);
     } catch (err) {
       counts.failed++;
       process.stdout.write(`trail ${userId}: NOT SIGNED: ${err?.message ?? String(err)}\n`);
@@ -364,6 +387,7 @@ async function checkpoint (config, getLogger) {
   const anchorFailed = auditAnchorTrouble.file + auditAnchorTrouble.command + auditAnchorTrouble.dropped;
   process.stdout.write(`checkpoint: ${userIds.length} trails: ${counts.signed} signed, ${counts.upToDate} up to date, ` +
     `${counts.notChained} not chained, ${counts.failed} not signed; key ${checkpointer.keyId}` +
+    (args.reanchor ? `; ${counts.reanchored} stored checkpoint(s) sent to the anchor again` : '') +
     (anchorFailed > 0 ? `; ${anchorFailed} anchor line(s) failed (see the log)` : '') + '\n');
   return counts.failed > 0 || anchorFailed > 0 ? 1 : 0;
 }
