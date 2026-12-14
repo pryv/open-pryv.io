@@ -571,8 +571,8 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
   it('[SYPC29] removing the row of a key the boot checks require: 409 core-config-boot-required unless forced; nothing to remove, or another key: no refusal', async () => {
     const { BOOT_REQUIRED_KEYS } = platformConfig;
     assert.ok(BOOT_REQUIRED_KEYS.includes('service.name') && BOOT_REQUIRED_KEYS.includes('auth.trustedApps'));
-    const trusted = config.get('auth:trustedApps');
-    for (const [key, value] of [['service.name', 'Guarded name'], ['auth.trustedApps', trusted]]) {
+    // (A row never holds an any-origin entry: a value of its own, not the test configuration's.)
+    for (const [key, value] of [['service.name', 'Guarded name'], ['auth.trustedApps', '*@https://sypc29.example.com']]) {
       assert.equal((await put(key, { value })).status, 200, key);
       const refused = await coreRequest.delete(BASE + '/' + key).set('authorization', adminKey);
       assert.equal(refused.status, 409, JSON.stringify(refused.body));
