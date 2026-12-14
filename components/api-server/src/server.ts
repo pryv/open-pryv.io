@@ -218,14 +218,20 @@ class Server {
       await this.reprepareStoredWebhookScopes(new WebhooksRepository(storageLayer.webhooks, storageLayer.events, storageLayer.accesses), storageLayer);
     }
     // Account auto-deletion sweep: one per core, in the worker that runs the
-    // core's background loops.
+    // core's background loops. Not in the servers a test suite starts in child
+    // processes (PRYV_TEST_ACCOUNT_SWEEP=0 under NODE_ENV=test): their pass
+    // would act on the data the tests share at a moment no test controls.
     const { isDesignatedLoopWorker, startAccountAutoDeletionSweep } = require('./methods/helpers/autoDeletionSweep.ts');
     if (isDesignatedLoopWorker()) {
-      try {
-        await startAccountAutoDeletionSweep(config);
-      } catch (err: unknown) {
-        // The API serves without it; nothing is deleted while it is down.
-        this.logger.error('account auto-deletion sweep not started: ' + (err instanceof Error ? err.message : String(err)));
+      if (process.env.NODE_ENV === 'test' && process.env.PRYV_TEST_ACCOUNT_SWEEP === '0') {
+        this.logger.debug('account auto-deletion sweep not started (PRYV_TEST_ACCOUNT_SWEEP=0)');
+      } else {
+        try {
+          await startAccountAutoDeletionSweep(config);
+        } catch (err: unknown) {
+          // The API serves without it; nothing is deleted while it is down.
+          this.logger.error('account auto-deletion sweep not started: ' + (err instanceof Error ? err.message : String(err)));
+        }
       }
       // Storage-size job (account.get storageUsed), same worker.
       try {
