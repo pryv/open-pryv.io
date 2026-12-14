@@ -202,10 +202,12 @@ export interface UserAuditDatabase {
   // `(time ASC, id ASC)` over every row of the trail (history and deleted rows
   // included; rows without a time are never part of a prefix), and what goes
   // is always a contiguous oldest prefix of it, up to a boundary the caller
-  // read beforehand with `pruneRange`: never a selection. A hash chain of the
-  // records stays verifiable after such a cut from an anchor at the boundary;
-  // a selective delete would break it. Never add a selective delete for a
-  // retention. A record written between the two calls with a time older than
+  // read beforehand with `pruneRange`: never a selection. The audit chain of
+  // the records stays verifiable after such a cut from the anchor stored at
+  // it beforehand (a checkpoint, reason `prune`, over `chainCutThrough`); a
+  // selective delete would break it. Never add a selective delete for a
+  // retention. Only the platform trail is pruned: the trail of an account is
+  // never pruned (it goes whole, with its account). A record written between the two calls with a time older than
   // the prefix's first (no writer of a trail backdates: every record takes the
   // time of its write) would be part of the prefix removed.
 

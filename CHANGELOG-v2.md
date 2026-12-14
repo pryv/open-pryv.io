@@ -15,6 +15,31 @@
   trail pruned by its retention reports a gap at its start (`seq-gap`), which cannot yet be told from a deletion:
   do not rely on the chain of a core with `audit.platformTrail.retentionDays` set until prune anchors ship.
 
+### Audit chain: signed checkpoints, `keygen` and `checkpoint` commands, prune anchors
+
+- New configuration keys under `audit.chain.checkpoint` (files only, never through the platform configuration API):
+  `everyRows` (1000) and `everySeconds` (3600), platform-wide; `privateKeyFile` (null), `keyId` (null), `anchorFile`
+  (null), `anchorCommand` (null, a list: program then arguments, no shell), per core. With a key file (an Ed25519 PEM
+  readable by the core's user only, kept off the database volume), the head of each trail is signed every `everyRows`
+  records or `everySeconds`; without one the chain stays hash-only (start log: `Audit chain: on, hash-only (no
+  checkpoint key)` or `on, checkpoints signed by sha256:...`). The boot and `bin/check-config.js` refuse a key file
+  that cannot be read or is not an Ed25519 private key, a `keyId` that is not the key file's, an anchor without a key
+  file; they warn when other users can read the key file. Each signed checkpoint can be copied outside the store:
+  appended to `anchorFile` and/or written to the standard input of `anchorCommand` (which must take its credentials
+  from its own environment or files, never from its arguments); the copy never delays a write.
+- `node bin/audit-chain.js keygen --out <file>`: writes a new key (mode 600, never over an existing file), prints its
+  public key (stdout) and key id. `node bin/audit-chain.js checkpoint [--user <id>]...`: signs the heads of the
+  trails with records chained since their last checkpoint (run it from cron for idle trails), as the server's OS user.
+- `verify --pubkey <file>` (repeatable: every key the core signed with) checks the checkpoint signatures: a chain
+  recomputed by someone without the key fails at the next checkpoint. `verify --anchors <file>` checks the anchor
+  lines: a chain recomputed by someone who also removed the checkpoints, or a cut tail, fails. Without an anchor copy
+  out of reach, whoever can write the store can delete the checkpoints and recompute the chain.
+- The platform trail's retention (`audit.platformTrail.retentionDays`, `bin/admin.js audit prune`) now leaves an
+  anchor at each cut (in `result.anchor` of `admin.platformTrail.pruned`, until now null), signed with the core's key
+  when it has one; no anchor stored, no removal. `verify` walks the platform trail from its latest anchor (a WARN
+  `unsigned-cut` without a key). A trail pruned with the chain on by a release without anchors keeps its gap
+  (`seq-gap`) for good: explain it once, as a restart.
+
 ### Per-core configuration: a core id the platform store cannot name
 
 - On a core whose `core.id` does not match `^[A-Za-z0-9._-]{1,128}$` (the core ids of the platform

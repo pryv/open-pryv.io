@@ -78,6 +78,52 @@
   directory, a verify while the trail is written, a SELECT-only PostgreSQL role, a database without the chain's
   tables).
 
+### Audit chain: signed checkpoints, anchor copies, prune anchor of the platform trail
+
+- New `components/audit/src/auditCheckpoints.ts`: the checkpointer (key, trigger, Ed25519 signature, anchor),
+  called after each record stored by the audit component (accounts' trails and the platform trail). Signed only: with
+  no `audit.chain.checkpoint.privateKeyFile` the chain stays hash-only and no periodic checkpoint is written. Due
+  after `everyRows` chained records, or after `everySeconds` with a record chained since the last checkpoint (or the
+  chain's start); the nulls of a head rebuilt after a loss read as 0, so the first write after it is signed at once.
+  Written after the record's transaction, never under the trail's lock; a failure is counted and logged, a later
+  write retries; one checkpoint at a time per trail per process.
+- The anchor: each signed checkpoint stored is one JSON line (`v, userId, seq, rowHash, timeMs, reason, keyId,
+  signature`, signature in base64) appended to `anchorFile` (O_APPEND, one write) and/or written to the standard input
+  of `anchorCommand` (argument list, no shell, one process at a time, killed after 10 s); each destination queues at
+  most 1000 lines, a full queue drops and counts. Never awaited by a write. Counters `auditAnchorTrouble`,
+  `auditCheckpointTrouble`.
+- Engines (both): `writeCheckpoint` (idempotent on seq and reason, refused when it does not match a chain row, moves
+  the head's last checkpoint forward; PostgreSQL one statement on the write pool) and `chainCutThrough(boundary,
+  count, afterSeq)` (the cut of a prune, and whether the chain is continuous up to it); both join the chain surface
+  (`AUDIT_CHAIN_READ_METHODS`). The read-only openings of the verifier read the checkpoints. `auditChain.ts`:
+  `signCheckpoint`, `checkpointSignatureValid`, `auditChainKey`, `auditChainKeyId` (the SHA-256 fingerprint of the
+  public key, as the backup run signatures), anchor line format.
+- Platform trail retention: the record of a removal now carries the anchor at the cut (`result.anchor`: a checkpoint,
+  reason `prune`, signed with the core's key when it has one, plus `from`: `genesis`, `prune-anchor` or `gap`, what it
+  vouches for below it); it is stored after the record is read back and before any removal (new outcome `unanchored`
+  when it cannot be: nothing removed). A removal of records kept below an earlier cut reuses that anchor.
+- Verifier: stored checkpoints checked against the chain (`checkpoint-mismatch`) and against the public keys given
+  (`checkpoint-bad-signature`; WARN `unsigned-cut`, `unsigned-checkpoint`, `unknown-key`, with keys given
+  `no-checkpoint` and `tail-unsigned`); anchor lines checked against the chain and the stored checkpoints
+  (`anchor-mismatch`); anchors of trails the store does not hold reported (`anchoredTrailsAbsent`, WARN). The platform
+  trail is walked from its latest prune anchor (with keys given, the latest they signed), the records kept below the
+  cut checked against their own hash only; the record of that prune must be in the chain, and a cut made before the
+  first anchor stays a `seq-gap` for good. Report fields `checkpoints`, `anchors`, `walkFrom`, `straddlers`,
+  `publicKeys`.
+- Configuration: `describeAuditChainConfig` (boot and `bin/check-config.js`), classification rules for the six
+  `audit.chain.checkpoint.*` keys (the two periods platform-scoped and listed as evidence settings kept in the files,
+  the key, key id and anchor per core; `anchorCommand` opaque), `privateKeyFile` in the name exceptions; none in the
+  platform configuration store.
+- Cost measured on a laptop (500 writes, two runs, load average about 20): a write that is not due costs nothing more;
+  a checkpointed write costs about 0.4 ms more on PostgreSQL (one statement) and about 0.1 to 0.3 ms on SQLite; a
+  signature about 0.02 ms. At the default of one checkpoint per 1000 records, well under 1 µs per record on average.
+- Tests: `[ACH17]`, `[ACH18]` (engines), `[ACKP]` (trigger with an injected clock, a head rebuilt after a loss, the
+  anchor file and command, a failing or hanging anchor never delays a write), `[ACCK]` (keygen, checkpoint, verify
+  `--pubkey` / `--anchors`), `[ACVU18-22]`, `[ACV17]`, `[ACV18]` (a chain recomputed without the key, cut and appended
+  to, a forged signature, a key rotation, checkpoints removed but anchored), `[ACPA]` (prune then verify, signed and
+  hash-only; tamper below and above the cut; two prunes, the second removing the record of the first; no stored
+  anchor, no removal; a cut before the first anchor), `[CKBVK]`.
+
 ### Per-core configuration: a core id the platform store cannot name
 
 - `platformConfig/index.ts`: `coreIdRowsProblem(coreId)` and `STORE_CORE_ID_PATTERN` (the pattern
