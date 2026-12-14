@@ -2,6 +2,59 @@
 
 ## Unreleased
 
+### Platform configuration: the boot cache, the keys read before the store answers
+
+- **Boot cache.** The master of each core keeps a copy of the platform store values the core applied
+  (platform rows and its own rows; never a secret nor a key marked sensitive) in
+  `platform-config-cache.json` beside the user data root (the parent folder of
+  `storages.engines.sqlite.path`; new key `platform.configStore.cacheFile` sets another path, `false`
+  turns it off). Written after each load of the store, before any worker is forked and before a
+  restart of the workers; mode 600, written to a temporary file then renamed, signed with an HMAC
+  keyed from `auth.adminAccessKey` and the core id (detects an edited, truncated or copied file; not
+  a security boundary). Every process of the core reads it when it starts, before the store answers,
+  and drops it from memory once the store answered. Each value is judged again as a row is at load
+  (schema, `platform.configStore` pins, the floor against the files as they are now, the key's local
+  check): a file line tightened since wins, and the cache never holds a value a row could not.
+- **A cached value never stops a boot.** When a boot check refuses the configuration while the cache
+  gives values, the cached keys under the refused path are left out, then the whole cache, before the
+  boot fails on the files' own problems (`[platform-config-cache-dropped]`). A file that fails a check
+  is ignored with one warning (`[platform-config-cache-invalid]`).
+- **Store down at boot.** A core restarted while the platform store does not answer runs on the
+  configuration it last applied (one warning with the revision and age) instead of its files alone;
+  the boot revisions recorded once the store answers are the cache's.
+- **Keys read before the store answers** (they apply through the cache, at the next start of the
+  processes that read them): platform rows `integrity.isActive.events`, `.attachments` (restart of the
+  workers) and `.accesses` (restart of the service), `true` only, owner only, second factor (turning a
+  check off stays a file line); `storages.contentIndexes` (second factor; the list replaces the files'
+  list on a core whose base storage is PostgreSQL; the first worker to restart builds the indexes);
+  per-core rows `logs.console.level` and `logs.file.level` (second factor). When one of them changed
+  while a core was down, its master logs `[platform-config-early]` and the core is listed for a
+  restart of the service once more. Entries of the platform and per-core lists gain `early`.
+- **Account limits in the platform store** (second factor, applied at once): `limits.account.maxEvents`,
+  `.maxAttachmentBytes`, `.maxAccesses` (0 = off, as shipped), `limits.fields.maxClientDataBytes`
+  (at least 1024), `.maxDescriptionBytes` (256), `limits.accesses.maxPermissions` (10),
+  `limits.events.maxAttachments` (1), `.maxContentBytes` (1024). A quota of events or attachment bytes
+  is not applied on a core whose data store cannot count it (or that runs a data store of its own).
+- **Values the boot requires from the store.** `service.name`, `home`, `support`, `terms`, `eventTypes`,
+  `auth.trustedApps` and the password-reset and verification pages: a core whose files do not hold one
+  boots on its boot cache, or waits for the store's load and stops then, with the boot check's own
+  message, if the store holds none either (never under `platform.configStore.ignore` nor for a key
+  pinned to the files). `bin/check-config.js` notes such a key instead of reporting a problem. The
+  files report lists such a line equal to the row as `removable`, with the caveat to keep it where the
+  core may be rolled back or its cache cleared while the store does not answer.
+- **`system.coreConfig.list`** answers `bootCache: { enabled, present, rev, writtenAt, problem,
+  usedAtBoot, bootRev, dropped }` (no value).
+- **CLI:** `node bin/platform-config.js cache show | clear` (this core's cache, works while the store is
+  down; `clear` names the boot-required values its files do not hold); `unset` and `core unset` also
+  remove the key from this core's cache.
+- **Operator notes.** Keep the cache file with the data volume (lost, it is rewritten at the next load).
+  `platform.configStore.ignore: true` removes it at the master's start (a harmful row removed while the
+  switch was on cannot come back from it). Nothing is written at upgrade: the first file appears at the
+  first load of a store that holds a row. Rolling back to 2.0.0-rc.107 ignores the cache (the file stays,
+  unread) and the rows of the new keys (the cores run on their files): keep the boot-required lines in
+  the files of a core you may roll back; a lockdown block listing the new keys stops an earlier core.
+  Tests: `[PCB1]`..`[PCB11]`, `[PCDR1]`, `[PCDR2]`, `[PCK19]`, `[PCK20]`, `[PLCF1]` (files report).
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:

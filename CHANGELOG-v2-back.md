@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### Platform configuration: the boot cache
+
+- boiler: `init({ lateSync })`, steps run at the end of `Config.initSync` (files and defaults loaded,
+  before the logger; skipped with `skipOverrideConfig`, so never in tests; a step that throws is
+  logged once the logger is up). The master, API, HFS and previews entry points pass
+  `platformConfig/bootCache.ts` `loadBootCache` (lazily required); the command-line tools do not read
+  the cache.
+- `platformConfig/bootCache.ts`: `loadBootCache` (file checks: regular file of this user, not writable
+  by others, size, JSON, version 1, core id, HMAC-SHA-256 over the canonical JSON keyed by
+  HKDF(`auth.adminAccessKey`, `pryv-platform-config-cache:<coreId>`); entries judged with
+  `valueErrors` + `rowNotApplied`; log lines deferred to after the logger's set-up), `writeBootCache`
+  (from `appliedRows()`, the rows the last `loadScope` applied; temporary file `wx` 0600, fsync,
+  rename; unchanged content not rewritten), `dropCachedKeys` / `clearCacheScope` (the boot checks),
+  `removeBootCache`, `removeCachedKey`, `describeCacheFile`, `bootCacheState`.
+- `platformConfig/master.ts`: removes the file under `ignore`, writes it after the boot load and in
+  `beforeWorkersRestart` (awaited) and after each later load (`onScopeLoaded`); `earlyKeys()`; the
+  early-key comparison raises this core's `core-config-restart-rev/<coreId>` `hostRev` and records
+  `hostBootRev` from the cache; started without the store, the boot revisions recorded are the cache's
+  (0 when entries were left out).
+- `platformConfig/deferred.ts`: `deferrer` (used by `config-validation.js` `validateWithStore`),
+  `settleDeferred` (master after `startMasterPlatformConfig`, API `Server.start` after the load).
+- `KeyDef.early`; `schema.ts` `setDataStoreProbe` (set by `runPlatformConfigBoot`) for the account
+  quotas' local check; `index.ts` `appliedRows()`, `scopeTree` exported.
+- `NOT_IN_STORE`: `integrity.**`, `limits.account|fields|accesses.**` held by their leaf keys,
+  `storages.contentIndexes.**` by the list key; gitops lockdown profile lists the new platform keys.
+- `[PLCS13]` exempts the `early` keys (they reach the master through its boot cache).
+
 ### Password reset and notices: auto-deletion notices, transfer claim mails
 
 - `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a

@@ -470,6 +470,28 @@ node bin/platform-config.js seed
   (0 stays a file line), and a row of `accesses.deletionRecords.retentionDays` only keeps the records at least as long
   as the core's own value (409 `platform-config-lengthen-only`). Nothing is written at upgrade. A rollback to an
   earlier release ignores the per-core rows: they stay in the store, unread, and the core runs on its files.
+- Boot cache: the master of each core keeps a copy of the store values the core applied (both kinds of rows,
+  never a secret nor a key marked sensitive) in `platform-config-cache.json` beside the user data root (the
+  parent folder of `storages.engines.sqlite.path`; `platform.configStore.cacheFile` sets another path, `false`
+  turns it off). Every process of the core reads it when it starts, before the store answers: the keys read that
+  early follow their row (`integrity.isActive.*` and `storages.contentIndexes` from the platform store, the
+  per-core `logs.console.level` / `logs.file.level`), and a core restarted while the store does not answer runs on
+  the configuration it last applied (one warning) instead of its files alone. Each value is checked again against
+  the core's files at each start (a file line tightened since wins); a value a boot check refuses is dropped
+  (`[platform-config-cache-dropped]`), never stops a boot; a file edited, truncated, written for another core or
+  platform, or writable by other users is ignored (`[platform-config-cache-invalid]`). The file is written by the
+  core with mode 600; its `mac` (keyed from `auth.adminAccessKey`) detects accidents, it is not a security
+  boundary. Keep it with the data volume (it is recreated at the next load otherwise). `platform.configStore.ignore:
+  true` removes it at the master's start; `node bin/platform-config.js cache show | clear` reads or removes it
+  (works while the store is down); `unset` / `core unset` on a core's shell also remove the key from that core's
+  cache. A key read early changed while the core was down: the master logs `[platform-config-early]` and the core
+  is listed for a restart of the service once more.
+- Values the boot requires (`service.name`, `home`, `support`, `terms`, `eventTypes`, `auth.trustedApps`, the
+  password-reset and verification pages): a core whose files do not hold one boots on the value of its boot cache,
+  or waits for the store's load and stops then if the store holds none either (the boot check's own message).
+  `bin/check-config.js` notes such a key instead of reporting it. Keep these lines on a core that may be rolled
+  back to an earlier release, or whose cache may be cleared while the store does not answer: an earlier release
+  reads neither the cache nor the store at that point.
 - Observability settings (enabled, endpoint, reporting interval, application name, log level) can also be changed
   from the administration portal (platform scope, recent second factor); the OTLP headers only from
   `bin/observability.js set-header`. A new endpoint is used by every core at its next restart with the headers that
@@ -1220,6 +1242,7 @@ troubleshooting: [docs/adapter-routes.md](docs/adapter-routes.md).
 | `data/users/{userId}/` | Per-user file attachments |
 | `data/previews/` | Generated image previews |
 | `data/rqlite-data/` | Platform DB (rqlite Raft log + SQLite snapshot) |
+| `data/platform-config-cache.json` | Boot cache of the platform configuration (beside the user data root; `platform.configStore.cacheFile`); rebuilt at the next load of the platform store when lost |
 | `var-pryv/managed-users/` | Managed store, SQLite engine (`storages.managed.sqlite.path`), only when `managedStorage.active`; see [docs/managed-storage.md](docs/managed-storage.md) |
 
 ## Encryption at rest (optional)

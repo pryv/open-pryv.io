@@ -23,15 +23,19 @@ import type { ConfigScope } from '../effectiveConfig/snapshot.ts';
  *   a core may hold; a per-core key line is `movable` to a row of this core);
  * - `movable`: a key the platform store can hold, set here with its own
  *   value: move it (`bin/platform-config.js seed`, the portal), then remove
- *   the line (the reason says when a boot check of this release still
- *   requires it locally);
+ *   the line;
  * - `floor`: it stays in this core's files: not a key the store holds in
  *   this release (with the reason), pinned / ignored by this core's
- *   `platform.configStore`, its row not applied on this core, equal to
- *   the row but required locally by a boot check (`BOOT_REQUIRED_KEYS`), or
- *   a line of a sign-in policy key (`KeyDef.floor`): this core's minimum,
+ *   `platform.configStore`, its row not applied on this core, or a line of
+ *   a sign-in policy key (`KeyDef.floor`): this core's minimum,
  *   never `removable` (removing it drops the minimum), even when equal to
  *   the default or to the row.
+ *
+ * A line a boot check requires (`BOOT_REQUIRED_KEYS`) equal to the row is
+ * `removable` too: the core then takes the value from its boot cache, else
+ * from the store at boot (platformConfig/deferred.ts); the reason says to keep
+ * it where the core may be downgraded, or its cache cleared while the store
+ * does not answer.
  *
  * No value is reported (secrets live in these layers). Only the sections the
  * configuration knows are read (the environment holds every variable of the
@@ -175,7 +179,14 @@ export function filesReport ({ scopes, rows, config, notApplied: rowsNotApplied,
           : { status: 'floor', reason: 'the platform store row (stricter) applies; ' + MINIMUM };
       }
       if (isDeepStrictEqual(row.value, value)) {
-        if (bootRequired) return { status: 'floor', reason: 'equal to the platform store row, but the boot checks of this release require a local value' };
+        if (bootRequired) {
+          return {
+            status: 'removable',
+            reason: 'equal to the platform store row, which this core applies; the boot checks require a value, which this core then takes ' +
+              'from its boot cache or the store at boot: keep the line if this core may be downgraded, or its boot cache cleared while ' +
+              'the platform store does not answer'
+          };
+        }
         return { status: 'removable', reason: 'equal to the platform store row, which this core applies' };
       }
       return { status: 'movable', reason: 'the platform store row (another value) applies: this line is used only if the row is removed' };
@@ -184,7 +195,7 @@ export function filesReport ({ scopes, rows, config, notApplied: rowsNotApplied,
     return {
       status: 'movable',
       reason: 'the platform store can hold it (bin/platform-config.js seed, or the portal)' +
-        (bootRequired ? '; the line stays: the boot checks of this release require a local value' : '')
+        (bootRequired ? '; the boot checks require a value: once it is in the store, this core takes it from its boot cache or the store at boot' : '')
     };
   }
 }
