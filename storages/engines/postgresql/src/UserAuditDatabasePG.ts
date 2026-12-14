@@ -399,24 +399,27 @@ class UserAuditDatabasePG {
   }
 
   /**
-   * The record written once outside the chain. When the chained transaction
-   * did commit but its answer was lost (the connection dropped after the
-   * commit), the record is already there: its id then conflicts, and the
-   * record, found stored, is not reported as failed.
+   * The record written once outside the chain, counted as such only once it
+   * is stored. A failure of that insert is the record's own (the users-index
+   * refusal, a duplicate id): thrown as without the chain, nothing counted.
+   * One exception, after a failed chained transaction only (`chain-error`):
+   * it may have committed with its answer lost (the connection dropped after
+   * the commit), so a conflicting id with the record found stored is not
+   * reported as failed. On the other paths (`queue-full`, `queue-wait`,
+   * `lock-timeout`) nothing was inserted before: a conflict there is a
+   * genuine duplicate id.
    */
   async _fallBackUnchained (event: AuditEvent, cause: string, reason: UnchainedReason): Promise<void> {
     try {
       await this._insertUnchained(event);
-      reportAuditChainTrouble(this.logger as ErrorLogger, 'unchained', this.userId, cause, reason);
     } catch (err) {
-      const stored = (err as { code?: string })?.code === PG_UNIQUE_VIOLATION && event.id != null &&
+      const stored = reason === 'chain-error' && (err as { code?: string })?.code === PG_UNIQUE_VIOLATION && event.id != null &&
         (await this.db.query('SELECT 1 FROM audit_events WHERE user_id = $1 AND eventid = $2', [this.userId, event.id])).rows.length > 0;
-      if (!stored) {
-        reportAuditChainTrouble(this.logger as ErrorLogger, 'unchained', this.userId, cause + '; the write outside the chain failed too', reason);
-        throw err;
-      }
+      if (!stored) throw err;
       reportAuditChainTrouble(this.logger as ErrorLogger, 'unchained', this.userId, cause + '; the record was found stored (the outcome of its chained write is unknown)', reason);
+      return;
     }
+    reportAuditChainTrouble(this.logger as ErrorLogger, 'unchained', this.userId, cause, reason);
   }
 
   // -- Audit chain: the read surface of the verifier (on the long-read pool) --
