@@ -119,6 +119,10 @@ describe('[UCRC] changeUsername gates (the availability check passed, the name t
   });
 
   it('[UCRC6] a storage failure after the gates is undone: the account stays whole under its name, the new name stays free, a retry applies', async function () {
+    // Five accounts created and renamed in turn: give it room on a loaded machine.
+    // A timeout does not stop the loop, which would then inject its faults into
+    // the tests that follow.
+    this.timeout(120_000);
     const failures = [
       ['platform rows, failing before any write', () => {
         const original = platform.renameUser;
