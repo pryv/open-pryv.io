@@ -127,14 +127,22 @@ function isMissingOrSentinel (value) {
   return false;
 }
 
-function checkRequiredWhen (config, problems) {
+/**
+ * `defer` (optional, see business/src/platformConfig/deferred.ts): called for
+ * a required value of a key the platform store may hold that has no value at
+ * all here; when it answers true the requirement waits for the store's load.
+ */
+function checkRequiredWhen (config, problems, defer) {
   for (const { path, when, isMissing, hint } of REQUIRED_WHEN) {
     if (!when(config)) continue;
     const value = config.get(path);
     if ((isMissing || isMissingOrSentinel)(value)) {
+      const message = `required configuration key '${path}' is missing or unset — required for this deployment's feature set.` +
+        (hint ? ' ' + hint : '');
+      if (defer != null && (value == null || value === '') &&
+        defer(path.split(':').join('.'), message, (c) => when(c) && (isMissing || isMissingOrSentinel)(c.get(path)) ? message : null)) continue;
       problems.push({
-        message: `required configuration key '${path}' is missing or unset — required for this deployment's feature set.` +
-          (hint ? ' ' + hint : ''),
+        message,
         path: path.split(':'),
         payload: { path, presentButEmpty: value === '' || (typeof value === 'string' && (value.includes('REPLACE') || /\$\{[A-Z_][A-Z0-9_]*\}/.test(value))) }
       });
@@ -200,12 +208,15 @@ function checkOptionalSecrets (config, problems) {
 // `auth.trustedApps` gates the browser login and password-reset flows. Absent,
 // every such call would fail at request time; a malformed entry would be
 // silently skipped. Both refuse the boot instead.
-function checkTrustedApps (config, problems) {
+function checkTrustedApps (config, problems, defer) {
   const { parseTrustedApps } = require('../../components/business/src/auth/trustedApps.ts');
   const value = config.get('auth:trustedApps');
   if (typeof value !== 'string' || value.trim() === '') {
+    const message = "required configuration key 'auth:trustedApps' is missing or empty: list the origins of your auth UI and apps, e.g. '*@https://account.example.com'.";
+    const missing = (v) => typeof v !== 'string' || v.trim() === '';
+    if (defer != null && (value == null || value === '') && defer('auth.trustedApps', message, (c) => missing(c.get('auth:trustedApps')) ? message : null)) return;
     problems.push({
-      message: "required configuration key 'auth:trustedApps' is missing or empty: list the origins of your auth UI and apps, e.g. '*@https://account.example.com'.",
+      message,
       path: ['auth', 'trustedApps'],
       payload: { path: 'auth:trustedApps' }
     });
@@ -901,15 +912,27 @@ function mountOf (dataRoot, mountinfo) {
   return best;
 }
 
-async function validate (config) {
+/**
+ * @param {object} [opts]
+ * @param {Function} [opts.defer] - for a required value the platform store may
+ *   hold (business/src/platformConfig/deferred.ts `deferrer`): a value missing
+ *   here is checked again once the store is loaded instead of refusing the boot
+ */
+async function validate (config, opts = {}) {
   // Collect every validation problem in one pass so the operator sees the
   // full list in a single boot-and-fail cycle instead of one-per-restart.
   const problems = [];
+  const defer = opts.defer ?? null;
 
   checkIncompleteFields(config.get(), false, [], null, problems, config);
 
   const service = config.get('service') || {};
-  const missing = REQUIRED_SERVICE_FIELDS.filter(f => !service[f]);
+  const missing = REQUIRED_SERVICE_FIELDS.filter((f) => {
+    if (service[f]) return false;
+    if (defer == null || (service[f] != null && service[f] !== '')) return true;
+    const message = `required service field 'service.${f}' missing — /service/info would be invalid. Set it in your override-config.yml under \`service:\` or in the platform store.`;
+    return !defer('service.' + f, message, (c) => (c.get('service') || {})[f] ? null : message);
+  });
   if (missing.length > 0) {
     problems.push({
       message: 'required service fields missing — /service/info would be invalid. Set them in your override-config.yml under `service:`.',
@@ -918,9 +941,9 @@ async function validate (config) {
     });
   }
 
-  checkRequiredWhen(config, problems);
+  checkRequiredWhen(config, problems, defer);
   checkOptionalSecrets(config, problems);
-  checkTrustedApps(config, problems);
+  checkTrustedApps(config, problems, defer);
   checkReturnOrigins(config, problems);
   checkAuditOnUserDeleteMode(config, problems);
   checkPlatformTrailFilter(config, problems);
@@ -1320,17 +1343,54 @@ function revocationLagWarnings (config) {
   return warnings;
 }
 
+/** Whether the configuration path `a` (segments) is `b`, holds it or is under it. */
+function pathsOverlap (a, b) {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/**
+ * The boot checks, with the platform store's share: a value required here
+ * that the store may hold and that no layer gives yet is deferred to the
+ * store's load (`deferred.ts`); a value the boot cache gives never stops the
+ * boot: when the checks fail while the cache scope holds values, the cached
+ * keys under (or holding) a problem's path are left out and the checks run
+ * again, then the whole cache, and only then do the problems (the files'
+ * own) stop the boot.
+ */
+async function validateWithStore (store) {
+  const deferred = require('../../components/business/src/platformConfig/deferred.ts');
+  const run = async () => {
+    deferred.resetDeferred();
+    return await validate(store, { defer: deferred.deferrer(store) });
+  };
+  let problems = await run();
+  if (problems.length === 0) return problems;
+  const bootCache = require('../../components/business/src/platformConfig/bootCache.ts');
+  if (!bootCache.cacheInScope()) return problems;
+  const paths = problems.map((p) => (p.path || []).map(String)).filter((p) => p.length > 0);
+  const dropped = bootCache.dropCachedKeys(store, (key) => paths.some((p) => pathsOverlap(key.split('.'), p)), 'the boot checks refuse the configuration they give');
+  if (dropped.length > 0) {
+    problems = await run();
+    if (problems.length === 0) return problems;
+  }
+  if (bootCache.clearCacheScope(store, 'the boot checks refuse the configuration they give').length > 0) problems = await run();
+  return problems;
+}
+
 module.exports = {
   load: async function (store) {
     logger = getLogger('validate-config');
     for (const warning of collectWarnings(store)) {
       logger.warn(warning);
     }
-    const problems = await validate(store);
+    const problems = await validateWithStore(store);
     if (problems.length === 0) return;
     reportProblems(problems);
     process.exit(1);
   },
+  validateWithStore,
   // Exported for unit testing — kept stable so [CV-REQ] / future tests can
   // exercise the validator without booting the boiler init lifecycle.
   validate,

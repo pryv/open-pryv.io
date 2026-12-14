@@ -114,7 +114,12 @@ if (cluster.isPrimary) {
         // config: defaults, serviceInfo and all. The api-server carries the
         // same note at its own registration site.
         pluginAsync: require('../config/plugins/config-validation')
-      }]
+      }],
+      // The platform configuration's boot cache (the values this core applied
+      // at its last load of the platform store), read before the logger is set
+      // up and before the storages start: the keys read that early follow
+      // their row, and a store that does not answer leaves the last values.
+      lateSync: [(c) => { require('../components/business/src/platformConfig/bootCache.ts').loadBootCache(c); }]
     });
 
     const { getConfig, getLogger } = require('@pryv/boiler');
@@ -229,6 +234,13 @@ if (cluster.isPrimary) {
     const masterPlatformConfig = await require('../components/business/src/platformConfig/master.ts').startMasterPlatformConfig({
       config, db: require('../storages/index.ts').platformDB, logger: getLogger('platform-config')
     });
+    {
+      // A value the boot checks require, that no file nor the boot cache gave,
+      // may come from the platform store: required now that it is loaded.
+      const unmet = require('../components/business/src/platformConfig/deferred.ts').settleDeferred(config,
+        require('../components/business/src/platformConfig/index.ts').loadedState() != null);
+      if (unmet.length > 0) throw Object.assign(new Error('Configuration is invalid: ' + unmet.join('; ')), { bootFatal: true });
+    }
 
     // oauth.consentUrl (the files, or the platform store): not a boot-time
     // required key (OAuth has no enable flag), but the authorization flow

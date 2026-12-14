@@ -265,6 +265,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   // Each core decides for itself how it uses the platform store.
   ['platform.configStore.ignore', P, c],
   ['platform.configStore.localOnly', P, c],
+  ['platform.configStore.cacheFile', P, c],
 
   ['letsEncrypt.enabled', P, p],
   ['letsEncrypt.email', P, p],

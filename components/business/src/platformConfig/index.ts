@@ -1126,6 +1126,12 @@ export function loadedState (): LoadState | null {
   return loaded;
 }
 
+/** The rows the last load of this process applied, by family (what the boot cache keeps), or null before the first load. */
+let lastApplied: { rev: number; platform: Entry[]; core: Entry[] } | null = null;
+export function appliedRows (): { rev: number; platform: Entry[]; core: Entry[] } | null {
+  return lastApplied;
+}
+
 type LoadListener = (state: LoadState) => unknown;
 const loadListeners = new Set<LoadListener>();
 
@@ -1152,7 +1158,7 @@ function notifyLoaded (state: LoadState): void {
 }
 
 /** The tree of a scope holding `entries`, and its atomic paths (the keys marked `replaces`). */
-function scopeTree (entries: Entry[], family: Family): { tree: Record<string, unknown>; keys: string[]; atomicPaths: string[] } {
+export function scopeTree (entries: Array<Pick<Entry, 'key' | 'value'>>, family: Family): { tree: Record<string, unknown>; keys: string[]; atomicPaths: string[] } {
   const tree: Record<string, unknown> = {};
   const keys: string[] = [];
   const atomicPaths: string[] = [];
@@ -1189,6 +1195,7 @@ export async function loadScope (config: ScopedConfig, db: KvStore, coreId: stri
     config.replaceScopeConfig(PLATFORM_STORE_SCOPE, platform.tree, { atomicPaths: platform.atomicPaths });
     const keys = platform.keys;
     loaded = { rev, keys, coreKeys: core.keys };
+    lastApplied = { rev, platform: applied.platform, core: applied.core };
     if (rev !== 0 || keys.length > 0 || core.keys.length > 0) {
       try {
         if (await recordedRev(db, coreId) !== rev) await recordLoadedRev(db, coreId, rev);

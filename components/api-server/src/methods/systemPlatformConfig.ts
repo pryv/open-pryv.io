@@ -201,6 +201,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       stepUp: def.sensitive || def.stepUp === true,
       capability: def.capability,
       ownerOnly: def.ownerOnly === true,
+      early: def.early === true,
       locked: lockedOf(key, def),
       pinnedLocal: isPinnedLocal(settings, key)
     };

@@ -16,6 +16,7 @@ import {
 import type { Entry, KeyDef, KvStore, NotApplied, ScopedConfig } from 'business/src/platformConfig/index.ts';
 import { setCoreEntry, unsetCoreEntry, seedCore, listCoreHistory, coreRevertProblem } from 'business/src/platformConfig/coreRows.ts';
 import { reloadAfterWrite, coreIdOf } from 'business/src/platformConfig/boot.ts';
+import { describeCacheFile, bootCacheState } from 'business/src/platformConfig/bootCache.ts';
 import { hostingsOf, placeHosting, regionsOf } from 'business/src/admin/scopes.ts';
 import { isPermission } from 'business/src/admin/permissions.ts';
 import type { AdminPermission } from 'business/src/admin/permissions.ts';
@@ -135,6 +136,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       capability: def.capability,
       ownerOnly: def.ownerOnly === true,
       platformScope: def.platformScope === true,
+      early: def.early === true,
       locked: lockedOf(key, def),
       pinnedLocal: isPinnedLocal(settings, key)
     };
@@ -260,7 +262,28 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       Object.assign(result, await restartFlags());
       const { ignore, localOnly } = configStoreSettings(config);
       result.configStore = { ignore, localOnly: [...localOnly] };
+      result.bootCache = bootCacheView();
     }));
+
+  /**
+   * The boot cache of this core: the file as it is now (`present`, `rev`,
+   * `writtenAt`, `problem` when it is not usable) and what the process
+   * answering did with it at its start (`usedAtBoot`, `dropped`). No value.
+   */
+  function bootCacheView (): Record<string, unknown> {
+    const file = describeCacheFile(config);
+    const boot = bootCacheState();
+    return {
+      enabled: file.path != null,
+      present: file.present && file.problem == null,
+      rev: file.rev ?? null,
+      writtenAt: file.writtenAt ?? null,
+      problem: file.present ? file.problem : null,
+      usedAtBoot: boot.usedAtBoot,
+      bootRev: boot.rev,
+      dropped: [...boot.dropped]
+    };
+  }
 
   systemAPI.register('system.coreConfig.get',
     auditAs('subject'),

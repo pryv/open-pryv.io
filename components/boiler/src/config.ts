@@ -124,12 +124,21 @@ type ExtraDef = {
   urlFromKey?: string;
   fileAsync?: string;
 };
+/**
+ * A step run at the end of `initSync`, once the files and the defaults are
+ * loaded and before the logger is set up (it may fill a scope the logger
+ * reads). Skipped with `skipOverrideConfig` (it reads local state, as the
+ * override files). A step that throws is reported once the logger is up and
+ * the init goes on.
+ */
+type LateSyncStep = (config: Config) => void;
 type InitOptions = {
   appName?: string;
   baseConfigDir?: string;
   baseFilesDir?: string;
   skipOverrideConfig?: boolean;
   extras?: ExtraDef[];
+  lateSync?: LateSyncStep[];
 };
 
 /**
@@ -260,8 +269,21 @@ class Config {
     // set `type: 'literal'` on the object itself, a stray root config key)
     store.defaults({ type: 'literal', store: defaults });
 
+    // late steps: the whole synchronous configuration is there, the logger not yet
+    const lateFailures: string[] = [];
+    if (options.skipOverrideConfig !== true) {
+      for (const step of options.lateSync ?? []) {
+        try {
+          step(this);
+        } catch (err) {
+          lateFailures.push((err as Error)?.message ?? String(err));
+        }
+      }
+    }
+
     // init Logger
     logging.initLoggerWithConfig(this);
+    for (const failure of lateFailures) logger.warn('a late configuration step failed (skipped): ' + failure);
     return this;
 
     // --- helpers --/
@@ -450,7 +472,7 @@ class Config {
 }
 
 export { Config, PLATFORM_STORE_SCOPE, CORE_STORE_SCOPE, STORE_CACHE_SCOPE, STORE_SCOPES, isStoreScope };
-export type { ExtraDef };
+export type { ExtraDef, LateSyncStep };
 
 /** Whether `scope` is `skip`, or one of its scopes when it is a list. */
 function isSkipped (scope: string, skip: string | readonly string[] | undefined): boolean {

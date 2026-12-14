@@ -244,6 +244,15 @@ export type KeyDef = {
    * accepted: the core's own value applies again.
    */
   lengthenOnlyLocal?: boolean;
+  /**
+   * Read before the platform store answers (when the storages start, when the
+   * logger is set up): a row applies there only through the boot cache
+   * (`bootCache.ts`), which every process reads at its start. A change applies
+   * at the next start of the processes that read it (`appliesAt`); the master
+   * reads the cache its previous run wrote, so a change made while the core
+   * was down asks one more restart of the service (`[platform-config-early]`).
+   */
+  early?: boolean;
 };
 
 /** The problems of the administration configuration (portal keys), its module loaded at use (no import cycle). */

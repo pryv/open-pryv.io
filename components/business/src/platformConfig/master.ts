@@ -4,9 +4,11 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
-import { loadScope, recordBootRevs, pollSeconds, onScopeLoaded } from './index.ts';
+import { isDeepStrictEqual } from 'node:util';
+import { loadScope, recordBootRevs, pollSeconds, onScopeLoaded, configStoreSettings, schema, coreSchema, configPath, casUpdate, parseRestartRevs, CORE_RESTART_REV_PREFIX } from './index.ts';
 import type { ScopedConfig, KvStore } from './index.ts';
 import { runPlatformConfigBoot, coreIdOf } from './boot.ts';
+import { writeBootCache, removeBootCache, bootCacheState, cacheFilePath } from './bootCache.ts';
 
 /**
  * The platform-wide configuration in the master process (`bin/master.js`),
@@ -14,13 +16,27 @@ import { runPlatformConfigBoot, coreIdOf } from './boot.ts';
  * a change every `platform.configPollSeconds`), records the revision the
  * master starts and forks its workers on (`hostBootRev`, `bootRev` of
  * `core-config-rev/<coreId>`). What the master read before is the floor (how
- * to reach the store, the core's identity).
+ * to reach the store, the core's identity), and the boot cache its previous
+ * run wrote (`bootCache.ts`).
+ *
+ * The boot cache: written after the boot load, before this returns (so
+ * before the first worker is forked), before a restart of the workers (the
+ * new workers read the revision the master just loaded), and after each
+ * later load. Removed at the start under `platform.configStore.ignore`.
  *
  * A store that does not answer at the master's start: the master and its
- * first workers run on their files' values, so once the store answers the
- * master records `bootRev: 0` / `hostBootRev: 0` (every change of a key read
- * at boot is then listed as waiting for a restart), never the revision of a
- * previous start left in the row.
+ * first workers run on the boot cache when there is a usable one, else on
+ * their files' values; once the store answers the master records as boot
+ * revisions the cache's revision (or 0: every change of a key read at boot
+ * is then listed as waiting for a restart), never the revision of a previous
+ * start left in the row.
+ *
+ * The keys read before the store answers (`early`) are read by the master
+ * from the cache its previous run wrote: when the boot load gives one of them
+ * another value (a change made while the core was down, or no cache), the
+ * master runs the old value until the service restarts: it records
+ * `hostBootRev` from the cache and marks this core for a restart of the
+ * service (`[platform-config-early]`).
  *
  * - `reload`: on a change made through this core (the `platform-config:invalidate`
  *   message a worker sends, which the master relays to the others).
@@ -48,8 +64,33 @@ export type MasterPlatformConfig = {
   stop: () => void;
 };
 
+/** The keys read before the store answers, by their configuration path. */
+export function earlyKeys (): string[] {
+  const keys = new Set<string>();
+  for (const s of [schema(), coreSchema()]) for (const [key, def] of Object.entries(s)) if (def.early === true) keys.add(key);
+  return [...keys].sort();
+}
+
+/** The revision the boot cache this process read gives (0: none, or one with entries left out). */
+function cacheBootRev (): number {
+  const cache = bootCacheState();
+  return cache.usedAtBoot && cache.dropped.length === 0 && cache.rev != null ? cache.rev : 0;
+}
+
 export async function startMasterPlatformConfig ({ config, db, logger }: { config: ScopedConfig; db: KvStore; logger: LoggerLike }): Promise<MasterPlatformConfig> {
   const coreId = coreIdOf(config);
+
+  // A harmful row removed while `ignore` was on must not come back from the cache when it is lifted.
+  if (configStoreSettings(config).ignore) {
+    try {
+      if (removeBootCache(config)) logger.warn(`[platform-config-cache] removed ${cacheFilePath(config)}: this core ignores the platform store`);
+    } catch (err) {
+      logger.warn(`[platform-config-cache] could not remove ${cacheFilePath(config)}: ${(err as Error).message}`);
+    }
+  }
+
+  const early = earlyKeys();
+  const earlyBefore = new Map(early.map((key) => [key, config.get(configPath(key))]));
   const booted = await runPlatformConfigBoot({ config, logger, db, poll: true });
 
   async function record (revs: { bootRev?: number; hostBootRev?: number }): Promise<boolean> {
@@ -61,21 +102,59 @@ export async function startMasterPlatformConfig ({ config, db, logger }: { confi
       return false;
     }
   }
-  // Nothing is written while the store never held a change (an upgrade writes nothing).
-  if (booted != null && booted.rev !== 0) await record({ bootRev: booted.rev, hostBootRev: booted.rev });
 
-  // Started without the store: once it answers, the boot revisions read 0.
+  /** The early keys whose value the load changed for the master (read before the load). */
+  function earlyChanged (): string[] {
+    return early.filter((key) => !isDeepStrictEqual(earlyBefore.get(key), config.get(configPath(key))));
+  }
+
+  /** Marks this core for a restart of the service (its own host restart revision raised to `rev`). */
+  async function askHostRestart (rev: number, changed: string[]): Promise<void> {
+    logger.warn(`[platform-config-early] ${changed.join(', ')} changed while this core was down (or without a boot cache): ` +
+      'the master runs the earlier value; restart the service once more');
+    try {
+      await casUpdate(db, CORE_RESTART_REV_PREFIX + coreId, (raw) => {
+        const current = parseRestartRevs(raw);
+        return current.hostRev >= rev ? raw : JSON.stringify({ rev: current.rev, hostRev: rev });
+      });
+    } catch (err) {
+      logger.warn(`[platform-config-early] the restart this core needs is not recorded: ${(err as Error).message}`);
+    }
+  }
+
+  if (booted != null) {
+    // Before the first worker is forked: the workers read what the master just loaded.
+    writeBootCache(config);
+    const changed = earlyChanged();
+    // Nothing is written while the store never held a change (an upgrade writes nothing).
+    if (booted.rev !== 0) {
+      if (changed.length > 0) {
+        await askHostRestart(booted.rev, changed);
+        await record({ bootRev: booted.rev, hostBootRev: cacheBootRev() });
+      } else {
+        await record({ bootRev: booted.rev, hostBootRev: booted.rev });
+      }
+    }
+  }
+  // Every later load of the master keeps the cache current (a failure is a warning).
+  const stopCacheWrites = onScopeLoaded(() => { writeBootCache(config); });
+
+  // Started without the store: once it answers, the boot revisions are the
+  // cache's (what the processes started on), else 0.
   let bootRecordTimer: NodeJS.Timeout | null = null;
   let workersRecorded = false;
   if (booted == null) {
+    const startRev = cacheBootRev();
     let busy = false;
     bootRecordTimer = setInterval(async () => {
       if (busy) return;
       busy = true;
       try {
         const state = await loadScope(config, db, coreId);
-        const revs: { bootRev?: number; hostBootRev?: number } = { hostBootRev: 0 };
-        if (!workersRecorded) revs.bootRev = 0;
+        const revs: { bootRev?: number; hostBootRev?: number } = { hostBootRev: startRev };
+        if (!workersRecorded) revs.bootRev = startRev;
+        const changed = earlyChanged();
+        if (changed.length > 0 && state.rev !== 0) await askHostRestart(state.rev, changed);
         if (state.rev === 0 || await record(revs)) stopBootRecord();
       } catch { /* the store does not answer yet: next time */ } finally {
         busy = false;
@@ -102,6 +181,8 @@ export async function startMasterPlatformConfig ({ config, db, logger }: { confi
     },
     async beforeWorkersRestart () {
       revBeforeRestart = (await loadScope(config, db, coreId)).rev;
+      // The new workers read the cache at their start: of the revision just loaded.
+      writeBootCache(config);
     },
     async afterWorkersRestart () {
       if (revBeforeRestart == null || revBeforeRestart === 0) return;
@@ -113,6 +194,9 @@ export async function startMasterPlatformConfig ({ config, db, logger }: { confi
       }
       if (await record({ bootRev: revBeforeRestart })) workersRecorded = true;
     },
-    stop: stopBootRecord
+    stop () {
+      stopBootRecord();
+      stopCacheWrites();
+    }
   };
 }

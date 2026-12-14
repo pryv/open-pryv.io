@@ -255,10 +255,36 @@ if (nodeMajor < 24 || (nodeMajor === 24 && (nodeMinor < 22 || (nodeMinor === 22 
   warnings.push(`Node.js ${process.version} (the one running this check) is below 24.22.3 (security fixes of 2026-11-10): upgrade Node and run \`npm rebuild\`, see INSTALL.md "Node major bumps"; the core warns at every boot on such a Node`);
 }
 
+// A required value the platform store may hold (business/src/platformConfig/deferred.ts):
+// with no value at all in the files, the boot waits for the store's load (or takes the
+// value from this core's boot cache). This script does not read the store: a note says
+// where the value must come from instead of a problem. Not on a core that ignores the
+// store or pins the key to its files.
+const storeMayGive = (() => {
+  const pc = require('../components/business/src/platformConfig/index.ts');
+  const settings = pc.configStoreSettings(configReader);
+  let cache = null;
+  try {
+    const coreId = typeof coreIdentity?.id === 'string' ? coreIdentity.id : undefined;
+    cache = require('../components/business/src/platformConfig/bootCache.ts').describeCacheFile({
+      get: (k) => k === 'core:id' && coreId != null ? coreId : configReader.get(k)
+    });
+  } catch (_err) { /* no cache read: the store note */ }
+  return (key, value) => {
+    if (value != null && value !== '') return false;
+    if (settings.ignore || !pc.BOOT_REQUIRED_KEYS.includes(key) || pc.keyDef(key) == null || pc.isPinnedLocal(settings, key)) return false;
+    const cached = cache != null && cache.problem == null && Array.isArray(cache.entries) && cache.entries.some((e) => e.key === key && e.known);
+    notes.push(cached
+      ? `${key}: not in the files: provided by this core's boot cache (revision ${cache.rev}) until the platform store answers at boot`
+      : `${key}: not in the files: must come from the platform store at boot (the core does not start without it): not checked here`);
+    return true;
+  };
+})();
+
 // service.* required (mirrors REQUIRED_SERVICE_FIELDS in config/plugins/config-validation.js)
 const REQUIRED_SERVICE_FIELDS = ['name', 'serial', 'home', 'support', 'terms', 'eventTypes'];
 for (const field of REQUIRED_SERVICE_FIELDS) {
-  if (isMissingOrSentinel(get(`service.${field}`))) {
+  if (isMissingOrSentinel(get(`service.${field}`)) && !storeMayGive(`service.${field}`, get(`service.${field}`))) {
     problems.push(`service.${field} missing or unset`);
   }
 }
@@ -323,7 +349,9 @@ function checkStateKey (key, featureOn, featureHint) {
   const { parseTrustedApps } = require('../components/business/src/auth/trustedApps.ts');
   const value = get('auth.trustedApps');
   if (typeof value !== 'string' || value.trim() === '') {
-    problems.push("auth.trustedApps missing or empty (list your auth UI and app origins, e.g. '*@https://account.example.com')");
+    if (!storeMayGive('auth.trustedApps', value)) {
+      problems.push("auth.trustedApps missing or empty (list your auth UI and app origins, e.g. '*@https://account.example.com')");
+    }
   } else {
     for (const error of parseTrustedApps(value).errors) problems.push(`auth.trustedApps: ${error}`);
   }
@@ -383,7 +411,8 @@ function layerOf (keyPath) {
 // switched on (services.email.enabled and services.email.sendResetPassword)
 {
   const { isMailKindSwitchedOnInConfig } = require('../components/business/src/emails/mailCapability.ts');
-  if (isMailKindSwitchedOnInConfig(configReader, 'resetPassword') && isMissingOrSentinel(get('auth.passwordResetPageURL'))) {
+  if (isMailKindSwitchedOnInConfig(configReader, 'resetPassword') && isMissingOrSentinel(get('auth.passwordResetPageURL')) &&
+    !storeMayGive('auth.passwordResetPageURL', get('auth.passwordResetPageURL'))) {
     problems.push('auth.passwordResetPageURL missing or unset (required unless services.email.sendResetPassword is false)');
   }
 }
@@ -413,7 +442,9 @@ function layerOf (keyPath) {
   const status = describeVerificationMail(scopedReader);
   if (status.reason === 'missing-page-url') {
     if (status.explicit) {
-      problems.push('auth.emailVerificationPageURL missing or unset (required when services.email.sendVerifyEmail is true)');
+      if (!storeMayGive('auth.emailVerificationPageURL', get('auth.emailVerificationPageURL'))) {
+        problems.push('auth.emailVerificationPageURL missing or unset (required when services.email.sendVerifyEmail is true)');
+      }
     } else {
       warnings.push('auth.emailVerificationPageURL missing or unset: email verification is on by default and stays off (with a warning at every boot) until this URL is set. Set it to the /verify-email page of your auth UI, or set services.email.sendVerifyEmail: false.');
     }
