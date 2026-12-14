@@ -195,7 +195,13 @@ describe('[PTRP] bin/admin.js audit prune', function () {
     assert.deepStrictEqual(result.first, { time: T, id: 'ptrp-0' });
     assert.deepStrictEqual(result.last, { time: T + DAY, id: 'ptrp-1' });
     assert.strictEqual(result.capped, false);
-    assert.strictEqual(result.anchor, null);
+    if ((await require('@pryv/boiler').getConfig()).get('audit:chain:active') === true) {
+      // The records removed are chained: the anchor at the cut (unsigned: no checkpoint key here), stored in the trail.
+      assert.deepStrictEqual([result.anchor?.reason, result.anchor?.keyId, result.anchor?.signature], ['prune', null, null]);
+      assert.ok((await trail.auditCheckpoints()).some((c) => c.reason === 'prune' && c.seq === result.anchor.seq && c.rowHash === result.anchor.rowHash));
+    } else {
+      assert.strictEqual(result.anchor, null);
+    }
     assert.ok('exportRef' in result);
     // Nothing older left: nothing to do, nothing recorded.
     const again = runCli(['audit', 'prune', '--before', at(T + 1.5 * DAY), '--yes']);
