@@ -1,0 +1,1718 @@
+{
+  "scheme": "chain_v1",
+  "generatedBy": "an independent reference implementation (Node crypto only, no code shared with the server)",
+  "status": "reference vectors of the audit chain scheme chain_v1",
+  "assumptions": [
+    "A1 (ruled: hex text): prev_hash enters the row preimage, and row_hash the checkpoint message, as the 64 lowercase hex characters (ASCII)",
+    "A2 (ruled: replace, never refuse): each lone surrogate code unit is emitted as U+FFFD (EF BF BD), in string values and property names; property names are sorted on their ORIGINAL UTF-16 code units before the replacement",
+    "A3 (ruled: wall clock): startedMs = Date.now() inside the first chained write's transaction; the verifier re-checks the genesis hash, not a time comparison (no vector depends on it)",
+    "A4 (ruled): trashed in N is (trashed === true), on the event after the engine round trip",
+    "A5 (ruled): the restart hash takes the restart row's own seq (max(seq)+1)",
+    "A6 (ruled): streamIds is hashed as read back; N only nulls [] and [''] and filters nothing else (['a', ''] stays as is)",
+    "A7 (ruled: base64, standard alphabet, padded) for audit_checkpoints.signature and the anchor line; K01 also gives hex for reference",
+    "A8 (confirmed): every hash lowercase hex; integers decimal ASCII, no sign, no leading zero, non-negative safe integers; first chained row seq 1; streamIds keeps its order"
+  ],
+  "constants": {
+    "chainTag": "pryv-audit-chain-v1",
+    "genesisTag": "pryv-audit-chain-v1:genesis",
+    "restartTag": "pryv-audit-chain-v1:restart",
+    "checkpointTag": "pryv-audit-checkpoint-v1",
+    "separator": "0x00",
+    "fields": [
+      "id",
+      "headId",
+      "streamIds",
+      "time",
+      "endTime",
+      "deleted",
+      "type",
+      "content",
+      "description",
+      "clientData",
+      "integrity",
+      "attachments",
+      "trashed",
+      "created",
+      "createdBy",
+      "modified",
+      "modifiedBy"
+    ],
+    "prevHashForm": "hex-text"
+  },
+  "inputEncoding": "An absent field is a missing key. {\"$js\":\"undefined\"} is a present undefined; {\"$js\":\"-0\"} is negative zero.",
+  "testKey": {
+    "WARNING": "TEST ONLY. The private key is derived from the public seed below (PKCS#8 Ed25519 prefix + seed). Never use it to sign anything real.",
+    "seedHex": "add9806836bad7b70a600ed53e9031ff054f0260ddc59ceb65e9551f4e29dbc6",
+    "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAXFuxeV8FUFcXTl0WoqffXxM++7uNhmTqvOOOpJ4QJhQ=\n-----END PUBLIC KEY-----\n",
+    "fingerprint": "sha256:751936a841d00954772d5d228b6e2b51c24e5b36d20d29bfb91099ff02bd7b31"
+  },
+  "rows": [
+    {
+      "id": "R01-plain",
+      "title": "Plain audit row (buildDefaultEvent shape)",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000001",
+        "createdBy": "system",
+        "modifiedBy": "system",
+        "streamIds": [
+          "access-ckgoldenaccess000000001",
+          "action-events.get"
+        ],
+        "time": 1765000000.123,
+        "endTime": 1765000000.123,
+        "created": 1765000000.123,
+        "modified": 1765000000.123,
+        "trashed": false,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "source": {
+            "name": "http",
+            "ip": "192.0.2.10"
+          },
+          "action": "events.get",
+          "query": {
+            "limit": 20,
+            "streams": [
+              "diary"
+            ]
+          }
+        }
+      },
+      "normalised": [
+        "ckgoldenrow00000000000001",
+        null,
+        [
+          "access-ckgoldenaccess000000001",
+          "action-events.get"
+        ],
+        1765000000.123,
+        1765000000.123,
+        null,
+        "audit-log/pryv-api",
+        {
+          "source": {
+            "name": "http",
+            "ip": "192.0.2.10"
+          },
+          "action": "events.get",
+          "query": {
+            "limit": 20,
+            "streams": [
+              "diary"
+            ]
+          }
+        },
+        null,
+        null,
+        null,
+        null,
+        false,
+        1765000000.123,
+        "system",
+        1765000000.123,
+        "system"
+      ],
+      "canonical": "[\"ckgoldenrow00000000000001\",null,[\"access-ckgoldenaccess000000001\",\"action-events.get\"],1765000000.123,1765000000.123,null,\"audit-log/pryv-api\",{\"action\":\"events.get\",\"query\":{\"limit\":20,\"streams\":[\"diary\"]},\"source\":{\"ip\":\"192.0.2.10\",\"name\":\"http\"}},null,null,null,null,false,1765000000.123,\"system\",1765000000.123,\"system\"]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303031222c6e756c6c2c5b226163636573732d636b676f6c64656e616363657373303030303030303031222c22616374696f6e2d6576656e74732e676574225d2c313736353030303030302e3132332c313736353030303030302e3132332c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574222c227175657279223a7b226c696d6974223a32302c2273747265616d73223a5b226469617279225d7d2c22736f75726365223a7b226970223a223139322e302e322e3130222c226e616d65223a2268747470227d7d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c313736353030303030302e3132332c2273797374656d222c313736353030303030302e3132332c2273797374656d225d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000001\",null,[\"access-ckgoldenaccess000000001\",\"action-events.get\"],1765000000.123,1765000000.123,null,\"audit-log/pryv-api\",{\"action\":\"events.get\",\"query\":{\"limit\":20,\"streams\":[\"diary\"]},\"source\":{\"ip\":\"192.0.2.10\",\"name\":\"http\"}},null,null,null,null,false,1765000000.123,\"system\",1765000000.123,\"system\"]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303031222c6e756c6c2c5b226163636573732d636b676f6c64656e616363657373303030303030303031222c22616374696f6e2d6576656e74732e676574225d2c313736353030303030302e3132332c313736353030303030302e3132332c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574222c227175657279223a7b226c696d6974223a32302c2273747265616d73223a5b226469617279225d7d2c22736f75726365223a7b226970223a223139322e302e322e3130222c226e616d65223a2268747470227d7d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c313736353030303030302e3132332c2273797374656d222c313736353030303030302e3132332c2273797374656d225d",
+      "rowHash": "2583bd281bf0270f401925bb57b0e21f20d4c5033a800944e7cb4ae5299b5118"
+    },
+    {
+      "id": "R02-minimal-absent",
+      "title": "Minimal row: every other field absent",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get"
+        }
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        null,
+        1765000001,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get"
+        },
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "ac1e36f1749e7749ea94f9323f61eafeff628beba3afb2b7e292759c85a8fe53"
+    },
+    {
+      "id": "R03-minimal-null-undefined",
+      "title": "Same row, the other fields present as null or undefined: same hash as R02",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get"
+        },
+        "headId": null,
+        "streamIds": null,
+        "endTime": {
+          "$js": "undefined"
+        },
+        "deleted": null,
+        "description": {
+          "$js": "undefined"
+        },
+        "clientData": null,
+        "integrity": {
+          "$js": "undefined"
+        },
+        "attachments": null,
+        "trashed": null,
+        "created": {
+          "$js": "undefined"
+        },
+        "createdBy": null,
+        "modified": {
+          "$js": "undefined"
+        },
+        "modifiedBy": null
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        null,
+        1765000001,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get"
+        },
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "ac1e36f1749e7749ea94f9323f61eafeff628beba3afb2b7e292759c85a8fe53",
+      "sameRowHashAs": "R02-minimal-absent"
+    },
+    {
+      "id": "R04-trashed-false",
+      "title": "trashed: false: same hash as R02 (absent)",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get"
+        },
+        "trashed": false
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        null,
+        1765000001,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get"
+        },
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "ac1e36f1749e7749ea94f9323f61eafeff628beba3afb2b7e292759c85a8fe53",
+      "sameRowHashAs": "R02-minimal-absent"
+    },
+    {
+      "id": "R05-trashed-true",
+      "title": "trashed: true (set case: hides nothing on read, but must change the hash)",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get"
+        },
+        "trashed": true
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        null,
+        1765000001,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get"
+        },
+        null,
+        null,
+        null,
+        null,
+        true,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,true,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c747275652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,true,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c747275652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "c6262d4288e02819cde41f1717978e034e9658dbc9d60987a907e203bf8579a0"
+    },
+    {
+      "id": "R06-deleted-set",
+      "title": "deleted set (set case: reads hide the row)",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get"
+        },
+        "deleted": 1765000002.5
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        null,
+        1765000001,
+        null,
+        1765000002.5,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get"
+        },
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,null,1765000001,null,1765000002.5,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c313736353030303030322e352c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,null,1765000001,null,1765000002.5,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c313736353030303030322e352c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "06381ba64f955f22a8cddea9ca884f0f68c79a465486dbb7884a665abf859136"
+    },
+    {
+      "id": "R07-headId-set",
+      "title": "headId set (set case: reads hide the row)",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get"
+        },
+        "headId": "ckgoldenhead0000000000001"
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        "ckgoldenhead0000000000001",
+        null,
+        1765000001,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get"
+        },
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",\"ckgoldenhead0000000000001\",null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c22636b676f6c64656e6865616430303030303030303030303031222c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",\"ckgoldenhead0000000000001\",null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c22636b676f6c64656e6865616430303030303030303030303031222c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "97251ed96e431123a19b1b6531dda6c0dbe835b8332711838f652aa18cb7d3a9"
+    },
+    {
+      "id": "R08-streamIds-empty-sqlite",
+      "title": "streamIds [] (what a writer passes; SQLite reads it back absent)",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get"
+        },
+        "streamIds": []
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        null,
+        1765000001,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get"
+        },
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "ac1e36f1749e7749ea94f9323f61eafeff628beba3afb2b7e292759c85a8fe53",
+      "sameRowHashAs": "R02-minimal-absent"
+    },
+    {
+      "id": "R09-streamIds-empty-pg",
+      "title": "streamIds [''] (PG reads an empty list back as ['']): same hash",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get"
+        },
+        "streamIds": [
+          ""
+        ]
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        null,
+        1765000001,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get"
+        },
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "ac1e36f1749e7749ea94f9323f61eafeff628beba3afb2b7e292759c85a8fe53",
+      "sameRowHashAs": "R02-minimal-absent"
+    },
+    {
+      "id": "R10-floats",
+      "title": "Float timestamps and numbers in content",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000000.123,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get",
+          "sum": 0.30000000000000004,
+          "big": 1e+21,
+          "tiny": 5e-324,
+          "negZero": {
+            "$js": "-0"
+          },
+          "aboveSafe": 9007199254740992,
+          "aboveSafe2": 9007199254740994,
+          "small": 1e-7,
+          "wholeFloat": 1,
+          "neg": -1.5e-10,
+          "max": 1.7976931348623157e+308
+        },
+        "endTime": 1765000000.1235,
+        "created": 1e+21,
+        "modified": 5e-324
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        null,
+        1765000000.123,
+        1765000000.1235,
+        null,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get",
+          "sum": 0.30000000000000004,
+          "big": 1e+21,
+          "tiny": 5e-324,
+          "negZero": 0,
+          "aboveSafe": 9007199254740992,
+          "aboveSafe2": 9007199254740994,
+          "small": 1e-7,
+          "wholeFloat": 1,
+          "neg": -1.5e-10,
+          "max": 1.7976931348623157e+308
+        },
+        null,
+        null,
+        null,
+        null,
+        false,
+        1e+21,
+        null,
+        5e-324,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,null,1765000000.123,1765000000.1235,null,\"audit-log/pryv-api\",{\"aboveSafe\":9007199254740992,\"aboveSafe2\":9007199254740994,\"action\":\"events.get\",\"big\":1e+21,\"max\":1.7976931348623157e+308,\"neg\":-1.5e-10,\"negZero\":0,\"small\":1e-7,\"sum\":0.30000000000000004,\"tiny\":5e-324,\"wholeFloat\":1},null,null,null,null,false,1e+21,null,5e-324,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030302e3132332c313736353030303030302e313233352c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b2261626f766553616665223a393030373139393235343734303939322c2261626f76655361666532223a393030373139393235343734303939342c22616374696f6e223a226576656e74732e676574222c22626967223a31652b32312c226d6178223a312e37393736393331333438363233313537652b3330382c226e6567223a2d312e35652d31302c226e65675a65726f223a302c22736d616c6c223a31652d372c2273756d223a302e33303030303030303030303030303030342c2274696e79223a35652d3332342c2277686f6c65466c6f6174223a317d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c31652b32312c6e756c6c2c35652d3332342c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,null,1765000000.123,1765000000.1235,null,\"audit-log/pryv-api\",{\"aboveSafe\":9007199254740992,\"aboveSafe2\":9007199254740994,\"action\":\"events.get\",\"big\":1e+21,\"max\":1.7976931348623157e+308,\"neg\":-1.5e-10,\"negZero\":0,\"small\":1e-7,\"sum\":0.30000000000000004,\"tiny\":5e-324,\"wholeFloat\":1},null,null,null,null,false,1e+21,null,5e-324,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030302e3132332c313736353030303030302e313233352c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b2261626f766553616665223a393030373139393235343734303939322c2261626f76655361666532223a393030373139393235343734303939342c22616374696f6e223a226576656e74732e676574222c22626967223a31652b32312c226d6178223a312e37393736393331333438363233313537652b3330382c226e6567223a2d312e35652d31302c226e65675a65726f223a302c22736d616c6c223a31652d372c2273756d223a302e33303030303030303030303030303030342c2274696e79223a35652d3332342c2277686f6c65466c6f6174223a317d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c31652b32312c6e756c6c2c35652d3332342c6e756c6c5d",
+      "rowHash": "27db4a707184e312b7af6b6ff45b8d61f126808bcfe552e85ee63345079ba45b"
+    },
+    {
+      "id": "R11-negative-zero-time",
+      "title": "time: -0 (top level, not JSON round-tripped): same hash as time: 0 (R11b)",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": {
+          "$js": "-0"
+        },
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get"
+        }
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        null,
+        0,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get"
+        },
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,null,0,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c302c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,null,0,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c302c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "6875728fe8d84b599ef1880ebd2ae08b6a80496e8649831a0a66b707bcf45d46"
+    },
+    {
+      "id": "R11b-zero-time",
+      "title": "time: 0",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 0,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get"
+        }
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        null,
+        0,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get"
+        },
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,null,0,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c302c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,null,0,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c302c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "6875728fe8d84b599ef1880ebd2ae08b6a80496e8649831a0a66b707bcf45d46",
+      "sameRowHashAs": "R11-negative-zero-time"
+    },
+    {
+      "id": "R12-non-ascii-nfc",
+      "title": "Non-ASCII and astral strings, escapes (description NFC)",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get",
+          "msg": "quote \" backslash \\ slash / newline \n tab \t cr \r bs \b ff \f nul \u0000 us \u001f del  ls   ps   bom ﻿"
+        },
+        "description": "Café ünïcödé 日本語 😀"
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        null,
+        1765000001,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get",
+          "msg": "quote \" backslash \\ slash / newline \n tab \t cr \r bs \b ff \f nul \u0000 us \u001f del  ls   ps   bom ﻿"
+        },
+        "Café ünïcödé 日本語 😀",
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\",\"msg\":\"quote \\\" backslash \\\\ slash / newline \\n tab \\t cr \\r bs \\b ff \\f nul \\u0000 us \\u001f del  ls   ps   bom ﻿\"},\"Café ünïcödé 日本語 😀\",null,null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574222c226d7367223a2271756f7465205c22206261636b736c617368205c5c20736c617368202f206e65776c696e65205c6e20746162205c74206372205c72206273205c62206666205c66206e756c205c7530303030207573205c75303031662064656c207f206c7320e280a820707320e280a920626f6d20efbbbf227d2c22436166c3a920c3bc6ec3af63c3b664c3a920e697a5e69cace8aa9e20f09f9880222c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\",\"msg\":\"quote \\\" backslash \\\\ slash / newline \\n tab \\t cr \\r bs \\b ff \\f nul \\u0000 us \\u001f del  ls   ps   bom ﻿\"},\"Café ünïcödé 日本語 😀\",null,null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574222c226d7367223a2271756f7465205c22206261636b736c617368205c5c20736c617368202f206e65776c696e65205c6e20746162205c74206372205c72206273205c62206666205c66206e756c205c7530303030207573205c75303031662064656c207f206c7320e280a820707320e280a920626f6d20efbbbf227d2c22436166c3a920c3bc6ec3af63c3b664c3a920e697a5e69cace8aa9e20f09f9880222c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "febc364642b84f5c26f15e28eacbe65dbdc7152213314441db19567c1553bc75"
+    },
+    {
+      "id": "R12b-non-ascii-nfd",
+      "title": "Same text with description in NFD (decomposed): different bytes, different hash (JCS does no Unicode normalisation)",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get",
+          "msg": "quote \" backslash \\ slash / newline \n tab \t cr \r bs \b ff \f nul \u0000 us \u001f del  ls   ps   bom ﻿"
+        },
+        "description": "Café ünïcödé 日本語 😀"
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        null,
+        1765000001,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get",
+          "msg": "quote \" backslash \\ slash / newline \n tab \t cr \r bs \b ff \f nul \u0000 us \u001f del  ls   ps   bom ﻿"
+        },
+        "Café ünïcödé 日本語 😀",
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\",\"msg\":\"quote \\\" backslash \\\\ slash / newline \\n tab \\t cr \\r bs \\b ff \\f nul \\u0000 us \\u001f del  ls   ps   bom ﻿\"},\"Café ünïcödé 日本語 😀\",null,null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574222c226d7367223a2271756f7465205c22206261636b736c617368205c5c20736c617368202f206e65776c696e65205c6e20746162205c74206372205c72206273205c62206666205c66206e756c205c7530303030207573205c75303031662064656c207f206c7320e280a820707320e280a920626f6d20efbbbf227d2c2243616665cc812075cc886e69cc88636fcc886465cc8120e697a5e69cace8aa9e20f09f9880222c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\",\"msg\":\"quote \\\" backslash \\\\ slash / newline \\n tab \\t cr \\r bs \\b ff \\f nul \\u0000 us \\u001f del  ls   ps   bom ﻿\"},\"Café ünïcödé 日本語 😀\",null,null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574222c226d7367223a2271756f7465205c22206261636b736c617368205c5c20736c617368202f206e65776c696e65205c6e20746162205c74206372205c72206273205c62206666205c66206e756c205c7530303030207573205c75303031662064656c207f206c7320e280a820707320e280a920626f6d20efbbbf227d2c2243616665cc812075cc886e69cc88636fcc886465cc8120e697a5e69cace8aa9e20f09f9880222c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "2d40c0fe14424497a52f85cf745f6602081c9a99487a89052ed1c6fd4e010bb0"
+    },
+    {
+      "id": "R13-nested-keys",
+      "title": "Nested content, keys out of order, UTF-16 order differs from code-point order (U+1F600 sorts before U+E000)",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "9": "nine",
+          "10": "ten",
+          "z": {
+            "b": [
+              3,
+              {
+                "y": 2,
+                "x": 1
+              }
+            ],
+            "a": null
+          },
+          "action": "events.get",
+          "": "private use",
+          "😀": "emoji",
+          "B": 0,
+          "a": "x",
+          "": "empty key",
+          "aa": true
+        }
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        null,
+        1765000001,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "9": "nine",
+          "10": "ten",
+          "z": {
+            "b": [
+              3,
+              {
+                "y": 2,
+                "x": 1
+              }
+            ],
+            "a": null
+          },
+          "action": "events.get",
+          "": "private use",
+          "😀": "emoji",
+          "B": 0,
+          "a": "x",
+          "": "empty key",
+          "aa": true
+        },
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"\":\"empty key\",\"10\":\"ten\",\"9\":\"nine\",\"B\":0,\"a\":\"x\",\"aa\":true,\"action\":\"events.get\",\"z\":{\"a\":null,\"b\":[3,{\"x\":1,\"y\":2}]},\"😀\":\"emoji\",\"\":\"private use\"},null,null,null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22223a22656d707479206b6579222c223130223a2274656e222c2239223a226e696e65222c2242223a302c2261223a2278222c226161223a747275652c22616374696f6e223a226576656e74732e676574222c227a223a7b2261223a6e756c6c2c2262223a5b332c7b2278223a312c2279223a327d5d7d2c22f09f9880223a22656d6f6a69222c22ee8080223a227072697661746520757365227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"\":\"empty key\",\"10\":\"ten\",\"9\":\"nine\",\"B\":0,\"a\":\"x\",\"aa\":true,\"action\":\"events.get\",\"z\":{\"a\":null,\"b\":[3,{\"x\":1,\"y\":2}]},\"😀\":\"emoji\",\"\":\"private use\"},null,null,null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22223a22656d707479206b6579222c223130223a2274656e222c2239223a226e696e65222c2242223a302c2261223a2278222c226161223a747275652c22616374696f6e223a226576656e74732e676574222c227a223a7b2261223a6e756c6c2c2262223a5b332c7b2278223a312c2279223a327d5d7d2c22f09f9880223a22656d6f6a69222c22ee8080223a227072697661746520757365227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "69c37521a82ea2d30eb9836f6cdb4f6c4c79aef7a27dd38be6fa79a018cf9ea8"
+    },
+    {
+      "id": "R13b-nested-keys-reordered",
+      "title": "Same content, keys inserted in another order: same hash",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "9": "nine",
+          "10": "ten",
+          "aa": true,
+          "": "empty key",
+          "a": "x",
+          "B": 0,
+          "😀": "emoji",
+          "": "private use",
+          "action": "events.get",
+          "z": {
+            "a": null,
+            "b": [
+              3,
+              {
+                "x": 1,
+                "y": 2
+              }
+            ]
+          }
+        }
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        null,
+        1765000001,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "9": "nine",
+          "10": "ten",
+          "aa": true,
+          "": "empty key",
+          "a": "x",
+          "B": 0,
+          "😀": "emoji",
+          "": "private use",
+          "action": "events.get",
+          "z": {
+            "a": null,
+            "b": [
+              3,
+              {
+                "x": 1,
+                "y": 2
+              }
+            ]
+          }
+        },
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"\":\"empty key\",\"10\":\"ten\",\"9\":\"nine\",\"B\":0,\"a\":\"x\",\"aa\":true,\"action\":\"events.get\",\"z\":{\"a\":null,\"b\":[3,{\"x\":1,\"y\":2}]},\"😀\":\"emoji\",\"\":\"private use\"},null,null,null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22223a22656d707479206b6579222c223130223a2274656e222c2239223a226e696e65222c2242223a302c2261223a2278222c226161223a747275652c22616374696f6e223a226576656e74732e676574222c227a223a7b2261223a6e756c6c2c2262223a5b332c7b2278223a312c2279223a327d5d7d2c22f09f9880223a22656d6f6a69222c22ee8080223a227072697661746520757365227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"\":\"empty key\",\"10\":\"ten\",\"9\":\"nine\",\"B\":0,\"a\":\"x\",\"aa\":true,\"action\":\"events.get\",\"z\":{\"a\":null,\"b\":[3,{\"x\":1,\"y\":2}]},\"😀\":\"emoji\",\"\":\"private use\"},null,null,null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22223a22656d707479206b6579222c223130223a2274656e222c2239223a226e696e65222c2242223a302c2261223a2278222c226161223a747275652c22616374696f6e223a226576656e74732e676574222c227a223a7b2261223a6e756c6c2c2262223a5b332c7b2278223a312c2279223a327d5d7d2c22f09f9880223a22656d6f6a69222c22ee8080223a227072697661746520757365227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "69c37521a82ea2d30eb9836f6cdb4f6c4c79aef7a27dd38be6fa79a018cf9ea8",
+      "sameRowHashAs": "R13-nested-keys"
+    },
+    {
+      "id": "R14-json-round-trip",
+      "title": "content / clientData / attachments go through a JSON round trip (undefined members dropped, undefined in arrays -> null)",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get",
+          "kept": 1,
+          "dropped": {
+            "$js": "undefined"
+          },
+          "arr": [
+            1,
+            {
+              "$js": "undefined"
+            },
+            3
+          ]
+        },
+        "clientData": {
+          "note": {
+            "$js": "undefined"
+          }
+        }
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        null,
+        1765000001,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get",
+          "kept": 1,
+          "arr": [
+            1,
+            null,
+            3
+          ]
+        },
+        null,
+        {},
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\",\"arr\":[1,null,3],\"kept\":1},null,{},null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574222c22617272223a5b312c6e756c6c2c335d2c226b657074223a317d2c6e756c6c2c7b7d2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\",\"arr\":[1,null,3],\"kept\":1},null,{},null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574222c22617272223a5b312c6e756c6c2c335d2c226b657074223a317d2c6e756c6c2c7b7d2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "e73da4cd009d14f8547ad23b17978804ded6bea5941497aea6e3883db4a3917c"
+    },
+    {
+      "id": "R15-all-fields",
+      "title": "Every one of the 17 fields non-null",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000003",
+        "headId": "ckgoldenhead0000000000002",
+        "streamIds": [
+          "access-ckgoldenaccess000000001",
+          "access-ckgoldenaccess000000001:2",
+          "action-events.update"
+        ],
+        "time": 1765000003.5,
+        "endTime": 1765000004.25,
+        "deleted": 1765000005,
+        "type": "audit-log/pryv-api-error",
+        "content": {
+          "action": "events.update",
+          "id": "invalid-parameters-format",
+          "message": "HTTP 400"
+        },
+        "description": "all fields",
+        "clientData": {
+          "app": {
+            "v": 2
+          }
+        },
+        "integrity": "EVENT:0:sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+        "attachments": [
+          {
+            "id": "att1",
+            "fileName": "a.txt",
+            "type": "text/plain",
+            "size": 3
+          }
+        ],
+        "trashed": true,
+        "created": 1765000003.5,
+        "createdBy": "system",
+        "modified": 1765000006,
+        "modifiedBy": "ckgoldenaccess000000001"
+      },
+      "normalised": [
+        "ckgoldenrow00000000000003",
+        "ckgoldenhead0000000000002",
+        [
+          "access-ckgoldenaccess000000001",
+          "access-ckgoldenaccess000000001:2",
+          "action-events.update"
+        ],
+        1765000003.5,
+        1765000004.25,
+        1765000005,
+        "audit-log/pryv-api-error",
+        {
+          "action": "events.update",
+          "id": "invalid-parameters-format",
+          "message": "HTTP 400"
+        },
+        "all fields",
+        {
+          "app": {
+            "v": 2
+          }
+        },
+        "EVENT:0:sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+        [
+          {
+            "id": "att1",
+            "fileName": "a.txt",
+            "type": "text/plain",
+            "size": 3
+          }
+        ],
+        true,
+        1765000003.5,
+        "system",
+        1765000006,
+        "ckgoldenaccess000000001"
+      ],
+      "canonical": "[\"ckgoldenrow00000000000003\",\"ckgoldenhead0000000000002\",[\"access-ckgoldenaccess000000001\",\"access-ckgoldenaccess000000001:2\",\"action-events.update\"],1765000003.5,1765000004.25,1765000005,\"audit-log/pryv-api-error\",{\"action\":\"events.update\",\"id\":\"invalid-parameters-format\",\"message\":\"HTTP 400\"},\"all fields\",{\"app\":{\"v\":2}},\"EVENT:0:sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=\",[{\"fileName\":\"a.txt\",\"id\":\"att1\",\"size\":3,\"type\":\"text/plain\"}],true,1765000003.5,\"system\",1765000006,\"ckgoldenaccess000000001\"]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303033222c22636b676f6c64656e6865616430303030303030303030303032222c5b226163636573732d636b676f6c64656e616363657373303030303030303031222c226163636573732d636b676f6c64656e6163636573733030303030303030313a32222c22616374696f6e2d6576656e74732e757064617465225d2c313736353030303030332e352c313736353030303030342e32352c313736353030303030352c2261756469742d6c6f672f707279762d6170692d6572726f72222c7b22616374696f6e223a226576656e74732e757064617465222c226964223a22696e76616c69642d706172616d65746572732d666f726d6174222c226d657373616765223a224854545020343030227d2c22616c6c206669656c6473222c7b22617070223a7b2276223a327d7d2c224556454e543a303a7368613235362d3437444551706a38484253612b2f54496d572b354a4365755165526b6d354e4d704a575a473368537546553d222c5b7b2266696c654e616d65223a22612e747874222c226964223a2261747431222c2273697a65223a332c2274797065223a22746578742f706c61696e227d5d2c747275652c313736353030303030332e352c2273797374656d222c313736353030303030362c22636b676f6c64656e616363657373303030303030303031225d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000003\",\"ckgoldenhead0000000000002\",[\"access-ckgoldenaccess000000001\",\"access-ckgoldenaccess000000001:2\",\"action-events.update\"],1765000003.5,1765000004.25,1765000005,\"audit-log/pryv-api-error\",{\"action\":\"events.update\",\"id\":\"invalid-parameters-format\",\"message\":\"HTTP 400\"},\"all fields\",{\"app\":{\"v\":2}},\"EVENT:0:sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=\",[{\"fileName\":\"a.txt\",\"id\":\"att1\",\"size\":3,\"type\":\"text/plain\"}],true,1765000003.5,\"system\",1765000006,\"ckgoldenaccess000000001\"]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303033222c22636b676f6c64656e6865616430303030303030303030303032222c5b226163636573732d636b676f6c64656e616363657373303030303030303031222c226163636573732d636b676f6c64656e6163636573733030303030303030313a32222c22616374696f6e2d6576656e74732e757064617465225d2c313736353030303030332e352c313736353030303030342e32352c313736353030303030352c2261756469742d6c6f672f707279762d6170692d6572726f72222c7b22616374696f6e223a226576656e74732e757064617465222c226964223a22696e76616c69642d706172616d65746572732d666f726d6174222c226d657373616765223a224854545020343030227d2c22616c6c206669656c6473222c7b22617070223a7b2276223a327d7d2c224556454e543a303a7368613235362d3437444551706a38484253612b2f54496d572b354a4365755165526b6d354e4d704a575a473368537546553d222c5b7b2266696c654e616d65223a22612e747874222c226964223a2261747431222c2273697a65223a332c2274797065223a22746578742f706c61696e227d5d2c747275652c313736353030303030332e352c2273797374656d222c313736353030303030362c22636b676f6c64656e616363657373303030303030303031225d",
+      "rowHash": "5ef3b5b430d43848be6e6a00a974d8630756577b8b52f603fa552ca694533092"
+    },
+    {
+      "id": "R16-origin-restore",
+      "title": "R01 linked with origin restore",
+      "seq": 1,
+      "origin": "restore",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000001",
+        "createdBy": "system",
+        "modifiedBy": "system",
+        "streamIds": [
+          "access-ckgoldenaccess000000001",
+          "action-events.get"
+        ],
+        "time": 1765000000.123,
+        "endTime": 1765000000.123,
+        "created": 1765000000.123,
+        "modified": 1765000000.123,
+        "trashed": false,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "source": {
+            "name": "http",
+            "ip": "192.0.2.10"
+          },
+          "action": "events.get",
+          "query": {
+            "limit": 20,
+            "streams": [
+              "diary"
+            ]
+          }
+        }
+      },
+      "normalised": [
+        "ckgoldenrow00000000000001",
+        null,
+        [
+          "access-ckgoldenaccess000000001",
+          "action-events.get"
+        ],
+        1765000000.123,
+        1765000000.123,
+        null,
+        "audit-log/pryv-api",
+        {
+          "source": {
+            "name": "http",
+            "ip": "192.0.2.10"
+          },
+          "action": "events.get",
+          "query": {
+            "limit": 20,
+            "streams": [
+              "diary"
+            ]
+          }
+        },
+        null,
+        null,
+        null,
+        null,
+        false,
+        1765000000.123,
+        "system",
+        1765000000.123,
+        "system"
+      ],
+      "canonical": "[\"ckgoldenrow00000000000001\",null,[\"access-ckgoldenaccess000000001\",\"action-events.get\"],1765000000.123,1765000000.123,null,\"audit-log/pryv-api\",{\"action\":\"events.get\",\"query\":{\"limit\":20,\"streams\":[\"diary\"]},\"source\":{\"ip\":\"192.0.2.10\",\"name\":\"http\"}},null,null,null,null,false,1765000000.123,\"system\",1765000000.123,\"system\"]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303031222c6e756c6c2c5b226163636573732d636b676f6c64656e616363657373303030303030303031222c22616374696f6e2d6576656e74732e676574225d2c313736353030303030302e3132332c313736353030303030302e3132332c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574222c227175657279223a7b226c696d6974223a32302c2273747265616d73223a5b226469617279225d7d2c22736f75726365223a7b226970223a223139322e302e322e3130222c226e616d65223a2268747470227d7d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c313736353030303030302e3132332c2273797374656d222c313736353030303030302e3132332c2273797374656d225d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>restore<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000001\",null,[\"access-ckgoldenaccess000000001\",\"action-events.get\"],1765000000.123,1765000000.123,null,\"audit-log/pryv-api\",{\"action\":\"events.get\",\"query\":{\"limit\":20,\"streams\":[\"diary\"]},\"source\":{\"ip\":\"192.0.2.10\",\"name\":\"http\"}},null,null,null,null,false,1765000000.123,\"system\",1765000000.123,\"system\"]",
+      "preimageHex": "707279762d61756469742d636861696e2d7631003100726573746f72650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303031222c6e756c6c2c5b226163636573732d636b676f6c64656e616363657373303030303030303031222c22616374696f6e2d6576656e74732e676574225d2c313736353030303030302e3132332c313736353030303030302e3132332c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574222c227175657279223a7b226c696d6974223a32302c2273747265616d73223a5b226469617279225d7d2c22736f75726365223a7b226970223a223139322e302e322e3130222c226e616d65223a2268747470227d7d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c313736353030303030302e3132332c2273797374656d222c313736353030303030302e3132332c2273797374656d225d",
+      "rowHash": "aded1233db4ce1803783f43b4de10fa6139e90679c01a521f9abe8f06cd628b3"
+    },
+    {
+      "id": "R17-lone-high-surrogate",
+      "title": "description holding a lone high surrogate: emitted as U+FFFD (A2)",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get"
+        },
+        "description": "lone \ud800 surrogate"
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        null,
+        1765000001,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get"
+        },
+        "lone \ud800 surrogate",
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},\"lone � surrogate\",null,null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c226c6f6e6520efbfbd20737572726f67617465222c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},\"lone � surrogate\",null,null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c226c6f6e6520efbfbd20737572726f67617465222c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "fd5befc45ac62ece303187cf15b9684de816058aa153689e37467e880532f1f5"
+    },
+    {
+      "id": "R17b-ufffd-twin",
+      "title": "Its twin with U+FFFD in place of the lone surrogate: same hash",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get"
+        },
+        "description": "lone � surrogate"
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        null,
+        1765000001,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get"
+        },
+        "lone � surrogate",
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},\"lone � surrogate\",null,null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c226c6f6e6520efbfbd20737572726f67617465222c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},\"lone � surrogate\",null,null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c226c6f6e6520efbfbd20737572726f67617465222c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "fd5befc45ac62ece303187cf15b9684de816058aa153689e37467e880532f1f5",
+      "sameRowHashAs": "R17-lone-high-surrogate"
+    },
+    {
+      "id": "R18-lone-surrogates-content",
+      "title": "content: a lone low surrogate in a value, property names \"\\ud800\" and \"\\ud801\" (sorted on the original code units, both emitted as U+FFFD)",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get",
+          "msg": "low \udc00 alone",
+          "\ud801": "second",
+          "\ud800": "first"
+        }
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        null,
+        1765000001,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get",
+          "msg": "low \udc00 alone",
+          "\ud801": "second",
+          "\ud800": "first"
+        },
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\",\"msg\":\"low � alone\",\"�\":\"first\",\"�\":\"second\"},null,null,null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574222c226d7367223a226c6f7720efbfbd20616c6f6e65222c22efbfbd223a226669727374222c22efbfbd223a227365636f6e64227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\",\"msg\":\"low � alone\",\"�\":\"first\",\"�\":\"second\"},null,null,null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574222c226d7367223a226c6f7720efbfbd20616c6f6e65222c22efbfbd223a226669727374222c22efbfbd223a227365636f6e64227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "3acdb96a5de49637b63c8badd4a170ab11b938b58dcf74088fbd5a849b972036"
+    },
+    {
+      "id": "R19-streamIds-a-empty",
+      "title": "streamIds ['a', ''] hashed as read back (A6): not nulled, not filtered",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get"
+        },
+        "streamIds": [
+          "a",
+          ""
+        ]
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        [
+          "a",
+          ""
+        ],
+        1765000001,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get"
+        },
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,[\"a\",\"\"],1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c5b2261222c22225d2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,[\"a\",\"\"],1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c5b2261222c22225d2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "2d365f343319f77f1be2a676c21b3760c3b41076102c2867d432973c7c9d0b43"
+    },
+    {
+      "id": "R19b-streamIds-a",
+      "title": "streamIds ['a']: differs from R19",
+      "seq": 1,
+      "origin": "live",
+      "prevHash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get"
+        },
+        "streamIds": [
+          "a"
+        ]
+      },
+      "normalised": [
+        "ckgoldenrow00000000000002",
+        null,
+        [
+          "a"
+        ],
+        1765000001,
+        null,
+        null,
+        "audit-log/pryv-api",
+        {
+          "action": "events.get"
+        },
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        null,
+        null
+      ],
+      "canonical": "[\"ckgoldenrow00000000000002\",null,[\"a\"],1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c5b2261225d2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4<00>[\"ckgoldenrow00000000000002\",null,[\"a\"],1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},null,null,null,null,false,null,null,null,null]",
+      "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031366362653431336632373935383237333036393363633361396630356266616461616335626462663035316133666433656663303061653236646566626634005b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c5b2261225d2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d",
+      "rowHash": "fe7c53cbbb341070c2cc2f8b8fa72899b8c369454dca8bdcc7b731a735b63cb1"
+    }
+  ],
+  "genesis": [
+    {
+      "id": "G01-user-fresh",
+      "title": "Genesis of a user trail with no row before the chain (the prev_hash of every R vector)",
+      "userId": "ckgoldenuser0000000000001",
+      "preChainCount": 0,
+      "startedMs": 1765000000000,
+      "preimageReadable": "pryv-audit-chain-v1:genesis<00>ckgoldenuser0000000000001<00>0<00>1765000000000",
+      "preimageHex": "707279762d61756469742d636861696e2d76313a67656e6573697300636b676f6c64656e757365723030303030303030303030303100300031373635303030303030303030",
+      "hash": "16cbe413f279582730693cc3a9f05bfadaac5bdbf051a3fd3efc00ae26defbf4"
+    },
+    {
+      "id": "G02-user-prechain",
+      "title": "Genesis of a user trail with 2 rows before the chain (start of chain C)",
+      "userId": "ckgoldenuser0000000000002",
+      "preChainCount": 2,
+      "startedMs": 1765000000123,
+      "preimageReadable": "pryv-audit-chain-v1:genesis<00>ckgoldenuser0000000000002<00>2<00>1765000000123",
+      "preimageHex": "707279762d61756469742d636861696e2d76313a67656e6573697300636b676f6c64656e757365723030303030303030303030303200320031373635303030303030313233",
+      "hash": "1190297407e9b6b5578cc4981143e19d2369c2cfd24fd71126fef94b1e5e0e9c"
+    },
+    {
+      "id": "G03-platform-trail",
+      "title": "Genesis of the platform trail (reserved id), 1234 rows before the chain",
+      "userId": "platform-trail",
+      "preChainCount": 1234,
+      "startedMs": 1765000000456,
+      "preimageReadable": "pryv-audit-chain-v1:genesis<00>platform-trail<00>1234<00>1765000000456",
+      "preimageHex": "707279762d61756469742d636861696e2d76313a67656e6573697300706c6174666f726d2d747261696c00313233340031373635303030303030343536",
+      "hash": "fc4de3ad009e29a734ee3d30b866a0666da380fe3656849330be6567ecc4a6f7"
+    }
+  ],
+  "restart": [
+    {
+      "id": "X01-restart",
+      "title": "Restart prev_hash for USER2 at seq 4 (the restart row's own seq: reading A5)",
+      "userId": "ckgoldenuser0000000000002",
+      "seq": 4,
+      "preimageReadable": "pryv-audit-chain-v1:restart<00>ckgoldenuser0000000000002<00>4",
+      "preimageHex": "707279762d61756469742d636861696e2d76313a7265737461727400636b676f6c64656e75736572303030303030303030303030320034",
+      "hash": "a7f5e9d07427f6e1745b76def2804eb88c18ffbb7294574220561d34e8e5fafe"
+    }
+  ],
+  "chain": {
+    "title": "Chain C: USER2, 2 rows before the chain, genesis G02, rows 1-3 live, row 4 a restart marker",
+    "userId": "ckgoldenuser0000000000002",
+    "genesis": "1190297407e9b6b5578cc4981143e19d2369c2cfd24fd71126fef94b1e5e0e9c",
+    "rows": [
+      {
+        "id": "C01",
+        "title": "Chain C row 1 (live)",
+        "seq": 1,
+        "origin": "live",
+        "prevHash": "1190297407e9b6b5578cc4981143e19d2369c2cfd24fd71126fef94b1e5e0e9c",
+        "input": {
+          "id": "ckgoldenchain000000000001",
+          "createdBy": "system",
+          "modifiedBy": "system",
+          "streamIds": [
+            "access-ckgoldenaccess000000001",
+            "action-events.get"
+          ],
+          "time": 1765000010.001,
+          "endTime": 1765000010.001,
+          "created": 1765000010.001,
+          "modified": 1765000010.001,
+          "trashed": false,
+          "type": "audit-log/pryv-api",
+          "content": {
+            "source": {
+              "name": "http",
+              "ip": "192.0.2.10"
+            },
+            "action": "events.get",
+            "query": {
+              "limit": 20,
+              "streams": [
+                "diary"
+              ]
+            }
+          }
+        },
+        "normalised": [
+          "ckgoldenchain000000000001",
+          null,
+          [
+            "access-ckgoldenaccess000000001",
+            "action-events.get"
+          ],
+          1765000010.001,
+          1765000010.001,
+          null,
+          "audit-log/pryv-api",
+          {
+            "source": {
+              "name": "http",
+              "ip": "192.0.2.10"
+            },
+            "action": "events.get",
+            "query": {
+              "limit": 20,
+              "streams": [
+                "diary"
+              ]
+            }
+          },
+          null,
+          null,
+          null,
+          null,
+          false,
+          1765000010.001,
+          "system",
+          1765000010.001,
+          "system"
+        ],
+        "canonical": "[\"ckgoldenchain000000000001\",null,[\"access-ckgoldenaccess000000001\",\"action-events.get\"],1765000010.001,1765000010.001,null,\"audit-log/pryv-api\",{\"action\":\"events.get\",\"query\":{\"limit\":20,\"streams\":[\"diary\"]},\"source\":{\"ip\":\"192.0.2.10\",\"name\":\"http\"}},null,null,null,null,false,1765000010.001,\"system\",1765000010.001,\"system\"]",
+        "canonicalHex": "5b22636b676f6c64656e636861696e303030303030303030303031222c6e756c6c2c5b226163636573732d636b676f6c64656e616363657373303030303030303031222c22616374696f6e2d6576656e74732e676574225d2c313736353030303031302e3030312c313736353030303031302e3030312c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574222c227175657279223a7b226c696d6974223a32302c2273747265616d73223a5b226469617279225d7d2c22736f75726365223a7b226970223a223139322e302e322e3130222c226e616d65223a2268747470227d7d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c313736353030303031302e3030312c2273797374656d222c313736353030303031302e3030312c2273797374656d225d",
+        "preimageReadable": "pryv-audit-chain-v1<00>1<00>live<00>1190297407e9b6b5578cc4981143e19d2369c2cfd24fd71126fef94b1e5e0e9c<00>[\"ckgoldenchain000000000001\",null,[\"access-ckgoldenaccess000000001\",\"action-events.get\"],1765000010.001,1765000010.001,null,\"audit-log/pryv-api\",{\"action\":\"events.get\",\"query\":{\"limit\":20,\"streams\":[\"diary\"]},\"source\":{\"ip\":\"192.0.2.10\",\"name\":\"http\"}},null,null,null,null,false,1765000010.001,\"system\",1765000010.001,\"system\"]",
+        "preimageHex": "707279762d61756469742d636861696e2d76310031006c6976650031313930323937343037653962366235353738636334393831313433653139643233363963326366643234666437313132366665663934623165356530653963005b22636b676f6c64656e636861696e303030303030303030303031222c6e756c6c2c5b226163636573732d636b676f6c64656e616363657373303030303030303031222c22616374696f6e2d6576656e74732e676574225d2c313736353030303031302e3030312c313736353030303031302e3030312c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574222c227175657279223a7b226c696d6974223a32302c2273747265616d73223a5b226469617279225d7d2c22736f75726365223a7b226970223a223139322e302e322e3130222c226e616d65223a2268747470227d7d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c313736353030303031302e3030312c2273797374656d222c313736353030303031302e3030312c2273797374656d225d",
+        "rowHash": "21a0d3a826adff72b8395ab04924994f30b4c3e5fe3d496aa83011619865e55a"
+      },
+      {
+        "id": "C02",
+        "title": "Chain C row 2 (live)",
+        "seq": 2,
+        "origin": "live",
+        "prevHash": "21a0d3a826adff72b8395ab04924994f30b4c3e5fe3d496aa83011619865e55a",
+        "input": {
+          "id": "ckgoldenchain000000000002",
+          "createdBy": "system",
+          "modifiedBy": "system",
+          "streamIds": [
+            "access-ckgoldenaccess000000001",
+            "action-events.create"
+          ],
+          "time": 1765000011.002,
+          "endTime": 1765000011.002,
+          "created": 1765000011.002,
+          "modified": 1765000011.002,
+          "trashed": false,
+          "type": "audit-log/pryv-api",
+          "content": {
+            "source": {
+              "name": "http",
+              "ip": "192.0.2.10"
+            },
+            "action": "events.create",
+            "record": {
+              "key": "EVENT:ckgoldenevent00000000001"
+            }
+          }
+        },
+        "normalised": [
+          "ckgoldenchain000000000002",
+          null,
+          [
+            "access-ckgoldenaccess000000001",
+            "action-events.create"
+          ],
+          1765000011.002,
+          1765000011.002,
+          null,
+          "audit-log/pryv-api",
+          {
+            "source": {
+              "name": "http",
+              "ip": "192.0.2.10"
+            },
+            "action": "events.create",
+            "record": {
+              "key": "EVENT:ckgoldenevent00000000001"
+            }
+          },
+          null,
+          null,
+          null,
+          null,
+          false,
+          1765000011.002,
+          "system",
+          1765000011.002,
+          "system"
+        ],
+        "canonical": "[\"ckgoldenchain000000000002\",null,[\"access-ckgoldenaccess000000001\",\"action-events.create\"],1765000011.002,1765000011.002,null,\"audit-log/pryv-api\",{\"action\":\"events.create\",\"record\":{\"key\":\"EVENT:ckgoldenevent00000000001\"},\"source\":{\"ip\":\"192.0.2.10\",\"name\":\"http\"}},null,null,null,null,false,1765000011.002,\"system\",1765000011.002,\"system\"]",
+        "canonicalHex": "5b22636b676f6c64656e636861696e303030303030303030303032222c6e756c6c2c5b226163636573732d636b676f6c64656e616363657373303030303030303031222c22616374696f6e2d6576656e74732e637265617465225d2c313736353030303031312e3030322c313736353030303031312e3030322c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e637265617465222c227265636f7264223a7b226b6579223a224556454e543a636b676f6c64656e6576656e743030303030303030303031227d2c22736f75726365223a7b226970223a223139322e302e322e3130222c226e616d65223a2268747470227d7d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c313736353030303031312e3030322c2273797374656d222c313736353030303031312e3030322c2273797374656d225d",
+        "preimageReadable": "pryv-audit-chain-v1<00>2<00>live<00>21a0d3a826adff72b8395ab04924994f30b4c3e5fe3d496aa83011619865e55a<00>[\"ckgoldenchain000000000002\",null,[\"access-ckgoldenaccess000000001\",\"action-events.create\"],1765000011.002,1765000011.002,null,\"audit-log/pryv-api\",{\"action\":\"events.create\",\"record\":{\"key\":\"EVENT:ckgoldenevent00000000001\"},\"source\":{\"ip\":\"192.0.2.10\",\"name\":\"http\"}},null,null,null,null,false,1765000011.002,\"system\",1765000011.002,\"system\"]",
+        "preimageHex": "707279762d61756469742d636861696e2d76310032006c6976650032316130643361383236616466663732623833393561623034393234393934663330623463336535666533643439366161383330313136313938363565353561005b22636b676f6c64656e636861696e303030303030303030303032222c6e756c6c2c5b226163636573732d636b676f6c64656e616363657373303030303030303031222c22616374696f6e2d6576656e74732e637265617465225d2c313736353030303031312e3030322c313736353030303031312e3030322c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e637265617465222c227265636f7264223a7b226b6579223a224556454e543a636b676f6c64656e6576656e743030303030303030303031227d2c22736f75726365223a7b226970223a223139322e302e322e3130222c226e616d65223a2268747470227d7d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c313736353030303031312e3030322c2273797374656d222c313736353030303031312e3030322c2273797374656d225d",
+        "rowHash": "173469250039409510cefa597087780aaeb3a2181319412ddd50ded510d524fa"
+      },
+      {
+        "id": "C03",
+        "title": "Chain C row 3 (live)",
+        "seq": 3,
+        "origin": "live",
+        "prevHash": "173469250039409510cefa597087780aaeb3a2181319412ddd50ded510d524fa",
+        "input": {
+          "id": "ckgoldenchain000000000003",
+          "createdBy": "system",
+          "modifiedBy": "system",
+          "streamIds": [
+            "access-ckgoldenaccess000000001",
+            "action-events.update"
+          ],
+          "time": 1765000012.003,
+          "endTime": 1765000012.003,
+          "created": 1765000012.003,
+          "modified": 1765000012.003,
+          "trashed": false,
+          "type": "audit-log/pryv-api-error",
+          "content": {
+            "source": {
+              "name": "http",
+              "ip": "192.0.2.10"
+            },
+            "action": "events.update",
+            "id": "unknown-resource",
+            "message": "HTTP 404"
+          }
+        },
+        "normalised": [
+          "ckgoldenchain000000000003",
+          null,
+          [
+            "access-ckgoldenaccess000000001",
+            "action-events.update"
+          ],
+          1765000012.003,
+          1765000012.003,
+          null,
+          "audit-log/pryv-api-error",
+          {
+            "source": {
+              "name": "http",
+              "ip": "192.0.2.10"
+            },
+            "action": "events.update",
+            "id": "unknown-resource",
+            "message": "HTTP 404"
+          },
+          null,
+          null,
+          null,
+          null,
+          false,
+          1765000012.003,
+          "system",
+          1765000012.003,
+          "system"
+        ],
+        "canonical": "[\"ckgoldenchain000000000003\",null,[\"access-ckgoldenaccess000000001\",\"action-events.update\"],1765000012.003,1765000012.003,null,\"audit-log/pryv-api-error\",{\"action\":\"events.update\",\"id\":\"unknown-resource\",\"message\":\"HTTP 404\",\"source\":{\"ip\":\"192.0.2.10\",\"name\":\"http\"}},null,null,null,null,false,1765000012.003,\"system\",1765000012.003,\"system\"]",
+        "canonicalHex": "5b22636b676f6c64656e636861696e303030303030303030303033222c6e756c6c2c5b226163636573732d636b676f6c64656e616363657373303030303030303031222c22616374696f6e2d6576656e74732e757064617465225d2c313736353030303031322e3030332c313736353030303031322e3030332c6e756c6c2c2261756469742d6c6f672f707279762d6170692d6572726f72222c7b22616374696f6e223a226576656e74732e757064617465222c226964223a22756e6b6e6f776e2d7265736f75726365222c226d657373616765223a224854545020343034222c22736f75726365223a7b226970223a223139322e302e322e3130222c226e616d65223a2268747470227d7d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c313736353030303031322e3030332c2273797374656d222c313736353030303031322e3030332c2273797374656d225d",
+        "preimageReadable": "pryv-audit-chain-v1<00>3<00>live<00>173469250039409510cefa597087780aaeb3a2181319412ddd50ded510d524fa<00>[\"ckgoldenchain000000000003\",null,[\"access-ckgoldenaccess000000001\",\"action-events.update\"],1765000012.003,1765000012.003,null,\"audit-log/pryv-api-error\",{\"action\":\"events.update\",\"id\":\"unknown-resource\",\"message\":\"HTTP 404\",\"source\":{\"ip\":\"192.0.2.10\",\"name\":\"http\"}},null,null,null,null,false,1765000012.003,\"system\",1765000012.003,\"system\"]",
+        "preimageHex": "707279762d61756469742d636861696e2d76310033006c6976650031373334363932353030333934303935313063656661353937303837373830616165623361323138313331393431326464643530646564353130643532346661005b22636b676f6c64656e636861696e303030303030303030303033222c6e756c6c2c5b226163636573732d636b676f6c64656e616363657373303030303030303031222c22616374696f6e2d6576656e74732e757064617465225d2c313736353030303031322e3030332c313736353030303031322e3030332c6e756c6c2c2261756469742d6c6f672f707279762d6170692d6572726f72222c7b22616374696f6e223a226576656e74732e757064617465222c226964223a22756e6b6e6f776e2d7265736f75726365222c226d657373616765223a224854545020343034222c22736f75726365223a7b226970223a223139322e302e322e3130222c226e616d65223a2268747470227d7d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c313736353030303031322e3030332c2273797374656d222c313736353030303031322e3030332c2273797374656d225d",
+        "rowHash": "bb66ce55a68a44bef8e7f40ad4e55d54f8246a680913b95336bc86480ec4c013"
+      },
+      {
+        "id": "C04-restart",
+        "title": "Chain C row 4: restart marker (head was missing), origin restart",
+        "seq": 4,
+        "origin": "restart",
+        "prevHash": "a7f5e9d07427f6e1745b76def2804eb88c18ffbb7294574220561d34e8e5fafe",
+        "input": {
+          "id": "ckgoldenchain000000000004",
+          "createdBy": "system",
+          "modifiedBy": "system",
+          "streamIds": [
+            "access-ckgoldenaccess000000001",
+            "action-events.get"
+          ],
+          "time": 1765000013.004,
+          "endTime": 1765000013.004,
+          "created": 1765000013.004,
+          "modified": 1765000013.004,
+          "trashed": false,
+          "type": "audit-log/pryv-api",
+          "content": {
+            "source": {
+              "name": "http",
+              "ip": "192.0.2.10"
+            },
+            "action": "events.get",
+            "query": {
+              "limit": 20,
+              "streams": [
+                "diary"
+              ]
+            }
+          }
+        },
+        "normalised": [
+          "ckgoldenchain000000000004",
+          null,
+          [
+            "access-ckgoldenaccess000000001",
+            "action-events.get"
+          ],
+          1765000013.004,
+          1765000013.004,
+          null,
+          "audit-log/pryv-api",
+          {
+            "source": {
+              "name": "http",
+              "ip": "192.0.2.10"
+            },
+            "action": "events.get",
+            "query": {
+              "limit": 20,
+              "streams": [
+                "diary"
+              ]
+            }
+          },
+          null,
+          null,
+          null,
+          null,
+          false,
+          1765000013.004,
+          "system",
+          1765000013.004,
+          "system"
+        ],
+        "canonical": "[\"ckgoldenchain000000000004\",null,[\"access-ckgoldenaccess000000001\",\"action-events.get\"],1765000013.004,1765000013.004,null,\"audit-log/pryv-api\",{\"action\":\"events.get\",\"query\":{\"limit\":20,\"streams\":[\"diary\"]},\"source\":{\"ip\":\"192.0.2.10\",\"name\":\"http\"}},null,null,null,null,false,1765000013.004,\"system\",1765000013.004,\"system\"]",
+        "canonicalHex": "5b22636b676f6c64656e636861696e303030303030303030303034222c6e756c6c2c5b226163636573732d636b676f6c64656e616363657373303030303030303031222c22616374696f6e2d6576656e74732e676574225d2c313736353030303031332e3030342c313736353030303031332e3030342c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574222c227175657279223a7b226c696d6974223a32302c2273747265616d73223a5b226469617279225d7d2c22736f75726365223a7b226970223a223139322e302e322e3130222c226e616d65223a2268747470227d7d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c313736353030303031332e3030342c2273797374656d222c313736353030303031332e3030342c2273797374656d225d",
+        "preimageReadable": "pryv-audit-chain-v1<00>4<00>restart<00>a7f5e9d07427f6e1745b76def2804eb88c18ffbb7294574220561d34e8e5fafe<00>[\"ckgoldenchain000000000004\",null,[\"access-ckgoldenaccess000000001\",\"action-events.get\"],1765000013.004,1765000013.004,null,\"audit-log/pryv-api\",{\"action\":\"events.get\",\"query\":{\"limit\":20,\"streams\":[\"diary\"]},\"source\":{\"ip\":\"192.0.2.10\",\"name\":\"http\"}},null,null,null,null,false,1765000013.004,\"system\",1765000013.004,\"system\"]",
+        "preimageHex": "707279762d61756469742d636861696e2d7631003400726573746172740061376635653964303734323766366531373435623736646566323830346562383863313866666262373239343537343232303536316433346538653566616665005b22636b676f6c64656e636861696e303030303030303030303034222c6e756c6c2c5b226163636573732d636b676f6c64656e616363657373303030303030303031222c22616374696f6e2d6576656e74732e676574225d2c313736353030303031332e3030342c313736353030303031332e3030342c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574222c227175657279223a7b226c696d6974223a32302c2273747265616d73223a5b226469617279225d7d2c22736f75726365223a7b226970223a223139322e302e322e3130222c226e616d65223a2268747470227d7d2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c313736353030303031332e3030342c2273797374656d222c313736353030303031332e3030342c2273797374656d225d",
+        "rowHash": "49dbf2f0ddc6fce24386c87861b7bc54125746e391b1937863ee8ddffb50deea"
+      }
+    ],
+    "headAfter": {
+      "seq": 4,
+      "rowHash": "49dbf2f0ddc6fce24386c87861b7bc54125746e391b1937863ee8ddffb50deea",
+      "preChainCount": 2,
+      "startedMs": 1765000000123
+    }
+  },
+  "checkpoints": [
+    {
+      "id": "K01-checkpoint-periodic",
+      "title": "Checkpoint message over chain C row 3, reason periodic, signed with the TEST key",
+      "userId": "ckgoldenuser0000000000002",
+      "seq": 3,
+      "rowHash": "bb66ce55a68a44bef8e7f40ad4e55d54f8246a680913b95336bc86480ec4c013",
+      "timeMs": 1765003600000,
+      "reason": "periodic",
+      "keyId": "sha256:751936a841d00954772d5d228b6e2b51c24e5b36d20d29bfb91099ff02bd7b31",
+      "messageReadable": "pryv-audit-checkpoint-v1<00>ckgoldenuser0000000000002<00>3<00>bb66ce55a68a44bef8e7f40ad4e55d54f8246a680913b95336bc86480ec4c013<00>1765003600000<00>periodic",
+      "messageHex": "707279762d61756469742d636865636b706f696e742d763100636b676f6c64656e757365723030303030303030303030303200330062623636636535356136386134346265663865376634306164346535356435346638323436613638303931336239353333366263383634383065633463303133003137363530303336303030303000706572696f646963",
+      "signatureHex": "e678a37d6cb5b118187ea038587ad8236b258cacdae42ffc21bf743a7f0aa04ef9f81ab79d50eee6ed27fb714feb315c31d6a685e43d4ef110e13724e632dd08",
+      "signatureBase64": "5nijfWy1sRgYfqA4WHrYI2sljKza5C/8Ib90On8KoE75+Bq3nVDu5u0n+3FP6zFcMdamheQ9TvEQ4Tck5jLdCA=="
+    }
+  ],
+  "alternatives": {
+    "A1_rejected_rawPrevHash_chainC_rowHashes": [
+      "7b1082d0558970c0713c34b16baf070d03d183872e790e8544113aafdef5986c",
+      "3266efb15d076b0876c1ff16fbb7d8e175cf5b398c537a04ec04ef5b2a1f7c77",
+      "a8c640e96fc8d8b3f715a43dff691409472dd53e72908da16136c89c1e138738"
+    ],
+    "A2_loneSurrogate": {
+      "ruled": "replace with U+FFFD: the reference vector is R17-lone-high-surrogate (and R18 for property names)",
+      "input": {
+        "id": "ckgoldenrow00000000000002",
+        "time": 1765000001,
+        "type": "audit-log/pryv-api",
+        "content": {
+          "action": "events.get"
+        },
+        "description": "lone \ud800 surrogate"
+      },
+      "rejected_strictRefusal": "refusing would let a client make unchained rows at will",
+      "rejected_escapedLikeJsonStringify": {
+        "canonical": "[\"ckgoldenrow00000000000002\",null,null,1765000001,null,null,\"audit-log/pryv-api\",{\"action\":\"events.get\"},\"lone \\ud800 surrogate\",null,null,null,false,null,null,null,null]",
+        "canonicalHex": "5b22636b676f6c64656e726f773030303030303030303030303032222c6e756c6c2c6e756c6c2c313736353030303030312c6e756c6c2c6e756c6c2c2261756469742d6c6f672f707279762d617069222c7b22616374696f6e223a226576656e74732e676574227d2c226c6f6e65205c756438303020737572726f67617465222c6e756c6c2c6e756c6c2c6e756c6c2c66616c73652c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d"
+      }
+    }
+  },
+  "selfChecks": {
+    "rfc8785Numbers": 24,
+    "rfc8785SortExample": true,
+    "stringEscapingVsJsonStringify": "all BMP non-surrogate code units + astral",
+    "loneSurrogatesReplaced": 6,
+    "namesSortedBeforeReplacement": true
+  }
+}

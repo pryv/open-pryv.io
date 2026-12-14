@@ -1044,7 +1044,7 @@ try {
 }
 
 // The boot's own checks, called as the boot calls them, through a reader of
-// the merged configuration: audit.onUserDelete (pseudonymise refused),
+// the merged configuration: audit.onUserDelete (pseudonymise refused), audit.chain.active,
 // webhooks (allowedPrivateHosts, requestTimeoutMs), managedStorage.onUserDelete
 // and retentionDays.
 const bootReader = {
@@ -1061,6 +1061,7 @@ const bootReader = {
 {
   const found = [];
   bootValidation.checkAuditOnUserDeleteMode(bootReader, found);
+  bootValidation.checkAuditChain(bootReader, found);
   bootValidation.checkWebhooks(bootReader, found);
   bootValidation.checkManagedStorageRetention(bootReader, found);
   for (const p of found) problems.push(p.message);

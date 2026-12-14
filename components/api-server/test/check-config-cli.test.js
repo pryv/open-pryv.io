@@ -1283,6 +1283,19 @@ describe('[CKBV] bin/check-config.js refuses what the boot validation refuses', 
     assert.strictEqual(keep.status, 0, keep.stdout + keep.stderr);
   });
 
+  it('[CKBVC] audit.chain.active must be a boolean, at boot too', () => {
+    assert.strictEqual(bootProblems('checkAuditChain', { 'audit.chain.active': 'yes' }).length, 1);
+    assert.strictEqual(bootProblems('checkAuditChain', { 'audit.chain.active': 1 }).length, 1);
+    assert.strictEqual(bootProblems('checkAuditChain', { 'audit.chain.active': true }).length, 0);
+    assert.strictEqual(bootProblems('checkAuditChain', { 'audit.chain.active': false }).length, 0);
+    assert.strictEqual(bootProblems('checkAuditChain', {}).length, 0);
+    const bad = runCheck(BASE + '\naudit:\n  chain:\n    active: "yes"\n');
+    assert.strictEqual(bad.status, 1, bad.stdout + bad.stderr);
+    assert.match(bad.stderr, /'audit:chain:active'/);
+    const on = runCheck(BASE + '\naudit:\n  chain:\n    active: true\n');
+    assert.strictEqual(on.status, 0, on.stdout + on.stderr);
+  });
+
   it('[CKBV2] webhooks.requestTimeoutMs and webhooks.allowedPrivateHosts the boot refuses are problems', () => {
     assert.strictEqual(bootProblems('checkWebhooks', { webhooks: { requestTimeoutMs: -1 } }).length, 1);
     const timeout = runCheck(BASE + '\nwebhooks:\n  requestTimeoutMs: -1\n');

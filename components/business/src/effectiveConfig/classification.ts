@@ -287,6 +287,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['migrations.**', P, c],
   ['audit.active', P, p],
   ['audit.onUserDelete', P, p],
+  ['audit.chain.active', P, p],
   ['audit.storage.**', P, c],
   ['audit.platformTrail.filter.methods.include', P, c],
   ['audit.platformTrail.filter.methods.exclude', P, c],
