@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### Audit chain: hash chain of the stored audit records (off by default for now)
+
+- New `storages/interfaces/auditStorage/auditChain.ts`, scheme `chain_v1`: each stored audit record of a trail (an
+  account's, and the platform trail) is linked to the one before it by a SHA-256 hash over its 17 stored fields
+  (RFC 8785 canonical JSON, lone surrogates emitted as U+FFFD), its position (`seq`, from 1), its origin (`live`,
+  `restore`, `restart`) and the previous hash; the first record links to a genesis hash bound to the trail id, the
+  number of records written before the chain and the time the chain started. Unit tests against reference vectors
+  computed by an independent implementation (`[ACHV]`).
+- Both audit engines keep the chain in three tables beside the records (`audit_chain`, `audit_chain_head`,
+  `audit_checkpoints`; SQLite: in each audit file, created at open; PostgreSQL: in the schema created at connect).
+  The record, its chain row and the head are written in one transaction: SQLite in an immediate transaction (the head
+  read under the write lock, never cached), PostgreSQL under a transaction advisory lock of the trail (its own lock
+  class, 5 s lock timeout) with the writes of one trail queued in each process, so a busy trail holds one client of
+  the write pool. The hash is computed from the record as stored (read back in the transaction), so it equals what a
+  verifier recomputes. A failure of the record's own insert (users-index refusal, duplicate id) rolls the link back
+  and fails as before; any other failure of the chain step writes the record once outside the chain (never lost),
+  logged as an error and counted; a lost head or a taken position writes a restart marker.
+- `createEvent` returns the trail's position when the chain is on. New optional storage methods: `useAuditChain`,
+  `auditChainTrails`; per trail: `auditChainHead`, `auditChainRows`, `auditUnchainedRows`, `auditCheckpoints` (the
+  read surface of an offline verifier). `pruneThrough` removes the chain rows of the records it removes; PostgreSQL
+  `deleteUser` removes the records, chain rows, head and checkpoints in one transaction under the trail's lock.
+- New key `audit.chain.active` (default `false` in this release; platform-wide, in the configuration files only,
+  never through the platform configuration API), checked at boot and by `bin/check-config.js`. The audit component
+  hands it to the storage at start, and so do the command-line tools that write the platform trail.
+- The access-integrity scrub of audit records (both engines) never edits a record in the chain; a chained record that
+  matches is logged as an error and left as it is.
+- PostgreSQL audit: an empty `streamIds` list is stored like no list (it was read back as `['']`), as on SQLite.
+- Cost measured on a laptop (500 writes): PostgreSQL `createEvent` about 0.35 to 0.45 ms more per record, SQLite about
+  0.05 ms; the count of the records written before the chain, on a 200 000-record trail, 19 ms (PostgreSQL) and
+  under 1 ms (SQLite), once per trail.
+
 ### PostgreSQL: an OR-ed stream query that keeps every event keeps every event
 
 - `storages/engines/postgresql/src/dataStore/localUserEventsPG.ts` `convertStreamsQuery`: a stream query block with

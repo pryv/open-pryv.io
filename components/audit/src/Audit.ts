@@ -20,6 +20,7 @@ const { scrubAccountNames } = require('business/src/admin/accountNames.ts') as t
 const { AuditAccessIds } = require('./MethodContextUtils.ts');
 const lossCounter = require('./lossCounter.ts');
 const { isErasedAccountRefusal } = require('./erasedAccountRefusal.ts') as typeof import('./erasedAccountRefusal.ts');
+const { applyAuditChainConfig } = require('./chainActivation.ts') as typeof import('./chainActivation.ts');
 const { userLocalDirectory } = require('storage');
 const util = require('util');
 const { createId: cuid } = require('@paralleldrive/cuid2');
@@ -145,6 +146,9 @@ class Audit {
     // the mark the erasure sets on every worker is checked here instead.
     this.#checksErasedMark = !this.#keepsErasedTrails && refuses === false;
     if (refuses != null) logger.info('Audit records of accounts that are erased: ' + (refuses ? 'refused' : this.#checksErasedMark ? 'refused once the account is marked erased' : 'accepted'));
+    const chained = applyAuditChainConfig(this._storage, config);
+    if (chained != null) logger.info('Audit chain: ' + (chained ? 'on, hash-only (no checkpoint key)' : 'off'));
+    else if (this._storage != null && config.get('audit:chain:active') === true) logger.warn('Audit chain: on in the configuration, but the audit storage cannot chain: records are not chained');
     this.#keepsPlatformTrail = this._storage?.acceptsPlatformTrail?.() === true;
     if (this._storage != null && !this.#keepsPlatformTrail) logger.info('Audit records of calls without an account: syslog only (the audit storage does not keep the platform trail)');
     this._syslog = await getSyslog();

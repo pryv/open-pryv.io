@@ -102,4 +102,32 @@ describe('[AINT] Audit events integrity', function () {
     assert.strictEqual(auditEvent.content.record.key, integrity.accesses.key(appAccess));
     assert.ok(!JSON.stringify(auditEvent).includes(appAccess.integrity.split(':').pop()), 'the hash is nowhere in the record');
   });
+
+  it('[TKIA2] with the audit chain on, every record of the trail is chained and none is a record the access-integrity scrub would edit', async function () {
+    const { hasAuditChainReads } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+    const auditStorage = require('storages').auditStorage;
+    const trail = await auditStorage.forUser(user.id);
+    if (!hasAuditChainReads(trail)) return this.skip();
+    // Access writes of every kind the API offers, then an event write.
+    const created = (await coreRequest.post(accessesPath).set('Authorization', personalToken)
+      .send({ type: 'shared', name: 'shared ' + cuid(), permissions: [{ streamId, level: 'read' }] })).body.access;
+    assert.ok(created?.id);
+    await coreRequest.delete(accessesPath + created.id).set('Authorization', personalToken);
+    await validPost(eventsPath).send({ streamIds: [streamId], type: 'count/generic', content: 3 });
+    const rows = await pollUntil(
+      () => trail.auditChainRows(0, 100_000),
+      (rows) => rows.some((r) => r.event?.content?.action === 'accesses.delete') &&
+        rows.filter((r) => r.event?.content?.action === 'events.create').length >= 2
+    );
+    assert.deepStrictEqual(await trail.auditUnchainedRows(null, 10), [], 'no record outside the chain');
+    const head = await trail.auditChainHead();
+    assert.ok(head.seq >= rows.length);
+    // The scrub's predicate (both engines): `record.key` LIKE 'ACCESS:%' with `record.integrity` present.
+    const matching = rows.filter((r) => {
+      const record = r.event?.content?.record;
+      return typeof record?.key === 'string' && record.key.startsWith('ACCESS:') && record.integrity != null;
+    });
+    assert.deepStrictEqual(matching.map((r) => r.event.content.action), [], 'no chained record matches the scrub');
+    assert.ok(rows.some((r) => typeof r.event?.content?.record?.key === 'string' && r.event.content.record.key.startsWith('ACCESS:')), 'access records were checked');
+  });
 });

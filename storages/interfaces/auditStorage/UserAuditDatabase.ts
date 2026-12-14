@@ -14,6 +14,7 @@
 
 import type { Readable } from 'stream';
 import type { StoredEvent } from '../_shared/domain.ts';
+import type { AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint } from './auditChain.ts';
 
 type QueryClause = { type: string; content: unknown };
 type StreamFilter = unknown;
@@ -149,7 +150,16 @@ export interface UserAuditDatabase {
   getAllActions (): Array<{ term: string }> | Promise<Array<{ term: string }>>;
   getAllAccesses (): Array<{ term: string }> | Promise<Array<{ term: string }>>;
 
-  createEvent (event: AuditEvent): Promise<void>;
+  /**
+   * Stores one record. With the audit chain on (`AuditStorage.useAuditChain`),
+   * the record is linked to the trail in the same transaction (one trail is
+   * written by one write at a time, across processes) and the position of the
+   * trail is returned; a failure of the record's own insert rolls the link
+   * back and throws as without the chain; any other failure of the chain
+   * writes the record once outside the chain (never lost) and returns void.
+   */
+  createEvent (event: AuditEvent): Promise<AuditChainPosition | void>;
+  /** Migration copy only: never chained. */
   createEventSync (event: AuditEvent): void;
   /** The event as written; null when no row has that id (nothing written). */
   updateEvent (eventId: string, eventData: AuditEvent): Promise<AuditEvent | null>;
@@ -212,6 +222,20 @@ export interface UserAuditDatabase {
    * no longer list a removed record. Returns how many went.
    */
   pruneThrough? (boundary: PruneBoundary, limit: number): Promise<{ removed: number }>;
+
+  // Audit chain, read surface of the verifier: all or none (see
+  // `AUDIT_CHAIN_READ_METHODS` in AuditStorage.ts). `pruneThrough` also
+  // removes the chain rows of the records it removes; the head and the
+  // checkpoints are never pruned.
+
+  /** The head of the trail, null when it has none. */
+  auditChainHead? (): Promise<AuditChainHead | null>;
+  /** Chain rows with `seq > afterSeq`, in seq order, each with its record as read back (hidden rows included), or null when the record is gone. */
+  auditChainRows? (afterSeq: number, limit: number): Promise<AuditChainRow[]>;
+  /** Records without a chain row whose id sorts after `afterId`, in id order (hidden rows included). */
+  auditUnchainedRows? (afterId: string | null, limit: number): Promise<AuditEvent[]>;
+  /** The stored checkpoints, in seq order. */
+  auditCheckpoints? (): Promise<AuditCheckpoint[]>;
 }
 
 const REQUIRED_METHODS: string[] = [

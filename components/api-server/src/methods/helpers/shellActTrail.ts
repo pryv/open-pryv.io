@@ -10,6 +10,7 @@ import timestamp from 'unix-timestamp';
 import * as storages from 'storages';
 import AuditFilter from 'audit/src/AuditFilter.ts';
 import C from 'audit/src/Constants.ts';
+import { applyAuditChainConfig } from 'audit/src/chainActivation.ts';
 import { trailWriteProblem } from '../systemAdminAudit.ts';
 
 /**
@@ -48,7 +49,10 @@ export function shellTrailPlan (config: ConfigReader, methodId: string): { stora
   const channels = filter.isAudited(methodId);
   if (!channels || channels.platformTrail !== true) return null;
   const problem = trailWriteProblem(storage);
-  return problem != null ? { problem } : { storage, methodId };
+  if (problem != null) return { problem };
+  // This process may write without the audit component started: it chains as the server does.
+  applyAuditChainConfig(storage, config);
+  return { storage, methodId };
 }
 
 /** The OS user running the tool (`unknown` without a passwd entry, as in some containers). */
