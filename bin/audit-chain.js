@@ -9,7 +9,7 @@
 
 // The audit chain, offline.
 //
-//   node bin/audit-chain.js verify [--user <id>]... [--chain-since <ISO time>] [--json] [--config <file>]
+//   node bin/audit-chain.js verify [--user <id>]... [--chain-since <ISO time>] [--pubkey <pem>]... [--anchors <file>] [--json] [--config <file>]
 //   node bin/audit-chain.js keygen --out <file>
 //   node bin/audit-chain.js checkpoint [--user <id>]... [--config <file>]
 //
@@ -50,6 +50,10 @@ verify options:
   --chain-since <time>    ISO time with its zone (e.g. 2026-12-01T00:00:00Z) from which every process
                           of the core chained its records: any record outside the chain with a
                           later time, or with none, is a failure
+  --pubkey <file>         a public key (PEM) the checkpoint signatures are checked against
+                          (repeatable: every key the core signed with)
+  --anchors <file>        the anchor lines (copies of the signed checkpoints kept outside the store):
+                          each must match the chain and a stored checkpoint
   --json                  the report as JSON on stdout
   --config <file>         the configuration file of the core (as for bin/master.js)
 
@@ -69,7 +73,7 @@ Exit codes: 0 nothing found or done, 1 a failure was found (verify) or a trail c
 const COMMANDS = ['verify', 'keygen', 'checkpoint'];
 
 function parseArgs (argv) {
-  const out = { command: null, users: [], chainSince: null, json: false, out: null, help: false, error: null };
+  const out = { command: null, users: [], chainSince: null, json: false, out: null, pubkeys: [], anchors: null, help: false, error: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const value = () => {
@@ -88,6 +92,11 @@ function parseArgs (argv) {
       out.chainSince = value();
     } else if (a === '--out') {
       out.out = value();
+    } else if (a === '--pubkey') {
+      const v = value();
+      if (v != null) out.pubkeys.push(v);
+    } else if (a === '--anchors') {
+      out.anchors = value();
     } else if (a === '--config') {
       value(); // read by the configuration loader below
     } else if (!a.startsWith('-') && out.command == null) {
@@ -97,9 +106,9 @@ function parseArgs (argv) {
     }
   }
   if (out.error == null && out.command != null) {
-    const allowed = { verify: ['users', 'chainSince', 'json'], keygen: ['out'], checkpoint: ['users'] }[out.command] ?? [];
-    const given = { users: out.users.length > 0, chainSince: out.chainSince != null, json: out.json, out: out.out != null };
-    const flag = { users: '--user', chainSince: '--chain-since', json: '--json', out: '--out' };
+    const allowed = { verify: ['users', 'chainSince', 'json', 'pubkeys', 'anchors'], keygen: ['out'], checkpoint: ['users'] }[out.command] ?? [];
+    const given = { users: out.users.length > 0, chainSince: out.chainSince != null, json: out.json, out: out.out != null, pubkeys: out.pubkeys.length > 0, anchors: out.anchors != null };
+    const flag = { users: '--user', chainSince: '--chain-since', json: '--json', out: '--out', pubkeys: '--pubkey', anchors: '--anchors' };
     const stray = Object.keys(given).find((k) => given[k] && !allowed.includes(k));
     if (stray != null) out.error = `${flag[stray]} is not an option of ${out.command}`;
   }
@@ -133,6 +142,16 @@ if (args.chainSince != null) {
     process.stderr.write(`--chain-since: not a time: ${args.chainSince}\n`);
     process.exit(2);
   }
+}
+
+// --pubkey and --anchors: read before anything is opened (a bad file is a usage error).
+const verifyInputs = { publicKeys: null, anchors: null };
+try {
+  if (args.pubkeys.length > 0) verifyInputs.publicKeys = readPublicKeys(args.pubkeys);
+  if (args.anchors != null) verifyInputs.anchors = readAnchors(args.anchors);
+} catch (err) {
+  process.stderr.write(err.message + '\n');
+  process.exit(2);
 }
 
 const configFileArg = (() => {
@@ -200,7 +219,7 @@ require('@pryv/boiler').init({
       const missing = userIds.filter((u) => !known.has(u));
       if (missing.length > 0) throw usageError(`no audit trail in this store for: ${missing.join(', ')}`);
     }
-    const report = await verifyAuditStore(store, { userIds, chainSinceMs });
+    const report = await verifyAuditStore(store, { userIds, chainSinceMs, ...verifyInputs });
     process.stdout.write(args.json ? JSON.stringify(report, null, 2) + '\n' : formatAuditChainReport(report));
     await closeQuietly(store);
     await exitOnceWritten(verifyExitCode(report));
@@ -213,6 +232,49 @@ require('@pryv/boiler').init({
     await exitOnceWritten(2);
   }
 })();
+
+/** The public keys of `--pubkey` files (PEM; a private key file gives its public key), by key id. */
+function readPublicKeys (files) {
+  const { auditChainKey, auditChainKeyId } = require('../storages/interfaces/auditStorage/auditChain.ts');
+  const keys = new Map();
+  for (const f of files) {
+    let pem;
+    try {
+      pem = fs.readFileSync(path.resolve(process.cwd(), f));
+    } catch (err) {
+      throw new Error(`--pubkey: ${f} cannot be read (${err.code ?? err.message})`);
+    }
+    let key;
+    try {
+      key = auditChainKey(pem, 'public');
+    } catch (err) {
+      throw new Error(`--pubkey: ${f} is ${err.message}`);
+    }
+    keys.set(auditChainKeyId(key), key);
+  }
+  return keys;
+}
+
+/** The lines of an `--anchors` file (blank lines skipped); any other line refuses the run. */
+function readAnchors (file) {
+  const { parseAnchorLine } = require('../storages/interfaces/auditStorage/auditChain.ts');
+  let text;
+  try {
+    text = fs.readFileSync(path.resolve(process.cwd(), file), 'utf8');
+  } catch (err) {
+    throw new Error(`--anchors: ${file} cannot be read (${err.code ?? err.message})`);
+  }
+  const lines = [];
+  text.split('\n').forEach((line, i) => {
+    if (line.trim() === '') return;
+    try {
+      lines.push(parseAnchorLine(line));
+    } catch {
+      throw new Error(`--anchors: line ${i + 1} of ${file} is not an audit chain anchor line`);
+    }
+  });
+  return lines;
+}
 
 /** Writes a new Ed25519 private key to `out` (mode 600, never over a file); prints the public key and the key id. */
 function keygen (out) {

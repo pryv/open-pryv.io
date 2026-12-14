@@ -359,5 +359,81 @@ export default function auditChainVerifyConformance (getStorage, getUserId, clea
       assert.strictEqual(t.status, 'not-chained');
       assert.deepStrictEqual(t.findings.map((f) => [f.level, f.class, f.sidecarTables, f.count]), [['WARN', 'no-chain', 'absent', 3]]);
     });
+
+    // ---- Signed checkpoints and anchors, on the engine's own store ----
+
+    const crypto = require('node:crypto');
+    const { signCheckpoint, auditChainKeyId, anchorLineOf, parseAnchorLine, rowHash, canonicalAuditRecord } = require('../auditChain.ts');
+    const KEY = crypto.generateKeyPairSync('ed25519');
+    const KEYS = new Map([[auditChainKeyId(KEY.publicKey), KEY.publicKey]]);
+
+    /** Signs and stores a checkpoint of the trail at `seq`; returns it. */
+    async function signAt (db, userId, seq) {
+      const row = (await db.auditChainRows(seq - 1, 1))[0];
+      const cp = { seq, rowHash: row.rowHash, timeMs: Date.now(), reason: 'periodic', keyId: auditChainKeyId(KEY.publicKey), signature: null };
+      cp.signature = signCheckpoint(userId, cp, KEY.privateKey);
+      assert.deepStrictEqual(await db.writeCheckpoint(cp), { stored: true });
+      return cp;
+    }
+
+    it('[ACV17] signed checkpoints verify with the key; a chain recomputed without the key fails at the checkpoint; with the checkpoints removed too, only the anchor copy finds it', async function () {
+      const userId = trail();
+      const { db, ids } = await writeTrail(userId, { chained: 6 });
+      const tamper = await hooks.tamper(storage, userId);
+      if (typeof tamper.setChainRow !== 'function') return this.skip();
+      const cp2 = await signAt(db, userId, 2);
+      const cp5 = await signAt(db, userId, 5);
+      let t = await verify(userId, { publicKeys: KEYS });
+      assert.deepStrictEqual([fails(t), warns(t), t.checkpoints.signatureVerified], [[], ['tail-unsigned@6'], 2]);
+      const anchors = [cp2, cp5].map((cp) => parseAnchorLine(anchorLineOf(userId, cp)));
+      t = await verify(userId, { publicKeys: KEYS, anchors });
+      assert.deepStrictEqual(fails(t), []);
+
+      // Record 3 edited, the hashes from seq 3 recomputed, the head moved: what someone who can write the store, without the key, can do.
+      const rows = await db.auditChainRows(null, 100);
+      const stored = rows[2].event;
+      await db.updateEvent(ids[2], { ...stored, description: 'rewritten' });
+      let prev = rows[1].rowHash;
+      for (const r of (await db.auditChainRows(2, 100))) {
+        const h = rowHash(r.seq, r.origin, prev, canonicalAuditRecord(r.event));
+        await tamper.setChainRow(r.seq, prev, h);
+        prev = h;
+      }
+      await tamper.rewindHead(6, prev);
+      t = await verify(userId, { publicKeys: KEYS });
+      assert.deepStrictEqual(fails(t), ['checkpoint-mismatch@5'], 'the chain itself is consistent: only the signed checkpoint finds it');
+      await tamper.deleteCheckpoints();
+      t = await verify(userId, { publicKeys: KEYS });
+      assert.deepStrictEqual([fails(t), warns(t)], [[], ['no-checkpoint']], 'the documented limit without an anchor copy');
+      t = await verify(userId, { publicKeys: KEYS, anchors });
+      assert.deepStrictEqual(fails(t), ['anchor-mismatch@2', 'anchor-mismatch@5']);
+    });
+
+    it('[ACV18] cut after a checkpoint and appended to again: checkpoint-mismatch at its seq; a forged signature: checkpoint-bad-signature', async function () {
+      const userId = trail();
+      const { db, ids } = await writeTrail(userId, { chained: 5 });
+      const tamper = await hooks.tamper(storage, userId);
+      if (typeof tamper.setChainRow !== 'function') return this.skip();
+      await signAt(db, userId, 4);
+      const rows = await db.auditChainRows(null, 100);
+      for (let seq = 3; seq <= 5; seq++) {
+        await tamper.deleteRecord(ids[seq - 1]);
+        await tamper.deleteChainRow(seq);
+      }
+      await tamper.rewindHead(2, rows[1].rowHash);
+      for (let i = 0; i < 3; i++) assert.strictEqual((await db.createEvent(auditRow(uid('again'), Math.floor(Date.now() / 1000) + i))).seq, 3 + i);
+      let t = await verify(userId, { publicKeys: KEYS });
+      assert.deepStrictEqual(fails(t), ['checkpoint-mismatch@4']);
+
+      // A checkpoint signed by another key that claims the operator's key id.
+      const other = trail();
+      const w = await writeTrail(other, { chained: 3 });
+      const row = (await w.db.auditChainRows(2, 1))[0];
+      const forged = { seq: 3, rowHash: row.rowHash, timeMs: Date.now(), reason: 'manual', keyId: auditChainKeyId(KEY.publicKey), signature: null };
+      forged.signature = signCheckpoint(other, forged, crypto.generateKeyPairSync('ed25519').privateKey);
+      await w.db.writeCheckpoint(forged);
+      t = await verify(other, { publicKeys: KEYS });
+      assert.deepStrictEqual(fails(t), ['checkpoint-bad-signature@3']);
+    });
   });
 }

@@ -123,6 +123,30 @@ describe('[ACCK] bin/audit-chain.js keygen and checkpoint', function () {
     cps = await db.auditCheckpoints();
     assert.deepStrictEqual(cps.map((c) => [c.seq, c.reason]), [[3, 'manual'], [4, 'manual']]);
     assert.strictEqual(fs.readFileSync(anchorFile, 'utf8').trim().split('\n').length, 2);
+
+    // verify --pubkey --anchors on what checkpoint wrote.
+    const pubFile = path.join(tmpDir, 'pub-' + cuid() + '.pem');
+    fs.writeFileSync(pubFile, publicKey.export({ type: 'spki', format: 'pem' }));
+    res = runCli(['verify', '--user', userId, '--pubkey', pubFile, '--anchors', anchorFile, '--json']);
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    const report = JSON.parse(res.stdout);
+    assert.deepStrictEqual(report.publicKeys, [auditChainKeyId(publicKey)]);
+    assert.deepStrictEqual([report.trails[0].checkpoints, report.trails[0].anchors], [{ stored: 2, signatureVerified: 2, belowCut: 0 }, { checked: 2, belowCut: 0 }]);
+    // An anchor line that is not in the store: exit 1.
+    const written = fs.readFileSync(anchorFile, 'utf8').trim().split('\n');
+    const extra = path.join(tmpDir, 'anchors-extra-' + cuid() + '.jsonl');
+    fs.writeFileSync(extra, written.join('\n') + '\n' + JSON.stringify({ ...JSON.parse(written[1]), reason: 'periodic' }) + '\n');
+    res = runCli(['verify', '--user', userId, '--pubkey', pubFile, '--anchors', extra]);
+    assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+    assert.match(res.stdout, /FAIL anchor-mismatch at seq 4: anchored checkpoint \(periodic\) at seq 4: the checkpoint is not stored in the trail; its signature does not verify/);
+    // Files that are not what they should be: could not run.
+    fs.writeFileSync(extra, '{"v":1}\n');
+    res = runCli(['verify', '--anchors', extra]);
+    assert.strictEqual(res.status, 2);
+    assert.match(res.stderr, /line 1 of .* is not an audit chain anchor line/);
+    res = runCli(['verify', '--pubkey', anchorFile]);
+    assert.strictEqual(res.status, 2);
+    assert.match(res.stderr, /--pubkey: .* is not an Ed25519 public key/);
   });
 
   it('[ACCK3] checkpoint without a key, with a key that is not the configured key id, or for an unknown trail: exit 2, nothing signed', async () => {

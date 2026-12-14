@@ -29,12 +29,27 @@
  * write the store can recompute the chain, cut its tail and move the head
  * back, or drop the chain's tables.
  *
+ * Signed checkpoints (when the store has them) close part of that gap: each
+ * stored checkpoint must name a chain row as it is (`checkpoint-mismatch`
+ * otherwise: the chain was rewritten after it was signed), and its signature
+ * is checked against the public keys given (`--pubkey`, matched by key id).
+ * Anchor lines (`--anchors`, copies kept outside the store) must each match
+ * the chain and a stored checkpoint: they find a rewrite that also removed
+ * the checkpoints, and a cut tail. A checkpoint below what is kept of a
+ * trail cannot be checked and is counted only.
+ *
  * Classes of findings:
  * - FAIL: `row-mismatch`, `row-missing`, `link-broken`, `seq-gap`,
  *   `genesis-mismatch`, `genesis-unverifiable`, `head-mismatch`, `restart`,
- *   `unchained-row`;
+ *   `unchained-row`, `checkpoint-mismatch`, `checkpoint-bad-signature`,
+ *   `anchor-mismatch`;
  * - WARN: `no-chain` (a trail without a head row nor a chain row: never
- *   called verified), `row-hidden`;
+ *   called verified), `row-hidden`, `unsigned-cut` (a prune anchor written
+ *   without a key), `unsigned-checkpoint`, `unknown-key` (signed by a key not
+ *   given), with public keys given: `no-checkpoint` (none signed by them)
+ *   and `tail-unsigned` (the records after the last one they signed);
+ *   `anchored-trail-absent` (anchors of a trail the store no longer holds,
+ *   on the report, not on a trail);
  * - ERROR: `store-unreadable` (the trail could not be read).
  *
  * Output is bounded: id lists are capped (`ID_LIST_MAX`, `idsTruncated`,
@@ -42,8 +57,9 @@
  * then one finding carrying `suppressed`).
  */
 
-import type { AuditChainHead, AuditChainRow, AuditCheckpoint } from './auditChain.ts';
-import { CHAIN_VERSION, ORIGINS, canonicalAuditRecord, rowHash, genesisHash, restartHash } from './auditChain.ts';
+import type { KeyObject } from 'node:crypto';
+import type { AuditChainHead, AuditChainRow, AuditCheckpoint, AuditAnchorLine } from './auditChain.ts';
+import { CHAIN_VERSION, ORIGINS, canonicalAuditRecord, rowHash, genesisHash, restartHash, checkpointSignatureValid } from './auditChain.ts';
 import { isPlatformTrail } from './AuditStorage.ts';
 
 /** Whether the store of a trail has the chain's tables. */
@@ -95,7 +111,8 @@ class AuditStoreUnreadableError extends Error {
 
 type FindingLevel = 'FAIL' | 'WARN' | 'ERROR';
 type FindingClass = 'row-mismatch' | 'row-missing' | 'link-broken' | 'seq-gap' | 'genesis-mismatch' | 'genesis-unverifiable' | 'head-mismatch' |
-  'restart' | 'unchained-row' | 'no-chain' | 'row-hidden' | 'store-unreadable';
+  'restart' | 'unchained-row' | 'checkpoint-mismatch' | 'checkpoint-bad-signature' | 'anchor-mismatch' |
+  'no-chain' | 'row-hidden' | 'unsigned-cut' | 'unsigned-checkpoint' | 'unknown-key' | 'no-checkpoint' | 'tail-unsigned' | 'store-unreadable';
 
 /**
  * Why records outside the chain are failures; `not-reached`: records of the
@@ -148,6 +165,10 @@ interface AuditTrailReport {
   rowsBeforeChain: number | 'unknown' | null;
   /** Chained records whose origin is `restore` (imported: history not witnessed). */
   restoreRows: number;
+  /** The stored checkpoints: how many, how many with a signature checked by a given key, how many below what is kept (not checkable). */
+  checkpoints: { stored: number, signatureVerified: number, belowCut: number };
+  /** The anchor lines of this trail: how many were checked, how many are below what is kept (not checkable). */
+  anchors: { checked: number, belowCut: number };
   findings: AuditChainFinding[];
 }
 
@@ -168,6 +189,13 @@ interface AuditChainVerifyReport {
   result: 'pass' | 'fail' | 'incomplete' | 'nothing-verified';
   summary: AuditChainVerifySummary;
   trails: AuditTrailReport[];
+  /** Key ids of the public keys given (`--pubkey`). */
+  publicKeys: string[];
+  /**
+   * WARN `anchored-trail-absent`: trails of the anchor lines that the store
+   * does not hold (an erased account, to be matched with the erasure ledger).
+   */
+  anchoredTrailsAbsent: Array<{ userId: string, anchoredCheckpoints: number, lastSeq: number }>;
 }
 
 /** Counts of trails, then of findings (exact, suppressed findings included). */
@@ -190,7 +218,14 @@ type VerifyOptions = {
   chainSinceMs?: number | null;
   /** Rows read per statement. */
   pageSize?: number;
+  /** The public keys checkpoint signatures are checked against, by key id. */
+  publicKeys?: Map<string, KeyObject> | null;
+  /** `verifyAuditTrail`: the anchor lines of this trail. */
+  anchors?: AuditAnchorLine[] | null;
 };
+
+/** `verifyAuditStore`: the options of every trail, and the anchor lines of all of them. */
+type StoreVerifyOptions = Omit<VerifyOptions, 'anchors'> & { userIds?: string[] | null, anchors?: AuditAnchorLine[] | null };
 
 const PAGE_SIZE = 1000;
 /** At most this many ids in one finding (its count stays exact). */
@@ -278,16 +313,30 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
     chainStart: null,
     rowsBeforeChain: null,
     restoreRows: 0,
+    checkpoints: { stored: 0, signatureVerified: 0, belowCut: 0 },
+    anchors: { checked: 0, belowCut: 0 },
     findings: []
   };
   const F = new TrailFindings();
+  const publicKeys = options.publicKeys ?? null;
+  const anchors = options.anchors ?? [];
 
   // A head row is evidence of a chain, whether the chain table is there or not.
   const head = await reader.head();
   const firstPage = reader.sidecarTables === 'present' ? await reader.chainRows(null, pageSize) : [];
+  const checkpoints = reader.checkpoints != null ? await reader.checkpoints() : [];
+  report.checkpoints.stored = checkpoints.length;
 
   // ---- A trail without the chain (no head row, no chain row): one WARN, never "verified" ----
   if (head == null && firstPage.length === 0) {
+    // Checkpoints or anchors of a trail that has no chain: it had one.
+    if (checkpoints.length > 0) {
+      F.push({ level: 'FAIL', class: 'checkpoint-mismatch', count: checkpoints.length, message: `${checkpoints.length} checkpoints stored, but the trail has no chain row nor head` });
+    }
+    if (anchors.length > 0) {
+      report.anchors.checked = anchors.length;
+      F.push({ level: 'FAIL', class: 'anchor-mismatch', count: anchors.length, message: `${anchors.length} checkpoints of this trail are anchored, but the trail has no chain row nor head` });
+    }
     const sidecarTables = reader.sidecarTables === 'absent' ? 'absent' : 'empty';
     F.push({
       level: 'WARN',
@@ -321,6 +370,9 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
     F.push({ level: 'FAIL', class: 'head-mismatch', message: 'the head row of this trail is missing while chain rows exist' });
   }
 
+  // The row hashes the checkpoints and anchors name, kept as the walk meets them.
+  const wanted = new Set<number>([...checkpoints.map((c) => c.seq), ...anchors.map((a) => a.seq)]);
+  const hashAt = new Map<number, string>();
   let expected = 1;
   let prev: AuditChainRow | null = null; // the last row taken in the chain's order
   let met = 0; // records met by the walk
@@ -358,6 +410,7 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
       }
       checkRow(row);
       if (linkCheckable || row.origin === 'restart') checkLink(row);
+      if (wanted.has(seq)) hashAt.set(seq, row.rowHash);
       prev = row;
       expected = seq + 1;
     }
@@ -469,6 +522,72 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
     }
   }
 
+  // ---- The checkpoints: each names a chain row as it is, and is signed by a given key ----
+  const keyMode = publicKeys != null && publicKeys.size > 0;
+  const notChecked = new Map<string, number>(); // signed by a key not given: key id -> count
+  let signedUpTo = 0; // the highest seq signed by a given key, with its row as signed
+  for (const cp of checkpoints) {
+    const what = `checkpoint (${cp.reason}) at seq ${cp.seq}`;
+    const h = hashAt.get(cp.seq);
+    const rowOk = h === cp.rowHash;
+    if (h == null) {
+      F.push({ level: 'FAIL', class: 'checkpoint-mismatch', seq: cp.seq, message: `${what}: the chain has no row there (a cut tail, or a chain rebuilt with fewer records)` });
+    } else if (!rowOk) {
+      F.push({ level: 'FAIL', class: 'checkpoint-mismatch', seq: cp.seq, message: `${what}: the chain's row differs from the one checkpointed (the chain was rewritten after it)` });
+    }
+    if (cp.signature == null) {
+      F.push(cp.reason === 'prune'
+        ? { level: 'WARN', class: 'unsigned-cut', seq: cp.seq, message: `${what}: written without a key (hash-only): it does not vouch for the cut against someone who can write the store` }
+        : { level: 'WARN', class: 'unsigned-checkpoint', seq: cp.seq, message: `${what}: not signed: it proves nothing against someone who can write the store` });
+      continue;
+    }
+    const key = cp.keyId != null ? publicKeys?.get(cp.keyId) : undefined;
+    if (cp.keyId == null) {
+      F.push({ level: 'FAIL', class: 'checkpoint-bad-signature', seq: cp.seq, message: `${what}: a signature without a key id` });
+    } else if (key == null) {
+      notChecked.set(cp.keyId, (notChecked.get(cp.keyId) ?? 0) + 1);
+    } else if (!checkpointSignatureValid(userId, cp, key)) {
+      F.push({ level: 'FAIL', class: 'checkpoint-bad-signature', seq: cp.seq, message: `${what}: the signature does not verify with the key ${cp.keyId}` });
+    } else {
+      report.checkpoints.signatureVerified++;
+      if (rowOk && cp.seq > signedUpTo) signedUpTo = cp.seq;
+    }
+  }
+  if (notChecked.size > 0) {
+    const n = [...notChecked.values()].reduce((a, b) => a + b, 0);
+    F.push({
+      level: 'WARN',
+      class: 'unknown-key',
+      count: n,
+      message: `${n} signed checkpoints not checked: ${keyMode ? 'signed by a key not given' : 'no public key given (--pubkey)'} (${[...notChecked.keys()].join(', ')})`
+    });
+  }
+  const lastSeq = prev?.seq ?? head?.seq ?? 0;
+  if (keyMode) {
+    if (signedUpTo === 0) {
+      F.push({ level: 'WARN', class: 'no-checkpoint', message: 'no checkpoint of this trail is signed by a key given: a chain recomputed by someone who can write the store would pass' });
+    } else if (lastSeq > signedUpTo) {
+      F.push({ level: 'WARN', class: 'tail-unsigned', seq: signedUpTo + 1, count: lastSeq - signedUpTo, message: `${lastSeq - signedUpTo} chained records after the last signed checkpoint (seq ${signedUpTo}): not signed yet` });
+    }
+  }
+
+  // ---- The anchor lines (copies kept outside the store): each matches the chain and a stored checkpoint ----
+  for (const a of anchors) {
+    report.anchors.checked++;
+    const problems: string[] = [];
+    const h = hashAt.get(a.seq);
+    if (h == null) problems.push('the chain has no row there');
+    else if (h !== a.rowHash) problems.push('the chain\'s row differs from the one anchored');
+    const stored = checkpoints.find((c) => c.seq === a.seq && c.reason === a.reason);
+    if (stored == null) problems.push('the checkpoint is not stored in the trail');
+    else if (stored.rowHash !== a.rowHash || stored.timeMs !== a.timeMs || stored.keyId !== a.keyId || stored.signature !== a.signature) problems.push('the stored checkpoint differs');
+    const key = publicKeys?.get(a.keyId);
+    if (key != null && !checkpointSignatureValid(userId, a, key)) problems.push(`its signature does not verify with the key ${a.keyId}`);
+    if (problems.length > 0) {
+      F.push({ level: 'FAIL', class: 'anchor-mismatch', seq: a.seq, message: `anchored checkpoint (${a.reason}) at seq ${a.seq}: ${problems.join('; ')}` });
+    }
+  }
+
   // ---- The records outside the chain ----
   const afterStart = new RecordSet();
   const unknownStart = new RecordSet();
@@ -557,6 +676,8 @@ function unreadableTrail (userId: string, message: string, remedy: string | null
     chainStart: null,
     rowsBeforeChain: null,
     restoreRows: 0,
+    checkpoints: { stored: 0, signatureVerified: 0, belowCut: 0 },
+    anchors: { checked: 0, belowCut: 0 },
     findings: [{ level: 'ERROR', class: 'store-unreadable', message, ...(remedy != null ? { remedy } : {}) }]
   };
 }
@@ -566,12 +687,20 @@ function unreadableTrail (userId: string, message: string, remedy: string | null
  * A trail that cannot be opened or read is reported `store-unreadable`, the
  * others are still verified.
  */
-async function verifyAuditStore (store: AuditReadOnlyStore, options: VerifyOptions & { userIds?: string[] | null } = {}): Promise<AuditChainVerifyReport> {
-  const userIds = [...new Set(options.userIds ?? await store.trails())];
+async function verifyAuditStore (store: AuditReadOnlyStore, options: StoreVerifyOptions = {}): Promise<AuditChainVerifyReport> {
+  const storeTrails = options.userIds == null ? await store.trails() : null;
+  const userIds = [...new Set(options.userIds ?? storeTrails as string[])];
+  const anchorsOf = new Map<string, AuditAnchorLine[]>();
+  for (const a of options.anchors ?? []) {
+    const list = anchorsOf.get(a.userId) ?? [];
+    list.push(a);
+    anchorsOf.set(a.userId, list);
+  }
   const trails: AuditTrailReport[] = [];
   for (const userId of userIds) {
+    const trailOptions: VerifyOptions = { ...options, anchors: anchorsOf.get(userId) ?? [] };
     try {
-      trails.push(await store.readTrail(userId, (reader) => verifyAuditTrail(reader, userId, options)));
+      trails.push(await store.readTrail(userId, (reader) => verifyAuditTrail(reader, userId, trailOptions)));
     } catch (err) {
       if (err instanceof AuditStoreUnreadableError) {
         trails.push(unreadableTrail(userId, err.message, err.remedy));
@@ -580,7 +709,17 @@ async function verifyAuditStore (store: AuditReadOnlyStore, options: VerifyOptio
       }
     }
   }
-  const count = (level: FindingLevel): number => trails.reduce((n, t) => n + t.findings.filter((f) => f.level === level).reduce((m, f) => m + (f.suppressed ?? 1), 0), 0);
+  // Anchors of trails the store does not hold (only when all its trails are verified).
+  const anchoredTrailsAbsent: AuditChainVerifyReport['anchoredTrailsAbsent'] = [];
+  if (storeTrails != null) {
+    const held = new Set(storeTrails);
+    for (const [userId, list] of anchorsOf) {
+      if (!held.has(userId)) anchoredTrailsAbsent.push({ userId, anchoredCheckpoints: list.length, lastSeq: Math.max(...list.map((a) => a.seq)) });
+    }
+    anchoredTrailsAbsent.sort((a, b) => a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0);
+  }
+  const count = (level: FindingLevel): number => trails.reduce((n, t) => n + t.findings.filter((f) => f.level === level).reduce((m, f) => m + (f.suppressed ?? 1), 0), 0) +
+    (level === 'WARN' ? anchoredTrailsAbsent.length : 0);
   const summary: AuditChainVerifySummary = {
     trails: trails.length,
     chained: trails.filter((t) => t.chained).length,
@@ -604,7 +743,9 @@ async function verifyAuditStore (store: AuditReadOnlyStore, options: VerifyOptio
     chainSince: options.chainSinceMs != null ? new Date(options.chainSinceMs).toISOString() : null,
     result,
     summary,
-    trails
+    trails,
+    publicKeys: [...(options.publicKeys?.keys() ?? [])],
+    anchoredTrailsAbsent
   };
 }
 
@@ -632,6 +773,11 @@ function formatAuditChainReport (report: AuditChainVerifyReport): string {
       const before = t.rowsBeforeChain === 'unknown' ? 'unknown' : String(t.rowsBeforeChain ?? 0);
       lines.push(`trail ${t.userId}: ${t.status === 'pass' ? 'PASS' : 'FAIL'} (${t.rows} rows: ${t.chainRows} in the chain, head at seq ${t.headSeq ?? '(missing)'})`);
       lines.push(`  INFO rows before the chain: ${before}; restored rows: ${t.restoreRows}`);
+      if (t.checkpoints.stored > 0 || t.anchors.checked > 0 || t.anchors.belowCut > 0) {
+        lines.push(`  INFO checkpoints: ${t.checkpoints.stored} stored, ${t.checkpoints.signatureVerified} with a signature verified` +
+          (t.checkpoints.belowCut > 0 ? `, ${t.checkpoints.belowCut} below what is kept (not checked)` : '') +
+          `; anchor lines: ${t.anchors.checked} checked` + (t.anchors.belowCut > 0 ? `, ${t.anchors.belowCut} below what is kept (not checked)` : ''));
+      }
     }
     for (const f of t.findings) {
       if (f.class === 'no-chain') continue; // said on the trail's line
@@ -656,8 +802,14 @@ function formatAuditChainReport (report: AuditChainVerifyReport): string {
       if (f.remedy != null) lines.push(`    remedy: ${f.remedy}`);
     }
   }
+  for (const a of report.anchoredTrailsAbsent) {
+    lines.push('');
+    lines.push(`WARN anchored-trail-absent: trail ${a.userId} is not in the store, but ${a.anchoredCheckpoints} checkpoints of it are anchored ` +
+      `(the last at seq ${a.lastSeq}): an erased account? match it with the erasure ledger`);
+  }
   const s = report.summary;
   lines.push('');
+  if (report.publicKeys.length > 0) lines.push(`checkpoint keys given: ${report.publicKeys.join(', ')}`);
   lines.push(`summary: ${s.trails} trails: ${s.chained} chained (${s.passed} passed, ${s.failed} failed), ${s.notChained} NOT chained` +
     (s.notChainedFailed > 0 ? ` (${s.notChainedFailed} failed under --chain-since)` : '') +
     (s.unreadable > 0 ? `, ${s.unreadable} could not be read` : '') + `; findings: ${s.failFindings} FAIL, ${s.warnFindings} WARN`);
@@ -672,4 +824,4 @@ function formatAuditChainReport (report: AuditChainVerifyReport): string {
 }
 
 export { verifyAuditTrail, verifyAuditStore, verifyExitCode, formatAuditChainReport, AuditStoreUnreadableError, PAGE_SIZE as AUDIT_CHAIN_VERIFY_PAGE_SIZE, ID_LIST_MAX, FINDINGS_PER_CLASS_MAX };
-export type { AuditTrailReader, AuditReadOnlyStore, AuditChainFinding, AuditTrailReport, AuditChainVerifyReport, AuditChainVerifySummary, TrailRowStats, SidecarTables, AuditRecordLike, VerifyOptions };
+export type { AuditTrailReader, AuditReadOnlyStore, AuditChainFinding, AuditTrailReport, AuditChainVerifyReport, AuditChainVerifySummary, TrailRowStats, SidecarTables, AuditRecordLike, VerifyOptions, StoreVerifyOptions };
