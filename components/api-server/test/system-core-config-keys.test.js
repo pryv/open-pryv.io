@@ -410,6 +410,54 @@ describe('[PCK] the per-core keys through the API', function () {
       assert.ok(records.some((c) => c.action === 'admin.cli.coreConfig.unset' && c.record.target?.key === key), JSON.stringify(records));
     });
 
+    it('[PCK21] cache show, clear; core unset removes the key from this core\'s boot cache too (the file signed again)', () => {
+      const crypto = require('node:crypto');
+      const bootCache = require('business/src/platformConfig/bootCache.ts');
+      const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'pck21-'));
+      const file = nodePath.join(dir, 'platform-config-cache.json');
+      const reader = {
+        get: (k) => k === 'platform:configStore:cacheFile' ? file : config.get(k),
+        getLocal: (k) => k === 'platform:configStore:cacheFile' ? file : config.getLocal(k)
+      };
+      const write = (content, adminKey = config.get('auth:adminAccessKey')) => {
+        const key = Buffer.from(crypto.hkdfSync('sha256', adminKey, Buffer.alloc(0), 'pryv-platform-config-cache:' + coreId, 32));
+        const mac = crypto.createHmac('sha256', key).update(bootCache.canonical(content)).digest('hex');
+        fs.writeFileSync(file, JSON.stringify({ ...content, mac }), { mode: 0o600 });
+      };
+      const cli = (...args) => {
+        const res = spawnSync('node', [nodePath.join(root, 'bin/platform-config.js'), ...args], {
+          cwd: root, env: { ...process.env, ...childStorageEngineEnv(), platform__configStore__cacheFile: file }, encoding: 'utf8', timeout: 60000
+        });
+        return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };
+      };
+      try {
+        assert.match(cli('cache', 'show').stdout, /No boot cache file/);
+        write({ v: 1, coreId, release: 'test', rev: 5, writtenAt: Date.now(), platform: { 'service.name': 'Cached Name' }, core: { 'logs.console.level': 'warn' } });
+        const shown = cli('cache', 'show');
+        assert.equal(shown.status, 0, shown.stderr);
+        assert.match(shown.stdout, /revision 5/);
+        assert.match(shown.stdout, /\[platform\] service\.name = "Cached Name"/);
+        assert.match(shown.stdout, /\[this core\] logs\.console\.level = "warn"/);
+        // No row of this core for the key: nothing to do in the store, removed from the cache all the same.
+        const unset = cli('core', 'unset', 'logs.console.level');
+        assert.equal(unset.status, 0, unset.stderr);
+        assert.match(unset.stdout, /removed from this core's boot cache too/);
+        const after = bootCache.describeCacheFile(reader);
+        assert.equal(after.problem, null, 'still signed');
+        assert.deepEqual(after.entries.map((e) => e.key), ['service.name']);
+        // A file signed with another key: shown as not used.
+        write({ v: 1, coreId, release: 'test', rev: 5, writtenAt: Date.now(), platform: {}, core: {} }, 'another-admin-key-of-at-least-thirty-two-chars');
+        assert.match(cli('cache', 'show').stdout, /not used, its mac does not match/);
+        const cleared = cli('cache', 'clear');
+        assert.equal(cleared.status, 0, cleared.stderr);
+        assert.match(cleared.stdout, /removed/);
+        assert.equal(fs.existsSync(file), false);
+        assert.match(cli('cache', 'clear').stdout, /nothing to do/);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     it('[PCK17] export carries the rows of every core; import --with-core-rows writes this core\'s after the checks of core set; prune refuses this core and a registered core', async () => {
       const key = 'limits.batch.maxTotalItems';
       await coreRows.setCoreEntry(db, coreId, key, 600, by());
