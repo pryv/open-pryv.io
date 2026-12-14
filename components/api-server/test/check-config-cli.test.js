@@ -1296,6 +1296,58 @@ describe('[CKBV] bin/check-config.js refuses what the boot validation refuses', 
     assert.strictEqual(on.status, 0, on.stdout + on.stderr);
   });
 
+  it('[CKBVK] audit.chain.checkpoint: periods in range, the key file an Ed25519 private key matching keyId (never echoed), no anchor without a key', () => {
+    const crypto = require('node:crypto');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ckbvk-'));
+    try {
+      const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
+      const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+      const keyFile = path.join(dir, 'audit-chain.pem');
+      fs.writeFileSync(keyFile, pem, { mode: 0o600 });
+      const rsaFile = path.join(dir, 'rsa.pem');
+      fs.writeFileSync(rsaFile, crypto.generateKeyPairSync('rsa', { modulusLength: 1024 }).privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+      const garbage = path.join(dir, 'garbage.pem');
+      fs.writeFileSync(garbage, 'not a key at all: s3cr3t-c0ntent', { mode: 0o600 });
+      const keyId = 'sha256:' + crypto.createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex');
+      const K = 'audit.chain.checkpoint.';
+      const ok = (values) => assert.deepStrictEqual(bootProblems('checkAuditChain', values), [], JSON.stringify(values));
+      const one = (values, re) => {
+        const found = bootProblems('checkAuditChain', values);
+        assert.strictEqual(found.length, 1, JSON.stringify(values) + ' ' + JSON.stringify(found));
+        assert.match(found[0], re);
+        assert.doesNotMatch(found[0], /s3cr3t|BEGIN/, 'the key file is never echoed');
+      };
+      ok({});
+      ok({ [K + 'everyRows']: 1, [K + 'everySeconds']: 60 });
+      for (const bad of [0, -1, 1.5, '1000']) one({ [K + 'everyRows']: bad }, /everyRows/);
+      for (const bad of [0, 'x']) one({ [K + 'everySeconds']: bad }, /everySeconds/);
+      ok({ [K + 'privateKeyFile']: keyFile });
+      ok({ [K + 'privateKeyFile']: keyFile, [K + 'keyId']: keyId, [K + 'anchorFile']: path.join(dir, 'anchors.jsonl'), [K + 'anchorCommand']: ['/usr/bin/true'] });
+      one({ [K + 'privateKeyFile']: keyFile, [K + 'keyId']: 'sha256:' + '0'.repeat(64) }, /keyId/);
+      one({ [K + 'privateKeyFile']: path.join(dir, 'missing.pem') }, /cannot be read/);
+      one({ [K + 'privateKeyFile']: rsaFile }, /not an Ed25519 private key/);
+      one({ [K + 'privateKeyFile']: garbage }, /not an Ed25519 private key/);
+      one({ [K + 'keyId']: keyId }, /privateKeyFile is not/);
+      one({ [K + 'anchorFile']: path.join(dir, 'anchors.jsonl') }, /only signed checkpoints are anchored/);
+      one({ [K + 'anchorCommand']: ['/usr/bin/true'] }, /only signed checkpoints are anchored/);
+      one({ [K + 'privateKeyFile']: keyFile, [K + 'anchorCommand']: '/usr/bin/true --token x' }, /anchorCommand must be/);
+      // The check-config twin: a problem exits 1; a key other users can read is a warning.
+      const yaml = (cp) => BASE + '\naudit:\n  chain:\n    checkpoint:\n' + Object.entries(cp).map(([k, v]) => `      ${k}: ${JSON.stringify(v)}\n`).join('');
+      let res = runCheck(yaml({ privateKeyFile: rsaFile }));
+      assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+      assert.match(res.stderr, /not an Ed25519 private key/);
+      res = runCheck(yaml({ privateKeyFile: keyFile, keyId }));
+      assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+      assert.doesNotMatch(res.stdout + res.stderr, /other users than its owner/);
+      fs.chmodSync(keyFile, 0o644);
+      res = runCheck(yaml({ privateKeyFile: keyFile }));
+      assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+      assert.match(res.stdout + res.stderr, /can be read by other users than its owner \(mode 644\)/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('[CKBV2] webhooks.requestTimeoutMs and webhooks.allowedPrivateHosts the boot refuses are problems', () => {
     assert.strictEqual(bootProblems('checkWebhooks', { webhooks: { requestTimeoutMs: -1 } }).length, 1);
     const timeout = runCheck(BASE + '\nwebhooks:\n  requestTimeoutMs: -1\n');

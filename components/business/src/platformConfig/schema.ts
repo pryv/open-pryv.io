@@ -535,8 +535,8 @@ const MANAGED_STORAGE_KEYS: Record<string, KeyDef> = {
  *
  * Left in the files (see `NOT_IN_STORE`): what governs the record of the
  * administrators' own acts or the proof of erasures (`audit.active`,
- * `audit.onUserDelete`, `audit.chain.active`, `accountErasure.ledger.enabled`; and the retention of
- * the platform trail, per core), what is read before the platform store
+ * `audit.onUserDelete`, `audit.chain.active` and its checkpoint periods, `accountErasure.ledger.enabled`;
+ * the retention of the platform trail and the checkpoint key and anchor, per core), what is read before the platform store
  * answers (`integrity.isActive.*`, `storages.contentIndexes`),
  * `integrity.algorithm` (a change re-hashes every stored checksum) and
  * `webhooks.allowedPrivateHosts` (opens a core's private network).
@@ -1517,7 +1517,8 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
     'updates.**', 'account.**', 'services.email.*', 'services.email.from.**', 'cmc.**', 'delegation.**', 'sharedSecrets.**',
     'auth.passwordAttempts.**', 'services.mfa.attempts.**'
   ]],
-  [YAML_EVIDENCE, ['audit.active', 'audit.onUserDelete', 'audit.chain.active', 'accountErasure.ledger.enabled']],
+  [YAML_EVIDENCE, ['audit.active', 'audit.onUserDelete', 'audit.chain.active', 'audit.chain.checkpoint.everyRows', 'audit.chain.checkpoint.everySeconds',
+    'accountErasure.ledger.enabled']],
   [YAML_PRIVATE_NETWORK, ['webhooks.allowedPrivateHosts', 'cmc.allowedPrivateHosts']],
   [YAML_REHASH, ['integrity.algorithm']],
   [BEFORE_STORE, ['integrity.**', 'storages.contentIndexes.**']],

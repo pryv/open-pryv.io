@@ -1519,9 +1519,25 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # audit.chain.active: true links each stored audit record to the one before
 # # it by a SHA-256 hash (tamper evidence, verified offline). Platform-wide:
 # # the same on every core. Upgrade every process of a core together.
+# # checkpoint: with privateKeyFile set (an Ed25519 PEM readable by the core's
+# # user only, off the database volume: node bin/audit-chain.js keygen --out
+# # <file>), the head of each trail is signed every everyRows records or
+# # everySeconds; keyId, when set, is the key id the file must have. Each
+# # signed checkpoint can be copied outside the store: appended to anchorFile
+# # and/or written to the standard input of anchorCommand (a list: program,
+# # then arguments; credentials from its own environment, never its
+# # arguments). everyRows / everySeconds: platform-wide; the key and anchor:
+# # per core.
 # # audit:
 # #   chain:
 # #     active: false
+# #     checkpoint:
+# #       everyRows: 1000
+# #       everySeconds: 3600
+# #       privateKeyFile: null
+# #       keyId: null
+# #       anchorFile: null
+# #       anchorCommand: null
 # #   platformTrail:
 # #     filter:
 # #       methods:

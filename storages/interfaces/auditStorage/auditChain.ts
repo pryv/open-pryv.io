@@ -282,11 +282,17 @@ class AuditChainKeyError extends Error {
 
 /** An Ed25519 key (private or public) from PEM bytes or a KeyObject. */
 function auditChainKey (key: string | Buffer | KeyObject, kind: 'private' | 'public'): KeyObject {
+  let obj: KeyObject;
   try {
-    return ed25519Key(key, kind);
-  } catch (err) {
-    const why = err instanceof Error && /not an Ed25519 key|key is required/.test(err.message) ? err.message.replace(/^Backup signing: /, '') : 'unreadable';
-    throw new AuditChainKeyError(`not an Ed25519 ${kind} key (${why})`);
+    obj = key instanceof crypto.KeyObject ? key : kind === 'private' ? crypto.createPrivateKey(key) : crypto.createPublicKey(key);
+  } catch {
+    throw new AuditChainKeyError(`not an Ed25519 ${kind} key (it cannot be read as a ${kind} key)`);
+  }
+  if (obj.asymmetricKeyType !== 'ed25519') throw new AuditChainKeyError(`not an Ed25519 ${kind} key (${String(obj.asymmetricKeyType ?? obj.type)})`);
+  try {
+    return ed25519Key(obj, kind);
+  } catch {
+    throw new AuditChainKeyError(`not an Ed25519 ${kind} key (a ${kind} key is required)`);
   }
 }
 

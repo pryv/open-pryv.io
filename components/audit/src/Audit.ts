@@ -21,7 +21,7 @@ const { AuditAccessIds } = require('./MethodContextUtils.ts');
 const lossCounter = require('./lossCounter.ts');
 const { isErasedAccountRefusal } = require('./erasedAccountRefusal.ts') as typeof import('./erasedAccountRefusal.ts');
 const { applyAuditChainConfig } = require('./chainActivation.ts') as typeof import('./chainActivation.ts');
-const { createAuditCheckpointer, setAuditCheckpointer, getAuditCheckpointer } = require('./auditCheckpoints.ts') as typeof import('./auditCheckpoints.ts');
+const { createAuditCheckpointer, setAuditCheckpointer, getAuditCheckpointer, describeAuditChainConfig } = require('./auditCheckpoints.ts') as typeof import('./auditCheckpoints.ts');
 const { userLocalDirectory } = require('storage');
 const util = require('util');
 const { createId: cuid } = require('@paralleldrive/cuid2');
@@ -161,6 +161,7 @@ class Audit {
     // The key file was checked at boot (config validation): a throw here refuses the start.
     const checkpointer = createAuditCheckpointer(config, logger);
     setAuditCheckpointer(checkpointer);
+    for (const w of describeAuditChainConfig(config).warnings) logger.warn(w);
     if (chained != null) logger.info('Audit chain: ' + (chained ? 'on, ' + checkpointer.describe() : 'off'));
     else if (this._storage != null && config.get('audit:chain:active') === true) logger.warn('Audit chain: on in the configuration, but the audit storage cannot chain: records are not chained');
     this.#keepsPlatformTrail = this._storage?.acceptsPlatformTrail?.() === true;

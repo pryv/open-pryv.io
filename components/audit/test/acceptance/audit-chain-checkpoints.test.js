@@ -164,6 +164,20 @@ describe('[ACKP] audit chain checkpoints', function () {
     assert.strictEqual(auditAnchorTrouble.command - before.command, 3);
   });
 
+  it('[ACKP8] from the configuration: the key file, its key id asserted, the start-log words', () => {
+    const { createAuditCheckpointer } = require('audit/src/auditCheckpoints.ts');
+    const file = path.join(tmpDir, 'key-' + cuid() + '.pem');
+    fs.writeFileSync(file, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+    const reader = (values) => ({ get: (key) => values[key.split(':').join('.')] });
+    const K = 'audit.chain.checkpoint.';
+    assert.strictEqual(createAuditCheckpointer(reader({})).describe(), 'hash-only (no checkpoint key)');
+    const c = createAuditCheckpointer(reader({ [K + 'privateKeyFile']: file, [K + 'keyId']: auditChainKeyId(publicKey), [K + 'everyRows']: 5 }));
+    assert.strictEqual(c.describe(), 'checkpoints signed by ' + auditChainKeyId(publicKey));
+    assert.deepStrictEqual([c.signing, c.everyRows, c.everySeconds, c.anchor], [true, 5, 3600, null]);
+    assert.throws(() => createAuditCheckpointer(reader({ [K + 'privateKeyFile']: file, [K + 'keyId']: 'sha256:' + '0'.repeat(64) })), /keyId/);
+    assert.ok(createAuditCheckpointer(reader({ [K + 'privateKeyFile']: file, [K + 'anchorFile']: path.join(tmpDir, 'a.jsonl') })).anchor != null);
+  });
+
   it('[ACKP7] the anchor command runs one at a time; a full queue drops the line (counted)', async () => {
     const hang = [process.execPath, '-e', 'setTimeout(() => {}, 60000)'];
     const anchor = new AuditAnchor({ command: hang, timeoutMs: 300, queueMax: 2 });

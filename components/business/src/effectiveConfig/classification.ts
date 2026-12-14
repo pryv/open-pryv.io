@@ -288,6 +288,15 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['audit.active', P, p],
   ['audit.onUserDelete', P, p],
   ['audit.chain.active', P, p],
+  // What a checkpoint proves is the same on every core; the key, its id and
+  // the anchor are each host's (a core may sign with its own key).
+  ['audit.chain.checkpoint.everyRows', P, p],
+  ['audit.chain.checkpoint.everySeconds', P, p],
+  ['audit.chain.checkpoint.privateKeyFile', P, c],
+  ['audit.chain.checkpoint.keyId', P, c],
+  ['audit.chain.checkpoint.anchorFile', P, c],
+  // An argument list handed to a program: it could carry a credential.
+  ['audit.chain.checkpoint.anchorCommand', O, c],
   ['audit.storage.**', P, c],
   ['audit.platformTrail.filter.methods.include', P, c],
   ['audit.platformTrail.filter.methods.exclude', P, c],
@@ -420,6 +429,7 @@ const NAME_EXCEPTION_TABLE: string[] = [
   'oauth.clientMetadataDocuments.client.refreshTokenTTL',
   'oauth.clientMetadataDocuments.client.refreshTokenAbsoluteTTL',
   'oauth.signingKeys.*.privateKeyFile',
+  'audit.chain.checkpoint.privateKeyFile',
   'storages.engines.rqlite.auth.username',
   'storages.engines.rqlite.auth.enforce',
   'storages.engines.rqlite.bootstrapCluster',

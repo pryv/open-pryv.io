@@ -202,7 +202,9 @@ describe('[PCD] data policy in the platform store', function () {
   });
 
   it('[PCD5] what records the administrators\' own acts or proves erasures stays in the files: no row can be written, nor is one loaded', async () => {
-    const EVIDENCE = ['audit.active', 'audit.onUserDelete', 'audit.chain.active', 'audit.platformTrail.retentionDays', 'audit.platformTrail.pruneOnlyExported',
+    const EVIDENCE = ['audit.active', 'audit.onUserDelete', 'audit.chain.active', 'audit.chain.checkpoint.everyRows', 'audit.chain.checkpoint.everySeconds',
+      'audit.chain.checkpoint.privateKeyFile', 'audit.chain.checkpoint.keyId', 'audit.chain.checkpoint.anchorFile', 'audit.chain.checkpoint.anchorCommand',
+      'audit.platformTrail.retentionDays', 'audit.platformTrail.pruneOnlyExported',
       'audit.platformTrail.filter.methods.include', 'audit.storage.filter.methods.exclude', 'audit.syslog.active',
       'accountErasure.ledger.enabled', 'accountErasure.ledger.hmacKey'];
     const BEFORE_THE_STORE = ['integrity.isActive.events', 'integrity.isActive.accesses', 'integrity.isActive.attachments', 'integrity.algorithm', 'storages.contentIndexes'];
@@ -211,7 +213,8 @@ describe('[PCD] data policy in the platform store', function () {
       for (const other of Object.keys(SCHEMA)) assert.ok(!other.startsWith(key + '.') && !key.startsWith(other + '.'), key + ' / ' + other);
       await assert.rejects(pc.setEntry(memoryKv(), key, 1, BY), (err) => err instanceof pc.UnknownKeyError, key);
     }
-    for (const key of ['audit.active', 'audit.onUserDelete', 'audit.chain.active', 'accountErasure.ledger.enabled']) assert.match(pc.NOT_IN_STORE[key], /administrators' own acts/, key);
+    for (const key of ['audit.active', 'audit.onUserDelete', 'audit.chain.active', 'audit.chain.checkpoint.everyRows', 'audit.chain.checkpoint.everySeconds',
+      'accountErasure.ledger.enabled']) assert.match(pc.NOT_IN_STORE[key], /administrators' own acts/, key);
     // A row put straight into the store is not loaded.
     const { keys, config } = await load({ audit: { platformTrail: { retentionDays: 2190 } } }, { 'audit.platformTrail.retentionDays': 30, 'audit.active': false });
     assert.deepEqual(keys, []);
