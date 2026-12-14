@@ -561,8 +561,17 @@ async function auditPruneCommand ({ config, storages }, a) {
     if (pruneOnlyExported) console.log('  held back   ' + plan.heldBack + ' (older than --before, no recorded export covers them)');
     return 0;
   }
+  // The anchor at the cut is signed with this core's checkpoint key, when it has one.
+  let checkpointer;
+  try {
+    checkpointer = require('../components/audit/src/auditCheckpoints.ts').createAuditCheckpointer(config, require('@pryv/boiler').getLogger('audit-chain'));
+  } catch (err) {
+    console.error('admin: refused, nothing done: the audit chain checkpoint key: ' + err.message);
+    return 1;
+  }
   let written = null;
   const outcome = await retention.prunePlatformTrail({
+    checkpointer,
     retentionDays,
     before,
     pruneOnlyExported,
@@ -613,6 +622,9 @@ async function auditPruneCommand ({ config, storages }, a) {
       return 1;
     case 'unrecorded':
       console.error('admin: nothing removed: the record of the removal could not be written in the trail, or was not found there once written (see above).');
+      return 1;
+    case 'unanchored':
+      console.error('admin: nothing removed: the anchor of the audit chain at the cut could not be stored in the trail (see above); its record is in the trail; run it again.');
       return 1;
     case 'refused':
       console.error('admin: refused, nothing done: ' + limitLine + '.');

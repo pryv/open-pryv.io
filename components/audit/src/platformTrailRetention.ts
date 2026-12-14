@@ -6,6 +6,10 @@
  */
 import { randomUUID } from 'node:crypto';
 import AuditFilter, { ADMIN_ACTS } from './AuditFilter.ts';
+import { AuditCheckpointer } from './auditCheckpoints.ts';
+import type { AuditChainCut, AuditCheckpoint } from 'storages/interfaces/auditStorage/auditChain.ts';
+
+const PLATFORM_TRAIL = 'platform-trail';
 
 /**
  * Retention of the platform trail of a core (`audit.platformTrail.retentionDays`,
@@ -240,7 +244,22 @@ export type PrunableTrail = {
   pruneThrough: (boundary: TrailBoundary, limit: number) => Promise<{ removed: number }>;
   /** The trail's ordinary read: the record of a removal is read back, the exports looked up. */
   getEvents: (params: TrailQuery) => TrailEvent[] | null | Promise<TrailEvent[] | null>;
+  /** The audit chain of the trail (an engine that chains): the cut of a prune, the checkpoints. */
+  chainCutThrough?: (boundary: TrailBoundary, count: number, afterSeq?: number) => Promise<AuditChainCut | null>;
+  auditCheckpoints?: () => Promise<AuditCheckpoint[]>;
+  writeCheckpoint?: (cp: AuditCheckpoint) => Promise<{ stored: boolean }>;
 };
+
+/**
+ * The prune anchor (`result.anchor` of the record of a removal): a
+ * checkpoint, reason `prune`, over the chained record of highest seq among
+ * those removed (signed when a key is configured), and what it vouches for
+ * below it: `genesis` (the chain was whole from seq 1), `prune-anchor` (it
+ * was whole from the previous prune anchor, which vouched in turn), `gap`
+ * (records were removed before without an anchor: nothing vouches for them,
+ * and no later anchor does either).
+ */
+export type PruneAnchor = AuditCheckpoint & { from: 'genesis' | 'prune-anchor' | 'gap' };
 /** The recorded export that holds a removed range (`admin.cli.trail.exported`). */
 export type ExportRef = { recordId: string; sha256: string; fromTime: number | null; toTime: number; count: number };
 
@@ -258,6 +277,47 @@ async function newestOf (trail: PrunableTrail, methodId: string, limit: number):
 
 const sameBoundary = (a: unknown, b: TrailBoundary | null): boolean =>
   b != null && a != null && typeof a === 'object' && (a as TrailBoundary).time === b.time && (a as TrailBoundary).id === b.id;
+
+/** Whether the anchor read back is the one written (both null, or the same checkpoint). */
+function sameAnchor (a: unknown, b: PruneAnchor | null): boolean {
+  if (b == null) return a == null;
+  const x = a as Partial<PruneAnchor> | null;
+  return x != null && typeof x === 'object' && x.seq === b.seq && x.rowHash === b.rowHash && x.signature === b.signature && x.from === b.from;
+}
+
+/** Prune records read at most when looking for the one that holds the previous anchor. */
+const ANCHOR_LOOKUP_LIMIT = 100;
+
+/** What the anchor of `cp` (a stored prune checkpoint) vouches for, read from the record that holds it; null when no record does. */
+async function anchorFromRecord (trail: PrunableTrail, cp: AuditCheckpoint): Promise<PruneAnchor['from'] | null> {
+  for (const e of await newestOf(trail, PRUNED_METHOD_ID, ANCHOR_LOOKUP_LIMIT)) {
+    const a = e.content?.record?.result?.anchor as Partial<PruneAnchor> | null | undefined;
+    if (a != null && a.seq === cp.seq && a.rowHash === cp.rowHash) return a.from === 'genesis' || a.from === 'prune-anchor' || a.from === 'gap' ? a.from : null;
+  }
+  return null;
+}
+
+/**
+ * The anchor of a removal of the `count` oldest records up to `last`: null
+ * when none of them is chained (or the trail does not chain). Built over the
+ * cut (`chainCutThrough`), signed when the checkpointer has a key. `stored`:
+ * the records removed are all below the latest stored prune anchor (records
+ * kept under an earlier cut), which then stands for them as it is.
+ */
+async function pruneAnchor (trail: PrunableTrail, last: TrailBoundary, count: number, checkpointer: Pick<AuditCheckpointer, 'build'>, nowMs: number): Promise<{ anchor: PruneAnchor | null; stored: boolean }> {
+  if (typeof trail.chainCutThrough !== 'function') return { anchor: null, stored: false };
+  const prunes = (typeof trail.auditCheckpoints === 'function' ? await trail.auditCheckpoints() : []).filter((c) => c.reason === 'prune');
+  const previous = prunes.reduce<AuditCheckpoint | null>((a, c) => a == null || c.seq > a.seq ? c : a, null);
+  const cut = await trail.chainCutThrough(last, count, previous?.seq ?? 0);
+  if (cut == null) return { anchor: null, stored: false };
+  const previousFrom = previous == null ? null : await anchorFromRecord(trail, previous);
+  if (previous != null && cut.seq <= previous.seq) return { anchor: { ...previous, from: previousFrom ?? 'gap' }, stored: true };
+  // Whole since the previous anchor (or seq 1), and that one vouched in turn: else nothing vouches below.
+  let from: PruneAnchor['from'] = 'gap';
+  if (cut.continuous && previous == null) from = 'genesis';
+  else if (cut.continuous && (previousFrom === 'genesis' || previousFrom === 'prune-anchor')) from = 'prune-anchor';
+  return { anchor: { ...checkpointer.build(PLATFORM_TRAIL, cut.seq, cut.rowHash, 'prune', nowMs), from }, stored: false };
+}
 
 /**
  * The newest export recorded in the trail whose range covers `[first, last]`
@@ -341,8 +401,8 @@ export type PrunedRecord = {
     /** `pruneOnlyExported` on: where the recorded exports stop without a gap (the cut is never later). */
     exportedUntil?: number | null;
     trigger: PruneTrigger;
-    /** Reserved for a hash chain of the trail: the signed anchor at the cut. */
-    anchor: null;
+    /** The anchor at the cut when the removed records are chained (see `PruneAnchor`), else null. */
+    anchor: PruneAnchor | null;
   };
 };
 
@@ -412,6 +472,8 @@ export type PruneDeps = {
   coreId: string;
   /** Writes the record; resolves false when it was not written. Never throws (a throw counts as false). */
   record: (record: PrunedRecord) => Promise<boolean>;
+  /** Builds, signs (with a key) and stores the prune anchor; default: unsigned (hash-only). */
+  checkpointer?: Pick<AuditCheckpointer, 'build' | 'store'>;
   logger: LoggerLike;
   /** Milliseconds since the epoch. */
   now?: () => number;
@@ -422,11 +484,12 @@ export type PruneDeps = {
 export type PruneOutcome = {
   /**
    * `busy`: another removal on this core holds the window; `unrecorded`: the
-   * record could not be written, nothing removed; `unexported`: records are
+   * record could not be written, nothing removed; `unanchored`: the anchor
+   * at the cut could not be stored, nothing removed; `unexported`: records are
    * due but no recorded export covers them (`pruneOnlyExported`), nothing
    * removed; `refused`: a cut later than the retention allows, nothing done.
    */
-  status: 'busy' | 'nothing' | 'pruned' | 'unrecorded' | 'unexported' | 'refused' | 'failed';
+  status: 'busy' | 'nothing' | 'pruned' | 'unrecorded' | 'unanchored' | 'unexported' | 'refused' | 'failed';
   removed: number;
   capped: boolean;
   /** `pruneOnlyExported` on: the records left because no recorded export covers them (counted up to the cap). */
@@ -514,6 +577,10 @@ export async function prunePlatformTrail (deps: PruneDeps): Promise<PruneOutcome
     } catch (err) {
       logger.warn('platform trail retention: the recorded exports could not be read (exportRef left null): ' + (err instanceof Error ? err.message : String(err)));
     }
+    // The anchor at the cut, when the records removed are chained: in the
+    // record, then stored. No stored anchor, no removal.
+    const checkpointer = deps.checkpointer ?? new AuditCheckpointer();
+    const { anchor, stored: anchorStored } = await pruneAnchor(deps.trail, range.last, range.count, checkpointer, now);
     // ⚑ The record first: no record, no removal. Written, then read back from
     // the trail: a writer that reports success without storing is caught here.
     let recorded = false;
@@ -534,14 +601,15 @@ export async function prunePlatformTrail (deps: PruneDeps): Promise<PruneOutcome
           exportRef,
           ...(watermark ? { exportedUntil: plan.exportedUntil ?? null } : {}),
           trigger,
-          anchor: null
+          anchor
         }
       });
       if (recorded) {
         const last = range.last;
         recorded = (await newestOf(deps.trail, PRUNED_METHOD_ID, READ_BACK_LIMIT)).some((e) => {
           const r = e.content?.record?.result;
-          return r != null && r.cutoffTime === cutoffTime && r.removed === range.count && r.trigger === trigger && sameBoundary(r.last, last);
+          return r != null && r.cutoffTime === cutoffTime && r.removed === range.count && r.trigger === trigger && sameBoundary(r.last, last) &&
+            sameAnchor(r.anchor, anchor);
         });
         if (!recorded) logger.error('platform trail retention: the record of the removal was reported written but is not in the trail');
       }
@@ -554,6 +622,16 @@ export async function prunePlatformTrail (deps: PruneDeps): Promise<PruneOutcome
         `the record of their removal (${PRUNED_METHOD_ID}) could not be written in the trail (audit storage, or audit filters that do not keep it)`);
       await release();
       return { status: 'unrecorded', removed: 0, capped: false, ...held };
+    }
+    if (anchor != null && !anchorStored) {
+      try {
+        await checkpointer.store(deps.trail, PLATFORM_TRAIL, anchor);
+      } catch (err) {
+        logger.error(`platform trail retention: ${range.count} record(s) older than ${isoOf(cutoffTime)} NOT removed: the anchor at the cut ` +
+          `(seq ${anchor.seq}) could not be stored in the trail: ${err instanceof Error ? err.message : String(err)}`);
+        await release();
+        return { status: 'unanchored', removed: 0, capped: false, ...held };
+      }
     }
     while (removed < range.count) {
       const n = (await deps.trail.pruneThrough(range.last, Math.min(batch, range.count - removed))).removed;

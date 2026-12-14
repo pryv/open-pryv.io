@@ -224,7 +224,13 @@ describe('[PTRT] platform trail retention: the pass', function () {
     assert.deepStrictEqual(result.last, { time: last.time, id: last.id });
     assert.strictEqual(result.capped, false);
     assert.strictEqual(result.exportRef, null);
-    assert.strictEqual(result.anchor, null);
+    if (config.get('audit:chain:active') === true) {
+      // The records removed are chained: the anchor at the cut, unsigned without a checkpoint key, stored in the trail.
+      assert.deepStrictEqual([result.anchor?.reason, result.anchor?.keyId, result.anchor?.signature], ['prune', null, null]);
+      assert.ok((await trail.auditCheckpoints()).some((c) => c.reason === 'prune' && c.seq === result.anchor.seq && c.rowHash === result.anchor.rowHash));
+    } else {
+      assert.strictEqual(result.anchor, null);
+    }
     assert.strictEqual(result.trigger, 'pass');
     assert.ok(!('exportedUntil' in result), 'no watermark field when pruneOnlyExported is off');
     assert.ok(Math.abs(result.cutoffTime - (Date.now() / 1000 - 30 * DAY)) < 60, String(result.cutoffTime));

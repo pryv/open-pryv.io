@@ -38,6 +38,14 @@
  * the checkpoints, and a cut tail. A checkpoint below what is kept of a
  * trail cannot be checked and is counted only.
  *
+ * The platform trail's oldest records are removed by its retention, each
+ * prune leaving an anchor (a checkpoint, reason `prune`) at its cut: its chain
+ * is walked from the latest one (with keys given, the latest they signed),
+ * the records kept below it checked against their own hash only, and the
+ * record of that prune must say the chain was whole below it (from genesis,
+ * or from an anchor that said so in turn): a cut made with no anchor stays a
+ * `seq-gap` for good.
+ *
  * Classes of findings:
  * - FAIL: `row-mismatch`, `row-missing`, `link-broken`, `seq-gap`,
  *   `genesis-mismatch`, `genesis-unverifiable`, `head-mismatch`, `restart`,
@@ -169,6 +177,10 @@ interface AuditTrailReport {
   checkpoints: { stored: number, signatureVerified: number, belowCut: number };
   /** The anchor lines of this trail: how many were checked, how many are below what is kept (not checkable). */
   anchors: { checked: number, belowCut: number };
+  /** The platform trail: the prune anchor its chain is verified from (null: from genesis). */
+  walkFrom: { from: 'prune-anchor', seq: number } | null;
+  /** Chain rows kept at or below that anchor's seq, checked against their own hash only. */
+  straddlers: number;
   findings: AuditChainFinding[];
 }
 
@@ -295,6 +307,8 @@ function afterChainSince (ms: number | null, chainSinceMs: number | null): boole
 }
 
 const PRUNE_HINT = 'on the platform trail, a retention prune removes the oldest records: without a prune anchor this cannot be told from a deletion';
+/** The method id of the record of a platform trail prune, which holds the prune anchor in `content.record.result.anchor`. */
+const PRUNED_ACTION = 'admin.platformTrail.pruned';
 
 /** Verify one trail; reads it through `reader` (one snapshot), changes nothing. */
 async function verifyAuditTrail (reader: AuditTrailReader, userId: string, options: VerifyOptions = {}): Promise<AuditTrailReport> {
@@ -315,6 +329,8 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
     restoreRows: 0,
     checkpoints: { stored: 0, signatureVerified: 0, belowCut: 0 },
     anchors: { checked: 0, belowCut: 0 },
+    walkFrom: null,
+    straddlers: 0,
     findings: []
   };
   const F = new TrailFindings();
@@ -370,11 +386,33 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
     F.push({ level: 'FAIL', class: 'head-mismatch', message: 'the head row of this trail is missing while chain rows exist' });
   }
 
+  // The platform trail's oldest records are removed by its retention: its
+  // chain is verified from the latest prune anchor (with keys given, the
+  // latest one signed by them), not from genesis. The records kept below
+  // that cut ("straddlers": kept by the time order of the prune, below the
+  // cut in seq order) are checked against their own hash only.
+  const keyMode = publicKeys != null && publicKeys.size > 0;
+  let start: AuditCheckpoint | null = null;
+  if (isPlatformTrail(userId)) {
+    for (const cp of checkpoints) {
+      if (cp.reason !== 'prune' || (start != null && cp.seq <= start.seq)) continue;
+      const key = cp.keyId != null ? publicKeys?.get(cp.keyId) : undefined;
+      if (keyMode && (key == null || !checkpointSignatureValid(userId, cp, key))) continue;
+      start = cp;
+    }
+  }
+  if (start != null) report.walkFrom = { from: 'prune-anchor', seq: start.seq };
+  let vouched: string | null = null; // what the record holding the start's anchor says it vouches for
+  let lastBelow: number | null = null;
+
   // The row hashes the checkpoints and anchors name, kept as the walk meets them.
   const wanted = new Set<number>([...checkpoints.map((c) => c.seq), ...anchors.map((a) => a.seq)]);
   const hashAt = new Map<number, string>();
-  let expected = 1;
-  let prev: AuditChainRow | null = null; // the last row taken in the chain's order
+  let expected = start != null ? start.seq + 1 : 1;
+  // The last row taken in the chain's order (from a prune anchor: the anchored row, gone).
+  let prev: AuditChainRow | null = start != null
+    ? { seq: start.seq, eventId: '', origin: 'live', prevHash: '', rowHash: start.rowHash, chainVersion: CHAIN_VERSION, event: null }
+    : null;
   let met = 0; // records met by the walk
   let genesisUnverifiable = false;
   let minChainedTime: number | null = null;
@@ -385,6 +423,17 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
       report.chainRows++;
       if (row.event != null) met++;
       const seq = row.seq;
+      // At or below a prune anchor: a record kept under the cut, its own hash checked (the anchored row too, if not removed yet).
+      if (start != null && Number.isSafeInteger(seq) && seq >= 1 && seq <= start.seq && (lastBelow == null || seq > lastBelow)) {
+        lastBelow = seq;
+        report.straddlers++;
+        checkRow(row);
+        if (seq === start.seq && row.rowHash !== start.rowHash) {
+          F.push({ level: 'FAIL', class: 'checkpoint-mismatch', seq, message: `seq ${seq}: the chain's row differs from the prune anchor at that seq` });
+        }
+        if (wanted.has(seq)) hashAt.set(seq, row.rowHash);
+        continue;
+      }
       // Below 1, not an integer, or not above the row before it: never taken in the chain.
       if (!Number.isSafeInteger(seq) || seq < 1 || (prev != null && seq <= prev.seq)) {
         F.push({
@@ -494,6 +543,33 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
     }
     if (row.origin === 'restore') report.restoreRows++;
     if (typeof e.time === 'number' && (minChainedTime == null || e.time < minChainedTime)) minChainedTime = e.time;
+    // The record of the prune whose anchor the walk starts from: what it vouches for below the cut.
+    if (start != null && vouched == null && row.seq > start.seq) {
+      const content = e.content as { action?: unknown, record?: { result?: { anchor?: { seq?: unknown, rowHash?: unknown, from?: unknown } } } } | undefined;
+      const a = content?.action === PRUNED_ACTION ? content.record?.result?.anchor : undefined;
+      if (a != null && a.seq === start.seq && a.rowHash === start.rowHash) vouched = typeof a.from === 'string' ? a.from : 'unknown';
+    }
+  }
+
+  if (start != null) {
+    if (vouched == null) {
+      F.push({
+        level: 'FAIL',
+        class: 'seq-gap',
+        seq: 1,
+        message: `the walk starts at the prune anchor at seq ${start.seq}, but the record of that prune is not in the chain: nothing vouches for the records removed`,
+        hint: PRUNE_HINT
+      });
+    } else if (vouched !== 'genesis' && vouched !== 'prune-anchor') {
+      F.push({
+        level: 'FAIL',
+        class: 'seq-gap',
+        seq: 1,
+        message: 'records were removed before the first prune anchor of this trail (by a release without it, or by hand): nothing vouches for them, ' +
+          `whatever anchors came after (the prune anchor at seq ${start.seq} says ${JSON.stringify(vouched)})`,
+        hint: 'a permanent finding of this trail: the operator explains it once, as a restart'
+      });
+    }
   }
 
   if (genesisUnverifiable) {
@@ -523,14 +599,15 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
   }
 
   // ---- The checkpoints: each names a chain row as it is, and is signed by a given key ----
-  const keyMode = publicKeys != null && publicKeys.size > 0;
   const notChecked = new Map<string, number>(); // signed by a key not given: key id -> count
   let signedUpTo = 0; // the highest seq signed by a given key, with its row as signed
   for (const cp of checkpoints) {
     const what = `checkpoint (${cp.reason}) at seq ${cp.seq}`;
-    const h = hashAt.get(cp.seq);
+    const h = hashAt.get(cp.seq) ?? (start != null && cp.seq === start.seq ? start.rowHash : undefined);
     const rowOk = h === cp.rowHash;
-    if (h == null) {
+    if (h == null && start != null && cp.seq < start.seq) {
+      report.checkpoints.belowCut++; // its row was removed by a prune: its signature only is checked
+    } else if (h == null) {
       F.push({ level: 'FAIL', class: 'checkpoint-mismatch', seq: cp.seq, message: `${what}: the chain has no row there (a cut tail, or a chain rebuilt with fewer records)` });
     } else if (!rowOk) {
       F.push({ level: 'FAIL', class: 'checkpoint-mismatch', seq: cp.seq, message: `${what}: the chain's row differs from the one checkpointed (the chain was rewritten after it)` });
@@ -573,11 +650,12 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
 
   // ---- The anchor lines (copies kept outside the store): each matches the chain and a stored checkpoint ----
   for (const a of anchors) {
-    report.anchors.checked++;
     const problems: string[] = [];
-    const h = hashAt.get(a.seq);
-    if (h == null) problems.push('the chain has no row there');
-    else if (h !== a.rowHash) problems.push('the chain\'s row differs from the one anchored');
+    const h = hashAt.get(a.seq) ?? (start != null && a.seq === start.seq ? start.rowHash : undefined);
+    if (h == null && start != null && a.seq < start.seq) report.anchors.belowCut++; // its row was removed by a prune
+    else report.anchors.checked++;
+    if (h == null && !(start != null && a.seq < start.seq)) problems.push('the chain has no row there');
+    else if (h != null && h !== a.rowHash) problems.push('the chain\'s row differs from the one anchored');
     const stored = checkpoints.find((c) => c.seq === a.seq && c.reason === a.reason);
     if (stored == null) problems.push('the checkpoint is not stored in the trail');
     else if (stored.rowHash !== a.rowHash || stored.timeMs !== a.timeMs || stored.keyId !== a.keyId || stored.signature !== a.signature) problems.push('the stored checkpoint differs');
@@ -678,6 +756,8 @@ function unreadableTrail (userId: string, message: string, remedy: string | null
     restoreRows: 0,
     checkpoints: { stored: 0, signatureVerified: 0, belowCut: 0 },
     anchors: { checked: 0, belowCut: 0 },
+    walkFrom: null,
+    straddlers: 0,
     findings: [{ level: 'ERROR', class: 'store-unreadable', message, ...(remedy != null ? { remedy } : {}) }]
   };
 }
@@ -773,6 +853,10 @@ function formatAuditChainReport (report: AuditChainVerifyReport): string {
       const before = t.rowsBeforeChain === 'unknown' ? 'unknown' : String(t.rowsBeforeChain ?? 0);
       lines.push(`trail ${t.userId}: ${t.status === 'pass' ? 'PASS' : 'FAIL'} (${t.rows} rows: ${t.chainRows} in the chain, head at seq ${t.headSeq ?? '(missing)'})`);
       lines.push(`  INFO rows before the chain: ${before}; restored rows: ${t.restoreRows}`);
+      if (t.walkFrom != null) {
+        lines.push(`  INFO verified from the prune anchor at seq ${t.walkFrom.seq} (the records before it were removed by the retention); ` +
+          `records kept below it (own hash only): ${t.straddlers}`);
+      }
       if (t.checkpoints.stored > 0 || t.anchors.checked > 0 || t.anchors.belowCut > 0) {
         lines.push(`  INFO checkpoints: ${t.checkpoints.stored} stored, ${t.checkpoints.signatureVerified} with a signature verified` +
           (t.checkpoints.belowCut > 0 ? `, ${t.checkpoints.belowCut} below what is kept (not checked)` : '') +

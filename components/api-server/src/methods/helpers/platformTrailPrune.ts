@@ -10,6 +10,7 @@ import * as storages from 'storages';
 import { PLATFORM_TRAIL_USER_ID } from 'storages/interfaces/auditStorage/AuditStorage.ts';
 import { platformTrailRetentionDays, platformTrailPruneOnlyExported, platformTrailKeeps, prunePlatformTrail, PRUNED_METHOD_ID } from 'audit/src/platformTrailRetention.ts';
 import type { PrunableTrail, ExpiringState, PrunedRecord, PruneOutcome } from 'audit/src/platformTrailRetention.ts';
+import { getAuditCheckpointer, createAuditCheckpointer } from 'audit/src/auditCheckpoints.ts';
 import { recordAdminAct } from './adminAudit.ts';
 import type { AdminAuditContext } from './adminAudit.ts';
 
@@ -73,6 +74,8 @@ export async function prunePlatformTrailPass (config: ConfigLike, options: { now
     state,
     coreId: String(config.get('core:id') ?? 'single'),
     record: options.record ?? ((record) => recordPruned(config, record)),
+    // The anchor at the cut, signed with the core's checkpoint key when it has one (the audit's own checkpointer).
+    checkpointer: getAuditCheckpointer() ?? createAuditCheckpointer(config, logger),
     logger,
     now: options.now,
     batchSize: options.batchSize,
