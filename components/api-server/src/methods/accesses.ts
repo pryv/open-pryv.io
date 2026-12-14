@@ -1615,8 +1615,11 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     }
     if (access == null || isHiddenPlatformAccess(currentAccess, access)) { return next(errors.unknownResource('access', params.id)); }
     const accessSerial = (access.serial == null) ? null : access.serial;
-    if ((accessSerial == null && ref.serial != null) ||
-        (accessSerial != null && ref.serial !== accessSerial)) {
+    // An access deleting itself by its base id raises no concurrency question:
+    // it is the head the token stands for, whatever its serial.
+    const selfByBaseId = ref.serial == null && access.id === currentAccess.id;
+    if (!selfByBaseId && ((accessSerial == null && ref.serial != null) ||
+        (accessSerial != null && ref.serial !== accessSerial))) {
       return next(errors.staleResource('access', {
         provided: params.id,
         currentSerial: accessSerial

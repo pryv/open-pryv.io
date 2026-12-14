@@ -48,6 +48,17 @@
 - The startup snapshot line `[platform-config-snapshot]` carries `auth.keyRoot.fingerprint` when the key
   is set (the hash of a platform without it is unchanged).
 
+### `access-info`: the same access id as `accesses.get`; an access deletes itself by its base id
+
+- `GET /access-info` now returns `id`, `createdBy` and `modifiedBy` in the wire form `accesses.get`,
+  `accesses.getOne`, `accesses.create` and `accesses.update` use: `<base>:<serial>` once the access was
+  updated in place (unchanged for an access never updated). Before, it returned the bare base id, which
+  `accesses.delete` refused with `409 stale-resource`. A client that compares the `access-info` id with
+  base ids it stored should compare the part before `:`.
+- `accesses.delete` of an access by itself (the token deletes its own access) accepts its bare base id
+  even when the access was updated in place: no `stale-resource` for a self-delete. Deleting another
+  access by a stale id is still refused as before.
+
 ### Per-core configuration: a core id the platform store cannot name
 
 - On a core whose `core.id` does not match `^[A-Za-z0-9._-]{1,128}$` (the core ids of the platform
