@@ -206,9 +206,10 @@ describe('[PCK] the per-core keys through the API', function () {
       'auth.passwordCheckConcurrency': 1,
       'auth.passwordCheckQueue': 0
     };
-    // Every key read at a restart of the workers by a reader set up before the load.
+    // Every key read at a restart of the workers by a reader set up before the load (the `early` ones,
+    // read before the boiler's logger, reach their readers through the boot cache instead: [PCB]).
     assert.deepEqual(Object.keys(rows).sort(), Object.entries(pc.CORE_SCHEMA)
-      .filter(([key, def]) => def.appliesAt === 'restart' && !['http.responseIdleTimeoutMs', 'socketIO.maxMessageBytes'].includes(key)).map(([key]) => key).sort());
+      .filter(([key, def]) => def.appliesAt === 'restart' && def.early !== true && !['http.responseIdleTimeoutMs', 'socketIO.maxMessageBytes'].includes(key)).map(([key]) => key).sort());
     for (const [key, value] of Object.entries(rows)) {
       assert.notDeepEqual(config.get(pc.configPath(key)), value, key + ': the files hold another value');
       await coreRows.setCoreEntry(db, coreId, key, value, { kind: 'cli', coreId });

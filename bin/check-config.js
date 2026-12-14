@@ -260,23 +260,17 @@ if (nodeMajor < 24 || (nodeMajor === 24 && (nodeMinor < 22 || (nodeMinor === 22 
 // value from this core's boot cache). This script does not read the store: a note says
 // where the value must come from instead of a problem. Not on a core that ignores the
 // store or pins the key to its files.
+// (Modules without a logger only: this script runs without the boiler, so it reads neither the
+// store nor the boot cache; `node bin/platform-config.js cache show` shows the cache.)
 const storeMayGive = (() => {
-  const pc = require('../components/business/src/platformConfig/index.ts');
-  const settings = pc.configStoreSettings(configReader);
-  let cache = null;
-  try {
-    const coreId = typeof coreIdentity?.id === 'string' ? coreIdentity.id : undefined;
-    cache = require('../components/business/src/platformConfig/bootCache.ts').describeCacheFile({
-      get: (k) => k === 'core:id' && coreId != null ? coreId : configReader.get(k)
-    });
-  } catch (_err) { /* no cache read: the store note */ }
+  const { SCHEMA, BOOT_REQUIRED_KEYS } = require('../components/business/src/platformConfig/schema.ts');
+  const { configStoreSettings, isPinnedLocal } = require('../components/business/src/platformConfig/localSwitch.ts');
+  const settings = configStoreSettings(configReader);
   return (key, value) => {
     if (value != null && value !== '') return false;
-    if (settings.ignore || !pc.BOOT_REQUIRED_KEYS.includes(key) || pc.keyDef(key) == null || pc.isPinnedLocal(settings, key)) return false;
-    const cached = cache != null && cache.problem == null && Array.isArray(cache.entries) && cache.entries.some((e) => e.key === key && e.known);
-    notes.push(cached
-      ? `${key}: not in the files: provided by this core's boot cache (revision ${cache.rev}) until the platform store answers at boot`
-      : `${key}: not in the files: must come from the platform store at boot (the core does not start without it): not checked here`);
+    if (settings.ignore || !BOOT_REQUIRED_KEYS.includes(key) || !Object.prototype.hasOwnProperty.call(SCHEMA, key) || isPinnedLocal(settings, key)) return false;
+    notes.push(`${key}: not in the files: must come from this core's boot cache or the platform store at boot (the core does not start ` +
+      'without it; `node bin/platform-config.js cache show` lists the cache): not checked here');
     return true;
   };
 })();
