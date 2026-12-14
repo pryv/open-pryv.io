@@ -29,6 +29,7 @@ export interface BootstrapContext {
   secrets: {
     adminAccessKey: string;
     filesReadTokenSecret: string;
+    keyRoot: string | null;
     letsEncryptAtRestKey: string | null;
     piiHmacKey: string | null;
     peer: { peerKey: string; peerAuth: string } | null;
@@ -60,6 +61,15 @@ export function resolveContext (config: ConfigReader, args: CliArgs): BootstrapC
   }
   if (!isUsableSecret(filesReadTokenSecret)) {
     throw new Error('auth.filesReadTokenSecret is not set (still on placeholder); cannot ship a bundle.');
+  }
+
+  // Bundle v6: auth.keyRoot, the root of the derived keys. A platform without
+  // it sends none: the joiner derives from the admin key the bundle carries.
+  // A set but unusable one is refused: the joiner would derive other keys.
+  const rawKeyRoot = config.get('auth:keyRoot');
+  const keyRoot = isUsableSecret(rawKeyRoot) ? rawKeyRoot : null;
+  if (keyRoot == null && rawKeyRoot != null && rawKeyRoot !== '') {
+    throw new Error('auth.keyRoot is set but is not a usable secret (placeholder or not a string); cannot ship a bundle.');
   }
 
   // letsEncrypt.atRestKey: joiners share the AES-GCM key that encrypts certs
@@ -102,7 +112,7 @@ export function resolveContext (config: ConfigReader, args: CliArgs): BootstrapC
     tokensPath,
     dnsDomain,
     ackUrlBase,
-    secrets: { adminAccessKey, filesReadTokenSecret, letsEncryptAtRestKey, piiHmacKey, peer, rqliteAuth, ledgerHmacKey },
+    secrets: { adminAccessKey, filesReadTokenSecret, keyRoot, letsEncryptAtRestKey, piiHmacKey, peer, rqliteAuth, ledgerHmacKey },
     rqlite: { raftPort, httpPort }
   };
 }

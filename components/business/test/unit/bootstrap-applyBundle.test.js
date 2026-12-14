@@ -409,6 +409,38 @@ describe('[APPLYBUNDLE] applyBundle', function () {
     assert.equal(yaml.load(fs.readFileSync(result2.configPath, 'utf8')).accountErasure, undefined);
   });
 
+  it('[BV63] a v6 bundle: the joiner gets auth.keyRoot, passes the issuer\'s key-root check and finds the same ledger rows; none without it', async () => {
+    const { keyRootAtBoot } = require('../../src/keys/keyRootGuard.ts');
+    const { ledgerKey, userIdHash } = require('../../src/erasureLedger/index.ts');
+    const KEY_ROOT = 'the-former-admin-key-of-core-a-0123456789';
+    const auth = { adminAccessKey: 'admin-key-0123456789abcdef0123', filesReadTokenSecret: 'files-secret-0123456789abcdef0' };
+    const armored = makeArmoredBundle(path.join(tmp, 'issuer-ca-v6'), { platformSecrets: { auth: { ...auth, keyRoot: KEY_ROOT } } });
+    const result = await applyBundleMod.applyBundle({
+      armoredBundle: armored, passphrase: PASSPHRASE, configDir: path.join(tmp, 'config-v6'), tlsDir: path.join(tmp, 'tls-v6')
+    });
+    const parsed = yaml.load(fs.readFileSync(result.configPath, 'utf8'));
+    assert.equal(parsed.auth.keyRoot, KEY_ROOT);
+    // The issuing core (another admin key, the same root) wrote the check row; the joiner passes it.
+    const rows = new Map();
+    const kv = {
+      getPlatformKv: async (k) => rows.get(k) ?? null,
+      setPlatformKvIfAbsent: async (k, v) => { if (rows.has(k)) return false; rows.set(k, v); return true; }
+    };
+    const configOf = (values) => ({ get: (key) => key.split(':').reduce((n, s) => (n == null ? undefined : n[s]), values) });
+    const issuer = configOf({ auth: { adminAccessKey: 'a-rotated-admin-key-of-core-a-0123', keyRoot: KEY_ROOT } });
+    const joiner = configOf(parsed);
+    const noop = () => {};
+    await keyRootAtBoot({ kv, config: issuer, coreId: 'core-a', log: noop, warn: noop });
+    const status = await keyRootAtBoot({ kv, config: joiner, coreId: 'core-b', log: noop, warn: noop });
+    assert.equal(status.state, 'match');
+    assert.equal(userIdHash(ledgerKey(joiner), 'user-1'), userIdHash(ledgerKey(issuer), 'user-1'));
+    const none = makeArmoredBundle(path.join(tmp, 'issuer-ca-v6-none'), { platformSecrets: { auth } });
+    const result2 = await applyBundleMod.applyBundle({
+      armoredBundle: none, passphrase: PASSPHRASE, configDir: path.join(tmp, 'config-v6-none'), tlsDir: path.join(tmp, 'tls-v6-none')
+    });
+    assert.equal('keyRoot' in yaml.load(fs.readFileSync(result2.configPath, 'utf8')).auth, false);
+  });
+
   it('omits dnsLess override when bundle has no domain (DNSless multi-core)', async () => {
     const armored = makeArmoredBundle(path.join(tmp, 'ca'), {
       cluster: {

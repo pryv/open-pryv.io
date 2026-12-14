@@ -39,6 +39,7 @@ describe('[BRCX] bootstrap resolveContext', () => {
       secrets: {
         adminAccessKey: BASE['auth:adminAccessKey'],
         filesReadTokenSecret: BASE['auth:filesReadTokenSecret'],
+        keyRoot: null,
         letsEncryptAtRestKey: null,
         piiHmacKey: null,
         peer: null,
@@ -111,6 +112,17 @@ describe('[BRCX] bootstrap resolveContext', () => {
     assert.equal(resolveContext(configOf({ 'accountErasure:ledger:hmacKey': ' ' + KEY + ' ' }), {}).secrets.ledgerHmacKey, KEY, 'trimmed');
     for (const value of [undefined, '', 'REPLACE ME', 'too-short-for-a-key', Buffer.alloc(16, 3).toString('base64')]) {
       assert.equal(resolveContext(configOf({ 'accountErasure:ledger:hmacKey': value }), {}).secrets.ledgerHmacKey, null, String(value));
+    }
+  });
+
+  it('[BRCX9] bundle v6: carries auth.keyRoot when set, none when unset; a placeholder refuses the bundle', () => {
+    const KEY_ROOT = 'issuing-core-key-root-0123456789abcdef';
+    assert.equal(resolveContext(configOf({ 'auth:keyRoot': KEY_ROOT }), {}).secrets.keyRoot, KEY_ROOT);
+    for (const value of [undefined, '']) {
+      assert.equal(resolveContext(configOf({ 'auth:keyRoot': value }), {}).secrets.keyRoot, null, String(value));
+    }
+    for (const value of ['REPLACE ME', 'changeme', 42]) {
+      assert.throws(() => resolveContext(configOf({ 'auth:keyRoot': value }), {}), /auth\.keyRoot is set but is not a usable secret/, String(value));
     }
   });
 
