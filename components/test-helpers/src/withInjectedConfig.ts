@@ -74,4 +74,46 @@ export async function withInjectedConfig<T> (
   }
 }
 
-export default { withInjectedConfig, injectTestConfigSnapshot };
+/**
+ * Snapshot the `'memory'` scope's OWN values of `paths` (`a:b` form), the scope
+ * `config.set()` writes and the config plugins fill at boot (e.g. `core:url`,
+ * `core:isSingleCore`): it outranks the `'test'` scope, so a value left there
+ * hides every later injection. Returns a restore() callable that
+ * puts each path back as that scope held it, clearing a path it did not hold.
+ * Restoring with `config.set(path, config.get(path))` instead copies the
+ * merged value (e.g. a default) into that scope for the rest of the run.
+ */
+export function snapshotMemoryConfig (paths: string[]): () => void {
+  const memory = getConfigUnsafe().store.stores.memory;
+  const saved = paths.map((p) => {
+    const value = memory.get(p);
+    return [p, value === undefined ? undefined : structuredClone(value)] as const;
+  });
+  return function restore () {
+    for (const [p, value] of saved) {
+      if (value === undefined) memory.clear(p);
+      else memory.set(p, structuredClone(value));
+    }
+  };
+}
+
+/**
+ * Run `body` with `values` (`{ 'a:b': value }`) set in the `'memory'` scope,
+ * above every injected scope (as a config plugin sets them at boot), then
+ * restore that scope's own values (see `snapshotMemoryConfig`).
+ */
+export async function withMemoryConfig<T> (
+  values: Record<string, unknown>,
+  body: () => Promise<T> | T
+): Promise<T> {
+  const restore = snapshotMemoryConfig(Object.keys(values));
+  const config = getConfigUnsafe();
+  try {
+    for (const [p, value] of Object.entries(values)) config.set(p, value);
+    return await body();
+  } finally {
+    restore();
+  }
+}
+
+export default { withInjectedConfig, injectTestConfigSnapshot, snapshotMemoryConfig, withMemoryConfig };

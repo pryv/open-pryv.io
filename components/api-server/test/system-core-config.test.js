@@ -19,7 +19,7 @@ const { uniqueName } = require('test-helpers/src/uniqueName.ts');
  * Run with test schemas (the keys of the release: [PCK]).
  */
 
-const { withInjectedConfig } = require('test-helpers');
+const { withInjectedConfig, withMemoryConfig } = require('test-helpers');
 const roles = require('business/src/admin/roles.ts');
 const sessions = require('business/src/admin/sessions.ts');
 const pc = require('business/src/platformConfig/index.ts');
@@ -334,7 +334,11 @@ describe('[PCR] the rows of one core through the API', function () {
   });
 
   it('[COID2] a core whose core.id is off the store\'s core id pattern: every per-core read and write is 400 invalid-operation naming core.id, nothing is written; the platform list still answers', async () => {
-    await withInjectedConfig({ core: { id: 'bad id' } }, async () => {
+    // Set in the memory scope (where config.set() writes, above every injected
+    // scope): an earlier file of the same process may have left a core.id
+    // there, which an injection of the test scope would not override.
+    await withMemoryConfig({ 'core:id': 'bad id' }, async () => {
+      assert.equal(config.get('core:id'), 'bad id');
       const refused = [
         await get(),
         await get('/pcr.size'),

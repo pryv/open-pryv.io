@@ -24,7 +24,7 @@ const require = createRequire(import.meta.url);
 
 const timestamp = require('unix-timestamp');
 const { getConfig } = require('@pryv/boiler');
-const { injectTestConfigSnapshot } = require('test-helpers');
+const { injectTestConfigSnapshot, snapshotMemoryConfig } = require('test-helpers');
 const { platform } = require('platform');
 const delegation = require('delegation');
 const { createAutoDeletionState } = require('business/src/autoDeletion/state.ts');
@@ -42,7 +42,7 @@ const APP_ID = 'pryv-test-no-cors';
 describe('[ACTX] account transfer claimed from another core', function () {
   this.timeout(60_000);
 
-  let config, state, fixtures, owner, remoteClaimant, savedConfig, restoreDomain, restoreTransfer, realFetch, inviteCalls, savedPlatformData;
+  let config, state, fixtures, owner, remoteClaimant, restoreCore, restoreDomain, restoreTransfer, realFetch, inviteCalls, savedPlatformData;
 
   function platformDB () {
     return require('storages').platformDB;
@@ -60,7 +60,7 @@ describe('[ACTX] account transfer claimed from another core', function () {
     await initCore();
     config = await getConfig();
     state = createAutoDeletionState(require('storages').userAccountStorage);
-    savedConfig = { isSingleCore: config.get('core:isSingleCore'), coreUrl: config.get('core:url'), coreId: config.get('core:id') };
+    restoreCore = snapshotMemoryConfig(['core:isSingleCore', 'core:id', 'core:url']);
     await resetPlatformRegistry();
     config.set('core:isSingleCore', false);
     config.set('core:id', CORE_A);
@@ -99,9 +99,7 @@ describe('[ACTX] account transfer claimed from another core', function () {
 
   after(async function () {
     if (realFetch != null) global.fetch = realFetch;
-    config.set('core:isSingleCore', savedConfig.isSingleCore);
-    config.set('core:id', savedConfig.coreId);
-    config.set('core:url', savedConfig.coreUrl);
+    if (restoreCore != null) restoreCore();
     if (restoreTransfer != null) restoreTransfer();
     if (restoreDomain != null) restoreDomain();
     try { await resetPlatformRegistry(); } catch (_e) { /* best-effort */ }
