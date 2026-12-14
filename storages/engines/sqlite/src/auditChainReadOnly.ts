@@ -163,9 +163,4 @@ function openAuditReadOnly (options: ReadOnlyOptions): AuditReadOnlyStore {
   };
 }
 
-/** The audit file of a trail under the users' base directory (nothing opened, nothing created). */
-function auditTrailFile (base: string, userId: string, storageId: string = 'audit'): string {
-  return path.join(shardPath(base, userId), databaseFileName(storageId));
-}
-
-export { openAuditReadOnly, auditTrailFile };
+export { openAuditReadOnly };
