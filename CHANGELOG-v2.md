@@ -15,6 +15,35 @@
   trail pruned by its retention reports a gap at its start (`seq-gap`), which cannot yet be told from a deletion:
   do not rely on the chain of a core with `audit.platformTrail.retentionDays` set until prune anchors ship.
 
+### Operator notice: the key root `auth.keyRoot`, apart from the admin key
+
+- New optional secret **`auth.keyRoot`** (platform-wide, the same on every core, YAML only): the root of
+  the keys that protect stored access tokens and session ids, TOTP secrets, the erasure ledger, account
+  transfer identities and links, the hashed budget and challenge keys and the telemetry credentials. A
+  string used as is, never decoded. Until it is set, these keys are still derived from
+  `auth.adminAccessKey`, which is also sent as a credential: the core warns at every start, and the setup
+  checks list a new `key-root` check (`warn`). **`auth.keyRoot` becomes mandatory in a later release.**
+- To separate them without touching stored data: set `auth.keyRoot` to **the current value of
+  `auth.adminAccessKey`** on every core and restart (every derived key stays byte for byte the same:
+  nothing is migrated, backups restore as before), then set a new `auth.adminAccessKey` on every core.
+  The procedure is "Rotating the admin key" in `SINGLE-TO-MULTIPLE.md`. New installs made with
+  `bin/init.js` get a generated `auth.keyRoot`.
+- **A core now refuses to start when its key root is not the one the platform's data was written
+  under**: `auth.adminAccessKey` changed while `auth.keyRoot` is unset, or `auth.keyRoot` differs between
+  cores. Before, TOTP codes and the telemetry credentials failed silently. The first core started with
+  this release records the root's check value in the platform store (row `key-root/check`); command-line
+  tools never write it, and an earlier release ignores it (rollback: put the former admin key value back
+  in `auth.adminAccessKey` first). A platform whose cores already hold different admin keys is refused
+  now: make them equal, or set the same `auth.keyRoot` everywhere.
+- The boot refuses an `auth.keyRoot` that is not a string, a placeholder (in production, also a short or
+  a published value), or equal to `auth.filesReadTokenSecret`, `cluster.peerKey` or the rqlite password.
+- Join bundles are **version 6** (`platformSecrets.auth.keyRoot`, when the issuing core has one): a
+  joining core on an earlier release refuses them; upgrade the joiner first.
+- The per-destination budget of MFA SMS codes is counted under a new key, once: during a rolling upgrade
+  a destination can receive up to twice its daily budget, for one day.
+- The startup snapshot line `[platform-config-snapshot]` carries `auth.keyRoot.fingerprint` when the key
+  is set (the hash of a platform without it is unchanged).
+
 ### Per-core configuration: a core id the platform store cannot name
 
 - On a core whose `core.id` does not match `^[A-Za-z0-9._-]{1,128}$` (the core ids of the platform

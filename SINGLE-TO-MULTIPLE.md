@@ -235,7 +235,7 @@ per-user OAuth address). These are per-core names, so they are not in the snapsh
 - **Bundles are AES-256-GCM encrypted** with a passphrase derived via scrypt. Tampering breaks GCM auth at decrypt time.
 - **Credentials on the rqlite HTTP API.** With `storages.engines.rqlite.auth.password` set (the same on every core), each core sends HTTP basic credentials to its platform database and its `rqlited` refuses a request (`/readyz` excepted) or a joining node without them. A follower forwards a request, with its credentials, to the leader, which checks them: the password must be identical everywhere. A core added with a bundle receives the password (and `enforce`) from the issuing core, so its `rqlited` presents it from its first boot.
 - **Signed core-to-core calls.** With `cluster.peerKey` set (the same on every core) and `cluster.peerAuth: signed`, the calls between cores (delegation invite and account creation, the external-id holder check) carry a signature bound to the destination, the route, the body and the time instead of the admin key (replayable for 60 s against the same core), and the forwarded registration is signed with the same key over the sender, the client address, the body and the time (not bound to the destination or the route); with `signed-only` the admin key is refused on those routes and on the forward. A core added with a bundle receives `peerKey` and `peerAuth` from the issuing core. Installs created by `bin/init.js` have both settings on; an existing platform turns them on with the rolling restarts of "Turning on the cluster credentials" in [INSTALL.md](INSTALL.md), and does not add a core while doing so.
-- **A bundle plus its passphrase is a credential, not a request to join.** It carries `auth.adminAccessKey`, `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, `storages.engines.rqlite.auth` and `cluster.peerKey` (each when set) and a node certificate + key valid for a year. Whoever decrypts it holds admin access to every core over the public API, and, with network access to the Raft port, a cluster node identity. The join token and the ack only decide whether the issuing core marks the new core `available`; they protect none of what the bundle carries. Keep the two halves on separate channels and delete both after the join.
+- **A bundle plus its passphrase is a credential, not a request to join.** It carries `auth.adminAccessKey`, `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, `storages.engines.rqlite.auth`, `cluster.peerKey`, `accountErasure.ledger.hmacKey` and `auth.keyRoot` (each when set) and a node certificate + key valid for a year. Whoever decrypts it holds admin access to every core over the public API, and, with network access to the Raft port, a cluster node identity. The join token and the ack only decide whether the issuing core marks the new core `available`; they protect none of what the bundle carries. Keep the two halves on separate channels and delete both after the join.
 - **The ack endpoint bypasses admin-key auth.** It is gated by the join token (and the certificate fingerprint) instead, because the new core only installs the admin key it received once the ack is accepted. Once acked, every subsequent admin call uses the standard `auth.adminAccessKey`.
 - **No certificate revocation.** rqlite has no revocation list: a node certificate stays valid until it expires (one year) or the cluster CA changes. Restrict the Raft port to the known peer IPs in your firewall.
 - **The Raft port (default 4002) is no longer required to be VPN-protected** between cores by default. Plain TCP between cores is rejected by `verifyClient: true`.
@@ -328,11 +328,43 @@ If `--ip` is omitted, only the token is revoked; the DNS / PlatformDB pre-regist
 
 `new-core` refuses a core id that is already registered (a live core, or an earlier bundle not yet acked): run `revoke-token <id> --ip <ip>` first when the earlier bundle was never used, or pass `--replace` to re-issue for that id (its earlier join tokens are revoked). With `--replace` and another `--ip`, the previous IP is removed from `lsc.<domain>` unless another core has it. If issuing fails, `new-core` restores the rows it changed and revokes only the token it minted: the earlier join tokens `--replace` revoked are not given back (issue again).
 
+## Rotating the admin key
+
+The keys of stored tokens, TOTP secrets, the erasure ledger and the other derived keys come from the key root
+`auth.keyRoot` (see "The key root" in [INSTALL.md](INSTALL.md)). While it is not set they come from
+`auth.adminAccessKey`, and a core whose admin key changed refuses to start (the key root of the platform's data
+would no longer match). So the admin key is rotated in two passes:
+
+Before you start: every core runs a release with `auth.keyRoot`. On a multi-core platform, `cluster.peerKey` set and
+`cluster.peerAuth: signed-only` is recommended, so that no call between cores depends on the admin key.
+
+1. On every core, set `auth.keyRoot` to **the current value of `auth.adminAccessKey`**, then restart the cores one by
+   one. Nothing is migrated: every derived key stays the same. Check on each core that the `key-root` setup check is
+   `warn` with "auth.keyRoot equals auth.adminAccessKey" (not "is not set"), and that the `[platform-config-snapshot]`
+   hashes of the cores agree.
+2. Generate a new admin key (`openssl rand -base64 32`). On every core, set `auth.adminAccessKey` to it, then restart.
+   - With `cluster.peerAuth: signed-only`, the cores may hold different admin keys during the rollout.
+   - With `cluster.peerAuth: adminKey` or `signed`, calls between a core on the old key and one on the new key
+     (delegation invites, account creation, the forwarded registration) are refused until both are restarted: do the
+     restarts close together.
+   - The snapshot line `auth.adminAccessKey.fingerprint` differs between cores during the rollout: expected.
+3. Update whatever holds the admin key (operator scripts, monitoring, break-glass notes). Bundles issued from now on
+   carry the new admin key and the key root.
+4. Nothing else: no `bin/access-tokens.js rekey`, no TOTP enrolment lost, no ledger key to set first. The `key-root`
+   setup check is now `ok`.
+
+To undo the rotation, put the former value back in `auth.adminAccessKey`: the key root never moved. To go back to a
+release without `auth.keyRoot`, put that former value back in `auth.adminAccessKey` first; that release ignores
+`auth.keyRoot` and the `key-root/check` row.
+
+`auth.keyRoot` itself is not changed in this release: a core started with another root refuses to start. Whoever
+captured the former admin key value before the rotation still holds the root.
+
 ## If a bundle may have been exposed
 
 A bundle plus its passphrase is equivalent to the platform admin key plus a cluster node identity. When both may have been read by someone else (a lost laptop, a shared channel, a host you no longer trust), or when a joined core is decommissioned because it is no longer trusted, assume the holder has admin access on every core and can present a valid node certificate. Revoking the token does not change that. Rotate everything the bundle carried:
 
-1. **`auth.adminAccessKey`**: set a new value in the configuration of **every** core and restart them. When `services.mfa.methods.totp.secretsKey` is unset, the key that encrypts TOTP secrets is derived from the admin key: rotating it makes the enrolled TOTP secrets unreadable, and those users sign in with their recovery codes and enrol again. Setting `secretsKey` now (to a new value) has the same effect once; afterwards the admin key can be rotated independently.
+1. **`auth.adminAccessKey`**: rotate it as in [Rotating the admin key](#rotating-the-admin-key) (`auth.keyRoot` first, then the new admin key on every core). With `auth.keyRoot` set no enrolled TOTP secret or stored token is affected. The key root, which a bundle of this release carries too, is not changed in this release: the keys derived from it stay known to the holder of the bundle.
 2. **`auth.filesReadTokenSecret`**: set a new value on every core (outstanding file-read tokens stop working).
 3. **`letsEncrypt.atRestKey`**: set a new value on every core. The certificate and ACME account rows stored in the platform DB were encrypted with the old key, and their private keys were readable with it: re-issue those certificates under the new key.
 4. **`platform.piiHmacKey`** (when set): rotate it with `bin/platform-pii-rotate.js` (see [INSTALL.md](INSTALL.md), "Pepper rotation").
@@ -475,7 +507,7 @@ Then merge `1.2.3.4` into the `lsc.mc.example.com` record (read it first, append
 
 ### A.4 Hand-write `override-config.yml` on the new core
 
-Copy the platform-wide secrets from the existing core (`auth.adminAccessKey`, `auth.filesReadTokenSecret`, `platform.piiHmacKey`, and when core-a sets them `storages.engines.rqlite.auth` and `cluster.peerKey` / `cluster.peerAuth`) and write:
+Copy the platform-wide secrets from the existing core (`auth.adminAccessKey`, `auth.filesReadTokenSecret`, `platform.piiHmacKey`, and when core-a sets them `auth.keyRoot`, `accountErasure.ledger.hmacKey`, `storages.engines.rqlite.auth` and `cluster.peerKey` / `cluster.peerAuth`) and write:
 
 ```yaml
 core:
@@ -492,6 +524,8 @@ dnsLess:
 auth:
   adminAccessKey: '<copy from core-a>'
   filesReadTokenSecret: '<copy from core-a>'
+  # When core-a sets it: the same value (else this core refuses to start).
+  keyRoot: '<copy from core-a>'
 platform:
   # Required while PII is hashed (the default); the same value as core-a.
   piiHmacKey: '<copy from core-a>'

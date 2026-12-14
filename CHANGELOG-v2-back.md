@@ -78,6 +78,32 @@
   directory, a verify while the trail is written, a SELECT-only PostgreSQL role, a database without the chain's
   tables).
 
+### Key root apart from the admin key
+
+- `business/src/keys/keyRoot.ts`: `readKeyRoot(config)` (`auth.keyRoot`, else `auth.adminAccessKey`;
+  a non-string `auth.keyRoot` throws), `purposeKey(config, label)` (HKDF, cached), `keyRootCheck(ikm)`
+  and `describeKeyRoot(config)` (boot problems and warnings, setup check). Every fallback that derived a
+  key from `auth.adminAccessKey` reads the root instead: `accesses/tokenProtection.ts`,
+  `auth/storeKeyHash.ts`, `autoDeletion/state.ts` (`resolveIdentityKey` / `resolveLinkKey` take the root),
+  `erasureLedger/index.ts`, `mfa/totpKeys.ts`, `Platform` observability at-rest key. The purpose labels
+  are unchanged, so a root equal to the former admin key gives the same keys, token `kid` and ledger
+  `keyId`.
+- `mfa/smsSendLimits.ts`: the destination counter key is an HMAC under the purpose key
+  `mfa-sms-destination-v1` (it was keyed with the admin key string itself).
+- `business/src/keys/keyRootGuard.ts`: the platform store row `key-root/check`
+  (`{ v: 1, checks: [<16 hex>], writtenAt, coreId }`), written insert-if-absent by the first core,
+  checked by `keyRootAtBoot`, which `tokensAtRestAtBoot` (`storages/interfaces/_shared/tokenProtection.ts`)
+  runs first in the master, before the token checks and before any worker serves
+  (`keyRootGuard` option: tests replace or skip it). `verifyKeyRoot` reads without writing.
+- Bootstrap bundle v6: `Bundle.ts`, `resolveContext.ts` (refuses a set but unusable root), `cliOps.ts`,
+  `applyBundle.ts`.
+- Config: `auth.keyRoot` in `default-config.yml`, classified SECRET / platform-wide in
+  `effectiveConfig/classification.ts`, never fingerprinted in the effective configuration
+  (`snapshot.ts`), in the SECRET group of `platformConfig/schema.ts`, in `cluster.peerKey`'s distinct
+  secrets (`peerSignature.ts`); `config-validation.js` `checkKeyRoot` and its warnings; `bin/check-config.js`
+  the same, and the ledger hint names `auth.keyRoot`; `bin/init.js` generates it for new installs.
+- Setup checks: `key-root` (`ok`, or `warn` while unset or equal to the admin key).
+
 ### Per-core configuration: a core id the platform store cannot name
 
 - `platformConfig/index.ts`: `coreIdRowsProblem(coreId)` and `STORE_CORE_ID_PATTERN` (the pattern

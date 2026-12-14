@@ -67,6 +67,7 @@ The wizard:
 - Generates random secrets (`auth.adminAccessKey`, `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`): *back these up, losing them locks you out of audit + cert decryption*. An interactive run on a terminal prints their values at the end; when the output is not a terminal (a scripted `--config-from` or `--profile` run in CI, `init | tee …`), under `--non-interactive` and under `--dry-run` only their names are printed, with the path of the config file that holds them. `pryv-config.yml` is written with mode 0600 and, when the wizard runs in the image, owned by uid 1000 (the server's `node` user, see **Container user**). Editing it on the host then needs root (or uid 1000).
 - Turns the cluster credentials on (see **Cluster security**), whether the other secrets are generated or typed: a generated `storages.engines.rqlite.auth.password` (the embedded rqlite platform database requires it on its HTTP API) and a generated `cluster.peerKey` with `cluster.peerAuth: signed-only` (calls between cores are signed, the admin key is never sent to another core). Back them up with the others; a core added later receives both in its bootstrap bundle.
 - Generates the erasure ledger key (`accountErasure.ledger.hmacKey`) the same way, whatever the secrets answer: back it up with the others; a core added later receives it in its bootstrap bundle (see **The erasure ledger key**).
+- Generates the key root (`auth.keyRoot`) the same way: the keys of stored tokens, TOTP secrets and the erasure ledger derive from it, not from the admin key, so `auth.adminAccessKey` can be rotated at any time. Back it up with the others and never change it; a core added later receives it in its bootstrap bundle (see **The key root**).
 - For `dnsLess: false` (multi-core / subdomain-per-user), prints a host pre-flight block with the commands to free UDP/53 on the host (disable `systemd-resolved` on Ubuntu 24+ / Fedora / modern Debian).
 - Refuses to overwrite an existing `pryv-config.yml`: move the file aside to re-run. `--force` overwrites it and generates every secret anew: never on a live install.
 - Writes a sibling `run-pryv.sh` launcher that pins the image, self-locates via `cd "$(dirname "$0")" && pwd`, mounts config + data, publishes the right ports for the configuration you chose, restarts the container after a crash or a host reboot (`--restart unless-stopped`) and gives it 30 s to stop (`--stop-timeout 30`, see the stop note under **Minimal production config**):
@@ -137,6 +138,8 @@ Exit 0 = no problem found. Exit 1 = at least one problem (printed). Warnings (e.
 # override-config.yml
 auth:
   adminAccessKey: <random-32-char-string>
+  # Root of the derived keys, the same on every core, never changed (see "The key root").
+  keyRoot: <random-32-char-string>
   filesReadTokenSecret: <random-32-char-string>
   trustedApps: '*@https://your-domain.com, *@https://your-account-app.example.com'
   passwordResetPageURL: https://your-account-app.example.com/reset-password
@@ -265,22 +268,51 @@ configuration decides: `null` (the default) lets anyone register, `[]` closes re
   not.
 - A list in the configuration is copied to the platform store at the first boot that finds it empty. Those tokens
   were chosen by a person, so the administration listing shows a still unused one under an id keyed with this core's
-  erasure ledger key (`accountErasure.ledger.hmacKey`, else derived from `auth.adminAccessKey`). On cores with
+  erasure ledger key (`accountErasure.ledger.hmacKey`, else derived from the key root). On cores with
   different keys, delete such a token through the core that listed it: another core answers 404.
+
+### The key root
+
+`auth.keyRoot` is the root of the keys this platform derives (HKDF, one label per purpose): those of stored access
+tokens and session ids, TOTP secrets, the erasure ledger and the account names of the administration trail,
+account-transfer identities and links, the hashed budget and challenge keys, the SMS destination counters and the
+telemetry credentials. A purpose with its own key set (`auth.accessTokensKey`,
+`services.mfa.methods.totp.secretsKey`, `accountErasure.ledger.hmacKey`,
+`account.autoDeletion.transfer.identitySecretsKey`) uses that key instead.
+
+- The value is a string used as is (its UTF-8 bytes), never decoded; the same on every core; YAML only. It must
+  differ from `auth.filesReadTokenSecret`, `cluster.peerKey` and the rqlite password.
+- When it is empty, the keys are derived from `auth.adminAccessKey`, as in earlier releases. That key is also sent as
+  a credential, so the core warns at every start, and the setup checks show `key-root` as `warn`. **A later release
+  makes `auth.keyRoot` mandatory.**
+- New installs: the wizard generates it; a core that joins later receives it in its bootstrap bundle (version 6,
+  issued and consumed with this release or a later one).
+- Existing platforms: set `auth.keyRoot` to **the current value of `auth.adminAccessKey`** on every core and restart
+  them. Every derived key stays exactly the same: nothing is migrated, no token, TOTP enrolment or ledger row changes,
+  and backups restore as before. Then rotate `auth.adminAccessKey` (see "Rotating the admin key" in
+  [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md#rotating-the-admin-key)).
+- The platform store records a check value of the root (`key-root/check`, written by the first core that starts with
+  this release). A core whose root is not that one refuses to start, with a message saying which setting to fix:
+  before, a changed admin key made TOTP codes and the telemetry credentials fail silently. Command-line tools never
+  write the row. A release without the check ignores it.
+- Back it up with the other platform secrets: losing it is losing the keys of stored tokens and TOTP secrets. It is
+  never changed in this release (a change of root is refused at start).
 
 ### The erasure ledger key
 
 The erasure ledger (the record kept of each erased account) and the administration trail name accounts by keyed
 hashes (HMAC-SHA256) of their id and name. The key is `accountErasure.ledger.hmacKey` (base64 of 32 random bytes,
-the same on every core); when it is empty, it is derived from `auth.adminAccessKey`.
+the same on every core); when it is empty, it is derived from the key root (`auth.keyRoot`, else
+`auth.adminAccessKey`).
 
 - New installs: the wizard generates it on the first core (a single core, or a new platform); a core that joins later
   receives it in its bootstrap bundle (version 5, issued and consumed with this release or a later one).
   `check-config` warns only on a core where it is missing.
 - Existing platforms keep what they have: nothing is written at upgrade. To set a key on a platform that runs with
   the derived one, set the same value on every core in one maintenance window, after reading what a key change does
-  (below). Left empty, rotating the admin key is a key change too.
-- A key change (a new value, a value set where the key was derived, or the admin key rotated while it is derived):
+  (below). Left empty, the key follows the key root: set `auth.keyRoot` before rotating the admin key (a core whose
+  root changed refuses to start).
+- A key change (a new value, or a value set where the key was derived):
   the ledger rows are kept and still listed (`GET /system/admin/erasures`, `bin/erasures.js`), but rows written under
   the earlier key are no longer matched by an account id or a name: a lookup does not find them, a restore
   (`bin/backup.js --restore`) no longer refuses those accounts, a replay of the erasures does not find them; the
@@ -1914,8 +1946,8 @@ When you go multi-core, the Raft channel between cores carries replicated Platfo
 - **CA-holder model.** The cluster CA's private key (`/etc/pryv/ca/ca.key`, mode 0600) lives on **exactly one** host — the core that runs `bin/bootstrap.js new-core`. Only this host can issue node certs. Back up `/etc/pryv/ca/` off-host: losing the key means you cannot add or rotate cores without standing up a new cluster.
 - **Sealed bundles.** The CLI emits a passphrase-encrypted file (AES-256-GCM, scrypt KDF) carrying identity + platform secrets + node cert/key + CA cert + a one-time join token. The new core consumes it via `bin/master.js --bootstrap <file> --bootstrap-passphrase-file <pass>`.
 - **One-shot join tokens.** Each bundle contains a token that verifies exactly once at the issuing core's `/system/admin/cores/ack` endpoint and is then burned. Default TTL 24h. Replays return HTTP 401. The token is bound to the fingerprint of the node certificate issued with it. The ack endpoint deliberately bypasses admin-key auth — the new core authenticates via the token, not the admin key. The joining core keeps the bundle's files in a staging directory until the ack is accepted; a refused or failed ack leaves no secret and no node key on disk.
-- **A bundle is a credential.** A bundle plus its passphrase is equivalent to the platform admin key (with `filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, and when set the rqlite HTTP API password, `cluster.peerKey` and `accountErasure.ledger.hmacKey`) plus a cluster node identity valid for a year. The join token only gates the ack, which marks the new core available; revoking the token (`bin/bootstrap.js revoke-token`) does not invalidate anything the bundle carries, and rqlite has no certificate revocation.
-- **Bundle/passphrase split.** Transfer the bundle file and the passphrase on different channels (e.g. file via `scp`, passphrase via password manager), and delete both after the join. Either half alone reveals nothing; both together give the access above. If both may have been read by someone else, follow "If a bundle may have been exposed" in [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md#if-a-bundle-may-have-been-exposed): rotate `auth.adminAccessKey` on every core (TOTP secrets are encrypted with a key derived from it when `services.mfa.methods.totp.secretsKey` is unset: enrolled users fall back to recovery codes), `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, `storages.engines.rqlite.auth.password` and `cluster.peerKey`; remove unknown nodes from Raft and restrict the Raft port to the known peers; re-issue the cluster CA and every node certificate.
+- **A bundle is a credential.** A bundle plus its passphrase is equivalent to the platform admin key (with `filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, and when set the rqlite HTTP API password, `cluster.peerKey`, `accountErasure.ledger.hmacKey` and `auth.keyRoot`) plus a cluster node identity valid for a year. The join token only gates the ack, which marks the new core available; revoking the token (`bin/bootstrap.js revoke-token`) does not invalidate anything the bundle carries, and rqlite has no certificate revocation.
+- **Bundle/passphrase split.** Transfer the bundle file and the passphrase on different channels (e.g. file via `scp`, passphrase via password manager), and delete both after the join. Either half alone reveals nothing; both together give the access above. If both may have been read by someone else, follow "If a bundle may have been exposed" in [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md#if-a-bundle-may-have-been-exposed): rotate `auth.adminAccessKey` on every core (set `auth.keyRoot` first, see there: the root, which the bundle carries too, is not changed in this release), `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, `storages.engines.rqlite.auth.password` and `cluster.peerKey`; remove unknown nodes from Raft and restrict the Raft port to the known peers; re-issue the cluster CA and every node certificate.
 
 Single-core deployments do not need any of this — `tls: null` (the default) leaves the Raft setup at plain loopback TCP, which is fine for a single host. A node with `core.ip` set (multi-core) and `tls: null` refuses to start.
 
