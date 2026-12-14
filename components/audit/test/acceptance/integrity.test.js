@@ -112,11 +112,14 @@ describe('[AINT] Audit events integrity', function () {
     const created = (await coreRequest.post(accessesPath).set('Authorization', personalToken)
       .send({ type: 'shared', name: 'shared ' + cuid(), permissions: [{ streamId, level: 'read' }] })).body.access;
     assert.ok(created?.id);
+    const updated = await coreRequest.put(accessesPath + created.id).set('Authorization', personalToken).send({ name: 'renamed ' + cuid() });
+    assert.strictEqual(updated.status, 200, JSON.stringify(updated.body));
     await coreRequest.delete(accessesPath + created.id).set('Authorization', personalToken);
     await validPost(eventsPath).send({ streamIds: [streamId], type: 'count/generic', content: 3 });
     const rows = await pollUntil(
       () => trail.auditChainRows(0, 100_000),
       (rows) => rows.some((r) => r.event?.content?.action === 'accesses.delete') &&
+        rows.some((r) => r.event?.content?.action === 'accesses.update') &&
         rows.filter((r) => r.event?.content?.action === 'events.create').length >= 2
     );
     assert.deepStrictEqual(await trail.auditUnchainedRows(null, 10), [], 'no record outside the chain');

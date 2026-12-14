@@ -26,8 +26,9 @@ const require = createRequire(import.meta.url);
  *   `refusedVectors`: ids of the reference vectors the engine cannot store;
  *   `nulFreeVariants`: also store R12 / R12b without their U+0000;
  *   `scrub(storage, userId)`: run the access-integrity scrub, return the records changed;
- *   `indexUser(userId)`, `unindexUser(userId)`: optional, the users index
- *     (for the erasure under the users-index guard).
+ *   `indexUser(userId)`, `unindexUser(userId)`, `UNINDEXED_USER_ERRCODE`:
+ *     optional, the users index (the guard's refusal, and the erasure under
+ *     the guard).
  */
 export default function auditChainConformance (getStorage, getUserId, cleanupFn, hooks = {}) {
   const assert = require('node:assert');
@@ -225,12 +226,40 @@ export default function auditChainConformance (getStorage, getUserId, cleanupFn,
       const id = uid('acc06');
       await db.createEvent(auditRow(id, 1765000000));
       const head = await db.auditChainHead();
+      const trouble = { ...auditChainTrouble };
       await assert.rejects(db.createEvent(auditRow(id, 1765000001)));
       assert.deepStrictEqual(await db.auditChainHead(), head);
       assert.strictEqual(await db.countEvents(), 1);
+      // Not chain trouble: nothing counted, nothing written outside the chain.
+      assert.deepStrictEqual({ ...auditChainTrouble }, trouble);
+      assert.deepStrictEqual(await db.auditUnchainedRows(null, 10), []);
       const p = await db.createEvent(auditRow(uid('acc06'), 1765000002));
       assert.strictEqual(p.seq, 2);
       await checkTrail(db, userId);
+    });
+
+    it('[ACH16] a record the users-index guard refuses: rejected as without the chain, no chain row, no head change, nothing counted', async function () {
+      if (typeof hooks.indexUser !== 'function' || typeof storage.refuseUnindexedUsers !== 'function') return this.skip();
+      const { UNINDEXED_USER_ERRCODE } = hooks;
+      const userId = trail();
+      await hooks.indexUser(userId);
+      const db = await storage.forUser(userId);
+      storage.refuseUnindexedUsers(true);
+      try {
+        await db.createEvent(auditRow(uid('acc16'), 1765000000));
+        await hooks.unindexUser(userId);
+        const head = await db.auditChainHead();
+        const rows = await db.auditChainRows(0, 10);
+        const trouble = { ...auditChainTrouble };
+        await assert.rejects(db.createEvent(auditRow(uid('acc16'), 1765000001)), (err) => err.code === UNINDEXED_USER_ERRCODE);
+        assert.deepStrictEqual(await db.auditChainHead(), head);
+        assert.deepStrictEqual(await db.auditChainRows(0, 10), rows);
+        assert.deepStrictEqual({ ...auditChainTrouble }, trouble);
+        assert.strictEqual(await db.countEvents(), 1);
+      } finally {
+        storage.refuseUnindexedUsers(false);
+        await hooks.unindexUser(userId);
+      }
     });
 
     it('[ACH07] the head missing while chain rows exist: a restart marker at max(seq) + 1, the head repaired, the record kept', async () => {

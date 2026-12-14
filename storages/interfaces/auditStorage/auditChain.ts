@@ -260,9 +260,27 @@ function checkpointMessage (userId: string, seq: number, rowHashHex: string, tim
 // ---- Trouble at write time: counted, logged at most once a minute per kind ----
 
 type TroubleKind = 'restart' | 'unchained';
+/**
+ * Why a record was written outside the chain: the chain step failed
+ * (`chain-error`: a chain table damaged or missing, the write lock not
+ * obtained on SQLite), the trail's lock was not obtained within the record's
+ * budget (`lock-timeout`), the budget was spent in the trail's queue
+ * (`queue-wait`), the trail's queue was full (`queue-full`).
+ */
+type UnchainedReason = 'chain-error' | 'lock-timeout' | 'queue-wait' | 'queue-full';
 /** Since the process started: chains restarted, and records written outside the chain. */
 const auditChainTrouble: Record<TroubleKind, number> = { restart: 0, unchained: 0 };
+/** Since the process started: the records written outside the chain, by reason. */
+const auditChainUnchainedBy: Record<UnchainedReason, number> = { 'chain-error': 0, 'lock-timeout': 0, 'queue-wait': 0, 'queue-full': 0 };
 const lastTroubleLog: Record<TroubleKind, number> = { restart: 0, unchained: 0 };
+/**
+ * Chained writes of this process waiting or running in the per-trail queues
+ * of an engine that queues them (PostgreSQL): now, and the most seen since
+ * start. The engine bounds each trail's queue (a record's wait budget, a
+ * depth cap); past a bound the record is written outside the chain, never
+ * dropped.
+ */
+const auditChainQueue: { depth: number, maxDepth: number } = { depth: 0, maxDepth: 0 };
 const TROUBLE_LOG_EVERY_MS = 60_000;
 
 type ErrorLogger = { error: (msg: string) => void };
@@ -272,15 +290,17 @@ type ErrorLogger = { error: (msg: string) => void };
  * minute per kind (with the count since the last line). The record itself is
  * never lost: the caller writes it (restart marker, or outside the chain).
  */
-function reportAuditChainTrouble (logger: ErrorLogger | null | undefined, kind: TroubleKind, userId: string, detail: string): void {
+function reportAuditChainTrouble (logger: ErrorLogger | null | undefined, kind: TroubleKind, userId: string, detail: string, reason: UnchainedReason = 'chain-error'): void {
   auditChainTrouble[kind]++;
+  if (kind === 'unchained') auditChainUnchainedBy[reason]++;
   const now = Date.now();
   if (now - lastTroubleLog[kind] < TROUBLE_LOG_EVERY_MS) return;
   lastTroubleLog[kind] = now;
   const what = kind === 'restart'
     ? 'the audit chain of a trail could not continue and was restarted (a restart marker was written)'
-    : 'an audit record was written outside the audit chain';
-  logger?.error(`${what}: trail ${JSON.stringify(userId)}: ${detail} (${auditChainTrouble[kind]} since start)`);
+    : 'an audit record was written outside the audit chain (' + reason + ')';
+  logger?.error(`${what}: trail ${JSON.stringify(userId)}: ${detail} (${auditChainTrouble[kind]} since start; ` +
+    `chained writes queued: ${auditChainQueue.depth}, at most ${auditChainQueue.maxDepth})`);
 }
 
 /** Tests only: forget the rate limit of the trouble log. */
@@ -308,7 +328,9 @@ export {
   restartHash,
   checkpointMessage,
   auditChainTrouble,
+  auditChainUnchainedBy,
+  auditChainQueue,
   reportAuditChainTrouble,
   resetAuditChainTroubleLogTestOnly
 };
-export type { ChainOrigin, CheckpointReason, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainSwitch };
+export type { ChainOrigin, CheckpointReason, UnchainedReason, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainSwitch };

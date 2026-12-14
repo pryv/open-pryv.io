@@ -137,6 +137,7 @@ describe('[PGCH] PostgreSQL audit chain conformance', function () {
       unindexUser: async (userId) => {
         await db.query('DELETE FROM users_index WHERE user_id = $1', [userId]);
       },
+      UNINDEXED_USER_ERRCODE: require('../src/unindexedWritesGuard.ts').UNINDEXED_USER_ERRCODE,
       // PostgreSQL refuses U+0000 (JSONB and TEXT) and lone surrogates in JSONB:
       // the record's own insert fails, as without the chain.
       refusedVectors: ['R12-non-ascii-nfc', 'R12b-non-ascii-nfd', 'R18-lone-surrogates-content'],

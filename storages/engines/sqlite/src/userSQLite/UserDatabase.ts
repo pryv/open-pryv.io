@@ -613,7 +613,7 @@ function isBusy (err: unknown): boolean {
  * was stored, then the chain row and the head written. Anything that throws
  * rolls all of it back.
  */
-function linkedInsert (udb: UserDatabaseInstance, row: EventRow, streamIds: unknown): AuditChainPosition {
+function linkedInsert (udb: UserDatabaseInstance, row: EventRow, streamIds: unknown): { position: AuditChainPosition, restartReason: string | null } {
   const userId = udb.userId as string;
   const head = udb.db.prepare<HeadRow>('SELECT * FROM audit_chain_head WHERE id = 1').get();
   const maxSeq = (udb.db.prepare<{ m: number | null }>('SELECT max(seq) AS m FROM audit_chain').get()?.m) ?? null;
@@ -654,32 +654,37 @@ function linkedInsert (udb: UserDatabaseInstance, row: EventRow, streamIds: unkn
     'VALUES (1, @seq, @rowHash, @preChainCount, @startedMs, NULL, NULL, @now) ' +
     'ON CONFLICT (id) DO UPDATE SET seq = excluded.seq, row_hash = excluded.row_hash, updated_ms = excluded.updated_ms')
     .run({ seq, rowHash: hash, preChainCount, startedMs, now });
-  if (restartReason != null) reportAuditChainTrouble(udb.logger, 'restart', userId, restartReason + ', at seq ' + seq);
-  return { seq, rowHash: hash, lastCheckpointSeq: head?.last_checkpoint_seq ?? null, lastCheckpointMs: head?.last_checkpoint_ms ?? null, startedMs };
+  return { position: { seq, rowHash: hash, lastCheckpointSeq: head?.last_checkpoint_seq ?? null, lastCheckpointMs: head?.last_checkpoint_ms ?? null, startedMs }, restartReason };
 }
 
 /**
  * With the audit chain on, the record is linked in the same transaction (see
  * `linkedInsert`) and the position of the trail is returned. A failure of the
  * record's own insert (duplicate id, unstorable stream id) behaves as without
- * the chain. Any other failure (a chain table damaged or missing) never loses
- * the record: it is written once outside the chain, logged as an error and
- * counted.
+ * the chain. Any other failure never loses the record: it is written once
+ * outside the chain, logged as an error and counted. Such failures are a
+ * chain table damaged or missing, and the write lock not obtained in time
+ * (the busy retries of `concurrentSafeWrite` spent, about 9 s, the twin of
+ * PostgreSQL's lock timeout: the record then gets a second round of retries
+ * outside the chain).
  */
 AuditUserDatabase.prototype.createEvent = async function (this: UserDatabaseInstance, event: DomainEvent): Promise<AuditChainPosition | void> {
   if (this.chain?.on !== true) return await UserDatabase.prototype.createEvent.call(this, event);
   const dbEvent = eventsSchema.toDB(event);
-  let position: AuditChainPosition | null = null;
+  let result: { position: AuditChainPosition, restartReason: string | null } | null = null;
   try {
     const run = this.db.transaction(() => linkedInsert(this, dbEvent, event.streamIds));
-    await concurrentSafeWrite.execute(() => { position = run.immediate(); });
+    await concurrentSafeWrite.execute(() => { result = run.immediate(); });
   } catch (err) {
     if (err instanceof RowInsertFailure) throw err.failure;
     reportAuditChainTrouble(this.logger, 'unchained', this.userId as string, (err as Error)?.message ?? String(err));
     await concurrentSafeWrite.execute(() => { insertRow(this, dbEvent, event.streamIds); });
     return;
   }
-  return position as unknown as AuditChainPosition;
+  const done = result as unknown as { position: AuditChainPosition, restartReason: string | null };
+  // Counted once committed: a restart rolled back is no restart.
+  if (done.restartReason != null) reportAuditChainTrouble(this.logger, 'restart', this.userId as string, done.restartReason + ', at seq ' + done.position.seq);
+  return done.position;
 };
 
 // -- Audit chain: the read surface of the verifier --

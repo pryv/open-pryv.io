@@ -14,11 +14,17 @@
   `audit_checkpoints`; SQLite: in each audit file, created at open; PostgreSQL: in the schema created at connect).
   The record, its chain row and the head are written in one transaction: SQLite in an immediate transaction (the head
   read under the write lock, never cached), PostgreSQL under a transaction advisory lock of the trail (its own lock
-  class, 5 s lock timeout) with the writes of one trail queued in each process, so a busy trail holds one client of
-  the write pool. The hash is computed from the record as stored (read back in the transaction), so it equals what a
-  verifier recomputes. A failure of the record's own insert (users-index refusal, duplicate id) rolls the link back
-  and fails as before; any other failure of the chain step writes the record once outside the chain (never lost),
-  logged as an error and counted; a lost head or a taken position writes a restart marker.
+  class) with the writes of one trail queued in each process, so a busy trail holds one client of the write pool.
+  The hash is computed from the record as stored (read back in the transaction), so it equals what a verifier
+  recomputes. A failure of the record's own insert (users-index refusal, duplicate id) rolls the link back and fails
+  as before; any other failure of the chain step writes the record once outside the chain (never lost), logged as an
+  error and counted by reason; a lost head or a taken position writes a restart marker (counted once committed).
+- PostgreSQL bounds: a record spends at most 5 s on the chain, its time in the trail's queue included (the lock wait
+  gets what is left; under 50 ms left, the record is written outside the chain at once); a trail's queue holds at
+  most 1000 writes per process, a write finding it full is written outside the chain and the queue at once. The lock
+  timeout covers the trail's lock only: the record's own insert waits for its locks as without the chain. A chained
+  write whose answer is lost after its commit is not reported as failed (its record is found stored). The depth of
+  the queues is counted (`auditChainQueue`) and logged with the trouble line.
 - `createEvent` returns the trail's position when the chain is on. New optional storage methods: `useAuditChain`,
   `auditChainTrails`; per trail: `auditChainHead`, `auditChainRows`, `auditUnchainedRows`, `auditCheckpoints` (the
   read surface of an offline verifier). `pruneThrough` removes the chain rows of the records it removes; PostgreSQL
