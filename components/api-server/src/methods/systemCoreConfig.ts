@@ -11,7 +11,7 @@ import { auditAs, wrap } from './helpers/adminAudit.ts';
 import {
   configPath, isValidKeyName, valueErrors, coreKeyDef, coreRowKeys, isCoreKey, getCoreEntry, listCoreEntries, listEntries,
   currentRev, notAppliedRows, notAppliedCoreRows, configStoreSettings, isPinnedLocal, crossCheckProblems, rowNotApplied, restartPending,
-  operatorLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL, CORE_SOURCE_LABEL
+  operatorLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL, CORE_SOURCE_LABEL, coreIdRowsProblem, STORE_CORE_ID_PATTERN
 } from 'business/src/platformConfig/index.ts';
 import type { Entry, KeyDef, KvStore, NotApplied, ScopedConfig } from 'business/src/platformConfig/index.ts';
 import { setCoreEntry, unsetCoreEntry, seedCore, listCoreHistory, coreRevertProblem } from 'business/src/platformConfig/coreRows.ts';
@@ -41,7 +41,11 @@ import * as storages from 'storages';
  * A core answers for its own rows only: `:coreId` other than this core
  * answers 409 `core-config-wrong-core` with `data.coreId` this core's id
  * (a call sent to the wrong core never writes another core's rows; the
- * caller asks the core it means at that core's address).
+ * caller asks the core it means at that core's address). A core whose own
+ * `core.id` is not a core id of the store (`STORE_CORE_ID_PATTERN`) has no
+ * rows: every method answers 400 `invalid-operation` with
+ * `data: { setting: 'core.id', pattern }` (checked with `:coreId`, before
+ * any read or write of the store).
  *
  * The checks of a write, in order: the key is one a row of a core may hold
  * (else 404); the lockdown of the key's capability (the gate checked
@@ -92,8 +96,22 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     return errors.unknownResource('per-core configuration key', typeof key === 'string' ? key : undefined);
   }
 
-  /** The refusal of a `:coreId` that is not this core, or null. */
+  /**
+   * The refusal of any call when this core's own id cannot name rows in the
+   * store (its rows do not apply here), or null. Checked first: such an id
+   * never reaches a store key.
+   */
+  function ownIdRefusal () {
+    const problem = coreIdRowsProblem(coreIdOf(config));
+    if (problem == null) return null;
+    return errors.invalidOperation('Per-core rows do not apply on this core: ' + problem + '.',
+      { setting: 'core.id', pattern: STORE_CORE_ID_PATTERN });
+  }
+
+  /** The refusal of a `:coreId` that is not this core (or of a core whose own id has no rows), or null. */
   function wrongCore (coreId: unknown) {
+    const ownId = ownIdRefusal();
+    if (ownId != null) return ownId;
     const own = coreIdOf(config);
     if (coreId === own) return null;
     return new APIError('core-config-wrong-core',

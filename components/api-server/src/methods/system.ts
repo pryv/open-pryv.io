@@ -647,7 +647,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
           // What each line of this core's own configuration does now (the files
           // report of bin/platform-config.js), by key, beside `keys` (so the
           // entries, and the digests computed on them, are unchanged).
-          const { listEntries, notAppliedRows, listCoreEntries, notAppliedCoreRows } = require('business/src/platformConfig/index.ts');
+          const { listEntries, notAppliedRows, listCoreEntries, notAppliedCoreRows, isValidCoreId } = require('business/src/platformConfig/index.ts');
           const { coreIdOf } = require('business/src/platformConfig/boot.ts');
           let rows = new Map();
           let notApplied;
@@ -656,8 +656,11 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
           try {
             rows = new Map((await listEntries(storages.platformDB)).map((e: { key: string }) => [e.key, e]));
             notApplied = await notAppliedRows(config, storages.platformDB);
-            coreRows = new Map((await listCoreEntries(storages.platformDB, coreIdOf(config))).map((e: { key: string }) => [e.key, e]));
-            coreNotApplied = await notAppliedCoreRows(config, storages.platformDB, coreIdOf(config));
+            // A core whose id cannot name rows in the store has none (its boot warned of it).
+            if (isValidCoreId(coreIdOf(config))) {
+              coreRows = new Map((await listCoreEntries(storages.platformDB, coreIdOf(config))).map((e: { key: string }) => [e.key, e]));
+              coreNotApplied = await notAppliedCoreRows(config, storages.platformDB, coreIdOf(config));
+            }
           } catch (err) {
             logger.warn('[config-effective-read] platform store rows not read for the files report: ' + (err instanceof Error ? err.message : String(err)));
           }

@@ -4,7 +4,7 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
-import { loadScope, loadedState, startPolling, configStoreSettings } from './index.ts';
+import { loadScope, loadedState, startPolling, configStoreSettings, coreIdRowsProblem } from './index.ts';
 import type { ScopedConfig, KvStore } from './index.ts';
 import { bootCacheState, cacheInScope } from './bootCache.ts';
 import { setDataStoreProbe } from './schema.ts';
@@ -53,6 +53,8 @@ export async function runPlatformConfigBoot (opts: { config: ScopedConfig; logge
     logger.warn('[platform-config-ignored] platform.configStore.ignore is true: this core loads no value from the platform store ' +
       'and keeps its files\' values (the platform configuration routes still write the store for the other cores)');
   }
+  const idProblem = coreIdRowsProblem(coreId);
+  if (idProblem != null) logger.warn('[platform-config-core-id] ' + idProblem + ' (the platform rows still apply)');
   let loaded: { rev: number; keys: string[] } | null = null;
   try {
     loaded = await loadScope(config, db, coreId);

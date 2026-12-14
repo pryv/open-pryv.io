@@ -250,9 +250,29 @@ export function defOf (family: Family, key: string): KeyDef | null {
   return family === 'core' ? coreKeyDef(key) : keyDef(key);
 }
 
+/** A core id in the keys of the platform store (`core-config/<coreId>/<key>`...). */
+const STORE_CORE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+/** The pattern a core id must match for the rows of that core (as a text, for messages). */
+export const STORE_CORE_ID_PATTERN = STORE_CORE_ID_RE.source;
+
 /** A core id as the platform names it (`[A-Za-z0-9._-]`, 1 to 128). */
 export function isValidCoreId (coreId: unknown): coreId is string {
-  return typeof coreId === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(coreId);
+  return typeof coreId === 'string' && STORE_CORE_ID_RE.test(coreId);
+}
+
+/**
+ * Why the rows of this core do not apply on a core whose `core.id` is
+ * `coreId`, or null when they do. The boot's validation refuses a `core.id`
+ * off the core id grammar (a stricter one); this is the store's own check,
+ * for a process that runs without that validation. Says the setting and the
+ * pattern, never another configuration value.
+ */
+export function coreIdRowsProblem (coreId: unknown): string | null {
+  if (isValidCoreId(coreId)) return null;
+  const shown = typeof coreId === 'string' ? JSON.stringify(coreId.length > 64 ? coreId.slice(0, 64) + '...' : coreId) : '(not a string)';
+  return `core.id ${shown} does not match ${STORE_CORE_ID_PATTERN}: the rows of this core in the platform store ` +
+    '(core-config/<coreId>/<key>) are not applied on this core, and cannot be read or written through it';
 }
 
 /** The configuration path of a key (`service.name` → `service:name`). */
