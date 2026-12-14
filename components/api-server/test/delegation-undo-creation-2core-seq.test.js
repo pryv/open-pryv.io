@@ -25,7 +25,7 @@ const require = createRequire(import.meta.url);
 /* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
 
 const { getConfig, getLogger } = require('@pryv/boiler');
-const { injectTestConfigSnapshot, withInjectedConfig } = require('test-helpers');
+const { injectTestConfigSnapshot, withInjectedConfig, snapshotMemoryConfig } = require('test-helpers');
 const { platform } = require('platform');
 const { setPeerTransportForTests, getPeerTransportForTests } = require('business/src/outbound/peerFetch.ts');
 
@@ -39,7 +39,7 @@ describe('[DUCX] undo of an account created on another core', function () {
   this.timeout(60_000);
 
   let config, fixtures, usersRepository, events, originalCreate;
-  let savedCore, restoreDomain, realFetch, savedTransport, savedPlatformData;
+  let restoreCore, restoreDomain, realFetch, savedTransport, savedPlatformData;
   let peerCalls; // every call through the peer transport: { url, path, authorization, body, status }
   let peerMode; // 'deliver' | 'refuse' | 'lose-first-answer' | 'down'
   const created = [];
@@ -96,7 +96,7 @@ describe('[DUCX] undo of an account created on another core', function () {
     config = await getConfig();
     usersRepository = await require('business/src/users/index.ts').getUsersRepository();
 
-    savedCore = { isSingleCore: config.get('core:isSingleCore'), url: config.get('core:url'), id: config.get('core:id') };
+    restoreCore = snapshotMemoryConfig(['core:isSingleCore', 'core:id', 'core:url']);
     await resetPlatformRegistry();
     config.set('core:isSingleCore', false);
     config.set('core:id', CORE_A);
@@ -134,9 +134,7 @@ describe('[DUCX] undo of an account created on another core', function () {
       } catch (_e) { /* best-effort */ }
     }
     if (fixtures != null) { try { await fixtures.clean(); } catch (_e) { /* best-effort */ } }
-    config.set('core:isSingleCore', savedCore.isSingleCore);
-    config.set('core:id', savedCore.id);
-    config.set('core:url', savedCore.url);
+    if (restoreCore != null) restoreCore();
     if (restoreDomain != null) restoreDomain();
     try { await resetPlatformRegistry(); } catch (_e) { /* best-effort */ }
     try { await platform.registerSelf(); } catch (_e) { /* best-effort */ }

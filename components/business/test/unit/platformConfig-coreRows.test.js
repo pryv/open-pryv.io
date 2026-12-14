@@ -256,6 +256,37 @@ describe('[PCC] per-core rows and the store scopes', function () {
       assert.equal(removed, 4, 'two rows, the restart revision and the history entry');
       assert.deepEqual(await coreRows.coresWithRows(db), ['pcc-ab']);
     });
+
+    it('[COID1] a core.id off the store\'s core id pattern: one boot warning naming core.id and the pattern (no other value); the platform rows apply, no row of a core is read', async () => {
+      const { runPlatformConfigBoot } = require('business/src/platformConfig/boot.ts');
+      const db = memoryKv();
+      await db.setPlatformKv(pc.ROW_PREFIX + 'svc.home', row('platform'));
+      await db.setPlatformKv(pc.CORE_ROW_PREFIX + 'pcc-a/node.size', row(7));
+      const boot = async (local) => {
+        const warnings = [];
+        const config = boilerConfig(local);
+        const loaded = await runPlatformConfigBoot({ config, db, poll: false, logger: { info: noop, warn: (m) => warnings.push(m) } });
+        return { config, loaded, warnings: warnings.filter((m) => m.includes('[platform-config-core-id]')) };
+      };
+      for (const id of ['bad id', 'a/b', 'x'.repeat(129), 'pcc-a%']) {
+        const { config, loaded, warnings } = await boot({ core: { id }, svc: { name: 'operator-only-value' }, node: { size: 5 } });
+        assert.equal(warnings.length, 1, id);
+        assert.match(warnings[0], /core\.id /);
+        assert.ok(warnings[0].includes(pc.STORE_CORE_ID_PATTERN), 'the pattern');
+        assert.match(warnings[0], /not applied on this core/);
+        assert.ok(!warnings[0].includes('operator-only-value'), 'no other configuration value');
+        assert.ok(warnings[0].length < 400, 'a long id is cut');
+        assert.deepEqual(loaded.keys, ['svc.home'], 'the platform rows still apply');
+        assert.equal(config.get('node:size'), 5, 'no row of a core');
+        assert.match(pc.coreIdRowsProblem(id), /does not match/);
+      }
+      assert.match(pc.coreIdRowsProblem(42), /\(not a string\)/);
+      // A valid id: no warning, its row applies.
+      const ok = await boot({ core: { id: 'pcc-a' }, node: { size: 5 } });
+      assert.equal(ok.warnings.length, 0);
+      assert.equal(ok.config.get('node:size'), 7);
+      assert.equal(pc.coreIdRowsProblem('pcc-a'), null);
+    });
   });
 });
 

@@ -26,7 +26,7 @@ const require = createRequire(import.meta.url);
 /* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
 
 const { getConfig } = require('@pryv/boiler');
-const { injectTestConfigSnapshot, withInjectedConfig } = require('test-helpers');
+const { injectTestConfigSnapshot, withInjectedConfig, snapshotMemoryConfig } = require('test-helpers');
 const { platform } = require('platform');
 const charlatan = require('charlatan');
 
@@ -44,7 +44,7 @@ describe('[PR2C] core-to-core credential across two cores', function () {
   let config, adminKey, fixtures;
   let bob; // the controlled account, on core A
   let alice; // the delegate: an account of this process, mapped to core B
-  let savedCore, restoreDomain, realFetch, savedPlatformData;
+  let restoreCore, restoreDomain, realFetch, savedPlatformData;
   let calls; // every call made to core B
   let receiver; // core B's cluster settings: { peerKey, peerAuth }
 
@@ -88,7 +88,7 @@ describe('[PR2C] core-to-core credential across two cores', function () {
     if (!app.systemAPI.has('system.extIdHolds')) await require('api-server/src/methods/system.ts').default(app.systemAPI, app.api);
     if (!app.api.has('auth.register')) await require('api-server/src/methods/auth/register.ts').default(app.api);
 
-    savedCore = { isSingleCore: config.get('core:isSingleCore'), url: config.get('core:url'), id: config.get('core:id') };
+    restoreCore = snapshotMemoryConfig(['core:isSingleCore', 'core:id', 'core:url']);
     await resetPlatformRegistry();
     config.set('core:isSingleCore', false);
     config.set('core:id', CORE_A);
@@ -128,9 +128,7 @@ describe('[PR2C] core-to-core credential across two cores', function () {
     try { await coreRequest.delete('/system/admin/ext-id-ns/' + NS + '?force=true').set('authorization', adminKey); } catch (_e) { /* best-effort */ }
     try { await platform.setUserCore(alice, CORE_A); } catch (_e) { /* best-effort */ }
     if (fixtures != null) { try { await fixtures.clean(); } catch (_e) { /* best-effort */ } }
-    config.set('core:isSingleCore', savedCore.isSingleCore);
-    config.set('core:id', savedCore.id);
-    config.set('core:url', savedCore.url);
+    if (restoreCore != null) restoreCore();
     if (restoreDomain != null) restoreDomain();
     try { await resetPlatformRegistry(); } catch (_e) { /* best-effort */ }
     try { await platform.registerSelf(); } catch (_e) { /* best-effort */ }
