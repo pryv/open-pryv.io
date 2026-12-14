@@ -34,7 +34,11 @@
   this release records the root's check value in the platform store (row `key-root/check`); command-line
   tools never write it, and an earlier release ignores it (rollback: put the former admin key value back
   in `auth.adminAccessKey` first). A platform whose cores already hold different admin keys is refused
-  now: make them equal, or set the same `auth.keyRoot` everywhere.
+  now: make them equal, or set the same `auth.keyRoot` everywhere. Command-line tools do not check the
+  key root yet: run them with the configuration of the core.
+- `auth.keyRoot` itself cannot be changed in this release (`bin/access-tokens.js rekey` serves
+  `auth.accessTokensKey`). When its value is believed exposed, give each purpose kept at rest its own new
+  dedicated key: "Taking the stored data off an exposed root" in `SINGLE-TO-MULTIPLE.md`.
 - The boot refuses an `auth.keyRoot` that is not a string, a placeholder (in production, also a short or
   a published value), or equal to `auth.filesReadTokenSecret`, `cluster.peerKey` or the rqlite password.
 - Join bundles are **version 6** (`platformSecrets.auth.keyRoot`, when the issuing core has one): a

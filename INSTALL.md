@@ -295,8 +295,15 @@ telemetry credentials. A purpose with its own key set (`auth.accessTokensKey`,
   this release). A core whose root is not that one refuses to start, with a message saying which setting to fix:
   before, a changed admin key made TOTP codes and the telemetry credentials fail silently. Command-line tools never
   write the row. A release without the check ignores it.
-- Back it up with the other platform secrets: losing it is losing the keys of stored tokens and TOTP secrets. It is
-  never changed in this release (a change of root is refused at start).
+- Back it up with the other platform secrets: losing it is losing the keys of stored tokens and TOTP secrets. It
+  cannot be changed in this release: a change of root is refused at start, and `bin/access-tokens.js rekey` serves
+  `auth.accessTokensKey`, not the root. Never edit the `key-root/check` row by hand; a declared change of root comes
+  with a later release.
+- If the root value is believed known to someone else, give each purpose kept at rest its own new dedicated key
+  (`auth.accessTokensKey` with `bin/access-tokens.js rekey`, `services.mfa.methods.totp.secretsKey`,
+  `account.autoDeletion.transfer.identitySecretsKey`, `accountErasure.ledger.hmacKey`, and the telemetry credential
+  rotated and stored again): the procedure and its effects are in "Taking the stored data off an exposed root" in
+  [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md#taking-the-stored-data-off-an-exposed-root).
 
 ### The erasure ledger key
 
@@ -1947,7 +1954,7 @@ When you go multi-core, the Raft channel between cores carries replicated Platfo
 - **Sealed bundles.** The CLI emits a passphrase-encrypted file (AES-256-GCM, scrypt KDF) carrying identity + platform secrets + node cert/key + CA cert + a one-time join token. The new core consumes it via `bin/master.js --bootstrap <file> --bootstrap-passphrase-file <pass>`.
 - **One-shot join tokens.** Each bundle contains a token that verifies exactly once at the issuing core's `/system/admin/cores/ack` endpoint and is then burned. Default TTL 24h. Replays return HTTP 401. The token is bound to the fingerprint of the node certificate issued with it. The ack endpoint deliberately bypasses admin-key auth — the new core authenticates via the token, not the admin key. The joining core keeps the bundle's files in a staging directory until the ack is accepted; a refused or failed ack leaves no secret and no node key on disk.
 - **A bundle is a credential.** A bundle plus its passphrase is equivalent to the platform admin key (with `filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, and when set the rqlite HTTP API password, `cluster.peerKey`, `accountErasure.ledger.hmacKey` and `auth.keyRoot`) plus a cluster node identity valid for a year. The join token only gates the ack, which marks the new core available; revoking the token (`bin/bootstrap.js revoke-token`) does not invalidate anything the bundle carries, and rqlite has no certificate revocation.
-- **Bundle/passphrase split.** Transfer the bundle file and the passphrase on different channels (e.g. file via `scp`, passphrase via password manager), and delete both after the join. Either half alone reveals nothing; both together give the access above. If both may have been read by someone else, follow "If a bundle may have been exposed" in [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md#if-a-bundle-may-have-been-exposed): rotate `auth.adminAccessKey` on every core (set `auth.keyRoot` first, see there: the root, which the bundle carries too, is not changed in this release), `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, `storages.engines.rqlite.auth.password` and `cluster.peerKey`; remove unknown nodes from Raft and restrict the Raft port to the known peers; re-issue the cluster CA and every node certificate.
+- **Bundle/passphrase split.** Transfer the bundle file and the passphrase on different channels (e.g. file via `scp`, passphrase via password manager), and delete both after the join. Either half alone reveals nothing; both together give the access above. If both may have been read by someone else, follow "If a bundle may have been exposed" in [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md#if-a-bundle-may-have-been-exposed): rotate `auth.adminAccessKey` on every core (set `auth.keyRoot` first, see there; the root, which the bundle carries too, cannot be changed in this release: take the stored data off it as described there), `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, `storages.engines.rqlite.auth.password` and `cluster.peerKey`; remove unknown nodes from Raft and restrict the Raft port to the known peers; re-issue the cluster CA and every node certificate.
 
 Single-core deployments do not need any of this — `tls: null` (the default) leaves the Raft setup at plain loopback TCP, which is fine for a single host. A node with `core.ip` set (multi-core) and `tls: null` refuses to start.
 

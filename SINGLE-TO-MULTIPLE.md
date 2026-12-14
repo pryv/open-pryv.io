@@ -343,8 +343,9 @@ Before you start: every core runs a release with `auth.keyRoot`. On a multi-core
    `warn` with "auth.keyRoot equals auth.adminAccessKey" (not "is not set"), and that the `[platform-config-snapshot]`
    hashes of the cores agree.
 2. Generate a new admin key (`openssl rand -base64 32`). On every core, set `auth.adminAccessKey` to it, then restart.
-   - With `cluster.peerAuth: signed-only`, the cores may hold different admin keys during the rollout.
-   - With `cluster.peerAuth: adminKey` or `signed`, calls between a core on the old key and one on the new key
+   - With `cluster.peerAuth: signed` or `signed-only` on every core, calls between cores are signed with
+     `cluster.peerKey`: the cores may hold different admin keys during the rollout.
+   - With `cluster.peerAuth: adminKey` (the default), calls between a core on the old key and one on the new key
      (delegation invites, account creation, the forwarded registration) are refused until both are restarted: do the
      restarts close together.
    - The snapshot line `auth.adminAccessKey.fingerprint` differs between cores during the rollout: expected.
@@ -357,14 +358,37 @@ To undo the rotation, put the former value back in `auth.adminAccessKey`: the ke
 release without `auth.keyRoot`, put that former value back in `auth.adminAccessKey` first; that release ignores
 `auth.keyRoot` and the `key-root/check` row.
 
-`auth.keyRoot` itself is not changed in this release: a core started with another root refuses to start. Whoever
-captured the former admin key value before the rotation still holds the root.
+`auth.keyRoot` itself cannot be changed in this release: a core started with another root refuses to start, and
+`bin/access-tokens.js rekey` does not change that (it serves `auth.accessTokensKey`). Never edit the platform store row
+`key-root/check` by hand; a declared change of root comes with a later release. Whoever captured the former admin key
+value before the rotation still holds the root: see [Taking the stored data off an exposed root](#taking-the-stored-data-off-an-exposed-root).
+
+### Taking the stored data off an exposed root
+
+When the value of the key root is believed known to someone else (an admin key that travelled before it became the
+root, an exposed bundle), give each purpose kept at rest its own new dedicated key. The root stays; the stored data no
+longer depends on it. Generate each value with `openssl rand -base64 32`, the same on every core unless said
+otherwise:
+
+1. **Tokens and session ids**: set `auth.accessTokensKey` (may differ per core), then on each core, core stopped, run
+   `node bin/access-tokens.js rekey --previous-key-file <file>` where the file holds the key root value; start it.
+2. **TOTP secrets**: set `services.mfa.methods.totp.secretsKey`. The enrolled secrets no longer open: those users sign
+   in with their recovery codes and enrol again.
+3. **Account-transfer identities and links**: set `account.autoDeletion.transfer.identitySecretsKey`. Stored names and
+   dates of birth read as absent; claim and decline links already mailed stop working until the next re-send.
+4. **Erasure ledger**: set `accountErasure.ledger.hmacKey`. Rows written before stay listed but are no longer matched
+   by an id or a name (see "The erasure ledger key" in [INSTALL.md](INSTALL.md)).
+5. **Telemetry credential**: rotate it at the telemetry backend, then store the new one again
+   (`bin/observability.js set-header`).
+
+What stays on the root: the hashed keys of the per-address budgets, email challenges and verification codes, and the
+SMS destination counters. They are pseudonyms of addresses and phone numbers, short-lived, holding no secret.
 
 ## If a bundle may have been exposed
 
 A bundle plus its passphrase is equivalent to the platform admin key plus a cluster node identity. When both may have been read by someone else (a lost laptop, a shared channel, a host you no longer trust), or when a joined core is decommissioned because it is no longer trusted, assume the holder has admin access on every core and can present a valid node certificate. Revoking the token does not change that. Rotate everything the bundle carried:
 
-1. **`auth.adminAccessKey`**: rotate it as in [Rotating the admin key](#rotating-the-admin-key) (`auth.keyRoot` first, then the new admin key on every core). With `auth.keyRoot` set no enrolled TOTP secret or stored token is affected. The key root, which a bundle of this release carries too, is not changed in this release: the keys derived from it stay known to the holder of the bundle.
+1. **`auth.adminAccessKey`**: rotate it as in [Rotating the admin key](#rotating-the-admin-key) (`auth.keyRoot` first, then the new admin key on every core). With `auth.keyRoot` set no enrolled TOTP secret or stored token is affected. The key root, which a bundle of this release carries too, cannot be changed in this release: take the stored data off it as in [Taking the stored data off an exposed root](#taking-the-stored-data-off-an-exposed-root).
 2. **`auth.filesReadTokenSecret`**: set a new value on every core (outstanding file-read tokens stop working).
 3. **`letsEncrypt.atRestKey`**: set a new value on every core. The certificate and ACME account rows stored in the platform DB were encrypted with the old key, and their private keys were readable with it: re-issue those certificates under the new key.
 4. **`platform.piiHmacKey`** (when set): rotate it with `bin/platform-pii-rotate.js` (see [INSTALL.md](INSTALL.md), "Pepper rotation").

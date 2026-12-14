@@ -1402,10 +1402,10 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # auth.accessTokensKey — SECRET. Access tokens and session ids are stored as
 # # a keyed hash plus an encrypted copy, with keys derived from this base64
 # # 32-byte key, or from auth.keyRoot when empty (the default). A core finding
-# # tokens under another key refuses to start: changing either key needs
-# # \`node bin/access-tokens.js rekey\` (core stopped). auth.keyRoot (written
-# # above, generated) is the root of the derived keys, the same on every core:
-# # auth.adminAccessKey rotates freely, keep auth.keyRoot as it is.
+# # tokens under another key refuses to start: setting or changing this key
+# # needs \`node bin/access-tokens.js rekey\` (core stopped). auth.keyRoot (written
+# # above, generated) is the root of the derived keys, the same on every core,
+# # and cannot be changed in this release: auth.adminAccessKey rotates freely.
 # # auth:
 # #   accessTokensKey: ''
 

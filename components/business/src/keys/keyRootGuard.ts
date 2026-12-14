@@ -24,16 +24,29 @@ import type { KeyRootSource } from './keyRoot.ts';
 
 type ConfigReader = { get: (key: string) => unknown };
 
-export const KEY_ROOT_CHECK_ROW = 'key-root/check';
+const KEY_ROOT_CHECK_PREFIX = 'key-root/';
+const KEY_ROOT_CHECK_NAME = 'check';
+export const KEY_ROOT_CHECK_ROW = KEY_ROOT_CHECK_PREFIX + KEY_ROOT_CHECK_NAME;
 const ROW_VERSION = 1;
 
 export type KeyRootCheckRow = { v: number; checks: string[]; writtenAt: number; coreId: string | null };
 
-/** The platform store primitives the check uses (the raw platform engines have them). */
+/**
+ * The platform store primitives the check uses (the raw platform engines have
+ * them). `getCoreRow` reads at the store's strongest consistency (rqlite
+ * `strong`, the claim read-back level); the start reads the row with it when
+ * the store has it.
+ */
 export type KeyRootKv = {
   getPlatformKv (key: string): Promise<string | null>;
   setPlatformKvIfAbsent (key: string, value: string): Promise<boolean>;
+  getCoreRow? (prefix: string, key: string): Promise<string | null>;
 };
+
+async function readCheckRow (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getCoreRow'>, strong: boolean): Promise<string | null> {
+  if (strong && typeof kv.getCoreRow === 'function') return await kv.getCoreRow(KEY_ROOT_CHECK_PREFIX, KEY_ROOT_CHECK_NAME);
+  return await kv.getPlatformKv(KEY_ROOT_CHECK_ROW);
+}
 
 /** A stored row, or null when the value is not one. */
 export function parseCheckRow (value: unknown): KeyRootCheckRow | null {
@@ -63,12 +76,12 @@ export type KeyRootStatus = {
   check: string | null;
 };
 
-/** Read-only: how this configuration's root compares with the row. */
-export async function verifyKeyRoot (kv: Pick<KeyRootKv, 'getPlatformKv'>, config: ConfigReader): Promise<KeyRootStatus> {
+/** Read-only: how this configuration's root compares with the row (`strong`: read at the strongest consistency). */
+export async function verifyKeyRoot (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getCoreRow'>, config: ConfigReader, options: { strong?: boolean } = {}): Promise<KeyRootStatus> {
   const root = readKeyRoot(config);
   if (root == null) return { state: 'no-root', source: null, check: null };
   const check = keyRootCheck(root.ikm);
-  const stored = await kv.getPlatformKv(KEY_ROOT_CHECK_ROW);
+  const stored = await readCheckRow(kv, options.strong === true);
   if (stored == null) return { state: 'absent', source: root.source, check };
   const row = parseCheckRow(stored);
   if (row == null) return { state: 'unreadable', source: root.source, check };
@@ -78,7 +91,10 @@ export async function verifyKeyRoot (kv: Pick<KeyRootKv, 'getPlatformKv'>, confi
 /**
  * The check of a core start, before it serves: writes the row when there is
  * none, throws (`name === 'KeyRootMismatchError'`) when this core's root is
- * not the recorded one. A row that is not one is reported and left alone.
+ * not the recorded one, and throws too when the row is still absent after
+ * another core's write won (never a silent pass). Reads at the strongest
+ * consistency. A row that is not one (bad JSON, or a version of a later
+ * release read after a rollback) is reported and left alone.
  */
 export async function keyRootAtBoot (opts: {
   kv: KeyRootKv;
@@ -89,7 +105,7 @@ export async function keyRootAtBoot (opts: {
   now?: number;
 }): Promise<KeyRootStatus> {
   const { kv, config, coreId, log, warn } = opts;
-  let status = await verifyKeyRoot(kv, config);
+  let status = await verifyKeyRoot(kv, config, { strong: true });
   if (status.state === 'absent' && status.check != null) {
     const row: KeyRootCheckRow = { v: ROW_VERSION, checks: [status.check], writtenAt: opts.now ?? Date.now(), coreId };
     if (await kv.setPlatformKvIfAbsent(KEY_ROOT_CHECK_ROW, JSON.stringify(row))) {
@@ -97,7 +113,10 @@ export async function keyRootAtBoot (opts: {
       return { ...status, state: 'match' };
     }
     // Another core wrote it meanwhile: compare with its row.
-    status = await verifyKeyRoot(kv, config);
+    status = await verifyKeyRoot(kv, config, { strong: true });
+    if (status.state === 'absent') {
+      throw new Error('key root: the platform store did not return the key-root row after another core wrote it; start again.');
+    }
   }
   if (status.state === 'mismatch') {
     const err = new Error(keyRootMismatchMessage(status.source ?? 'adminAccessKey'));

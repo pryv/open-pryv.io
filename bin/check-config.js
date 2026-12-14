@@ -282,6 +282,9 @@ for (const key of ['adminAccessKey', 'filesReadTokenSecret']) {
   const report = describeKeyRoot(configReader);
   problems.push(...report.problems);
   warnings.push(...report.warnings);
+  for (const p of describeKeyRoot(configReader, { production: true }).problems) {
+    if (!report.problems.includes(p)) warnings.push(`${p.split(':')[0]}: a production core refuses to boot with it`);
+  }
 }
 
 // oauth.stateKey, sso.stateKey: required while their feature is on

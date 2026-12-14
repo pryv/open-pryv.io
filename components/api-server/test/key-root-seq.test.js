@@ -60,7 +60,7 @@ describe('[KRAC] the key root on a running core', function () {
     assert.fail('the start should have been refused');
   }
 
-  it('[KRAC1] admin key rotated with auth.keyRoot = its former value: tokens, sessions, ledger rows, transfer identity and links, all as before', async () => {
+  it('[KRAC1] admin key rotated with auth.keyRoot = its former value: tokens, sessions, ledger rows, transfer identity and links, all as before; only the new key opens /system', async () => {
     const username = cuid();
     const user = await fixtures.user(username);
     const personalToken = cuid();
@@ -90,6 +90,13 @@ describe('[KRAC] the key root on a running core', function () {
       assert.equal(row.usernameHash, usernameHash(ledgerKey(config), 'krac1-' + erasedId), 'and by username');
       assert.deepEqual(decryptJson(identity, transferIdentityKey(config), 'krac1'), { name: 'Bea' });
       assert.ok(linkTokenMatches(transferLinkKey(config), 'claim', userId, salt, claimLink));
+      // The new admin key is the bearer now; the former value, still the root, is not.
+      const app = globalThis.app;
+      if (!app.systemAPI.has('system.getUserInfo')) await require('api-server/src/methods/system.ts').default(app.systemAPI, app.api);
+      const withNew = await coreRequest.get('/system/user-info/' + username).set('Authorization', NEW_ADMIN);
+      assert.equal(withNew.status, 200, JSON.stringify(withNew.body));
+      const withFormer = await coreRequest.get('/system/user-info/' + username).set('Authorization', formerAdminKey);
+      assert.equal(withFormer.status, 404, JSON.stringify(withFormer.body));
     } finally {
       restore();
       await platformDB.deletePlatformKv(LEDGER_PREFIX + userIdHash(ledgerKey(getConfigSync()), erasedId));
@@ -161,13 +168,15 @@ describe('[KRAC] the key root on a running core', function () {
     try {
       const orchestrator = new RestoreOrchestrator();
       orchestrator.ledgerConfig = getConfigSync();
+      orchestrator.platformDB = platformDB;
       const after = await orchestrator._transferIdentityKey();
       assert.deepEqual(after, before);
       // re-bound to another user id, as a restore under another id does
       const rebound = rebindIdentityEnvelope(envelope, after, 'source-id', 'target-id');
       assert.deepEqual(decryptJson(rebound, before, 'transfer-identity:target-id'), { name: 'Bea' });
       const ledger = orchestrator._erasureLedger();
-      if (ledger != null) assert.equal(ledger.key.keyId, ledgerBefore, 'an account erased after the backup is still refused');
+      assert.ok(ledger != null && 'key' in ledger, 'the restore consults the ledger: ' + JSON.stringify(ledger));
+      assert.equal(ledger.key.keyId, ledgerBefore, 'an account erased after the backup is still refused');
     } finally { restore(); }
   });
 });

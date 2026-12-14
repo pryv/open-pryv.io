@@ -892,7 +892,7 @@ sso:
 describe('[CKKR] bin/check-config.js auth.keyRoot', function () {
   this.timeout(0);
 
-  it('[CKKR1] unset: a warning naming the remedy; equal to the admin key: rotate it; a placeholder or the files secret: a problem; set apart: clean', () => {
+  it('[CKKR1] unset: a warning naming the remedy; equal to the admin key: rotate it; a placeholder or the files secret: a problem; short: the production refusal warned; set apart: clean', () => {
     const withRoot = (root) => BASE.replace('  filesReadTokenSecret: a-files-secret\n', `  filesReadTokenSecret: a-files-secret\n  keyRoot: '${root}'\n`);
     const unset = runCheck(BASE);
     assert.strictEqual(unset.status, 0, unset.stdout + unset.stderr);
@@ -906,6 +906,9 @@ describe('[CKKR] bin/check-config.js auth.keyRoot', function () {
       assert.strictEqual(res.status, 1, bad + ': ' + res.stdout + res.stderr);
       assert.match(res.stderr, /auth\.keyRoot/, bad);
     }
+    const short = runCheck(withRoot('short-root'));
+    assert.strictEqual(short.status, 0, short.stdout + short.stderr);
+    assert.match(short.stdout, /auth\.keyRoot is shorter than 16 characters: a production core refuses to boot with it/);
     const good = runCheck(withRoot('a-key-root-' + 'a1B2c3D4e5'.repeat(3)));
     assert.strictEqual(good.status, 0, good.stdout + good.stderr);
     assert.doesNotMatch(good.stdout + good.stderr, /auth\.keyRoot/);

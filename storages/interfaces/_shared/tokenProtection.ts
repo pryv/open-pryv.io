@@ -117,9 +117,10 @@ export const FOREIGN_KEY_ERROR_NAME = 'ForeignTokenKeyError';
 /** The operator message for rows protected under another key. */
 export function foreignKeyMessage (where: string): string {
   return 'access tokens at rest: ' + where + ' are protected under another key than the configured one ' +
-    '(auth.accessTokensKey, else auth.keyRoot, else auth.adminAccessKey changed?). Refusing to start: every token would be ' +
-    'rejected. Restore the previous key, or run `node bin/access-tokens.js rekey --previous-key-file <path>` ' +
-    'with the core stopped.';
+    '(auth.accessTokensKey changed, or, without it, the key root: auth.keyRoot, else auth.adminAccessKey). Refusing to ' +
+    'start: every token would be rejected. Restore the previous key; after a change of auth.accessTokensKey (or an admin ' +
+    'key changed before auth.keyRoot was set), run `node bin/access-tokens.js rekey --previous-key-file <path>` with the ' +
+    'core stopped. A change of the key root itself is not supported in this release.';
 }
 
 /** An Error named `ForeignTokenKeyError`. */
@@ -155,9 +156,11 @@ export const CLEAR_INTEGRITY_PENDING_MESSAGE = '[access-tokens-at-rest] access i
 
 /**
  * The key-root check of the start (`business/src/keys/keyRootGuard.ts`), on
- * the platform store of this process and its configuration.
+ * the platform store of this process and its configuration. The master runs
+ * it before the schema migrations (`applyOrAnnounce`: some seal or hash rows
+ * with keys derived from the root) and again here, a read that then matches.
  */
-async function defaultKeyRootGuard (log: (msg: string) => void, warn: (msg: string) => void): Promise<void> {
+export async function defaultKeyRootGuard (log: (msg: string) => void, warn: (msg: string) => void): Promise<void> {
   // Loaded here, not at the top: the storages barrel loads this module.
   const { getConfigSync } = await import('@pryv/boiler');
   const { keyRootAtBoot } = await import('business/src/keys/keyRootGuard.ts');

@@ -312,6 +312,21 @@ describe('[KRG] keys/keyRootGuard', () => {
     assert.equal((await refusal(boot(late, configOf({ 'auth:keyRoot': ROOT })))).name, 'KeyRootMismatchError');
   });
 
+  it('[KRG6] the start reads the row at the strongest consistency; a write lost to another core with the row still not readable refuses, never passes', async () => {
+    // A store with a strong read (getCoreRow): the start uses it, the read-only check does not.
+    const kv = memoryKv();
+    const strongReads = [];
+    kv.getCoreRow = async (prefix, key) => { strongReads.push(prefix + key); return kv.getPlatformKv(prefix + key); };
+    await boot(kv, configOf({ 'auth:adminAccessKey': ROOT }));
+    assert.deepEqual(strongReads, [KEY_ROOT_CHECK_ROW]);
+    await verifyKeyRoot(kv, configOf({ 'auth:adminAccessKey': ROOT }));
+    assert.equal(strongReads.length, 1);
+    // The write is lost and the row stays absent: refused.
+    const lost = { getPlatformKv: async () => null, getCoreRow: async () => null, setPlatformKvIfAbsent: async () => false };
+    const err = await refusal(boot(lost, configOf({ 'auth:adminAccessKey': ROOT })));
+    assert.match(err.message, /did not return the key-root row after another core wrote it; start again/);
+  });
+
   it('[KRG4] a row that is not one is reported and left alone; a root in the checks list passes', async () => {
     const kv = memoryKv(new Map([[KEY_ROOT_CHECK_ROW, 'not json']]));
     const res = await boot(kv, configOf({ 'auth:adminAccessKey': ROOT }));

@@ -382,7 +382,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         return errors.apiUnavailable('This core keeps no platform trail: audit is off, or its audit storage does not keep the trail.');
       }
       if (typeof targetUsername === 'string' && accountNameHash(targetUsername, config) == null) {
-        return errors.apiUnavailable('This core has no key to hash account names (accountErasure.ledger.hmacKey or auth.adminAccessKey): the trail cannot be searched by username.');
+        return errors.apiUnavailable('This core has no key to hash account names (accountErasure.ledger.hmacKey, auth.keyRoot or auth.adminAccessKey): the trail cannot be searched by username.');
       }
       const filters: TrailReadFilters = {
         methodId: typeof params.methodId === 'string' ? params.methodId : undefined,

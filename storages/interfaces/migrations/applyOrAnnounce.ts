@@ -28,6 +28,7 @@
 
 import type { AppliedMigration, EngineStatus } from './MigrationRunner.js';
 import { summarizeStatus } from './statusSummary.ts';
+import { defaultKeyRootGuard } from '../_shared/tokenProtection.ts';
 
 export interface ApplyOrAnnounceLogger {
   info: (msg: string) => void;
@@ -51,12 +52,19 @@ export interface ApplyOrAnnounceResult {
 export async function applyOrAnnounce ({
   runner,
   logger,
-  autoRun
+  autoRun,
+  keyRootGuard
 }: {
   runner: ApplyOrAnnounceRunner;
   logger: ApplyOrAnnounceLogger;
   autoRun: boolean;
+  /** Replaces the key-root check run first (null: none; tests). */
+  keyRootGuard?: (() => Promise<void>) | null;
 }): Promise<ApplyOrAnnounceResult> {
+  // The key root first: some migrations seal or hash rows with keys derived
+  // from it, which a core started with another root must never write.
+  if (keyRootGuard === undefined) await defaultKeyRootGuard((m) => logger.info(m), (m) => logger.warn(m));
+  else if (keyRootGuard !== null) await keyRootGuard();
   if (autoRun) {
     logger.info('Running pending schema migrations...');
     const applied = await runner.runAll();

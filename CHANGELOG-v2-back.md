@@ -92,9 +92,10 @@
   `mfa-sms-destination-v1` (it was keyed with the admin key string itself).
 - `business/src/keys/keyRootGuard.ts`: the platform store row `key-root/check`
   (`{ v: 1, checks: [<16 hex>], writtenAt, coreId }`), written insert-if-absent by the first core,
-  checked by `keyRootAtBoot`, which `tokensAtRestAtBoot` (`storages/interfaces/_shared/tokenProtection.ts`)
-  runs first in the master, before the token checks and before any worker serves
-  (`keyRootGuard` option: tests replace or skip it). `verifyKeyRoot` reads without writing.
+  checked by `keyRootAtBoot` (row read at the strongest consistency; a lost first write whose row is still not
+  readable refuses), which the master runs before the schema migrations (`applyOrAnnounce`: some migrations seal
+  rows under keys derived from the root) and again before the token checks (`tokensAtRestAtBoot`), before any
+  worker serves (`keyRootGuard` option of both: tests replace or skip it). `verifyKeyRoot` reads without writing.
 - Bootstrap bundle v6: `Bundle.ts`, `resolveContext.ts` (refuses a set but unusable root), `cliOps.ts`,
   `applyBundle.ts`.
 - Config: `auth.keyRoot` in `default-config.yml`, classified SECRET / platform-wide in
