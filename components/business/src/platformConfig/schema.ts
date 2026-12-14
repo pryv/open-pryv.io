@@ -20,6 +20,19 @@ import { parseTrustedApps } from '../auth/trustedApps.ts';
 import { HOSTING_DOMAINS } from '../emails/sensitiveTemplates.ts';
 import { describeHostings } from '../admin/scopes.ts';
 import { checkTrustedProxiesConfig } from 'middleware/src/clientIp.ts';
+import { parseJsonPath } from 'utils/src/eventMatchQuery.ts';
+import { unenforceableQuotas, LOCAL_USAGE_METHODS, ACCOUNT_LIMIT_DEFAULTS } from '../limits/accountLimits.ts';
+import type { AccountLimits } from '../limits/accountLimits.ts';
+
+/**
+ * The local data store module of this process, once the storages started
+ * (`setDataStoreProbe`, called by the platform configuration's boot step):
+ * what the account quotas' local check asks whether this core can count them.
+ */
+let dataStoreProbe: (() => unknown) | null = null;
+export function setDataStoreProbe (probe: (() => unknown) | null): void {
+  dataStoreProbe = probe;
+}
 
 /** What a key's `localCheck` reads: this core's own values (files, environment). */
 export type LocalReader = { get: (key: string) => unknown; getLocal?: (key: string) => unknown };
@@ -545,9 +558,8 @@ const MANAGED_STORAGE_KEYS: Record<string, KeyDef> = {
  * Left in the files (see `NOT_IN_STORE`): what governs the record of the
  * administrators' own acts or the proof of erasures (`audit.active`,
  * `audit.onUserDelete`, `accountErasure.ledger.enabled`; and the retention of
- * the platform trail, per core), what is read before the platform store
- * answers (`integrity.isActive.*`, `storages.contentIndexes`),
- * `integrity.algorithm` (a change re-hashes every stored checksum) and
+ * the platform trail, per core), `integrity.algorithm` (a change re-hashes
+ * every stored checksum) and
  * `webhooks.allowedPrivateHosts` (opens a core's private network).
  */
 const GUARDED = Object.freeze({ stepUp: true, ownerOnly: true });
@@ -1303,7 +1315,114 @@ const HOSTINGS_KEYS: Record<string, KeyDef> = {
   }
 };
 
+/**
+ * Keys read before the platform store answers (`early`): when the storages
+ * start (each process), they apply through the boot cache, at the next start
+ * of the processes that read them.
+ *
+ * - `integrity.isActive.*`: captured when the integrity module loads. The
+ *   strict value only: a row turns a check on, turning one off stays a file
+ *   line. `accesses` is also written by the master (its jobs): a restart of
+ *   the service.
+ * - `storages.contentIndexes`: reconciled by each process that starts the
+ *   storages (PostgreSQL base storage only); the list replaces the files'
+ *   list. A new index is built when the first process restarts.
+ */
+const CONTENT_INDEXES_VALUE = Object.freeze({
+  type: 'array',
+  maxItems: 50,
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['path'],
+    properties: {
+      field: { enum: ['content', 'clientData'] },
+      path: { type: 'string', minLength: 1, maxLength: 200, pattern: '^[^' + CONTROL + ']+$' },
+      types: { type: 'array', maxItems: 50, items: { type: 'string', minLength: 1, maxLength: 200, pattern: '^[a-zA-Z0-9*/:_-]+$' } }
+    }
+  }
+});
+
+/** A content index declaration the engine cannot build (the path grammar of the content queries, `utils` eventMatchQuery), or null. */
+function contentIndexesProblem (value: unknown): string | null {
+  if (!Array.isArray(value)) return 'a list of declarations';
+  for (const d of value as Array<{ path?: unknown }>) {
+    try {
+      parseJsonPath(String(d?.path));
+    } catch (err) {
+      return `path ${JSON.stringify(d?.path)}: ${(err as Error).message}`;
+    }
+  }
+  return null;
+}
+
+/** Only an engine with content indexes (PostgreSQL) reconciles them: elsewhere a row has nothing to apply. */
+function contentIndexesLocalCheck (config: LocalReader): string | null {
+  const read = typeof config.getLocal === 'function' ? config.getLocal.bind(config) : config.get.bind(config);
+  const engine = read('storages:base:engine');
+  return engine === 'postgresql' ? null : `this core's base storage (${String(engine)}) has no content indexes`;
+}
+
+const EARLY_KEYS: Record<string, KeyDef> = {
+  'integrity.isActive.events': { schema: ONLY(true), appliesAt: 'restart', sensitive: false, ...GUARDED, capability: 'config', early: true },
+  'integrity.isActive.attachments': { schema: ONLY(true), appliesAt: 'restart', sensitive: false, ...GUARDED, capability: 'config', early: true },
+  'integrity.isActive.accesses': { schema: ONLY(true), appliesAt: 'host-restart', sensitive: false, ...GUARDED, capability: 'config', early: true },
+  'storages.contentIndexes': {
+    schema: CONTENT_INDEXES_VALUE,
+    appliesAt: 'restart',
+    sensitive: false,
+    stepUp: true,
+    capability: 'config',
+    early: true,
+    valueCheck: contentIndexesProblem,
+    localCheck: contentIndexesLocalCheck
+  }
+};
+
+/**
+ * The limits of one account and of the fields it stores (`limits.account`,
+ * `limits.fields`, `limits.accesses`, `limits.events`), read at each call by
+ * the API workers (methods/helpers/accountLimits.ts). A row of a field limit
+ * cannot turn it off (0 stays a file line) and keeps a size an ordinary write
+ * still fits in; an account quota may be 0 (off, the shipped default). A quota
+ * of events or attachment bytes applies only on a core whose data store
+ * counts them (`quotaStoreProblem`, the master's boot check).
+ */
+const QUOTA_COUNTED: Readonly<Record<string, keyof AccountLimits>> = Object.freeze({
+  'limits.account.maxEvents': 'maxEvents',
+  'limits.account.maxAttachmentBytes': 'maxAttachmentBytes'
+});
+function quotaLocalCheck (key: string) {
+  return (config: LocalReader, value: unknown): string | null => {
+    const name = QUOTA_COUNTED[key];
+    if (name == null || value === 0) return null;
+    const read = typeof config.getLocal === 'function' ? config.getLocal.bind(config) : config.get.bind(config);
+    const custom = read('custom:dataStores');
+    if (Array.isArray(custom) && custom.some((d) => d != null && (d as { id?: unknown }).id === 'local' && (d as { override?: unknown }).override === true)) {
+      return 'this core runs a data store of its own (custom.dataStores): set the quota in its files, where its boot checks the store';
+    }
+    const store = dataStoreProbe?.() as Record<string, unknown> | null | undefined;
+    if (store == null) return 'this core\'s data store is not started yet: the quota applies once the platform store is loaded';
+    const missing = LOCAL_USAGE_METHODS.filter((m) => typeof store[m] !== 'function');
+    return unenforceableQuotas({ ...ACCOUNT_LIMIT_DEFAULTS, maxEvents: 0, maxAttachmentBytes: 0, [name]: value as number }, missing);
+  };
+}
+const LIMIT_ROW = (key: string, minimum: number, maximum: number): KeyDef =>
+  ({ schema: INT(minimum, maximum), appliesAt: 'live', sensitive: false, stepUp: true, capability: 'config', localCheck: quotaLocalCheck(key) });
+const ACCOUNT_LIMIT_ROWS: Record<string, KeyDef> = {
+  'limits.account.maxEvents': LIMIT_ROW('limits.account.maxEvents', 0, 1000000000),
+  'limits.account.maxAttachmentBytes': LIMIT_ROW('limits.account.maxAttachmentBytes', 0, 1000000000000000),
+  'limits.account.maxAccesses': LIMIT_ROW('limits.account.maxAccesses', 0, 10000000),
+  'limits.fields.maxClientDataBytes': LIMIT_ROW('limits.fields.maxClientDataBytes', 1024, 100000000),
+  'limits.fields.maxDescriptionBytes': LIMIT_ROW('limits.fields.maxDescriptionBytes', 256, 100000000),
+  'limits.accesses.maxPermissions': LIMIT_ROW('limits.accesses.maxPermissions', 10, 100000),
+  'limits.events.maxAttachments': LIMIT_ROW('limits.events.maxAttachments', 1, 10000),
+  'limits.events.maxContentBytes': LIMIT_ROW('limits.events.maxContentBytes', 1024, 10000000000)
+};
+
 export const SCHEMA: SchemaMap = Object.freeze({
+  ...EARLY_KEYS,
+  ...ACCOUNT_LIMIT_ROWS,
   ...SERVICE_KEYS,
   ...SIGN_IN_KEYS,
   ...OAUTH_KEYS,
@@ -1338,9 +1457,11 @@ export const SCHEMA: SchemaMap = Object.freeze({
  * cover it): `platformScope`, and a hosting of the hierarchy only (the API's
  * guard). Left in the files (with their reason): the audit filters, the
  * PostgreSQL pool and timeouts, `sso.*` and `services.email.smtp.*` (with
- * their secrets), the log levels (read before any row: they wait for the
- * boot cache), `eventFiles.previewsCacheMaxAge` (read by a clean-up process
- * that never loads the store), `oauth.audienceBoundSessions: false`.
+ * their secrets), the other `logs.*` keys (where to write, first
+ * diagnostics), `eventFiles.previewsCacheMaxAge` (read by a clean-up process
+ * that never loads the store), `oauth.audienceBoundSessions: false`. The two
+ * log levels are read when the logger is set up, before any row: `early`,
+ * through the boot cache.
  */
 const CORE = (schema: Record<string, unknown>, appliesAt: AppliesAt, extra: Partial<KeyDef> = {}): KeyDef =>
   ({ schema, appliesAt, sensitive: false, capability: 'coreConfig', ...extra });
@@ -1435,7 +1556,12 @@ export const CORE_SCHEMA: SchemaMap = Object.freeze({
   'eventFiles.previewsMaxInputPixels': CORE(INT(1000000, 1000000000), 'host-restart'),
   'eventFiles.previewsRenderConcurrency': CORE(INT(1, 16), 'host-restart'),
   // MethodContext.ts at each access expansion; a row turns the binding on, turning it off stays a file line.
-  'oauth.audienceBoundSessions': CORE({ enum: [true] }, 'live', { stepUp: true, ownerOnly: true })
+  'oauth.audienceBoundSessions': CORE({ enum: [true] }, 'live', { stepUp: true, ownerOnly: true }),
+  // Read when each process sets up its logger (boiler logging.ts), before any row: through the boot
+  // cache, at the next start of the workers (the master's at a restart of the service). A debug level
+  // may log request details: a recent second factor.
+  'logs.console.level': CORE({ enum: ['error', 'warn', 'info', 'debug'] }, 'restart', { stepUp: true, early: true }),
+  'logs.file.level': CORE({ enum: ['error', 'warn', 'info', 'debug'] }, 'restart', { stepUp: true, early: true })
 });
 
 /**
@@ -1500,7 +1626,6 @@ const YAML_MOUNT = 'YAML-only by decision: mounts the managed store at boot, on 
 const YAML_EVIDENCE = 'YAML-only by decision: governs the record of the administrators\' own acts or the proof of erasures; a row written by an administration session could weaken it on every core';
 const YAML_PRIVATE_NETWORK = 'YAML-only by decision: opens a core\'s private network (instance metadata included) to the calls the core makes; each core\'s network differs, and a row written by an administration session would open it on every core';
 const YAML_REHASH = 'YAML-only by decision: changes how every stored checksum is computed (needs a migration), set on every core alike';
-const BEFORE_STORE = 'not in the store: read when the storages start, before the platform store answers (needs the boot cache, not yet)';
 const LIST_ITEMS = 'held by the list key in the schema: its items are written with it, never one by one';
 
 const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
@@ -1524,12 +1649,12 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [LEAF_KEYS, [
     'oauth.clientRegistration.**', 'versioning.**', 'uploads.**', 'webhooks.**', 'accessTracking.**', 'user-account.**',
     'updates.**', 'account.**', 'services.email.*', 'services.email.from.**', 'cmc.**', 'delegation.**', 'sharedSecrets.**',
-    'auth.passwordAttempts.**', 'services.mfa.attempts.**'
+    'auth.passwordAttempts.**', 'services.mfa.attempts.**', 'integrity.**',
+    'limits.account.**', 'limits.fields.**', 'limits.accesses.**'
   ]],
   [YAML_EVIDENCE, ['audit.active', 'audit.onUserDelete', 'accountErasure.ledger.enabled']],
   [YAML_PRIVATE_NETWORK, ['webhooks.allowedPrivateHosts', 'cmc.allowedPrivateHosts']],
   [YAML_REHASH, ['integrity.algorithm']],
-  [BEFORE_STORE, ['integrity.**', 'storages.contentIndexes.**']],
   [YAML_MAIL_TRANSPORT, ['services.email.method', 'services.email.mergeLanguage']],
   [MAIL_LANGUAGE, ['services.email.defaultLang']],
   [YAML_ISSUER, ['oauth.issuer', 'oauth.perUserIssuer']],
@@ -1563,11 +1688,8 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [YAML_CODE, ['custom.dataStores', 'custom.dataStores.*.id', 'custom.dataStores.*.name', 'custom.dataStores.*.path']],
   [YAML_SOURCE, ['serviceInfoUrl']],
   [YAML_MOUNT, ['managedStorage.active']],
-  [LIST_ITEMS, ['managedStorage.userAccess.permissions.**']],
-  [NOT_DECIDED, [
-    'reporting.**',
-    'limits.account.**', 'limits.fields.**', 'limits.accesses.**', 'limits.events.maxAttachments', 'limits.events.maxContentBytes'
-  ]]
+  [LIST_ITEMS, ['managedStorage.userAccess.permissions.**', 'storages.contentIndexes.**']],
+  [NOT_DECIDED, ['reporting.**']]
 ];
 
 /**

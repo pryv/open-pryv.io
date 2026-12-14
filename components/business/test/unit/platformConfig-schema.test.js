@@ -202,7 +202,9 @@ describe('[PLCS] platform configuration schema', function () {
     // And the erasure ledger's retention: a row applies on a core only when it keeps the records at least as long ([PCD3]);
     // Let's Encrypt turned on where the files hold its at-rest key, never off where the files turn it on ([PSV6], [PSV12]).
     const checked = (key) => key === 'oauth.clientRegistration.mode' || /^oauth\.clientRegistration\.levels\.[A-Za-z]+\.scopeTemplate$/.test(key) ||
-      key === 'accountErasure.ledger.retentionDays' || key === 'letsEncrypt.enabled';
+      key === 'accountErasure.ledger.retentionDays' || key === 'letsEncrypt.enabled' ||
+      // The content indexes on an engine that has them; the account quotas where the data store counts them ([PCK19]).
+      key === 'storages.contentIndexes' || /^limits\.(account|fields|accesses|events)\./.test(key);
     for (const [key, d] of Object.entries(SCHEMA)) if (!checked(key)) assert.equal(d.localCheck, undefined, key);
     // The scope templates: checked by the installed OAuth grammar; with none installed (here), never refused.
     for (const [key, d] of Object.entries(SCHEMA)) {
@@ -278,7 +280,10 @@ describe('[PLCS] platform configuration schema', function () {
     for (const p of readsOf(before, MASTER_READ)) {
       assert.ok(PRE_LOAD_PATHS.some((m) => p === m || p.startsWith(m + '.')), 'bin/master.js reads ' + p + ' before the load: add it to the floor list');
     }
-    for (const key of Object.keys(SCHEMA)) {
+    // A key read before the load (`early`) reaches the master through its boot
+    // cache (platformConfig/bootCache.ts, read at the boiler's init); the others never.
+    const lateKeys = Object.keys(SCHEMA).filter((key) => SCHEMA[key].early !== true);
+    for (const key of lateKeys) {
       for (const m of PRE_LOAD_PATHS) assert.ok(!overlaps(key, m), key + ' is read by bin/master.js before the load (' + m + ')');
     }
 
@@ -299,7 +304,7 @@ describe('[PLCS] platform configuration schema', function () {
     const hits = [];
     for (const file of modulesBefore) {
       for (const p of readsOf(fs.readFileSync(file, 'utf8'), MODULE_READ)) {
-        for (const key of Object.keys(SCHEMA)) if (overlaps(key, p)) hits.push(path.relative(root, file) + ' reads ' + p + ' (' + key + ') before the load');
+        for (const key of lateKeys) if (overlaps(key, p)) hits.push(path.relative(root, file) + ' reads ' + p + ' (' + key + ') before the load');
       }
     }
     const afterReads = [...readsOf(after, MASTER_READ).map((p) => ['bin/master.js', p])];
@@ -309,7 +314,7 @@ describe('[PLCS] platform configuration schema', function () {
     }
     for (const [where, p] of afterReads) {
       for (const [key, def] of Object.entries(SCHEMA)) {
-        if (overlaps(key, p) && def.appliesAt === 'restart') hits.push(where + ' reads ' + p + ' (' + key + ', appliesAt restart: the master is not restarted with the workers)');
+        if (overlaps(key, p) && def.appliesAt === 'restart' && def.early !== true) hits.push(where + ' reads ' + p + ' (' + key + ', appliesAt restart: the master is not restarted with the workers)');
       }
     }
     assert.deepEqual([...new Set(hits)], [], 'bin/master.js reads a store key it cannot apply');

@@ -290,8 +290,12 @@ describe('[PCK] the keys a row of a core may hold in this release', function () 
       assert.equal(findRule(key.split('.'))?.scope, 'platform', key);
       assert.deepEqual(pc.coreKeyDef(key), pc.SCHEMA[key]);
     }
-    for (const key of ['logs.console.level', 'logs.file.level', 'eventFiles.previewsCacheMaxAge', 'webhooks.runsSize', 'storages.engines.postgresql.max']) {
+    for (const key of ['eventFiles.previewsCacheMaxAge', 'webhooks.runsSize', 'storages.engines.postgresql.max', 'logs.console.active', 'logs.file.path']) {
       assert.equal(pc.coreKeyDef(key), null, key + ' stays in the files in this release');
+    }
+    // The log levels: read when the logger is set up, through the boot cache.
+    for (const key of ['logs.console.level', 'logs.file.level']) {
+      assert.deepEqual([pc.CORE_SCHEMA[key].early, pc.CORE_SCHEMA[key].stepUp, pc.CORE_SCHEMA[key].appliesAt], [true, true, 'restart'], key);
     }
     // The owner-only, second-factor and placement keys.
     assert.equal(pc.CORE_SCHEMA['core.hosting'].platformScope, true);

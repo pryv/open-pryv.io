@@ -7,6 +7,7 @@
 import { loadScope, loadedState, startPolling, configStoreSettings } from './index.ts';
 import type { ScopedConfig, KvStore } from './index.ts';
 import { bootCacheState, cacheInScope } from './bootCache.ts';
+import { setDataStoreProbe } from './schema.ts';
 
 /**
  * Boot step of the platform-wide configuration held in the platform store,
@@ -42,6 +43,11 @@ async function platformDB (): Promise<KvStore> {
 export async function runPlatformConfigBoot (opts: { config: ScopedConfig; logger: LoggerLike; db?: KvStore; poll?: boolean }): Promise<{ rev: number; keys: string[] } | null> {
   const { config, logger } = opts;
   const db = opts.db ?? await platformDB();
+  // The local data store, for the account quotas' local check (the storages are started by now).
+  try {
+    const storages = await import('storages');
+    setDataStoreProbe(() => (storages as { dataStoreModule?: unknown }).dataStoreModule);
+  } catch { /* no storages in this process: a quota row is not applied here */ }
   const coreId = coreIdOf(config);
   if (configStoreSettings(config).ignore) {
     logger.warn('[platform-config-ignored] platform.configStore.ignore is true: this core loads no value from the platform store ' +
