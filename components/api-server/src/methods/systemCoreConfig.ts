@@ -11,7 +11,8 @@ import { auditAs, wrap } from './helpers/adminAudit.ts';
 import {
   configPath, isValidKeyName, valueErrors, coreKeyDef, coreRowKeys, isCoreKey, getCoreEntry, listCoreEntries, listEntries,
   currentRev, notAppliedRows, notAppliedCoreRows, configStoreSettings, isPinnedLocal, crossCheckProblems, rowNotApplied, restartPending,
-  operatorLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL, CORE_SOURCE_LABEL, coreIdRowsProblem, STORE_CORE_ID_PATTERN
+  operatorLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL, CORE_SOURCE_LABEL, coreIdRowsProblem, STORE_CORE_ID_PATTERN,
+  BOOT_REQUIRED_KEYS
 } from 'business/src/platformConfig/index.ts';
 import type { Entry, KeyDef, KvStore, NotApplied, ScopedConfig } from 'business/src/platformConfig/index.ts';
 import { setCoreEntry, unsetCoreEntry, seedCore, listCoreHistory, coreRevertProblem } from 'business/src/platformConfig/coreRows.ts';
@@ -23,7 +24,7 @@ import type { AdminPermission } from 'business/src/admin/permissions.ts';
 import { lockdownView, lockdownRefusal, lockdownKeyRefusal } from 'business/src/admin/lockdown.ts';
 import { holdsPlatformPermission, STEP_UP_MESSAGE } from './helpers/ownerGate.ts';
 import {
-  ifRevParam, validateOnlyParam, extraParams, revMoved, writeOptionsFor, updatedByOf, stepUpMissing, auditValue, recordAct
+  ifRevParam, validateOnlyParam, forceParam, bootRequiredRefusal, extraParams, revMoved, writeOptionsFor, updatedByOf, stepUpMissing, auditValue, recordAct
 } from './helpers/platformConfigShared.ts';
 import type { ConfigMethodContext as Context } from './helpers/platformConfigShared.ts';
 import { factory as errors, APIError } from 'errors';
@@ -412,7 +413,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   systemAPI.register('system.coreConfig.delete',
     auditAs('subject'),
     wrap(async (context: Context, params, result: ResultBag) => {
-      const extra = extraParams(params, ['coreId', 'key', 'ifRev']);
+      const extra = extraParams(params, ['coreId', 'key', 'ifRev', 'force']);
       if (extra != null) return extra;
       const key = keyParam(params);
       if (key == null) return unknownKey(params.key);
@@ -420,15 +421,21 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (wrong != null) return wrong;
       const coreId = coreIdOf(config);
       const known = coreKeyDef(key);
+      const row = await getCoreEntry(db(), coreId, key);
       // A row of a key this release does not know (a stale row, a key of a newer release): removable as a sensitive, owner-only one.
-      if (known == null && await getCoreEntry(db(), coreId, key) == null) return unknownKey(key);
+      if (known == null && row == null) return unknownKey(key);
       const def = known ?? UNKNOWN_KEY_DEF;
       const rev = ifRevParam(params);
       if (!rev.ok) return errors.invalidParametersFormat('`ifRev` must be a revision (a non-negative integer).', { key });
+      const force = forceParam(params);
+      if (force == null) return errors.invalidParametersFormat('`force` must be `true` or `false`.', { key });
       const locked = lockdownRefusal(config, def.capability);
       if (locked != null) return locked;
       const notHeld = permissionRefusal(key, def, context.adminSubject);
       if (notHeld != null) return notHeld;
+      // A platform key the boot checks require that accepts a row of a core (`perCore`): as the platform row.
+      const bootRequired = bootRequiredRefusal(key, BOOT_REQUIRED_KEYS, force, row != null);
+      if (bootRequired != null) return bootRequired;
       const needsStepUp = def.sensitive || def.stepUp === true || def.platformScope === true;
       if (stepUpMissing(config, needsStepUp ? { ...def, stepUp: true } : def, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
       let removed;
