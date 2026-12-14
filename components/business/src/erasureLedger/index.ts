@@ -18,8 +18,9 @@
  * key exists (whoever holds the key can test a known id or name against
  * them); destroying the key anonymises the ledger.
  *
- * The key is `accountErasure.ledger.hmacKey` when set, else derived from
- * `auth.adminAccessKey` with its own purpose label (identical on every core).
+ * The key is `accountErasure.ledger.hmacKey` when set, else derived from the
+ * platform key root (`auth.keyRoot`, else `auth.adminAccessKey`) with its own
+ * purpose label (identical on every core).
  * Each row carries the `keyId` of the key that wrote it: after a key change
  * the older rows are still listed, but no longer matched by an id or a name.
  *
@@ -30,6 +31,7 @@
 import { createHmac } from 'node:crypto';
 import { deriveKey } from '../acme/AtRestEncryption.ts';
 import { explicitKeyBytes } from './config.ts';
+import { readKeyRoot } from '../keys/keyRoot.ts';
 
 export const LEDGER_PREFIX = 'account-erasure/';
 export const LEDGER_KEY_PURPOSE = 'erasure-ledger-v1';
@@ -86,7 +88,8 @@ let cachedKey: { source: string, value: LedgerKey } | null = null;
 
 /**
  * The ledger key and its id. Throws when neither `accountErasure.ledger.hmacKey`
- * (valid) nor `auth.adminAccessKey` is set: no row can be written then.
+ * (valid) nor a key root (`auth.keyRoot`, `auth.adminAccessKey`) is set: no
+ * row can be written then.
  */
 export function ledgerKey (config: { get (key: string): unknown }): LedgerKey {
   const explicit = config.get('accountErasure:ledger:hmacKey');
@@ -97,12 +100,12 @@ export function ledgerKey (config: { get (key: string): unknown }): LedgerKey {
     if (cachedKey?.source !== source) cachedKey = { source, value: withKeyId(bytes) };
     return cachedKey.value;
   }
-  const adminKey = config.get('auth:adminAccessKey');
-  if (typeof adminKey !== 'string' || adminKey.length === 0) {
-    throw new Error('the erasure ledger has no key: set accountErasure.ledger.hmacKey or auth.adminAccessKey');
+  const root = readKeyRoot(config);
+  if (root == null) {
+    throw new Error('the erasure ledger has no key: set accountErasure.ledger.hmacKey, auth.keyRoot or auth.adminAccessKey');
   }
-  const source = 'derived:' + adminKey;
-  if (cachedKey?.source !== source) cachedKey = { source, value: withKeyId(deriveKey(adminKey, LEDGER_KEY_PURPOSE)) };
+  const source = 'derived:' + root.ikm;
+  if (cachedKey?.source !== source) cachedKey = { source, value: withKeyId(deriveKey(root.ikm, LEDGER_KEY_PURPOSE)) };
   return cachedKey.value;
 }
 
@@ -199,8 +202,8 @@ export async function otherKeyRecordCount (kv: Pick<LedgerKv, 'listPlatformKvEnt
 /** The warning a reader of the ledger prints when it holds rows of another key; null when none. */
 export function otherKeyWarning (count: number): string | null {
   if (count === 0) return null;
-  return `the erasure ledger holds ${count} record(s) written under another key (accountErasure.ledger.hmacKey, or auth.adminAccessKey ` +
-    'it is derived from, changed since, or differs between cores): they are listed but no longer matched by an id or a name, so a ' +
+  return `the erasure ledger holds ${count} record(s) written under another key (accountErasure.ledger.hmacKey, or the key root ` +
+    'auth.keyRoot, else auth.adminAccessKey, it is derived from, changed since, or differs between cores): they are listed but no longer matched by an id or a name, so a ' +
     'restore does not refuse those accounts and a replay does not find them. They are matched again only under the key that wrote them.';
 }
 

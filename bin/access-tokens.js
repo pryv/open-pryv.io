@@ -66,8 +66,8 @@ Commands:
   rekey       Re-hash and re-seal under the configured key the rows protected under
               the previous one (tokens, session ids, integrity values, peer
               endpoints, webhook secrets, notice endpoints, delegation records),
-              after a change of auth.accessTokensKey or, when that
-              is not set, of auth.adminAccessKey. The core refuses to start until
+              after a change of auth.accessTokensKey or, when that is not set, of
+              auth.keyRoot, else auth.adminAccessKey. The core refuses to start until
               this is done. The file holds the previous value of the setting that
               was in use (either form is recognised). Idempotent. Core stopped.
               A pending deletion notice under a key not given (or not re-keyed)

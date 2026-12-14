@@ -628,7 +628,8 @@ class RestoreOrchestrator {
     const { getConfig } = require('@pryv/boiler');
     const config = await getConfig();
     const { resolveIdentityKey } = require('../autoDeletion/state.ts') as typeof import('../autoDeletion/state.ts');
-    return resolveIdentityKey(config.get('account:autoDeletion:transfer:identitySecretsKey'), config.get('auth:adminAccessKey'));
+    const { readKeyRoot } = require('../keys/keyRoot.ts') as typeof import('../keys/keyRoot.ts');
+    return resolveIdentityKey(config.get('account:autoDeletion:transfer:identitySecretsKey'), readKeyRoot(config)?.ikm);
   }
 
   /** Write the data of one account, opened in the backup and indexed. */
@@ -874,7 +875,7 @@ class RestoreOrchestrator {
     if ('error' in ledger) {
       if (!restoreErased) {
         throw new Error(`Restore aborted: the erasure ledger cannot be consulted (${ledger.error}), so an account erased after this backup cannot be told apart. ` +
-          'Fix the key (accountErasure.ledger.hmacKey, or auth.adminAccessKey it is derived from), or pass --restore-erased to restore without the check. Nothing was restored.');
+          'Fix the key (accountErasure.ledger.hmacKey, or auth.keyRoot, else auth.adminAccessKey, it is derived from), or pass --restore-erased to restore without the check. Nothing was restored.');
       }
       this.logger.warn(`The erasure ledger cannot be consulted (${ledger.error}): restoring without the check (--restore-erased)`);
       return out;

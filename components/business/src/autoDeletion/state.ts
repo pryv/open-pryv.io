@@ -153,10 +153,11 @@ export function rebindIdentityEnvelope (envelope: string, key: Buffer, fromUserI
 /**
  * Key of the identity envelopes: `account.autoDeletion.transfer.identitySecretsKey`
  * when set (base64, 32 bytes; throws when it decodes to another length), else
- * derived from the admin key. Null when neither is available: transfers with
- * an identity are then refused.
+ * derived from the platform key root (`rootIkm`: `auth.keyRoot`, else
+ * `auth.adminAccessKey`, see `../keys/keyRoot.ts`). Null when neither is
+ * available: transfers with an identity are then refused.
  */
-export function resolveIdentityKey (secretsKey: string | null | undefined, adminAccessKey: unknown): Buffer | null {
+export function resolveIdentityKey (secretsKey: string | null | undefined, rootIkm: unknown): Buffer | null {
   if (typeof secretsKey === 'string' && secretsKey.length > 0) {
     const buf = Buffer.from(secretsKey, 'base64');
     if (buf.length !== KEY_BYTES) {
@@ -164,8 +165,8 @@ export function resolveIdentityKey (secretsKey: string | null | undefined, admin
     }
     return buf;
   }
-  if (typeof adminAccessKey === 'string' && adminAccessKey.length > 0) {
-    return deriveKey(adminAccessKey, IDENTITY_KEY_PURPOSE);
+  if (typeof rootIkm === 'string' && rootIkm.length > 0) {
+    return deriveKey(rootIkm, IDENTITY_KEY_PURPOSE);
   }
   return null;
 }
@@ -174,12 +175,12 @@ export function resolveIdentityKey (secretsKey: string | null | undefined, admin
  * Key the transfer links are derived from: from the same source as the
  * identity key, for another purpose. Null when no source is available.
  */
-export function resolveLinkKey (secretsKey: string | null | undefined, adminAccessKey: unknown): Buffer | null {
+export function resolveLinkKey (secretsKey: string | null | undefined, rootIkm: unknown): Buffer | null {
   if (typeof secretsKey === 'string' && secretsKey.length > 0) {
     return deriveKey(Buffer.from(secretsKey, 'base64'), LINK_KEY_PURPOSE);
   }
-  if (typeof adminAccessKey === 'string' && adminAccessKey.length > 0) {
-    return deriveKey(adminAccessKey, LINK_KEY_PURPOSE);
+  if (typeof rootIkm === 'string' && rootIkm.length > 0) {
+    return deriveKey(rootIkm, LINK_KEY_PURPOSE);
   }
   return null;
 }

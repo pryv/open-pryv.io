@@ -109,6 +109,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['invitationTokens', S, p],
 
   ['auth.adminAccessKey', S, p],
+  ['auth.keyRoot', S, p],
   ['auth.accessTokensKey', S, c],
   ['auth.adminAccessKeyScope', P, p],
   ['auth.filesReadTokenSecret', S, p],

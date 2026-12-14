@@ -4,6 +4,7 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
+import type { KeyRootKv } from 'business/src/keys/keyRootGuard.ts';
 
 /**
  * The contract the storage engines rely on to keep access tokens and personal
@@ -116,7 +117,7 @@ export const FOREIGN_KEY_ERROR_NAME = 'ForeignTokenKeyError';
 /** The operator message for rows protected under another key. */
 export function foreignKeyMessage (where: string): string {
   return 'access tokens at rest: ' + where + ' are protected under another key than the configured one ' +
-    '(auth.accessTokensKey, else auth.adminAccessKey changed?). Refusing to start: every token would be ' +
+    '(auth.accessTokensKey, else auth.keyRoot, else auth.adminAccessKey changed?). Refusing to start: every token would be ' +
     'rejected. Restore the previous key, or run `node bin/access-tokens.js rekey --previous-key-file <path>` ' +
     'with the core stopped.';
 }
@@ -153,19 +154,39 @@ export const CLEAR_INTEGRITY_PENDING_MESSAGE = '[access-tokens-at-rest] access i
   '(migrations.autoRunOnStart is false). Lookups are not affected; run `node bin/migrate.js up` to seal them.';
 
 /**
- * What the master does before its workers serve. With `autoRun`: refuse rows
- * protected under another key, convert the rows in clear, warn about rows
- * left in clear. Without: refuse to start while rows wait for the conversion
- * (they would not be found), warn only while the schema migration itself is
- * pending (the existing pending-migration behaviour).
+ * The key-root check of the start (`business/src/keys/keyRootGuard.ts`), on
+ * the platform store of this process and its configuration.
+ */
+async function defaultKeyRootGuard (log: (msg: string) => void, warn: (msg: string) => void): Promise<void> {
+  // Loaded here, not at the top: the storages barrel loads this module.
+  const { getConfigSync } = await import('@pryv/boiler');
+  const { keyRootAtBoot } = await import('business/src/keys/keyRootGuard.ts');
+  const { platformDB } = await import('../../index.ts');
+  const config = getConfigSync();
+  if (platformDB == null) throw new Error('key root: the platform store is not initialised, the key root cannot be checked');
+  await keyRootAtBoot({ kv: platformDB as unknown as KeyRootKv, config, coreId: String(config.get('core:id') ?? 'single'), log, warn });
+}
+
+/**
+ * What the master does before its workers serve. First the key root: refuse
+ * to start when this core's key root is not the one the platform's data was
+ * written under (before the token checks, whose refusal it explains). Then,
+ * with `autoRun`: refuse rows protected under another key, convert the rows
+ * in clear, warn about rows left in clear. Without: refuse to start while
+ * rows wait for the conversion (they would not be found), warn only while
+ * the schema migration itself is pending (the existing pending-migration
+ * behaviour). `keyRootGuard` replaces the key-root check (null: none).
  */
 export async function tokensAtRestAtBoot (opts: {
   tokensAtRest: BootTokensAtRest;
   autoRun: boolean;
   log: (msg: string) => void;
   warn: (msg: string) => void;
+  keyRootGuard?: (() => Promise<void>) | null;
 }): Promise<void> {
   const { tokensAtRest, autoRun, log, warn } = opts;
+  if (opts.keyRootGuard === undefined) await defaultKeyRootGuard(log, warn);
+  else if (opts.keyRootGuard !== null) await opts.keyRootGuard();
   if (!autoRun) {
     const probe = await tokensAtRest.probeTokensAtRest();
     if (!probe.clearRows) {

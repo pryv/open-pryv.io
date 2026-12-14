@@ -197,6 +197,16 @@ function checkOptionalSecrets (config, problems) {
   }
 }
 
+// `auth.keyRoot`, the root of the derived keys: once set, a real secret, used
+// for nothing else. Unset (the legacy derivation from the admin key) is a
+// warning (collectWarnings).
+function checkKeyRoot (config, problems) {
+  const { describeKeyRoot } = require('../../components/business/src/keys/keyRoot.ts');
+  for (const message of describeKeyRoot(config, { production: process.env.NODE_ENV === 'production' }).problems) {
+    problems.push({ message, path: ['auth', 'keyRoot'], payload: { path: 'auth:keyRoot' } });
+  }
+}
+
 // `auth.trustedApps` gates the browser login and password-reset flows. Absent,
 // every such call would fail at request time; a malformed entry would be
 // silently skipped. Both refuse the boot instead.
@@ -935,6 +945,7 @@ async function validate (config) {
 
   checkRequiredWhen(config, problems);
   checkOptionalSecrets(config, problems);
+  checkKeyRoot(config, problems);
   checkTrustedApps(config, problems);
   checkReturnOrigins(config, problems);
   checkAuditOnUserDeleteMode(config, problems);
@@ -1163,6 +1174,7 @@ function collectWarnings (config) {
   warnings.push(...describeDeveloperConfig(config).warnings);
   warnings.push(...ssoWarnings(config));
   warnings.push(...peerAuthWarnings(config));
+  warnings.push(...require('../../components/business/src/keys/keyRoot.ts').describeKeyRoot(config).warnings);
   const { describePasswordCheckLimit } = require('../../components/business/src/auth/passwordCheckLimit.ts');
   warnings.push(...describePasswordCheckLimit(config.get('auth')).warnings);
   warnings.push(...requesterDisplayWarnings(config));
@@ -1354,6 +1366,7 @@ module.exports = {
   collectWarnings,
   checkRequiredWhen,
   checkOptionalSecrets,
+  checkKeyRoot,
   checkTrustedApps,
   checkReturnOrigins,
   checkAuditOnUserDeleteMode,

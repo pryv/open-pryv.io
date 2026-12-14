@@ -15,6 +15,7 @@ const crypto = require('crypto');
 const { getLogger, getConfig } = require('@pryv/boiler');
 const logger = getLogger('platform');
 const AtRestEncryption = require('business/src/acme/AtRestEncryption.ts');
+const { readKeyRoot } = require('business/src/keys/keyRoot.ts') as typeof import('../../business/src/keys/keyRoot.ts');
 const { closedOf } = require('business/src/admin/coreAvailability.ts') as typeof import('../../business/src/admin/coreAvailability.ts');
 
 const errors = require('errors').factory;
@@ -1172,7 +1173,7 @@ class Platform {
    * each core logs at startup. `auth.adminAccessKey` is surfaced only
    * as a short keyed fingerprint (see secretFingerprint), null when it or
    * the second secret (`auth.filesReadTokenSecret`) is unset: the secret
-   * itself never leaves config. The rqlite HTTP API credentials and
+   * itself never leaves config. `auth.keyRoot`, the rqlite HTTP API credentials and
    * `cluster.peerKey` get one each, only when set (the hash of a platform
    * without them is unchanged), null without the second secret.
    * `hash` is the first 16 hex characters of the SHA-256 of the snapshot.
@@ -1192,6 +1193,11 @@ class Platform {
     const adminKey = this.#config.get('auth:adminAccessKey');
     const secondSecret = this.#config.get('auth:filesReadTokenSecret');
     snapshot['auth.adminAccessKey.fingerprint'] = adminKey && secondSecret ? secretFingerprint(ADMIN_KEY_FINGERPRINT_LABEL, String(adminKey), String(secondSecret)) : null;
+    // The key root, only when set, so the hash of a platform without it is unchanged.
+    const keyRoot = this.#config.get('auth:keyRoot');
+    if (typeof keyRoot === 'string' && keyRoot.length > 0) {
+      snapshot['auth.keyRoot.fingerprint'] = secondSecret ? secretFingerprint(KEY_ROOT_FINGERPRINT_LABEL, keyRoot, String(secondSecret)) : null;
+    }
     // The cluster credentials, only when set, so the hash of a platform
     // without them is unchanged. The rqlite fingerprint covers the username
     // too: the leader checks both. `enforce` is per core (rollout), not here.
@@ -2173,9 +2179,9 @@ class Platform {
    *      to `open-pryv.io (<dns.domain>)` when unset.
    *
    * Secrets (the backend auth headers) are at-rest-encrypted via `AtRestEncryption`
-   * with an HKDF-derived key per setting. The source material is
-   * `auth.adminAccessKey`: every cluster has one, and it's already
-   * the operator-sync secret.
+   * with an HKDF-derived key per setting. The source material is the
+   * platform key root (`auth.keyRoot`, else `auth.adminAccessKey`), the
+   * same on every core.
    *
    * Resolution rule: local `observability.enabled: false` ALWAYS wins
    * (emergency off-switch). Otherwise PlatformDB wins for `enabled`,
@@ -2331,14 +2337,12 @@ class Platform {
   }
 
   #getAtRestKey (purpose: string) {
-    const adminKey = this.#config.get('auth:adminAccessKey');
-    if (!adminKey) {
-      throw new Error('observability: auth.adminAccessKey is required to derive at-rest key');
+    // The platform key root: auth.keyRoot, else auth.adminAccessKey.
+    const root = readKeyRoot(this.#config);
+    if (root == null) {
+      throw new Error('observability: auth.keyRoot or auth.adminAccessKey is required to derive at-rest key');
     }
-    return AtRestEncryption.deriveKey(
-      Buffer.from(adminKey as string, 'utf8'),
-      purpose
-    );
+    return AtRestEncryption.deriveKey(Buffer.from(root.ikm, 'utf8'), purpose);
   }
 
   async #encryptObservabilitySecret (key: string, value: unknown) {
@@ -2390,6 +2394,7 @@ function parseHeaders (stored: string): Record<string, string> {
 const ADMIN_KEY_FINGERPRINT_LABEL = 'pryv.io admin access key fingerprint v2';
 const RQLITE_AUTH_FINGERPRINT_LABEL = 'pryv.io rqlite credentials fingerprint v1';
 const PEER_KEY_FINGERPRINT_LABEL = 'pryv.io core-to-core key fingerprint v1';
+const KEY_ROOT_FINGERPRINT_LABEL = 'pryv.io key root fingerprint v1';
 function secretFingerprint (label: string, secret: string, secondSecret: string): string {
   return crypto.createHmac('sha256', secondSecret).update(label + '\n' + secret).digest('hex').slice(0, 16);
 }

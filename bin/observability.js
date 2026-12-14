@@ -25,7 +25,7 @@
 // Telemetry is shipped over OTLP/HTTP, so the destination is a URL and
 // whatever auth header that backend expects: New Relic wants `api-key`,
 // others want `Authorization`. Headers are stored AES-256-GCM encrypted
-// at rest (HKDF key material derived from auth.adminAccessKey) because
+// at rest (HKDF key material derived from auth.keyRoot, else auth.adminAccessKey) because
 // they carry the credential; `show` never echoes their values.
 
 const path = require('path');

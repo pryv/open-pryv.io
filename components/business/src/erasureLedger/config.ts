@@ -20,7 +20,7 @@ export type ErasureLedgerConfig = {
   enabled: boolean;
   /** Days a record is kept after the erasure; 0 = kept forever. */
   retentionDays: number;
-  /** base64 of 32 bytes, or null: derived from `auth.adminAccessKey`. */
+  /** base64 of 32 bytes, or null: derived from the key root (`auth.keyRoot`, else `auth.adminAccessKey`). */
   hmacKey: string | null;
 };
 
@@ -73,7 +73,7 @@ export function describeErasureLedgerConfig (rawBlock: unknown): { problems: Pro
     bad('retentionDays', 'must be a whole number of days >= 0 (0 keeps the records forever).');
   }
   if (raw.hmacKey != null && raw.hmacKey !== '' && explicitKeyBytes(raw.hmacKey) == null) {
-    bad('hmacKey', `must be base64 of ${LEDGER_KEY_BYTES} random bytes (e.g. \`openssl rand -base64 32\`), the same on every core, or empty (derived from auth.adminAccessKey).`);
+    bad('hmacKey', `must be base64 of ${LEDGER_KEY_BYTES} random bytes (e.g. \`openssl rand -base64 32\`), the same on every core, or empty (derived from auth.keyRoot, else auth.adminAccessKey).`);
   }
   if (raw.enabled === false) {
     warnings.push('accountErasure.ledger.enabled is false: account erasures leave no durable record, so an erasure cannot be proven later ' +
