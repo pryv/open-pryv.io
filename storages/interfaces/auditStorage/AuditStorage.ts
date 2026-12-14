@@ -60,7 +60,29 @@ export interface AuditStorage {
    * (which the end of a test run removes).
    */
   deleteAllTestOnly?(): Promise<void>;
+  /**
+   * Optional: chain (`true`) or not (`false`, the initial state) the records
+   * written from now on (see `auditChain.ts`): handed by the audit component
+   * from `audit.chain.active`. Returns whether they are chained. A storage
+   * that has it also gives its per-user databases the chain's read surface
+   * ({@link AUDIT_CHAIN_READ_METHODS}), and lists its trails.
+   */
+  useAuditChain?(on: boolean): boolean;
+  /** Optional, with `useAuditChain`: the ids of the trails kept here, the platform trail's included. */
+  auditChainTrails?(): Promise<string[]>;
   close(): void;
+}
+
+/**
+ * The audit chain's read surface on a per-user database (all or none, feature
+ * detected): the head of the trail, the chain rows in seq order joined with
+ * their records, the records outside the chain, the stored checkpoints.
+ */
+const AUDIT_CHAIN_READ_METHODS: readonly string[] = Object.freeze(['auditChainHead', 'auditChainRows', 'auditUnchainedRows', 'auditCheckpoints']);
+
+/** Whether a per-user audit database has the whole read surface of the audit chain. */
+function hasAuditChainReads (userDb: unknown): boolean {
+  return userDb != null && AUDIT_CHAIN_READ_METHODS.every((m) => typeof (userDb as Record<string, unknown>)[m] === 'function');
 }
 
 const REQUIRED_METHODS: string[] = [
@@ -87,5 +109,7 @@ export {
   validateAuditStorage,
   PLATFORM_TRAIL_USER_ID,
   isPlatformTrail,
-  platformTrailDeletionError
+  platformTrailDeletionError,
+  AUDIT_CHAIN_READ_METHODS,
+  hasAuditChainReads
 };

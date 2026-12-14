@@ -1068,6 +1068,42 @@ CREATE TABLE IF NOT EXISTS audit_event_streams_state (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- The audit chain (storages/interfaces/auditStorage/auditChain.ts), here and
+-- not in a migration: when PostgreSQL holds the audit only, its migrations do
+-- not run. One row per chained record; the head of each trail; the signed
+-- heads (checkpoints). Written with the record, in its transaction.
+CREATE TABLE IF NOT EXISTS audit_chain (
+  user_id TEXT NOT NULL,
+  seq BIGINT NOT NULL,
+  eventid TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  prev_hash TEXT NOT NULL,
+  row_hash TEXT NOT NULL,
+  chain_version INTEGER NOT NULL,
+  PRIMARY KEY (user_id, seq),
+  UNIQUE (user_id, eventid)
+);
+CREATE TABLE IF NOT EXISTS audit_chain_head (
+  user_id TEXT PRIMARY KEY,
+  seq BIGINT NOT NULL,
+  row_hash TEXT NOT NULL,
+  pre_chain_count BIGINT,
+  started_ms BIGINT,
+  last_checkpoint_seq BIGINT,
+  last_checkpoint_ms BIGINT,
+  updated_ms BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit_checkpoints (
+  user_id TEXT NOT NULL,
+  seq BIGINT NOT NULL,
+  row_hash TEXT NOT NULL,
+  time_ms BIGINT NOT NULL,
+  reason TEXT NOT NULL,
+  key_id TEXT,
+  signature TEXT,
+  PRIMARY KEY (user_id, seq, reason)
+);
+
 -- Event attachment content (storages.file.engine: postgresql) — one row per
 -- fixed-size chunk so reads/writes stream without holding whole files in
 -- memory. Intended for low attachment volume; see EventPGFiles.ts.

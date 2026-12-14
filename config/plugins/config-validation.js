@@ -287,6 +287,21 @@ function checkPlatformTrailRetention (config, problems) {
   }
 }
 
+/**
+ * `audit.chain.active`: true or false (absent reads as false). A value of
+ * another type is refused rather than read as a truthy or falsy setting: the
+ * operator must know whether the trail is chained.
+ */
+function checkAuditChain (config, problems) {
+  const value = config.get('audit:chain:active');
+  if (value == null || typeof value === 'boolean') return;
+  problems.push({
+    message: `'audit:chain:active' must be true or false. Got: ${JSON.stringify(value)}.`,
+    path: ['audit', 'chain', 'active'],
+    payload: { value }
+  });
+}
+
 function checkAuditOnUserDeleteMode (config, problems) {
   const value = config.get('audit:onUserDelete');
   if (value == null) return; // default 'erase' wired in default-config.yml — absence here means override removed it, treat as 'erase'
@@ -959,6 +974,7 @@ async function validate (config, opts = {}) {
   checkTrustedApps(config, problems, defer, watch);
   checkReturnOrigins(config, problems);
   checkAuditOnUserDeleteMode(config, problems);
+  checkAuditChain(config, problems);
   checkPlatformTrailFilter(config, problems);
   checkPlatformTrailRetention(config, problems);
   checkDnsTopologyConsistency(config, problems);
@@ -1444,6 +1460,7 @@ module.exports = {
   checkTrustedApps,
   checkReturnOrigins,
   checkAuditOnUserDeleteMode,
+  checkAuditChain,
   checkPlatformTrailFilter,
   checkPlatformTrailRetention,
   checkDnsTopologyConsistency,

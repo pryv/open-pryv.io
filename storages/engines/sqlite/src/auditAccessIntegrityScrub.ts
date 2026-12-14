@@ -37,6 +37,9 @@ const AUDIT_ACCESS_INTEGRITY_MARKER = 'audit-access-integrity-scrubbed.done';
 
 const SCRUB_SQL = 'UPDATE events SET content = json_remove(content, \'$.record.integrity\') ' +
   'WHERE json_extract(content, \'$.record.key\') LIKE \'ACCESS:%\' AND json_extract(content, \'$.record.integrity\') IS NOT NULL';
+const SCRUB_NOT_IN_CHAIN = ' AND eventid NOT IN (SELECT eventid FROM audit_chain)';
+const SCRUB_MATCH_IN_CHAIN = 'SELECT count(*) AS n FROM events WHERE json_extract(content, \'$.record.key\') LIKE \'ACCESS:%\' ' +
+  'AND json_extract(content, \'$.record.integrity\') IS NOT NULL AND eventid IN (SELECT eventid FROM audit_chain)';
 
 type SqliteWritable = { prepare: (sql: string) => { run: () => { changes: number }; get: (...a: unknown[]) => unknown }; pragma: (s: string) => unknown; unsafeMode: (b: boolean) => unknown; close: () => void };
 
@@ -46,8 +49,16 @@ async function scrubAuditFile (file: string): Promise<number> {
   try {
     await initWALAndConcurrentSafeWriteCapabilities(db);
     if (db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'table\' AND name = \'events\'').get() == null) return 0;
+    // A record in the audit chain is never edited: no writer that chains puts
+    // the hash in a record (a test pins it), so a chained record matching means
+    // a writer regression, logged as an error and left as it is.
+    const chained = db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'table\' AND name = \'audit_chain\'').get() != null;
+    if (chained) {
+      const inChain = Number((db.prepare(SCRUB_MATCH_IN_CHAIN).get() as { n: number }).n);
+      if (inChain > 0) logger.error('audit records of access writes: ' + inChain + ' records in the audit chain of ' + file + ' carry the integrity copy; left as they are (a writer regression)');
+    }
     let changes = 0;
-    await execute(() => { changes = db.prepare(SCRUB_SQL).run().changes; });
+    await execute(() => { changes = db.prepare(chained ? SCRUB_SQL + SCRUB_NOT_IN_CHAIN : SCRUB_SQL).run().changes; });
     if (changes > 0) {
       try {
         db.prepare('VACUUM').run();

@@ -10,6 +10,7 @@ import type { Readable as ReadableType } from 'node:stream';
 import type { DatabasePG } from './DatabasePG.ts';
 
 import type { AuditEvent, SummarizeParams, SummaryGroup, PruneBoundary, PruneRange } from '../../../interfaces/auditStorage/UserAuditDatabase.ts';
+import type { AuditChainSwitch, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, ChainOrigin, CheckpointReason, UnchainedReason } from '../../../interfaces/auditStorage/auditChain.ts';
 const require = createRequire(import.meta.url);
 
 const { Readable } = require('stream');
@@ -17,6 +18,60 @@ const { UNINDEXED_USER_ERRCODE } = require('./unindexedWritesGuard.ts');
 const { COVERED_PREFIX } = require('./auditStreamIndex.ts');
 const { summaryBudgetError, summaryAccessFilter, SUMMARY_ERROR_TYPE } = require('../../../interfaces/auditStorage/UserAuditDatabase.ts');
 const { isPlatformTrail } = require('../../../interfaces/auditStorage/AuditStorage.ts');
+const { CHAIN_VERSION, canonicalAuditRecord, rowHash, genesisHash, restartHash, reportAuditChainTrouble, auditChainQueue } = require('../../../interfaces/auditStorage/auditChain.ts');
+
+/**
+ * Advisory lock of a trail's audit chain: the two-int form, a class of its
+ * own (not the users-index guard's), with `hashtext(user_id)`. A hash
+ * collision only serialises two trails.
+ */
+const AUDIT_CHAIN_LOCK_CLASS = 1886550371;
+/**
+ * The wait budget of one record for the chain (ms), queue wait included: the
+ * time spent in the trail's queue is taken off the wait for the trail's lock,
+ * and a record whose turn comes with less than `MIN_LOCK_WAIT_MS` left is
+ * written outside the chain at once. A record thus spends at most about this
+ * long on the chain, however many are queued before it.
+ */
+let chainLockTimeoutMs = 5000;
+const MIN_LOCK_WAIT_MS = 50;
+/** At most this many chained writes queued per trail in this process; a write finding it full is written outside the chain at once. */
+let chainQueueCap = 1000;
+
+/** Tests only: set the wait budget of a record (ms); returns the previous one. */
+function _setAuditChainLockTimeoutTestOnly (ms: number): number {
+  if (!Number.isSafeInteger(ms) || ms < 1) throw new Error('lock timeout: a positive whole number of milliseconds');
+  const previous = chainLockTimeoutMs;
+  chainLockTimeoutMs = ms;
+  return previous;
+}
+
+/** Tests only: set the queue cap of a trail; returns the previous one. */
+function _setAuditChainQueueCapTestOnly (cap: number): number {
+  if (!Number.isSafeInteger(cap) || cap < 1) throw new Error('queue cap: a positive whole number');
+  const previous = chainQueueCap;
+  chainQueueCap = cap;
+  return previous;
+}
+
+/** SQLSTATE of a unique violation. */
+const PG_UNIQUE_VIOLATION = '23505';
+/** SQLSTATE of a lock not obtained within `lock_timeout`. */
+const PG_LOCK_NOT_AVAILABLE = '55P03';
+
+/** The failure of the record's own insert: never chain trouble, thrown as it is. */
+class RowInsertFailure extends Error {
+  failure: unknown;
+  constructor (failure: unknown) {
+    super('audit record insert failed');
+    this.failure = failure;
+  }
+}
+
+/** A BIGINT column (read as text by the driver), or null. */
+function bigint (v: unknown): number | null {
+  return v == null ? null : Number(v);
+}
 
 // SQLSTATE of a statement cancelled by `statement_timeout`.
 const PG_QUERY_CANCELED = '57014';
@@ -42,6 +97,11 @@ type LoggerLike = { getLogger (name: string): unknown };
 type DbLike = DatabasePG;
 
 type UnindexedUserGuard = { on: boolean };
+/** The head row as `row_to_json` gives it (BIGINT columns as JSON numbers). */
+type HeadJson = { seq: number, row_hash: string, pre_chain_count: number | null, started_ms: number | null, last_checkpoint_seq: number | null, last_checkpoint_ms: number | null };
+type ErrorLogger = { error: (msg: string) => void };
+/** node-postgres clients escape a literal for the simple protocol. */
+type EscapingClient = { escapeLiteral: (s: string) => string };
 /** Whether `audit_event_streams` may be used (see auditStreamIndex.ts). */
 type StreamIndexView = { isComplete: () => boolean };
 const NO_STREAM_INDEX: StreamIndexView = { isComplete: () => false };
@@ -97,13 +157,26 @@ class UserAuditDatabasePG {
   guard: UnindexedUserGuard;
   /** Shared with the storage: whether the index of records by access is complete. */
   streamIndex: StreamIndexView;
+  /** Shared with the storage: whether records are chained. */
+  chain: AuditChainSwitch;
+  /**
+   * The chained writes of this trail in this process, one after the other: a
+   * busy trail then holds at most one client of the write pool here (the
+   * others wait in memory, not on the trail's lock). A failed write does not
+   * stop the ones after it.
+   */
+  chainQueue: Promise<unknown> = Promise.resolve();
+  /** Chained writes of this trail queued or running here, and the most seen. */
+  chainQueueDepth: number = 0;
+  chainQueueDepthMax: number = 0;
 
-  constructor (db: DbLike, userId: string, logger: LoggerLike, readDb?: DbLike, guard: UnindexedUserGuard = { on: false }, streamIndex: StreamIndexView = NO_STREAM_INDEX) {
+  constructor (db: DbLike, userId: string, logger: LoggerLike, readDb?: DbLike, guard: UnindexedUserGuard = { on: false }, streamIndex: StreamIndexView = NO_STREAM_INDEX, chain: AuditChainSwitch = { on: false }) {
     this.db = db;
     this.readDb = readDb ?? db;
     this.userId = userId;
     this.guard = guard;
     this.streamIndex = streamIndex;
+    this.chain = chain;
     this.logger = logger.getLogger('audit-user-pg');
   }
 
@@ -196,23 +269,215 @@ class UserAuditDatabasePG {
       .map((r) => ({ term: r.term }));
   }
 
-  async createEvent (event: AuditEvent): Promise<void> {
-    const row = toDB(event);
-    // The platform trail is not an account: never in the users index, and
-    // exempted by its exact id only (AuditStorage.ts).
-    const guarded = this.guard.on && !isPlatformTrail(this.userId);
-    const res = await this.db.query(
-      guarded ? INSERT_EVENT_OF_INDEXED_USER : INSERT_EVENT,
-      [this.userId, row.eventid, row.head_id, row.stream_ids, row.time, row.deleted, row.end_time, row.type, row.content, row.description, row.client_data, row.integrity, row.attachments, row.trashed, row.created, row.created_by, row.modified, row.modified_by]
-    );
-    if (guarded && res.rowCount === 0) {
-      throw Object.assign(new Error(`user id "${this.userId}" is not in the users index: audit record refused`),
-        { code: UNINDEXED_USER_ERRCODE, table: 'audit_events' });
+  /**
+   * With the audit chain on, the record is linked in one transaction under
+   * the trail's advisory lock (see `_createChained`) and the position of the
+   * trail is returned. A failure of the record's own insert (the users-index
+   * refusal, a duplicate id, a statement timeout) behaves as without the
+   * chain. Any other failure (the lock not obtained in time, a chain table
+   * missing) never loses the record: it is written once outside the chain,
+   * logged as an error and counted.
+   */
+  async createEvent (event: AuditEvent): Promise<AuditChainPosition | void> {
+    if (this.chain.on !== true) return await this._insertUnchained(event);
+    // A full queue: written at once outside the chain, outside the queue.
+    if (this.chainQueueDepth >= chainQueueCap) {
+      return await this._fallBackUnchained(event, 'the queue of the trail is full (' + chainQueueCap + ' writes)', 'queue-full');
+    }
+    const queuedAt = Date.now();
+    this.chainQueueDepth++;
+    if (this.chainQueueDepth > this.chainQueueDepthMax) this.chainQueueDepthMax = this.chainQueueDepth;
+    auditChainQueue.depth++;
+    if (auditChainQueue.depth > auditChainQueue.maxDepth) auditChainQueue.maxDepth = auditChainQueue.depth;
+    const run = this.chainQueue.then(() => this._createChained(event, queuedAt));
+    this.chainQueue = run.then(() => {}, () => {});
+    try {
+      return await run;
+    } finally {
+      this.chainQueueDepth--;
+      auditChainQueue.depth--;
     }
   }
 
+  /** The record of the user id, guarded when the users index is checked. */
+  _insertStatement (row: AuditRow): { sql: string, values: unknown[], guarded: boolean } {
+    // The platform trail is not an account: never in the users index, and
+    // exempted by its exact id only (AuditStorage.ts).
+    const guarded = this.guard.on && !isPlatformTrail(this.userId);
+    return {
+      sql: guarded ? INSERT_EVENT_OF_INDEXED_USER : INSERT_EVENT,
+      values: [this.userId, row.eventid, row.head_id, row.stream_ids, row.time, row.deleted, row.end_time, row.type, row.content, row.description, row.client_data, row.integrity, row.attachments, row.trashed, row.created, row.created_by, row.modified, row.modified_by],
+      guarded
+    };
+  }
+
+  _refusal (): Error {
+    return Object.assign(new Error(`user id "${this.userId}" is not in the users index: audit record refused`),
+      { code: UNINDEXED_USER_ERRCODE, table: 'audit_events' });
+  }
+
+  async _insertUnchained (event: AuditEvent): Promise<void> {
+    const { sql, values, guarded } = this._insertStatement(toDB(event));
+    const res = await this.db.query(sql, values);
+    if (guarded && res.rowCount === 0) throw this._refusal();
+  }
+
+  async _createChained (event: AuditEvent, queuedAt: number): Promise<AuditChainPosition | void> {
+    // The record's budget, its time in the queue taken off.
+    const waitMs = Math.floor(chainLockTimeoutMs - (Date.now() - queuedAt));
+    if (waitMs < MIN_LOCK_WAIT_MS) {
+      return await this._fallBackUnchained(event, 'its wait budget for the chain was spent in the queue of the trail', 'queue-wait');
+    }
+    const insert = this._insertStatement(toDB(event));
+    const userId = this.userId;
+    let restartReason: string | null = null;
+    let position: AuditChainPosition;
+    try {
+      position = await this.db.withTransaction(async (client) => {
+        // The lock timeout bounds the wait for the trail's lock ONLY: it is
+        // back to the default before the record's own insert, whose locks (the
+        // users index row, the triggers' advisory locks) wait as they do
+        // without the chain. One round trip (simple protocol, the id as an
+        // escaped literal).
+        await client.query(`SET LOCAL lock_timeout = '${waitMs}ms'; ` +
+          `SELECT pg_advisory_xact_lock(${AUDIT_CHAIN_LOCK_CLASS}, hashtext(${(client as unknown as EscapingClient).escapeLiteral(userId)})); ` +
+          'SET LOCAL lock_timeout TO DEFAULT');
+        // A statement of its own, after the lock: its snapshot sees every write committed before.
+        const state = (await client.query(
+          'SELECT (SELECT row_to_json(h) FROM audit_chain_head h WHERE h.user_id = $1) AS head, ' +
+          '(SELECT max(seq) FROM audit_chain WHERE user_id = $1) AS max_seq', [userId])).rows[0];
+        const head = state.head as HeadJson | null;
+        const maxSeq = bigint(state.max_seq);
+        const now = Date.now();
+        let seq: number;
+        let origin: ChainOrigin = 'live';
+        let prevHash: string;
+        let preChainCount: number | null = head?.pre_chain_count ?? null;
+        let startedMs: number | null = head?.started_ms ?? null;
+        restartReason = null;
+        if (head == null && maxSeq == null) {
+          seq = 1;
+          preChainCount = Number((await client.query('SELECT count(*) AS n FROM audit_events WHERE user_id = $1', [userId])).rows[0].n);
+          startedMs = now;
+          prevHash = genesisHash(userId, preChainCount, startedMs);
+        } else if (head == null || (maxSeq != null && maxSeq > head.seq)) {
+          seq = (maxSeq as number) + 1;
+          origin = 'restart';
+          prevHash = restartHash(userId, seq);
+          restartReason = head == null ? 'the head is missing while chain rows exist' : 'the next seq is already taken';
+        } else {
+          seq = head.seq + 1;
+          prevHash = head.row_hash;
+        }
+        let stored: AuditRow;
+        try {
+          const res = await client.query(insert.sql + ' RETURNING *', insert.values);
+          if (insert.guarded && res.rowCount === 0) throw this._refusal();
+          stored = res.rows[0];
+        } catch (err) {
+          throw new RowInsertFailure(err);
+        }
+        // Hashed as stored (the row the insert returns), as the verifier reads it.
+        const hash = rowHash(seq, origin, prevHash, canonicalAuditRecord(fromDB(stored)));
+        await client.query(
+          'WITH link AS (INSERT INTO audit_chain (user_id, seq, eventid, origin, prev_hash, row_hash, chain_version) VALUES ($1, $2, $3, $4, $5, $6, $7)) ' +
+          'INSERT INTO audit_chain_head (user_id, seq, row_hash, pre_chain_count, started_ms, last_checkpoint_seq, last_checkpoint_ms, updated_ms) ' +
+          'VALUES ($1, $2, $6, $8, $9, NULL, NULL, $10) ' +
+          'ON CONFLICT (user_id) DO UPDATE SET seq = EXCLUDED.seq, row_hash = EXCLUDED.row_hash, updated_ms = EXCLUDED.updated_ms',
+          [userId, seq, stored.eventid, origin, prevHash, hash, CHAIN_VERSION, preChainCount, startedMs, now]);
+        return { seq, rowHash: hash, lastCheckpointSeq: head?.last_checkpoint_seq ?? null, lastCheckpointMs: head?.last_checkpoint_ms ?? null, startedMs };
+      });
+    } catch (err) {
+      if (err instanceof RowInsertFailure) throw err.failure;
+      const code = (err as { code?: string })?.code;
+      await this._fallBackUnchained(event, (err as Error)?.message ?? String(err), code === PG_LOCK_NOT_AVAILABLE ? 'lock-timeout' : 'chain-error');
+      return;
+    }
+    // Counted once committed: a restart rolled back is no restart.
+    if (restartReason != null) reportAuditChainTrouble(this.logger as ErrorLogger, 'restart', userId, restartReason + ', at seq ' + position.seq);
+    return position;
+  }
+
+  /**
+   * The record written once outside the chain. When the chained transaction
+   * did commit but its answer was lost (the connection dropped after the
+   * commit), the record is already there: its id then conflicts, and the
+   * record, found stored, is not reported as failed.
+   */
+  async _fallBackUnchained (event: AuditEvent, cause: string, reason: UnchainedReason): Promise<void> {
+    try {
+      await this._insertUnchained(event);
+      reportAuditChainTrouble(this.logger as ErrorLogger, 'unchained', this.userId, cause, reason);
+    } catch (err) {
+      const stored = (err as { code?: string })?.code === PG_UNIQUE_VIOLATION && event.id != null &&
+        (await this.db.query('SELECT 1 FROM audit_events WHERE user_id = $1 AND eventid = $2', [this.userId, event.id])).rows.length > 0;
+      if (!stored) {
+        reportAuditChainTrouble(this.logger as ErrorLogger, 'unchained', this.userId, cause + '; the write outside the chain failed too', reason);
+        throw err;
+      }
+      reportAuditChainTrouble(this.logger as ErrorLogger, 'unchained', this.userId, cause + '; the record was found stored (the outcome of its chained write is unknown)', reason);
+    }
+  }
+
+  // -- Audit chain: the read surface of the verifier (on the long-read pool) --
+
+  async auditChainHead (): Promise<AuditChainHead | null> {
+    const res = await this.readDb.query('SELECT * FROM audit_chain_head WHERE user_id = $1', [this.userId]);
+    const h = res.rows[0];
+    if (h == null) return null;
+    return {
+      seq: Number(h.seq),
+      rowHash: String(h.row_hash),
+      preChainCount: bigint(h.pre_chain_count),
+      startedMs: bigint(h.started_ms),
+      lastCheckpointSeq: bigint(h.last_checkpoint_seq),
+      lastCheckpointMs: bigint(h.last_checkpoint_ms),
+      updatedMs: Number(h.updated_ms)
+    };
+  }
+
+  /** Chain rows with `seq > afterSeq`, in seq order, each with its record as read back (hidden rows included), or null when the record is gone. */
+  async auditChainRows (afterSeq: number, limit: number): Promise<AuditChainRow[]> {
+    const res = await this.readDb.query(
+      'SELECT c.seq AS c_seq, c.eventid AS c_eventid, c.origin AS c_origin, c.prev_hash AS c_prev_hash, c.row_hash AS c_row_hash, ' +
+      'c.chain_version AS c_chain_version, a.* FROM audit_chain c LEFT JOIN audit_events a ON a.user_id = c.user_id AND a.eventid = c.eventid ' +
+      'WHERE c.user_id = $1 AND c.seq > $2 ORDER BY c.seq ASC LIMIT $3', [this.userId, afterSeq, limit]);
+    return res.rows.map((r) => ({
+      seq: Number(r.c_seq),
+      eventId: String(r.c_eventid),
+      origin: r.c_origin as ChainOrigin,
+      prevHash: String(r.c_prev_hash),
+      rowHash: String(r.c_row_hash),
+      chainVersion: Number(r.c_chain_version),
+      event: r.eventid == null ? null : fromDB(r as AuditRow) as Record<string, unknown>
+    }));
+  }
+
+  /** Records without a chain row whose id sorts after `afterId`, in id order (hidden rows included). */
+  async auditUnchainedRows (afterId: string | null, limit: number): Promise<AuditEvent[]> {
+    const res = await this.readDb.query(
+      'SELECT a.* FROM audit_events a WHERE a.user_id = $1 AND a.eventid > $2 ' +
+      'AND NOT EXISTS (SELECT 1 FROM audit_chain c WHERE c.user_id = $1 AND c.eventid = a.eventid) ORDER BY a.eventid ASC LIMIT $3',
+      [this.userId, afterId ?? '', limit]);
+    return res.rows.map((r) => fromDB(r as AuditRow));
+  }
+
+  /** The stored checkpoints, in seq order. */
+  async auditCheckpoints (): Promise<AuditCheckpoint[]> {
+    const res = await this.readDb.query('SELECT * FROM audit_checkpoints WHERE user_id = $1 ORDER BY seq ASC, reason ASC', [this.userId]);
+    return res.rows.map((c) => ({
+      seq: Number(c.seq),
+      rowHash: String(c.row_hash),
+      timeMs: Number(c.time_ms),
+      reason: c.reason as CheckpointReason,
+      keyId: c.key_id == null ? null : String(c.key_id),
+      signature: c.signature == null ? null : String(c.signature)
+    }));
+  }
+
+  /** Migration copy only (as on SQLite): never chained. */
   async createEventSync (event: AuditEvent): Promise<void> {
-    return this.createEvent(event);
+    return await this._insertUnchained(event);
   }
 
   async updateEvent (eventId: string, eventData: AuditEvent): Promise<AuditEvent | null> {
@@ -379,16 +644,19 @@ class UserAuditDatabasePG {
 
   /**
    * Removes the oldest rows through `boundary` (order `time, eventid`), at
-   * most `limit`, in one statement on the write pool. The trigger on
-   * `audit_events` removes their rows of `audit_event_streams`.
+   * most `limit`, and their audit chain rows, in one statement on the write
+   * pool. The trigger on `audit_events` removes their rows of
+   * `audit_event_streams`.
    */
   async pruneThrough (boundary: PruneBoundary, limit: number): Promise<{ removed: number }> {
     const res = await this.db.query(
-      'DELETE FROM audit_events WHERE user_id = $1 AND eventid IN (' +
-      'SELECT eventid FROM audit_events WHERE user_id = $1 AND (time, eventid) <= ($2::float8, $3::text) ORDER BY time ASC, eventid ASC LIMIT $4)',
+      'WITH gone AS (DELETE FROM audit_events WHERE user_id = $1 AND eventid IN (' +
+      'SELECT eventid FROM audit_events WHERE user_id = $1 AND (time, eventid) <= ($2::float8, $3::text) ORDER BY time ASC, eventid ASC LIMIT $4) ' +
+      'RETURNING eventid), unlinked AS (DELETE FROM audit_chain c USING gone WHERE c.user_id = $1 AND c.eventid = gone.eventid) ' +
+      'SELECT count(*)::int AS removed FROM gone',
       [this.userId, boundary.time, boundary.id, limit]
     );
-    return { removed: res.rowCount as number };
+    return { removed: Number(res.rows[0].removed) };
   }
 
   /**
@@ -418,7 +686,9 @@ function nullIfUndefined<T> (value: T | undefined): T | null {
 function toDB (event: AuditEvent): AuditRow {
   const row: AuditRow = {};
   row.eventid = event.id || null;
-  if (event.streamIds == null) {
+  // An empty list is stored like no list (the tag alone), as on SQLite:
+  // joined, it would read back as [''].
+  if (event.streamIds == null || (Array.isArray(event.streamIds) && event.streamIds.length === 0)) {
     row.stream_ids = ALL_EVENTS_TAG;
   } else {
     if (!Array.isArray(event.streamIds)) throw new Error('streamIds must be an Array');
@@ -849,4 +1119,4 @@ function convertCondition (item: QueryItem, idx: number, values: unknown[]): { c
   }
 }
 
-export { UserAuditDatabasePG, buildSelectQuery, streamIndexTerms, MULTI_MAX_IDS };
+export { UserAuditDatabasePG, buildSelectQuery, streamIndexTerms, MULTI_MAX_IDS, AUDIT_CHAIN_LOCK_CLASS, _setAuditChainLockTimeoutTestOnly, _setAuditChainQueueCapTestOnly };

@@ -24,7 +24,7 @@
 
 import { _internals } from './_internals.ts';
 
-type PgQueryable = { query: (sql: string, params?: unknown[]) => Promise<{ rowCount?: number | null }> };
+type PgQueryable = { query: (sql: string, params?: unknown[]) => Promise<{ rowCount?: number | null, rows?: Array<Record<string, unknown>> }> };
 
 const logger = _internals.lazyLogger('storage:audit-access-integrity-pg');
 
@@ -38,10 +38,27 @@ async function scrubAuditEventsTable (db: PgQueryable): Promise<number> {
   // fail as a deadlock. The start pass runs this at every start.
   await db.query('DO $$ BEGIN IF to_regclass(\'idx_audit_access_integrity\') IS NULL THEN ' +
     'CREATE INDEX IF NOT EXISTS idx_audit_access_integrity ON audit_events(user_id) WHERE ' + TO_SCRUB_WHERE + '; END IF; END $$;');
-  const res = await db.query('UPDATE audit_events SET content = content #- \'{record,integrity}\' WHERE ' + TO_SCRUB_WHERE);
+  // A record in the audit chain is never edited: no writer that chains puts the
+  // hash in a record (a test pins it), so a chained record matching means a
+  // writer regression, logged as an error and left as it is.
+  const chained = await hasAuditChainTable(db);
+  if (chained) {
+    const found = await db.query('SELECT count(*)::int AS n FROM audit_events a WHERE ' + TO_SCRUB_WHERE + ' AND ' + IN_CHAIN);
+    const inChain = Number((found as { rows?: Array<{ n: number }> }).rows?.[0]?.n ?? 0);
+    if (inChain > 0) logger.error('audit records of access writes: ' + inChain + ' records in the audit chain carry the integrity copy; left as they are (a writer regression)');
+  }
+  const res = await db.query('UPDATE audit_events a SET content = content #- \'{record,integrity}\' WHERE ' + TO_SCRUB_WHERE + (chained ? ' AND NOT ' + IN_CHAIN : ''));
   const n = res.rowCount ?? 0;
   if (n > 0) logger.info('audit records of access writes: the integrity copy removed from ' + n + ' records');
   return n;
+}
+
+/** A record of `audit_events a` linked in the audit chain. */
+const IN_CHAIN = 'EXISTS (SELECT 1 FROM audit_chain c WHERE c.user_id = a.user_id AND c.eventid = a.eventid)';
+
+async function hasAuditChainTable (db: PgQueryable): Promise<boolean> {
+  const res = await db.query('SELECT to_regclass(\'audit_chain\') IS NOT NULL AS present') as { rows?: Array<{ present: boolean }> };
+  return res.rows?.[0]?.present === true;
 }
 
 /** The barrel's call when this engine holds the audit: on the audit storage's own pool, else the base one. */

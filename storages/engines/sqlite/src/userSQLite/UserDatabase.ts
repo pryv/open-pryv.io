@@ -15,6 +15,7 @@ import type { NormalizedCondition, ScalarValue } from '../../../../shared/conten
 
 import type { StoredEvent } from '../../../../interfaces/_shared/domain.ts';
 import type { SummarizeParams, SummaryGroup } from '../../../../interfaces/auditStorage/UserAuditDatabase.ts';
+import type { AuditChainSwitch, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, ChainOrigin, CheckpointReason } from '../../../../interfaces/auditStorage/auditChain.ts';
 
 // EventRow equals the canonical SqliteStmt's default row shape, so the
 // shared statement type applies unparameterized.
@@ -30,6 +31,7 @@ const eventsSchema = require('./schema/events.ts');
 const fullTextSearch = require('./fullTextSearch.ts');
 const { toSQLiteStreamFilter } = require('./streamQueryUtils.ts');
 const { summaryBudgetError, summaryInterruptedError, summaryAccessFilter, SUMMARY_ERROR_TYPE } = require('../../../../interfaces/auditStorage/UserAuditDatabase.ts');
+const { CHAIN_VERSION, canonicalAuditRecord, rowHash, genesisHash, restartHash, reportAuditChainTrouble } = require('../../../../interfaces/auditStorage/auditChain.ts');
 
 /** A raw events-table row: arbitrary columns per eventsSchema. */
 type EventRow = Record<string, unknown>;
@@ -70,6 +72,10 @@ interface UserDatabaseInstance {
   db: SqliteDb;
   logger: Logger;
   eventQueries: EventQueries;
+  /** Audit databases only: the trail's id (genesis and restart hashes are bound to it). */
+  userId?: string;
+  /** Audit databases only: shared with the storage, whether records are chained. */
+  chain?: AuditChainSwitch;
 }
 
 const DB_OPTIONS = {};
@@ -554,11 +560,175 @@ function readableEventsStreamForIterator (iterateSource: Iterator<EventRow>): No
  * actions and accesses its records name. The user's own events use
  * `UserDatabase`, without them.
  */
-function AuditUserDatabase (this: UserDatabaseInstance, logger: LoggerFactory, params: { dbPath: string }): void {
+function AuditUserDatabase (this: UserDatabaseInstance, logger: LoggerFactory, params: { dbPath: string, userId?: string, chain?: AuditChainSwitch }): void {
   UserDatabase.call(this, logger, params);
+  this.userId = params.userId;
+  this.chain = params.chain ?? { on: false };
 }
 AuditUserDatabase.prototype = Object.create(UserDatabase.prototype);
 AuditUserDatabase.prototype.constructor = AuditUserDatabase;
+
+// -- Audit chain (see interfaces/auditStorage/auditChain.ts) --
+//
+// Three tables beside `events`, created at every open (the events schema is
+// shared with the users' own events, so no column is added there):
+// `audit_chain`, one row per chained record; `audit_chain_head`, one row (the
+// position of the trail); `audit_checkpoints`, the signed heads.
+const AUDIT_CHAIN_DDL = [
+  'CREATE TABLE IF NOT EXISTS audit_chain (seq INTEGER PRIMARY KEY, eventid TEXT NOT NULL UNIQUE, origin TEXT NOT NULL, ' +
+    'prev_hash TEXT NOT NULL, row_hash TEXT NOT NULL, chain_version INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS audit_chain_head (id INTEGER PRIMARY KEY CHECK (id = 1), seq INTEGER NOT NULL, row_hash TEXT NOT NULL, ' +
+    'pre_chain_count INTEGER, started_ms INTEGER, last_checkpoint_seq INTEGER, last_checkpoint_ms INTEGER, updated_ms INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS audit_checkpoints (seq INTEGER NOT NULL, row_hash TEXT NOT NULL, time_ms INTEGER NOT NULL, reason TEXT NOT NULL, ' +
+    'key_id TEXT, signature TEXT, UNIQUE (seq, reason))'
+];
+
+AuditUserDatabase.prototype.init = async function (this: UserDatabaseInstance): Promise<void> {
+  await UserDatabase.prototype.init.call(this);
+  await concurrentSafeWrite.execute(() => {
+    this.db.transaction(() => { for (const sql of AUDIT_CHAIN_DDL) this.db.prepare(sql).run(); }).immediate();
+  });
+};
+
+type HeadRow = { seq: number, row_hash: string, pre_chain_count: number | null, started_ms: number | null, last_checkpoint_seq: number | null, last_checkpoint_ms: number | null, updated_ms: number };
+
+/** The failure of the record's own insert: never chain trouble, thrown as it is. */
+class RowInsertFailure extends Error {
+  failure: unknown;
+  constructor (failure: unknown) {
+    super('audit record insert failed');
+    this.failure = failure;
+  }
+}
+
+function isBusy (err: unknown): boolean {
+  const code = (err as { code?: unknown })?.code;
+  return typeof code === 'string' && code.startsWith('SQLITE_BUSY');
+}
+
+/**
+ * The chained write, synchronous, inside one immediate transaction: the head
+ * is read after the write lock is taken (never cached: other processes write
+ * this file), the record inserted and read back, its hash computed from what
+ * was stored, then the chain row and the head written. Anything that throws
+ * rolls all of it back.
+ */
+function linkedInsert (udb: UserDatabaseInstance, row: EventRow, streamIds: unknown): { position: AuditChainPosition, restartReason: string | null } {
+  const userId = udb.userId as string;
+  const head = udb.db.prepare<HeadRow>('SELECT * FROM audit_chain_head WHERE id = 1').get();
+  const maxSeq = (udb.db.prepare<{ m: number | null }>('SELECT max(seq) AS m FROM audit_chain').get()?.m) ?? null;
+  const now = Date.now();
+  let seq: number;
+  let origin: ChainOrigin = 'live';
+  let prevHash: string;
+  let preChainCount: number | null = head?.pre_chain_count ?? null;
+  let startedMs: number | null = head?.started_ms ?? null;
+  let restartReason: string | null = null;
+  if (head == null && maxSeq == null) {
+    seq = 1;
+    preChainCount = Number(udb.db.prepare<{ n: number }>('SELECT count(*) AS n FROM events').get()?.n ?? 0);
+    startedMs = now;
+    prevHash = genesisHash(userId, preChainCount, startedMs);
+  } else if (head == null || (maxSeq != null && maxSeq > head.seq)) {
+    seq = (maxSeq as number) + 1;
+    origin = 'restart';
+    prevHash = restartHash(userId, seq);
+    restartReason = head == null ? 'the head is missing while chain rows exist' : 'the next seq is already taken';
+  } else {
+    seq = head.seq + 1;
+    prevHash = head.row_hash;
+  }
+  let rowId: number | bigint;
+  try {
+    rowId = udb.eventQueries.create.run(row).lastInsertRowid;
+    for (const term of termsOf(streamIds)) udb.eventQueries.addTerm.run(term);
+  } catch (err) {
+    if (isBusy(err)) throw err;
+    throw new RowInsertFailure(err);
+  }
+  const stored = udb.db.prepare('SELECT * FROM events WHERE rowid = ?').get(rowId) as EventRow;
+  const hash = rowHash(seq, origin, prevHash, canonicalAuditRecord(eventsSchema.fromDB(stored)));
+  udb.db.prepare('INSERT INTO audit_chain (seq, eventid, origin, prev_hash, row_hash, chain_version) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(seq, row.eventid, origin, prevHash, hash, CHAIN_VERSION);
+  udb.db.prepare('INSERT INTO audit_chain_head (id, seq, row_hash, pre_chain_count, started_ms, last_checkpoint_seq, last_checkpoint_ms, updated_ms) ' +
+    'VALUES (1, @seq, @rowHash, @preChainCount, @startedMs, NULL, NULL, @now) ' +
+    'ON CONFLICT (id) DO UPDATE SET seq = excluded.seq, row_hash = excluded.row_hash, updated_ms = excluded.updated_ms')
+    .run({ seq, rowHash: hash, preChainCount, startedMs, now });
+  return { position: { seq, rowHash: hash, lastCheckpointSeq: head?.last_checkpoint_seq ?? null, lastCheckpointMs: head?.last_checkpoint_ms ?? null, startedMs }, restartReason };
+}
+
+/**
+ * With the audit chain on, the record is linked in the same transaction (see
+ * `linkedInsert`) and the position of the trail is returned. A failure of the
+ * record's own insert (duplicate id, unstorable stream id) behaves as without
+ * the chain. Any other failure never loses the record: it is written once
+ * outside the chain, logged as an error and counted. Such failures are a
+ * chain table damaged or missing, and the write lock not obtained in time
+ * (the busy retries of `concurrentSafeWrite` spent, about 9 s, the twin of
+ * PostgreSQL's lock timeout: the record then gets a second round of retries
+ * outside the chain).
+ */
+AuditUserDatabase.prototype.createEvent = async function (this: UserDatabaseInstance, event: DomainEvent): Promise<AuditChainPosition | void> {
+  if (this.chain?.on !== true) return await UserDatabase.prototype.createEvent.call(this, event);
+  const dbEvent = eventsSchema.toDB(event);
+  let result: { position: AuditChainPosition, restartReason: string | null } | null = null;
+  try {
+    const run = this.db.transaction(() => linkedInsert(this, dbEvent, event.streamIds));
+    await concurrentSafeWrite.execute(() => { result = run.immediate(); });
+  } catch (err) {
+    if (err instanceof RowInsertFailure) throw err.failure;
+    reportAuditChainTrouble(this.logger, 'unchained', this.userId as string, (err as Error)?.message ?? String(err));
+    await concurrentSafeWrite.execute(() => { insertRow(this, dbEvent, event.streamIds); });
+    return;
+  }
+  const done = result as unknown as { position: AuditChainPosition, restartReason: string | null };
+  // Counted once committed: a restart rolled back is no restart.
+  if (done.restartReason != null) reportAuditChainTrouble(this.logger, 'restart', this.userId as string, done.restartReason + ', at seq ' + done.position.seq);
+  return done.position;
+};
+
+// -- Audit chain: the read surface of the verifier --
+
+AuditUserDatabase.prototype.auditChainHead = async function (this: UserDatabaseInstance): Promise<AuditChainHead | null> {
+  const h = this.db.prepare<HeadRow>('SELECT * FROM audit_chain_head WHERE id = 1').get();
+  if (h == null) return null;
+  return {
+    seq: h.seq,
+    rowHash: h.row_hash,
+    preChainCount: h.pre_chain_count,
+    startedMs: h.started_ms,
+    lastCheckpointSeq: h.last_checkpoint_seq,
+    lastCheckpointMs: h.last_checkpoint_ms,
+    updatedMs: h.updated_ms
+  };
+};
+
+type ChainJoinRow = { c_seq: number, c_eventid: string, c_origin: ChainOrigin, c_prev_hash: string, c_row_hash: string, c_chain_version: number } & EventRow;
+
+/** Chain rows with `seq > afterSeq`, in seq order, each with its record as read back (hidden rows included), or null when the record is gone. */
+AuditUserDatabase.prototype.auditChainRows = async function (this: UserDatabaseInstance, afterSeq: number, limit: number): Promise<AuditChainRow[]> {
+  const rows = this.db.prepare<ChainJoinRow>('SELECT c.seq AS c_seq, c.eventid AS c_eventid, c.origin AS c_origin, c.prev_hash AS c_prev_hash, ' +
+    'c.row_hash AS c_row_hash, c.chain_version AS c_chain_version, e.* FROM audit_chain c LEFT JOIN events e ON e.eventid = c.eventid ' +
+    'WHERE c.seq > ? ORDER BY c.seq ASC LIMIT ?').all(afterSeq, limit);
+  return rows.map((r) => {
+    const { c_seq: seq, c_eventid: eventId, c_origin: origin, c_prev_hash: prevHash, c_row_hash: hash, c_chain_version: chainVersion, ...rest } = r;
+    return { seq, eventId, origin, prevHash, rowHash: hash, chainVersion, event: rest.eventid == null ? null : eventsSchema.fromDB(rest) };
+  });
+};
+
+/** Records with no chain row whose id sorts after `afterId`, in id order (hidden rows included). */
+AuditUserDatabase.prototype.auditUnchainedRows = async function (this: UserDatabaseInstance, afterId: string | null, limit: number): Promise<DomainEvent[]> {
+  return this.db.prepare('SELECT * FROM events e WHERE e.eventid > ? AND NOT EXISTS (SELECT 1 FROM audit_chain c WHERE c.eventid = e.eventid) ' +
+    'ORDER BY e.eventid ASC LIMIT ?').all(afterId ?? '', limit).map(eventsSchema.fromDB);
+};
+
+type CheckpointRow = { seq: number, row_hash: string, time_ms: number, reason: CheckpointReason, key_id: string | null, signature: string | null };
+
+/** The stored checkpoints, in seq order. */
+AuditUserDatabase.prototype.auditCheckpoints = async function (this: UserDatabaseInstance): Promise<AuditCheckpoint[]> {
+  return this.db.prepare<CheckpointRow>('SELECT * FROM audit_checkpoints ORDER BY seq ASC, reason ASC').all()
+    .map((c) => ({ seq: c.seq, rowHash: c.row_hash, timeMs: c.time_ms, reason: c.reason, keyId: c.key_id, signature: c.signature }));
+};
 
 AuditUserDatabase.prototype.getAllActions = function (this: UserDatabaseInstance): EventRow[] {
   return this.eventQueries.getTerms.all('action-', 'action.'); // '.' follows '-'
@@ -859,17 +1029,22 @@ AuditUserDatabase.prototype.pruneRange = async function (this: UserDatabaseInsta
 
 /**
  * Removes the oldest rows through `boundary` (order `time, eventid`), at most
- * `limit`, in one write transaction (safe against the other processes writing
- * this file). The full-text index follows by its trigger; the access / action
+ * `limit`, and their audit chain rows, in one write transaction (safe against
+ * the other processes writing this file). The full-text index follows by its trigger; the access / action
  * terms table is refilled when rows went (about one row read per distinct
  * term, see `fillTerms`).
  */
 AuditUserDatabase.prototype.pruneThrough = async function (this: UserDatabaseInstance, boundary: { time: number, id: string }, limit: number): Promise<{ removed: number }> {
   let removed = 0;
-  await concurrentSafeWrite.execute(() => {
-    removed = this.db.prepare('DELETE FROM events WHERE rowid IN (SELECT rowid FROM events WHERE time <= @time AND (time < @time OR eventid <= @id) ' +
-      'ORDER BY time ASC, eventid ASC LIMIT @limit)').run({ time: boundary.time, id: boundary.id, limit }).changes;
+  // The audit chain rows of the removed records go with them, in the same
+  // transaction (the head and the checkpoints are kept).
+  const prefix = 'SELECT rowid FROM events WHERE time <= @time AND (time < @time OR eventid <= @id) ORDER BY time ASC, eventid ASC LIMIT @limit';
+  const binds = { time: boundary.time, id: boundary.id, limit };
+  const run = this.db.transaction(() => {
+    this.db.prepare(`DELETE FROM audit_chain WHERE eventid IN (SELECT eventid FROM events WHERE rowid IN (${prefix}))`).run(binds);
+    return this.db.prepare(`DELETE FROM events WHERE rowid IN (${prefix})`).run(binds).changes;
   });
+  await concurrentSafeWrite.execute(() => { removed = run.immediate(); });
   if (removed > 0) await rebuildTerms(this);
   return { removed };
 };

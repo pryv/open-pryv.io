@@ -563,7 +563,7 @@ const MANAGED_STORAGE_KEYS: Record<string, KeyDef> = {
  *
  * Left in the files (see `NOT_IN_STORE`): what governs the record of the
  * administrators' own acts or the proof of erasures (`audit.active`,
- * `audit.onUserDelete`, `accountErasure.ledger.enabled`; and the retention of
+ * `audit.onUserDelete`, `audit.chain.active`, `accountErasure.ledger.enabled`; and the retention of
  * the platform trail, per core), `storages.contentIndexes` (reconciled when
  * each process starts the storages, before the platform store answers),
  * `integrity.algorithm` (a change re-hashes every stored checksum) and
@@ -1627,7 +1627,7 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
     'auth.passwordAttempts.**', 'services.mfa.attempts.**', 'integrity.**',
     'limits.account.**', 'limits.fields.**', 'limits.accesses.**'
   ]],
-  [YAML_EVIDENCE, ['audit.active', 'audit.onUserDelete', 'accountErasure.ledger.enabled']],
+  [YAML_EVIDENCE, ['audit.active', 'audit.onUserDelete', 'audit.chain.active', 'accountErasure.ledger.enabled']],
   [YAML_PRIVATE_NETWORK, ['webhooks.allowedPrivateHosts', 'cmc.allowedPrivateHosts']],
   [YAML_REHASH, ['integrity.algorithm']],
   [YAML_MAIL_TRANSPORT, ['services.email.method', 'services.email.mergeLanguage']],

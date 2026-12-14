@@ -11,7 +11,7 @@ import type { FillResult } from './auditStreamIndex.ts';
 const require = createRequire(import.meta.url);
 
 const { LRUCache: LRU } = require('lru-cache');
-const { UserAuditDatabasePG } = require('./UserAuditDatabasePG.ts');
+const { UserAuditDatabasePG, AUDIT_CHAIN_LOCK_CLASS } = require('./UserAuditDatabasePG.ts');
 const { _internals } = require('./_internals.ts');
 const { isPlatformTrail, platformTrailDeletionError } = require('../../../interfaces/auditStorage/AuditStorage.ts');
 const { StreamIndexState, ensureAuditStreamIndex } = require('./auditStreamIndex.ts');
@@ -22,6 +22,7 @@ const VERSION = '1.0.0';
 type DbLike = {
   ensureConnect: () => Promise<void>;
   query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>;
+  withTransaction: <T>(fn: (client: { query: (sql: string, params?: unknown[]) => Promise<unknown> }) => Promise<T>) => Promise<T>;
   connectDedicated?: (applicationName: string) => Promise<unknown>;
   close: () => Promise<void>;
 };
@@ -52,6 +53,8 @@ class AuditStoragePG {
   seesUsersIndex: boolean;
   /** Shared with the per-user handles, cached ones included. */
   guard: { on: boolean } = { on: false };
+  /** Whether records are chained; shared with the per-user handles, cached ones included. */
+  chain: { on: boolean } = { on: false };
   /**
    * Whether `audit_event_streams` is complete (see auditStreamIndex.ts),
    * shared with the per-user handles: read at init, then again in the
@@ -105,7 +108,7 @@ class AuditStoragePG {
     this.checkInitialized();
     let userDb = this.userDBsCache.get(userId);
     if (!userDb) {
-      const fresh: UserAuditDbLike = new UserAuditDatabasePG(this.db, userId, this.logger, this.readDb, this.guard, this.streamIndex);
+      const fresh: UserAuditDbLike = new UserAuditDatabasePG(this.db, userId, this.logger, this.readDb, this.guard, this.streamIndex, this.chain);
       await fresh.init();
       this.userDBsCache.set(userId, fresh);
       userDb = fresh;
@@ -129,11 +132,37 @@ class AuditStoragePG {
     return true;
   }
 
+  /**
+   * Chain (`true`) or not (`false`, the initial state) the records written
+   * from now on, by every per-user handle, cached ones included.
+   */
+  useAuditChain (on: boolean): boolean {
+    this.chain.on = on === true;
+    return this.chain.on;
+  }
+
+  /** The trails kept here: every user id with records or an audit chain head, the platform trail's included. */
+  async auditChainTrails (): Promise<string[]> {
+    this.checkInitialized();
+    const res = await this.readDb.query('SELECT user_id FROM audit_events GROUP BY user_id UNION SELECT user_id FROM audit_chain_head ORDER BY 1');
+    return res.rows.map((r) => String(r.user_id));
+  }
+
   async deleteUser (userId: string): Promise<void> {
     if (isPlatformTrail(userId)) throw platformTrailDeletionError();
     this.logger.info('deleteUser: ' + userId);
     this.userDBsCache.delete(userId);
-    await this.db.query('DELETE FROM audit_events WHERE user_id = $1', [userId]);
+    // The records and their audit chain together, under the trail's chain
+    // lock: a chained write of this trail running now ends first, one coming
+    // after finds no head and starts a new chain. No users_index row is
+    // touched here, so no lock cycle with a guarded write.
+    await this.db.withTransaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [AUDIT_CHAIN_LOCK_CLASS, userId]);
+      await client.query('DELETE FROM audit_events WHERE user_id = $1', [userId]);
+      await client.query('DELETE FROM audit_chain WHERE user_id = $1', [userId]);
+      await client.query('DELETE FROM audit_chain_head WHERE user_id = $1', [userId]);
+      await client.query('DELETE FROM audit_checkpoints WHERE user_id = $1', [userId]);
+    });
     // The delete trigger removed the account's rows; this also removes what a
     // trigger disabled at some point left behind. Deliberately not one
     // transaction with the statement above: each is idempotent, so running
@@ -153,6 +182,9 @@ class AuditStoragePG {
     this.userDBsCache.clear();
     await this.db.query('DELETE FROM audit_events');
     await this.db.query('DELETE FROM audit_event_streams');
+    await this.db.query('DELETE FROM audit_chain');
+    await this.db.query('DELETE FROM audit_chain_head');
+    await this.db.query('DELETE FROM audit_checkpoints');
   }
 
   close (): void {

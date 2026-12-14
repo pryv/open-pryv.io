@@ -8,6 +8,7 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { uniqueName } = require('test-helpers/src/uniqueName.ts');
+const { pollUntil } = require('test-helpers');
 
 /**
  * Account suspension before the auto-deletion erasure
@@ -947,7 +948,11 @@ describe('[ASUS] account suspension before the erasure', function () {
       const u = await freshUser();
       await suspendedBySweep(u, 30);
       assert.equal((await reactivate(u)).status, 200);
-      const res = await coreRequest.get(`/${u.username}/events`).set('Authorization', u.token).query({ streams: [':_audit:'], limit: 200 });
+      // The record of a call is written after its response: read until the reactivation's has landed.
+      const res = await pollUntil(
+        () => coreRequest.get(`/${u.username}/events`).set('Authorization', u.token).query({ streams: [':_audit:'], limit: 200 }),
+        (r) => r.status !== 200 || (r.body.events ?? []).some((e) => e.content?.action === 'account.reactivate'),
+        { timeoutMs: 5000 });
       assert.equal(res.status, 200, JSON.stringify(res.body));
       const actions = (res.body.events ?? []).map((e) => e.content?.action);
       assert.ok(actions.includes('account.autoDeletion.suspend'), JSON.stringify(actions));

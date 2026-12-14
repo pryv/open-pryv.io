@@ -1,0 +1,458 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+
+/**
+ * Audit chain conformance: what an audit engine that offers
+ * `useAuditChain` must do (see `auditChain.ts` and the engines).
+ *
+ * @param {Function} getStorage - async function returning an initialized storage
+ * @param {Function} getUserId - function returning a unique trail id
+ * @param {Function} cleanupFn - async function removing a trail (receives its id)
+ * @param {Object} hooks - engine hooks:
+ *   `otherStorage()`: a second storage on the same data (another pool, or
+ *     another handle), chain on;
+ *   `writeElsewhere(storage, userId, n, idPrefix)`: n records written from
+ *     another process (or another pool), while this process writes too;
+ *   `dropHead(storage, userId)`, `takeSeq(storage, userId, seq)`: damage the
+ *     chain the way a restart is meant for;
+ *   `breakChain(storage)`: make the chain step fail; returns `restore()`;
+ *   `refusedVectors`: ids of the reference vectors the engine cannot store;
+ *   `nulFreeVariants`: also store R12 / R12b without their U+0000;
+ *   `scrub(storage, userId)`: run the access-integrity scrub, return the records changed;
+ *   `indexUser(userId)`, `unindexUser(userId)`, `UNINDEXED_USER_ERRCODE`:
+ *     optional, the users index (the guard's refusal, and the erasure under
+ *     the guard).
+ */
+export default function auditChainConformance (getStorage, getUserId, cleanupFn, hooks = {}) {
+  const assert = require('node:assert');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const chainHelpers = require('../auditChain.ts');
+  const { genesisHash, restartHash, rowHash, canonicalAuditRecord, auditChainTrouble } = chainHelpers;
+  const { hasAuditChainReads } = require('../AuditStorage.ts');
+  const VECTORS = JSON.parse(fs.readFileSync(path.join(path.dirname(require.resolve('../auditChain.ts')), '..', '..', 'test', 'fixtures', 'audit-chain-golden-vectors.json'), 'utf8'));
+
+  let n = 0;
+  const uid = (prefix) => prefix + '-' + Date.now().toString(36) + '-' + (n++);
+
+  function auditRow (id, time) {
+    return {
+      id,
+      createdBy: 'system',
+      modifiedBy: 'system',
+      streamIds: ['access-chain-test', 'action-events.get'],
+      time,
+      endTime: time,
+      created: time,
+      modified: time,
+      trashed: false,
+      type: 'audit-log/pryv-api',
+      content: { action: 'events.get', source: { name: 'http', ip: '192.0.2.1' }, query: { limit: 20 } }
+    };
+  }
+
+  /** The fixture's input encoding: `{ "$js": "undefined" }` and `{ "$js": "-0" }`. */
+  function decode (v) {
+    if (Array.isArray(v)) return v.map(decode);
+    if (v !== null && typeof v === 'object') {
+      const keys = Object.keys(v);
+      if (keys.length === 1 && keys[0] === '$js') return v.$js === '-0' ? -0 : undefined;
+      return Object.fromEntries(keys.map((k) => [k, decode(v[k])]));
+    }
+    return v;
+  }
+
+  /**
+   * Walks a whole trail: seq 1..n without gap, each link and each row hash
+   * recomputed from the record as read back, the head on the last row.
+   * Returns the rows.
+   */
+  async function checkTrail (userDb, userId, { restarts = 0 } = {}) {
+    const head = await userDb.auditChainHead();
+    assert.ok(head != null, 'head');
+    const rows = await userDb.auditChainRows(0, 1_000_000);
+    let prev = rows.length > 0 && rows[0].origin !== 'restart' ? genesisHash(userId, head.preChainCount, head.startedMs) : null;
+    let seen = 0;
+    rows.forEach((r, i) => {
+      assert.strictEqual(r.seq, i + 1, 'seq without gap');
+      assert.ok(r.event != null, 'record of seq ' + r.seq);
+      assert.strictEqual(r.event.id, r.eventId);
+      const expectedPrev = r.origin === 'restart' ? restartHash(userId, r.seq) : prev;
+      if (r.origin === 'restart') seen++;
+      assert.strictEqual(r.prevHash, expectedPrev, 'link of seq ' + r.seq);
+      assert.strictEqual(rowHash(r.seq, r.origin, r.prevHash, canonicalAuditRecord(r.event)), r.rowHash, 'hash of seq ' + r.seq);
+      assert.strictEqual(r.chainVersion, 1);
+      prev = r.rowHash;
+    });
+    assert.strictEqual(seen, restarts, 'restart markers');
+    assert.strictEqual(head.seq, rows.length);
+    assert.strictEqual(head.rowHash, rows[rows.length - 1].rowHash);
+    return rows;
+  }
+
+  describe('Audit chain conformance', function () {
+    this.timeout(60_000);
+    let storage;
+    const trails = [];
+    const trail = () => { const id = getUserId(); trails.push(id); return id; };
+
+    before(async function () {
+      storage = await getStorage();
+      if (typeof storage.useAuditChain !== 'function') return this.skip();
+      assert.strictEqual(storage.useAuditChain(true), true);
+    });
+
+    after(async () => {
+      if (storage != null && typeof storage.useAuditChain === 'function') storage.useAuditChain(false);
+      for (const id of trails) if (cleanupFn) await cleanupFn(id);
+    });
+
+    it('[ACH01] a chained write returns the position, starts at the genesis of the trail and links each record to the one before', async () => {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      assert.ok(hasAuditChainReads(db), 'read surface');
+      assert.strictEqual(await db.auditChainHead(), null);
+      const before = Date.now();
+      const p1 = await db.createEvent(auditRow(uid('acc01'), 1765000000.123));
+      assert.strictEqual(p1.seq, 1);
+      assert.ok(p1.startedMs >= before && p1.startedMs <= Date.now(), 'startedMs is the wall clock of the first write');
+      assert.strictEqual(p1.lastCheckpointSeq, null);
+      assert.strictEqual(p1.lastCheckpointMs, null);
+      const p2 = await db.createEvent(auditRow(uid('acc01'), 1765000001.5));
+      assert.strictEqual(p2.seq, 2);
+      assert.strictEqual(p2.startedMs, p1.startedMs);
+      const head = await db.auditChainHead();
+      assert.deepStrictEqual({ seq: head.seq, rowHash: head.rowHash, preChainCount: head.preChainCount, startedMs: head.startedMs },
+        { seq: 2, rowHash: p2.rowHash, preChainCount: 0, startedMs: p1.startedMs });
+      const rows = await checkTrail(db, userId);
+      assert.strictEqual(rows[0].prevHash, genesisHash(userId, 0, p1.startedMs));
+      assert.strictEqual(rows[1].prevHash, p1.rowHash);
+      assert.deepStrictEqual(rows.map((r) => r.origin), ['live', 'live']);
+      assert.deepStrictEqual(await db.auditCheckpoints(), []);
+    });
+
+    it('[ACH02] the records written before the chain are counted in the genesis, and listed outside the chain', async () => {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      storage.useAuditChain(false);
+      try {
+        assert.strictEqual(await db.createEvent(auditRow(uid('acc02a'), 1765000000)), undefined);
+        assert.strictEqual(await db.createEvent(auditRow(uid('acc02b'), 1765000001)), undefined);
+      } finally {
+        storage.useAuditChain(true);
+      }
+      assert.strictEqual(await db.auditChainHead(), null);
+      const p = await db.createEvent(auditRow(uid('acc02c'), 1765000002));
+      assert.strictEqual(p.seq, 1);
+      const head = await db.auditChainHead();
+      assert.strictEqual(head.preChainCount, 2);
+      await checkTrail(db, userId);
+      const outside = await db.auditUnchainedRows(null, 100);
+      assert.strictEqual(outside.length, 2);
+      assert.ok(outside.every((e) => e.id.startsWith('acc02a') || e.id.startsWith('acc02b')));
+      assert.deepStrictEqual(await db.auditUnchainedRows(outside[0].id, 100), [outside[1]]);
+    });
+
+    it('[ACH03] the hash stored at write equals the hash recomputed from the record read back, over the reference vectors', async () => {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      const refused = [];
+      const inputs = VECTORS.rows.map((v) => ({ id: v.id, event: decode(v.input) }));
+      if (hooks.nulFreeVariants) {
+        for (const id of ['R12-non-ascii-nfc', 'R12b-non-ascii-nfd']) {
+          const e = decode(VECTORS.rows.find((v) => v.id === id).input);
+          e.content = { ...e.content, msg: e.content.msg.split('\u0000').join('') };
+          inputs.push({ id: id + '-nul-free', event: e });
+        }
+      }
+      for (const { id, event } of inputs) {
+        const before = await db.auditChainHead();
+        const count = await db.countEvents();
+        try {
+          await db.createEvent({ ...event, id: uid('acc03') });
+        } catch (err) {
+          refused.push(id);
+          // A refused record is a failure of its own insert: nothing of the chain moved.
+          assert.deepStrictEqual(await db.auditChainHead(), before, id + ': head unchanged');
+          assert.strictEqual(await db.countEvents(), count, id + ': nothing stored');
+        }
+      }
+      assert.deepStrictEqual(refused.sort(), [...(hooks.refusedVectors ?? [])].sort(), 'the vectors this engine cannot store');
+      const rows = await checkTrail(db, userId);
+      assert.strictEqual(rows.length, inputs.length - refused.length);
+    });
+
+    it('[ACH04] concurrent writes of one trail, in this process and through a second handle, give one chain: no gap, no fork', async () => {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      const other = await hooks.otherStorage();
+      try {
+        const db2 = await other.forUser(userId);
+        const writes = [];
+        for (let i = 0; i < 25; i++) {
+          writes.push(db.createEvent(auditRow(uid('acc04a'), 1765000000 + i)));
+          writes.push(db2.createEvent(auditRow(uid('acc04b'), 1765000000 + i)));
+        }
+        const positions = await Promise.all(writes);
+        assert.deepStrictEqual(positions.map((p) => p.seq).sort((a, b) => a - b), Array.from({ length: 50 }, (_, i) => i + 1));
+        await checkTrail(db, userId);
+      } finally {
+        await hooks.closeOtherStorage?.(other);
+      }
+    });
+
+    it('[ACH05] writes from another process (or pool) at the same time keep the chain linear', async () => {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      await db.createEvent(auditRow(uid('acc05'), 1765000000));
+      const mine = [];
+      for (let i = 0; i < 30; i++) mine.push(db.createEvent(auditRow(uid('acc05a'), 1765000001 + i)));
+      await Promise.all([Promise.all(mine), hooks.writeElsewhere(storage, userId, 30, uid('acc05b'))]);
+      const rows = await checkTrail(db, userId);
+      assert.strictEqual(rows.length, 61);
+      assert.strictEqual(await db.countEvents(), 61);
+    });
+
+    it('[ACH06] a record whose own insert fails (duplicate id) leaves the chain as it was', async () => {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      const id = uid('acc06');
+      await db.createEvent(auditRow(id, 1765000000));
+      const head = await db.auditChainHead();
+      const trouble = { ...auditChainTrouble };
+      await assert.rejects(db.createEvent(auditRow(id, 1765000001)));
+      assert.deepStrictEqual(await db.auditChainHead(), head);
+      assert.strictEqual(await db.countEvents(), 1);
+      // Not chain trouble: nothing counted, nothing written outside the chain.
+      assert.deepStrictEqual({ ...auditChainTrouble }, trouble);
+      assert.deepStrictEqual(await db.auditUnchainedRows(null, 10), []);
+      const p = await db.createEvent(auditRow(uid('acc06'), 1765000002));
+      assert.strictEqual(p.seq, 2);
+      await checkTrail(db, userId);
+    });
+
+    it('[ACH16] a record the users-index guard refuses: rejected as without the chain, no chain row, no head change, nothing counted', async function () {
+      if (typeof hooks.indexUser !== 'function' || typeof storage.refuseUnindexedUsers !== 'function') return this.skip();
+      const { UNINDEXED_USER_ERRCODE } = hooks;
+      const userId = trail();
+      await hooks.indexUser(userId);
+      const db = await storage.forUser(userId);
+      storage.refuseUnindexedUsers(true);
+      try {
+        await db.createEvent(auditRow(uid('acc16'), 1765000000));
+        await hooks.unindexUser(userId);
+        const head = await db.auditChainHead();
+        const rows = await db.auditChainRows(0, 10);
+        const trouble = { ...auditChainTrouble };
+        await assert.rejects(db.createEvent(auditRow(uid('acc16'), 1765000001)), (err) => err.code === UNINDEXED_USER_ERRCODE);
+        assert.deepStrictEqual(await db.auditChainHead(), head);
+        assert.deepStrictEqual(await db.auditChainRows(0, 10), rows);
+        assert.deepStrictEqual({ ...auditChainTrouble }, trouble);
+        assert.strictEqual(await db.countEvents(), 1);
+      } finally {
+        storage.refuseUnindexedUsers(false);
+        await hooks.unindexUser(userId);
+      }
+    });
+
+    it('[ACH07] the head missing while chain rows exist: a restart marker at max(seq) + 1, the head repaired, the record kept', async () => {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      await db.createEvent(auditRow(uid('acc07'), 1765000000));
+      await db.createEvent(auditRow(uid('acc07'), 1765000001));
+      await hooks.dropHead(storage, userId);
+      const restarts = auditChainTrouble.restart;
+      const p = await db.createEvent(auditRow(uid('acc07'), 1765000002));
+      assert.strictEqual(p.seq, 3);
+      assert.strictEqual(auditChainTrouble.restart, restarts + 1);
+      const rows = await db.auditChainRows(0, 100);
+      assert.strictEqual(rows[2].origin, 'restart');
+      assert.strictEqual(rows[2].prevHash, restartHash(userId, 3));
+      const head = await db.auditChainHead();
+      assert.strictEqual(head.seq, 3);
+      assert.strictEqual(head.preChainCount, null);
+      assert.strictEqual(head.startedMs, null);
+      const p4 = await db.createEvent(auditRow(uid('acc07'), 1765000003));
+      assert.strictEqual(p4.seq, 4);
+      assert.strictEqual((await db.auditChainRows(3, 1))[0].prevHash, p.rowHash);
+    });
+
+    it('[ACH08] the next seq already taken: a restart marker after the highest seq', async () => {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      await db.createEvent(auditRow(uid('acc08'), 1765000000));
+      await hooks.takeSeq(storage, userId, 2);
+      const p = await db.createEvent(auditRow(uid('acc08'), 1765000001));
+      assert.strictEqual(p.seq, 3);
+      const row = (await db.auditChainRows(2, 1))[0];
+      assert.strictEqual(row.origin, 'restart');
+      assert.strictEqual(row.prevHash, restartHash(userId, 3));
+      assert.strictEqual((await db.auditChainHead()).seq, 3);
+    });
+
+    it('[ACH09] the chain step failing never loses the record: written once outside the chain, counted', async () => {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      await db.createEvent(auditRow(uid('acc09'), 1765000000));
+      const head = await db.auditChainHead();
+      const unchained = auditChainTrouble.unchained;
+      const id = uid('acc09x');
+      const restore = await hooks.breakChain(storage, userId);
+      let res;
+      try {
+        res = await db.createEvent(auditRow(id, 1765000001));
+      } finally {
+        await restore();
+      }
+      assert.strictEqual(res, undefined);
+      assert.strictEqual(auditChainTrouble.unchained, unchained + 1);
+      assert.strictEqual(await db.countEvents(), 2);
+      assert.deepStrictEqual((await db.auditUnchainedRows(null, 10)).map((e) => e.id), [id]);
+      assert.deepStrictEqual(await db.auditChainHead(), head);
+      const p = await db.createEvent(auditRow(uid('acc09'), 1765000002));
+      assert.strictEqual(p.seq, 2);
+      await checkTrail(db, userId);
+    });
+
+    it('[ACH10] a prune removes the chain rows of the records it removes, keeps the head', async function () {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      if (typeof db.pruneThrough !== 'function') return this.skip();
+      for (let i = 0; i < 5; i++) await db.createEvent(auditRow(uid('acc10'), 1765000000 + i));
+      const head = await db.auditChainHead();
+      const range = await db.pruneRange(1765000002.5, 100);
+      assert.strictEqual(range.count, 3);
+      assert.deepStrictEqual(await db.pruneThrough(range.last, 100), { removed: 3 });
+      const rows = await db.auditChainRows(0, 100);
+      assert.deepStrictEqual(rows.map((r) => r.seq), [4, 5]);
+      assert.ok(rows.every((r) => r.event != null));
+      assert.deepStrictEqual(await db.auditChainHead(), head);
+      const p = await db.createEvent(auditRow(uid('acc10'), 1765000010));
+      assert.strictEqual(p.seq, 6);
+      assert.strictEqual((await db.auditChainRows(5, 1))[0].prevHash, head.rowHash);
+    });
+
+    it('[ACH11] the trails are listed; an erased trail leaves no record, chain row, head or checkpoint', async () => {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      await db.createEvent(auditRow(uid('acc11'), 1765000000));
+      assert.ok((await storage.auditChainTrails()).includes(userId));
+      await storage.deleteUser(userId);
+      const again = await storage.forUser(userId);
+      assert.strictEqual(await again.countEvents(), 0);
+      assert.strictEqual(await again.auditChainHead(), null);
+      assert.deepStrictEqual(await again.auditChainRows(0, 10), []);
+      assert.deepStrictEqual(await again.auditCheckpoints(), []);
+      // A trail written again after an erasure starts a new chain.
+      const p = await again.createEvent(auditRow(uid('acc11'), 1765000001));
+      assert.strictEqual(p.seq, 1);
+      assert.strictEqual((await again.auditChainHead()).preChainCount, 0);
+    });
+
+    it('[ACH12] an erasure while the trail is written: no deadlock, nothing left, the chain of what remains is whole', async () => {
+      const userId = trail();
+      const indexed = typeof hooks.indexUser === 'function' && typeof storage.refuseUnindexedUsers === 'function';
+      for (const guard of indexed ? [false, true] : [false]) {
+        if (indexed) {
+          storage.refuseUnindexedUsers(guard);
+          await hooks.indexUser(userId);
+        }
+        try {
+          const db = await storage.forUser(userId);
+          const state = { stop: false };
+          const errors = [];
+          const loop = (async () => {
+            while (!state.stop) {
+              try {
+                await (await storage.forUser(userId)).createEvent(auditRow(uid('acc12'), Date.now() / 1000));
+              } catch (err) {
+                errors.push(err);
+              }
+            }
+          })();
+          await db.createEvent(auditRow(uid('acc12'), Date.now() / 1000));
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          if (indexed) await hooks.unindexUser(userId);
+          await storage.deleteUser(userId);
+          state.stop = true;
+          await loop;
+          // Without the guard, writes after the erasure start a new trail; erase it again.
+          await storage.deleteUser(userId);
+          // Writes may fail while the trail is erased (refused by the guard, or
+          // a handle closed by the erasure): never by a deadlock.
+          for (const err of errors) assert.notStrictEqual(err.code, '40P01', 'deadlock: ' + err.message);
+          const after = await storage.forUser(userId);
+          assert.strictEqual(await after.countEvents(), 0, 'no record left (guard ' + guard + ')');
+          assert.strictEqual(await after.auditChainHead(), null, 'no head left (guard ' + guard + ')');
+          assert.deepStrictEqual(await after.auditChainRows(0, 10), []);
+        } finally {
+          if (indexed) {
+            storage.refuseUnindexedUsers(false);
+            await hooks.unindexUser(userId);
+          }
+        }
+      }
+    });
+
+    it('[ACH13] the access-integrity scrub never edits a record in the chain', async function () {
+      if (typeof hooks.scrub !== 'function') return this.skip();
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      const withHash = (id) => ({ ...auditRow(id, 1765000000), content: { action: 'accesses.update', record: { key: 'ACCESS:x:1', integrity: 'ACCESS:0:sha256-x' } } });
+      const unchainedId = uid('acc13u');
+      storage.useAuditChain(false);
+      try {
+        await db.createEvent(withHash(unchainedId));
+      } finally {
+        storage.useAuditChain(true);
+      }
+      const chainedId = uid('acc13c');
+      await db.createEvent(withHash(chainedId));
+      assert.ok(await hooks.scrub(storage, userId) >= 1);
+      const all = await db.auditUnchainedRows(null, 10);
+      assert.strictEqual(all.find((e) => e.id === unchainedId).content.record.integrity, undefined, 'the record outside the chain is scrubbed');
+      const chained = (await db.auditChainRows(0, 10)).find((r) => r.eventId === chainedId);
+      assert.strictEqual(chained.event.content.record.integrity, 'ACCESS:0:sha256-x', 'the record in the chain is left as it is');
+      await checkTrail(db, userId);
+    });
+
+    it('[ACH14] an empty stream id list reads back without stream ids', async () => {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      const id = uid('acc14');
+      await db.createEvent({ ...auditRow(id, 1765000000), streamIds: [] });
+      const back = (await db.auditChainRows(0, 1))[0].event;
+      assert.strictEqual(back.streamIds, undefined);
+      storage.useAuditChain(false);
+      try {
+        const id2 = uid('acc14');
+        await db.createEvent({ ...auditRow(id2, 1765000001), streamIds: [] });
+        assert.strictEqual((await db.auditUnchainedRows(null, 10)).find((e) => e.id === id2).streamIds, undefined);
+      } finally {
+        storage.useAuditChain(true);
+      }
+    });
+
+    it('[ACH15] with the chain off, records are written as before and nothing of the chain moves', async () => {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      await db.createEvent(auditRow(uid('acc15'), 1765000000));
+      const head = await db.auditChainHead();
+      storage.useAuditChain(false);
+      try {
+        assert.strictEqual(await db.createEvent(auditRow(uid('acc15'), 1765000001)), undefined);
+      } finally {
+        storage.useAuditChain(true);
+      }
+      assert.deepStrictEqual(await db.auditChainHead(), head);
+      assert.strictEqual(await db.countEvents(), 2);
+    });
+  });
+}

@@ -38,6 +38,8 @@ class SqliteStorage {
   logger: Logger;
   /** Opens in progress, shared by concurrent callers for the same user. */
   pendingOpens: Map<string, Promise<UserDbLike>> = new Map();
+  /** Audit storage only: whether records are chained, shared with every open database. */
+  chain: { on: boolean } = { on: false };
 
   async init (): Promise<this> {
     if (this.initialized) {
@@ -128,6 +130,31 @@ class SqliteStorage {
   }
 
   /**
+   * Chain (`true`) or not (`false`, the initial state) the audit records
+   * written from now on, by every database of this storage, open ones
+   * included. Returns whether they are chained (never for a store of the
+   * users' own events).
+   */
+  useAuditChain (on: boolean): boolean {
+    this.chain.on = on === true && this.options.userEvents !== true;
+    return this.chain.on;
+  }
+
+  /** The trails that have an audit database on this host (the platform trail included). */
+  async auditChainTrails (): Promise<string[]> {
+    this.checkInitialized();
+    const ids: string[] = await _internals.userLocalDirectory.listUserIds();
+    const out: string[] = [];
+    for (const userId of ids) {
+      try {
+        await fs.access(this.existingPathForUser(userId));
+        out.push(userId);
+      } catch (_e) { /* no audit database there */ }
+    }
+    return out.sort();
+  }
+
+  /**
    * close and delete the database relative to a specific user
    */
   async deleteUser (userId: string): Promise<void> {
@@ -178,7 +205,7 @@ async function open (storage: SqliteStorage, userId: string, logger: Logger): Pr
   logger.debug('open: ' + userId);
   const dbPath = await storage.dbgetPathForUser(userId);
   const Database = storage.options.userEvents === true ? UserDatabase : AuditUserDatabase;
-  const db = new Database(logger, { dbPath });
+  const db = new Database(logger, { dbPath, userId, chain: storage.chain });
   await db.init();
   db.fileId = await fileIdentity(dbPath);
   storage.userDBsCache.set(userId, db);

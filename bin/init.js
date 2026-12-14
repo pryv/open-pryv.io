@@ -1517,7 +1517,12 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # nothing a recorded export (node bin/admin.js audit export) does not cover;
 # # with no export, nothing is removed. node bin/admin.js audit prune --before
 # # removes by hand, under the same rules.
+# # audit.chain.active: true links each stored audit record to the one before
+# # it by a SHA-256 hash (tamper evidence, verified offline). Platform-wide:
+# # the same on every core. Upgrade every process of a core together.
 # # audit:
+# #   chain:
+# #     active: false
 # #   platformTrail:
 # #     filter:
 # #       methods:

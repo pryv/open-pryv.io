@@ -128,6 +128,8 @@ trace:
 # --- Audit test overrides ---
 audit:
   active: true
+  chain:
+    active: true
   storage:
     filter:
       methods:

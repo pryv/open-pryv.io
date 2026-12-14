@@ -1891,6 +1891,19 @@ audit:
   #                      boot, so an operator selecting this mode gets a
   #                      clear failure rather than a silent fallback.
   onUserDelete: erase
+  # Hash chain of the stored audit records (tamper evidence). Each record of
+  # an account's trail, and of the platform trail, is linked to the record
+  # before it by a SHA-256 hash over every stored field, written in the same
+  # transaction as the record: an edit, a deletion, an insertion or a
+  # reordering of stored records can then be found offline. Platform-wide
+  # (the same on every core), in the configuration files only (never through
+  # /system/admin/platform-config). Upgrade every process of a core together:
+  # a process that does not chain writes records outside the chain. Records
+  # written before the chain started are counted, not protected. A failure of
+  # the chain never loses a record: it is written outside the chain and
+  # logged as an error.
+  chain:
+    active: false
   storage:
     filter:
       methods:
