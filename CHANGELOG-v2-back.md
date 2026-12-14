@@ -9,24 +9,41 @@
   logged once the logger is up). The master, API, HFS and previews entry points pass
   `platformConfig/bootCache.ts` `loadBootCache` (lazily required); the command-line tools do not read
   the cache.
-- `platformConfig/bootCache.ts`: `loadBootCache` (file checks: regular file of this user, not writable
-  by others, size, JSON, version 1, core id, HMAC-SHA-256 over the canonical JSON keyed by
+- `platformConfig/cachePath.ts` (no import of the platform configuration): `cacheFilePath`,
+  `cacheFileSettingProblem` (absolute path or `false`; `localSwitch.ts` reports it as a boot problem).
+- `platformConfig/bootCache.ts`: `loadBootCache` (file read from one descriptor opened `O_RDONLY |
+  O_NOFOLLOW | O_NONBLOCK`, `fstat` checks: regular file of this user, not writable by others, at most
+  4 MB read; then JSON, version 1, core id, HMAC-SHA-256 over the canonical JSON keyed by
   HKDF(`auth.adminAccessKey`, `pryv-platform-config-cache:<coreId>`); entries judged with
-  `valueErrors` + `rowNotApplied`; log lines deferred to after the logger's set-up), `writeBootCache`
-  (from `appliedRows()`, the rows the last `loadScope` applied; temporary file `wx` 0600, fsync,
-  rename; unchanged content not rewritten), `dropCachedKeys` / `clearCacheScope` (the boot checks),
-  `removeBootCache`, `removeCachedKey`, `describeCacheFile`, `bootCacheState`.
-- `platformConfig/master.ts`: removes the file under `ignore`, writes it after the boot load and in
-  `beforeWorkersRestart` (awaited) and after each later load (`onScopeLoaded`); `earlyKeys()`; the
-  early-key comparison raises this core's `core-config-restart-rev/<coreId>` `hostRev` and records
-  `hostBootRev` from the cache; started without the store, the boot revisions recorded are the cache's
-  (0 when entries were left out).
-- `platformConfig/deferred.ts`: `deferrer` (used by `config-validation.js` `validateWithStore`),
+  `valueErrors` + `rowNotApplied`, the account quotas waiting for the storages (`waiting`,
+  `applyWaitingEntries` in the store-down branch of `runPlatformConfigBoot`); log lines deferred to
+  after the logger's set-up; error codes only, no path, in `problem`), `writeBootCache` (from
+  `appliedRows()`, the rows the last `loadScope` applied; temporary file of a random name `wx` 0600,
+  fsync, rename, directory fsync; unchanged content not rewritten; `removed` when the store holds no
+  row nor revision), `rewriteBootCache`, `fileLagsBehind`, `sweepTemporaryFiles`, `dropCachedKeys` /
+  `clearCacheScope` (the boot checks), `removeBootCache`, `removeCachedKey` (answers `{ removed,
+  problem }`), `describeCacheFile` (`owner` for a file of another user), `bootCacheState`.
+- `platformConfig/master.ts`: sweeps leftover temporary files and removes the file under `ignore` at
+  its start, writes it after the boot load and in `beforeWorkersRestart` (awaited) and after each later
+  load (`onScopeLoaded`); a failed write before workers start records their `bootRev` from the file
+  when it lags on an early key (error log); started without the store, rewrites the file without what
+  the boot checks left out before it forks; `earlyKeys()`; the early-key comparison raises this core's
+  `core-config-restart-rev/<coreId>` `hostRev` and records `hostBootRev` from the cache; started
+  without the store, the boot revisions recorded are the cache's (0 when entries were left out).
+- `platformConfig/deferred.ts`: `deferrer` and `cacheWatcher` (used by `config-validation.js`
+  `validateWithStore`: a required value the boot cache gave is checked again after the load),
   `settleDeferred` (master after `startMasterPlatformConfig`, API `Server.start` after the load).
-- `KeyDef.early`; `schema.ts` `setDataStoreProbe` (set by `runPlatformConfigBoot`) for the account
-  quotas' local check; `index.ts` `appliedRows()`, `scopeTree` exported.
-- `NOT_IN_STORE`: `integrity.**`, `limits.account|fields|accesses.**` held by their leaf keys,
-  `storages.contentIndexes.**` by the list key; gitops lockdown profile lists the new platform keys.
+- `KeyDef.early`, and every early key's `localCheck` `earlyLocalCheck` (no boot cache: not applied);
+  `schema.ts` `setDataStoreProbe` (set by `runPlatformConfigBoot`) and `DATA_STORE_NOT_STARTED` for
+  the account quotas' local check; `index.ts` `appliedRows()`, `scopeTree` exported,
+  `setLoadedStateForTests`.
+- `NOT_IN_STORE`: `integrity.**`, `limits.account|fields|accesses.**` held by their leaf keys;
+  `storages.contentIndexes.**` stays out (reconciled before the store answers); gitops lockdown
+  profile lists the new platform keys.
+- API: `platformConfigShared.ts` `forceParam`, `bootRequiredRefusal`; the DELETE routes of the platform
+  and per-core rows pass `force` from the query.
+- `config-validation.js`: `bootCachePersistenceWarnings` (image only: the cache's folder on the
+  container's own filesystem or a tmpfs, `mountOf`).
 - `[PLCS13]` exempts the `early` keys (they reach the master through its boot cache).
 
 ### Per-core configuration: a core id the platform store cannot name
