@@ -31,8 +31,9 @@ Verify the audit chain of this core's audit store, opened read-only.
 
 Options:
   --user <id>             verify this trail only (repeatable; the platform trail is "platform-trail")
-  --chain-since <time>    ISO time from which every process of the core chained its records:
-                          any record outside the chain written later is a failure
+  --chain-since <time>    ISO time with its zone (e.g. 2026-12-01T00:00:00Z) from which every process
+                          of the core chained its records: any record outside the chain with a
+                          later time, or with none, is a failure
   --json                  the report as JSON on stdout
   --config <file>         the configuration file of the core (as for bin/master.js)
   -h, --help              this help
@@ -80,6 +81,11 @@ if (args.error != null || args.command !== 'verify') {
 }
 let chainSinceMs = null;
 if (args.chainSince != null) {
+  // A time without its zone is read as local time on one host and UTC on another: refused.
+  if (!/T.*(Z|[+-]\d{2}(:?\d{2})?)$/i.test(args.chainSince)) {
+    process.stderr.write(`--chain-since: give a date and time with its zone (Z or an offset), e.g. 2026-12-01T00:00:00Z: ${args.chainSince}\n`);
+    process.exit(2);
+  }
   chainSinceMs = Date.parse(args.chainSince);
   if (!Number.isFinite(chainSinceMs)) {
     process.stderr.write(`--chain-since: not a time: ${args.chainSince}\n`);
@@ -130,33 +136,24 @@ require('@pryv/boiler').init({
     const engineConfig = config.get('storages:engines:' + engine) || {};
     store = mod.openAuditReadOnly({ ...engineConfig, getLogger });
 
-    const { verifyAuditStore, verifyExitCode, formatAuditChainReport, AuditStoreUnreadableError } = require('../storages/interfaces/auditStorage/auditChainVerify.ts');
+    const { verifyAuditStore, verifyExitCode, formatAuditChainReport } = require('../storages/interfaces/auditStorage/auditChainVerify.ts');
     let userIds = null;
     if (args.users.length > 0) {
-      let known;
-      try {
-        known = new Set(await store.trails());
-      } catch (err) {
-        if (err instanceof AuditStoreUnreadableError) throw usageError(err.message + (err.remedy ? ` (${err.remedy})` : ''));
-        throw err;
-      }
-      const missing = args.users.filter((u) => !known.has(u));
+      userIds = [...new Set(args.users)];
+      const known = new Set(await store.trails());
+      const missing = userIds.filter((u) => !known.has(u));
       if (missing.length > 0) throw usageError(`no audit trail in this store for: ${missing.join(', ')}`);
-      userIds = args.users;
     }
-    let report;
-    try {
-      report = await verifyAuditStore(store, { userIds, chainSinceMs });
-    } catch (err) {
-      if (err instanceof AuditStoreUnreadableError) throw usageError(err.message + (err.remedy ? ` (${err.remedy})` : ''));
-      throw err;
-    }
+    const report = await verifyAuditStore(store, { userIds, chainSinceMs });
     process.stdout.write(args.json ? JSON.stringify(report, null, 2) + '\n' : formatAuditChainReport(report));
     await closeQuietly(store);
     await exitOnceWritten(verifyExitCode(report));
   } catch (err) {
     await closeQuietly(store);
-    process.stderr.write('audit-chain: ' + (err.isUsage ? err.message : (err.stack || err.message || String(err))) + '\n');
+    // The store (not one trail) could not be opened read-only: a message, not a stack.
+    const unreadable = err?.code === 'AUDIT_STORE_UNREADABLE';
+    const text = err.isUsage || unreadable ? err.message + (unreadable && err.remedy ? ` (${err.remedy})` : '') : (err.stack || err.message || String(err));
+    process.stderr.write('audit-chain: ' + text + '\n');
     await exitOnceWritten(2);
   }
 })();

@@ -141,6 +141,14 @@ describe('[SQCV] UserSQLite audit chain verifier conformance', () => {
             for (const f of [to + '-wal', to + '-shm']) fs.rmSync(f, { force: true });
             fs.copyFileSync(storage.existingPathForUser(donor), to);
           },
+          insertChainRow: async (seq, eventId) => {
+            db.prepare('INSERT INTO audit_chain (seq, eventid, origin, prev_hash, row_hash, chain_version) VALUES (?, ?, \'live\', ?, ?, 1)')
+              .run(seq, eventId, '0'.repeat(64), '0'.repeat(64));
+          },
+          dropChainTable: async () => {
+            db.prepare('DROP TABLE audit_chain').run();
+            storage.closeUser(userId);
+          },
           dropChainTables: async () => {
             for (const table of ['audit_chain', 'audit_chain_head', 'audit_checkpoints']) db.prepare(`DROP TABLE ${table}`).run();
             storage.closeUser(userId);

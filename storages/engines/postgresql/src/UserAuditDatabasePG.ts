@@ -439,12 +439,16 @@ class UserAuditDatabasePG {
     };
   }
 
-  /** Chain rows with `seq > afterSeq`, in seq order, each with its record as read back (hidden rows included), or null when the record is gone. */
-  async auditChainRows (afterSeq: number, limit: number): Promise<AuditChainRow[]> {
+  /**
+   * Chain rows with `seq > afterSeq` (every row, whatever its seq, when
+   * `afterSeq` is null), in seq order, each with its record as read back
+   * (hidden rows included), or null when the record is gone.
+   */
+  async auditChainRows (afterSeq: number | null, limit: number): Promise<AuditChainRow[]> {
     const res = await this.readDb.query(
       'SELECT c.seq AS c_seq, c.eventid AS c_eventid, c.origin AS c_origin, c.prev_hash AS c_prev_hash, c.row_hash AS c_row_hash, ' +
       'c.chain_version AS c_chain_version, a.* FROM audit_chain c LEFT JOIN audit_events a ON a.user_id = c.user_id AND a.eventid = c.eventid ' +
-      'WHERE c.user_id = $1 AND c.seq > $2 ORDER BY c.seq ASC LIMIT $3', [this.userId, afterSeq, limit]);
+      'WHERE c.user_id = $1 AND ($2::bigint IS NULL OR c.seq > $2::bigint) ORDER BY c.seq ASC LIMIT $3', [this.userId, afterSeq, limit]);
     return res.rows.map((r) => ({
       seq: Number(r.c_seq),
       eventId: String(r.c_eventid),

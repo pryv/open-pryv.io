@@ -162,6 +162,15 @@ describe('[ACCL] bin/audit-chain.js verify', function () {
     assert.match(res.stderr, /no audit trail in this store for/);
     res = runCli(['verify', '--chain-since', 'not-a-time']);
     assert.strictEqual(res.status, 2);
+    // A time without its zone means two instants on two hosts: refused.
+    for (const noZone of ['2026-12-01T10:00', '2026-12-01', '2026-12-01T10:00:00.000']) {
+      res = runCli(['verify', '--chain-since', noZone]);
+      assert.strictEqual(res.status, 2, noZone);
+      assert.match(res.stderr, /with its zone/);
+    }
+    res = runCli(['verify', '--chain-since', '2026-12-01T10:00:00+01:00', '--user', 'no-such-trail-' + cuid()]);
+    assert.doesNotMatch(res.stderr, /with its zone/, 'an offset is a zone');
+    assert.match(res.stderr, /no audit trail in this store for/);
     res = runCli([]);
     assert.strictEqual(res.status, 2);
     assert.match(res.stderr, /Usage:/);
@@ -192,6 +201,7 @@ describe('[ACCL] bin/audit-chain.js verify', function () {
     assert.strictEqual(res.status, 0, res.stdout + res.stderr);
     assert.match(res.stdout, new RegExp(`trail ${off}: NOT CHAINED: 1 rows, none protected`));
     assert.match(res.stdout, /0 chained \(0 passed, 0 failed\), 1 NOT chained/);
+    assert.match(res.stdout, /^result: NOTHING VERIFIED/m);
     res = runCli(['verify', '--user', off, '--chain-since', new Date((time - 60) * 1000).toISOString()]);
     assert.strictEqual(res.status, 1);
     assert.match(res.stdout, /FAIL unchained-row x 1/);
@@ -289,6 +299,13 @@ describe('[ACCL] bin/audit-chain.js verify', function () {
         outcomes.push((whileOpen ? 'copied while open' : 'closed cleanly') + ': exit ' + res.status);
       }
       this.test.title += ' [' + outcomes.join('; ') + ']';
+    });
+
+    it('[ACCL11] a users\' directory that does not exist: exit 2, never an empty store', () => {
+      const res = runCli(['verify'], writeConfig({ path: path.join(tmpDir, 'no-such-dir-' + cuid()) }));
+      assert.strictEqual(res.status, 2, res.stdout + res.stderr);
+      assert.match(res.stderr, /does not exist/);
+      assert.strictEqual(res.stdout, '');
     });
 
     it('[ACCL8] verify while the server writes the same trail: no false finding', async () => {
@@ -393,14 +410,28 @@ describe('[ACCL] bin/audit-chain.js verify', function () {
               [user, cuid(), 1765000000 + i]);
           }
         }
-        const res = runCli(['verify', '--json'], writeConfig({ database }));
+        let res = runCli(['verify', '--json'], writeConfig({ database }));
         assert.strictEqual(res.status, 0, res.stdout + res.stderr);
         const report = JSON.parse(res.stdout);
         assert.deepStrictEqual(report.trails.map((t) => [t.userId, t.status, t.findings.map((f) => [f.class, f.sidecarTables, f.count])]),
           [['old-a', 'not-chained', [['no-chain', 'absent', 2]]], ['old-b', 'not-chained', [['no-chain', 'absent', 1]]]]);
-        assert.deepStrictEqual(report.summary, { trails: 2, chained: 0, notChained: 2, passed: 0, failed: 0, unreadable: 0, fail: 0, warn: 2 });
-        const tables = (await other.query("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1")).rows.map((r) => r.tablename);
+        assert.deepStrictEqual(report.summary, { trails: 2, chained: 0, passed: 0, failed: 0, notChained: 2, notChainedFailed: 0, unreadable: 0, failFindings: 0, warnFindings: 2 });
+        assert.strictEqual(report.result, 'nothing-verified');
+        let tables = (await other.query("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1")).rows.map((r) => r.tablename);
         assert.deepStrictEqual(tables, ['audit_events'], 'no table created');
+
+        // A head row left without the chain table: that trail was chained, it fails (never no-chain).
+        await other.query('CREATE TABLE audit_chain_head (user_id TEXT PRIMARY KEY, seq BIGINT NOT NULL, row_hash TEXT NOT NULL, pre_chain_count BIGINT, ' +
+          'started_ms BIGINT, last_checkpoint_seq BIGINT, last_checkpoint_ms BIGINT, updated_ms BIGINT NOT NULL)');
+        await other.query("INSERT INTO audit_chain_head (user_id, seq, row_hash, pre_chain_count, started_ms, updated_ms) VALUES ('old-a', 5, $1, 0, 1765000000000, 1765000000000)",
+          ['0'.repeat(64)]);
+        res = runCli(['verify', '--json'], writeConfig({ database }));
+        assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+        const oldA = JSON.parse(res.stdout).trails.find((t) => t.userId === 'old-a');
+        assert.deepStrictEqual([oldA.chained, oldA.status], [true, 'fail']);
+        assert.ok(oldA.findings.some((f) => f.class === 'head-mismatch' && f.seq === 5), JSON.stringify(oldA.findings));
+        tables = (await other.query("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1")).rows.map((r) => r.tablename);
+        assert.deepStrictEqual(tables, ['audit_chain_head', 'audit_events'], 'no table created');
       } finally {
         if (other != null) await other.end();
         await pg.query(`DROP DATABASE IF EXISTS "${database}"`);

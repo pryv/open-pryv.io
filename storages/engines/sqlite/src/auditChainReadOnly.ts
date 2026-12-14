@@ -29,6 +29,7 @@
 
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import { existsSync, statSync } from 'node:fs';
 import type { AuditChainHead, AuditChainRow } from '../../../interfaces/auditStorage/auditChain.ts';
 import type { AuditReadOnlyStore, AuditTrailReader, AuditRecordLike, TrailRowStats } from '../../../interfaces/auditStorage/auditChainVerify.ts';
 import { AuditStoreUnreadableError } from '../../../interfaces/auditStorage/auditChainVerify.ts';
@@ -49,7 +50,7 @@ type StmtLike = { get: (...p: unknown[]) => Record<string, unknown> | undefined,
 type ReadOnlyHandle = {
   db: { prepare: (sql: string) => StmtLike, close: () => void, inTransaction: boolean };
   auditChainHead: () => Promise<AuditChainHead | null>;
-  auditChainRows: (afterSeq: number, limit: number) => Promise<AuditChainRow[]>;
+  auditChainRows: (afterSeq: number | null, limit: number) => Promise<AuditChainRow[]>;
   auditUnchainedRows: (afterId: string | null, limit: number) => Promise<AuditRecordLike[]>;
 };
 
@@ -89,6 +90,10 @@ function openAuditReadOnly (options: ReadOnlyOptions): AuditReadOnlyStore {
   const base = options.path;
   if (typeof base !== 'string' || base === '' || base === 'REPLACE ME') {
     throw new AuditStoreUnreadableError('storages:engines:sqlite:path is not configured');
+  }
+  // A wrong path is not an empty store.
+  if (!existsSync(base) || !statSync(base).isDirectory()) {
+    throw new AuditStoreUnreadableError(`the users' directory ${base} (storages:engines:sqlite:path) does not exist`, 'check the configuration given with --config');
   }
   const fileName = databaseFileName(options.storageId ?? 'audit');
   const loggers: LoggerFactory = options.getLogger != null ? { getLogger: options.getLogger } : SILENT;

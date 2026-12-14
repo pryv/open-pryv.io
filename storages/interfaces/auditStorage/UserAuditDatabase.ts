@@ -230,8 +230,12 @@ export interface UserAuditDatabase {
 
   /** The head of the trail, null when it has none. */
   auditChainHead? (): Promise<AuditChainHead | null>;
-  /** Chain rows with `seq > afterSeq`, in seq order, each with its record as read back (hidden rows included), or null when the record is gone. */
-  auditChainRows? (afterSeq: number, limit: number): Promise<AuditChainRow[]>;
+  /**
+   * Chain rows with `seq > afterSeq` (all of them, whatever their seq, when
+   * `afterSeq` is null), in seq order, each with its record as read back
+   * (hidden rows included), or null when the record is gone.
+   */
+  auditChainRows? (afterSeq: number | null, limit: number): Promise<AuditChainRow[]>;
   /** Records without a chain row whose id sorts after `afterId`, in id order (hidden rows included). */
   auditUnchainedRows? (afterId: string | null, limit: number): Promise<AuditEvent[]>;
   /** The stored checkpoints, in seq order. */

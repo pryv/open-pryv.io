@@ -7,8 +7,13 @@
 - Verifies the audit chain of a core's audit store offline, opened read-only (nothing created or changed; on
   PostgreSQL a role holding `SELECT` on the audit tables suffices): reports edited, deleted, reordered, hidden or
   inserted audit records and the records outside the chain, per trail, as text or `--json`; `--user <id>`,
-  `--chain-since <time>`, `--config <file>`. Exit 0 nothing found, 1 a failure found, 2 could not run. Useful once
-  `audit.chain.active` is on.
+  `--chain-since <time with its zone>`, `--config <file>`. Exit 0 nothing found (`NOTHING VERIFIED` when no trail
+  is chained), 1 a failure found, 2 could not run. Useful once `audit.chain.active` is on.
+- Limits in this release (no signed checkpoints yet): the command proves that no change was made that did not also
+  rewrite everything after it (an edit, a deletion, an insert or a reorder of records through the records alone);
+  whoever can write the store can still recompute the chain, cut its tail or drop the chain's tables. A platform
+  trail pruned by its retention reports a gap at its start (`seq-gap`), which cannot yet be told from a deletion:
+  do not rely on the chain of a core with `audit.platformTrail.retentionDays` set until prune anchors ship.
 
 ### Per-core configuration: a core id the platform store cannot name
 

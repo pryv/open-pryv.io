@@ -49,7 +49,7 @@ function memoryReader ({ head, chain = [], outside = [], sidecarTables = 'presen
   return {
     sidecarTables,
     head: async () => head ?? null,
-    chainRows: async (afterSeq, limit) => chain.filter((r) => r.seq > afterSeq).sort((a, b) => a.seq - b.seq).slice(0, limit),
+    chainRows: async (afterSeq, limit) => chain.filter((r) => afterSeq == null || r.seq > afterSeq).sort((a, b) => a.seq - b.seq).slice(0, limit),
     unchainedRows: async (afterId, limit) => [...outside].sort((a, b) => a.id < b.id ? -1 : 1).filter((e) => afterId == null || e.id > afterId).slice(0, limit),
     rowStats: async () => ({ count: all.length, minTime: times.length ? Math.min(...times) : null, maxTime: times.length ? Math.max(...times) : null })
   };
@@ -242,13 +242,15 @@ describe('[ACVU] audit chain verifier (trails in memory)', () => {
     bad.chain[0].event.type = 'x/y';
     let report = await verifyAuditStore(memoryStore({ [USER]: good, other: { sidecarTables: 'absent', outside: [{ id: 'q', time: 1 }] } }));
     assert.strictEqual(report.readOnly, true);
-    assert.deepStrictEqual(report.summary, { trails: 2, chained: 1, notChained: 1, passed: 1, failed: 0, unreadable: 0, fail: 0, warn: 1 });
+    assert.deepStrictEqual(report.summary, { trails: 2, chained: 1, passed: 1, failed: 0, notChained: 1, notChainedFailed: 0, unreadable: 0, failFindings: 0, warnFindings: 1 });
+    assert.strictEqual(report.result, 'pass');
     assert.strictEqual(verifyExitCode(report), 0);
     const text = formatAuditChainReport(report);
     assert.match(text, /^audit chain verify: store opened read-only: nothing created or changed$/m);
     assert.match(text, /trail other: NOT CHAINED: 1 rows, none protected/);
     assert.doesNotMatch(text, /trail other: PASS/);
     assert.match(text, /1 chained \(1 passed, 0 failed\), 1 NOT chained/);
+    assert.match(text, /^result: PASS \(1 trail not chained, not verified\)$/m);
 
     report = await verifyAuditStore(memoryStore({ [USER]: bad, lost: 'unreadable' }));
     assert.strictEqual(report.result, 'fail');
@@ -257,6 +259,116 @@ describe('[ACVU] audit chain verifier (trails in memory)', () => {
     assert.strictEqual(report.result, 'incomplete');
     assert.strictEqual(verifyExitCode(report), 2);
     assert.match(formatAuditChainReport(report), /remedy: copy it/);
+  });
+
+  /** A chain row (and its record) forged at `seq`, consistent in itself, linked to `prevHash`. */
+  function forgedRow (seq, prevHash, id) {
+    const event = readBack({ id, time: 1765000100, type: 'audit-log/pryv-api', content: { forged: true } });
+    return { seq, eventId: id, origin: 'live', prevHash, rowHash: rowHash(Number.isSafeInteger(seq) && seq >= 0 ? seq : 0, 'live', prevHash, canonicalAuditRecord(event)), chainVersion: 1, event };
+  }
+
+  it('[ACVU10] a chain row at seq 0, below 0, repeated or not an integer: link-broken at its seq, never skipped', async () => {
+    let t = buildTrail(3);
+    t.chain.push(forgedRow(0, t.chain[0].prevHash, 'forged0'), forgedRow(-1, t.chain[0].prevHash, 'forgedm1'));
+    let report = await verifyAuditTrail(memoryReader(t), USER);
+    assert.deepStrictEqual(classes(report).sort(), ['link-broken@-1', 'link-broken@0']);
+
+    // Two rows at seq 2, the forged one read first: both directions of the chain fail.
+    t = buildTrail(4);
+    const forged = forgedRow(2, t.chain[0].rowHash, 'forged2');
+    t.chain.splice(1, 0, forged);
+    report = await verifyAuditTrail(memoryReader(t), USER);
+    assert.deepStrictEqual(classes(report), ['link-broken@2', 'link-broken@3']);
+
+    t = buildTrail(3);
+    t.chain.push(forgedRow(2.5, t.chain[1].rowHash, 'forged25'));
+    report = await verifyAuditTrail(memoryReader(t), USER);
+    assert.deepStrictEqual(classes(report), ['link-broken@2.5']);
+  });
+
+  it('[ACVU11] every record accounted for: one the reads do not reach (or reach twice) fails as not-reached', async () => {
+    const t = buildTrail(3);
+    t.chain.push(forgedRow(0, t.chain[0].prevHash, 'hidden0'));
+    // An engine that would read from seq 1 only: the record behind seq 0 is met by neither read.
+    const reader = memoryReader(t);
+    const chainRows = reader.chainRows;
+    reader.chainRows = async (afterSeq, limit) => chainRows(afterSeq ?? 0, limit);
+    let report = await verifyAuditTrail(reader, USER);
+    assert.deepStrictEqual(classes(report), ['unchained-row']);
+    assert.deepStrictEqual([report.findings[0].why, report.findings[0].count], ['not-reached', 1]);
+    const u = buildTrail(2);
+    const twice = memoryReader(u);
+    twice.rowStats = async () => ({ count: 1, minTime: null, maxTime: null });
+    report = await verifyAuditTrail(twice, USER);
+    assert.match(report.findings.find((f) => f.why === 'not-reached').message, /1 met more than once/);
+  });
+
+  it('[ACVU12] a head row without the chain table: head-mismatch, chained, never no-chain', async () => {
+    const t = buildTrail(3, { pre: 1 });
+    const report = await verifyAuditTrail(memoryReader({ head: t.head, chain: [], outside: [...t.outside, ...t.chain.map((r) => r.event)], sidecarTables: 'absent' }), USER);
+    assert.strictEqual(report.chained, true);
+    assert.strictEqual(report.status, 'fail');
+    assert.ok(classes(report).includes('head-mismatch@3'), JSON.stringify(classes(report)));
+    assert.ok(!report.findings.some((f) => f.class === 'no-chain'));
+  });
+
+  it('[ACVU13] output bounded: 1000 findings of a class then one carrying the rest, 1000 ids with the exact count', async () => {
+    const t = buildTrail(1500);
+    for (const r of t.chain) r.event.description = 'edited';
+    const report = await verifyAuditStore(memoryStore({ [USER]: t }));
+    const tr = report.trails[0];
+    const mismatches = tr.findings.filter((f) => f.class === 'row-mismatch');
+    assert.strictEqual(mismatches.length, 1001);
+    assert.strictEqual(mismatches[1000].suppressed, 500);
+    assert.strictEqual(report.summary.failFindings, 1500);
+    assert.match(formatAuditChainReport(report), /FAIL row-mismatch: \.\.\. and 500 more of this class/);
+    const outside = Array.from({ length: 2500 }, (_, i) => ({ id: 'o' + String(i).padStart(5, '0'), time: 1765000000 + i }));
+    const nc = await verifyAuditTrail(memoryReader({ outside }), USER, { chainSinceMs: 1 });
+    const f = nc.findings.find((x) => x.class === 'unchained-row');
+    assert.deepStrictEqual([f.count, f.ids.length, f.idsTruncated, f.firstTime, f.lastTime], [2500, 1000, true, 1765000000, 1765002499]);
+  });
+
+  it('[ACVU14] nothing chained: result nothing-verified (exit 0), never PASS', async () => {
+    let report = await verifyAuditStore(memoryStore({}));
+    assert.strictEqual(report.result, 'nothing-verified');
+    assert.strictEqual(verifyExitCode(report), 0);
+    assert.match(formatAuditChainReport(report), /^result: NOTHING VERIFIED \(no trail is chained\)$/m);
+    report = await verifyAuditStore(memoryStore({ a: { sidecarTables: 'absent', outside: [{ id: 'x', time: 1 }] } }));
+    assert.strictEqual(report.result, 'nothing-verified');
+    assert.doesNotMatch(formatAuditChainReport(report), /result: PASS/);
+  });
+
+  it('[ACVU15] --chain-since: a record outside the chain without a time fails (it cannot be shown to predate it)', async () => {
+    let report = await verifyAuditTrail(memoryReader({ outside: [{ id: 'notime' }, { id: 'old', time: 1 }] }), USER, { chainSinceMs: 1000000 });
+    assert.deepStrictEqual(report.findings.find((f) => f.class === 'unchained-row').ids, ['notime']);
+    const t = buildTrail(2, { pre: 1 });
+    t.outside[0].time = undefined;
+    report = await verifyAuditTrail(memoryReader(t), USER);
+    assert.strictEqual(report.status, 'pass', 'without --chain-since: counted before the chain');
+    report = await verifyAuditTrail(memoryReader(t), USER, { chainSinceMs: 1 });
+    assert.deepStrictEqual(report.findings.map((f) => [f.class, f.why, f.ids]), [['unchained-row', 'after-chain-since', ['aaold0']]]);
+  });
+
+  it('[ACVU16] a trail that fails to read to its end is reported unreadable, the others kept; a repeated id is verified once', async () => {
+    const store = memoryStore({ [USER]: buildTrail(2), broken: buildTrail(1) });
+    const readTrail = store.readTrail;
+    store.readTrail = async (userId, fn) => {
+      if (userId === 'broken') throw new Error('Connection terminated unexpectedly');
+      return await readTrail(userId, fn);
+    };
+    const report = await verifyAuditStore(store, { userIds: [USER, 'broken', USER] });
+    assert.deepStrictEqual(report.trails.map((t) => [t.userId, t.status]), [[USER, 'pass'], ['broken', 'unreadable']]);
+    assert.match(report.trails[1].findings[0].message, /Connection terminated unexpectedly/);
+    assert.strictEqual(report.result, 'incomplete');
+  });
+
+  it('[ACVU17] a gap at the start of the platform trail carries the prune hint', async () => {
+    const t = buildTrail(3);
+    t.chain.shift();
+    const report = await verifyAuditTrail(memoryReader(t), 'platform-trail');
+    const gap = report.findings.find((f) => f.class === 'seq-gap');
+    assert.strictEqual(gap.seq, 1);
+    assert.match(gap.hint, /retention prune/);
   });
 });
 

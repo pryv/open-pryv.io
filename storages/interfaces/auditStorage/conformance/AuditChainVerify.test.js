@@ -23,7 +23,9 @@ const require = createRequire(import.meta.url);
  *     `deleteRecord(eventId)`, `renameRecord(eventId, newId)`, `deleteChainRow(seq)`,
  *     `swapChainRecords(seqA, seqB)`, `dropHead()`, `rewindHead(seq, rowHash)`,
  *     `graftFrom(otherUserId)` (this trail replaced by the other's records, chain and head),
- *     optional `dropChainTables()` (the chain's tables of this trail removed).
+ *     `insertChainRow(seq, eventId)` (a chain row with any hashes),
+ *     optional `dropChainTables()` (the chain's tables of this trail removed),
+ *     optional `dropChainTable()` (`audit_chain` alone removed, the head kept).
  */
 export default function auditChainVerifyConformance (getStorage, getUserId, cleanupFn, hooks = {}) {
   const assert = require('node:assert');
@@ -302,6 +304,49 @@ export default function auditChainVerifyConformance (getStorage, getUserId, clea
       assert.strictEqual(t.findings.find((f) => f.class === 'unchained-row').count, 1);
       t = await verify(userId, { chainSinceMs: (t0 + 20) * 1000 });
       assert.strictEqual(t.status, 'not-chained');
+    });
+
+    it('[ACV14] a record hidden behind a chain row at seq 0 or below: link-broken at that seq, the trail fails', async () => {
+      const userId = trail();
+      const { db } = await writeTrail(userId, { chained: 3 });
+      const tamper = await hooks.tamper(storage, userId);
+      for (const seq of [0, -1]) {
+        const id = uid('forged');
+        await unchained(() => db.createEvent(auditRow(id, Date.now() / 1000)));
+        await tamper.insertChainRow(seq, id);
+      }
+      const t = await verify(userId);
+      assert.deepStrictEqual(fails(t), ['link-broken@-1', 'link-broken@0']);
+    });
+
+    it('[ACV15] the chain table removed, its head kept: head-mismatch, never no-chain', async function () {
+      const userId = trail();
+      await writeTrail(userId, { chained: 3 });
+      const tamper = await hooks.tamper(storage, userId);
+      if (typeof tamper.dropChainTable !== 'function') return this.skip();
+      await tamper.dropChainTable();
+      const t = await verify(userId);
+      assert.strictEqual(t.chained, true);
+      assert.strictEqual(t.status, 'fail');
+      assert.ok(fails(t).includes('head-mismatch@3'), JSON.stringify(fails(t)));
+      assert.ok(!t.findings.some((f) => f.class === 'no-chain'));
+    });
+
+    it('[ACV16] the records and the head removed, the chain rows kept: the trail is still listed, and fails', async () => {
+      const userId = trail();
+      const { ids } = await writeTrail(userId, { chained: 2 });
+      const tamper = await hooks.tamper(storage, userId);
+      for (const id of ids) await tamper.deleteRecord(id);
+      await tamper.dropHead();
+      const store = await hooks.openReadOnly(storage);
+      try {
+        assert.ok((await store.trails()).includes(userId), 'the trail is listed');
+      } finally {
+        await store.close();
+      }
+      const t = await verify(userId);
+      assert.strictEqual(t.status, 'fail');
+      assert.ok(fails(t).includes('row-missing@1') && fails(t).includes('row-missing@2'), JSON.stringify(fails(t)));
     });
 
     it('[ACV13] the chain\'s tables removed: no-chain (absent), never a pass', async function () {

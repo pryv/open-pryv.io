@@ -16,6 +16,10 @@
  * pages, with `SELECT` statements only: a role holding `SELECT` on the audit
  * tables suffices. The chain's tables are looked for first (`to_regclass`):
  * without them, every trail is read as not chained.
+ *
+ * No statement timeout is set here: the role's (or the server's) applies,
+ * each paged statement being short. A trail's snapshot is held for the whole
+ * of its verification (one read-only transaction per trail).
  */
 
 import pg from 'pg';
@@ -80,7 +84,9 @@ function openAuditReadOnly (options: ReadOnlyOptions): AuditReadOnlyStore {
 
   async function trails (): Promise<string[]> {
     const t = await tables();
-    const sql = 'SELECT user_id FROM audit_events GROUP BY user_id' + (t.head ? ' UNION SELECT user_id FROM audit_chain_head' : '') + ' ORDER BY 1';
+    // A trail whose records and head are gone but whose chain rows remain is listed too.
+    const sql = 'SELECT user_id FROM audit_events GROUP BY user_id' + (t.head ? ' UNION SELECT user_id FROM audit_chain_head' : '') +
+      (t.chain ? ' UNION SELECT user_id FROM audit_chain GROUP BY user_id' : '') + ' ORDER BY 1';
     return (await pool.query(sql)).rows.map((r) => String(r.user_id));
   }
 

@@ -54,6 +54,16 @@
   chain's tables absent or empty: reported `NOT CHAINED`, never as verified) and `row-hidden`. No check of record
   times along the chain (they are not in seq order across fallbacks and processes). Checkpoints and anchors are
   not checked yet.
+- The walk reads the chain from its lowest seq (no lower bound): a row at seq 0, below 0, repeated, out of order or
+  not an integer is `link-broken`; every record of the trail must be met by the walk or the list outside the chain,
+  once (else `unchained-row`, `why: not-reached`). A head row is evidence of a chain: read whenever its table exists,
+  a head without chain rows is `head-mismatch`, never `no-chain`. Output bounded: id lists capped at 1000
+  (`idsTruncated`, counts exact), findings of one class in one trail capped at 1000 (one more finding carries
+  `suppressed`). `result: nothing-verified` (exit 0) when no trail is chained; a missing SQLite users' directory is
+  exit 2. `--chain-since` needs a zone; a record outside the chain without a time fails under it. A trail that fails
+  to read to its end is reported unreadable, the others kept. JSON summary: `passed` / `failed` (chained trails),
+  `notChainedFailed`, `failFindings` / `warnFindings`. The engine read surface `auditChainRows` takes `afterSeq`
+  null (no lower bound); the PostgreSQL trail list includes ids found only in `audit_chain`.
 - New optional engine export `openAuditReadOnly(options)` (both engines, feature-detected by the command; no `init`
   of the engine): SQLite opens each audit file `readonly` + `fileMustExist`, never runs the file's setup, walks the
   users' directory without creating it, one read transaction per trail; PostgreSQL uses a pool of its own with

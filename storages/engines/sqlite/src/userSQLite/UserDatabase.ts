@@ -708,11 +708,15 @@ AuditUserDatabase.prototype.auditChainHead = async function (this: UserDatabaseI
 
 type ChainJoinRow = { c_seq: number, c_eventid: string, c_origin: ChainOrigin, c_prev_hash: string, c_row_hash: string, c_chain_version: number } & EventRow;
 
-/** Chain rows with `seq > afterSeq`, in seq order, each with its record as read back (hidden rows included), or null when the record is gone. */
-AuditUserDatabase.prototype.auditChainRows = async function (this: UserDatabaseInstance, afterSeq: number, limit: number): Promise<AuditChainRow[]> {
+/**
+ * Chain rows with `seq > afterSeq` (every row, whatever its seq, when
+ * `afterSeq` is null), in seq order, each with its record as read back
+ * (hidden rows included), or null when the record is gone.
+ */
+AuditUserDatabase.prototype.auditChainRows = async function (this: UserDatabaseInstance, afterSeq: number | null, limit: number): Promise<AuditChainRow[]> {
   const rows = this.db.prepare<ChainJoinRow>('SELECT c.seq AS c_seq, c.eventid AS c_eventid, c.origin AS c_origin, c.prev_hash AS c_prev_hash, ' +
     'c.row_hash AS c_row_hash, c.chain_version AS c_chain_version, e.* FROM audit_chain c LEFT JOIN events e ON e.eventid = c.eventid ' +
-    'WHERE c.seq > ? ORDER BY c.seq ASC LIMIT ?').all(afterSeq, limit);
+    'WHERE (? IS NULL OR c.seq > ?) ORDER BY c.seq ASC LIMIT ?').all(afterSeq, afterSeq, limit);
   return rows.map((r) => {
     const { c_seq: seq, c_eventid: eventId, c_origin: origin, c_prev_hash: prevHash, c_row_hash: hash, c_chain_version: chainVersion, ...rest } = r;
     return { seq, eventId, origin, prevHash, rowHash: hash, chainVersion, event: rest.eventid == null ? null : eventsSchema.fromDB(rest) };
