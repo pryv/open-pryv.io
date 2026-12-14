@@ -136,6 +136,17 @@
   `system-platform-config-services.test.js` samples them.
 - `TransferSendOutcome` gains `no-template` (2.0.0-rc.107 mail fallback).
 
+### Tests: no account auto-deletion sweep in the test suites' child servers
+
+- `Server.start` does not start the account auto-deletion sweep when `NODE_ENV=test` and
+  `PRYV_TEST_ACCOUNT_SWEEP=0`; the test helpers (`helpers-base.ts`) set that variable (unless already set),
+  so every api-server a suite starts in a child process inherits it. A child that lived 10 minutes ran
+  its first pass over the data the tests share: it resumed an erasure a test had left unfinished on
+  purpose, which made `[ERLR8]` fail now and then (its restore found that erasure running again).
+  Production is unchanged (the variable is read under `NODE_ENV=test` only).
+- Test files named on the command line now replace the component's default spec (`.mocharc.js`):
+  `just test api-server test/x.test.js` runs that file only; mocha used to add it to the whole suite.
+
 ## 2.0.0-rc.107 - 2026-12-13
 
 ### PostgreSQL: an OR-ed stream query that keeps every event keeps every event
