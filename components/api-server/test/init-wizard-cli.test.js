@@ -104,7 +104,7 @@ function listTree (dir) {
 // install directory, generated secrets and the date masked.
 // UPDATE_INIT_SNAPSHOTS=1 rewrites them.
 const SNAPSHOT_DIR = path.resolve(__dirname, 'fixtures/init-wizard');
-const SECRET_KEYS = new Set(['adminAccessKey', 'filesReadTokenSecret', 'stateKey', 'piiHmacKey', 'atRestKey', 'peerKey', 'password', 'hmacKey']);
+const SECRET_KEYS = new Set(['adminAccessKey', 'keyRoot', 'filesReadTokenSecret', 'stateKey', 'piiHmacKey', 'atRestKey', 'peerKey', 'password', 'hmacKey']);
 
 function snapshotOf (configDir) {
   const mask = (v, key) => {
@@ -263,8 +263,9 @@ describe('[INWZ] bin/init.js generated files', function () {
       const c2 = readConfig(typedDir);
       assert.ok(c2.storages.engines.rqlite.auth.password.length >= 32);
       assert.ok(c2.cluster.peerKey.length >= 32);
-      assert.match(r2.output, /Generated secrets \(storages\.engines\.rqlite\.auth\.password, cluster\.peerKey, accountErasure\.ledger\.hmacKey\) were written to/);
+      assert.match(r2.output, /Generated secrets \(auth\.keyRoot, storages\.engines\.rqlite\.auth\.password, cluster\.peerKey, accountErasure\.ledger\.hmacKey\) were written to/);
       assert.ok(c2.accountErasure.ledger.hmacKey.length >= 43, 'the erasure ledger key too');
+      assert.ok(c2.auth.keyRoot.length >= 32 && c2.auth.keyRoot !== c2.auth.adminAccessKey, 'and a key root apart from the typed admin key');
     } finally {
       fs.rmSync(typedDir, { recursive: true, force: true });
     }
@@ -282,12 +283,17 @@ describe('[INWZ] bin/init.js generated files', function () {
     assert.ok(!res.output.includes(key), 'not printed');
     const check = checkConfig(configDir);
     assert.strictEqual(check.status, 0, check.output);
-    assert.doesNotMatch(check.output, /hmacKey is not set/);
-    // Without it (a config written before), the warning stays.
-    const text = fs.readFileSync(path.join(configDir, 'pryv-config.yml'), 'utf8').replace(/^( {4}hmacKey: ).*$/m, "$1''");
-    fs.writeFileSync(path.join(configDir, 'pryv-config.yml'), text, { mode: 0o600 });
+    assert.doesNotMatch(check.output, /hmacKey and auth\.keyRoot are not set/);
+    assert.doesNotMatch(check.output, /auth\.keyRoot is not set/, 'the wizard writes a key root too');
+    // Without it, the key is derived from the key root: still no warning.
+    const file = path.join(configDir, 'pryv-config.yml');
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^( {4}hmacKey: ).*$/m, "$1''"), { mode: 0o600 });
     assert.equal(readConfig(configDir).accountErasure.ledger.hmacKey, '');
-    assert.match(checkConfig(configDir).output, /hmacKey is not set/);
+    assert.doesNotMatch(checkConfig(configDir).output, /hmacKey and auth\.keyRoot are not set/);
+    // Without the key root either (a config written before), the warning stays.
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^( {2}keyRoot: ).*$/m, "$1''"), { mode: 0o600 });
+    assert.equal(readConfig(configDir).auth.keyRoot, '');
+    assert.match(checkConfig(configDir).output, /hmacKey and auth\.keyRoot are not set/);
   });
 
   it('[INWZD] the appendix lists every services.email mail switch of default-config.yml, with its default, and no other', () => {
@@ -902,7 +908,7 @@ describe('[INWR] bin/init.js secrets output, appendix and published ports', func
 
   /** Every generated secret value of the written config. */
   function secretValues (config) {
-    return [config.auth.adminAccessKey, config.auth.filesReadTokenSecret, config.platform.piiHmacKey,
+    return [config.auth.adminAccessKey, config.auth.keyRoot, config.auth.filesReadTokenSecret, config.platform.piiHmacKey,
       config.letsEncrypt?.atRestKey, config.storages.engines.rqlite.auth.password, config.cluster.peerKey,
       config.accountErasure.ledger.hmacKey, config.oauth?.stateKey, config.sso?.stateKey].filter((v) => typeof v === 'string' && v.length > 0);
   }
@@ -923,6 +929,11 @@ describe('[INWR] bin/init.js secrets output, appendix and published ports', func
     assert.ok(secrets.length >= 7, 'every generated secret found: ' + secrets.length);
     for (const s of secrets) assert.ok(!res.output.includes(s), 'a secret value is printed');
     assert.match(res.output, /Generated secrets \(auth\.adminAccessKey, [^)]*\) were written to [^\n]*pryv-config\.yml/);
+    // A new platform gets its own key root, apart from the admin key, and is told it was generated.
+    const written = readConfig(configDir);
+    assert.ok(typeof written.auth.keyRoot === 'string' && written.auth.keyRoot.length >= 32, 'auth.keyRoot generated');
+    assert.notStrictEqual(written.auth.keyRoot, written.auth.adminAccessKey);
+    assert.match(res.output, /Generated secrets \([^)]*auth\.keyRoot[^)]*\)/);
 
     res = runCli(configDir, ['--profile=ci', '--force'], {}, '\n'.repeat(80));
     assert.strictEqual(res.status, 0, res.output);

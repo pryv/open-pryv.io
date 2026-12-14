@@ -889,6 +889,29 @@ sso:
   });
 });
 
+describe('[CKKR] bin/check-config.js auth.keyRoot', function () {
+  this.timeout(0);
+
+  it('[CKKR1] unset: a warning naming the remedy; equal to the admin key: rotate it; a placeholder or the files secret: a problem; set apart: clean', () => {
+    const withRoot = (root) => BASE.replace('  filesReadTokenSecret: a-files-secret\n', `  filesReadTokenSecret: a-files-secret\n  keyRoot: '${root}'\n`);
+    const unset = runCheck(BASE);
+    assert.strictEqual(unset.status, 0, unset.stdout + unset.stderr);
+    assert.match(unset.stdout, /auth\.keyRoot is not set: stored tokens, TOTP secrets, the erasure ledger and other keys are derived from auth\.adminAccessKey/);
+    assert.match(unset.stdout, /accountErasure\.ledger\.hmacKey and auth\.keyRoot are not set/);
+    const same = runCheck(withRoot('an-admin-key'));
+    assert.strictEqual(same.status, 0, same.stdout + same.stderr);
+    assert.match(same.stdout, /auth\.keyRoot equals auth\.adminAccessKey: rotate auth\.adminAccessKey/);
+    for (const bad of ['changeme', 'a-files-secret']) {
+      const res = runCheck(withRoot(bad));
+      assert.strictEqual(res.status, 1, bad + ': ' + res.stdout + res.stderr);
+      assert.match(res.stderr, /auth\.keyRoot/, bad);
+    }
+    const good = runCheck(withRoot('a-key-root-' + 'a1B2c3D4e5'.repeat(3)));
+    assert.strictEqual(good.status, 0, good.stdout + good.stderr);
+    assert.doesNotMatch(good.stdout + good.stderr, /auth\.keyRoot/);
+  });
+});
+
 describe('[CCDL] bin/check-config.js reads the shipped defaults under the file', function () {
   this.timeout(0);
 
