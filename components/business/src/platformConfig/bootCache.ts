@@ -6,10 +6,14 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
+import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getLogger, STORE_CACHE_SCOPE } from '@pryv/boiler';
 import { defOf, valueErrors, rowNotApplied, configStoreSettings, isValidKeyName, appliedRows, configPath, loadedState } from './index.ts';
 import type { ScopedConfig, Entry, Family, LocalConfig } from './index.ts';
+import { DATA_STORE_NOT_STARTED } from './schema.ts';
+import { cacheFilePath, CACHE_FILE_NAME } from './cachePath.ts';
+
+export { cacheFilePath, CACHE_FILE_NAME };
 
 /**
  * The boot cache of the platform configuration: a copy, on this core's disk,
@@ -17,16 +21,23 @@ import type { ScopedConfig, Entry, Family, LocalConfig } from './index.ts';
  * every process of the core reads when it starts, before the store answers.
  *
  * - It gives the keys read before the store answers (`KeyDef.early`: the
- *   integrity switches, the content indexes, the log levels) the value of
+ *   integrity switches, the log levels) the value of
  *   their row, and keeps a core that restarts while the store does not
  *   answer on its last applied configuration instead of its files alone.
+ *   There is no maximum age: a core stopped for months and started while the
+ *   store does not answer runs on its last file (the outage case), with one
+ *   warning giving the revision and the age.
  * - It is held in the `store-cache` scope (below the rows, above the files),
  *   emptied as soon as the store answered (`loadScope`): the rows hold the
  *   truth from then on, a row removed meanwhile does not survive in memory.
  * - Written by the master only (`master.ts`): after its boot load (before it
  *   forks a worker), before a restart of the workers, and after each later
- *   load. Never a key marked `sensitive`. Mode 600, written to a temporary
- *   file then renamed.
+ *   load; started while the store does not answer, it writes the file again
+ *   without what its boot checks dropped, so the processes that run no boot
+ *   checks (HFS, previews) read what the master kept. Never a key marked
+ *   `sensitive`. Mode 600, written to a temporary file then renamed. The
+ *   command line (`unset` on a core's shell) also rewrites it, without a
+ *   lock: see `removeCachedKey`.
  * - Read by the master and the API, HFS and previews workers at their start
  *   (a boiler `lateSync` step), never under `skipOverrideConfig` (tests).
  *   Each entry is judged again as a row is at load, with what is
@@ -35,21 +46,26 @@ import type { ScopedConfig, Entry, Family, LocalConfig } from './index.ts';
  *   floor against the files as they are now, the key's local check. So the
  *   cache never holds a value a row could not, and a file line tightened
  *   since wins. What the boot checks still refuse is dropped by them
- *   (config-validation.js): a cached value never stops a boot.
- * - `mac`: an HMAC keyed from `auth.adminAccessKey` and this core's id. It
- *   detects a truncated or hand-edited file, or one copied from another core
- *   or platform. It is not a security boundary: whoever can write the data
- *   directory can read this core's configuration files and the store's
- *   credentials, and so write the rows themselves. A file that fails a check
- *   is ignored (one warning), and so is one that is not a regular file of
- *   this process's user, not writable by anyone else.
+ *   (config-validation.js): a cached value never stops a boot. An entry
+ *   whose check needs the storages (the account quotas) waits until they
+ *   started (`applyWaitingEntries`); it is not counted as dropped.
+ * - `mac`: an HMAC keyed from `auth.adminAccessKey` and this core's id (in
+ *   the HKDF info: a file signed for another core never verifies, whatever
+ *   its `coreId` field says). It detects a truncated or hand-edited file, or
+ *   one copied from another core or platform. It is not a security boundary:
+ *   whoever can write the data directory can read this core's configuration
+ *   files and the store's credentials, and so write the rows themselves. A
+ *   file that fails a check is ignored (one warning), and so is one that is
+ *   not a regular file of this process's user, not writable by anyone else
+ *   (checked on the open descriptor, symbolic links refused, at most
+ *   `MAX_FILE_BYTES` read).
  * - `platform.configStore.ignore: true`: nothing read, nothing written, the
  *   file removed by the master at its start. `platform.configStore.cacheFile:
- *   false`: no cache at all.
+ *   false`: no cache at all (the early keys' rows are then not applied on
+ *   this core, schema.ts `earlyLocalCheck`).
  */
 
 export const CACHE_VERSION = 1;
-export const CACHE_FILE_NAME = 'platform-config-cache.json';
 /** A file larger than this is not read. */
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAC_INFO = 'pryv-platform-config-cache:';
@@ -86,6 +102,8 @@ export type BootCacheState = {
   keys: { platform: string[]; core: string[] };
   /** Entries left out (`<family>:<key>`): refused when read, or dropped by the boot checks. */
   dropped: string[];
+  /** Entries waiting for the storages to start before they are judged (`<family>:<key>`): not dropped. */
+  waiting: string[];
   /** Why the file was not used, or null. */
   problem: string | null;
 };
@@ -95,9 +113,14 @@ type CachedEntry = { family: Family; key: string; value: unknown };
 let state: BootCacheState = emptyState(null);
 /** The entries in the `store-cache` scope (what `dropCachedKeys` rebuilds it from). */
 let current: CachedEntry[] = [];
+/** Entries whose check needs the storages (`DATA_STORE_NOT_STARTED`). */
+let waitingEntries: CachedEntry[] = [];
+/** What to leave out of the file when the master writes it again (`rewriteBootCache`): keys dropped by the boot checks, ids refused when read. */
+let checkDroppedKeys = new Set<string>();
+let refusedIds = new Set<string>();
 
 function emptyState (file: string | null): BootCacheState {
-  return { path: file, present: false, rev: null, writtenAt: null, usedAtBoot: false, keys: { platform: [], core: [] }, dropped: [], problem: null };
+  return { path: file, present: false, rev: null, writtenAt: null, usedAtBoot: false, keys: { platform: [], core: [] }, dropped: [], waiting: [], problem: null };
 }
 
 /** What this process did with the cache at its start (a copy). */
@@ -112,21 +135,6 @@ export function cacheInScope (): boolean {
 
 function readLocal (config: Pick<LocalConfig, 'get' | 'getLocal'>, p: string): unknown {
   return typeof config.getLocal === 'function' ? config.getLocal(p) : config.get(p);
-}
-
-/**
- * The cache file: `platform.configStore.cacheFile` (a path), else
- * `platform-config-cache.json` beside the user data root
- * (`storages.engines.sqlite.path`); null when it is `false` or no path is
- * known. Read from this core's own configuration only.
- */
-export function cacheFilePath (config: Pick<LocalConfig, 'get' | 'getLocal'>): string | null {
-  const raw = readLocal(config, 'platform:configStore:cacheFile');
-  if (raw === false || raw === 'false') return null;
-  if (typeof raw === 'string' && raw.trim() !== '') return path.resolve(raw);
-  const root = readLocal(config, 'storages:engines:sqlite:path');
-  if (typeof root !== 'string' || root === '' || root.includes('REPLACE')) return null;
-  return path.join(path.dirname(path.resolve(root)), CACHE_FILE_NAME);
 }
 
 function ownCoreId (config: Pick<LocalConfig, 'get' | 'getLocal'>): string {
@@ -172,26 +180,68 @@ function isPlainObject (v: unknown): v is Record<string, unknown> {
   return v != null && typeof v === 'object' && !Array.isArray(v);
 }
 
+/** The error code of a failed file call (never its message: it names the path). */
+function codeOf (err: unknown): string {
+  return String((err as NodeJS.ErrnoException)?.code ?? 'error');
+}
+
+const OWNER_PROBLEM = 'not owned by the user this process runs as';
+
+/**
+ * The bytes of `file`, read from one descriptor: opened without following a
+ * symbolic link (and without blocking on a pipe), then its type, owner, mode
+ * and size checked on that descriptor, and at most `MAX_FILE_BYTES` + 1
+ * bytes read from it. Null when there is no file.
+ */
+function readChecked (file: string): { bytes: Buffer } | { problem: string; owner?: number } | null {
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+  let fd: number;
+  try {
+    fd = fs.openSync(file, flags);
+  } catch (err) {
+    const code = codeOf(err);
+    if (code === 'ENOENT') return null;
+    if (code === 'ELOOP') return { problem: 'not a regular file (a symbolic link)' };
+    return { problem: 'unreadable (' + code + ')' };
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return { problem: 'not a regular file' };
+    if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
+      return { problem: `${OWNER_PROBLEM} (the file's owner is uid ${stat.uid}, this process runs as uid ${process.getuid()})`, owner: stat.uid };
+    }
+    if ((stat.mode & 0o022) !== 0) return { problem: 'writable by other users (the core writes it with mode 600)' };
+    if (stat.size > MAX_FILE_BYTES) return { problem: 'too large' };
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunk = Buffer.alloc(64 * 1024);
+    for (;;) {
+      const n = fs.readSync(fd, chunk, 0, chunk.length, null);
+      if (n === 0) break;
+      total += n;
+      if (total > MAX_FILE_BYTES) return { problem: 'too large' };
+      chunks.push(Buffer.from(chunk.subarray(0, n)));
+    }
+    return { bytes: Buffer.concat(chunks, total) };
+  } catch (err) {
+    return { problem: 'unreadable (' + codeOf(err) + ')' };
+  } finally {
+    try { fs.closeSync(fd); } catch { /* closed */ }
+  }
+}
+
 /**
  * The content of the cache file, checked (a regular file of this process's
  * user that nobody else may write, not too large, JSON of the expected shape,
- * version, this core's id, `mac`), or why it is not used.
+ * version, this core's id, `mac`), or why it is not used (`owner`: the uid of
+ * a file of another user).
  */
-export function readCacheFile (config: Pick<LocalConfig, 'get' | 'getLocal'>, file: string): { content: BootCacheContent } | { problem: string } | null {
-  let stat: fs.Stats;
-  try {
-    stat = fs.lstatSync(file);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    return { problem: 'unreadable (' + (err as Error).message + ')' };
-  }
-  if (!stat.isFile()) return { problem: 'not a regular file' };
-  if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) return { problem: 'not owned by the user this process runs as' };
-  if ((stat.mode & 0o022) !== 0) return { problem: 'writable by other users (the core writes it with mode 600)' };
-  if (stat.size > MAX_FILE_BYTES) return { problem: 'too large' };
+export function readCacheFile (config: Pick<LocalConfig, 'get' | 'getLocal'>, file: string): { content: BootCacheContent } | { problem: string; owner?: number } | null {
+  const read = readChecked(file);
+  if (read == null || 'problem' in read) return read;
   let content: unknown;
   try {
-    content = JSON.parse(fs.readFileSync(file, 'utf8'));
+    content = JSON.parse(read.bytes.toString('utf8'));
   } catch (err) {
     return { problem: 'not valid JSON (' + (err as Error).message + ')' };
   }
@@ -208,19 +258,25 @@ export function readCacheFile (config: Pick<LocalConfig, 'get' | 'getLocal'>, fi
   const expected = Buffer.from(macOf(key, rest), 'hex');
   const given = /^[0-9a-f]{64}$/.test(mac) ? Buffer.from(mac, 'hex') : Buffer.alloc(0);
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
-    return { problem: 'its mac does not match (edited, truncated, or written by another core or platform)' };
+    return { problem: 'its mac does not match (edited, truncated, written by another core or platform, or the admin key changed since)' };
   }
   return { content: content as BootCacheContent };
 }
 
 /**
  * The entries of `content` this core may apply now, judged as a row is at
- * load with what is synchronous (see the module comment), and the others.
+ * load with what is synchronous (see the module comment), the others, and
+ * those whose check needs the storages (`waiting`).
  */
-export function judgeCache (config: LocalConfig, content: Pick<BootCacheContent, 'platform' | 'core'>): { entries: CachedEntry[]; refused: Array<{ id: string; why: string }> } {
+export function judgeCache (config: LocalConfig, content: Pick<BootCacheContent, 'platform' | 'core'>): {
+  entries: CachedEntry[];
+  refused: Array<{ id: string; why: string }>;
+  waiting: CachedEntry[];
+} {
   const settings = configStoreSettings(config);
   const entries: CachedEntry[] = [];
   const refused: Array<{ id: string; why: string }> = [];
+  const waiting: CachedEntry[] = [];
   for (const family of ['platform', 'core'] as const) {
     for (const key of Object.keys(content[family]).sort()) {
       const value = content[family][key];
@@ -234,11 +290,12 @@ export function judgeCache (config: LocalConfig, content: Pick<BootCacheContent,
       } catch (err) {
         why = 'the check failed (' + (err as Error).message + ')';
       }
+      if (why === DATA_STORE_NOT_STARTED) { waiting.push({ family, key, value }); continue; }
       if (why != null) { refused.push({ id, why }); continue; }
       entries.push({ family, key, value });
     }
   }
-  return { entries, refused };
+  return { entries, refused, waiting };
 }
 
 function setPath (tree: Record<string, unknown>, key: string, value: unknown): void {
@@ -275,6 +332,14 @@ function later (fn: () => void): void {
   setImmediate(fn);
 }
 
+function forgetProcessState (file: string | null): void {
+  state = emptyState(file);
+  current = [];
+  waitingEntries = [];
+  checkDroppedKeys = new Set();
+  refusedIds = new Set();
+}
+
 /**
  * Reads the cache file into the `store-cache` scope (the boiler `lateSync`
  * step of the server processes). Never throws: a file that cannot be used is
@@ -283,8 +348,7 @@ function later (fn: () => void): void {
  */
 export function loadBootCache (config: CacheConfig, opts: { path?: string } = {}): BootCacheState {
   const file = opts.path ?? cacheFilePath(config);
-  state = emptyState(file);
-  current = [];
+  forgetProcessState(file);
   try {
     if (file == null) return bootCacheState();
     if (configStoreSettings(config).ignore) {
@@ -304,6 +368,9 @@ export function loadBootCache (config: CacheConfig, opts: { path?: string } = {}
     state.writtenAt = content.writtenAt;
     const judged = judgeCache(config, content);
     state.dropped = judged.refused.map((r) => r.id);
+    refusedIds = new Set(state.dropped);
+    waitingEntries = judged.waiting;
+    state.waiting = judged.waiting.map((e) => e.family + ':' + e.key);
     fillScope(config, judged.entries);
     state.usedAtBoot = true;
     if (judged.refused.length > 0) {
@@ -312,10 +379,38 @@ export function loadBootCache (config: CacheConfig, opts: { path?: string } = {}
   } catch (err) {
     state.problem = 'the cache could not be read (' + (err as Error).message + ')';
     current = [];
+    waitingEntries = [];
     try { config.replaceScopeConfig(STORE_CACHE_SCOPE, {}); } catch { /* scope left as it was */ }
     later(() => logger.warn(`[platform-config-cache-invalid] ${String(file)} ignored: ${state.problem}`));
   }
   return bootCacheState();
+}
+
+/**
+ * The entries that waited for the storages (`judgeCache` `waiting`), judged
+ * now: once the storages started and while the store has not answered (the
+ * store-down branch of the boot, `boot.ts`). Those that pass join the
+ * `store-cache` scope; the others are dropped (warned once). Answers the ids
+ * applied.
+ */
+export function applyWaitingEntries (config: CacheConfig): string[] {
+  const waiting = waitingEntries;
+  waitingEntries = [];
+  state.waiting = [];
+  if (waiting.length === 0 || loadedState() != null) return [];
+  const content = { platform: {} as Record<string, unknown>, core: {} as Record<string, unknown> };
+  for (const e of waiting) content[e.family][e.key] = e.value;
+  const judged = judgeCache(config, content);
+  const refused = [...judged.refused, ...judged.waiting.map((e) => ({ id: e.family + ':' + e.key, why: DATA_STORE_NOT_STARTED }))];
+  if (judged.entries.length > 0) {
+    // A key of this core already in the scope wins over a waiting platform entry (fillScope).
+    fillScope(config, [...current, ...judged.entries]);
+  }
+  if (refused.length > 0) {
+    for (const r of refused) { state.dropped.push(r.id); refusedIds.add(r.id); }
+    logger.warn(`[platform-config-cache-dropped] cached ${refused.map((r) => `${r.id} (${r.why})`).join(', ')}: left out, the files' values stay`);
+  }
+  return judged.entries.map((e) => e.family + ':' + e.key);
 }
 
 /**
@@ -328,6 +423,7 @@ export function dropCachedKeys (config: CacheConfig, drop: (key: string) => bool
   if (out.length === 0) return [];
   fillScope(config, current.filter((e) => !drop(e.key)));
   const ids = out.map((e) => e.family + ':' + e.key);
+  for (const e of out) checkDroppedKeys.add(e.key);
   state.dropped.push(...ids);
   logger.warn(`[platform-config-cache-dropped] cached ${ids.join(', ')}: left out (${why}), the files' values stay until the platform store answers`);
   return ids;
@@ -336,6 +432,7 @@ export function dropCachedKeys (config: CacheConfig, drop: (key: string) => bool
 /** Empties the `store-cache` scope (the store answered, or the boot checks refuse what the cache gives). */
 export function clearCacheScope (config: CacheConfig, why?: string): string[] {
   const ids = current.map((e) => e.family + ':' + e.key);
+  if (why != null) for (const e of [...current, ...waitingEntries]) checkDroppedKeys.add(e.key);
   current = [];
   config.replaceScopeConfig(STORE_CACHE_SCOPE, {});
   state.keys = { platform: [], core: [] };
@@ -347,9 +444,9 @@ export function clearCacheScope (config: CacheConfig, why?: string): string[] {
 }
 
 let writeWarned = false;
-let tmpCounter = 0;
+let staleWarned = false;
 
-export type WriteResult = 'written' | 'unchanged' | 'disabled' | 'ignored' | 'nothing-to-cache' | 'failed';
+export type WriteResult = 'written' | 'unchanged' | 'disabled' | 'ignored' | 'nothing-to-cache' | 'removed' | 'failed';
 
 function sortedValues (entries: Entry[], family: Family): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -360,11 +457,23 @@ function sortedValues (entries: Entry[], family: Family): Record<string, unknown
   return out;
 }
 
-/** Writes `content` (its `mac` computed here) atomically, mode 600. */
+/** Syncs a directory (the rename in it): best effort, not every platform can open a directory. */
+function fsyncDir (dir: string): void {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(dir, 'r');
+    fs.fsyncSync(fd);
+  } catch { /* not supported here: the rename is still atomic */ } finally {
+    if (fd != null) { try { fs.closeSync(fd); } catch { /* closed */ } }
+  }
+}
+
+/** Writes `content` (its `mac` computed here) atomically, mode 600: a temporary file of a random name, synced, renamed, the directory synced. */
 function writeFile (file: string, key: Buffer, body: Omit<BootCacheContent, 'mac' | 'writtenAt'>): void {
   const unsigned = { ...body, writtenAt: Date.now() };
   const content: BootCacheContent = { ...unsigned, mac: macOf(key, unsigned) };
-  const tmp = `${file}.${process.pid}.${tmpCounter++}.tmp`;
+  // A random name: a temporary file a killed process left behind never blocks the next write (`wx`).
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   let fd: number | null = null;
   try {
     fd = fs.openSync(tmp, 'wx', 0o600);
@@ -378,21 +487,57 @@ function writeFile (file: string, key: Buffer, body: Omit<BootCacheContent, 'mac
     try { fs.unlinkSync(tmp); } catch { /* not created */ }
     throw err;
   }
+  fsyncDir(path.dirname(file));
+}
+
+/**
+ * Removes the temporary files a write killed before its rename left beside
+ * the cache file (`<file>.*.tmp`); the master, at its start. Answers how
+ * many. Never throws.
+ */
+export function sweepTemporaryFiles (config: Pick<LocalConfig, 'get' | 'getLocal'>): number {
+  const file = cacheFilePath(config);
+  if (file == null) return 0;
+  const dir = path.dirname(file);
+  const prefix = path.basename(file) + '.';
+  let removed = 0;
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  for (const name of names) {
+    if (!name.startsWith(prefix) || !name.endsWith('.tmp')) continue;
+    try {
+      fs.unlinkSync(path.join(dir, name));
+      removed++;
+    } catch { /* gone, or not ours to remove */ }
+  }
+  return removed;
 }
 
 /**
  * Writes what this process's last load applied (the master, see `master.ts`).
- * Nothing while the store never held a row (an upgrade writes nothing), under
- * `ignore`, without a file or an admin key; an unchanged content is not
- * rewritten. A failure is a warning (once per process), never thrown.
+ * Nothing under `ignore`, without a file or an admin key; an unchanged content
+ * is not rewritten. While the store holds no row and no revision (a store
+ * never written, or reset), an existing file is removed (`removed`, warned
+ * once): its values have no row behind them any more. A failure is a warning
+ * (once per process), never thrown.
  */
 export function writeBootCache (config: Pick<LocalConfig, 'get' | 'getLocal'>): WriteResult {
   const file = cacheFilePath(config);
   if (file == null) return 'disabled';
   if (configStoreSettings(config).ignore) return 'ignored';
   const applied = appliedRows();
-  if (applied == null || (applied.rev === 0 && applied.platform.length === 0 && applied.core.length === 0)) return 'nothing-to-cache';
+  if (applied == null) return 'nothing-to-cache';
   try {
+    if (applied.rev === 0 && applied.platform.length === 0 && applied.core.length === 0) {
+      if (!removeBootCache(config, file)) return 'nothing-to-cache';
+      if (!staleWarned) logger.warn(`[platform-config-cache] ${file} removed: the platform store holds no row nor revision (restored or reset), its values have no row behind them`);
+      staleWarned = true;
+      return 'removed';
+    }
     const key = macKey(config);
     if (key == null) throw new Error('no auth.adminAccessKey to sign it with');
     const body = { v: CACHE_VERSION, coreId: ownCoreId(config), release: releaseOf(), rev: applied.rev, platform: sortedValues(applied.platform, 'platform'), core: sortedValues(applied.core, 'core') };
@@ -411,6 +556,66 @@ export function writeBootCache (config: Pick<LocalConfig, 'get' | 'getLocal'>): 
   }
 }
 
+/**
+ * The master started while the store does not answer: writes the file again
+ * without what this process left out (the keys its boot checks dropped, the
+ * entries refused when read), same revision, before it forks its workers, so
+ * every process reads what the master kept (HFS and previews run no boot
+ * checks). `not-needed` when nothing was left out or no file was used.
+ */
+export function rewriteBootCache (config: Pick<LocalConfig, 'get' | 'getLocal'>): WriteResult | 'not-needed' {
+  const file = state.path;
+  if (file == null || !state.usedAtBoot || (checkDroppedKeys.size === 0 && refusedIds.size === 0)) return 'not-needed';
+  try {
+    const read = readCacheFile(config, file);
+    if (read == null || 'problem' in read) throw new Error(read == null ? 'the file is gone' : read.problem);
+    const key = macKey(config);
+    if (key == null) throw new Error('no auth.adminAccessKey to sign it with');
+    const keep = (family: Family, values: Record<string, unknown>): Record<string, unknown> => {
+      const out: Record<string, unknown> = {};
+      for (const k of Object.keys(values).sort()) {
+        if (checkDroppedKeys.has(k) || refusedIds.has(family + ':' + k)) continue;
+        out[k] = values[k];
+      }
+      return out;
+    };
+    const { content } = read;
+    writeFile(file, key, { v: CACHE_VERSION, coreId: content.coreId, release: releaseOf(), rev: content.rev, platform: keep('platform', content.platform), core: keep('core', content.core) });
+    return 'written';
+  } catch (err) {
+    logger.warn(`[platform-config-cache] ${file} not written again without the values left out: ${(err as Error).message} (the workers that run no boot checks may use them until the platform store answers)`);
+    return 'failed';
+  }
+}
+
+/**
+ * The keys read before the store answers (`keys`) whose value a process
+ * starting now would not get from the file as it is (cached value, else the
+ * files'), compared with what this process loaded; and the revision a
+ * process starting now would run (the file's, 0 when it is not usable whole).
+ * The master, when a write of the file failed.
+ */
+export function fileLagsBehind (config: LocalConfig & Pick<ScopedConfig, 'get'>, keys: readonly string[]): { keys: string[]; rev: number } {
+  const file = cacheFilePath(config);
+  let given: Map<string, unknown> = new Map();
+  let rev = 0;
+  if (file != null && !configStoreSettings(config).ignore) {
+    const read = readCacheFile(config, file);
+    if (read != null && !('problem' in read)) {
+      const judged = judgeCache(config, read.content);
+      const coreKeys = new Set(judged.entries.filter((e) => e.family === 'core').map((e) => e.key));
+      given = new Map(judged.entries.filter((e) => e.family === 'core' || !coreKeys.has(e.key)).map((e) => [e.key, e.value]));
+      rev = judged.refused.length === 0 ? read.content.rev : 0;
+    }
+  }
+  const lag = keys.filter((key) => {
+    const p = configPath(key);
+    const startValue = given.has(key) ? given.get(key) : readLocal(config, p);
+    return canonical(startValue) !== canonical(config.get(p));
+  });
+  return { keys: lag, rev };
+}
+
 /** Removes the cache file; answers whether there was one. Throws when it exists and cannot be removed. */
 export function removeBootCache (config: Pick<LocalConfig, 'get' | 'getLocal'>, file: string | null = cacheFilePath(config)): boolean {
   if (file == null) return false;
@@ -425,22 +630,31 @@ export function removeBootCache (config: Pick<LocalConfig, 'get' | 'getLocal'>, 
 
 /**
  * Removes `key` of `family` from the cache file (a command-line `unset` on
- * this core's shell), signed again; answers whether the file held it. A file
- * that fails its checks is left as it is (it is not read anyway).
+ * this core's shell), signed again. `removed`: the file held it; else
+ * `problem` says why the file was not touched when one is there (a file of
+ * another user, one that fails its checks, no admin key), null when there
+ * is no file or it did not hold the key.
+ *
+ * A read-modify-write without a lock against the master's own writes: a
+ * write of the master between the read and the rename here is replaced by
+ * this older content minus the key, until the master's next load (at most
+ * a few `platform.configPollSeconds`); never a value the master did not
+ * write, so tolerated.
  */
-export function removeCachedKey (config: Pick<LocalConfig, 'get' | 'getLocal'>, family: Family, key: string): boolean {
+export function removeCachedKey (config: Pick<LocalConfig, 'get' | 'getLocal'>, family: Family, key: string): { removed: boolean; problem: string | null } {
   const file = cacheFilePath(config);
-  if (file == null) return false;
+  if (file == null) return { removed: false, problem: null };
   const read = readCacheFile(config, file);
-  if (read == null || 'problem' in read) return false;
-  if (!Object.prototype.hasOwnProperty.call(read.content[family], key)) return false;
+  if (read == null) return { removed: false, problem: null };
+  if ('problem' in read) return { removed: false, problem: read.problem };
+  if (!Object.prototype.hasOwnProperty.call(read.content[family], key)) return { removed: false, problem: null };
   const macK = macKey(config);
-  if (macK == null) return false;
+  if (macK == null) return { removed: false, problem: 'no auth.adminAccessKey to sign it with' };
   const { mac, writtenAt, ...body } = read.content;
   const values = { ...body[family] };
   delete values[key];
   writeFile(file, macK, { ...body, [family]: values });
-  return true;
+  return { removed: true, problem: null };
 }
 
 /** The cache file as a command line shows it (`bin/platform-config.js cache show`). */
@@ -448,6 +662,8 @@ export function describeCacheFile (config: Pick<LocalConfig, 'get' | 'getLocal'>
   path: string | null;
   present: boolean;
   problem: string | null;
+  /** The uid owning the file when it is another user's (the command runs as another user than the service, maybe). */
+  owner?: number;
   rev?: number;
   writtenAt?: number;
   release?: string;
@@ -457,7 +673,7 @@ export function describeCacheFile (config: Pick<LocalConfig, 'get' | 'getLocal'>
   if (file == null) return { path: null, present: false, problem: 'the cache is off (platform.configStore.cacheFile: false, or no data directory)' };
   const read = readCacheFile(config, file);
   if (read == null) return { path: file, present: false, problem: null };
-  if ('problem' in read) return { path: file, present: true, problem: read.problem };
+  if ('problem' in read) return read.owner != null ? { path: file, present: true, problem: read.problem, owner: read.owner } : { path: file, present: true, problem: read.problem };
   const entries: Array<{ family: Family; key: string; value?: unknown; known: boolean }> = [];
   for (const family of ['platform', 'core'] as const) {
     for (const key of Object.keys(read.content[family]).sort()) {
@@ -472,6 +688,7 @@ export function describeCacheFile (config: Pick<LocalConfig, 'get' | 'getLocal'>
 
 /** Tests only: forget the state of this process. */
 export function resetBootCacheStateForTests (): void {
-  state = emptyState(null);
-  current = [];
+  forgetProcessState(null);
+  writeWarned = false;
+  staleWarned = false;
 }

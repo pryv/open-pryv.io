@@ -1152,6 +1152,12 @@ export function appliedRows (): { rev: number; platform: Entry[]; core: Entry[] 
   return lastApplied;
 }
 
+/** Tests only: this process as before its first load (`state`), or back to a state saved with `loadedState()`. */
+export function setLoadedStateForTests (state: LoadState | null): void {
+  loaded = state;
+  if (state == null) lastApplied = null;
+}
+
 type LoadListener = (state: LoadState) => unknown;
 const loadListeners = new Set<LoadListener>();
 

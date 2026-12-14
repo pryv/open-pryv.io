@@ -4,7 +4,8 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
-import { keyDef, configStoreSettings, isPinnedLocal, BOOT_REQUIRED_KEYS } from './index.ts';
+import { STORE_CACHE_SCOPE } from '@pryv/boiler';
+import { keyDef, configStoreSettings, isPinnedLocal, configPath, BOOT_REQUIRED_KEYS } from './index.ts';
 
 /**
  * Boot requirements that name a value the platform store may hold
@@ -18,10 +19,19 @@ import { keyDef, configStoreSettings, isPinnedLocal, BOOT_REQUIRED_KEYS } from '
  * check's own message. Nothing is deferred on a core that ignores the store
  * (`platform.configStore.ignore`) or pins the key to its files, nor for a
  * value that is present but wrong (a placeholder, a malformed entry).
+ *
+ * A required value the boot cache gives (`store-cache` scope) passes the
+ * checks, but the load empties that scope: the row may have been removed
+ * while the core was down. Such a requirement is checked again after the
+ * load the same way (`cacheWatcher`), so the core does not serve without it.
  */
 
-type ConfigReader = { get: (key: string) => unknown; getLocal?: (key: string) => unknown };
-type Deferred = { key: string; message: string; recheck: (config: ConfigReader) => string | null };
+type ConfigReader = {
+  get: (key: string) => unknown;
+  getLocal?: (key: string) => unknown;
+  getScopeAndValue?: (key: string) => { scope: string } | null;
+};
+type Deferred = { key: string; message: string; recheck: (config: ConfigReader) => string | null; cached: boolean };
 
 const pending: Deferred[] = [];
 
@@ -36,8 +46,22 @@ export function deferrer (config: ConfigReader): ((key: string, message: string,
   if (settings.ignore) return null;
   return (key, message, recheck) => {
     if (!BOOT_REQUIRED_KEYS.includes(key) || keyDef(key) == null || isPinnedLocal(settings, key)) return false;
-    if (!pending.some((d) => d.key === key)) pending.push({ key, message, recheck });
+    if (!pending.some((d) => d.key === key)) pending.push({ key, message, recheck, cached: false });
     return true;
+  };
+}
+
+/**
+ * The function the boot checks call for a required value that is present:
+ * when it comes from the boot cache, the requirement is checked again after
+ * the load (`settleDeferred`). Null when nothing comes from the cache here.
+ */
+export function cacheWatcher (config: ConfigReader): ((key: string, message: string, recheck: (config: ConfigReader) => string | null) => void) | null {
+  if (typeof config.getScopeAndValue !== 'function' || configStoreSettings(config).ignore) return null;
+  return (key, message, recheck) => {
+    if (!BOOT_REQUIRED_KEYS.includes(key) || keyDef(key) == null) return;
+    if (config.getScopeAndValue?.(configPath(key))?.scope !== STORE_CACHE_SCOPE) return;
+    if (!pending.some((d) => d.key === key)) pending.push({ key, message, recheck, cached: true });
   };
 }
 
@@ -47,8 +71,8 @@ export function resetDeferred (): void {
 }
 
 /** The requirements deferred in this process, not yet settled. */
-export function deferredRequirements (): Array<{ key: string; message: string }> {
-  return pending.map(({ key, message }) => ({ key, message }));
+export function deferredRequirements (): Array<{ key: string; message: string; cached: boolean }> {
+  return pending.map(({ key, message, cached }) => ({ key, message, cached }));
 }
 
 /**
@@ -66,7 +90,8 @@ export function settleDeferred (config: ConfigReader, storeAnswered: boolean): s
       problem = d.message + ' (' + (err as Error).message + ')';
     }
     if (problem != null) {
-      out.push(problem + (storeAnswered ? ', and the platform store holds no value for it' : ', and the platform store did not answer at boot'));
+      const store = storeAnswered ? ', and the platform store holds no value for it' : ', and the platform store did not answer at boot';
+      out.push(problem + store + (d.cached ? ' (the boot cache gave it at the boot checks: its row was removed since)' : ''));
     }
   }
   pending.length = 0;

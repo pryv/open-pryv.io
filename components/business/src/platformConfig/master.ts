@@ -8,7 +8,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { loadScope, recordBootRevs, pollSeconds, onScopeLoaded, configStoreSettings, schema, coreSchema, configPath, casUpdate, parseRestartRevs, CORE_RESTART_REV_PREFIX } from './index.ts';
 import type { ScopedConfig, KvStore } from './index.ts';
 import { runPlatformConfigBoot, coreIdOf } from './boot.ts';
-import { writeBootCache, removeBootCache, bootCacheState, cacheFilePath } from './bootCache.ts';
+import { writeBootCache, removeBootCache, bootCacheState, cacheFilePath, rewriteBootCache, fileLagsBehind, sweepTemporaryFiles } from './bootCache.ts';
+import type { WriteResult } from './bootCache.ts';
 
 /**
  * The platform-wide configuration in the master process (`bin/master.js`),
@@ -38,6 +39,13 @@ import { writeBootCache, removeBootCache, bootCacheState, cacheFilePath } from '
  * `hostBootRev` from the cache and marks this core for a restart of the
  * service (`[platform-config-early]`).
  *
+ * A write of the cache that fails (read-only volume, disk full): the workers
+ * forked next read the file as it was. When it does not give them the
+ * loaded value of an early key, the revision recorded for them is the
+ * file's (or 0), so the restart flags stay up: logged at error level. Started
+ * while the store does not answer, the master writes the file again without
+ * what its boot checks dropped, before it forks (`rewriteBootCache`).
+ *
  * - `reload`: on a change made through this core (the `platform-config:invalidate`
  *   message a worker sends, which the master relays to the others).
  * - `onLoad`: the reload hooks of what the master owns, called after each load
@@ -49,7 +57,7 @@ import { writeBootCache, removeBootCache, bootCacheState, cacheFilePath } from '
  * - `stop`: the master shuts down.
  */
 
-type LoggerLike = { info: (msg: string) => void; warn: (msg: string) => void };
+type LoggerLike = { info: (msg: string) => void; warn: (msg: string) => void; error?: (msg: string) => void };
 
 export type MasterPlatformConfig = {
   reload: () => Promise<void>;
@@ -89,9 +97,27 @@ export async function startMasterPlatformConfig ({ config, db, logger }: { confi
     }
   }
 
+  // A temporary file a write killed before its rename left behind.
+  const swept = sweepTemporaryFiles(config);
+  if (swept > 0) logger.warn(`[platform-config-cache] removed ${swept} temporary file(s) a previous write left beside ${cacheFilePath(config)}`);
+
   const early = earlyKeys();
   const earlyBefore = new Map(early.map((key) => [key, config.get(configPath(key))]));
   const booted = await runPlatformConfigBoot({ config, logger, db, poll: true });
+
+  /**
+   * After a write of the cache for workers about to start: the revision they
+   * will run. A failed write leaves them the file as it was: when it does not
+   * give them the loaded value of an early key, the file's revision (or 0).
+   */
+  function workersRev (written: WriteResult, loadedRev: number): number {
+    if (written !== 'failed') return loadedRev;
+    const lag = fileLagsBehind(config, early);
+    if (lag.keys.length === 0) return loadedRev;
+    (logger.error ?? logger.warn).call(logger, `[platform-config-cache] the boot cache could not be written: the workers start on the previous file, without ${lag.keys.join(', ')} ` +
+      'as loaded; they stay listed for a restart until it is written (check the folder of platform.configStore.cacheFile is writable)');
+    return Math.min(lag.rev, loadedRev);
+  }
 
   async function record (revs: { bootRev?: number; hostBootRev?: number }): Promise<boolean> {
     try {
@@ -124,17 +150,20 @@ export async function startMasterPlatformConfig ({ config, db, logger }: { confi
 
   if (booted != null) {
     // Before the first worker is forked: the workers read what the master just loaded.
-    writeBootCache(config);
+    const bootRev = workersRev(writeBootCache(config), booted.rev);
     const changed = earlyChanged();
     // Nothing is written while the store never held a change (an upgrade writes nothing).
     if (booted.rev !== 0) {
       if (changed.length > 0) {
         await askHostRestart(booted.rev, changed);
-        await record({ bootRev: booted.rev, hostBootRev: cacheBootRev() });
+        await record({ bootRev, hostBootRev: cacheBootRev() });
       } else {
-        await record({ bootRev: booted.rev, hostBootRev: booted.rev });
+        await record({ bootRev, hostBootRev: booted.rev });
       }
     }
+  } else {
+    // Started without the store: the processes forked next (HFS and previews run no boot checks) read what the master kept.
+    rewriteBootCache(config);
   }
   // Every later load of the master keeps the cache current (a failure is a warning).
   const stopCacheWrites = onScopeLoaded(() => { writeBootCache(config); });
@@ -168,6 +197,7 @@ export async function startMasterPlatformConfig ({ config, db, logger }: { confi
   }
 
   let revBeforeRestart: number | null = null;
+  let restartWrite: WriteResult = 'unchanged';
   return {
     async reload () {
       try {
@@ -182,7 +212,7 @@ export async function startMasterPlatformConfig ({ config, db, logger }: { confi
     async beforeWorkersRestart () {
       revBeforeRestart = (await loadScope(config, db, coreId)).rev;
       // The new workers read the cache at their start: of the revision just loaded.
-      writeBootCache(config);
+      restartWrite = writeBootCache(config);
     },
     async afterWorkersRestart () {
       if (revBeforeRestart == null || revBeforeRestart === 0) return;
@@ -192,7 +222,7 @@ export async function startMasterPlatformConfig ({ config, db, logger }: { confi
         logger.warn(`[platform-config] the platform store did not answer at the end of the restart of the workers: the revision they run is not recorded (${(err as Error).message})`);
         return;
       }
-      if (await record({ bootRev: revBeforeRestart })) workersRecorded = true;
+      if (await record({ bootRev: workersRev(restartWrite, revBeforeRestart) })) workersRecorded = true;
     },
     stop () {
       stopBootRecord();

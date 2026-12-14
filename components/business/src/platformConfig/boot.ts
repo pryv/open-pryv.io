@@ -6,7 +6,7 @@
  */
 import { loadScope, loadedState, startPolling, configStoreSettings, coreIdRowsProblem } from './index.ts';
 import type { ScopedConfig, KvStore } from './index.ts';
-import { bootCacheState, cacheInScope } from './bootCache.ts';
+import { bootCacheState, cacheInScope, applyWaitingEntries } from './bootCache.ts';
 import { setDataStoreProbe } from './schema.ts';
 
 /**
@@ -60,6 +60,8 @@ export async function runPlatformConfigBoot (opts: { config: ScopedConfig; logge
     loaded = await loadScope(config, db, coreId);
     if (loaded.keys.length > 0) logger.info(`[platform-config] revision ${loaded.rev}: ${loaded.keys.join(', ')} from the platform store`);
   } catch (err) {
+    // The cached entries that could not be judged before the storages started (the account quotas): judged now.
+    applyWaitingEntries(config);
     const cache = bootCacheState();
     if (cache.usedAtBoot && cacheInScope()) {
       const age = cache.writtenAt != null ? Math.max(0, Math.round((Date.now() - cache.writtenAt) / 60000)) : null;

@@ -6,6 +6,7 @@
  */
 
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 
 /**
@@ -188,24 +189,36 @@ describe('[PCB] the boot cache of the platform configuration', function () {
   it('[PCB4] a file that fails a check is ignored: edited, another core, another version, writable by others, not a regular file, not JSON', async () => {
     await writeCache({ platform: { 'svc.name': 'Stored' } });
     const original = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    // Each damage, and the refusal it must meet (one branch cannot mask another).
     const tries = {
-      edited: () => fs.writeFileSync(cacheFile, JSON.stringify({ ...original, platform: { 'svc.name': 'Forged' } }), { mode: 0o600 }),
-      version: () => fs.writeFileSync(cacheFile, JSON.stringify(signed({ ...original, v: 2 })), { mode: 0o600 }),
-      otherKey: () => fs.writeFileSync(cacheFile, JSON.stringify(signed(original, 'another-platform-admin-key-of-32-chars-at-least')), { mode: 0o600 }),
-      groupWritable: () => { fs.writeFileSync(cacheFile, JSON.stringify(original), { mode: 0o600 }); fs.chmodSync(cacheFile, 0o620); },
-      symlink: () => { const real = cacheFile + '.real'; fs.writeFileSync(real, JSON.stringify(original), { mode: 0o600 }); fs.rmSync(cacheFile, { force: true }); fs.symlinkSync(real, cacheFile); },
-      truncated: () => fs.writeFileSync(cacheFile, JSON.stringify(original).slice(0, 40), { mode: 0o600 })
+      edited: [() => fs.writeFileSync(cacheFile, JSON.stringify({ ...original, platform: { 'svc.name': 'Forged' } }), { mode: 0o600 }), /mac does not match/],
+      version: [() => fs.writeFileSync(cacheFile, JSON.stringify(signed({ ...original, v: 2 })), { mode: 0o600 }), /^version 2, this release reads version 1$/],
+      otherKey: [() => fs.writeFileSync(cacheFile, JSON.stringify(signed(original, 'another-platform-admin-key-of-32-chars-at-least')), { mode: 0o600 }), /mac does not match.*admin key changed/],
+      groupWritable: [() => { fs.writeFileSync(cacheFile, JSON.stringify(original), { mode: 0o600 }); fs.chmodSync(cacheFile, 0o620); }, /^writable by other users/],
+      symlink: [() => { const real = cacheFile + '.real'; fs.writeFileSync(real, JSON.stringify(original), { mode: 0o600 }); fs.rmSync(cacheFile, { force: true }); fs.symlinkSync(real, cacheFile); }, /^not a regular file \(a symbolic link\)$/],
+      directory: [() => fs.mkdirSync(cacheFile), /^not a regular file$/],
+      truncated: [() => fs.writeFileSync(cacheFile, JSON.stringify(original).slice(0, 40), { mode: 0o600 }), /^not valid JSON/],
+      notAnObject: [() => fs.writeFileSync(cacheFile, '[1]', { mode: 0o600 }), /^not a cache file$/],
+      negativeRev: [() => fs.writeFileSync(cacheFile, JSON.stringify(signed({ ...original, rev: -1 })), { mode: 0o600 }), /^not a cache file of the expected shape$/],
+      noPlatform: [() => { const { platform, ...rest } = original; fs.writeFileSync(cacheFile, JSON.stringify(signed(rest)), { mode: 0o600 }); }, /^not a cache file of the expected shape$/],
+      shortMac: [() => fs.writeFileSync(cacheFile, JSON.stringify({ ...original, mac: original.mac.slice(0, 32) }), { mode: 0o600 }), /mac does not match/],
+      tooLarge: [() => fs.writeFileSync(cacheFile, JSON.stringify({ ...original, pad: 'x'.repeat(4 * 1024 * 1024) }), { mode: 0o600 }), /^too large$/]
     };
-    for (const [name, damage] of Object.entries(tries)) {
-      fs.rmSync(cacheFile, { force: true });
+    for (const [name, [damage, expected]] of Object.entries(tries)) {
+      fs.rmSync(cacheFile, { force: true, recursive: true });
       damage();
       const config = boilerConfig();
       const state = bootCache.loadBootCache(config);
       assert.equal(state.usedAtBoot, false, name);
       assert.equal(state.present, true, name);
-      assert.ok(typeof state.problem === 'string' && state.problem.length > 0, name);
+      assert.match(state.problem ?? '', expected, name);
       assert.equal(config.get('svc:name'), 'Files', name + ': the files');
     }
+    fs.rmSync(cacheFile, { force: true, recursive: true });
+    // No admin key to check it with.
+    fs.writeFileSync(cacheFile, JSON.stringify(original), { mode: 0o600 });
+    const keyless = boilerConfig({ auth: { adminAccessKey: '' } });
+    assert.equal(bootCache.loadBootCache(keyless).problem, 'no auth.adminAccessKey to check it with');
     // Copied from another core.
     fs.rmSync(cacheFile, { force: true });
     fs.writeFileSync(cacheFile, JSON.stringify(original), { mode: 0o600 });
@@ -360,6 +373,323 @@ describe('[PCB] the boot cache of the platform configuration', function () {
     order.length = 0;
     new Config().initSync({ baseConfigDir: dir, skipOverrideConfig: true, lateSync: [() => order.push('step')] }, recording);
     assert.deepEqual(order, ['logger'], 'not under skipOverrideConfig (tests)');
+  });
+
+  it('[PCB12] read side: a sensitive key, a key of another release, a mac keyed without this core\'s id, a file of another user', async () => {
+    await writeCache({ platform: { 'svc.name': 'Stored' } });
+    const original = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    // A signed file holding a sensitive key (only a hand-made or a later release's file can): the key is refused, the others apply.
+    fs.writeFileSync(cacheFile, JSON.stringify(signed({ ...original, platform: { 'svc.name': 'Stored', 'svc.secret': 'from-the-file', 'svc.gone': 1 } })), { mode: 0o600 });
+    let config = boilerConfig();
+    let state = bootCache.loadBootCache(config);
+    assert.equal(state.usedAtBoot, true);
+    assert.deepEqual(state.dropped.sort(), ['platform:svc.gone', 'platform:svc.secret']);
+    assert.equal(config.get('svc:secret'), undefined, 'never read from the cache');
+    assert.equal(config.get('svc:name'), 'Stored');
+    const judged = bootCache.judgeCache(config, { platform: { 'svc.secret': 'x', 'svc.gone': 1 }, core: {} });
+    assert.deepEqual(judged.refused.map((r) => r.why).sort(), ['a sensitive key is never cached', 'not a key of this release']);
+    // The core id is bound in the key of the mac, not only in the signed `coreId` field.
+    const unbound = Buffer.from(crypto.hkdfSync('sha256', ADMIN_KEY, Buffer.alloc(0), 'pryv-platform-config-cache:', 32));
+    const { mac, ...rest } = original;
+    fs.writeFileSync(cacheFile, JSON.stringify({ ...rest, mac: crypto.createHmac('sha256', unbound).update(bootCache.canonical(rest)).digest('hex') }), { mode: 0o600 });
+    assert.match(bootCache.loadBootCache(boilerConfig()).problem ?? '', /mac does not match/);
+    // A file of another user (the uid of this process stubbed): not read, and the command line is told whose it is.
+    fs.writeFileSync(cacheFile, JSON.stringify(original), { mode: 0o600 });
+    const realGetuid = process.getuid;
+    process.getuid = () => realGetuid.call(process) + 1;
+    try {
+      config = boilerConfig();
+      state = bootCache.loadBootCache(config);
+      assert.match(state.problem ?? '', /^not owned by the user this process runs as \(the file's owner is uid \d+, this process runs as uid \d+\)$/);
+      const shown = bootCache.describeCacheFile(config);
+      assert.equal(shown.owner, realGetuid.call(process));
+      assert.deepEqual(bootCache.removeCachedKey(config, 'platform', 'svc.name'), { removed: false, problem: state.problem }, 'the command line says why');
+    } finally {
+      process.getuid = realGetuid;
+    }
+    assert.equal(JSON.parse(fs.readFileSync(cacheFile, 'utf8')).platform['svc.name'], 'Stored', 'left as it was');
+  });
+
+  it('[PCB13] a temporary file a killed write left behind blocks no write, and the master removes it at its start', async () => {
+    await writeCache({ platform: { 'svc.name': 'Stored' } });
+    const leftover = cacheFile + '.' + process.pid + '.0.tmp';
+    fs.writeFileSync(leftover, 'half written');
+    const config = boilerConfig();
+    const db = await storeWith({ platform: { 'svc.name': 'Next' }, rev: 4 });
+    await pc.loadScope(config, db, 'pcb-a');
+    assert.equal(bootCache.writeBootCache(config), 'written', 'a random temporary name');
+    assert.equal(JSON.parse(fs.readFileSync(cacheFile, 'utf8')).rev, 4);
+    assert.ok(fs.existsSync(leftover));
+    fs.writeFileSync(cacheFile + '.123.ab12.tmp', '');
+    fs.writeFileSync(path.join(path.dirname(cacheFile), 'other.tmp'), '');
+    const master = await startMasterPlatformConfig({ config, db, logger: quietLogger });
+    try {
+      assert.deepEqual(fs.readdirSync(path.dirname(cacheFile)).sort(), ['other.tmp', 'platform-config-cache.json'], 'only the cache\'s own temporary files');
+    } finally {
+      master.stop();
+    }
+  });
+
+  it('[PCB14] a store restored or reset to no row nor revision: the file is removed (its values have no row behind them)', async () => {
+    await writeCache({ platform: { 'svc.early': 'cached' } });
+    const config = boilerConfig();
+    await pc.loadScope(config, await storeWith({ rev: 0 }), 'pcb-a');
+    assert.equal(bootCache.writeBootCache(config), 'removed');
+    assert.equal(fs.existsSync(cacheFile), false);
+    assert.equal(bootCache.writeBootCache(config), 'nothing-to-cache');
+  });
+
+  it('[PCB15] an entry whose check needs the storages waits (not dropped, the revision kept) and is judged once they started while the store does not answer', async function () {
+    this.timeout(10000);
+    const { DATA_STORE_NOT_STARTED } = require('business/src/platformConfig/schema.ts');
+    let started = false;
+    const quota = { schema: { type: 'integer', minimum: 0, maximum: 100 }, appliesAt: 'live', sensitive: false, capability: 'config', localCheck: () => started ? null : DATA_STORE_NOT_STARTED };
+    pc.setSchemaForTests({ ...PLATFORM, 'svc.quota': quota });
+    try {
+      await writeCache({ platform: { 'svc.name': 'Stored', 'svc.quota': 7 } });
+      // A process that has not loaded the store yet.
+      pc.setLoadedStateForTests(null);
+      const config = boilerConfig();
+      const state = bootCache.loadBootCache(config);
+      assert.deepEqual(state.dropped, []);
+      assert.deepEqual(state.waiting, ['platform:svc.quota']);
+      assert.equal(config.get('svc:quota'), undefined, 'not yet');
+      const db = await storeWith({ platform: { 'svc.name': 'Stored', 'svc.quota': 7 } });
+      db.setDown(true);
+      started = true;
+      const master = await startMasterPlatformConfig({ config, db, logger: quietLogger });
+      try {
+        assert.equal(config.get('svc:quota'), 7, 'judged once the storages started');
+        assert.deepEqual(bootCache.bootCacheState().waiting, []);
+        assert.deepEqual(bootCache.bootCacheState().dropped, []);
+        db.setDown(false);
+        for (let i = 0; i < 40 && JSON.parse(db.rows.get(pc.CORE_REV_PREFIX + 'pcb-a') ?? '{}').hostBootRev == null; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+        assert.equal(JSON.parse(db.rows.get(pc.CORE_REV_PREFIX + 'pcb-a')).hostBootRev, 3, 'the cache\'s revision, not 0');
+      } finally {
+        master.stop();
+      }
+    } finally {
+      pc.setSchemaForTests(PLATFORM);
+    }
+  });
+
+  it('[PCB16] started while the store does not answer, the master writes the file again without what its boot checks dropped, before it forks', async () => {
+    await writeCache({ platform: { 'svc.name': 'Stored', 'svc.home': 'h' }, core: { 'node.size': 5 } });
+    const before = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    const config = boilerConfig();
+    bootCache.loadBootCache(config);
+    bootCache.dropCachedKeys(config, (key) => key === 'svc.home', 'test');
+    const db = await storeWith({ platform: { 'svc.name': 'Stored', 'svc.home': 'h' } });
+    db.setDown(true);
+    const master = await startMasterPlatformConfig({ config, db, logger: quietLogger });
+    try {
+      const after = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+      assert.equal(after.rev, before.rev, 'same revision');
+      assert.deepEqual(after.platform, { 'svc.name': 'Stored' });
+      assert.deepEqual(after.core, { 'node.size': 5 });
+      // A worker started now reads what the master kept.
+      const worker = boilerConfig();
+      assert.equal(bootCache.loadBootCache(worker).usedAtBoot, true, 'still signed');
+      assert.equal(worker.get('svc:home'), 'files-home');
+    } finally {
+      master.stop();
+    }
+  });
+
+  it('[PCB17] a write of the cache that fails before the workers start: the revision recorded for them is the file\'s, the restart stays listed', async function () {
+    if (typeof process.getuid === 'function' && process.getuid() === 0) this.skip();
+    await writeCache({ platform: { 'svc.early': 'old' } });
+    const config = boilerConfig();
+    bootCache.loadBootCache(config);
+    const db = await storeWith({ platform: { 'svc.early': 'new' }, rev: 7 });
+    // The change of the key read at boot, as a write records it.
+    await db.setPlatformKv(pc.RESTART_REV_KEY, JSON.stringify({ rev: 7, hostRev: 0 }));
+    const errors = [];
+    fs.chmodSync(path.dirname(cacheFile), 0o500);
+    let master;
+    try {
+      master = await startMasterPlatformConfig({ config, db, logger: { ...quietLogger, error: (m) => errors.push(m) } });
+      const recorded = JSON.parse(db.rows.get(pc.CORE_REV_PREFIX + 'pcb-a'));
+      assert.equal(recorded.bootRev, 3, 'the workers start on the file as it is');
+      assert.equal(recorded.hostBootRev, 3);
+      assert.deepEqual(await pc.restartPending(db, ['pcb-a']), { workers: ['pcb-a'], host: ['pcb-a'] });
+      assert.equal(errors.length, 1);
+      assert.match(errors[0], /could not be written.*svc\.early/);
+    } finally {
+      fs.chmodSync(path.dirname(cacheFile), 0o700);
+      master?.stop();
+    }
+  });
+
+  it('[PCB18] platform.configStore.cacheFile: false or an absolute path; anything else is a boot problem and no cache', () => {
+    const { cacheFileSettingProblem } = require('business/src/platformConfig/cachePath.ts');
+    const { describeConfigStore } = require('business/src/platformConfig/localSwitch.ts');
+    const reader = (cacheFile) => ({ get: (p) => p === 'platform:configStore:cacheFile' ? cacheFile : p === 'storages:engines:sqlite:path' ? '/data/pryv/users' : undefined });
+    for (const ok of [undefined, null, false, 'false', '/abs/cache.json']) assert.equal(cacheFileSettingProblem(ok), null, String(ok));
+    for (const bad of ['relative/cache.json', './cache.json', '', ' ', 12, { path: '/x' }, true]) {
+      assert.match(cacheFileSettingProblem(bad) ?? '', /must be false or an absolute path/, JSON.stringify(bad));
+      assert.equal(bootCache.cacheFilePath(reader(bad)), null, JSON.stringify(bad) + ': no cache');
+      assert.ok(describeConfigStore(reader(bad)).problems.some((p) => p.message.startsWith('platform.configStore.cacheFile must be false or an absolute path')), JSON.stringify(bad));
+    }
+    assert.equal(bootCache.cacheFilePath(reader('/abs/cache.json')), '/abs/cache.json');
+    assert.equal(bootCache.cacheFilePath(reader(undefined)), '/data/pryv/platform-config-cache.json');
+  });
+
+  it('[PCB19] the boiler lateSync step of the entry points, in a process of its own: the cached level reaches the configuration before the logger', function () {
+    this.timeout(60000);
+    const child = require('node:child_process');
+    const childDir = path.join(dir, 'child');
+    fs.mkdirSync(childDir);
+    const file = path.join(childDir, 'platform-config-cache.json');
+    fs.writeFileSync(path.join(childDir, 'default-config.yml'), JSON.stringify({ logs: { console: { active: false, level: 'error' }, file: { active: false } } }));
+    fs.writeFileSync(path.join(childDir, 'override-config.yml'), JSON.stringify({ auth: { adminAccessKey: ADMIN_KEY }, core: { id: 'pcb-child' }, platform: { configStore: { cacheFile: file } } }));
+    const content = signed({ v: 1, coreId: 'pcb-child', release: 'test', rev: 9, writtenAt: Date.now(), platform: {}, core: { 'logs.console.level': 'debug' } });
+    fs.writeFileSync(file, JSON.stringify(content), { mode: 0o600 });
+    const fixture = fileURLToPath(new URL('../fixtures/boot-cache-late-step.js', import.meta.url));
+    const env = { ...process.env };
+    delete env.NODE_ENV;
+    const res = child.spawnSync('node', [fixture, childDir], { encoding: 'utf8', env, timeout: 50000 });
+    const line = (res.stdout ?? '').split('\n').find((l) => l.startsWith('RESULT '));
+    assert.ok(line != null, 'exit ' + res.status + ': ' + res.stdout + res.stderr);
+    const out = JSON.parse(line.slice('RESULT '.length));
+    assert.equal(out.level, 'debug', 'the cached per-core row');
+    assert.equal(out.scope, STORE_CACHE_SCOPE);
+    assert.equal(out.state.usedAtBoot, true);
+    assert.equal(out.state.rev, 9);
+    assert.deepEqual(out.state.keys, { platform: [], core: ['logs.console.level'] });
+    assert.ok(!/late configuration step failed/.test(res.stdout + res.stderr), res.stderr);
+  });
+});
+
+describe('[CVBC] the boot cache on the container\'s own filesystem (published image)', function () {
+  const { bootCachePersistenceWarnings } = require('../../../../config/plugins/config-validation.js');
+  const reader = (cacheFile) => ({ get: (p) => p === 'platform:configStore:cacheFile' ? cacheFile : p === 'storages:engines:sqlite:path' ? '/app/data/users' : undefined });
+  const MOUNTS = [
+    '22 1 0:21 / / rw,relatime - overlay overlay rw',
+    '30 22 8:1 /var/lib/docker/volumes/data/_data /app/data rw,relatime - ext4 /dev/sda1 rw',
+    '31 22 0:40 / /tmp rw - tmpfs tmpfs rw'
+  ].join('\n') + '\n';
+  const image = { env: { PRYV_IMAGE_TAG: '2.0.0' }, readMountinfo: () => MOUNTS };
+
+  it('[CVBC1] a warning when its folder is the container\'s own or a tmpfs, none on a volume, outside the image, with the cache off or the ephemeral data accepted', () => {
+    assert.deepEqual(bootCachePersistenceWarnings(reader(undefined), image), [], 'beside /app/data/users: on the volume');
+    for (const file of ['/app/platform-config-cache.json', '/tmp/platform-config-cache.json']) {
+      const warnings = bootCachePersistenceWarnings(reader(file), image);
+      assert.equal(warnings.length, 1, file);
+      assert.match(warnings[0], /is on the container's ephemeral filesystem .*platform\.configStore\.cacheFile/);
+    }
+    assert.deepEqual(bootCachePersistenceWarnings(reader('/app/platform-config-cache.json'), { ...image, env: {} }), [], 'a raw install');
+    assert.deepEqual(bootCachePersistenceWarnings(reader(false), image), [], 'no cache');
+    assert.deepEqual(bootCachePersistenceWarnings(reader('/app/x.json'), { ...image, env: { PRYV_IMAGE_TAG: '2.0.0', PRYV_EPHEMERAL_DATA_OK: 'true' } }), []);
+  });
+});
+
+describe('[PCBW] the boot checks with the boot cache (config-validation.js validateWithStore, real schema)', function () {
+  const validation = require('../../../../config/plugins/config-validation.js');
+  let dir;
+  let cacheFile;
+  let filesTree;
+  let loadedBefore;
+
+  before(async () => {
+    // The configuration of this test process (which boots), as the files of a core.
+    filesTree = structuredClone((await require('@pryv/boiler').getConfig()).get());
+    pc.setSchemaForTests(null);
+    pc.setCoreSchemaForTests(null);
+    loadedBefore = pc.loadedState();
+  });
+  after(() => pc.setLoadedStateForTests(loadedBefore));
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pcbw-'));
+    cacheFile = path.join(dir, 'platform-config-cache.json');
+    bootCache.resetBootCacheStateForTests();
+    deferred.resetDeferred();
+    // Each case is a process at its boot checks: no load yet.
+    pc.setLoadedStateForTests(null);
+  });
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    bootCache.resetBootCacheStateForTests();
+    deferred.resetDeferred();
+  });
+
+  /** A core whose files are this process's configuration changed by `edit`, and whose boot cache holds `platform`. */
+  function coreWith (platform, edit = () => {}) {
+    const tree = structuredClone(filesTree);
+    tree.auth = { ...tree.auth, adminAccessKey: ADMIN_KEY };
+    tree.core = { ...tree.core, id: 'pcbw-a' };
+    tree.platform = { ...tree.platform, configStore: { ignore: false, localOnly: [], cacheFile } };
+    edit(tree);
+    fs.writeFileSync(path.join(dir, 'default-config.yml'), JSON.stringify(tree));
+    const content = signed({ v: 1, coreId: 'pcbw-a', release: 'test', rev: 5, writtenAt: Date.now(), platform, core: {} });
+    fs.writeFileSync(cacheFile, JSON.stringify(content), { mode: 0o600 });
+    const config = new Config().initSync({ baseConfigDir: dir }, logging);
+    const state = bootCache.loadBootCache(config);
+    assert.equal(state.usedAtBoot, true, state.problem ?? '');
+    return config;
+  }
+
+  it('[PCBW1] the files of the test core pass the boot checks (the baseline of the cases below)', async () => {
+    const config = coreWith({});
+    assert.deepEqual((await validation.validateWithStore(config)).map((p) => p.message), []);
+  });
+
+  it('[PCBW2] a cached value under a refused path is left out, the other cached values stay, the boot passes; a required key it leaves empty waits for the store', async () => {
+    const files = filesTree.service.home;
+    const config = coreWith({ 'service.name': 'REPLACE-cached-name', 'service.home': 'https://cached.example.com' }, (t) => { delete t.service.name; });
+    assert.deepEqual(await validation.validateWithStore(config), []);
+    assert.deepEqual(bootCache.bootCacheState().dropped, ['platform:service.name']);
+    assert.equal(config.get('service:name'), undefined, 'the files have none');
+    assert.equal(config.get('service:home'), 'https://cached.example.com', 'kept');
+    assert.notEqual(files, 'https://cached.example.com');
+    const waiting = deferred.deferredRequirements();
+    assert.deepEqual(waiting.filter((d) => !d.cached).map((d) => d.key), ['service.name'], 'deferred to the store');
+    assert.deepEqual(waiting.filter((d) => d.cached).map((d) => d.key), ['service.home'], 'the cached value checked again after the load');
+  });
+
+  it('[PCBW3] a refusal at another path than the cached keys: the whole cache is left out, then the boot passes', async () => {
+    const config = coreWith({ 'services.email.enabled': true, 'service.home': 'https://cached.example.com' }, (t) => {
+      t.services.email = { ...t.services.email, enabled: false, smtp: { ...(t.services.email?.smtp ?? {}), host: 'REPLACE-smtp-host' } };
+    });
+    assert.deepEqual(await validation.validateWithStore(config), []);
+    assert.deepEqual(bootCache.bootCacheState().dropped.sort(), ['platform:service.home', 'platform:services.email.enabled']);
+    assert.equal(config.get('services:email:enabled'), false);
+    assert.equal(bootCache.cacheInScope(), false);
+  });
+
+  it('[PCBW4] a problem of the files alone: still reported, with the cache left out', async () => {
+    const config = coreWith({ 'service.home': 'https://cached.example.com' }, (t) => { t.service.terms = 'REPLACE-terms'; });
+    const problems = await validation.validateWithStore(config);
+    assert.ok(problems.some((p) => (p.path ?? []).join('.') === 'service.terms'), JSON.stringify(problems));
+    assert.equal(bootCache.cacheInScope(), false);
+    assert.equal(config.get('service:home'), filesTree.service.home);
+  });
+
+  it('[PCBW5] a required value only the cache gave, its row removed while the core was down: the settle step after the load stops the boot', async () => {
+    const config = coreWith({ 'service.name': 'Cached name' }, (t) => { delete t.service.name; });
+    assert.deepEqual(await validation.validateWithStore(config), []);
+    assert.equal(config.get('service:name'), 'Cached name');
+    assert.deepEqual(deferred.deferredRequirements().map((d) => [d.key, d.cached]), [['service.name', true]]);
+    // The store answers without the row.
+    await pc.loadScope(config, memoryKv(), 'pcbw-a');
+    assert.equal(config.get('service:name'), undefined);
+    const unmet = deferred.settleDeferred(config, true);
+    assert.equal(unmet.length, 1);
+    assert.match(unmet[0], /service\.name.*the platform store holds no value for it \(the boot cache gave it/);
+    // With the row: met.
+    pc.setLoadedStateForTests(null);
+    const again = coreWith({ 'service.name': 'Cached name' }, (t) => { delete t.service.name; });
+    assert.deepEqual(await validation.validateWithStore(again), []);
+    const db = memoryKv();
+    await db.setPlatformKv(pc.ROW_PREFIX + 'service.name', row('Stored name'));
+    await db.setPlatformKv(pc.REV_KEY, '6');
+    await pc.loadScope(again, db, 'pcbw-a');
+    assert.deepEqual(deferred.settleDeferred(again, true), []);
+    // The store did not answer: the cached value stands.
+    pc.setLoadedStateForTests(null);
+    const down = coreWith({ 'service.name': 'Cached name' }, (t) => { delete t.service.name; });
+    assert.deepEqual(await validation.validateWithStore(down), []);
+    assert.deepEqual(deferred.settleDeferred(down, false), []);
   });
 });
 
