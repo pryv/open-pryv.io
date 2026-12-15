@@ -24,7 +24,7 @@ import type { CoreInfo } from '../../../../storages/interfaces/platformStorage/P
 import { holdsPlatformPermission, STEP_UP_MESSAGE } from './helpers/ownerGate.ts';
 import {
   ifRevParam, validateOnlyParam, forceParam, bootRequiredRefusal, extraParams, revMoved, writeOptionsFor, updatedByOf as sharedUpdatedByOf,
-  stepUpMissing as sharedStepUpMissing, auditValue as sharedAuditValue, recordAct as sharedRecordAct
+  stepUpMissing as sharedStepUpMissing, auditValue as sharedAuditValue, recordAct as sharedRecordAct, valueRefusal
 } from './helpers/platformConfigShared.ts';
 import { reloadAfterWrite, coreIdOf } from 'business/src/platformConfig/boot.ts';
 import { isPermission } from 'business/src/admin/permissions.ts';
@@ -117,7 +117,8 @@ import { platform } from 'platform';
  * the trusted applications, the reset and verification pages): the removal
  * of its row answers 409 `core-config-boot-required` (`data.key`) unless
  * `force: true` (DELETE `?force=true`): the cores whose files lack the line
- * lose the value at once.
+ * lose the value at once. A removal asked with `force: true` (any key) has
+ * `force: true` in its audit record, beside `key`, `before`, `after`.
  *
  * The hostings hierarchy (`hostings`, one row replacing the files' value
  * whole): a write, the dry run, the removal of the row or a seed after which
@@ -426,8 +427,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   const updatedByOf = (subject: AdminSubject | undefined): UpdatedBy => sharedUpdatedByOf(config, subject);
   const stepUpMissing = (def: KeyDef, subject: AdminSubject | undefined): boolean => sharedStepUpMissing(config, def, subject);
   const auditValue = (key: string, def: KeyDef, entry: Entry | null): unknown => sharedAuditValue(config, key, def, entry);
-  const recordAct = (context: Context, key: string, def: KeyDef, before: Entry | null, after: Entry | null): void =>
-    sharedRecordAct(config, context, key, def, before, after);
+  const recordAct = (context: Context, key: string, def: KeyDef, before: Entry | null, after: Entry | null, extra?: Record<string, unknown>): void =>
+    sharedRecordAct(config, context, key, def, before, after, extra);
 
   /** After a write: reload this process; a failure is logged, never answered (the periodic check retries). */
   async function reloadQuietly (): Promise<void> {
@@ -537,7 +538,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     const pinned = pinnedRefusal(key);
     if (pinned != null) return pinned;
     const schemaErrors = valueErrors(key, params.value);
-    if (schemaErrors != null) return errors.invalidParametersFormat(`The value of "${key}" does not match its schema.`, { key, errors: schemaErrors });
+    if (schemaErrors != null) return valueRefusal(key, schemaErrors);
     const problems = await crossCheckProblems(config, key, params.value);
     if (problems.length > 0) {
       return new APIError('platform-config-cross-check',
@@ -577,7 +578,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     try {
       written = await setEntry(db(), key, params.value, updatedByOf(context.adminSubject), writeOptions(rev.ifRev));
     } catch (err) {
-      if (err instanceof InvalidValueError) return errors.invalidParametersFormat(`The value of "${key}" does not match its schema.`, { key, errors: err.errors });
+      if (err instanceof InvalidValueError) return valueRefusal(key, err.errors);
       if (err instanceof UnknownKeyError) return unknownKey(key);
       if (err instanceof RevisionMovedError) return revMoved(err);
       if (err instanceof LengthenOnlyError) return lengthenOnly(key, err.current, lengthenOnlyRefusal(key, err.current, params.value) ?? err.message);
@@ -636,7 +637,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         throw err;
       }
       if (removed.before != null) {
-        recordAct(context, key, def ?? UNKNOWN_KEY_DEF, removed.before, null);
+        // A removal asked with `force=true` says so in its record (only then).
+        recordAct(context, key, def ?? UNKNOWN_KEY_DEF, removed.before, null, force ? { force: true } : undefined);
         await reloadQuietly();
       }
       result.key = key;

@@ -67,6 +67,18 @@ export function bootRequiredRefusal (key: string, bootRequired: readonly string[
     { httpStatus: 409, data: { key } });
 }
 
+/**
+ * The 400 of a value its key refuses (`valueErrors`): the schema's errors, or
+ * the reason of the key's own value check in the message itself.
+ */
+export function valueRefusal (key: string, valueErrors: unknown[]) {
+  const refused = valueErrors.length === 1 ? valueErrors[0] as { code?: unknown; message?: unknown } : null;
+  const message = refused?.code === 'VALUE_REFUSED' && typeof refused.message === 'string'
+    ? `The value of "${key}" is refused: ${refused.message.replace(/\.$/, '')}.`
+    : `The value of "${key}" does not match its schema.`;
+  return errors.invalidParametersFormat(message, { key, errors: valueErrors });
+}
+
 /** The refusal of parameters other than `allowed`, or null. */
 export function extraParams (params: Record<string, unknown>, allowed: string[]) {
   const extra = Object.keys(params).filter((k) => !allowed.includes(k));

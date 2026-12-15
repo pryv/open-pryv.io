@@ -108,6 +108,27 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
       assert.equal(b.rqlite.httpPort, 9001);
     });
 
+    it('[DLJN8] carries rqlite.joinAddresses (v6, optional) through encryption and validation; omitted when null or empty; malformed refused', () => {
+      const BundleEncryption = require('../../src/bootstrap/BundleEncryption.ts');
+      const input = validInput({ cluster: { ...validInput().cluster, domain: '' } });
+      input.rqlite = { raftPort: 4002, httpPort: 4001, joinAddresses: ['10.0.0.5:4002', '[fd00::1]:4102'] };
+      const b = Bundle.assemble(input);
+      assert.equal(b.version, 6);
+      const back = Bundle.validate(BundleEncryption.decrypt(BundleEncryption.encrypt(b, 'pass-0123456789'), 'pass-0123456789'));
+      assert.deepEqual(back.rqlite.joinAddresses, ['10.0.0.5:4002', '[fd00::1]:4102']);
+      for (const joinAddresses of [null, undefined, []]) {
+        input.rqlite = { raftPort: 4002, httpPort: 4001, joinAddresses };
+        assert.equal('joinAddresses' in Bundle.assemble(input).rqlite, false, JSON.stringify(joinAddresses));
+      }
+      for (const joinAddresses of [['http://10.0.0.5:4002'], ['10.0.0.5'], [4002], 'x:1', Array(17).fill('10.0.0.5:4002')]) {
+        const bad = { ...Bundle.assemble(validInput()) };
+        bad.rqlite = { raftPort: 4002, httpPort: 4001, joinAddresses };
+        assert.throws(() => Bundle.validate(bad), /rqlite\.joinAddresses must be a list/, JSON.stringify(joinAddresses));
+      }
+      input.rqlite = { raftPort: 4002, httpPort: 4001, joinAddresses: ['not an address'] };
+      assert.throws(() => Bundle.assemble(input), /rqlite\.joinAddresses must be a list/);
+    });
+
     for (const k of ['cluster', 'node', 'platformSecrets']) {
       it(`throws when ${k} is missing`, () => {
         const input = validInput();

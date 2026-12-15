@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 
 /**
- * [PCB] the boot cache of the platform configuration (a copy on the core's
+ * [PCBC] the boot cache of the platform configuration (a copy on the core's
  * disk of the store values it applied, read by every process at its start)
  * and [PCD] the boot requirements deferred to the store's load.
  */
@@ -80,7 +80,7 @@ function signed (content, adminKey = ADMIN_KEY, coreId = content.coreId) {
   return { ...rest, mac: crypto.createHmac('sha256', key).update(bootCache.canonical(rest)).digest('hex') };
 }
 
-describe('[PCB] the boot cache of the platform configuration', function () {
+describe('[PCBC] the boot cache of the platform configuration', function () {
   let dir;
   let cacheFile;
 
@@ -129,7 +129,7 @@ describe('[PCB] the boot cache of the platform configuration', function () {
     assert.equal(bootCache.writeBootCache(config), 'written');
   }
 
-  it('[PCB1] the master writes the rows this core applied: mode 600, atomically, never a sensitive key, signed; unchanged content is not rewritten', async () => {
+  it('[PCBC1] the master writes the rows this core applied: mode 600, atomically, never a sensitive key, signed; unchanged content is not rewritten', async () => {
     const config = boilerConfig();
     const db = await storeWith({ platform: { 'svc.name': 'Stored', 'svc.secret': 's3cret', 'svc.home': 'h' }, core: { 'node.size': 5 } });
     await pc.loadScope(config, db, 'pcb-a');
@@ -150,7 +150,7 @@ describe('[PCB] the boot cache of the platform configuration', function () {
     assert.equal(JSON.parse(fs.readFileSync(cacheFile, 'utf8')).writtenAt, content.writtenAt);
   });
 
-  it('[PCB2] nothing is written while the store never held a row, under ignore, or with the cache off', async () => {
+  it('[PCBC2] nothing is written while the store never held a row, under ignore, or with the cache off', async () => {
     const config = boilerConfig();
     await pc.loadScope(config, await storeWith({ rev: 0 }), 'pcb-a');
     assert.equal(bootCache.writeBootCache(config), 'nothing-to-cache');
@@ -168,7 +168,7 @@ describe('[PCB] the boot cache of the platform configuration', function () {
     assert.equal(bootCache.cacheFilePath(reader), '/data/pryv/platform-config-cache.json');
   });
 
-  it('[PCB3] a process reads it into the store-cache scope (this core\'s values over the platform\'s), emptied once the store answered: a deleted row does not survive', async () => {
+  it('[PCBC3] a process reads it into the store-cache scope (this core\'s values over the platform\'s), emptied once the store answered: a deleted row does not survive', async () => {
     await writeCache({ platform: { 'svc.name': 'Stored', 'svc.home': 'h' }, core: { 'svc.name': 'Mine', 'node.size': 5 } });
     const config = boilerConfig();
     const state = bootCache.loadBootCache(config);
@@ -186,7 +186,7 @@ describe('[PCB] the boot cache of the platform configuration', function () {
     assert.equal(bootCache.cacheInScope(), false);
   });
 
-  it('[PCB4] a file that fails a check is ignored: edited, another core, another version, writable by others, not a regular file, not JSON', async () => {
+  it('[PCBC4] a file that fails a check is ignored: edited, another core, another version, writable by others, not a regular file, not JSON', async () => {
     await writeCache({ platform: { 'svc.name': 'Stored' } });
     const original = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
     // Each damage, and the refusal it must meet (one branch cannot mask another).
@@ -229,7 +229,7 @@ describe('[PCB] the boot cache of the platform configuration', function () {
     assert.equal(bootCache.loadBootCache(boilerConfig()).usedAtBoot, true);
   });
 
-  it('[PCB5] each entry is judged again as a row at load: a file line tightened since, a pin added since, a key this release no longer knows, a value its schema refuses', async () => {
+  it('[PCBC5] each entry is judged again as a row at load: a file line tightened since, a pin added since, a key this release no longer knows, a value its schema refuses', async () => {
     await writeCache({ platform: { 'svc.name': 'Stored', 'svc.home': 'h' }, core: { 'node.strict': 5, 'node.size': 50, 'node.mode': 'feature' } }, { feature: { enabled: true } });
     // The files now hold a stricter minimum, pin svc.name, have no feature; node.size allows 10 at most.
     pc.setCoreSchemaForTests({ ...CORE, 'node.size': { ...CORE['node.size'], schema: { type: 'integer', minimum: 1, maximum: 10 } } });
@@ -249,7 +249,7 @@ describe('[PCB] the boot cache of the platform configuration', function () {
     }
   });
 
-  it('[PCB6] ignore: nothing read; the master removes the file at its start', async () => {
+  it('[PCBC6] ignore: nothing read; the master removes the file at its start', async () => {
     await writeCache({ platform: { 'svc.name': 'Stored' } });
     const config = boilerConfig({ platform: { configStore: { ignore: true } } });
     const state = bootCache.loadBootCache(config);
@@ -265,7 +265,7 @@ describe('[PCB] the boot cache of the platform configuration', function () {
     }
   });
 
-  it('[PCB7] the master writes the cache before it returns (before any worker is forked), and before a restart of the workers', async () => {
+  it('[PCBC7] the master writes the cache before it returns (before any worker is forked), and before a restart of the workers', async () => {
     const config = boilerConfig();
     const db = await storeWith({ platform: { 'svc.name': 'Stored' } });
     const master = await startMasterPlatformConfig({ config, db, logger: quietLogger });
@@ -286,7 +286,7 @@ describe('[PCB] the boot cache of the platform configuration', function () {
     }
   });
 
-  it('[PCB8] the store down at boot: the processes run on the cache, and its revision is recorded once the store answers', async function () {
+  it('[PCBC8] the store down at boot: the processes run on the cache, and its revision is recorded once the store answers', async function () {
     this.timeout(10000);
     await writeCache({ platform: { 'svc.name': 'Stored' } });
     const config = boilerConfig();
@@ -307,7 +307,7 @@ describe('[PCB] the boot cache of the platform configuration', function () {
     }
   });
 
-  it('[PCB9] a key read before the store answers changed while the core was down: the master asks a restart of the service', async () => {
+  it('[PCBC9] a key read before the store answers changed while the core was down: the master asks a restart of the service', async () => {
     assert.deepEqual(earlyKeys(), ['svc.early']);
     await writeCache({ platform: { 'svc.early': 'old' } });
     const config = boilerConfig();
@@ -562,6 +562,23 @@ describe('[PCB] the boot cache of the platform configuration', function () {
     assert.deepEqual(out.state.keys, { platform: [], core: ['logs.console.level'] });
     assert.ok(!/late configuration step failed/.test(res.stdout + res.stderr), res.stderr);
   });
+
+  it('[PCB20] a cached log level that hides warnings (`error`, from an earlier state) is not applied; the files keep theirs', () => {
+    pc.setCoreSchemaForTests(null);
+    try {
+      const config = boilerConfig({ logs: { console: { level: 'error' }, file: { level: 'error' } } });
+      const content = signed({ v: 1, coreId: 'pcb-a', release: 'test', rev: 4, writtenAt: Date.now(), platform: {}, core: { 'logs.console.level': 'error', 'logs.file.level': 'warn' } });
+      fs.writeFileSync(cacheFile, JSON.stringify(content), { mode: 0o600 });
+      const state = bootCache.loadBootCache(config);
+      assert.equal(state.usedAtBoot, true, JSON.stringify(state));
+      assert.deepEqual(state.dropped, ['core:logs.console.level']);
+      assert.equal(config.get('logs:file:level'), 'warn', 'a level a row may hold applies');
+      assert.equal(config.get('logs:console:level'), 'error', 'the files\' own level');
+      assert.notEqual(config.getScopeAndValue('logs:console:level').scope, STORE_CACHE_SCOPE);
+    } finally {
+      pc.setCoreSchemaForTests(CORE);
+    }
+  });
 });
 
 describe('[CVBC] the boot cache on the container\'s own filesystem (published image)', function () {
@@ -721,7 +738,7 @@ describe('[PCBW] the boot checks with the boot cache (config-validation.js valid
   });
 });
 
-describe('[PCDR] boot requirements deferred to the store\'s load', function () {
+describe('[PCDF] boot requirements deferred to the store\'s load', function () {
   const { BOOT_REQUIRED_KEYS } = require('business/src/platformConfig/schema.ts');
   const validation = require('../../../../config/plugins/config-validation.js');
   const reader = (tree) => ({
@@ -730,7 +747,7 @@ describe('[PCDR] boot requirements deferred to the store\'s load', function () {
   });
   afterEach(() => deferred.resetDeferred());
 
-  it('[PCDR1] a required value missing everywhere waits for the store (trusted apps, pages, service fields); settled by the store, fatal without it', () => {
+  it('[PCDF1] a required value missing everywhere waits for the store (trusted apps, pages, service fields); settled by the store, fatal without it', () => {
     assert.ok(BOOT_REQUIRED_KEYS.includes('auth.trustedApps'));
     const config = reader({ auth: {} });
     const defer = deferred.deferrer(config);
@@ -749,7 +766,7 @@ describe('[PCDR] boot requirements deferred to the store\'s load', function () {
     assert.match(deferred.settleDeferred(config, false)[0], /did not answer/);
   });
 
-  it('[PCDR2] nothing is deferred under ignore, for a pinned key, for a key not required at boot, nor for a value present but wrong', () => {
+  it('[PCDF2] nothing is deferred under ignore, for a pinned key, for a key not required at boot, nor for a value present but wrong', () => {
     assert.equal(deferred.deferrer(reader({ platform: { configStore: { ignore: true } } })), null);
     const pinned = deferred.deferrer(reader({ platform: { configStore: { localOnly: ['auth.trustedApps'] } } }));
     assert.equal(pinned('auth.trustedApps', 'm', () => 'm'), false);

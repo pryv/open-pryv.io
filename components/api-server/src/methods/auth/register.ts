@@ -26,6 +26,7 @@ const { reserveEmailLookup } = require('../../routes/reg/emailLookupBudget.ts');
 const mailBudgets = require('../helpers/mailBudgets.ts');
 const { recordAccountCreatedStep } = require('../helpers/accountCreationAudit.ts');
 const { readSetupSession } = require('business/src/admin/sessions.ts');
+const { coreUrls } = require('utils');
 const { registrationClosedBySetup, REGISTRATION_CLOSED_BY_SETUP } = require('business/src/admin/registrationGate.ts');
 
 type RegisterParams = { username?: string; password?: string; email?: string; [k: string]: unknown };
@@ -314,6 +315,20 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     setAuditAccessId(AuditAccessIds.PUBLIC),
     coresLookup);
 
+  /**
+   * The URL of the core `coreId` holding an account, or null when this core
+   * has no usable one for it: no URL, or this core's own URL for another core
+   * (a peer this core has not read yet). Read from the platform store on a
+   * cache miss.
+   */
+  async function homeCoreUrl (coreId: string): Promise<string | null> {
+    const url = await platform.resolveCoreUrl(coreId);
+    return coreId === platform.coreId ? (coreUrls.isUsableCoreUrl(url) ? url : null) : coreUrls.usableOtherCoreUrl(platform, url);
+  }
+  function noHomeCoreUrl () {
+    return errors.apiUnavailable('The core holding this account cannot be reached from this core yet; retry shortly.');
+  }
+
   async function coresLookup (_context: MethodContext, params: CoresParams, result: ResultBag, next: MethodNext) {
     if (params.username == null && params.email == null) {
       return next(errors.invalidParametersFormat('provide "username" or "email" as query parameter'));
@@ -338,7 +353,9 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
           ? await platform.getUserCoreByPreHashedUsername(owner)
           : await platform.getUserCore(owner);
         if (ownerCoreId != null) {
-          result.core = { url: platform.coreIdToUrl(ownerCoreId) };
+          const url = await homeCoreUrl(ownerCoreId);
+          if (url == null) return next(noHomeCoreUrl());
+          result.core = { url };
           return next();
         }
       }
@@ -352,7 +369,9 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     if (!platform.isSingleCore) {
       const userCoreId = await platform.getUserCore(username);
       if (userCoreId != null) {
-        result.core = { url: platform.coreIdToUrl(userCoreId) };
+        const url = await homeCoreUrl(userCoreId);
+        if (url == null) return next(noHomeCoreUrl());
+        result.core = { url };
         return next();
       }
       // User not in PlatformDB: unknown
@@ -395,11 +414,16 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
         for (const region of Object.values(regions)) {
           for (const zone of Object.values(region.zones || {})) {
             for (const [hKey, hosting] of Object.entries(zone.hostings || {})) {
-              const cores = hostingCores[hKey] || [];
-              hosting.available = cores.length > 0;
-              hosting.availableCore = cores.length > 0
-                ? platform.coreIdToUrl(cores[0].id)
-                : '';
+              // The first core of the hosting this core has a usable URL for
+              // (never an empty URL, nor this core's own for another core);
+              // none: the hosting is not available from here for now.
+              let availableCore = '';
+              for (const core of hostingCores[hKey] || []) {
+                const url = await homeCoreUrl(core.id);
+                if (url != null) { availableCore = url; break; }
+              }
+              hosting.available = availableCore !== '';
+              hosting.availableCore = availableCore;
             }
           }
         }

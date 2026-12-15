@@ -25,26 +25,45 @@ describe('[XCRF] cross-core registration forward: the answer the client gets', f
     globalThis.fetch = savedFetch;
   });
 
-  function registration () {
+  const OWN_URL = 'http://127.0.0.1:13998/';
+
+  function registration (targetUrl = TARGET_URL) {
     const r = new Registration(null, null, {});
+    const urlOf = (id) => id === 'core-a' ? OWN_URL : targetUrl;
     r.platform = {
       isSingleCore: false,
       coreId: 'core-a',
+      coreUrl: OWN_URL.replace(/\/$/, ''),
       selectCoreForRegistration: async () => 'core-b',
-      coreIdToUrl: () => TARGET_URL
+      coreIdToUrl: urlOf,
+      resolveCoreUrl: async (id) => urlOf(id)
     };
     return r;
   }
 
   // Runs the forward step with `fetch` answering `answer` (a function).
-  async function forward (answer) {
+  async function forward (answer, targetUrl) {
     globalThis.fetch = answer;
     const result = {};
     const err = await new Promise((resolve) => {
-      registration().forwardIfCrossCore({ source: { ip: '192.0.2.1' } }, { username: 'xcrfuser', hosting: 'hb' }, result, resolve);
+      registration(targetUrl).forwardIfCrossCore({ source: { ip: '192.0.2.1' } }, { username: 'xcrfuser', hosting: 'hb' }, result, resolve);
     });
     return { err, result };
   }
+
+  it('[DLRF1] no usable URL for the selected core, or this core\'s own URL: 503, nothing sent, nothing created here', async function () {
+    let sent = 0;
+    for (const targetUrl of ['', 'null/', OWN_URL, 'HTTP://127.0.0.1:13998']) {
+      const result = {};
+      const { err } = await forward(async () => { sent++; return new Response('{}', { status: 201 }); }, targetUrl);
+      assert.ok(err != null, JSON.stringify(targetUrl) + ': an error, not next() to a local create');
+      assert.strictEqual(err.httpStatus, 503, targetUrl);
+      assert.strictEqual(err.id, 'cross-core-registration-failed', targetUrl);
+      assert.match(err.innerError.message, /core-b has no usable URL here/, targetUrl);
+      assert.deepStrictEqual(result, {});
+    }
+    assert.strictEqual(sent, 0, 'no forward sent');
+  });
 
   function answering (status, body) {
     return async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });

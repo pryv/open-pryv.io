@@ -175,6 +175,16 @@ storages:
                                       # true = it may bootstrap the cluster: set it on the first core of a NEW
                                       # multi-core platform for its first start only, then remove it. A core
                                       # holding Raft state (any restart) or a non-voter is not affected.
+      joinAddresses: []               # a core without DNS discovery (a DNSless multi-core member: core.url, no
+                                      # dns.domain) only. Raft addresses (host:port, e.g. 10.0.0.5:4002) of
+                                      # running cores of the platform: with an empty Raft data dir (its first
+                                      # start, or after a join that never completed), the core joins the
+                                      # platform's cluster through them and never bootstraps one of its own
+                                      # (unless bootstrapCluster). Needs core.ip and tls. Written by `--bootstrap`
+                                      # from the join bundle (the issuing core's core.ip and raft port only);
+                                      # ignored once the core holds Raft state, and when dns.domain +
+                                      # cluster.discoveryEnabled are set. A host name naming this core is not
+                                      # recognised as itself: list the other cores only.
       external: false                 # false = master spawns and owns the rqlited process.
                                       # true = an rqlited is already running at `url` and master
                                       # only waits for it (multi-core deployments sharing one

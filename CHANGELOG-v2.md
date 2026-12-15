@@ -68,7 +68,10 @@
   processes that read them): platform rows `integrity.isActive.events`, `.attachments` (restart of the
   workers) and `.accesses` (restart of the service), `true` only, owner only, second factor (turning a
   check off stays a file line); per-core rows `logs.console.level` and `logs.file.level` (second
-  factor). On a core without a boot cache (`cacheFile: false`) these rows are listed as not applied.
+  factor), `warn`, `info` or `debug` only: a row never hides warnings, `error` stays a line of the
+  configuration files (a write of `error` answers 400 `invalid-parameters-format`, "a row may not hide
+  warnings ... set "error" in the configuration files"; a stored or cached `error` row is not applied;
+  the files report lists an `error` line as staying in the files). On a core without a boot cache (`cacheFile: false`) these rows are listed as not applied.
   When one of them changed while a core was down, its master logs `[platform-config-early]` and the
   core is listed for a restart of the service once more; when the master cannot write the file, it
   logs an error and its workers stay listed for a restart. Entries of the platform and per-core lists
@@ -92,8 +95,17 @@
   `/system/admin/core-config/<coreId>/<key>` for a key that accepts a row of a core) answers 409
   `core-config-boot-required` (`data.key`) unless `?force=true`: the cores whose files lack the line
   lose the value at once, and their sign-ins or password resets may break. `force` must be `true` or
-  `false` (400 otherwise). `bin/platform-config.js unset`, `core unset` and a `revert` that removes such
-  a row are refused (exit 1) unless `--force`. Removing a key that has no row is not refused.
+  `false` (400 otherwise). The removal of a core's own row is refused only when no platform row this
+  core applies would give it a value once the row is gone. `bin/platform-config.js unset`, `core unset`
+  and a `revert` that removes such a row are refused (exit 1) unless `--force`. Removing a key that has
+  no row is not refused. A removal asked with `force=true` (any key, both routes) has `force: true` in
+  its audit record, beside `key`, `before`, `after`, `changed` (and `target.coreId`); a removal not
+  forced has no such field. From the shell, `core unset --force` puts `force: true` in its
+  platform-trail record (`admin.cli.coreConfig.unset`); `unset --force` and `revert --force`, which
+  write no platform-trail record, name `--force` in the tool's log line.
+- **A value a key's own check refuses** (trusted proxies, the trusted applications, the hostings
+  hierarchy, the log levels) answers its reason in the 400's message (`The value of "<key>" is refused:
+  <reason>.`), not only in `data.errors`; schema refusals keep "does not match its schema".
 - **`system.coreConfig.list`** answers `bootCache: { enabled, present, rev, writtenAt, problem,
   usedAtBoot, bootRev, dropped }` (no value; `problem` names no path).
 - **CLI:** `node bin/platform-config.js cache show | clear` (this core's cache, works while the store is
@@ -109,8 +121,9 @@
   back to 2.0.0-rc.107 ignores the cache (the file stays, unread) and the rows of the new keys (the
   cores run on their files): keep the boot-required lines in the files of a core you may roll back; a
   lockdown block listing the new keys stops an earlier core.
-  Tests: `[PCB1]`..`[PCB19]`, `[PCBW1]`..`[PCBW6]`, `[PCDR1]`, `[PCDR2]`, `[PCK19]`, `[PCK20]`, `[PCK22]`,
-  `[SYPC29]`, `[SYPC30]`, `[CVBC1]`, `[PLCF1]` (files report).
+  Tests: `[PCBC1]`..`[PCBC9]`, `[PCB10]`..`[PCB20]`, `[PCBW1]`..`[PCBW6]`, `[PCDF1]`, `[PCDF2]`, `[PCK2]`,
+  `[PCK19]`, `[PCK20]`, `[PCK22]`..`[PCK25]`, `[PCR12]`, `[PCR13]`, `[SYPC29]`..`[SYPC31]`, `[CVBC1]`,
+  `[PLCF1]` (files report).
 
 ### New command: `bin/audit-chain.js verify`
 
@@ -179,6 +192,51 @@
   then checkpoints the trail's head (reason `restore`, signed when the restoring process has the checkpoint key and
   its anchor settings). `bin/backup.js --restore` waits for the anchor copy of those checkpoints before it exits and
   prints a warning with the count of anchor lines that failed (then run `bin/audit-chain.js checkpoint --reanchor`).
+
+### DNSless multi-core: a joining core joins the Raft cluster; service URLs; registration placement
+
+- **A DNSless multi-core member (`core.url`, no `dns.domain`) now joins the platform's Raft cluster.** Before, its
+  rqlited had no way to find the other cores (no DNS discovery): a non-voter exited at its first start, after the
+  ack had spent the join token and the issuing core listed it as available. The join bundle (still **version 6**,
+  new optional field `rqlite.joinAddresses`) carries the issuing core's Raft address (`core.ip:raftPort`), and
+  `--bootstrap` writes it as `storages.engines.rqlite.joinAddresses`; with an empty Raft data dir, rqlited joins
+  through it (`-join`, over Raft mTLS, with `-join-as` when `storages.engines.rqlite.auth` is enforced), as a
+  non-voter unless `--bootstrap-as-voter`. A core holding Raft state restarts from it. A first join that fails
+  leaves a `join-pending` marker in the rqlite data dir: the next start clears what that attempt left and joins
+  again (this also applies to the DNS discovery join, where a voter used to bootstrap a separate cluster on the
+  restart after a failed join). Only the issuing core's address is carried: it must be up at the new core's first
+  start. Issue and consume such bundles with this release on both sides (version 6 is new in this release:
+  2.0.0-rc.107 issues and reads version 5 at most).
+- New configuration key **`storages.engines.rqlite.joinAddresses`** (default `[]`, per core): Raft addresses
+  (`host:port`) of running cores, for a core without DNS discovery; a malformed list, or a list on a core without
+  `core.ip`, stops the start of the core's rqlited. Set it by hand for a core joined with a bundle of an earlier
+  release.
+- `bin/bootstrap.js new-core` on a core with no `dns.domain` refuses without `core.ip` (before writing anything);
+  `bin/master.js --bootstrap` refuses, before the ack (token unused, nothing written), a bundle with neither
+  `dns.domain` nor a Raft address unless `override-config.yml` sets `storages.engines.rqlite.joinAddresses` or
+  `storages.engines.rqlite.external: true` (it reads `override-config.yml` only, not environment variables or a
+  `--config` file). A non-voter with an empty Raft data dir and nothing to join refuses to
+  start and says why; the "rqlited exited before becoming ready" error now points at rqlited's own output and
+  names the join as a likely cause only when the core was joining.
+- **Service URLs of a core without `dns.domain`:** `service.api`, `service.register` and `service.access` are
+  derived path-style from the core's own URL (`<url>/{username}/`, `<url>/reg/`, `<url>/reg/access/`), for a
+  DNSless member and for a single core whose `dnsLess.isActive` is left to its default; a value set under
+  `service:` is kept, and with `serviceInfoUrl` the fetched service information provides them as before. Before,
+  a DNSless member advertised none and `POST /users` answered 500 after creating the account. A core with no
+  public URL to derive them from (no `core.url`, no active dnsLess with `dnsLess.publicUrl`, no `dns.domain` with
+  dnsLess off) and no `service.api` / `register` / `access` in its files or service information now refuses to
+  boot. These three keys are not platform-store keys.
+- **Registration placement on a DNSless platform:** for up to 30 s after a core joined, the other cores answered
+  their OWN URL for it: a registration asked for the new core's hosting was "forwarded" to the receiving core and
+  created there for good, and `/reg/cores` pointed at the wrong core. A core URL not yet known is now read from the
+  platform store; still unknown (or this core's own URL), the registration answers **503
+  `cross-core-registration-failed`** and is not created, `/reg/cores` (by username or email) and the external-id
+  core lookup (`auth.extIdCores`) answer **503 `api-unavailable`**, and `/reg/hostings` lists a hosting none of
+  whose cores has a known URL as `available: false` (never an empty `availableCore`): retry.
+  `/system/admin/cores` reads such a core's row and lists it with its URL at once. A core URL a miss
+  could not find is not read again for 3 s. Platforms with `dns.domain` derive `https://<id>.<domain>` and are not affected.
+- In the Docker image, a core whose configuration folder it cannot write (`/app/config`, no `--config`) logs that
+  `setup-code.txt` was not written at info level, not as a warning: the code is in the printed block only.
 
 ### Operator notice: the key root `auth.keyRoot`, apart from the admin key
 

@@ -46,8 +46,16 @@ describe('[BRCX] bootstrap resolveContext', () => {
         rqliteAuth: null,
         ledgerHmacKey: null
       },
-      rqlite: { raftPort: 4002, httpPort: 4001 }
+      rqlite: { raftPort: 4002, httpPort: 4001, joinAddresses: null }
     });
+  });
+
+  it('[DLJN9] without dns.domain, sends this core\'s Raft address (core.ip:raftPort) to join through; with one, none', () => {
+    assert.deepEqual(resolveContext(configOf({ 'core:ip': '10.0.0.5' }), {}).rqlite.joinAddresses, ['10.0.0.5:4002']);
+    assert.deepEqual(resolveContext(configOf({ 'core:ip': 'fd00::1', 'storages:engines:rqlite:raftPort': 4102 }), {}).rqlite.joinAddresses,
+      ['[fd00::1]:4102']);
+    assert.equal(resolveContext(configOf({ 'core:ip': '10.0.0.5', 'dns:domain': 'mc.example.com' }), {}).rqlite.joinAddresses, null);
+    assert.equal(resolveContext(configOf({}), {}).rqlite.joinAddresses, null, 'no core.ip');
   });
 
   it('[BRCX2] refuses to ship a bundle when a required secret is unset or on its placeholder', () => {
@@ -137,7 +145,7 @@ describe('[BRCX] bootstrap resolveContext', () => {
     assert.equal(ctx.caDir, '/flag/ca');
     assert.equal(ctx.tokensPath, '/cfg/tokens.json');
     assert.equal(ctx.dnsDomain, 'example.com');
-    assert.deepEqual(ctx.rqlite, { raftPort: 4102, httpPort: 4101 });
+    assert.deepEqual(ctx.rqlite, { raftPort: 4102, httpPort: 4101, joinAddresses: null });
 
     assert.equal(httpPortFromUrl('https://rqlite.internal'), 443);
     assert.equal(httpPortFromUrl('not a url'), null);

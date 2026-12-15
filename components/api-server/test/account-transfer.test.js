@@ -285,7 +285,8 @@ describe('[ACTR] account transfer', function () {
       assert.ok(!JSON.stringify((await get(u)).body).includes('Beatrice'), 'never answered');
       const raw = await accountStorage.getAccountField(u.id, IDENTITY_FIELD);
       assert.equal(typeof raw, 'string');
-      assert.ok(!raw.includes('Beatrice') && !raw.includes('1980'), 'stored encrypted');
+      // Whole values only: a short fragment can occur in random ciphertext by chance.
+      assert.ok(!raw.includes('Beatrice Example') && !raw.includes('1980-05-17'), 'stored encrypted');
       assert.deepEqual(await state.getIdentity(u.id, transferIdentityKey(config)), { name: 'Beatrice Example', dateOfBirth: '1980-05-17' });
       assert.ok(!JSON.stringify(await state.getSetting(u.id)).includes('Beatrice'), 'not in the setting');
 

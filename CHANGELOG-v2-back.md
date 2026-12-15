@@ -33,6 +33,15 @@
   every statement (300-byte and 50 KB records) and 0.26 s with 50 KB records without added latency; SQLite with 50 KB
   records 0.36 s; live writes fired on the same trail during each import were all chained.
 
+### Tests: no reset of the test configuration scope to empty; whole values in the ciphertext checks
+
+- `reg-multicore.test.js`, `reg-multicore-dnsless-false.test.js` and the cache acceptance test reset the test
+  configuration scope with `injectTestConfig({})`, which removed the baseline `initCore` puts there
+  (`dnsLess.isActive`): every later test file of the run ran without it unless it injected its own. They now put
+  back the scope as it was (`injectTestConfigSnapshot`).
+- `[ADKS5]` and `[ACTR2C]` checked that a 3- or 4-character fragment of the plain text ("Ada", "1980") was absent
+  from the stored ciphertext, which random ciphertext contains by chance now and then: they look for the whole values.
+
 ### Platform configuration: the boot cache
 
 - boiler: `init({ lateSync })`, steps run at the end of `Config.initSync` (files and defaults loaded,
@@ -76,6 +85,14 @@
 - `config-validation.js`: `bootCachePersistenceWarnings` (image only: the cache's folder on the
   container's own filesystem or a tmpfs, `mountOf`).
 - `[PLCS13]` exempts the `early` keys (they reach the master through its boot cache).
+- Follow-ups: `platformConfigShared.ts` `valueRefusal` (the 400 of `valueErrors`, the reason of a
+  `valueCheck` in the message) and `recordAct`'s `extra` carrying `force: true` on a forced removal;
+  `systemCoreConfig.ts` `platformRowApplies` (the per-core boot-required guard looks at the platform
+  row); the log-level rows' `valueCheck` `logLevelFloorProblem` (schema still lists `error` so the
+  check can say why); `filesReport.ts` lists a per-core line whose value a row's `valueCheck` refuses as
+  `floor`. Test codes of `platformConfig-bootCache.test.js` that collided with other files renamed:
+  `[PCB1]`..`[PCB9]` -> `[PCBC1]`..`[PCBC9]`, describe `[PCB]` -> `[PCBC]`, `[PCDR]`/`[PCDR1]`/`[PCDR2]` ->
+  `[PCDF]`/`[PCDF1]`/`[PCDF2]`.
 
 ### rqlite platform store: `importAll` in transactional batches
 
@@ -83,6 +100,40 @@
   request (one Raft commit) per row; `bin/migrate-platform.js` imports through it too. The multi-core test suites restore the platform registry with it in their
   hooks; with a few hundred accounts left by earlier files, the row-by-row import exceeded the hooks' 60 s timeout
   on a loaded machine. A write failure in a batch applies none of that batch. Test `[PDIM1]`.
+
+### DNSless multi-core join, service URLs and core URL resolution
+
+- `rqliteProcess`: new start mode `join-configured` (`raftStartMode`, option `hasJoinAddresses`): no DNS discovery,
+  an empty data dir and `storages.engines.rqlite.joinAddresses` set give `-join <addresses>` (this core's own
+  address and duplicates left out, `configuredJoinTargets`); the list is validated by `joinAddressesProblem`
+  (exported for a boot check). `start()` reads the key from the configuration when
+  not given (`configuredJoinAddresses`), refuses a non-voter with an empty data dir and nothing to join before
+  spawning rqlited, and its early-exit error names rqlited's own output and the join only for a joining start.
+  `bin/master.js` is unchanged. A joining start (join, join-configured, or a non-voter's discovery start on an
+  empty data dir) writes `join-pending` in the data dir and removes it once rqlited is ready; a marker found at
+  start removes rqlited's own entries of the data dir (`raft.db`, `raft`, `db.sqlite*`, `wsnapshots`, `rsnapshots`,
+  `extensions`, the marker; anything else stays) so the start goes on from an empty Raft data dir
+  (`clearIncompleteJoin`, test `[DLJNE]`).
+  `joinAddresses` without `core.ip` (no DNS discovery) is refused. Tests `[DLJN1]`..`[DLJN5]`, `[DLJNB]`..`[DLJND]`.
+- Bootstrap: `resolveContext` sends `core.ip:raftPort` as `rqlite.joinAddresses` when the issuing core has no
+  `dns.domain`; `cliOps.newCore` refuses a DNSless bundle without it; `Bundle` assembles and validates the optional
+  field (1 to 16 `host:port`), still version 6; `applyBundle` writes it for a bundle without a domain and refuses,
+  in `stageBundle` before anything is written or acked, a bundle that leaves the joiner no Raft join path
+  (`raftJoinPathProblem`). Tests `[DLJN6]`..`[DLJN9]`, `[DLJNA]`.
+- `config/plugins/public-url.js`: a core URL without `dns.domain` gives path-style service URLs (operator values and
+  `serviceInfoUrl` win). `config-validation.js` `checkDerivedServiceUrls` (called next to `checkKeyRoot`) refuses a
+  boot with no service URLs and no public URL to derive them from (`core:url` as core-identity leaves it, or an
+  active dnsLess with `publicUrl`); the three keys are not platform-store keys, so nothing is deferred. Tests
+  `[DLSU1]`, `[DLSV1]`, `[DLSV2]`.
+- `Platform.coreIdToUrl` no longer answers this core's URL for another core id (no `dns.domain`): the empty URL, and
+  a background re-read of the core rows. New `Platform.resolveCoreUrl` reads the core-info row on a miss (same URL
+  rules as the cache). The registration forward, the registration redirect and `auth.cores` use it and refuse an
+  unusable URL or this core's own (`usableOtherCoreUrl`); so do the external-id core lookup and `auth.hostings`;
+  `system.listCores` lists each core with `resolveCoreUrl` (test `[DLAC1]`).
+  Store reads a miss triggers are spaced by 3 s (the list re-read, and per core id the row read). Tests `[DLCU1]`,
+  `[DLCU2]`, `[DLRF1]`, `[DLRC1]`, `[DLXC1]`.
+- `setupBoot`: a code file the server may not write (EACCES, EPERM, EROFS) is an info line, not a warning. Test
+  `[DLSC1]`.
 
 ### Audit chain: hash chain of the stored audit records
 

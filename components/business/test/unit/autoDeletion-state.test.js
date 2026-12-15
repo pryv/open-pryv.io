@@ -131,7 +131,8 @@ describe('[ADKS] account auto-deletion state', function () {
     const stored = storage.fields.get('u1/' + IDENTITY_FIELD);
     assert.equal(stored.length, 1);
     assert.equal(typeof stored[0], 'string');
-    assert.ok(!stored[0].includes('Ada') && !stored[0].includes('1815'), 'no plain text');
+    // Whole values only: a 3- or 4-character fragment can occur in random ciphertext by chance.
+    assert.ok(!stored[0].includes('Ada Lovelace') && !stored[0].includes('1815-12-10'), 'no plain text');
     assert.deepEqual(await state.getIdentity('u1', key), { name: 'Ada Lovelace', dateOfBirth: '1815-12-10' });
     await assert.rejects(state.getIdentity('u1', crypto.randomBytes(32)));
     await state.setIdentity('u1', { name: 'Ada King' }, key, 'acc1');

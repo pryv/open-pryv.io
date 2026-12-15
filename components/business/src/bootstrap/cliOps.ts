@@ -73,7 +73,8 @@ interface NewCoreOpts {
     /** `accountErasure.ledger.hmacKey` of the issuing core. */
     ledgerHmacKey?: string | null;
   };
-  rqlite: { raftPort: number; httpPort: number };
+  /** `joinAddresses`: the issuing core's Raft address(es), sent to a joiner without DNS discovery. */
+  rqlite: { raftPort: number; httpPort: number; joinAddresses?: string[] | null };
   coreId: string;
   ip: string;
   url?: string | null;
@@ -143,6 +144,7 @@ const OVERRIDE_HEADER_SUFFIX =
  * @param opts.rqlite
  * @param opts.rqlite.raftPort
  * @param opts.rqlite.httpPort
+ * @param [opts.rqlite.joinAddresses] - propagated to bundle.rqlite.joinAddresses when set
  * @param opts.coreId
  * @param opts.ip
  * @param [opts.url=null]
@@ -169,6 +171,14 @@ async function newCore (opts: NewCoreOpts) {
   if (url != null) {
     const urlProblem = peerUrlProblem(url, { allowInsecure: allowInsecurePeerUrl });
     if (urlProblem != null) throw new Error('new-core: ' + urlProblem);
+  }
+  // Without a dns.domain the new core has no DNS discovery: the bundle must
+  // carry a Raft address to join through, or the new core's rqlited could
+  // never join the platform's cluster (after its ack had marked it up).
+  if (!dnsDomain && !(Array.isArray(rqlite.joinAddresses) && rqlite.joinAddresses.length > 0)) {
+    throw new Error('new-core: this core has no dns.domain (DNSless multi-core) and no core.ip: the new core would have no ' +
+      'Raft address to join the platform\'s cluster through. Set core.ip on this core (the address the other cores reach ' +
+      'its Raft port on, see SINGLE-TO-MULTIPLE.md), restart it, and issue the bundle again.');
   }
 
   // An existing row is a live or already issued core: overwriting it would
@@ -248,7 +258,7 @@ async function newCore (opts: NewCoreOpts) {
       },
       node: { id: coreId, ip, hosting, url, certPem, keyPem },
       platformSecrets,
-      rqlite: { raftPort: rqlite.raftPort, httpPort: rqlite.httpPort }
+      rqlite: { raftPort: rqlite.raftPort, httpPort: rqlite.httpPort, joinAddresses: rqlite.joinAddresses ?? null }
     });
 
     const passphrase = BundleEncryption.generatePassphrase();
