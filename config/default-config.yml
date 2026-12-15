@@ -1895,7 +1895,9 @@ audit:
   # a process that does not chain writes records outside the chain. Records
   # written before the chain started are counted, not protected. A failure of
   # the chain never loses a record: it is written outside the chain and
-  # logged as an error.
+  # logged as an error. What it proves and what it does not, the keys, the
+  # anchor and the offline check (node bin/audit-chain.js verify):
+  # docs/audit-chain.md.
   chain:
     active: false
     # Signed checkpoints: the head of each trail signed with an Ed25519 key,

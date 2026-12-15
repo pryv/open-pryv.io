@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Audit chain: on by default; restore ranges, anchors read as a stream, refused prunes counted
+
+- `audit.chain.active` defaults to `true` (`config/default-config.yml`, the `bin/init.js` appendix and the tests
+  that pin the default follow).
+- The verifier's trail report gains `restoreRanges` (runs of consecutive chained `restore` seqs, each with
+  `fromSeq`, `toSeq`, `count` and the id and time of its first and last record; a `restart` row, a live row or a
+  missing seq ends a run; at most `RESTORE_RANGES_MAX` = 1000, then `restoreRangesTruncated`) and a text line;
+  information only (`[ACVU23]`, conformance `[ACH30]` on both engines).
+- `bin/audit-chain.js verify --anchors` reads the file with `readline` (never one string; a read error after the
+  open, such as a directory, is "cannot be read", exit 2) and keeps, with `--user`, only the lines of those trails;
+  `verifyAuditStore` takes the anchor lines already grouped by trail (a `Map`). `anchoredTrailsAbsent.lastSeq` no
+  longer spreads the list into `Math.max` (`[ACCK4]`).
+- `PruneRefused` carries the class of the first failure (`chain-unreadable` when the storage cannot read the chain);
+  `auditChainPruneRefused` (beside `auditChainTrouble`) counts refused prunes in all and by class, and the pass's
+  ERROR line says both (`[ACPA6]`).
+- Measured (a laptop, PostgreSQL local): an import batch holds the trail's lock at most 0.29 s with 5 ms added to
+  every statement (300-byte and 50 KB records) and 0.26 s with 50 KB records without added latency; SQLite with 50 KB
+  records 0.36 s; live writes fired on the same trail during each import were all chained.
+
 ### Audit chain: hash chain of the stored audit records (off by default for now)
 
 - New `storages/interfaces/auditStorage/auditChain.ts`, scheme `chain_v1`: each stored audit record of a trail (an

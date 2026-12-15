@@ -801,6 +801,10 @@ fewer calls kept). Before removing anything it writes the record of the removal 
 `exportRef` the latest recorded export whose range covers them, or `null`), reads it back, and
 sends it through syslog when `audit.syslog.active` is on; when that record cannot be written or
 read back, nothing is removed and the log says why. Accounts' own audit trails are not affected.
+With the audit chain on, the cut stops below the first record not old enough yet in chain order,
+an anchor (a checkpoint at the cut) goes in the record of the removal, and a trail that fails its
+own verification is not pruned (an ERROR at each sweep): see
+[docs/audit-chain.md](docs/audit-chain.md#platform-trail-retention-with-the-chain).
 
 The removed records go nowhere. Export what must be kept before the retention reaches it:
 
