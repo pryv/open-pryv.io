@@ -188,16 +188,6 @@ describe('[AUAB] aborted audit queries release their pooled client', function ()
       'aborts must not have destroyed connections (was ' + before + ', now ' + pool.totalCount + ')');
   });
 
-  // Waits for the audit row count to exceed `from`, or gives up.
-  async function countGrewFrom (from, deadlineMs = 8000) {
-    const deadline = Date.now() + deadlineMs;
-    while (Date.now() < deadline) {
-      if ((await countAuditRows()) > from) return true;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    return false;
-  }
-
   it('[AUAB3] an aborted call is still written to the audit log', async function () {
     // Each call below runs on an access of its own and is the only call made
     // with it, so its record is found by that access's stream. Counting rows or
@@ -261,8 +251,7 @@ describe('[AUAB] aborted audit queries release their pooled client', function ()
       // One access each: an access runs one streamed audit read at a time
       // (`limits.audit.maxConcurrentReadsPerAccess`).
       for (let i = 0; i < poolMax; i++) {
-        const reader = (await user.access({ type: 'personal', token: cuid() })).attrs;
-        await user.session(reader.token);
+        const reader = await newAccess();
         held.push(await startPausedRead(reader.token));
       }
       const occupied = await until(() => checkedOut() >= poolMax, 10000);
@@ -272,15 +261,22 @@ describe('[AUAB] aborted audit queries release their pooled client', function ()
       // Now make an audited call and require its record to land quickly. On a
       // shared pool this waits for a reader to finish, i.e. forever, and the
       // write is dropped at the connection timeout.
-      const before = await countAuditRows();
+      //
+      // The call runs on an access of its own, the only call made with it, and
+      // its record is found by that access's stream: a row count would also
+      // grow on the late record of an earlier test's call, which would then
+      // stand in for the write this test is waiting for.
+      const writer = await newAccess();
       const started = Date.now();
-      await coreRequest.get(eventsPath).set('Authorization', token).query({ limit: 1 });
-      const landed = await countGrewFrom(before);
+      await coreRequest.get(eventsPath).set('Authorization', writer.token).query({ limit: 1 });
+      const records = await recordsOfAccess(writer.id);
       const elapsed = Date.now() - started;
+      const landed = records.length === 1 && records[0].type === 'audit-log/pryv-api';
 
       assert.ok(landed,
         'an audit write must still land while the read pool is full; it did not, ' +
-        `which is the audit-loss failure the split exists to prevent (${elapsed}ms)`);
+        'which is the audit-loss failure the split exists to prevent ' +
+        `(${records.length} record(s) of the call's access after ${elapsed}ms)`);
       assert.ok(elapsed < 20000,
         `the audited call took ${elapsed}ms with the read pool full; it must not wait on readers`);
     } finally {
@@ -318,11 +314,5 @@ describe('[AUAB] aborted audit queries release their pooled client', function ()
       });
       req.once('error', reject);
     });
-  }
-
-  async function countAuditRows () {
-    const res = await audit.storage.db.query(
-      'SELECT count(*)::int AS c FROM audit_events WHERE user_id = $1', [userId]);
-    return res.rows[0].c;
   }
 });

@@ -306,6 +306,33 @@ export default function auditChainVerifyConformance (getStorage, getUserId, clea
       assert.strictEqual(t.status, 'not-chained');
     });
 
+    it('[ACV19] the upgrade: a trail written with the chain off (on SQLite a file without its tables, as an older image leaves it) chains from the next record, its genesis counts the records before, and verify passes, also under --chain-since the upgrade time', async () => {
+      const userId = trail();
+      let db = await storage.forUser(userId);
+      const t0 = Math.floor(Date.now() / 1000) - 600;
+      const old = [uid('old'), uid('old'), uid('old')];
+      await unchained(async () => {
+        for (let i = 0; i < old.length; i++) await db.createEvent(auditRow(old[i], t0 + i));
+      });
+      const tamper = await hooks.tamper(storage, userId);
+      if (typeof tamper.dropChainTables === 'function') {
+        await tamper.dropChainTables();
+        const before = await verify(userId);
+        assert.deepStrictEqual(before.findings.map((f) => [f.class, f.sidecarTables, f.count]), [['no-chain', 'absent', 3]]);
+        db = await storage.forUser(userId);
+      }
+      const upgradeMs = Date.now();
+      const p1 = await db.createEvent(auditRow(uid('new'), upgradeMs / 1000));
+      const p2 = await db.createEvent(auditRow(uid('new'), upgradeMs / 1000 + 1));
+      assert.deepStrictEqual([p1?.seq, p2?.seq], [1, 2], 'chained from the next record');
+      assert.strictEqual((await db.auditChainHead()).preChainCount, 3, 'the genesis counts the records before the chain');
+      for (const options of [{}, { chainSinceMs: upgradeMs }]) {
+        const t = await verify(userId, options);
+        assert.deepStrictEqual([t.status, fails(t), warns(t)], ['pass', [], []], JSON.stringify(options));
+        assert.deepStrictEqual([t.rows, t.chainRows, t.rowsBeforeChain], [5, 2, 3]);
+      }
+    });
+
     it('[ACV14] a record hidden behind a chain row at seq 0 or below: link-broken at that seq, the trail fails', async () => {
       const userId = trail();
       const { db } = await writeTrail(userId, { chained: 3 });

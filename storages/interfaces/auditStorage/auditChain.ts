@@ -374,6 +374,22 @@ const lastTroubleLog: Record<TroubleKind, number> = { restart: 0, unchained: 0 }
  * dropped.
  */
 const auditChainQueue: { depth: number, maxDepth: number } = { depth: 0, maxDepth: 0 };
+/**
+ * Since the process started: the prunes of the platform trail refused
+ * because the chain below the cut, or the record of the previous anchor,
+ * fails its check (nothing removed, nothing signed), in all and by the class
+ * of the first failure (`row-mismatch`, `link-broken`, ..., or
+ * `chain-unreadable` when the storage cannot read the chain). A refused prune
+ * repeats at each sweep until the finding is dealt with.
+ */
+const auditChainPruneRefused: { total: number, byReason: Record<string, number> } = { total: 0, byReason: {} };
+
+/** Count one refused prune of `reason`; returns the count since start. */
+function countAuditChainPruneRefused (reason: string): number {
+  auditChainPruneRefused.total++;
+  auditChainPruneRefused.byReason[reason] = (auditChainPruneRefused.byReason[reason] ?? 0) + 1;
+  return auditChainPruneRefused.total;
+}
 const TROUBLE_LOG_EVERY_MS = 60_000;
 
 type ErrorLogger = { error: (msg: string) => void };
@@ -523,6 +539,8 @@ export {
   anchorLineOf,
   parseAnchorLine,
   auditChainTrouble,
+  auditChainPruneRefused,
+  countAuditChainPruneRefused,
   auditChainUnchainedBy,
   auditChainQueue,
   reportAuditChainTrouble,

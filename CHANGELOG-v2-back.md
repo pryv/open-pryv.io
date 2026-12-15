@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### Audit chain: on by default; restore ranges, anchors read as a stream, refused prunes counted
+
+- `audit.chain.active` defaults to `true` (`config/default-config.yml`, the `bin/init.js` appendix and the tests
+  that pin the default follow).
+- The verifier's trail report gains `restoreRanges` (runs of consecutive chained `restore` seqs, each with
+  `fromSeq`, `toSeq`, `count` and the id and time of its first and last record; a `restart` row, a live row or a
+  missing seq ends a run; at most `RESTORE_RANGES_MAX` = 1000, then `restoreRangesTruncated`) and a text line;
+  information only (`[ACVU23]`, conformance `[ACH30]` on both engines).
+- `bin/audit-chain.js verify --anchors` reads the file with `readline` (never one string; a read error after the
+  open, such as a directory, is "cannot be read", exit 2) and keeps, with `--user`, only the lines of those trails;
+  `verifyAuditStore` takes the anchor lines already grouped by trail (a `Map`). `anchoredTrailsAbsent.lastSeq` no
+  longer spreads the list into `Math.max` (`[ACCK4]`).
+- `PruneRefused` carries the class of the first failure (`chain-unreadable` when the storage cannot read the chain);
+  `auditChainPruneRefused` (beside `auditChainTrouble`) counts refused prunes in all and by class, and the pass's
+  ERROR line says both (`[ACPA6]`).
+- `prunePlatformTrail`: a `PruneRefused` (now also carrying the seq of the first failure) returns its own status
+  `chain-failed` with `chainFailure: { reason, seq }`, no longer `unanchored` (kept for a store failure of the anchor
+  or of the signed head); `bin/admin.js audit prune` prints the class, the seq and the `verify` command on stderr
+  (`[PTRP9]`, `[ACPA6]`, `[ACPA11]`). `checkRowsAtOrBelow`: before a removal, each chain row left at or below the
+  previous prune anchor whose record is present is checked with `chainRowProblem` (exported by the verifier), a
+  failure refusing the prune; the reuse path included (`[ACPA20]`). The record of a removal is read back among the
+  chain rows written after the head read before the write (`chainedSince`), the time-ordered read of the newest 20
+  records of removals kept only for a record outside the chain (`[ACPA21]`: 20 records of removals dated in the
+  future no longer end every pass `unrecorded`, and a full anchor lookup window reaches `from: gap`). The outcome
+  gains `waiting: { count, stopSeq, gone }` for records older than the cut chained above it, which the CLI prints
+  (`[PTRP10]`). The verifier's message for a platform trail cut before its first prune anchor names the condition
+  (removed without a prune anchor), not a release.
+- Measured (a laptop, PostgreSQL local): an import batch holds the trail's lock at most 0.29 s with 5 ms added to
+  every statement (300-byte and 50 KB records) and 0.26 s with 50 KB records without added latency; SQLite with 50 KB
+  records 0.36 s; live writes fired on the same trail during each import were all chained.
+
 ### Platform configuration: hosted sites and adapter routes as platform rows
 
 - `platformConfig/siteRows.ts`: the row schemas (`HOSTED_SITES_VALUE`, `ADAPTER_ROUTES_VALUE`),
@@ -144,7 +175,7 @@
 - `setupBoot`: a code file the server may not write (EACCES, EPERM, EROFS) is an info line, not a warning. Test
   `[DLSC1]`.
 
-### Audit chain: hash chain of the stored audit records (off by default for now)
+### Audit chain: hash chain of the stored audit records
 
 - New `storages/interfaces/auditStorage/auditChain.ts`, scheme `chain_v1`: each stored audit record of a trail (an
   account's, and the platform trail) is linked to the one before it by a SHA-256 hash over its 17 stored fields
@@ -171,7 +202,7 @@
   `auditChainTrails`; per trail: `auditChainHead`, `auditChainRows`, `auditUnchainedRows`, `auditCheckpoints` (the
   read surface of an offline verifier). `pruneThrough` removes the chain rows of the records it removes; PostgreSQL
   `deleteUser` removes the records, chain rows, head and checkpoints in one transaction under the trail's lock.
-- New key `audit.chain.active` (default `false` in this release; platform-wide, in the configuration files only,
+- New key `audit.chain.active` (default `true`, see above; platform-wide, in the configuration files only,
   never through the platform configuration API), checked at boot and by `bin/check-config.js`. The audit component
   hands it to the storage at start, and so do the command-line tools that write the platform trail.
 - The access-integrity scrub of audit records (both engines) never edits a record in the chain; a chained record that
@@ -439,12 +470,14 @@
   for a field with two versions). Restores read either order, so earlier bundles are unchanged in meaning.
   Conformance test `[UAX3]`.
 
-### Test: `[AUAB3]` finds the aborted call's own audit record
+### Test: `[AUAB3]` and `[AUAB4]` find their own audit records
 
 - `audit/test/acceptance/audit-abort-release.test.js` `[AUAB3]` counted audit rows and read the newest one, but
   the records of the earlier tests' calls are written after their answers (`Result.onEnd`) and could land in
   between, so under load it read another call's record (failed once). The control call and the aborted call
   now each run on an access of their own and their records are found by that access's stream.
+  `[AUAB4]` (an audit write lands promptly while readers pin the read pool) detected its write by a row count
+  the same way; its audited call now also runs on an access of its own and its record is found by that access.
 
 ## 2.0.0-rc.107 - 2026-12-13
 

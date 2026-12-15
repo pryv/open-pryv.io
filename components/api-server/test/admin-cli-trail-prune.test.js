@@ -261,6 +261,51 @@ describe('[PTRP] bin/admin.js audit prune', function () {
     assert.strictEqual((await platformDB.getAccessState(runKey)), null, 'released at the end of the run');
   });
 
+  const chainOn = async () => (await require('@pryv/boiler').getConfig()).get('audit:chain:active') === true;
+
+  it('[PTRP9] a trail whose audit chain fails the check below the cut: refused, says the class, the seq and how to verify; nothing written nor removed', async function () {
+    if (!(await chainOn())) return this.skip();
+    // Whoever writes the store edits the oldest record (seq 1 of the emptied trail).
+    const first = await trail.getOneEvent('ptrp-0');
+    await trail.updateEvent('ptrp-0', { ...first, description: 'edited' });
+    const seen = await prunedIds();
+    const res = runCli(['audit', 'prune', '--before', at(T + 1.5 * DAY), '--yes']);
+    assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+    assert.match(res.stderr, /admin: refused, nothing written nor removed: the audit chain of the platform trail fails/);
+    assert.match(res.stderr, /row-mismatch at seq 1/);
+    assert.match(res.stderr, /node bin\/audit-chain\.js verify --user platform-trail/);
+    assert.doesNotMatch(res.stderr, /its record is in the trail|run it again/);
+    assert.deepStrictEqual(await left(), Object.keys(IDS));
+    assert.deepStrictEqual(await prunedSince(seen), []);
+  });
+
+  it('[PTRP10] records older than --before chained above the cut: says how many wait and why, nothing removed', async function () {
+    if (!(await chainOn())) return this.skip();
+    // Appended at the head with a time older than every other record: it waits until the records chained before it are old enough.
+    const time = T - DAY;
+    await trail.createEvent({
+      id: 'ptrp-back',
+      streamIds: ['access-ptrp', 'action-ptrp.record'],
+      type: 'audit-log/pryv-api',
+      time,
+      endTime: time,
+      created: time,
+      createdBy: 'system',
+      modified: time,
+      modifiedBy: 'system',
+      content: { record: { subject: { via: 'admin-key' } }, action: 'ptrp.record' }
+    });
+    const seen = await prunedIds();
+    const res = runCli(['audit', 'prune', '--before', at(T - 0.5 * DAY), '--yes']);
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout, /Nothing removed from the platform trail of this core\./);
+    assert.match(res.stdout, /1 record\(s\) older than .* wait: they are chained in the audit chain above the cut, after a record not old enough yet \(seq 1\)/);
+    assert.doesNotMatch(res.stdout, /No record older than/);
+    assert.ok(await exists('ptrp-back'));
+    assert.deepStrictEqual(await left(), Object.keys(IDS));
+    assert.deepStrictEqual(await prunedSince(seen), []);
+  });
+
   it('[PTRP7] a removal whose record this process cannot write is refused before anything is read or removed', async function () {
     if (typeof storage.existingPathForUser !== 'function' || process.getuid?.() === 0) return this.skip(); // a file per account, not run as root
     const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');

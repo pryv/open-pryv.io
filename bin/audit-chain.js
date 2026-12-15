@@ -56,7 +56,9 @@ verify options:
                           accepted, only its public half is used)
   --anchors <file>        the anchor lines (copies of the signed checkpoints kept outside the store):
                           each must match the chain and a stored checkpoint. The file is read
-                          whole into memory: split a large one (by trail) and verify per --user
+                          line by line; with --user only the lines of those trails are kept,
+                          else every line (memory grows with the lines kept): verify a very
+                          large copy per --user, or split it by period
   --json                  the report as JSON on stdout
   --config <file>         the configuration file of the core (as for bin/master.js)
 
@@ -153,11 +155,11 @@ if (args.chainSince != null) {
   }
 }
 
-// --pubkey and --anchors: read before anything is opened (a bad file is a usage error).
+// --pubkey: read before anything is opened (a bad file is a usage error);
+// --anchors: read as a stream before the store is opened.
 const verifyInputs = { publicKeys: null, anchors: null };
 try {
   if (args.pubkeys.length > 0) verifyInputs.publicKeys = readPublicKeys(args.pubkeys);
-  if (args.anchors != null) verifyInputs.anchors = readAnchors(args.anchors);
 } catch (err) {
   process.stderr.write(err.message + '\n');
   process.exit(2);
@@ -208,6 +210,8 @@ require('@pryv/boiler').init({
       await exitOnceWritten(await checkpoint(config, getLogger));
       return;
     }
+    const userIdsAsked = args.users.length > 0 ? [...new Set(args.users)] : null;
+    if (args.anchors != null) verifyInputs.anchors = await readAnchors(args.anchors, userIdsAsked);
     // Only the plugin loader: the storages barrel would open the base and
     // platform stores and initialise the audit storage (which writes).
     const pluginLoader = require('../storages/pluginLoader.ts');
@@ -221,9 +225,8 @@ require('@pryv/boiler').init({
     store = mod.openAuditReadOnly({ ...engineConfig, getLogger });
 
     const { verifyAuditStore, verifyExitCode, formatAuditChainReport } = require('../storages/interfaces/auditStorage/auditChainVerify.ts');
-    let userIds = null;
-    if (args.users.length > 0) {
-      userIds = [...new Set(args.users)];
+    const userIds = userIdsAsked;
+    if (userIds != null) {
       const known = new Set(await store.trails());
       const missing = userIds.filter((u) => !known.has(u));
       if (missing.length > 0) throw usageError(`no audit trail in this store for: ${missing.join(', ')}`);
@@ -264,25 +267,53 @@ function readPublicKeys (files) {
   return keys;
 }
 
-/** The lines of an `--anchors` file (blank lines skipped); any other line refuses the run. */
-function readAnchors (file) {
+/**
+ * The lines of an `--anchors` file, read line by line (never as one string),
+ * grouped by trail; with `userIds`, only the lines of those trails are kept.
+ * Blank lines are skipped; any other line that is not an anchor line refuses
+ * the run (a usage error). Memory grows with the lines kept.
+ */
+async function readAnchors (file, userIds) {
+  const readline = require('readline');
   const { parseAnchorLine } = require('../storages/interfaces/auditStorage/auditChain.ts');
-  let text;
+  const keep = userIds == null ? null : new Set(userIds);
+  const byTrail = new Map();
+  const unreadable = (err) => usageError(`--anchors: ${file} cannot be read (${err?.code ?? err?.message ?? String(err)})`);
+  const input = fs.createReadStream(path.resolve(process.cwd(), file), { encoding: 'utf8' });
+  let streamError = null;
   try {
-    text = fs.readFileSync(path.resolve(process.cwd(), file), 'utf8');
+    await new Promise((resolve, reject) => { input.once('ready', resolve); input.once('error', reject); });
   } catch (err) {
-    throw new Error(`--anchors: ${file} cannot be read (${err.code ?? err.message})`);
+    throw unreadable(err);
   }
-  const lines = [];
-  text.split('\n').forEach((line, i) => {
-    if (line.trim() === '') return;
-    try {
-      lines.push(parseAnchorLine(line));
-    } catch {
-      throw new Error(`--anchors: line ${i + 1} of ${file} is not an audit chain anchor line`);
+  const lines = readline.createInterface({ input, crlfDelay: Infinity });
+  // A read that fails after the open (a directory, an I/O error) ends the lines.
+  input.on('error', (err) => { streamError = err; lines.close(); });
+  let n = 0;
+  try {
+    for await (const line of lines) {
+      if (streamError != null) break;
+      n++;
+      if (line.trim() === '') continue;
+      let anchor;
+      try {
+        anchor = parseAnchorLine(line);
+      } catch {
+        throw usageError(`--anchors: line ${n} of ${file} is not an audit chain anchor line`);
+      }
+      if (keep != null && !keep.has(anchor.userId)) continue;
+      const list = byTrail.get(anchor.userId);
+      if (list == null) byTrail.set(anchor.userId, [anchor]);
+      else list.push(anchor);
     }
-  });
-  return lines;
+  } catch (err) {
+    throw err?.isUsage ? err : unreadable(err);
+  } finally {
+    lines.close();
+    input.destroy();
+  }
+  if (streamError != null) throw unreadable(streamError);
+  return byTrail;
 }
 
 /** Writes a new Ed25519 private key to `out` (mode 600, never over a file); prints the public key and the key id. */
