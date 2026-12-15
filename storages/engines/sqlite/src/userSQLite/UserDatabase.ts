@@ -15,7 +15,7 @@ import type { NormalizedCondition, ScalarValue } from '../../../../shared/conten
 
 import type { StoredEvent } from '../../../../interfaces/_shared/domain.ts';
 import type { SummarizeParams, SummaryGroup } from '../../../../interfaces/auditStorage/UserAuditDatabase.ts';
-import type { AuditChainSwitch, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainCut, ChainOrigin, CheckpointReason } from '../../../../interfaces/auditStorage/auditChain.ts';
+import type { AuditChainSwitch, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainCut, ChainOrigin, CheckpointReason, AuditImportResult } from '../../../../interfaces/auditStorage/auditChain.ts';
 
 // EventRow equals the canonical SqliteStmt's default row shape, so the
 // shared statement type applies unparameterized.
@@ -31,7 +31,7 @@ const eventsSchema = require('./schema/events.ts');
 const fullTextSearch = require('./fullTextSearch.ts');
 const { toSQLiteStreamFilter } = require('./streamQueryUtils.ts');
 const { summaryBudgetError, summaryInterruptedError, summaryAccessFilter, SUMMARY_ERROR_TYPE } = require('../../../../interfaces/auditStorage/UserAuditDatabase.ts');
-const { CHAIN_VERSION, canonicalAuditRecord, rowHash, genesisHash, restartHash, reportAuditChainTrouble } = require('../../../../interfaces/auditStorage/auditChain.ts');
+const { CHAIN_VERSION, canonicalAuditRecord, rowHash, genesisHash, restartHash, reportAuditChainTrouble, auditChainImport } = require('../../../../interfaces/auditStorage/auditChain.ts');
 const { isPlatformTrail, platformTrailImportError } = require('../../../../interfaces/auditStorage/AuditStorage.ts');
 
 /** A raw events-table row: arbitrary columns per eventsSchema. */
@@ -896,12 +896,13 @@ function insertRow (udb: UserDatabaseInstance, row: EventRow, streamIds: unknown
 }
 
 /** `insertRow`, except that a row whose id is already stored is skipped (only that conflict: any other constraint still throws). */
-function insertRowIfAbsent (udb: UserDatabaseInstance, row: EventRow, streamIds: unknown): void {
+function insertRowIfAbsent (udb: UserDatabaseInstance, row: EventRow, streamIds: unknown): boolean {
   const terms = termsOf(streamIds);
   const create = udb.eventQueries.createIfAbsent ??= prepareCreateQuery(udb.db, 'events', Object.keys(tableSchemas.events), 'ON CONFLICT (eventid) DO NOTHING');
-  udb.db.transaction(() => {
-    if (create.run(row).changes === 0) return;
+  return udb.db.transaction((): boolean => {
+    if (create.run(row).changes === 0) return false;
     for (const term of terms) udb.eventQueries.addTerm.run(term);
+    return true;
   })();
 }
 
@@ -1264,18 +1265,113 @@ UserDatabase.prototype.importAllEvents = async function (this: UserDatabaseInsta
  * stored one kept (as the PostgreSQL engine does): a restore onto a trail
  * kept after an erasure adds the backup's rows it lacks.
  */
-AuditUserDatabase.prototype.importAllEvents = async function (this: UserDatabaseInstance, events: EventRow[]): Promise<void> {
+AuditUserDatabase.prototype.importAllEvents = async function (this: UserDatabaseInstance, events: EventRow[]): Promise<AuditImportResult> {
   if (isPlatformTrail(this.userId)) throw platformTrailImportError();
-  await importRows(this, events, true);
+  const result: AuditImportResult = { imported: 0, chained: this.chain?.on === true, firstSeq: null, lastSeq: null };
+  if (!result.chained) {
+    for (const event of events) {
+      await concurrentSafeWrite.execute(() => { if (insertRowIfAbsent(this, event, event.streamIds)) result.imported++; });
+    }
+    return result;
+  }
+  // One immediate transaction per batch: live writes of this trail (in this
+  // process, or another) go between two batches.
+  const size = Math.max(1, auditChainImport.batchSize);
+  for (let i = 0; i < events.length; i += size) {
+    const batch = events.slice(i, i + size);
+    let done: ImportBatch | null = null;
+    try {
+      const run = this.db.transaction(() => linkedImportBatch(this, batch));
+      await concurrentSafeWrite.execute(() => { done = run.immediate(); });
+    } catch (err) {
+      if (err instanceof RowInsertFailure) throw err.failure;
+      // The batch rolled back: inserted once outside the chain, never lost.
+      let inserted = 0;
+      await concurrentSafeWrite.execute(() => {
+        inserted = 0;
+        this.db.transaction(() => { for (const event of batch) if (insertRowIfAbsent(this, event, event.streamIds)) inserted++; }).immediate();
+      });
+      result.imported += inserted;
+      if (inserted > 0) reportAuditChainTrouble(this.logger, 'unchained', this.userId as string, `${inserted} imported record(s): ` + ((err as Error)?.message ?? String(err)));
+      continue;
+    }
+    const b = done as unknown as ImportBatch;
+    result.imported += b.imported;
+    if (b.firstSeq != null) {
+      result.firstSeq ??= b.firstSeq;
+      result.lastSeq = b.lastSeq;
+    }
+    if (b.restartReason != null) reportAuditChainTrouble(this.logger, 'restart', this.userId as string, b.restartReason + ', at seq ' + b.firstSeq + ' (import)');
+  }
+  return result;
 };
 
-async function importRows (udb: UserDatabaseInstance, events: EventRow[], skipExisting: boolean): Promise<void> {
-  for (const event of events) {
-    await concurrentSafeWrite.execute(() => {
-      if (skipExisting) insertRowIfAbsent(udb, event, event.streamIds);
-      else insertRow(udb, event, event.streamIds);
-    });
+type ImportBatch = { imported: number, firstSeq: number | null, lastSeq: number | null, restartReason: string | null };
+
+/**
+ * One batch of an import, linked, synchronous, inside one immediate
+ * transaction (see `linkedInsert`): each row whose id is not stored yet is
+ * inserted, read back and chained with origin `restore` (the first of the
+ * batch with origin `restart` when the chain cannot continue); a skipped row
+ * is left as it is. The head is written once, when a row was linked.
+ */
+function linkedImportBatch (udb: UserDatabaseInstance, rows: EventRow[]): ImportBatch {
+  const userId = udb.userId as string;
+  const head = udb.db.prepare<HeadRow>('SELECT * FROM audit_chain_head WHERE id = 1').get();
+  const maxSeq = (udb.db.prepare<{ m: number | null }>('SELECT max(seq) AS m FROM audit_chain').get()?.m) ?? null;
+  const now = Date.now();
+  let preChainCount: number | null = head?.pre_chain_count ?? null;
+  let startedMs: number | null = head?.started_ms ?? null;
+  let restartReason: string | null = null;
+  let seq: number;
+  let origin: ChainOrigin = 'restore';
+  let prevHash: string;
+  if (head == null && maxSeq == null) {
+    seq = 1;
+    preChainCount = Number(udb.db.prepare<{ n: number }>('SELECT count(*) AS n FROM events').get()?.n ?? 0);
+    startedMs = now;
+    prevHash = genesisHash(userId, preChainCount, startedMs);
+  } else if (head == null || (maxSeq != null && maxSeq > head.seq)) {
+    seq = (maxSeq as number) + 1;
+    origin = 'restart';
+    prevHash = restartHash(userId, seq);
+    restartReason = head == null ? 'the head is missing while chain rows exist' : 'the next seq is already taken';
+  } else {
+    seq = head.seq + 1;
+    prevHash = head.row_hash;
   }
+  const create = udb.eventQueries.createIfAbsent ??= prepareCreateQuery(udb.db, 'events', Object.keys(tableSchemas.events), 'ON CONFLICT (eventid) DO NOTHING');
+  const link = udb.db.prepare('INSERT INTO audit_chain (seq, eventid, origin, prev_hash, row_hash, chain_version) VALUES (?, ?, ?, ?, ?, ?)');
+  const readBack = udb.db.prepare('SELECT * FROM events WHERE rowid = ?');
+  let firstSeq: number | null = null;
+  let imported = 0;
+  for (const row of rows) {
+    let rowId: number | bigint;
+    try {
+      const res = create.run(row);
+      if (res.changes === 0) continue;
+      rowId = res.lastInsertRowid;
+      for (const term of termsOf(row.streamIds)) udb.eventQueries.addTerm.run(term);
+    } catch (err) {
+      if (isBusy(err)) throw err;
+      throw new RowInsertFailure(err);
+    }
+    const stored = readBack.get(rowId) as EventRow;
+    const eventId = stored.eventid; // read before `fromDB`, which renames it in place
+    const hash = rowHash(seq, origin, prevHash, canonicalAuditRecord(eventsSchema.fromDB(stored)));
+    link.run(seq, eventId, origin, prevHash, hash, CHAIN_VERSION);
+    imported++;
+    firstSeq ??= seq;
+    prevHash = hash;
+    seq++;
+    origin = 'restore';
+  }
+  if (firstSeq == null) return { imported: 0, firstSeq: null, lastSeq: null, restartReason: null };
+  udb.db.prepare('INSERT INTO audit_chain_head (id, seq, row_hash, pre_chain_count, started_ms, last_checkpoint_seq, last_checkpoint_ms, updated_ms) ' +
+    'VALUES (1, @seq, @rowHash, @preChainCount, @startedMs, NULL, NULL, @now) ' +
+    'ON CONFLICT (id) DO UPDATE SET seq = excluded.seq, row_hash = excluded.row_hash, updated_ms = excluded.updated_ms')
+    .run({ seq: seq - 1, rowHash: prevHash, preChainCount, startedMs, now });
+  return { imported, firstSeq, lastSeq: seq - 1, restartReason };
 }
 
 function prepareEventsDeleteQuery (params: GetParams): SqlPart & { usesFullText: boolean } {

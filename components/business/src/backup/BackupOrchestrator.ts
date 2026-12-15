@@ -12,7 +12,9 @@ import type { AuditStorage } from '../../../../storages/interfaces/auditStorage/
 import type { UserManifest } from '../../../../storages/interfaces/backup/BackupWriter.ts';
 import type { Chain } from '../../../../storages/interfaces/backup/chain.ts';
 import type { ExternalIdsService } from '../external-ids/service.ts';
+import type { AuditChainSummary } from '../../../../storages/interfaces/auditStorage/auditChain.ts';
 const require = createRequire(import.meta.url);
+const { readAuditChainSummary } = require('storages/interfaces/auditStorage/auditChain.ts') as typeof import('../../../../storages/interfaces/auditStorage/auditChain.ts');
 const { fromCallback } = require('utils');
 const timestamp = require('unix-timestamp');
 const { sanitize } = require('storages/interfaces/backup/sanitize.ts');
@@ -288,6 +290,7 @@ class BackupOrchestrator {
     // `created` and `modified` on both engines, the fields the filter reads,
     // so audit is bounded by `snapshotBefore` and, on an incremental run, by
     // `since`.
+    let auditChain: AuditChainSummary | null = null;
     if (this.auditStorage) {
       const userAudit = await this.auditStorage.forUser(userId);
       // Prefer the streamed producer (bounded memory) when the audit engine
@@ -299,6 +302,14 @@ class BackupOrchestrator {
         : await userAudit.exportAllEvents();
       const auditPipeline = this._exportPipeline(auditSource, snapshotBefore, since, 'audit');
       await userWriter.writeAudit(auditPipeline);
+      // The audit chain of the account as found right after its export (the
+      // chain's own tables are not backed up): kept in the run's manifest,
+      // covered by its signature. A read that fails costs the summary only.
+      try {
+        auditChain = await readAuditChainSummary(userAudit);
+      } catch (e: unknown) {
+        this.logger.warn(`Audit chain summary not read for user ${userId}: ${(e as Error).message}`);
+      }
     }
 
     // Routable aliases (minted access aliases and former usernames): not in
@@ -335,7 +346,7 @@ class BackupOrchestrator {
     }
 
     const userManifest = await userWriter.close();
-    return { ...userManifest, aliases };
+    return { ...userManifest, aliases, ...(auditChain != null ? { auditChain } : {}) };
   }
 
   /**

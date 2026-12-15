@@ -186,4 +186,23 @@ describe('[ACKP] audit chain checkpoints', function () {
     assert.strictEqual(auditAnchorTrouble.dropped - dropped, 2, 'one running, two waiting, two dropped');
     await anchor.flush();
   });
+
+  it('[ACKP9] a checkpoint of the head now (a restore\'s): through `store`, signed with a key, unsigned without; none without a head; never a throw', async () => {
+    const head = { seq: 4, rowHash: 'ab'.repeat(32) };
+    const stored = [];
+    const t = { auditChainHead: async () => head, writeCheckpoint: async (cp) => { stored.push(cp); return { stored: true, existing: null }; } };
+    const signer = new AuditCheckpointer({ privateKey, now: () => 1765000000000 });
+    const cp = await signer.checkpointHead(t, 'ackp9', 'restore');
+    assert.deepStrictEqual([cp.seq, cp.rowHash, cp.reason, cp.timeMs, cp.keyId], [4, head.rowHash, 'restore', 1765000000000, auditChainKeyId(publicKey)]);
+    assert.ok(checkpointSignatureValid('ackp9', cp, publicKey));
+    assert.deepStrictEqual(stored, [cp]);
+    const unsigned = await new AuditCheckpointer({}).checkpointHead(t, 'ackp9', 'restore');
+    assert.deepStrictEqual([unsigned.keyId, unsigned.signature], [null, null], 'hash-only: unsigned');
+    assert.strictEqual(await signer.checkpointHead({ auditChainHead: async () => null, writeCheckpoint: t.writeCheckpoint }, 'ackp9', 'restore'), null);
+    assert.strictEqual(await signer.checkpointHead({}, 'ackp9', 'restore'), null, 'an engine that cannot tell');
+    const failed = auditCheckpointTrouble.failed;
+    const broken = { auditChainHead: async () => head, writeCheckpoint: async () => { throw new Error('injected'); } };
+    assert.strictEqual(await signer.checkpointHead(broken, 'ackp9', 'restore'), null);
+    assert.strictEqual(auditCheckpointTrouble.failed - failed, 1, 'counted');
+  });
 });

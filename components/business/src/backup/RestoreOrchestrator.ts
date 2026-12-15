@@ -11,6 +11,8 @@ import type { ExternalIdsService, ExternalIdRestoreSummary } from '../external-i
 import type { ErasuresLocalDB, AccountErasureRow } from '../../../../storages/interfaces/baseStorage/ErasuresLocalDB.ts';
 import type { RetentionRecord } from '../../../../storages/interfaces/managedStorage/ManagedStorage.ts';
 import type { LedgerKv, LedgerKey } from '../erasureLedger/index.ts';
+import type { AuditImportResult } from '../../../../storages/interfaces/auditStorage/auditChain.ts';
+import type { RestoredAuditChain } from '../auth/accountAudit.ts';
 import { erasureLedgerConfig } from '../erasureLedger/config.ts';
 import { ledgerKey, readErasureRecord, writeErasureRecord, erasedAfter, markRestored, mergeErasureLedgerRows, isErasureLedgerEntry, otherKeyRecordCount, otherKeyWarning } from '../erasureLedger/index.ts';
 const require = createRequire(import.meta.url);
@@ -38,6 +40,7 @@ const SAFE_SEGMENT_RE = /^[A-Za-z0-9_-]{3,64}$/;
 // The audit storage's id of this core's platform trail is never an account:
 // restored under it, an account would read and own that trail.
 const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts') as { PLATFORM_TRAIL_USER_ID: string };
+const { auditChainSummaryOf } = require('storages/interfaces/auditStorage/auditChain.ts') as typeof import('../../../../storages/interfaces/auditStorage/auditChain.ts');
 
 function isRestorableUser (entry: { userId?: unknown; username?: unknown } | null | undefined): boolean {
   return entry != null &&
@@ -127,6 +130,8 @@ class RestoreOrchestrator {
   ledgerConfig: { get (key: string): unknown } | null = null;
   /** What the `account.restored` record of each account restored by this run says, by the id restored under (`recordRestored`). */
   restoreFacts: Map<string, RestoreFacts> = new Map();
+  /** What the audit import of each account did, by the id restored under, until its restore facts take it. */
+  auditImports: Map<string, AuditImportResult> = new Map();
   /**
    * Under `audit.onUserDelete: keep`, the accounts whose audit trail this
    * restore created (none there before its import): an undone restore that
@@ -241,7 +246,7 @@ class RestoreOrchestrator {
         }
 
         imported.push(await this._restoreSingleUser(reader, userId, username, opts, undefined, report.erasuresWithdrawn,
-          { snapshotMs: snapshotMsOf(manifest, userId), override: erased.override.find((r) => r.userId === userId) ?? null, sourceEngine: sourceEngineOf(manifest) }));
+          { snapshotMs: snapshotMsOf(manifest, userId), override: erased.override.find((r) => r.userId === userId) ?? null, sourceEngine: sourceEngineOf(manifest), auditChain: userManifest.auditChain }));
         pendingAliases.push({ userId, username, aliases: aliasesOf(userManifest) });
         report.restored.push({ userId, username });
       }
@@ -351,7 +356,7 @@ class RestoreOrchestrator {
 
     const erasuresWithdrawn: AccountErasureRow[] = [];
     const imported = await this._restoreSingleUser(reader, userId, username, opts, targetUserId, erasuresWithdrawn,
-      { snapshotMs: snapshotMsOf(manifest, userId), override: erased.override[0] ?? null, sourceEngine: sourceEngineOf(manifest) });
+      { snapshotMs: snapshotMsOf(manifest, userId), override: erased.override[0] ?? null, sourceEngine: sourceEngineOf(manifest), auditChain: userManifest.auditChain });
 
     const restored = [{ userId: targetUserId, username }];
     try {
@@ -425,7 +430,7 @@ class RestoreOrchestrator {
    * not linked: the caller links them after the platform rows are written.
    */
   async _restoreSingleUser (reader: BackupReaderLike, userId: string, username: string, opts: RestoreOptions, targetUserId?: string, erasuresWithdrawn: AccountErasureRow[] = [],
-    backup: { snapshotMs: number | null; override: ErasedSinceRef | null; sourceEngine?: string | null } = { snapshotMs: null, override: null }): Promise<ImportedAccount> {
+    backup: { snapshotMs: number | null; override: ErasedSinceRef | null; sourceEngine?: string | null; auditChain?: unknown } = { snapshotMs: null, override: null }): Promise<ImportedAccount> {
     targetUserId = targetUserId || userId;
 
     this.logger.info(`Restoring user: ${username} (${userId}${targetUserId !== userId ? ' -> ' + targetUserId : ''})`);
@@ -468,7 +473,15 @@ class RestoreOrchestrator {
     const afterErasure = backup.override != null
       ? (backup.override.unfinished != null ? 'unfinished' : 'completed')
       : (withdrawn != null ? 'unfinished' : null);
-    (this.restoreFacts ??= new Map()).set(targetUserId, { snapshotMs: backup.snapshotMs, target: existed ? 'existing' : 'new', afterErasure });
+    // The audit chain: stated when the import linked rows, or when the backup
+    // carries the account's chain summary.
+    const auditImport = this.auditImports?.get(targetUserId) ?? null;
+    this.auditImports?.delete(targetUserId);
+    const source = auditChainSummaryOf(backup.auditChain);
+    const auditChain = auditImport?.chained === true || source != null
+      ? { imported: auditImport?.imported ?? 0, firstSeq: auditImport?.firstSeq ?? null, lastSeq: auditImport?.lastSeq ?? null, ...(source != null ? { source } : {}) }
+      : null;
+    (this.restoreFacts ??= new Map()).set(targetUserId, { snapshotMs: backup.snapshotMs, target: existed ? 'existing' : 'new', afterErasure, auditChain });
     return pending;
   }
 
@@ -764,7 +777,8 @@ class RestoreOrchestrator {
         for await (const ae of await userReader.readAudit()) {
           auditEvents.push(ae);
         }
-        await this._restoreAudit(targetUserId, auditEvents);
+        const done = await this._restoreAudit(targetUserId, auditEvents);
+        if (done != null) (this.auditImports ??= new Map()).set(targetUserId, done);
       } catch (e: unknown) {
         this.logger.warn(`Audit import failed for user ${targetUserId}: ${(e as Error).message}`);
       }
@@ -1402,15 +1416,23 @@ class RestoreOrchestrator {
     return summary;
   }
 
-  async _restoreAudit (targetUserId: string, auditEvents: unknown[]) {
+  /**
+   * Imports the backup's audit rows into the restored account's trail; with
+   * the audit chain on, the engine links them (origin `restore`). Resolves
+   * what the import did (kept for the account's `account.restored` record),
+   * null when nothing was imported or the engine does not say.
+   */
+  async _restoreAudit (targetUserId: string, auditEvents: unknown[]): Promise<AuditImportResult | null> {
     // `AuditStorage.forUser` is async (returns Promise<UserAuditDatabase>):
     // awaited, or `.importAllEvents` would be read on a pending Promise.
-    if (this.auditStorage == null || auditEvents.length === 0) return;
+    if (this.auditStorage == null || auditEvents.length === 0) return null;
     const userAudit = await this.auditStorage.forUser(targetUserId);
     // Every row goes to the restored account's trail: a row naming another
     // account (or the platform trail, a crafted backup) is written under it.
     const rows = auditEvents.map((row) => row != null && typeof row === 'object' && 'user_id' in row ? { ...row, user_id: targetUserId } : row);
-    await userAudit.importAllEvents(rows);
+    const result = await userAudit.importAllEvents(rows);
+    if (result == null || typeof result !== 'object' || typeof (result as AuditImportResult).imported !== 'number') return null;
+    return result as AuditImportResult;
   }
 
   /**
@@ -2150,7 +2172,8 @@ type SeriesConnectionLike = {
   importDatabase (namespace: string, data: { measurements: unknown[] }): Promise<unknown>;
   dropDatabase (namespace: string): Promise<unknown>;
 };
-type UserManifest = { userId: string; username: string; aliases?: unknown; stats?: Record<string, unknown> };
+/** `auditChain`: the summary the run wrote (input: checked with `auditChainSummaryOf` before use). */
+type UserManifest = { userId: string; username: string; aliases?: unknown; stats?: Record<string, unknown>; auditChain?: unknown };
 /** The managed storage's methods the restore calls (storages/interfaces/managedStorage/ManagedStorage.ts). */
 type ManagedStoreLike = {
   getRetained (userId: string): Promise<unknown | null>;
@@ -2261,7 +2284,7 @@ type UserReader = {
 type ImportedAccount = { userId: string; entries: unknown[]; verifiedEmails?: string[]; ssoBindings?: SsoBinding[] };
 type AccountRef = { userId: string; username: string };
 /** What the record of an account's restore says (business/src/auth/accountAudit.ts `AccountRestore`). */
-type RestoreFacts = { snapshotMs: number | null; target: 'new' | 'existing'; afterErasure: 'completed' | 'unfinished' | null };
+type RestoreFacts = { snapshotMs: number | null; target: 'new' | 'existing'; afterErasure: 'completed' | 'unfinished' | null; auditChain?: RestoredAuditChain | null };
 type BackupReaderLike = {
   readManifest (): Promise<Manifest>;
   openUser (userId: string): Promise<UserReader>;

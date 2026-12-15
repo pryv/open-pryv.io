@@ -153,6 +153,33 @@
   next cut; the previous record pushed out of a full lookup window; no head to sign; the record written outside the
   chain), `[CKBVK]`.
 
+### Audit chain: backup and restore
+
+- `importAllEvents` (both engines) links each row it inserts with origin `restore`, in the order given, one
+  transaction per batch of 500 rows (`auditChainImport.batchSize`) under the trail's serialisation (SQLite: an
+  immediate transaction; PostgreSQL: the trail's advisory lock, through the trail's queue in the process): on a trail
+  with a chain it continues after the head, else it starts there (genesis counting the records already there); a
+  row whose id is already stored is skipped and left as it is; a lost head or a taken position restarts the chain at
+  the first row of the batch. Live records of the trail go between two batches (measured on a laptop: a batch of 500
+  commits in about 0.08 s on PostgreSQL, 0.03 s on SQLite). A failure of the chain step inserts that batch outside the
+  chain (logged, counted), never fails the import; a failure of a row's own insert fails as before. It resolves
+  `{ imported, chained, firstSeq, lastSeq }` (`AuditImportResult`); with the chain off it inserts as before and says
+  how many rows it inserted.
+- Backup: each account's entry of the run manifest carries `auditChain: { headSeq, headHash, lastCheckpoint }`, read
+  right after the account's audit export (covered by the run's signature; the chain's own tables are not backed up;
+  readers ignore unknown fields, so no format change). `readAuditChainSummary`, and `auditChainSummaryOf` which checks
+  a manifest's summary field by field before use.
+- Restore: `account.restored` carries `record.auditChain: { imported, firstSeq, lastSeq, source }` (`source`: the
+  backup's summary when it has a well-formed one, the newest run's for a chain of runs) when the import ran with the
+  chain on or the backup has a summary; then a `restore` checkpoint of the trail's head is written through the
+  process's checkpointer (`AuditCheckpointer.checkpointHead`: signed and anchored with a key, unsigned without; never
+  throws). An audit import that fails still only logs a warning and the account's data is restored.
+- Tests: `[ACH20]`-`[ACH25]` (engines: a fresh trail, a kept trail with a row already stored, live writes of two
+  handles during an import, a failing chain step and a restart, the chain off, the platform trail refused), `[ACKP9]`,
+  `[ACRS]` (bin/backup.js round trips: backup, erase, restore and verify; a signed and anchored restore checkpoint; a
+  kept trail under `keep`; an incremental run set; a backup without the summary or with a malformed one; a restore
+  under another user id), `[AARS]` follows the new field.
+
 ### Key root apart from the admin key
 
 - `business/src/keys/keyRoot.ts`: `readKeyRoot(config)` (`auth.keyRoot`, else `auth.adminAccessKey`;

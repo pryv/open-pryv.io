@@ -7,6 +7,7 @@
 
 import type { Readable } from 'stream';
 import type { RetentionRecord } from '../managedStorage/ManagedStorage.ts';
+import type { AuditChainSummary } from '../auditStorage/auditChain.ts';
 
 /** Per-user manifest returned by `UserBackupWriter.close()`. */
 export type UserManifest = {
@@ -25,6 +26,13 @@ export type UserManifest = {
    * absent in backups written before aliases were backed up.
    */
   aliases?: string[];
+  /**
+   * The account's audit chain as the run found it (head, last checkpoint),
+   * added by the orchestrator like `aliases`; absent when the trail has no
+   * chain, and in backups written before it was recorded. A reader ignores it
+   * or checks it (`auditChainSummaryOf`): it is input.
+   */
+  auditChain?: AuditChainSummary;
 };
 
 /**

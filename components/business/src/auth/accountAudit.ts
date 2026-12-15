@@ -9,6 +9,8 @@ import { createId as cuid } from '@paralleldrive/cuid2';
 import timestamp from 'unix-timestamp';
 import { parseAccessRef } from '../accesses/refs.ts';
 import { SYSTEM_USER_ACCESS_ID } from '../users/UserRepositoryOptions.ts';
+import { auditChainSummaryOf } from 'storages/interfaces/auditStorage/auditChain.ts';
+import type { AuditChainSummary } from 'storages/interfaces/auditStorage/auditChain.ts';
 
 /**
  * The records the server writes in an account's own trail about the account
@@ -78,21 +80,43 @@ export type AccountRestore = {
   target: 'new' | 'existing';
   /** The restore overrode an erasure recorded after the backup (`completed`), or withdrew one that had stopped (`unfinished`). */
   afterErasure?: 'completed' | 'unfinished' | null;
+  /**
+   * What the restore did to the audit chain of the trail (see
+   * `RestoredAuditChain`): written in the record as `record.auditChain`, and
+   * followed by a `restore` checkpoint of the trail's head. Absent: the
+   * record says nothing of it, and no checkpoint is written.
+   */
+  auditChain?: RestoredAuditChain | null;
+};
+
+/**
+ * The audit records of the backup imported into the trail (`imported`: the
+ * rows inserted, those already there skipped), the first and last seq the
+ * import linked them at (with origin `restore`; null when the chain was off
+ * or nothing was linked; records written live during the import may sit
+ * between them), and the backup's summary of the account's chain when it has
+ * one (`source`, checked: see `auditChainSummaryOf`).
+ */
+export type RestoredAuditChain = {
+  imported: number;
+  firstSeq: number | null;
+  lastSeq: number | null;
+  source?: AuditChainSummary | null;
 };
 
 let uninitialisedLogged = false;
 
-/** Writes `content` in `userId`'s trail, waiting at most `waitMs` for the storage when set; never throws. */
-async function write (userId: string, action: string, accessId: string | null, content: Record<string, unknown>, config: ConfigReader, waitMs: number | null = null): Promise<void> {
+/** Writes `content` in `userId`'s trail, waiting at most `waitMs` for the storage when set; never throws. Resolves whether it was written. */
+async function write (userId: string, action: string, accessId: string | null, content: Record<string, unknown>, config: ConfigReader, waitMs: number | null = null): Promise<boolean> {
   try {
-    if (config.get('audit:active') !== true) return;
+    if (config.get('audit:active') !== true) return false;
     // Loaded on demand: the audit singleton must not be pulled in before the
     // storages have initialised it.
     const audit = (await import('audit')).default;
     if (audit.filter == null) {
       if (!uninitialisedLogged) logger.warn('The audit is not initialised in this process: the accounts it erases or restores leave no audit record of it');
       uninitialisedLogged = true;
-      return;
+      return false;
     }
     const C = audit.CONSTANTS;
     const now = timestamp.now();
@@ -110,8 +134,28 @@ async function write (userId: string, action: string, accessId: string | null, c
       type: ACCOUNT_EVENT_TYPE,
       content: { action, ...content }
     }, action, 'event', waitMs);
+    return true;
   } catch (err) {
     logger.error(`Audit record "${action}" not written for ${userId}`, err);
+    return false;
+  }
+}
+
+/**
+ * The `restore` checkpoint of the trail's head, through the checkpointer the
+ * audit started with (signed when this process has the key, else unsigned).
+ * Never throws: the restore stands whatever happens here.
+ */
+async function checkpointRestored (userId: string): Promise<void> {
+  try {
+    const audit = (await import('audit')).default;
+    const { getAuditCheckpointer } = await import('audit/src/auditCheckpoints.ts');
+    const checkpointer = getAuditCheckpointer();
+    if (audit.storage == null || checkpointer == null) return;
+    const trail = await audit.storage.forUser(userId);
+    await checkpointer.checkpointHead(trail as Parameters<typeof checkpointer.checkpointHead>[0], userId, 'restore');
+  } catch (err) {
+    logger.error(`The restore checkpoint of the audit trail of ${userId} was not written`, err);
   }
 }
 
@@ -152,12 +196,29 @@ export function backupDateOf (snapshotMs: unknown, now: number = Date.now()): st
  */
 export async function recordAccountRestored (userId: string, restore: AccountRestore, config: ConfigReader = getConfigSync()): Promise<void> {
   const backupDate = backupDateOf(restore.snapshotMs);
-  await write(userId, ACCOUNT_RESTORED_ACTION, null, {
+  const chain = restore.auditChain != null ? auditChainWordsOf(restore.auditChain) : null;
+  const written = await write(userId, ACCOUNT_RESTORED_ACTION, null, {
     source: { name: 'backup' },
     record: {
       ...(backupDate != null ? { backupDate } : {}),
       target: restore.target === 'existing' ? 'existing' : 'new',
-      ...(restore.afterErasure === 'completed' || restore.afterErasure === 'unfinished' ? { afterErasure: restore.afterErasure } : {})
+      ...(restore.afterErasure === 'completed' || restore.afterErasure === 'unfinished' ? { afterErasure: restore.afterErasure } : {}),
+      ...(chain != null ? { auditChain: chain } : {})
     }
   }, config);
+  // After the record, so that it is under the checkpoint.
+  if (written && chain != null) await checkpointRestored(userId);
+}
+
+const seqOrNull = (v: unknown): number | null => Number.isSafeInteger(v) && (v as number) >= 1 ? v as number : null;
+
+/** `record.auditChain` of the record: counts and seqs as numbers, the summary checked again. */
+function auditChainWordsOf (c: RestoredAuditChain): Record<string, unknown> {
+  const source = auditChainSummaryOf(c.source);
+  return {
+    imported: Number.isSafeInteger(c.imported) && c.imported >= 0 ? c.imported : 0,
+    firstSeq: seqOrNull(c.firstSeq),
+    lastSeq: seqOrNull(c.lastSeq),
+    ...(source != null ? { source } : {})
+  };
 }
