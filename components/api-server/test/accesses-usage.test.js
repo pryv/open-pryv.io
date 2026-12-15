@@ -268,6 +268,8 @@ describe('[AUG] accesses usage for the owner', function () {
       'system.managedStorage.lookupRetained', 'admin.managedStorage.retentionExpired', 'admin.managedStorage.orphanAdopted',
       // the platform trail's retention pass and its export by the shell tool
       'admin.platformTrail.pruned', 'admin.cli.trail.exported',
+      // the retention of the accounts' trails: the record of a cut in the account's trail, the report of a pass
+      'account.auditPruned', 'admin.accountTrails.pruned',
       // the consent relationships checked by the shell tool, an access revoked by it
       'admin.cli.cmc.peersAudited', 'admin.cli.access.revoked',
       // the delegation relationships checked by the shell tool
