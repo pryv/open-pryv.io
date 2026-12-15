@@ -20,7 +20,7 @@ const require = createRequire(import.meta.url);
  */
 
 const assert = require('node:assert');
-const { listeningAgent, snapshotMemoryConfig } = require('test-helpers');
+const { listeningAgent, snapshotMemoryConfig, injectTestConfigSnapshot } = require('test-helpers');
 const cuid = require('cuid');
 const charlatan = require('charlatan');
 
@@ -47,6 +47,7 @@ describe('[RGMD] register: multi-core (dnsLess=false path)', function () {
   let preExistingUserIds;
   let savedMemoryService;
   let restoreCore;
+  let restoreTestScope;
 
   function getPlatformDB () {
     return require('storages').platformDB;
@@ -66,6 +67,9 @@ describe('[RGMD] register: multi-core (dnsLess=false path)', function () {
     const memoryService = config.store.stores.memory.get('service');
     savedMemoryService = memoryService === undefined ? undefined : structuredClone(memoryService);
     restoreCore = snapshotMemoryConfig(['core:url', 'core:id', 'core:isSingleCore']);
+    // The test scope as the run set it (initCore's dnsLess baseline included):
+    // put back as it was, never emptied, so later files keep their topology.
+    restoreTestScope = injectTestConfigSnapshot({});
     const allData = await getPlatformDB().exportAll();
     savedPlatformData = allData.filter(e => e.username != null);
     // Users present before this suite keep their platform entries (restored
@@ -89,10 +93,10 @@ describe('[RGMD] register: multi-core (dnsLess=false path)', function () {
     if (savedPlatformData && savedPlatformData.length > 0) {
       await getPlatformDB().importAll(savedPlatformData);
     }
-    config.injectTestConfig({});
+    if (restoreTestScope != null) restoreTestScope();
     // Restore mutated keys to their pre-describe values. Only the keys config
     // plugins claim with set() at boot (service, core:*) are restored in the
-    // memory scope; dns:domain came from the test scope, emptied above.
+    // memory scope; dns:domain came from the test scope, put back as it was above.
     // The memory scope's own values as they were: a copy of a merged value
     // there (the whole `service` object, a default core:id) would hide the
     // platform store and every later injection of the test scope.
@@ -552,7 +556,7 @@ describe('[RGMD] register: multi-core (dnsLess=false path)', function () {
     // bundle set dns.publicIp but not core.ip — without the fallback their
     // self-registration carries no ip and those names return empty answers.
     afterEach(async function () {
-      config.injectTestConfig({});
+      restoreTestScope();
     });
 
     it('[MCIP1] falls back to dns.publicIp when dns.active is on and core.ip is unset', async function () {
