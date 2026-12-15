@@ -249,7 +249,21 @@
 - `ackHandler` no longer writes the core-info row: the token is consumed and the snapshot returned; `available`
   is written by the core's own `Platform.registerSelf` (after its storages, so after its Raft join). Tests
   `[ACKAV]`, `[ACKRV]` (revoke-token --ip removes an acked core that never started); the e2e suite asserts the row
-  stays unavailable after the ack. `DnsRegistration.unregisterNewCore`
+  stays unavailable after the ack.
+- Review follow-ups: `fetchStatusPid` gives up after 2 s (`AbortSignal.timeout`), so the `join-pending` refusal is
+  not held by a listener that never answers (in `[DLJNF]`); `issuingCaProblem` matches any certificate of a
+  multi-certificate `trustedCaFile` and reports an unreadable CA dir (EACCES) as such (tests in `[BNCA2]`,
+  `[BNCA3]`; `[BNCA1]` also checks a refused `--replace` keeps the earlier tokens); `ClusterCA.issueNodeCert`
+  throws without a CA instead of calling `ensure()` (test `[CLNC1]`); `ackHandler`'s `PlatformDBLike` drops
+  `setCoreInfo`. The `core-not-joined` message and two comments (`systemPlatformConfig.ts`, `routes/system.ts`)
+  no longer say the ack opens the core. New test `[RSPR1]` (`register-self-preregistered-seq.test.js`):
+  `registerSelf` over a pre-registered row ends available with a release, and keeps an administrator's closure.
+- Bootstrap `applyBundle.appliedBundle({ configDir, tlsDir })` (exported): `bootstrap-config.yml` with the
+  `--bootstrap` header (`BOOTSTRAP_HEADER`, also used by `writeBootstrapConfig`), a `core.id`, the
+  `storages.engines.rqlite.tls` paths of `tlsDir`, the three TLS files readable and `node.crt` issued to
+  `CN=<core.id>` by `ca.crt`; or `{ problem }`. `consumer.consume` with a missing bundle file returns
+  `{ alreadyApplied: true, ackResponse: null, ... }` when it holds, and otherwise refuses with the problem. Test
+  `[BSRS1]`. `DnsRegistration.unregisterNewCore`
   is unchanged (it removes an unavailable row without `release`, which now includes an acked core that never
   started).
 

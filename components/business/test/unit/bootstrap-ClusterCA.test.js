@@ -45,6 +45,13 @@ describe('[CLUSTERCA] ClusterCA', function () {
     if (tmpDir && fs.existsSync(tmpDir)) fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  /** A CA holder: the CA created (`ensure()`), as `init-ca-holder` does. */
+  function holder () {
+    const ca = new ClusterCA({ dir: tmpDir });
+    ca.ensure();
+    return ca;
+  }
+
   describe('ensure()', () => {
     it('creates ca.key and ca.crt on first call', () => {
       const ca = new ClusterCA({ dir: tmpDir });
@@ -92,14 +99,14 @@ describe('[CLUSTERCA] ClusterCA', function () {
 
   describe('issueNodeCert()', () => {
     it('returns a PEM cert + key pair', () => {
-      const ca = new ClusterCA({ dir: tmpDir });
+      const ca = holder();
       const { certPem, keyPem } = ca.issueNodeCert({ coreId: 'core-b' });
       assert(certPem.startsWith('-----BEGIN CERTIFICATE-----'));
       assert(keyPem.includes('PRIVATE KEY'));
     });
 
     it('signs node cert with the cluster CA', () => {
-      const ca = new ClusterCA({ dir: tmpDir });
+      const ca = holder();
       const { certPem } = ca.issueNodeCert({ coreId: 'core-b' });
       const x509 = new crypto.X509Certificate(certPem);
       const caX509 = new crypto.X509Certificate(ca.getCACertPem());
@@ -110,35 +117,37 @@ describe('[CLUSTERCA] ClusterCA', function () {
     });
 
     it('includes the coreId as a DNS SAN', () => {
-      const ca = new ClusterCA({ dir: tmpDir });
+      const ca = holder();
       const { certPem } = ca.issueNodeCert({ coreId: 'core-b' });
       const x509 = new crypto.X509Certificate(certPem);
       assert(/DNS:core-b/.test(x509.subjectAltName), `SAN=${x509.subjectAltName}`);
     });
 
     it('includes an IP SAN when ip is given', () => {
-      const ca = new ClusterCA({ dir: tmpDir });
+      const ca = holder();
       const { certPem } = ca.issueNodeCert({ coreId: 'core-b', ip: '10.0.0.5' });
       const x509 = new crypto.X509Certificate(certPem);
       assert(/IP Address:10\.0\.0\.5/.test(x509.subjectAltName), `SAN=${x509.subjectAltName}`);
     });
 
     it('includes a hostname SAN when different from coreId', () => {
-      const ca = new ClusterCA({ dir: tmpDir });
+      const ca = holder();
       const { certPem } = ca.issueNodeCert({ coreId: 'core-b', hostname: 'core-b.mc.example.com' });
       const x509 = new crypto.X509Certificate(certPem);
       assert(/DNS:core-b\.mc\.example\.com/.test(x509.subjectAltName), `SAN=${x509.subjectAltName}`);
     });
 
-    it('auto-calls ensure() when the CA does not yet exist', () => {
+    it('[CLNC1] refuses without a CA and never creates one (only ensure() does)', () => {
       const ca = new ClusterCA({ dir: tmpDir });
-      assert(!fs.existsSync(path.join(tmpDir, 'ca.crt')));
-      ca.issueNodeCert({ coreId: 'core-b' });
-      assert(fs.existsSync(path.join(tmpDir, 'ca.crt')));
+      assert.throws(() => ca.issueNodeCert({ coreId: 'core-b' }), /no cluster CA in .*ca\.key.*ensure\(\)/);
+      assert.deepEqual(fs.readdirSync(tmpDir), [], 'nothing written');
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      assert.throws(() => ca.issueNodeCert({ coreId: 'core-b' }), /no cluster CA/);
+      assert.equal(fs.existsSync(tmpDir), false, 'no directory created');
     });
 
     it('produces distinct key pairs for distinct cores', () => {
-      const ca = new ClusterCA({ dir: tmpDir });
+      const ca = holder();
       const certA = ca.issueNodeCert({ coreId: 'core-a' });
       const certB = ca.issueNodeCert({ coreId: 'core-b' });
       assert.notEqual(certA.keyPem, certB.keyPem);
@@ -146,7 +155,7 @@ describe('[CLUSTERCA] ClusterCA', function () {
     });
 
     it('does not leave temporary files in the CA directory', () => {
-      const ca = new ClusterCA({ dir: tmpDir });
+      const ca = holder();
       ca.issueNodeCert({ coreId: 'core-b' });
       // After issuance the CA dir must contain only ca.key + ca.crt; ca.srl
       // is OpenSSL's serial file and may or may not be present depending on
@@ -176,7 +185,7 @@ describe('[CLUSTERCA] ClusterCA', function () {
     });
 
     it('[CLCX2] a node cert is an end entity for TLS server and client use, signed digitally only', () => {
-      const ca = new ClusterCA({ dir: tmpDir });
+      const ca = holder();
       const { certPem } = ca.issueNodeCert({ coreId: 'core-b', ip: '10.0.0.5', hostname: 'core-b.mc.example.com' });
       const t = text(certPem);
       assert.match(t, /Basic Constraints: critical\s+CA:FALSE/);
@@ -189,7 +198,7 @@ describe('[CLUSTERCA] ClusterCA', function () {
     });
 
     it('[CLCX4] refuses a coreId, hostname or ip that is not a plain name or address', () => {
-      const ca = new ClusterCA({ dir: tmpDir });
+      const ca = holder();
       assert.throws(() => ca.issueNodeCert({ coreId: 'core-b\nbasicConstraints = CA:TRUE' }), /invalid coreId/);
       assert.throws(() => ca.issueNodeCert({ coreId: 'core-b, DNS:evil.example' }), /invalid coreId/);
       assert.throws(() => ca.issueNodeCert({ coreId: 'core-b', hostname: 'x/CN=evil' }), /invalid hostname/);
@@ -198,7 +207,7 @@ describe('[CLUSTERCA] ClusterCA', function () {
     });
 
     it('[CLCX3] a node cert cannot sign another cert that a TLS peer would accept', () => {
-      const ca = new ClusterCA({ dir: tmpDir });
+      const ca = holder();
       const node = ca.issueNodeCert({ coreId: 'core-b' });
       const nodeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pryv-clcx-'));
       try {

@@ -636,7 +636,7 @@ async function start (opts: RqliteOpts): Promise<void> {
       throw new Error(`rqlite: the previous start of this core never completed its join to the platform's cluster (${JOIN_PENDING_FILE} ` +
         `was left in ${absDataDir}) and a process still listens on port ${held.join(' and ')}` +
         (pid != null ? ` (an rqlited, pid ${pid})` : '') +
-        ': most likely the rqlited of that start, still running; another rqlited already holds the port or the data dir ' +
+        ': most likely the rqlited of that start, still running on the data dir ' +
         `${absDataDir}. Nothing was removed. Stop it before starting the master.`);
     }
     // Named before the removal, so a removal that fails half-way still left a line.
@@ -851,13 +851,16 @@ function isRunning (): boolean {
   return rqliteChild != null && rqliteChild.exitCode == null;
 }
 
+/** How long `fetchStatusPid` waits for `/status`: a listener that accepts and never answers must not hold a start. */
+const STATUS_PID_TIMEOUT_MS = 2000;
+
 /**
  * The pid of the rqlited answering at `httpUrl` (`/status` -> `os.pid`), or
- * null when it cannot be read.
+ * null when it cannot be read (also when no answer comes within `timeoutMs`).
  */
-async function fetchStatusPid (httpUrl: string, authHeader: string | null = null): Promise<number | null> {
+async function fetchStatusPid (httpUrl: string, authHeader: string | null = null, timeoutMs: number = STATUS_PID_TIMEOUT_MS): Promise<number | null> {
   try {
-    const res = await fetch(httpUrl + '/status', { headers: authHeaders(authHeader) });
+    const res = await fetch(httpUrl + '/status', { headers: authHeaders(authHeader), signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return null;
     const status = await res.json() as { os?: { pid?: unknown } };
     return typeof status?.os?.pid === 'number' ? status.os.pid : null;

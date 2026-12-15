@@ -144,7 +144,6 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
 
       // Returned summary
       assert.equal(result.outPath, out);
-      assert.equal(result.caCreated, undefined);
       assert.match(result.passphrase, /^[A-Za-z0-9_-]{4}(-[A-Za-z0-9_-]{1,4})+$/);
       assert.ok(result.expiresAt > Date.now());
       assert.equal(result.ackUrl, 'https://core-a.mc.example.com/system/admin/cores/ack');
@@ -220,6 +219,24 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.equal(db._dns.size, 0);
       assert.equal(cliOps.listTokens({ tokensPath: path.join(tmp, 'tokens.json') }).length, 0);
       assert.equal(fs.existsSync(path.join(tmp, 'bundle.age')), false);
+      // --replace refused for the CA keeps the earlier tokens of that id (refused before they are revoked).
+      await cliOps.newCore(optsIn(tmp, db));
+      await assert.rejects(cliOps.newCore(optsIn(tmp, db, { caDir, replace: true, outPath: path.join(tmp, 'b2.age') })), /does not hold the cluster CA/);
+      assert.equal(cliOps.listTokens({ tokensPath: path.join(tmp, 'tokens.json') }).length, 1);
+    });
+
+    it('[BNCA3] CA files this user cannot read are reported as such, not as "not the CA holder"', async function () {
+      if (typeof process.getuid === 'function' && process.getuid() === 0) this.skip();
+      const db = makeFakeDB();
+      fs.chmodSync(path.join(tmp, 'ca'), 0o000);
+      try {
+        await assert.rejects(cliOps.newCore(optsIn(tmp, db)),
+          /new-core: cannot read the cluster CA in .* \(.*ca\.key: EACCES\): run new-core as the user that owns the CA directory/);
+      } finally {
+        fs.chmodSync(path.join(tmp, 'ca'), 0o700);
+      }
+      assert.equal(db._coreInfos.size, 0);
+      assert(nothingSigned());
     });
 
     it('[BNCA2] the CA must be the one this core\'s rqlited trusts (storages.engines.rqlite.tls.caFile): another one, or an unreadable file, is refused before anything is written', async () => {
@@ -243,6 +260,13 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       // Another core id with the same CA reuses it.
       await cliOps.newCore(optsIn(tmp, db, { trustedCaFile: trusted, coreId: 'core-c', ip: '203.0.113.8', outPath: path.join(tmp, 'c.age') }));
       assert.equal(fs.readFileSync(path.join(tmp, 'ca', 'ca.crt'), 'utf8'), fs.readFileSync(trusted, 'utf8'));
+      // A trusted file holding several CA certificates (a CA rotation), text around them: any one matches.
+      const bundle = path.join(tmp, 'tls-ca-bundle.crt');
+      fs.writeFileSync(bundle, '# old and new CA\n' + fs.readFileSync(otherCa.caCertPath, 'utf8') + '\n' + fs.readFileSync(path.join(tmp, 'ca', 'ca.crt'), 'utf8'));
+      await cliOps.newCore(optsIn(tmp, db, { trustedCaFile: bundle, coreId: 'core-d', ip: '203.0.113.9', outPath: path.join(tmp, 'd.age') }));
+      fs.writeFileSync(bundle, fs.readFileSync(otherCa.caCertPath, 'utf8') + fs.readFileSync(otherCa.caCertPath, 'utf8'));
+      await assert.rejects(cliOps.newCore(optsIn(tmp, db, { trustedCaFile: bundle, coreId: 'core-e', ip: '203.0.113.10', outPath: path.join(tmp, 'e.age') })),
+        /is not the cluster CA this core's rqlited trusts/);
     });
 
     it('rolls back DNS + PlatformDB + token when bundle write fails', async () => {

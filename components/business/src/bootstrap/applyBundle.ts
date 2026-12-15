@@ -478,6 +478,55 @@ function raftJoinPathProblem (bundle: BundleShape, operatorOverride: unknown): s
     '[\'10.0.0.5:4002\']).';
 }
 
+/** First line of the `bootstrap-config.yml` that `writeBootstrapConfig` writes. */
+const BOOTSTRAP_HEADER = '# Written by `bin/master.js --bootstrap`';
+
+/**
+ * Whether an earlier `--bootstrap` already applied a bundle on this core:
+ * `bootstrap-config.yml` in `configDir` written by it (its header), naming a
+ * core id and the TLS files of `tlsDir`, and those files in place, the node
+ * certificate issued to that core id by the CA beside it. A container
+ * restarted after its first start (its Raft join failed, say) re-runs
+ * `--bootstrap`; the bundle was deleted after the accepted ack, and the
+ * start must go on (the join is retried there). Returns the core id and
+ * paths, or `{ problem }` saying what is missing. Reads only.
+ */
+function appliedBundle ({ configDir, tlsDir }: { configDir: string; tlsDir: string }):
+  { coreId: string; configPath: string; tlsPaths: TlsPaths } | { problem: string } {
+  const configPath = path.join(configDir, BOOTSTRAP_FILE_NAME);
+  const tlsPaths = tlsPathsIn(tlsDir);
+  let text: string;
+  try {
+    text = fs.readFileSync(configPath, 'utf8');
+  } catch (err) {
+    return { problem: `${configPath} cannot be read (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})` };
+  }
+  if (!text.startsWith(BOOTSTRAP_HEADER)) return { problem: `${configPath} was not written by --bootstrap` };
+  let parsed: unknown;
+  try {
+    parsed = yaml.load(text);
+  } catch (err) {
+    return { problem: `${configPath} is not valid YAML (${(err as Error).message})` };
+  }
+  const coreId = at(parsed, ['core', 'id']);
+  if (typeof coreId !== 'string' || coreId === '') return { problem: `${configPath} names no core.id` };
+  const tls = at(parsed, ['storages', 'engines', 'rqlite', 'tls']);
+  if (at(tls, ['caFile']) !== tlsPaths.caFile || at(tls, ['certFile']) !== tlsPaths.certFile || at(tls, ['keyFile']) !== tlsPaths.keyFile) {
+    return { problem: `${configPath} does not name the TLS files of ${tlsDir}` };
+  }
+  try {
+    for (const file of [tlsPaths.caFile, tlsPaths.certFile, tlsPaths.keyFile]) fs.accessSync(file, fs.constants.R_OK);
+    const caCert = new crypto.X509Certificate(fs.readFileSync(tlsPaths.caFile));
+    const nodeCert = new crypto.X509Certificate(fs.readFileSync(tlsPaths.certFile));
+    if (nodeCert.subject !== `CN=${coreId}` || !nodeCert.checkIssued(caCert) || !nodeCert.verify(caCert.publicKey)) {
+      return { problem: `${tlsPaths.certFile} is not the node certificate of core ${coreId} issued by ${tlsPaths.caFile}` };
+    }
+  } catch (err) {
+    return { problem: `the TLS files of ${tlsDir} are not in place (${(err as Error).message})` };
+  }
+  return { coreId, configPath, tlsPaths };
+}
+
 /** The value at `keys` in nested plain objects, or undefined. */
 function at (obj: unknown, keys: string[]): unknown {
   let current = obj;
@@ -491,7 +540,7 @@ function at (obj: unknown, keys: string[]): unknown {
 function writeBootstrapConfig (dir: string, bundle: BundleShape, tlsPaths: TlsPaths, asNonVoter: boolean = true): string {
   const configPath = path.join(dir, BOOTSTRAP_FILE_NAME);
   const header =
-    '# Written by `bin/master.js --bootstrap` on ' + new Date().toISOString() + '.\n' +
+    BOOTSTRAP_HEADER + ' on ' + new Date().toISOString() + '.\n' +
     '# Do not edit by hand: re-running --bootstrap replaces this file.\n' +
     '# It holds platform secrets: keep it readable by the service user only.\n' +
     '# Precedence: below override-config.yml (your settings, never written by\n' +
@@ -539,4 +588,4 @@ function pemToDer (pem: string): Buffer {
   return Buffer.from(b64, 'base64');
 }
 
-export { TLS_FILE_NAMES, STAGING_PREFIX, applyBundle, stageBundle, sha256Fingerprint, raftJoinPathProblem };
+export { TLS_FILE_NAMES, STAGING_PREFIX, applyBundle, stageBundle, sha256Fingerprint, raftJoinPathProblem, appliedBundle };

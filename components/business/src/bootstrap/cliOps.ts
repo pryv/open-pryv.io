@@ -300,12 +300,27 @@ async function newCore (opts: NewCoreOpts) {
 
 /**
  * Why this core cannot issue a node certificate for the platform, or null:
- * its `caDir` holds no cluster CA (key and certificate), or a CA other than
- * the one its rqlited trusts (`trustedCaFile`, compared by SHA-256
- * fingerprint; not compared when null). Reads only.
+ * its `caDir` holds no cluster CA (key and certificate), the CA files cannot
+ * be read by this user (said as such, not as "not the holder"), or the CA is
+ * none of the certificates its rqlited trusts (`trustedCaFile`, one or more
+ * PEM certificates compared by SHA-256 fingerprint; not compared when null).
+ * Reads only.
  */
 function issuingCaProblem (ca: InstanceType<typeof ClusterCA>, trustedCaFile: string | null): string | null {
-  const missing = [ca.caKeyPath, ca.caCertPath].filter((p) => !fs.existsSync(p));
+  const missing: string[] = [];
+  for (const file of [ca.caKeyPath, ca.caCertPath]) {
+    try {
+      fs.accessSync(file, fs.constants.R_OK);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        // On the CA holder, run by another user than the one owning the CA dir (0700): not "not the holder".
+        return `cannot read the cluster CA in ${ca.dir} (${file}: ${code ?? (err as Error).message}): run new-core as the user ` +
+          'that owns the CA directory (the one that ran `bin/bootstrap.js init-ca-holder`).';
+      }
+      missing.push(file);
+    }
+  }
   if (missing.length > 0) {
     return `this core does not hold the cluster CA (${missing.join(' and ')} not found). Run new-core on the CA holder, ` +
       'the core where `bin/bootstrap.js init-ca-holder` created the cluster CA (see SINGLE-TO-MULTIPLE.md), or pass ' +
@@ -317,11 +332,13 @@ function issuingCaProblem (ca: InstanceType<typeof ClusterCA>, trustedCaFile: st
   try {
     trusted = fs.readFileSync(trustedCaFile, 'utf8');
   } catch (err) {
-    return `cannot read the CA certificate this core's rqlited trusts (storages.engines.rqlite.tls.caFile ${trustedCaFile}): ` +
-      (err as Error).message;
+    return `cannot read the CA certificate this core's rqlited trusts (storages.engines.rqlite.tls.caFile ${trustedCaFile}; ` +
+      `a relative path is read from this command's working directory): ${(err as Error).message}`;
   }
+  // The trusted file may hold several CA certificates (a CA rotation trusts the old and the new): any one matches.
   const held = sha256Fingerprint(ca.getCACertPem());
-  if (sha256Fingerprint(trusted) !== held) {
+  const blocks = trusted.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [];
+  if (!blocks.some((pem) => sha256Fingerprint(pem) === held)) {
     return `the CA in ${ca.dir} is not the cluster CA this core's rqlited trusts (storages.engines.rqlite.tls.caFile ` +
       `${trustedCaFile}): a node certificate it signs would be refused by the platform's cores. Use the cluster CA's ` +
       'directory (--ca-dir), on the CA holder (the core where `bin/bootstrap.js init-ca-holder` created it).';

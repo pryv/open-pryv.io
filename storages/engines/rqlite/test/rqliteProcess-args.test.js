@@ -718,6 +718,15 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
         err = await f.start('ready', member);
         assert.match(err.message, new RegExp(`a process still listens on port ${f.raftPort}: most likely the rqlited of that start`));
         await close(orphan);
+        // A listener that accepts on the HTTP port and never answers: refused without waiting for an answer.
+        const silent = [];
+        orphan = await listen(net.createServer((s) => silent.push(s)), f.httpPort);
+        const t0 = Date.now();
+        err = await f.start('ready', member);
+        assert(Date.now() - t0 < 10000, 'not held by a listener that never answers: ' + (Date.now() - t0) + ' ms');
+        assert.match(err.message, new RegExp(`a process still listens on port ${f.httpPort}: most likely the rqlited of that start`));
+        for (const s of silent) s.destroy();
+        await close(orphan);
         orphan = null;
         assert(fs.existsSync(path.join(f.dataDir, 'raft.db')) && pending(f), 'nothing removed while a process held the ports');
         assert.doesNotMatch(f.warns.join('\n'), /removing what rqlited left there/);
@@ -727,7 +736,10 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
         assert.equal(pending(f), false);
         assert.match(f.warns.join('\n'), /removing what rqlited left there \(.*raft\.db/);
       } finally {
-        if (orphan != null) await close(orphan);
+        if (orphan != null) {
+          orphan.closeAllConnections?.();
+          await close(orphan);
+        }
         await stop(() => {});
         f.cleanup();
       }

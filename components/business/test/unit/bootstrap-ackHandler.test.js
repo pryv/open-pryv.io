@@ -106,7 +106,7 @@ describe('[ACKHANDLER] ackHandler', function () {
       assert.ok(entries[0].consumedAt > 0);
     });
 
-    it('[ACKCL] does not open a core an administrator closed, nor one its files close; the fields are kept', async () => {
+    it('[ACKCL] leaves the row of a core an administrator or its files closed as it is (closure and files\' floor kept)', async () => {
       const closed = { at: 1, by: 'admin-key' };
       const db = makeFakeDB({
         cores: {

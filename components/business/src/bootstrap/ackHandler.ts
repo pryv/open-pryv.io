@@ -46,7 +46,6 @@ type TokenStoreLike = {
 };
 type PlatformDBLike = {
   getCoreInfo: (coreId: string) => Promise<CoreInfo | null>;
-  setCoreInfo: (coreId: string, info: CoreInfo) => Promise<unknown>;
   getAllCoreInfos?: () => Promise<CoreInfo[]>;
   getDnsRecord?: (subdomain: string) => Promise<DnsRecord | null>;
 };
@@ -55,7 +54,7 @@ type AckResponse = { statusCode: number; body: Record<string, unknown> };
 
 /**
  * @param deps.tokenStore - business/src/bootstrap/TokenStore instance
- * @param deps.platformDB - exposes getCoreInfo / setCoreInfo / getAllCoreInfos / getDnsRecord
+ * @param deps.platformDB - exposes getCoreInfo / getAllCoreInfos / getDnsRecord (it never writes)
  * @param [deps.log] - receives the reason of each refusal
  */
 function makeHandler ({ tokenStore, platformDB, log = () => {} }: { tokenStore: TokenStoreLike; platformDB: PlatformDBLike; log?: (msg: string) => void }) {
