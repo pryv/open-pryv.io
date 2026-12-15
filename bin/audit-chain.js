@@ -9,7 +9,7 @@
 
 // The audit chain, offline.
 //
-//   node bin/audit-chain.js verify [--user <id>]... [--chain-since <ISO time>] [--pubkey <pem>]... [--anchors <file>] [--json] [--config <file>]
+//   node bin/audit-chain.js verify [--user <id>]... [--chain-since <ISO time>] [--pubkey <pem>]... [--anchors <file>] [--no-account-cuts] [--json] [--config <file>]
 //   node bin/audit-chain.js keygen --out <file>
 //   node bin/audit-chain.js checkpoint [--user <id>]... [--reanchor] [--config <file>]
 //
@@ -59,6 +59,9 @@ verify options:
                           line by line; with --user only the lines of those trails are kept,
                           else every line (memory grows with the lines kept): verify a very
                           large copy per --user, or split it by period
+  --no-account-cuts       for a platform whose policy is to keep the accounts' audit trails: a
+                          prune anchor stored on an account's trail is a failure (unexpected-cut),
+                          and that trail is verified from its first record
   --json                  the report as JSON on stdout
   --config <file>         the configuration file of the core (as for bin/master.js)
 
@@ -82,7 +85,7 @@ Exit codes: 0 nothing found or done, 1 a failure was found (verify) or a trail c
 const COMMANDS = ['verify', 'keygen', 'checkpoint'];
 
 function parseArgs (argv) {
-  const out = { command: null, users: [], chainSince: null, json: false, out: null, pubkeys: [], anchors: null, reanchor: false, help: false, error: null };
+  const out = { command: null, users: [], chainSince: null, json: false, out: null, pubkeys: [], anchors: null, reanchor: false, noAccountCuts: false, help: false, error: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const value = () => {
@@ -96,6 +99,8 @@ function parseArgs (argv) {
       out.json = true;
     } else if (a === '--reanchor') {
       out.reanchor = true;
+    } else if (a === '--no-account-cuts') {
+      out.noAccountCuts = true;
     } else if (a === '--user') {
       const v = value();
       if (v != null) out.users.push(v);
@@ -117,9 +122,9 @@ function parseArgs (argv) {
     }
   }
   if (out.error == null && out.command != null) {
-    const allowed = { verify: ['users', 'chainSince', 'json', 'pubkeys', 'anchors'], keygen: ['out'], checkpoint: ['users', 'reanchor'] }[out.command] ?? [];
-    const given = { users: out.users.length > 0, chainSince: out.chainSince != null, json: out.json, out: out.out != null, pubkeys: out.pubkeys.length > 0, anchors: out.anchors != null, reanchor: out.reanchor };
-    const flag = { users: '--user', chainSince: '--chain-since', json: '--json', out: '--out', pubkeys: '--pubkey', anchors: '--anchors', reanchor: '--reanchor' };
+    const allowed = { verify: ['users', 'chainSince', 'json', 'pubkeys', 'anchors', 'noAccountCuts'], keygen: ['out'], checkpoint: ['users', 'reanchor'] }[out.command] ?? [];
+    const given = { users: out.users.length > 0, chainSince: out.chainSince != null, json: out.json, out: out.out != null, pubkeys: out.pubkeys.length > 0, anchors: out.anchors != null, reanchor: out.reanchor, noAccountCuts: out.noAccountCuts };
+    const flag = { users: '--user', chainSince: '--chain-since', json: '--json', out: '--out', pubkeys: '--pubkey', anchors: '--anchors', reanchor: '--reanchor', noAccountCuts: '--no-account-cuts' };
     const stray = Object.keys(given).find((k) => given[k] && !allowed.includes(k));
     if (stray != null) out.error = `${flag[stray]} is not an option of ${out.command}`;
   }
@@ -231,7 +236,7 @@ require('@pryv/boiler').init({
       const missing = userIds.filter((u) => !known.has(u));
       if (missing.length > 0) throw usageError(`no audit trail in this store for: ${missing.join(', ')}`);
     }
-    const report = await verifyAuditStore(store, { userIds, chainSinceMs, ...verifyInputs });
+    const report = await verifyAuditStore(store, { userIds, chainSinceMs, noAccountCuts: args.noAccountCuts, ...verifyInputs });
     process.stdout.write(args.json ? JSON.stringify(report, null, 2) + '\n' : formatAuditChainReport(report));
     await closeQuietly(store);
     await exitOnceWritten(verifyExitCode(report));

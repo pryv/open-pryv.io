@@ -38,24 +38,29 @@
  * the checkpoints, and a cut tail. A checkpoint below what is kept of a
  * trail cannot be checked and is counted only.
  *
- * The platform trail's oldest records are removed by its retention, each
- * prune leaving an anchor (a checkpoint, reason `prune`) at its cut, a seq
- * ceiling below which no chained record is kept: its chain is walked from the
- * latest one (with keys given, the latest they signed); a chain row left at
- * or below it is the rest of an interrupted removal (its own hash checked,
- * one `below-cut` WARN). The record of that prune must say the chain was
- * whole below it (from genesis, or from an anchor that said so in turn): a
- * cut made with no anchor stays a `seq-gap` for good; with keys given, every
- * earlier anchor that record lists as `unverified` (not signed by the key of
- * the process that pruned) must be a stored `prune` checkpoint signed by a
- * key given, else `seq-gap` too. The same walk, over a range, is what the
- * server runs before it signs a cut (`verifyChainRange`).
+ * A trail's oldest records may be removed by a retention (the platform
+ * trail's, the accounts' trails'), each prune leaving an anchor (a
+ * checkpoint, reason `prune`) at its cut, a seq ceiling below which no
+ * chained record is kept: the chain is walked from the latest one (with keys
+ * given, the latest they signed); a chain row left at or below it is the rest
+ * of an interrupted removal (its own hash checked, one `below-cut` WARN). The
+ * record of that prune (`admin.platformTrail.pruned` on the platform trail,
+ * `account.auditPruned` on an account's, never the other) must say the chain
+ * was whole below it (from genesis, or from an anchor that said so in turn):
+ * a cut made with no anchor stays a `seq-gap` for good; with keys given,
+ * every earlier anchor that record lists as `unverified` (not signed by the
+ * key of the process that pruned) must be a stored `prune` checkpoint signed
+ * by a key given, else `seq-gap` too. The same walk, over a range, is what
+ * the server runs before it signs a cut (`verifyChainRange`). With
+ * `noAccountCuts` (a platform that keeps the accounts' trails), a prune
+ * anchor stored on an account's trail is a failure (`unexpected-cut`) and
+ * that trail is walked from seq 1.
  *
  * Classes of findings:
  * - FAIL: `row-mismatch`, `row-missing`, `link-broken`, `seq-gap`,
  *   `genesis-mismatch`, `genesis-unverifiable`, `head-mismatch`, `restart`,
  *   `unchained-row`, `checkpoint-mismatch`, `checkpoint-bad-signature`,
- *   `anchor-mismatch`;
+ *   `anchor-mismatch`, `unexpected-cut` (with `noAccountCuts` only);
  * - WARN: `no-chain` (a trail without a head row nor a chain row: never
  *   called verified), `row-hidden`, `unsigned-cut` (a prune anchor written
  *   without a key), `unsigned-checkpoint`, `unknown-key` (signed by a key not
@@ -130,7 +135,7 @@ class AuditStoreUnreadableError extends Error {
 
 type FindingLevel = 'FAIL' | 'WARN' | 'ERROR';
 type FindingClass = 'row-mismatch' | 'row-missing' | 'link-broken' | 'seq-gap' | 'genesis-mismatch' | 'genesis-unverifiable' | 'head-mismatch' |
-  'restart' | 'unchained-row' | 'checkpoint-mismatch' | 'checkpoint-bad-signature' | 'anchor-mismatch' |
+  'restart' | 'unchained-row' | 'checkpoint-mismatch' | 'checkpoint-bad-signature' | 'anchor-mismatch' | 'unexpected-cut' |
   'no-chain' | 'row-hidden' | 'unsigned-cut' | 'unsigned-checkpoint' | 'unknown-key' | 'no-checkpoint' | 'tail-unsigned' | 'below-cut' | 'store-unreadable';
 
 /**
@@ -206,7 +211,7 @@ interface AuditTrailReport {
   checkpoints: { stored: number, signatureVerified: number, belowCut: number };
   /** The anchor lines of this trail: how many were checked, how many are below what is kept (not checkable). */
   anchors: { checked: number, belowCut: number };
-  /** The platform trail: the prune anchor its chain is verified from (null: from genesis). */
+  /** The prune anchor the trail's chain is verified from (null: from genesis). */
   walkFrom: { from: 'prune-anchor', seq: number } | null;
   /** Chain rows left at or below that anchor's seq (the rest of an interrupted removal, WARN `below-cut`), checked against their own hash only. */
   straddlers: number;
@@ -237,6 +242,13 @@ interface AuditChainVerifyReport {
    * does not hold (an erased account, to be matched with the erasure ledger).
    */
   anchoredTrailsAbsent: Array<{ userId: string, anchoredCheckpoints: number, lastSeq: number }>;
+  /**
+   * The trails verified from a prune anchor (`walkFrom`): how many, how many
+   * from an anchor signed by a key given (`--pubkey`: the walk starts only
+   * from such an anchor), how many from an anchor unsigned or signed by a key
+   * not given (no key given).
+   */
+  cutTrails: { count: number, signedByKeyGiven: number, unsignedOrUnknownKey: number };
 }
 
 /** Counts of trails, then of findings (exact, suppressed findings included). */
@@ -263,6 +275,12 @@ type VerifyOptions = {
   publicKeys?: Map<string, KeyObject> | null;
   /** `verifyAuditTrail`: the anchor lines of this trail. */
   anchors?: AuditAnchorLine[] | null;
+  /**
+   * A platform whose policy is to keep the accounts' trails: a prune anchor
+   * stored on an account's trail is a failure (`unexpected-cut`), and that
+   * trail is walked from seq 1. The platform trail is not concerned.
+   */
+  noAccountCuts?: boolean;
 };
 
 /** `verifyAuditStore`: the options of every trail, and the anchor lines of all of them (a list, or already grouped by trail). */
@@ -337,9 +355,14 @@ function afterChainSince (ms: number | null, chainSinceMs: number | null): boole
   return chainSinceMs != null && (ms == null || ms > chainSinceMs);
 }
 
-const PRUNE_HINT = 'on the platform trail, a retention prune removes the oldest records: without a prune anchor this cannot be told from a deletion';
-/** The method id of the record of a platform trail prune, which holds the prune anchor in `content.record.result.anchor`. */
-const PRUNED_ACTION = 'admin.platformTrail.pruned';
+const PRUNE_HINT = 'a retention prune removes the oldest records of a trail: without a prune anchor this cannot be told from a deletion';
+/**
+ * The method id of the record of a prune, which holds the prune anchor in
+ * `content.record.result.anchor`: one per kind of trail, never the other's.
+ */
+const PLATFORM_TRAIL_PRUNED_ACTION = 'admin.platformTrail.pruned';
+const ACCOUNT_TRAIL_PRUNED_ACTION = 'account.auditPruned';
+const prunedActionOf = (userId: string): string => isPlatformTrail(userId) ? PLATFORM_TRAIL_PRUNED_ACTION : ACCOUNT_TRAIL_PRUNED_ACTION;
 
 type ChainProblem = { class: FindingClass, message: string };
 /** The start values of a chain (the head's), for the genesis link of seq 1. */
@@ -394,6 +417,8 @@ interface ChainRangeCheck {
   failureCount: number;
   /** Seqs of the range with no chain row. */
   missing: number;
+  /** The first of them (null: none). */
+  firstMissing: number | null;
   /** Restart rows met (each a break of the chain: nothing vouches across it). */
   restarts: number;
   /** Seq 1 is in the range and the trail's start values are unknown. */
@@ -421,7 +446,7 @@ async function verifyChainRange (readRows: (afterSeq: number, limit: number) => 
 }): Promise<ChainRangeCheck> {
   const pageSize = options.pageSize ?? PAGE_SIZE;
   const { afterSeq, upTo } = options;
-  const out: ChainRangeCheck = { failures: [], failureCount: 0, missing: 0, restarts: 0, genesisUnverifiable: false, rows: [] };
+  const out: ChainRangeCheck = { failures: [], failureCount: 0, missing: 0, firstMissing: null, restarts: 0, genesisUnverifiable: false, rows: [] };
   const fail = (seq: number, p: ChainProblem): void => {
     out.failureCount++;
     if (out.failures.length < FINDINGS_PER_CLASS_MAX) out.failures.push({ seq, ...p });
@@ -446,6 +471,7 @@ async function verifyChainRange (readRows: (afterSeq: number, limit: number) => 
       let linkCheckable = true;
       if (seq > expected) {
         out.missing += seq - expected;
+        out.firstMissing ??= expected;
         linkCheckable = false;
       }
       const own = chainRowProblem(row);
@@ -468,7 +494,10 @@ async function verifyChainRange (readRows: (afterSeq: number, limit: number) => 
     if (!Number.isFinite(last) || !(last > cursor)) break;
     cursor = last;
   }
-  if (expected <= upTo) out.missing += upTo - expected + 1;
+  if (expected <= upTo) {
+    out.missing += upTo - expected + 1;
+    out.firstMissing ??= expected;
+  }
   for (const cp of inRange) {
     const h = hashAt.get(cp.seq);
     if (h == null) fail(cp.seq, { class: 'checkpoint-mismatch', message: `checkpoint (${cp.reason}) at seq ${cp.seq}: the chain has no row there` });
@@ -588,17 +617,31 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
     F.push({ level: 'FAIL', class: 'head-mismatch', message: 'the head row of this trail is missing while chain rows exist' });
   }
 
-  // The platform trail's oldest records are removed by its retention: its
-  // chain is verified from the latest prune anchor (with keys given, the
-  // latest one signed by them), not from genesis. A chain row left at or
-  // below that cut is the rest of an interrupted removal (a prune keeps no
-  // chained record below its cut): its own hash is checked, no link.
+  // A trail's oldest records may be removed by a retention: its chain is
+  // verified from the latest prune anchor (with keys given, the latest one
+  // signed by them), not from genesis. A chain row left at or below that cut
+  // is the rest of an interrupted removal (a prune keeps no chained record
+  // below its cut): its own hash is checked, no link. With `noAccountCuts`,
+  // an account's trail is walked from seq 1 and any prune anchor it holds
+  // is a failure.
   const keyMode = publicKeys != null && publicKeys.size > 0;
   let start: AuditCheckpoint | null = null;
   let skipped: AuditCheckpoint | null = null; // the latest prune anchor no key given signed (with keys only)
-  if (isPlatformTrail(userId)) {
-    for (const cp of checkpoints) {
-      if (cp.reason !== 'prune') continue;
+  const prunes = checkpoints.filter((cp) => cp.reason === 'prune');
+  if (options.noAccountCuts === true && !isPlatformTrail(userId)) {
+    if (prunes.length > 0) {
+      const latest = prunes.reduce((a, c) => c.seq > a.seq ? c : a);
+      F.push({
+        level: 'FAIL',
+        class: 'unexpected-cut',
+        seq: latest.seq,
+        count: prunes.length,
+        message: `${prunes.length} prune anchor(s) stored on this account's trail (the latest at seq ${latest.seq}): its oldest records were cut, ` +
+          'and --no-account-cuts refuses any cut of an account\'s trail (verified from seq 1)'
+      });
+    }
+  } else {
+    for (const cp of prunes) {
       const key = cp.keyId != null ? publicKeys?.get(cp.keyId) : undefined;
       if (keyMode && (key == null || !checkpointSignatureValid(userId, cp, key))) {
         if (skipped == null || cp.seq > skipped.seq) skipped = cp;
@@ -612,7 +655,8 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
   const skippedHint = skipped == null
     ? null
     : `a prune anchor at seq ${skipped.seq} is not signed by a key given (${skipped.keyId ?? 'no signature'}): give every public key the core signed with`;
-  const gapHint = (): string | undefined => skippedHint ?? (isPlatformTrail(userId) ? PRUNE_HINT : undefined);
+  const gapHint = (): string => skippedHint ?? PRUNE_HINT;
+  const prunedAction = prunedActionOf(userId);
   if (start != null) report.walkFrom = { from: 'prune-anchor', seq: start.seq };
   let vouched: string | null = null; // what the record holding the start's anchor says it vouches for
   let vouchedUnverified: UnverifiedAnchor[] | null = []; // the earlier anchors that record lists as unverified (null: malformed)
@@ -742,7 +786,7 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
     // The record of the prune whose anchor the walk starts from: what it vouches for below the cut.
     if (start != null && vouched == null && row.seq > start.seq) {
       const content = e.content as { action?: unknown, record?: { result?: { anchor?: { seq?: unknown, rowHash?: unknown, from?: unknown, unverified?: unknown } } } } | undefined;
-      const a = content?.action === PRUNED_ACTION ? content.record?.result?.anchor : undefined;
+      const a = content?.action === prunedAction ? content.record?.result?.anchor : undefined;
       if (a != null && anchorHolds(a, start)) {
         vouched = typeof a.from === 'string' ? a.from : 'unknown';
         vouchedUnverified = unverifiedOf(a);
@@ -1060,6 +1104,10 @@ async function verifyAuditStore (store: AuditReadOnlyStore, options: StoreVerify
     failFindings: count('FAIL'),
     warnFindings: count('WARN')
   };
+  // A walk with keys starts only from a prune anchor a key given signed; without keys, from any.
+  const cut = trails.filter((t) => t.walkFrom != null).length;
+  const keyMode = options.publicKeys != null && options.publicKeys.size > 0;
+  const cutTrails = { count: cut, signedByKeyGiven: keyMode ? cut : 0, unsignedOrUnknownKey: keyMode ? 0 : cut };
   let result: AuditChainVerifyReport['result'] = 'pass';
   if (summary.failed + summary.notChainedFailed > 0) result = 'fail';
   else if (summary.unreadable > 0) result = 'incomplete';
@@ -1074,7 +1122,8 @@ async function verifyAuditStore (store: AuditReadOnlyStore, options: StoreVerify
     summary,
     trails,
     publicKeys: [...(options.publicKeys?.keys() ?? [])],
-    anchoredTrailsAbsent
+    anchoredTrailsAbsent,
+    cutTrails
   };
 }
 
@@ -1151,6 +1200,10 @@ function formatAuditChainReport (report: AuditChainVerifyReport): string {
   lines.push(`summary: ${s.trails} trails: ${s.chained} chained (${s.passed} passed, ${s.failed} failed), ${s.notChained} NOT chained` +
     (s.notChainedFailed > 0 ? ` (${s.notChainedFailed} failed under --chain-since)` : '') +
     (s.unreadable > 0 ? `, ${s.unreadable} could not be read` : '') + `; findings: ${s.failFindings} FAIL, ${s.warnFindings} WARN`);
+  const c = report.cutTrails;
+  if (c != null && c.count > 0) {
+    lines.push(`trails verified from a prune anchor: ${c.count} (signed by a key given: ${c.signedByKeyGiven}, unsigned or unknown key: ${c.unsignedOrUnknownKey})`);
+  }
   const resultText: Record<AuditChainVerifyReport['result'], string> = {
     pass: 'PASS' + (s.notChained > 0 ? ` (${s.notChained} trail${s.notChained > 1 ? 's' : ''} not chained, not verified)` : ''),
     fail: 'FAIL',

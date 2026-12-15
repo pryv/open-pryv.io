@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+### Retention of the accounts' audit trails, groundwork: one removal code, the verifier on any trail
+
+Nothing calls the account trails' removal yet (no configuration key, no pass): what changes in a running core is
+none of it.
+
+- `prunePlatformTrail` is a wrapper over `pruneTrail(kind, deps)` (`components/audit/src/trailRetention.ts`), the
+  body moved, not rewritten: the trail's id (bound into every signature and range check), the method id of the
+  record of a removal, the log label, the recorded exports, the windows and the cap are the kind's
+  (`PLATFORM_TRAIL_KIND`). The platform trail removes, records and logs as before; its tests are unchanged.
+- `accountTrailKind(userId)`: the record `account.auditPruned` in the account's own trail (`{ diff: { retentionDays,
+  before? }, result: { cutoffTime, removed, unchained, first, last, capped, trigger, anchor } }`, `unchained` counting
+  the removed records outside the audit chain; no export), at most 20 statements of removal a visit, and a range
+  with chained records missing between the previous prune anchor (or seq 1) and the cut refused, with or without a
+  checkpoint key: `chain-failed`, class `seq-gap`, the first missing seq; nothing written, signed nor removed. A trail
+  whose chained records were removed by hand is never cut by the retention (`[AAPR7]` to `[AAPR9]`, `[AAPR13]`).
+  The platform trail keeps cutting such a range with its anchor `from: gap`. `verifyChainRange` also reports
+  `firstMissing`.
+- The verifier reads any trail from its latest prune anchor (no longer the platform trail only); the record that
+  vouches for an anchor is matched on the action of the trail's kind (`admin.platformTrail.pruned` on the platform
+  trail, `account.auditPruned` on an account's trail, never the other: `[AAPR11]`); the prune hint is worded for both.
+  The report gains `cutTrails` (`{ count, signedByKeyGiven, unsignedOrUnknownKey }`) and the text a line `trails
+  verified from a prune anchor: ...` when there is one. `bin/audit-chain.js verify --no-account-cuts`
+  (`VerifyOptions.noAccountCuts`): a prune anchor stored on an account's trail is a FAIL `unexpected-cut` (one per
+  trail) and that trail is walked from seq 1 (`[AAPR14]`, `[ACCL12]`).
+- New audit ids: `account.auditPruned` (`ApiMethods.ts`) and the administration act `admin.accountTrails.pruned`
+  (without a user). `recordAccountAuditPruned` (`components/audit/src/accountTrailRecords.ts`) writes the record of a
+  cut through `audit.eventForUser`, as `account.restored` is written (`[AAPR15]`).
+- The platform trail's prune scenarios replayed on an account's trail, that trail's id in every signature: times set old by
+  hand, a record edited in the range, a backdated record appended, a planted record naming the next cut, a flood of
+  later-dated records of removals, a record edited below the previous anchor (`[AAPR1]` to `[AAPR6]`); a restore's
+  records wait, then leave together (`[AAPR10]`); an anchor signed for another trail (`[AAPR12]`).
+
 ### Audit: an unknown action is reported as such
 
 - `Audit.eventForUser` with an action id the audit filter does not know (absent from `ApiMethods.ts`) rejects with

@@ -209,6 +209,41 @@ describe('[ACCL] bin/audit-chain.js verify', function () {
     assert.strictEqual(res.status, 0);
   });
 
+  it('[ACCL12] an account\'s trail cut by its retention: verified from its prune anchor and counted; --no-account-cuts fails it (unexpected-cut)', async () => {
+    const { pruneTrail, accountTrailKind, ACCOUNT_PRUNED_METHOD_ID } = require('audit/src/trailRetention.ts');
+    // Six records written 40 days ago, the two oldest cut by hand.
+    const userId = 'accl-cut-' + cuid();
+    const db = await auditStorage.forUser(userId);
+    const t0 = Math.floor(Date.now() / 1000) - 40 * 86400;
+    for (let i = 0; i < 6; i++) await db.createEvent(auditRow(cuid(), t0 + i));
+    const cut = await pruneTrail(accountTrailKind(userId), {
+      retentionDays: null,
+      before: t0 + 1.5,
+      trigger: 'cli',
+      trail: db,
+      state: null,
+      coreId: 'accl',
+      logger: { info () {}, warn () {}, error () {} },
+      record: async (record) => {
+        await db.createEvent({ ...auditRow(cuid(), t0 + 10), streamIds: ['action-' + ACCOUNT_PRUNED_METHOD_ID], content: { action: ACCOUNT_PRUNED_METHOD_ID, record } });
+        return true;
+      }
+    });
+    assert.deepStrictEqual([cut.status, cut.removed], ['pruned', 2]);
+    let res = runCli(['verify', '--user', userId]);
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout, /INFO verified from the prune anchor at seq 2 /);
+    assert.match(res.stdout, /^trails verified from a prune anchor: 1 \(signed by a key given: 0, unsigned or unknown key: 1\)$/m);
+    res = runCli(['verify', '--user', userId, '--json']);
+    assert.deepStrictEqual(JSON.parse(res.stdout).cutTrails, { count: 1, signedByKeyGiven: 0, unsignedOrUnknownKey: 1 });
+    res = runCli(['verify', '--user', userId, '--no-account-cuts']);
+    assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+    assert.match(res.stdout, /FAIL unexpected-cut at seq 2: /);
+    res = runCli(['keygen', '--no-account-cuts']);
+    assert.strictEqual(res.status, 2);
+    assert.match(res.stderr, /--no-account-cuts is not an option of keygen/);
+  });
+
   describe('on SQLite', function () {
     before(function () {
       if (engine !== 'sqlite') this.skip();

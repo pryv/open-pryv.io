@@ -253,6 +253,11 @@ const ALL_METHODS = [
   // the restored account's trail once the restore keeps it (business
   // src/auth/accountAudit.ts, RestoreOrchestrator.recordRestored).
   'account.restored',
+  // The oldest records of an account's trail removed by the retention
+  // (`audit.accountTrails.retentionDays`, or a run by hand): recorded by the
+  // server in that trail BEFORE they go, with the prune anchor at the cut
+  // (audit src/accountTrailRecords.ts, src/trailRetention.ts).
+  'account.auditPruned',
   ...AREAS.flatMap((a) => a.all)
 ];
 

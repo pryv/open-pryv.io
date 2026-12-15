@@ -26,6 +26,12 @@ export const all: readonly string[] = Object.freeze([
   // the records go: what is removed (cut-off, count, first and last record),
   // never a removal unrecorded.
   'admin.platformTrail.pruned',
+  // A pass of the retention of the accounts' trails of this core
+  // (`audit.accountTrails.retentionDays`), or a run of it by hand, that
+  // removed records: counts only, no account id (each account's trail holds
+  // the record of its own cut, `account.auditPruned`). A report written
+  // after the removals, never a gate.
+  'admin.accountTrails.pruned',
   // An export of the trail by `bin/admin.js audit export`, written by the tool
   // (`subject: { via: 'cli', osUser }`): the range, the count and the SHA-256
   // of the file, never its path.
@@ -81,6 +87,7 @@ export const notAudited: readonly string[] = Object.freeze([
 export const withoutUser: readonly string[] = Object.freeze([
   'system.audit.read',
   'admin.platformTrail.pruned',
+  'admin.accountTrails.pruned',
   'admin.cli.trail.exported',
   'system.certs.renew',
   'system.mailTemplates.set',
