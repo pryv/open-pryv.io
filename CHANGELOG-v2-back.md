@@ -17,6 +17,18 @@
 - `PruneRefused` carries the class of the first failure (`chain-unreadable` when the storage cannot read the chain);
   `auditChainPruneRefused` (beside `auditChainTrouble`) counts refused prunes in all and by class, and the pass's
   ERROR line says both (`[ACPA6]`).
+- `prunePlatformTrail`: a `PruneRefused` (now also carrying the seq of the first failure) returns its own status
+  `chain-failed` with `chainFailure: { reason, seq }`, no longer `unanchored` (kept for a store failure of the anchor
+  or of the signed head); `bin/admin.js audit prune` prints the class, the seq and the `verify` command on stderr
+  (`[PTRP9]`, `[ACPA6]`, `[ACPA11]`). `checkRowsAtOrBelow`: before a removal, each chain row left at or below the
+  previous prune anchor whose record is present is checked with `chainRowProblem` (exported by the verifier), a
+  failure refusing the prune; the reuse path included (`[ACPA20]`). The record of a removal is read back among the
+  chain rows written after the head read before the write (`chainedSince`), the time-ordered read of the newest 20
+  records of removals kept only for a record outside the chain (`[ACPA21]`: 20 records of removals dated in the
+  future no longer end every pass `unrecorded`, and a full anchor lookup window reaches `from: gap`). The outcome
+  gains `waiting: { count, stopSeq, gone }` for records older than the cut chained above it, which the CLI prints
+  (`[PTRP10]`). The verifier's message for a platform trail cut before its first prune anchor names the condition
+  (removed without a prune anchor), not a release.
 - Measured (a laptop, PostgreSQL local): an import batch holds the trail's lock at most 0.29 s with 5 ms added to
   every statement (300-byte and 50 KB records) and 0.26 s with 50 KB records without added latency; SQLite with 50 KB
   records 0.36 s; live writes fired on the same trail during each import were all chained.

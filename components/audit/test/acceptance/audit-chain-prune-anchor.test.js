@@ -288,7 +288,7 @@ describe('[ACPA] audit chain: the anchor of a platform trail prune', function ()
     }
     let refused = { total: auditChainPruneRefused.total, mismatch: auditChainPruneRefused.byReason['row-mismatch'] ?? 0 };
     let out = await prune(5.5, 40, { checkpointer: new AuditCheckpointer({ privateKey }) });
-    assert.deepStrictEqual([out.status, out.removed], ['unanchored', 0]);
+    assert.deepStrictEqual([out.status, out.removed, out.chainFailure], ['chain-failed', 0, { reason: 'row-mismatch', seq: 1 }]);
     assert.strictEqual(await trail.countEvents(), 10, 'every record kept, no record of a removal written');
     assert.deepStrictEqual(await trail.auditCheckpoints(), [], 'nothing signed');
     assert.deepStrictEqual([auditChainPruneRefused.total - refused.total, auditChainPruneRefused.byReason['row-mismatch'] - refused.mismatch], [1, 1],
@@ -300,7 +300,7 @@ describe('[ACPA] audit chain: the anchor of a platform trail prune', function ()
     await trail.updateEvent(ids[2], { ...r.event, description: 'edited' });
     refused = { total: auditChainPruneRefused.total };
     out = await prune(5.5, 40, { checkpointer: new AuditCheckpointer({ privateKey }) });
-    assert.deepStrictEqual([out.status, out.removed], ['unanchored', 0]);
+    assert.deepStrictEqual([out.status, out.removed, out.chainFailure], ['chain-failed', 0, { reason: 'row-mismatch', seq: 3 }]);
     assert.strictEqual(await trail.countEvents(), 10);
     assert.deepStrictEqual(await trail.auditCheckpoints(), []);
     assert.strictEqual(auditChainPruneRefused.total - refused.total, 1);
@@ -402,7 +402,7 @@ describe('[ACPA] audit chain: the anchor of a platform trail prune', function ()
     assert.deepStrictEqual(fails(t), ['checkpoint-mismatch@11']);
     await write([11, 12]);
     const out = await prune(11.5, 20, { checkpointer });
-    assert.deepStrictEqual([out.status, out.removed], ['unanchored', 0]);
+    assert.deepStrictEqual([out.status, out.removed, out.chainFailure?.reason], ['chain-failed', 0, 'checkpoint-mismatch']);
     t = await verify({ publicKeys: keys });
     assert.deepStrictEqual(fails(t), ['checkpoint-mismatch@11'], 'nothing changed by the refused prune');
   });
@@ -528,6 +528,59 @@ describe('[ACPA] audit chain: the anchor of a platform trail prune', function ()
     assert.deepStrictEqual([out.status, out.removed], ['unrecorded', 0]);
     assert.strictEqual(await trail.countEvents(), 11);
     assert.deepStrictEqual(await trail.auditCheckpoints(), []);
+  });
+
+  it('[ACPA20] records left at or below the previous prune anchor are checked before they go: an edited one refuses the prune, nothing removed', async () => {
+    await reset();
+    const ids = await write([20, 21, 22, 23, 24, 25, 26, 27, 28, 29]);
+    // Whoever writes the store: the times of seqs 1 to 6 set old, an unsigned prune row planted at seq 8 (its real hash) and a record claiming it.
+    for (let i = 0; i < 6; i++) {
+      const r = await chainRowOf(ids[i]);
+      await trail.updateEvent(ids[i], { ...r.event, time: T0 + i });
+    }
+    const forged = { seq: 8, rowHash: (await chainRowOf(ids[7])).rowHash, timeMs: Date.now(), reason: 'prune', keyId: null, signature: null };
+    await trail.writeCheckpoint(forged);
+    await trail.createEvent(row(T0 + 30, PRUNED_METHOD_ID, { subject: { via: 'system' }, result: { anchor: { ...forged, from: 'genesis' } } }));
+    const { privateKey } = keyPair();
+    const refused = auditChainPruneRefused.total;
+    const out = await prune(6.5, 40, { checkpointer: new AuditCheckpointer({ privateKey }) });
+    assert.deepStrictEqual([out.status, out.removed, out.chainFailure], ['chain-failed', 0, { reason: 'row-mismatch', seq: 1 }]);
+    assert.strictEqual(await trail.countEvents(), 11, 'every record kept, no record of a removal written');
+    assert.deepStrictEqual((await trail.auditCheckpoints()).map((c) => [c.seq, c.reason]), [[8, 'prune']], 'nothing signed');
+    assert.strictEqual(auditChainPruneRefused.total - refused, 1);
+    // Rows left at or below the anchor that hold (the rest of a removal stopped before its end) still go.
+    await reset();
+    const kept = await write([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    await trail.writeCheckpoint({ seq: 4, rowHash: (await chainRowOf(kept[3])).rowHash, timeMs: Date.now(), reason: 'prune', keyId: null, signature: null });
+    const again = await prune(5.5, 40);
+    assert.deepStrictEqual([again.status, again.removed], ['pruned', 6]);
+  });
+
+  it('[ACPA21] records of removals dated in the future do not hide the record a pass writes: it is found in the chain; a full lookup window ends from: gap', async () => {
+    await reset();
+    await write([0, 1, 2, 3, 40]);
+    const future = Math.floor(Date.now() / 1000) + DAY;
+    for (let i = 0; i < 20; i++) await trail.createEvent(row(future + i, PRUNED_METHOD_ID, { subject: { via: 'system' }, result: { anchor: null } }));
+    let out = await prune(3.5, 50);
+    assert.deepStrictEqual([out.status, out.removed], ['pruned', 4]);
+    const ours = async () => (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-' + PRUNED_METHOD_ID] }]] }], options: { limit: 1000 } }))
+      .filter((e) => e.content.record.result?.trigger === 'cli');
+    let records = await ours();
+    assert.strictEqual(records.length, 1, 'one record, of the removal done');
+    assert.deepStrictEqual([records[0].content.record.result.removed, records[0].content.record.result.anchor.from], [4, 'genesis']);
+    // The lookup of the previous anchor's record full of them: the next removal goes on, vouching for nothing below (from: gap).
+    await write([41]);
+    const previous = _setAnchorLookupLimitTestOnly(3);
+    try {
+      out = await prune(41.5, 60);
+    } finally {
+      _setAnchorLookupLimitTestOnly(previous);
+    }
+    // seq 5 goes; seq 27 (offset 41) waits above the cut, chained after the future-dated records (seq 6 to 25).
+    assert.deepStrictEqual([out.status, out.removed, out.waiting], ['pruned', 1, { count: 1, stopSeq: 6, gone: false }]);
+    records = await ours();
+    assert.strictEqual(records.length, 2);
+    assert.deepStrictEqual(records.map((e) => e.content.record.result.anchor.from).sort(), ['gap', 'genesis']);
   });
 
   it('[ACPA15] two processes due on one trail each sign their own seq: both stored, no error', async () => {

@@ -781,7 +781,8 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
         level: 'FAIL',
         class: 'seq-gap',
         seq: 1,
-        message: 'records were removed before the first prune anchor of this trail (by a release without it, or by hand): nothing vouches for them, ' +
+        message: 'chained records were removed before the first prune anchor of this trail without a prune anchor of their own ' +
+          '(by hand, or by a build that predates prune anchors; no release does this): nothing vouches for them, ' +
           `whatever anchors came after (the prune anchor at seq ${start.seq} says ${JSON.stringify(vouched)})`,
         hint: 'a permanent finding of this trail: the operator explains it once, as a restart'
       });
@@ -1160,5 +1161,5 @@ function formatAuditChainReport (report: AuditChainVerifyReport): string {
   return lines.join('\n') + '\n';
 }
 
-export { verifyAuditTrail, verifyAuditStore, verifyChainRange, unverifiedOf, anchorHolds, verifyExitCode, formatAuditChainReport, AuditStoreUnreadableError, PAGE_SIZE as AUDIT_CHAIN_VERIFY_PAGE_SIZE, ID_LIST_MAX, FINDINGS_PER_CLASS_MAX, RESTORE_RANGES_MAX };
+export { verifyAuditTrail, verifyAuditStore, verifyChainRange, chainRowProblem, unverifiedOf, anchorHolds, verifyExitCode, formatAuditChainReport, AuditStoreUnreadableError, PAGE_SIZE as AUDIT_CHAIN_VERIFY_PAGE_SIZE, ID_LIST_MAX, FINDINGS_PER_CLASS_MAX, RESTORE_RANGES_MAX };
 export type { AuditTrailReader, AuditReadOnlyStore, AuditChainFinding, AuditTrailReport, AuditChainVerifyReport, AuditChainVerifySummary, TrailRowStats, SidecarTables, AuditRecordLike, VerifyOptions, StoreVerifyOptions, ChainRangeCheck, UnverifiedAnchor, GenesisValues, RestoreRange };
