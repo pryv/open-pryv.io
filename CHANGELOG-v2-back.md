@@ -45,6 +45,14 @@
 - `config-validation.js`: `bootCachePersistenceWarnings` (image only: the cache's folder on the
   container's own filesystem or a tmpfs, `mountOf`).
 - `[PLCS13]` exempts the `early` keys (they reach the master through its boot cache).
+- Follow-ups: `platformConfigShared.ts` `valueRefusal` (the 400 of `valueErrors`, the reason of a
+  `valueCheck` in the message) and `recordAct`'s `extra` carrying `force: true` on a forced removal;
+  `systemCoreConfig.ts` `platformRowApplies` (the per-core boot-required guard looks at the platform
+  row); the log-level rows' `valueCheck` `logLevelFloorProblem` (schema still lists `error` so the
+  check can say why); `filesReport.ts` lists a per-core line whose value a row's `valueCheck` refuses as
+  `floor`. Test codes of `platformConfig-bootCache.test.js` that collided with other files renamed:
+  `[PCB1]`..`[PCB9]` -> `[PCBC1]`..`[PCBC9]`, describe `[PCB]` -> `[PCBC]`, `[PCDR]`/`[PCDR1]`/`[PCDR2]` ->
+  `[PCDF]`/`[PCDF1]`/`[PCDF2]`.
 
 ### rqlite platform store: `importAll` in transactional batches
 
