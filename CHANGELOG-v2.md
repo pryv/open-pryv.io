@@ -65,8 +65,11 @@
 - A backup run records each account's audit chain head and last checkpoint in its manifest (`users[].auditChain`); a
   release that does not know it ignores it, and older backups restore as before.
 - The `account.restored` record now says what the restore did to the chain (`record.auditChain`: the records
-  imported, the first and last position they were linked at, and the backup's summary as `source`), and the restore
-  then checkpoints the trail's head (reason `restore`, signed when the restoring process has the checkpoint key).
+  imported and how many of them are in the chain, the first and last position they were linked at, `failed` when the
+  audit import stopped on an error, and the backup's summary as `source`, the backup's own claim), and the restore
+  then checkpoints the trail's head (reason `restore`, signed when the restoring process has the checkpoint key and
+  its anchor settings). `bin/backup.js --restore` waits for the anchor copy of those checkpoints before it exits and
+  prints a warning with the count of anchor lines that failed (then run `bin/audit-chain.js checkpoint --reanchor`).
 
 ### Operator notice: the key root `auth.keyRoot`, apart from the admin key
 

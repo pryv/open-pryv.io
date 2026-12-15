@@ -130,8 +130,8 @@ class RestoreOrchestrator {
   ledgerConfig: { get (key: string): unknown } | null = null;
   /** What the `account.restored` record of each account restored by this run says, by the id restored under (`recordRestored`). */
   restoreFacts: Map<string, RestoreFacts> = new Map();
-  /** What the audit import of each account did, by the id restored under, until its restore facts take it. */
-  auditImports: Map<string, AuditImportResult> = new Map();
+  /** What the audit import of each account did (null: not told), and whether it failed, by the id restored under, until its restore facts take it. */
+  auditImports: Map<string, { result: ImportFacts | null, failed: boolean }> = new Map();
   /**
    * Under `audit.onUserDelete: keep`, the accounts whose audit trail this
    * restore created (none there before its import): an undone restore that
@@ -473,14 +473,26 @@ class RestoreOrchestrator {
     const afterErasure = backup.override != null
       ? (backup.override.unfinished != null ? 'unfinished' : 'completed')
       : (withdrawn != null ? 'unfinished' : null);
-    // The audit chain: stated when the import linked rows, or when the backup
-    // carries the account's chain summary.
+    // The audit chain: stated when the import ran with the chain on or
+    // failed, or when the backup carries the account's chain summary. A count
+    // the engine did not give is left out, never written 0.
     const auditImport = this.auditImports?.get(targetUserId) ?? null;
     this.auditImports?.delete(targetUserId);
     const source = auditChainSummaryOf(backup.auditChain);
-    const auditChain = auditImport?.chained === true || source != null
-      ? { imported: auditImport?.imported ?? 0, firstSeq: auditImport?.firstSeq ?? null, lastSeq: auditImport?.lastSeq ?? null, ...(source != null ? { source } : {}) }
+    const r = auditImport?.result ?? null;
+    const failed = auditImport?.failed === true;
+    const auditChain: RestoredAuditChain | null = r?.chained === true || failed || source != null
+      ? {
+          ...(r != null ? { imported: r.imported, ...(typeof r.linked === 'number' ? { linked: r.linked } : {}) } : {}),
+          firstSeq: r?.firstSeq ?? null,
+          lastSeq: r?.lastSeq ?? null,
+          ...(failed ? { failed: true } : {}),
+          ...(source != null ? { source } : {})
+        }
       : null;
+    if (r != null && r.chained && typeof r.linked === 'number' && r.linked < r.imported) {
+      this.logger.warn(`Audit import of user ${targetUserId}: ${r.imported - r.linked} of the ${r.imported} imported record(s) are outside the audit chain (see the errors above)`);
+    }
     (this.restoreFacts ??= new Map()).set(targetUserId, { snapshotMs: backup.snapshotMs, target: existed ? 'existing' : 'new', afterErasure, auditChain });
     return pending;
   }
@@ -778,9 +790,11 @@ class RestoreOrchestrator {
           auditEvents.push(ae);
         }
         const done = await this._restoreAudit(targetUserId, auditEvents);
-        if (done != null) (this.auditImports ??= new Map()).set(targetUserId, done);
+        if (this.auditStorage != null) (this.auditImports ??= new Map()).set(targetUserId, { result: done, failed: false });
       } catch (e: unknown) {
         this.logger.warn(`Audit import failed for user ${targetUserId}: ${(e as Error).message}`);
+        // What the engine imported before the failure, when it says.
+        (this.auditImports ??= new Map()).set(targetUserId, { result: importResultOf((e as { importResult?: unknown } | null)?.importResult), failed: true });
       }
     }
 
@@ -1422,17 +1436,16 @@ class RestoreOrchestrator {
    * what the import did (kept for the account's `account.restored` record),
    * null when nothing was imported or the engine does not say.
    */
-  async _restoreAudit (targetUserId: string, auditEvents: unknown[]): Promise<AuditImportResult | null> {
+  async _restoreAudit (targetUserId: string, auditEvents: unknown[]): Promise<ImportFacts | null> {
     // `AuditStorage.forUser` is async (returns Promise<UserAuditDatabase>):
     // awaited, or `.importAllEvents` would be read on a pending Promise.
-    if (this.auditStorage == null || auditEvents.length === 0) return null;
+    if (this.auditStorage == null) return null;
+    if (auditEvents.length === 0) return { imported: 0, linked: 0, chained: false, firstSeq: null, lastSeq: null };
     const userAudit = await this.auditStorage.forUser(targetUserId);
     // Every row goes to the restored account's trail: a row naming another
     // account (or the platform trail, a crafted backup) is written under it.
     const rows = auditEvents.map((row) => row != null && typeof row === 'object' && 'user_id' in row ? { ...row, user_id: targetUserId } : row);
-    const result = await userAudit.importAllEvents(rows);
-    if (result == null || typeof result !== 'object' || typeof (result as AuditImportResult).imported !== 'number') return null;
-    return result as AuditImportResult;
+    return importResultOf(await userAudit.importAllEvents(rows));
   }
 
   /**
@@ -2033,6 +2046,22 @@ function snapshotMsOf (manifest: Manifest, userId: string): number | null {
   return typeof manifest.backupTimestamp === 'number' ? manifest.backupTimestamp : null;
 }
 
+/** An engine's import result (`AuditImportResult`), or null when it gave none or not of that shape (an older engine resolves void). */
+function importResultOf (v: unknown): ImportFacts | null {
+  if (v == null || typeof v !== 'object') return null;
+  const r = v as Record<string, unknown>;
+  const count = (x: unknown): boolean => Number.isSafeInteger(x) && (x as number) >= 0;
+  const seq = (x: unknown): boolean => x === null || (Number.isSafeInteger(x) && (x as number) >= 1);
+  if (!count(r.imported) || typeof r.chained !== 'boolean' || !seq(r.firstSeq ?? null) || !seq(r.lastSeq ?? null)) return null;
+  return {
+    imported: r.imported as number,
+    ...(count(r.linked) ? { linked: r.linked as number } : {}),
+    chained: r.chained,
+    firstSeq: (r.firstSeq ?? null) as number | null,
+    lastSeq: (r.lastSeq ?? null) as number | null
+  };
+}
+
 /** The storage engine that wrote the backup (`config.engine` of its manifest), or null. */
 function sourceEngineOf (manifest: Manifest): string | null {
   const engine = manifest.config?.engine;
@@ -2284,6 +2313,8 @@ type UserReader = {
 type ImportedAccount = { userId: string; entries: unknown[]; verifiedEmails?: string[]; ssoBindings?: SsoBinding[] };
 type AccountRef = { userId: string; username: string };
 /** What the record of an account's restore says (business/src/auth/accountAudit.ts `AccountRestore`). */
+/** An engine's `AuditImportResult`, `linked` absent when the engine does not give it. */
+type ImportFacts = Omit<AuditImportResult, 'linked'> & { linked?: number };
 type RestoreFacts = { snapshotMs: number | null; target: 'new' | 'existing'; afterErasure: 'completed' | 'unfinished' | null; auditChain?: RestoredAuditChain | null };
 type BackupReaderLike = {
   readManifest (): Promise<Manifest>;

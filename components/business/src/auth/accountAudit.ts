@@ -91,16 +91,22 @@ export type AccountRestore = {
 
 /**
  * The audit records of the backup imported into the trail (`imported`: the
- * rows inserted, those already there skipped), the first and last seq the
- * import linked them at (with origin `restore`; null when the chain was off
- * or nothing was linked; records written live during the import may sit
- * between them), and the backup's summary of the account's chain when it has
- * one (`source`, checked: see `auditChainSummaryOf`).
+ * rows inserted, those already there skipped; `linked`: how many of them are
+ * in the chain; either absent when the engine did not say), the first and
+ * last seq the import linked them at (with origin `restore`; null when the
+ * chain was off or nothing was linked; records written live during the import
+ * may sit between them), `failed` when the import stopped on an error (the
+ * counts are then what it did before), and the backup's summary of the
+ * account's chain when it has one (`source`, checked: see
+ * `auditChainSummaryOf`; the backup's claim, not verified against what was
+ * imported).
  */
 export type RestoredAuditChain = {
-  imported: number;
+  imported?: number;
+  linked?: number;
   firstSeq: number | null;
   lastSeq: number | null;
+  failed?: boolean;
   source?: AuditChainSummary | null;
 };
 
@@ -211,14 +217,17 @@ export async function recordAccountRestored (userId: string, restore: AccountRes
 }
 
 const seqOrNull = (v: unknown): number | null => Number.isSafeInteger(v) && (v as number) >= 1 ? v as number : null;
+const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 
-/** `record.auditChain` of the record: counts and seqs as numbers, the summary checked again. */
+/** `record.auditChain` of the record: counts and seqs as numbers (an unknown count left out), the summary checked again. */
 function auditChainWordsOf (c: RestoredAuditChain): Record<string, unknown> {
   const source = auditChainSummaryOf(c.source);
   return {
-    imported: Number.isSafeInteger(c.imported) && c.imported >= 0 ? c.imported : 0,
+    ...(isCount(c.imported) ? { imported: c.imported } : {}),
+    ...(isCount(c.linked) ? { linked: c.linked } : {}),
     firstSeq: seqOrNull(c.firstSeq),
     lastSeq: seqOrNull(c.lastSeq),
+    ...(c.failed === true ? { failed: true } : {}),
     ...(source != null ? { source } : {})
   };
 }

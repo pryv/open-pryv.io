@@ -42,8 +42,8 @@ const { AuditCheckpointer, AuditAnchor, setAuditCheckpointer } = require('audit/
 const CLI = path.resolve(__dirname, '../../../bin/backup.js');
 const REPO_ROOT = path.resolve(__dirname, '../../../');
 
-function runCli (args) {
-  const env = { ...process.env, ...childStorageEngineEnv() };
+function runCli (args, extraEnv = {}) {
+  const env = { ...process.env, ...childStorageEngineEnv(), ...extraEnv };
   delete env.PRYV_BACKUP_PASSPHRASE;
   const res = spawnSync('node', [CLI, ...args], { cwd: REPO_ROOT, encoding: 'utf8', env, timeout: 90000 });
   return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };
@@ -136,6 +136,7 @@ describe('[ACRS] audit chain: backup and restore', function () {
     }
   }
 
+  /** Restores `u` in this process; resolves the orchestrator (its `restoreFacts` hold what a deferred record will say). */
   async function orchestratorRestore (u, options, change = null) {
     const o = await new RestoreOrchestrator().init();
     o.logger = { debug () {}, info () {}, warn () {}, error () {} };
@@ -150,7 +151,8 @@ describe('[ACRS] audit chain: backup and restore', function () {
           close: () => base.close()
         };
     try {
-      return await o.restoreUser(u.id, reader, { skipPlatform: true, ...options });
+      await o.restoreUser(u.id, reader, { skipPlatform: true, ...options });
+      return o;
     } finally {
       await reader.close();
     }
@@ -221,7 +223,7 @@ describe('[ACRS] audit chain: backup and restore', function () {
     assert.strictEqual(restored.length, exported, 'every imported record linked');
     assert.deepStrictEqual(restored.map((r) => r.seq), Array.from({ length: exported }, (_, i) => i + 1), 'from the genesis of the new trail');
     const record = await restoreRecord(u.id);
-    assert.deepStrictEqual(record.content.record.auditChain, { imported: exported, firstSeq: 1, lastSeq: exported, source: entry.auditChain });
+    assert.deepStrictEqual(record.content.record.auditChain, { imported: exported, linked: exported, firstSeq: 1, lastSeq: exported, source: entry.auditChain });
     const recordRow = chain.find((r) => r.eventId === record.id);
     assert.strictEqual(recordRow.origin, 'live', 'the record of the restore is chained after the import');
     const restoreCps = (await (await trail(u.id)).auditCheckpoints()).filter((c) => c.reason === 'restore');
@@ -274,7 +276,7 @@ describe('[ACRS] audit chain: backup and restore', function () {
       const head = await (await trail(u.id)).auditChainHead();
       await orchestratorRestore(u, { restoreErased: true });
       const record = await restoreRecord(u.id);
-      assert.deepStrictEqual(record.content.record.auditChain, { imported: 0, firstSeq: null, lastSeq: null, source: (await manifestEntry(u)).auditChain });
+      assert.deepStrictEqual(record.content.record.auditChain, { imported: 0, linked: 0, firstSeq: null, lastSeq: null, source: (await manifestEntry(u)).auditChain });
       const chain = await chainOf(u.id);
       assert.deepStrictEqual(chain.map((r) => r.seq), Array.from({ length: chain.length }, (_, i) => i + 1), 'one chain');
       assert.ok(chain.every((r) => r.origin === 'live'), 'nothing imported, nothing restarted');
@@ -305,8 +307,11 @@ describe('[ACRS] audit chain: backup and restore', function () {
     assert.deepStrictEqual(fails(await verify(u.id)), []);
   });
 
-  // Mutations caught: a malformed summary copied into the record; no
-  // `auditChain` without a summary.
+  // Mutations caught: a malformed summary copied into the record (both
+  // checks removed); no `auditChain` without a summary. Which check each
+  // assertion pins: the restore facts pin the orchestrator's
+  // (`RestoreOrchestrator`, read before the record is written); the direct
+  // call of `recordAccountRestored` pins the record's own (`accountAudit`).
   it('[ACRS5] a backup written without the summary (an older release), or with a malformed one: restored and linked, the record without `source`', async function () {
     const u = await account(2);
     await backup(u);
@@ -315,7 +320,10 @@ describe('[ACRS] audit chain: backup and restore', function () {
       malformed: (e) => ({ ...e, auditChain: { headSeq: -1, headHash: 'not a hash', note: 'free text' } })
     };
     for (const [name, change] of Object.entries(cases)) {
-      await orchestratorRestore(u, { overwrite: true }, (m) => ({ ...m, users: m.users.map((e) => e.userId === u.id ? change(e) : e) }));
+      const o = await orchestratorRestore(u, { overwrite: true, deferRestoredStamp: true }, (m) => ({ ...m, users: m.users.map((e) => e.userId === u.id ? change(e) : e) }));
+      // The orchestrator's check: nothing of a malformed summary reaches the facts.
+      assert.strictEqual('source' in o.restoreFacts.get(u.id).auditChain, false, name + ' (orchestrator)');
+      await o.recordRestored([{ userId: u.id }]);
       const record = await restoreRecord(u.id);
       const chain = record.content.record.auditChain;
       assert.ok(chain.imported >= 2 && chain.firstSeq === 1 && chain.lastSeq === chain.imported, name + ': ' + JSON.stringify(chain));
@@ -326,6 +334,12 @@ describe('[ACRS] audit chain: backup and restore', function () {
     await orchestratorRestore(u, { overwrite: true }, (m) => ({ ...m, users: m.users.map((e) => e.userId === u.id ? { ...e, auditChain: { ...e.auditChain, lastCheckpoint: { seq: 'x' } } } : e) }));
     const record = await restoreRecord(u.id);
     assert.deepStrictEqual(record.content.record.auditChain.source, { ...(await manifestEntry(u)).auditChain, lastCheckpoint: null });
+    // The record's own check, on facts that did not go through the orchestrator.
+    const { recordAccountRestored } = require('business/src/auth/accountAudit.ts');
+    const v = await account(1);
+    await recordAccountRestored(v.id, { snapshotMs: null, target: 'existing', auditChain: { imported: 1, linked: 1, firstSeq: 1, lastSeq: 1, source: { headSeq: 'x', headHash: 'free text' } } }, config);
+    const direct = await restoreRecord(v.id);
+    assert.deepStrictEqual(direct.content.record.auditChain, { imported: 1, linked: 1, firstSeq: 1, lastSeq: 1 }, 'accountAudit');
   });
 
   // Mutation caught: the genesis bound to the backed-up id (verify FAILs `genesis-mismatch` under the new id).
@@ -338,7 +352,7 @@ describe('[ACRS] audit chain: backup and restore', function () {
     u.restoredAs = target;
     await orchestratorRestore(u, { remapUserId: target, restoreErased: true });
     const record = await restoreRecord(target);
-    assert.deepStrictEqual(record.content.record.auditChain, { imported: entry.stats.audit, firstSeq: 1, lastSeq: entry.stats.audit, source: entry.auditChain });
+    assert.deepStrictEqual(record.content.record.auditChain, { imported: entry.stats.audit, linked: entry.stats.audit, firstSeq: 1, lastSeq: entry.stats.audit, source: entry.auditChain });
     const report = await verify(target);
     assert.deepStrictEqual(fails(report), []);
     assert.strictEqual(report.restoreRows, entry.stats.audit);
@@ -350,5 +364,108 @@ describe('[ACRS] audit chain: backup and restore', function () {
       if (!/erased/.test(String(err?.message))) throw err;
     }
     assert.strictEqual(backedUpHead, null, 'nothing under the backed-up id');
+  });
+
+  /** A key file (mode 600) and its public key. */
+  function keyFile () {
+    const pair = crypto.generateKeyPairSync('ed25519');
+    const file = path.join(tmpDir, 'key-' + cuid() + '.pem');
+    fs.writeFileSync(file, pair.privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+    return { file, publicKey: pair.publicKey, privateKey: pair.privateKey };
+  }
+
+  // Mutation caught: the anchor not flushed before bin/backup.js exits (the
+  // slow command still running when the process ends: its line missing).
+  it('[ACRS7] bin/backup.js --restore waits for the anchor of its `restore` checkpoints, and says how many anchor lines failed', async function () {
+    const k = keyFile();
+    const out = path.join(tmpDir, 'anchored-' + cuid() + '.jsonl');
+    // A slow anchor command (under the anchor's 10 s limit): the line lands
+    // well after the rest of the restore is done.
+    const slow = [process.execPath, '-e', 'const fs = require("fs"); const d = fs.readFileSync(0); setTimeout(() => fs.appendFileSync(process.argv[1], d), 6000)', out];
+    const env = (command) => ({ audit__chain__checkpoint__privateKeyFile: k.file, audit__chain__checkpoint__anchorCommand: JSON.stringify(command) });
+    const u = await account(2);
+    await backup(u);
+    await erase(u);
+    const res = runCli(['--restore', u.dir, '--user', u.username, '--restore-erased'], env(slow));
+    assertOk(res, 'restore');
+    const lines = (fs.existsSync(out) ? fs.readFileSync(out, 'utf8').trim().split('\n') : []).filter((l) => l !== '').map((l) => JSON.parse(l));
+    const restoreLines = lines.filter((l) => l.userId === u.id && l.reason === 'restore');
+    assert.strictEqual(restoreLines.length, 1, 'the restore checkpoint anchored before the process ended: ' + JSON.stringify(lines));
+    const cp = (await (await trail(u.id)).auditCheckpoints()).find((c) => c.reason === 'restore');
+    assert.deepStrictEqual([restoreLines[0].seq, restoreLines[0].signature], [cp.seq, cp.signature]);
+    assert.ok(checkpointSignatureValid(u.id, cp, k.publicKey));
+    assert.doesNotMatch(res.stderr, /anchor line\(s\) could not be written/);
+    // A failing command: the restore stands (exit 0), the failure is said.
+    const v = await account(1);
+    await backup(v);
+    await erase(v);
+    const failing = runCli(['--restore', v.dir, '--user', v.username, '--restore-erased'], env([process.execPath, '-e', 'process.exit(3)']));
+    assertOk(failing, 'restore with a failing anchor');
+    assert.match(failing.stderr, /WARNING: [1-9][0-9]* audit checkpoint anchor line\(s\) could not be written/);
+  });
+
+  // Mutation caught: a real signed checkpoint dropped to null by the
+  // summary's check (key id or signature format).
+  it('[ACRS8] a signed last checkpoint at backup time: in the manifest as stored, then in the record\'s `source`', async function () {
+    const k = keyFile();
+    const previous = setAuditCheckpointer(new AuditCheckpointer({ privateKey: k.privateKey, everyRows: 1 }));
+    let u;
+    try {
+      u = await account(2);
+    } finally {
+      setAuditCheckpointer(previous);
+    }
+    const stored = (await (await trail(u.id)).auditCheckpoints()).filter((c) => c.signature != null);
+    assert.ok(stored.length >= 1, 'signed checkpoints at backup time');
+    const last = stored.reduce((a, b) => (b.seq > a.seq ? b : a));
+    await backup(u);
+    const entry = await manifestEntry(u);
+    assert.deepStrictEqual(entry.auditChain.lastCheckpoint, last, 'the manifest holds the stored checkpoint');
+    assert.ok(checkpointSignatureValid(u.id, entry.auditChain.lastCheckpoint, k.publicKey));
+    await erase(u);
+    await orchestratorRestore(u, { restoreErased: true });
+    const record = await restoreRecord(u.id);
+    assert.deepStrictEqual(record.content.record.auditChain.source.lastCheckpoint, last, 'kept through the checks');
+  });
+
+  // Mutations caught: `imported: 0` (or no `auditChain`) after an import that
+  // failed partway; an unknown count written as 0; no checkpoint then.
+  it('[ACRS9] an audit import that fails partway: the record says what was imported and that it failed, the checkpoint is written; an engine that says nothing gives no count', async function () {
+    const u = await account(3);
+    await backup(u);
+    const entry = await manifestEntry(u);
+    const original = auditStorage.forUser;
+    const withImport = (importAllEvents) => {
+      auditStorage.forUser = async function (id) {
+        const t = await original.call(auditStorage, id);
+        if (id !== u.id) return t;
+        return new Proxy(t, { get: (target, prop) => prop === 'importAllEvents' ? (rows) => importAllEvents(target, rows) : (typeof target[prop] === 'function' ? target[prop].bind(target) : target[prop]) });
+      };
+    };
+    try {
+      // Fails after the first row, as an engine does: what it did attached.
+      withImport(async (t, rows) => {
+        const r = await t.importAllEvents(rows.slice(0, 1));
+        throw Object.assign(new Error('injected row failure'), { importResult: r });
+      });
+      await erase(u);
+      await orchestratorRestore(u, { restoreErased: true });
+    } finally {
+      auditStorage.forUser = original;
+    }
+    let record = await restoreRecord(u.id);
+    assert.deepStrictEqual(record.content.record.auditChain, { imported: 1, linked: 1, firstSeq: 1, lastSeq: 1, failed: true, source: entry.auditChain });
+    const cps = (await (await trail(u.id)).auditCheckpoints()).filter((c) => c.reason === 'restore');
+    assert.strictEqual(cps.length, 1, 'the restore checkpoint is still written');
+    assert.deepStrictEqual(fails(await verify(u.id)), []);
+    // An engine that resolves nothing: no count, never 0.
+    try {
+      withImport(async (t, rows) => { await t.importAllEvents(rows); });
+      await orchestratorRestore(u, { overwrite: true });
+    } finally {
+      auditStorage.forUser = original;
+    }
+    record = await restoreRecord(u.id);
+    assert.deepStrictEqual(record.content.record.auditChain, { firstSeq: null, lastSeq: null, source: entry.auditChain });
   });
 });

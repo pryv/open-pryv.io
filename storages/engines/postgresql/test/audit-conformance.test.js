@@ -128,6 +128,9 @@ describe('[PGCH] PostgreSQL audit chain conformance', function () {
         await db.query('ALTER TABLE audit_chain RENAME TO audit_chain_broken');
         return async () => { await db.query('ALTER TABLE audit_chain_broken RENAME TO audit_chain'); };
       },
+      deleteRecordOnly: async (_storage, userId, eventId) => { await db.query('DELETE FROM audit_events WHERE user_id = $1 AND eventid = $2', [userId, eventId]); },
+      // JSONB refuses it: the row's own insert fails.
+      badImportRow: (row) => ({ ...row, content: '{not json' }),
       scrub: async () => {
         const { scrubAuditEventsTable } = require('../src/auditAccessIntegrityScrub.ts');
         return await scrubAuditEventsTable(db);

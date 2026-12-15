@@ -18,7 +18,7 @@ const { UNINDEXED_USER_ERRCODE } = require('./unindexedWritesGuard.ts');
 const { COVERED_PREFIX } = require('./auditStreamIndex.ts');
 const { summaryBudgetError, summaryAccessFilter, SUMMARY_ERROR_TYPE } = require('../../../interfaces/auditStorage/UserAuditDatabase.ts');
 const { isPlatformTrail, platformTrailImportError } = require('../../../interfaces/auditStorage/AuditStorage.ts');
-const { CHAIN_VERSION, canonicalAuditRecord, rowHash, genesisHash, restartHash, reportAuditChainTrouble, auditChainQueue, auditChainImport } = require('../../../interfaces/auditStorage/auditChain.ts');
+const { CHAIN_VERSION, canonicalAuditRecord, rowHash, genesisHash, restartHash, reportAuditChainTrouble, auditChainQueue, auditChainImport, withImportResult } = require('../../../interfaces/auditStorage/auditChain.ts');
 
 /**
  * Advisory lock of a trail's audit chain: the two-int form, a class of its
@@ -724,27 +724,28 @@ class UserAuditDatabasePG {
    */
   async importAllEvents (events: AuditRow[]): Promise<AuditImportResult> {
     if (isPlatformTrail(this.userId)) throw platformTrailImportError();
-    const result: AuditImportResult = { imported: 0, chained: this.chain.on === true, firstSeq: null, lastSeq: null };
-    if (!result.chained) {
-      for (const event of events) result.imported += await this._importRow(this.db, event) ? 1 : 0;
-      return result;
-    }
-    // One transaction per batch, in the trail's queue: live writes of this
-    // trail go between two batches (in this process through the queue, from
-    // others through the trail's lock).
-    const size = Math.max(1, auditChainImport.batchSize);
-    for (let i = 0; i < events.length; i += size) {
-      const batch = events.slice(i, i + size);
-      const run = this.chainQueue.then(() => this._importChainedBatch(batch));
-      this.chainQueue = run.then(() => {}, () => {});
-      const b = await run;
-      result.imported += b.imported;
-      if (b.firstSeq != null) {
-        result.firstSeq ??= b.firstSeq;
-        result.lastSeq = b.lastSeq;
+    const result: AuditImportResult = { imported: 0, linked: 0, chained: this.chain.on === true, firstSeq: null, lastSeq: null };
+    try {
+      if (!result.chained) {
+        for (const event of events) result.imported += await this._importRow(this.db, event) ? 1 : 0;
+        return result;
       }
+      // One transaction per batch, in the trail's queue: live writes of this
+      // trail go between two batches (in this process through the queue, from
+      // others through the trail's lock). A batch also stops once it has held
+      // the lock for `auditChainImport.maxMs`.
+      const size = Math.max(1, auditChainImport.batchSize);
+      let i = 0;
+      while (i < events.length) {
+        const batch = events.slice(i, i + size);
+        const run = this.chainQueue.then(() => this._importChainedBatch(batch, result));
+        this.chainQueue = run.then(() => {}, () => {});
+        i += await run;
+      }
+      return result;
+    } catch (err) {
+      throw withImportResult(err, result);
     }
-    return result;
   }
 
   /** One row imported (`ON CONFLICT DO NOTHING`) through `q`; the row as stored, or null when its id was already there. */
@@ -762,14 +763,18 @@ class UserAuditDatabasePG {
    * each row whose id is not stored yet is inserted and chained with origin
    * `restore` (the first of the batch with origin `restart` when the chain
    * cannot continue), the chain rows and the head written once at the end. A
-   * failure of the row's own insert is thrown as without the chain; any other
-   * failure rolls the batch back and inserts it outside the chain (logged,
-   * counted).
+   * row whose id already has a chain row (its record was gone) is inserted
+   * without a new link: that row binds it. Stops after the row that passes
+   * `auditChainImport.maxMs` (at least one row). A failure of the row's own
+   * insert is thrown as without the chain; any other failure rolls the batch
+   * back and inserts it outside the chain (logged, counted). Adds what it did
+   * to `result`; resolves how many rows it went through.
    */
-  async _importChainedBatch (rows: AuditRow[]): Promise<{ imported: number, firstSeq: number | null, lastSeq: number | null }> {
+  async _importChainedBatch (rows: AuditRow[], result: AuditImportResult): Promise<number> {
     const userId = this.userId;
+    const maxMs = auditChainImport.maxMs;
     let restartReason: string | null = null;
-    let done: { imported: number, firstSeq: number | null, lastSeq: number | null };
+    let done: { consumed: number, imported: number, linked: number, firstSeq: number | null, lastSeq: number | null };
     try {
       done = await this.db.withTransaction(async (client) => {
         await client.query(`SET LOCAL lock_timeout = '${chainLockTimeoutMs}ms'; ` +
@@ -801,8 +806,15 @@ class UserAuditDatabasePG {
           seq = head.seq + 1;
           prevHash = head.row_hash;
         }
+        // The ids of the batch that already have a chain row: one statement.
+        const bound = new Set((await client.query('SELECT eventid FROM audit_chain WHERE user_id = $1 AND eventid = ANY($2::text[])',
+          [userId, rows.map((r) => r.eventid).filter((id) => id != null)])).rows.map((r) => String(r.eventid)));
         const links: { seq: number[], eventid: string[], origin: string[], prevHash: string[], rowHash: string[] } = { seq: [], eventid: [], origin: [], prevHash: [], rowHash: [] };
+        let consumed = 0;
+        let imported = 0;
         for (const row of rows) {
+          if (consumed > 0 && Date.now() - now >= maxMs) break;
+          consumed++;
           let stored: AuditRow | null;
           try {
             stored = await this._importRow(client as unknown as { query: DbLike['query'] }, row);
@@ -810,6 +822,8 @@ class UserAuditDatabasePG {
             throw new RowInsertFailure(err);
           }
           if (stored == null) continue;
+          imported++;
+          if (bound.has(String(stored.eventid))) continue;
           const hash = rowHash(seq, origin, prevHash, canonicalAuditRecord(fromDB(stored)));
           links.seq.push(seq);
           links.eventid.push(stored.eventid as string);
@@ -822,7 +836,7 @@ class UserAuditDatabasePG {
         }
         if (links.seq.length === 0) {
           restartReason = null;
-          return { imported: 0, firstSeq: null, lastSeq: null };
+          return { consumed, imported, linked: 0, firstSeq: null, lastSeq: null };
         }
         await client.query(
           'WITH link AS (INSERT INTO audit_chain (user_id, seq, eventid, origin, prev_hash, row_hash, chain_version) ' +
@@ -831,23 +845,33 @@ class UserAuditDatabasePG {
           'VALUES ($1, $8, $9, $10, $11, NULL, NULL, $12) ' +
           'ON CONFLICT (user_id) DO UPDATE SET seq = EXCLUDED.seq, row_hash = EXCLUDED.row_hash, updated_ms = EXCLUDED.updated_ms',
           [userId, links.seq, links.eventid, links.origin, links.prevHash, links.rowHash, CHAIN_VERSION, seq - 1, prevHash, preChainCount, startedMs, now]);
-        return { imported: links.seq.length, firstSeq: links.seq[0], lastSeq: seq - 1 };
+        return { consumed, imported, linked: links.seq.length, firstSeq: links.seq[0], lastSeq: seq - 1 };
       });
     } catch (err) {
       if (err instanceof RowInsertFailure) throw err.failure;
       const code = (err as { code?: string })?.code;
+      const reason: UnchainedReason = code === PG_LOCK_NOT_AVAILABLE ? 'lock-timeout' : 'chain-error';
+      const cause = (err as Error)?.message ?? String(err);
       // The batch rolled back (or its commit's answer was lost: a row already
-      // there is skipped): inserted outside the chain, never lost.
+      // there is skipped): inserted outside the chain, never lost. A row
+      // failing here fails the import; those inserted before it are counted.
       let inserted = 0;
-      for (const row of rows) inserted += await this._importRow(this.db, row) ? 1 : 0;
-      if (inserted > 0) {
-        reportAuditChainTrouble(this.logger as ErrorLogger, 'unchained', userId, `${inserted} imported record(s): ` + ((err as Error)?.message ?? String(err)),
-          code === PG_LOCK_NOT_AVAILABLE ? 'lock-timeout' : 'chain-error');
+      try {
+        for (const row of rows) inserted += await this._importRow(this.db, row) ? 1 : 0;
+      } finally {
+        result.imported += inserted;
+        if (inserted > 0) reportAuditChainTrouble(this.logger as ErrorLogger, 'unchained', userId, `${inserted} imported record(s): ` + cause, reason);
       }
-      return { imported: inserted, firstSeq: null, lastSeq: null };
+      return rows.length;
+    }
+    result.imported += done.imported;
+    result.linked += done.linked;
+    if (done.firstSeq != null) {
+      result.firstSeq ??= done.firstSeq;
+      result.lastSeq = done.lastSeq;
     }
     if (restartReason != null) reportAuditChainTrouble(this.logger as ErrorLogger, 'restart', userId, restartReason + ', at seq ' + done.firstSeq + ' (import)');
-    return done;
+    return done.consumed;
   }
 }
 

@@ -400,14 +400,18 @@ function reportAuditChainTrouble (logger: ErrorLogger | null | undefined, kind: 
 
 /**
  * What `importAllEvents` did: the rows inserted (a row whose id is already
- * there is skipped), whether the chain was on, and the first and last seq it
- * linked (null when it linked none). Rows are linked with origin `restore`,
- * in the order given, one transaction per batch under the trail's lock; the
- * seqs between the first and the last may also hold records written live
- * between two batches.
+ * there is skipped), how many of them it linked (the others are outside the
+ * chain: a batch whose chain step failed, or a row whose id already had a
+ * chain row), whether the chain was on, and the first and last seq it linked
+ * (null when it linked none). Rows are linked with origin `restore`, in the
+ * order given, one transaction per batch under the trail's lock; the seqs
+ * between the first and the last may also hold records written live between
+ * two batches. An import that throws carries what it did before the failure
+ * as the error's `importResult`.
  */
 interface AuditImportResult {
   imported: number;
+  linked: number;
   chained: boolean;
   firstSeq: number | null;
   lastSeq: number | null;
@@ -415,12 +419,20 @@ interface AuditImportResult {
 
 /**
  * Rows an import links per transaction, holding the trail's lock (a live
- * record of that trail waits about this long for it). Measured on a laptop,
- * records of about 300 bytes: 500 rows commit in about 0.08 s on PostgreSQL
- * and 0.03 s on SQLite (the throughput is the same from 250 to 2000 rows a
- * batch), far under the 5 s a record may wait for the chain. Tests change it.
+ * record of that trail waits about this long for it), and the time after
+ * which a batch stops early (a slow database, large records). Measured on a
+ * laptop, records of about 300 bytes: 500 rows commit in about 0.08 s on
+ * PostgreSQL and 0.03 s on SQLite (the throughput is the same from 250 to
+ * 2000 rows a batch), far under the 5 s a record may wait for the chain.
+ * Tests change them.
  */
-const auditChainImport: { batchSize: number } = { batchSize: 500 };
+const auditChainImport: { batchSize: number, maxMs: number } = { batchSize: 500, maxMs: 250 };
+
+/** `err` with `result` (a copy) attached as `importResult`, when it is an object. */
+function withImportResult (err: unknown, result: AuditImportResult): unknown {
+  if (err != null && typeof err === 'object' && !('importResult' in err)) (err as { importResult?: AuditImportResult }).importResult = { ...result };
+  return err;
+}
 
 /**
  * The audit chain of an account as a backup run found it, kept in the run's
@@ -516,6 +528,7 @@ export {
   reportAuditChainTrouble,
   resetAuditChainTroubleLogTestOnly,
   auditChainImport,
+  withImportResult,
   auditChainSummaryOf,
   readAuditChainSummary
 };
