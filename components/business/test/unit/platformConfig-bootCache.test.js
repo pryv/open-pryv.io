@@ -562,6 +562,23 @@ describe('[PCBC] the boot cache of the platform configuration', function () {
     assert.deepEqual(out.state.keys, { platform: [], core: ['logs.console.level'] });
     assert.ok(!/late configuration step failed/.test(res.stdout + res.stderr), res.stderr);
   });
+
+  it('[PCB20] a cached log level that hides warnings (`error`, from an earlier state) is not applied; the files keep theirs', () => {
+    pc.setCoreSchemaForTests(null);
+    try {
+      const config = boilerConfig({ logs: { console: { level: 'error' }, file: { level: 'error' } } });
+      const content = signed({ v: 1, coreId: 'pcb-a', release: 'test', rev: 4, writtenAt: Date.now(), platform: {}, core: { 'logs.console.level': 'error', 'logs.file.level': 'warn' } });
+      fs.writeFileSync(cacheFile, JSON.stringify(content), { mode: 0o600 });
+      const state = bootCache.loadBootCache(config);
+      assert.equal(state.usedAtBoot, true, JSON.stringify(state));
+      assert.deepEqual(state.dropped, ['core:logs.console.level']);
+      assert.equal(config.get('logs:file:level'), 'warn', 'a level a row may hold applies');
+      assert.equal(config.get('logs:console:level'), 'error', 'the files\' own level');
+      assert.notEqual(config.getScopeAndValue('logs:console:level').scope, STORE_CACHE_SCOPE);
+    } finally {
+      pc.setCoreSchemaForTests(CORE);
+    }
+  });
 });
 
 describe('[CVBC] the boot cache on the container\'s own filesystem (published image)', function () {

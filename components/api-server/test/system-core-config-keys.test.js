@@ -31,7 +31,8 @@ const MIN = 60 * 1000;
 /** A valid value of a per-core key other than `current`. */
 function otherValue (key, def, current) {
   const s = def.schema;
-  if (Array.isArray(s.enum)) return s.enum.find((v) => v !== current) ?? null;
+  // A value the key's own check takes too (a log level that hides warnings is refused).
+  if (Array.isArray(s.enum)) return s.enum.find((v) => v !== current && pc.valueErrors(key, v, 'core') == null) ?? null;
   if (s.type === 'boolean') return current !== true;
   if (s.type === 'integer') {
     // Away from the lowest bound: a limit of 1 would throttle the test's own calls.
@@ -109,6 +110,26 @@ describe('[PCK] the per-core keys through the API', function () {
       assert.equal(res.body.appliesAt, 'live', key);
       assert.equal((await del(key)).status, 200, key);
       assert.deepEqual(config.get(path), local, key + ': the files again');
+    }
+  });
+
+  it('[PCK24] the log levels: a row never hides warnings (`error` refused with its reason, 400); a stored `error` row is not applied', async () => {
+    for (const key of ['logs.console.level', 'logs.file.level']) {
+      const path = pc.configPath(key);
+      const local = config.get(path);
+      const refused = await put(key, 'error');
+      assert.equal(refused.status, 400, key + ': ' + JSON.stringify(refused.body));
+      assert.equal(refused.body.error.id, 'invalid-parameters-format');
+      assert.match(refused.body.error.message, /is refused: a row may not hide warnings .*set "error" in the configuration files/);
+      assert.equal(await pc.getCoreEntry(db, coreId, key), null, key + ': nothing written');
+      for (const level of ['warn', 'info', 'debug']) assert.equal((await put(key, level)).status, 200, key + ' ' + level);
+      // A row of an earlier state (written before the floor): skipped at the load, the files' value stays.
+      await db.setPlatformKv(pc.coreRowPrefix(coreId) + key, JSON.stringify({ value: 'error', updatedAt: 1, updatedBy: { kind: 'cli', coreId } }));
+      await pc.loadScope(config, db, coreId);
+      assert.deepEqual(config.get(path), local, key + ': not applied');
+      assert.notEqual(config.getScopeAndValue(path)?.scope, 'core-store', key);
+      await db.deletePlatformKv(pc.coreRowPrefix(coreId) + key);
+      await pc.loadScope(config, db, coreId);
     }
   });
 
@@ -273,7 +294,8 @@ describe('[PCK] the per-core keys through the API', function () {
     for (const key of pc.coreRowKeys()) {
       const def = pc.coreKeyDef(key);
       const current = config.get(pc.configPath(key));
-      const value = Array.isArray(def.schema.enum) ? def.schema.enum[0] : (otherValue(key, def, current) ?? current ?? 'x');
+      // An enum value the key's own check takes (the log levels refuse `error`, their first).
+      const value = Array.isArray(def.schema.enum) ? def.schema.enum.find((v) => pc.valueErrors(key, v, 'core') == null) : (otherValue(key, def, current) ?? current ?? 'x');
       if (def.platformScope === true || def.ownerOnly === true) {
         const res = await put(key, value, operator);
         assert.equal(res.status, 403, key + ': ' + JSON.stringify(res.body));
@@ -409,6 +431,29 @@ describe('[PCK] the per-core keys through the API', function () {
       assert.ok(written != null, JSON.stringify(records));
       assert.deepEqual({ target: written.record.target, diff: written.record.diff, via: written.record.subject.via }, { target: { coreId, key }, diff: { before: null, after: 500 }, via: 'cli' });
       assert.ok(records.some((c) => c.action === 'admin.cli.coreConfig.unset' && c.record.target?.key === key), JSON.stringify(records));
+    });
+
+    it('[PCK23] core unset --force: its platform-trail record says `force: true`; a core unset without it has no such field', async function () {
+      const since = Date.now() / 1000 - 1;
+      // (The log level floor, [PCK24], holds for the tool too.)
+      const level = run('core', 'set', 'logs.console.level', 'error');
+      assert.equal(level.status, 1, level.stdout);
+      assert.match(level.stderr, /a row may not hide warnings/);
+      const key = 'limits.batch.maxTotalItems';
+      assert.equal(run('core', 'set', key, '501').status, 0);
+      const forced = run('core', 'unset', key, '--force');
+      assert.equal(forced.status, 0, forced.stderr);
+      assert.equal(run('core', 'set', key, '502').status, 0);
+      const plain = run('core', 'unset', key);
+      assert.equal(plain.status, 0, plain.stderr);
+      assert.equal(await pc.getCoreEntry(db, coreId, key), null);
+      const records = await trailRecords(since, ['admin.cli.coreConfig.unset']);
+      if (records == null) return this.skip();
+      const forcedRecord = records.find((c) => c.record.target?.key === key && c.record.diff?.before === 501);
+      const plainRecord = records.find((c) => c.record.target?.key === key && c.record.diff?.before === 502);
+      assert.ok(forcedRecord != null && plainRecord != null, JSON.stringify(records));
+      assert.equal(forcedRecord.record.force, true, JSON.stringify(forcedRecord.record));
+      assert.equal('force' in plainRecord.record, false, JSON.stringify(plainRecord.record));
     });
 
     it('[PCK21] cache show, clear; core unset removes the key from this core\'s boot cache too (the file signed again)', () => {

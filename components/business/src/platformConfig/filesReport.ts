@@ -165,6 +165,9 @@ export function filesReport ({ scopes, rows, config, notApplied: rowsNotApplied,
       if (isCoreKey(name)) return { status: 'floor', reason: 'the row of this core in the platform store is not applied (' + notApplied.detail + ')' };
     }
     if (isCoreKey(name)) {
+      // A value no row may hold (e.g. a log level that hides warnings) stays a line of the files.
+      const refused = valueErrors(name, value, 'core')?.[0] as { code?: unknown; message?: unknown } | undefined;
+      if (refused?.code === 'VALUE_REFUSED') return { status: 'floor', reason: 'a row of this core may not hold this value: ' + String(refused.message) };
       return { status: 'movable', reason: 'the platform store can hold it for this core (the portal\'s per-core settings, or bin/platform-config.js core set)' };
     }
     const bootRequired = BOOT_REQUIRED_KEYS.includes(name);
