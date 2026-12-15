@@ -32,7 +32,10 @@
   processes that read them): platform rows `integrity.isActive.events`, `.attachments` (restart of the
   workers) and `.accesses` (restart of the service), `true` only, owner only, second factor (turning a
   check off stays a file line); per-core rows `logs.console.level` and `logs.file.level` (second
-  factor). On a core without a boot cache (`cacheFile: false`) these rows are listed as not applied.
+  factor), `warn`, `info` or `debug` only: a row never hides warnings, `error` stays a line of the
+  configuration files (a write of `error` answers 400 `invalid-parameters-format`, "a row may not hide
+  warnings ... set "error" in the configuration files"; a stored or cached `error` row is not applied;
+  the files report lists an `error` line as staying in the files). On a core without a boot cache (`cacheFile: false`) these rows are listed as not applied.
   When one of them changed while a core was down, its master logs `[platform-config-early]` and the
   core is listed for a restart of the service once more; when the master cannot write the file, it
   logs an error and its workers stay listed for a restart. Entries of the platform and per-core lists
@@ -56,8 +59,17 @@
   `/system/admin/core-config/<coreId>/<key>` for a key that accepts a row of a core) answers 409
   `core-config-boot-required` (`data.key`) unless `?force=true`: the cores whose files lack the line
   lose the value at once, and their sign-ins or password resets may break. `force` must be `true` or
-  `false` (400 otherwise). `bin/platform-config.js unset`, `core unset` and a `revert` that removes such
-  a row are refused (exit 1) unless `--force`. Removing a key that has no row is not refused.
+  `false` (400 otherwise). The removal of a core's own row is refused only when no platform row this
+  core applies would give it a value once the row is gone. `bin/platform-config.js unset`, `core unset`
+  and a `revert` that removes such a row are refused (exit 1) unless `--force`. Removing a key that has
+  no row is not refused. A removal asked with `force=true` (any key, both routes) has `force: true` in
+  its audit record, beside `key`, `before`, `after`, `changed` (and `target.coreId`); a removal not
+  forced has no such field. From the shell, `core unset --force` puts `force: true` in its
+  platform-trail record (`admin.cli.coreConfig.unset`); `unset --force` and `revert --force`, which
+  write no platform-trail record, name `--force` in the tool's log line.
+- **A value a key's own check refuses** (trusted proxies, the trusted applications, the hostings
+  hierarchy, the log levels) answers its reason in the 400's message (`The value of "<key>" is refused:
+  <reason>.`), not only in `data.errors`; schema refusals keep "does not match its schema".
 - **`system.coreConfig.list`** answers `bootCache: { enabled, present, rev, writtenAt, problem,
   usedAtBoot, bootRev, dropped }` (no value; `problem` names no path).
 - **CLI:** `node bin/platform-config.js cache show | clear` (this core's cache, works while the store is
@@ -73,8 +85,9 @@
   back to 2.0.0-rc.107 ignores the cache (the file stays, unread) and the rows of the new keys (the
   cores run on their files): keep the boot-required lines in the files of a core you may roll back; a
   lockdown block listing the new keys stops an earlier core.
-  Tests: `[PCB1]`..`[PCB19]`, `[PCBW1]`..`[PCBW6]`, `[PCDR1]`, `[PCDR2]`, `[PCK19]`, `[PCK20]`, `[PCK22]`,
-  `[SYPC29]`, `[SYPC30]`, `[CVBC1]`, `[PLCF1]` (files report).
+  Tests: `[PCBC1]`..`[PCBC9]`, `[PCB10]`..`[PCB20]`, `[PCBW1]`..`[PCBW6]`, `[PCDF1]`, `[PCDF2]`, `[PCK2]`,
+  `[PCK19]`, `[PCK20]`, `[PCK22]`..`[PCK25]`, `[PCR12]`, `[PCR13]`, `[SYPC29]`..`[SYPC31]`, `[CVBC1]`,
+  `[PLCF1]` (files report).
 
 ### New command: `bin/audit-chain.js verify`
 

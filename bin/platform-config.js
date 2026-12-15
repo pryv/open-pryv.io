@@ -43,7 +43,9 @@
 // the trust of its files), recorded in this core's platform trail. Removing
 // the row of a key the boot checks require (`unset`, `core unset`, a
 // `revert` that removes it) is refused unless `--force`, as the API does
-// (409 `core-config-boot-required`). A write of the `hostings` hierarchy (set, unset, seed, import, revert) that would
+// (409 `core-config-boot-required`); a removal done with `--force` says so
+// (`force: true` in the platform-trail record of a row of this core, and
+// `--force` in the tool's log line of each). A write of the `hostings` hierarchy (set, unset, seed, import, revert) that would
 // leave a core's hosting or an active administrator grant's scope out of it
 // is refused, as the API does, unless `--allow-orphans` (recorded in this
 // core's platform trail).
@@ -417,7 +419,7 @@ async function unsetCommand ({ config, db, pc }, key, shorten, allowOrphans, for
   }
   if (shorten) await recordShortening(config, pc, key, before, undefined);
   await recordOrphans(config, orphans.change);
-  log(config, 'unset ' + key + (shorten ? ' --shorten-ledger-retention' : '') + (orphans.change != null ? ' --allow-orphans' : ''));
+  log(config, 'unset ' + key + (shorten ? ' --shorten-ledger-retention' : '') + (orphans.change != null ? ' --allow-orphans' : '') + (force ? ' --force' : ''));
   console.log(key + ' removed from the platform store (revision ' + rev + '): each core reads its configuration files again.');
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
 }
@@ -619,13 +621,13 @@ async function revertCommand ({ config, db, pc }, rawRev, force, allowOrphans) {
       console.log('reverted ' + c.key + ' to ' + shownHistoryValue(c.before) + whenApplied(pc, c.key));
     }
   } catch (err) {
-    if (reverted.length > 0) log(config, 'revert (partial) ' + rev + ' ' + reverted.join(','));
+    if (reverted.length > 0) log(config, 'revert (partial) ' + rev + ' ' + reverted.join(',') + (force ? ' --force' : ''));
     console.error('platform-config: the revert stopped: ' + (err instanceof pc.RevisionMovedError ? 'the platform configuration changed meanwhile (now revision ' + err.rev + ')' : err.message));
     console.error('  reverted:     ' + (reverted.length > 0 ? reverted.join(', ') : 'none'));
     console.error('  not reverted: ' + entry.changes.map((c) => c.key).filter((k) => !reverted.includes(k)).join(', '));
     return 1;
   }
-  log(config, 'revert ' + rev + ' ' + entry.changes.map((c) => c.key).join(','));
+  log(config, 'revert ' + rev + ' ' + entry.changes.map((c) => c.key).join(',') + (force ? ' --force' : ''));
   console.log('revision ' + rev + ' reverted (now revision ' + last + ').');
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
 }
@@ -807,8 +809,9 @@ async function coreUnsetCommand ({ config, db, pc }, key, force) {
     console.log(key + ' has no row of core ' + coreId + ': nothing to do.');
     return 0;
   }
-  await recordCoreAct(config, 'admin.cli.coreConfig.unset', { coreId, key }, before.value, null);
-  log(config, 'core unset ' + key);
+  // A removal asked with --force says so in its record and its log line (only then).
+  await recordCoreAct(config, 'admin.cli.coreConfig.unset', { coreId, key }, before.value, null, force ? { force: true } : {});
+  log(config, 'core unset ' + key + (force ? ' --force' : ''));
   console.log(key + ' removed from the rows of core ' + coreId + ' (revision ' + rev + '): this core reads the platform row, else its files, again.');
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
 }
