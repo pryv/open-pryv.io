@@ -80,8 +80,30 @@ export interface AuditStorage {
   useAuditChain?(on: boolean): boolean;
   /** Optional, with `useAuditChain`: the ids of the trails kept here, the platform trail's included. */
   auditChainTrails?(): Promise<string[]>;
+  /**
+   * Optional: the trails holding a record with `time < beforeTime` (due for
+   * a retention), without opening them through `forUser`: their ids sorted
+   * (the store's own order: byte order on files, the database's order of
+   * text on a database), those after `afterUserId` (null: from the first), at most
+   * `limit` of them (`due`), and `next`, the cursor of the next page (the
+   * last id returned when the page is full, else null). The platform trail
+   * is listed like any trail (the caller filters it). An engine whose
+   * trails are files never opens one whose owner is not the OS user of this
+   * process (a read-only open leaves files of its own next to it): such a
+   * trail is returned in `notOpened`, with the owner's uid, and is not in
+   * `due`; it is in neither when its file is absent.
+   */
+  auditTrailsDueBefore?(beforeTime: number, afterUserId: string | null, limit: number): Promise<DueTrails>;
   close(): void;
 }
+
+/** A page of `auditTrailsDueBefore`. */
+export type DueTrails = {
+  due: string[];
+  /** Trails not opened: their file belongs to another OS user (`uid`). Always empty where the trails are not files. */
+  notOpened: Array<{ userId: string, uid: number }>;
+  next: string | null;
+};
 
 /**
  * The audit chain's surface on a per-user database (all or none, feature

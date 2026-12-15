@@ -659,6 +659,60 @@ export default function conformanceTests (getStorage, getUserId, cleanupFn, engi
         });
       });
 
+      // A retention's walk over the trails of a store: those holding a record older than a time.
+      describe('auditTrailsDueBefore() (when present)', () => {
+        const { PLATFORM_TRAIL_USER_ID } = require('../AuditStorage.ts');
+        let base;
+        const mine = (ids) => ids.filter((id) => id.startsWith(base));
+        const ptIds = [];
+        const record = (id, time) => ({ id, streamIds: ['access-due', 'action-events.get'], type: 'audit-log/pryv-api', time, created: 1, createdBy: 'test', modified: 1, modifiedBy: 'test' });
+
+        before(async function () {
+          if (typeof storage.auditTrailsDueBefore !== 'function') return this.skip();
+          base = getUserId() + '-due-';
+          // d1: one record at 100; d2: records at 300 only; d3: records at 150 and 500; d4: a record without a time.
+          await (await storage.forUser(base + 'd1')).createEvent(record('due-d1', 100));
+          await (await storage.forUser(base + 'd2')).createEvent(record('due-d2', 300));
+          const d3 = await storage.forUser(base + 'd3');
+          await d3.createEvent(record('due-d3a', 500));
+          await d3.createEvent(record('due-d3b', 150));
+          await (await storage.forUser(base + 'd4')).createEvent({ ...record('due-d4', 0), time: undefined });
+        });
+
+        after(async () => {
+          if (base == null) return;
+          if (cleanupFn) for (const d of ['d1', 'd2', 'd3', 'd4']) await cleanupFn(base + d);
+          if (ptIds.length > 0 && typeof engineHooks.removePlatformTrailRows === 'function') await engineHooks.removePlatformTrailRows(storage, ptIds);
+        });
+
+        it('[ATDB1] lists, in order, the trails holding a record strictly older than the time, never one without a dated record', async () => {
+          const all = await storage.auditTrailsDueBefore(200, null, 1_000_000);
+          assert.deepStrictEqual(mine(all.due), [base + 'd1', base + 'd3'], 'in order');
+          assert.deepStrictEqual(all.notOpened.filter((n) => n.userId.startsWith(base)), []);
+          assert.strictEqual(all.next, null, 'not a full page');
+          assert.deepStrictEqual(mine((await storage.auditTrailsDueBefore(100, null, 1_000_000)).due), [], 'the bound is exclusive');
+          assert.deepStrictEqual(mine((await storage.auditTrailsDueBefore(1e12, null, 1_000_000)).due), [base + 'd1', base + 'd2', base + 'd3']);
+        });
+
+        it('[ATDB2] pages by keyset: at most `limit` trails after the cursor, and the cursor of the next page', async () => {
+          const p1 = await storage.auditTrailsDueBefore(200, base, 1);
+          assert.deepStrictEqual([p1.due, p1.next], [[base + 'd1'], base + 'd1']);
+          const p2 = await storage.auditTrailsDueBefore(200, p1.next, 1);
+          assert.deepStrictEqual([p2.due, p2.next], [[base + 'd3'], base + 'd3']);
+          const p3 = await storage.auditTrailsDueBefore(200, p2.next, 1);
+          assert.deepStrictEqual(mine(p3.due), [], 'nothing of these trails after the last one');
+          assert.deepStrictEqual(mine((await storage.auditTrailsDueBefore(200, base + 'd1', 10)).due), [base + 'd3'], 'the cursor is exclusive');
+        });
+
+        it('[ATDB3] the platform trail is listed like any trail (the caller filters it)', async function () {
+          if (typeof storage.acceptsPlatformTrail !== 'function' || storage.acceptsPlatformTrail() !== true) return this.skip();
+          const id = 'atdb3-' + Date.now().toString(36);
+          ptIds.push(id);
+          await (await storage.forUser(PLATFORM_TRAIL_USER_ID)).createEvent({ ...record(id, 10), streamIds: ['access-admin', 'action-system.createUser'] });
+          assert.ok((await storage.auditTrailsDueBefore(20, null, 1_000_000)).due.includes(PLATFORM_TRAIL_USER_ID));
+        });
+      });
+
       // The default audit read of an app token: its own access among the
       // records of many. Ids follow the insertion order, so the tie order of
       // both engines (time then eventid, time then insertion) is the same.

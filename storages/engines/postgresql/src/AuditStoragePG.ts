@@ -148,6 +148,26 @@ class AuditStoragePG {
     return res.rows.map((r) => String(r.user_id));
   }
 
+  /**
+   * The trails holding a record older than `beforeTime`, after
+   * `afterUserId`, at most `limit` (see the interface): one statement, a
+   * walk over the distinct user ids of `idx_audit_time_id` (user_id, time,
+   * eventid), each tested by its first entry, that stops once `limit` trails
+   * are found. Ids in the database's order of text.
+   */
+  async auditTrailsDueBefore (beforeTime: number, afterUserId: string | null, limit: number): Promise<{ due: string[], notOpened: Array<{ userId: string, uid: number }>, next: string | null }> {
+    this.checkInitialized();
+    const res = await this.readDb.query(
+      'WITH RECURSIVE t(user_id) AS (' +
+      '  (SELECT user_id FROM audit_events WHERE user_id > $1 ORDER BY user_id LIMIT 1)' +
+      '  UNION ALL' +
+      '  SELECT (SELECT e.user_id FROM audit_events e WHERE e.user_id > t.user_id ORDER BY e.user_id LIMIT 1) FROM t WHERE t.user_id IS NOT NULL' +
+      ') SELECT user_id FROM t WHERE user_id IS NOT NULL AND EXISTS (SELECT 1 FROM audit_events d WHERE d.user_id = t.user_id AND d.time < $2) LIMIT $3',
+      [afterUserId ?? '', beforeTime, limit]);
+    const due = res.rows.map((r) => String(r.user_id));
+    return { due, notOpened: [], next: due.length >= limit && due.length > 0 ? due[due.length - 1] : null };
+  }
+
   async deleteUser (userId: string): Promise<void> {
     if (isPlatformTrail(userId)) throw platformTrailDeletionError();
     this.logger.info('deleteUser: ' + userId);

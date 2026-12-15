@@ -12,6 +12,7 @@ const require = createRequire(import.meta.url);
 
 const path = require('path');
 const fs = require('fs/promises');
+const SQLite3 = require('better-sqlite3');
 const { LRUCache: LRU } = require('lru-cache');
 
 const { UserDatabase, AuditUserDatabase } = require('./UserDatabase.ts');
@@ -21,6 +22,24 @@ const { isPlatformTrail, platformTrailDeletionError } = require('../../../../int
 
 const CACHE_SIZE = 500;
 const VERSION = '1.0.0';
+
+/** Tests only: the uid `auditTrailsDueBefore` takes as this process's (null: the process's own). */
+let probeOwnerUid: number | null = null;
+function _setProbeOwnerUidTestOnly (uid: number | null): number | null {
+  const previous = probeOwnerUid;
+  probeOwnerUid = uid;
+  return previous;
+}
+
+/** Whether the audit file holds a record with `time < beforeTime`: opened read-only (no initialisation), one statement, closed. */
+function holdsRecordBefore (file: string, beforeTime: number): boolean {
+  const db = new SQLite3(file, { readonly: true, fileMustExist: true });
+  try {
+    return db.prepare('SELECT 1 FROM events WHERE time < ? LIMIT 1').get(beforeTime) != null;
+  } finally {
+    db.close();
+  }
+}
 
 interface UserDbLike { close: () => Promise<void> | void; init: () => Promise<void>; fileId?: string | null }
 interface SqliteStorageOptions {
@@ -155,6 +174,48 @@ class SqliteStorage {
   }
 
   /**
+   * The trails holding a record older than `beforeTime`, after
+   * `afterUserId`, at most `limit` (see the interface), never through the
+   * handle cache (a walk would evict every handle the server holds). Per
+   * file, in this order: `stat` (opens nothing; an absent file is no trail
+   * here); a file whose owner is not this process's OS user is NOT opened
+   * (a read-only open of a WAL file leaves `-wal` and `-shm` files owned by
+   * whoever opens it, which the server may then be unable to write) and is
+   * returned in `notOpened`; only then one read-only statement. A yield to
+   * the event loop after each file. A file that cannot be read is skipped
+   * (logged).
+   */
+  async auditTrailsDueBefore (beforeTime: number, afterUserId: string | null, limit: number): Promise<{ due: string[], notOpened: Array<{ userId: string, uid: number }>, next: string | null }> {
+    this.checkInitialized();
+    const ids: string[] = (await _internals.userLocalDirectory.listUserIds()).sort();
+    const self = probeOwnerUid ?? (typeof process.getuid === 'function' ? process.getuid() : null);
+    const due: string[] = [];
+    const notOpened: Array<{ userId: string, uid: number }> = [];
+    for (const userId of ids) {
+      if (due.length >= limit) break;
+      if (afterUserId != null && !(userId > afterUserId)) continue;
+      const file = this.existingPathForUser(userId);
+      let owner: number;
+      try {
+        owner = (await fs.stat(file)).uid;
+      } catch (_e) {
+        continue; // no audit database there
+      }
+      if (self != null && owner !== self) {
+        notOpened.push({ userId, uid: owner });
+      } else {
+        try {
+          if (holdsRecordBefore(file, beforeTime)) due.push(userId);
+        } catch (err) {
+          this.logger.warn(`the audit file of ${userId} could not be read to tell whether a retention is due: skipped (${(err as Error)?.message ?? String(err)})`);
+        }
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    return { due, notOpened, next: due.length >= limit && due.length > 0 ? due[due.length - 1] : null };
+  }
+
+  /**
    * close and delete the database relative to a specific user
    */
   async deleteUser (userId: string): Promise<void> {
@@ -217,4 +278,4 @@ function databaseFileName (storageId: string): string {
   return storageId + '-' + VERSION + '.sqlite';
 }
 
-export { SqliteStorage, databaseFileName };
+export { SqliteStorage, databaseFileName, _setProbeOwnerUidTestOnly };

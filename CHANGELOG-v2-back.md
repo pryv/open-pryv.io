@@ -33,6 +33,13 @@ none of it.
   hand, a record edited in the range, a backdated record appended, a planted record naming the next cut, a flood of
   later-dated records of removals, a record edited below the previous anchor (`[AAPR1]` to `[AAPR6]`); a restore's
   records wait, then leave together (`[AAPR10]`); an anchor signed for another trail (`[AAPR12]`).
+- `auditTrailsDueBefore(beforeTime, afterUserId, limit)`: an optional audit storage method listing the trails that
+  hold a record older than a time, keyset-paged (`{ due, notOpened, next }`), the platform trail listed like any.
+  PostgreSQL: one statement, a walk over the distinct user ids of `idx_audit_time_id` that stops once `limit` trails
+  are found. SQLite: per file a `stat`, then (a file of another OS user is never opened: a read-only open of a WAL
+  file leaves `-wal` and `-shm` files owned by whoever opens it; such a trail is returned in `notOpened` with its
+  uid) one read-only statement, a yield after each file, never through the handle cache (`[ATDB1]` to `[ATDB3]` on
+  both engines, `[SQDP1]`).
 
 ### Audit: an unknown action is reported as such
 
