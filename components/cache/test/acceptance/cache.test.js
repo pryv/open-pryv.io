@@ -8,7 +8,7 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
-/* global cache, describe, before, after, it, assert, cuid, config, initTests, initCore, coreRequest, getNewFixture, charlatan, withInjectedConfig */
+/* global cache, describe, before, after, it, assert, cuid, initTests, initCore, coreRequest, getNewFixture, charlatan, withInjectedConfig */
 
 const STREAMS = {
   A: {},
@@ -24,6 +24,7 @@ describe('[CACH] Cache', function () {
   let user, username, password, access, appAccess;
   let personalToken;
   let fixtures;
+  let restoreTestScope;
   let accessesPath, eventsPath, streamsPath;
 
   const streamId = 'yo';
@@ -33,6 +34,8 @@ describe('[CACH] Cache', function () {
     this.timeout(20000);
     await initTests();
     await initCore();
+    // The test scope as initCore set it: each test starts from it, never from an empty scope.
+    restoreTestScope = require('test-helpers').injectTestConfigSnapshot({});
     password = cuid();
     fixtures = getNewFixture();
     user = await fixtures.user(charlatan.Lorem.characters(7), {
@@ -70,6 +73,7 @@ describe('[CACH] Cache', function () {
 
   after(async function () {
     await fixtures.clean();
+    if (restoreTestScope != null) restoreTestScope();
   });
 
   function validGet (path) { return coreRequest.get(path).set('Authorization', appAccess.token); }
@@ -85,8 +89,8 @@ describe('[CACH] Cache', function () {
   });
 
   this.beforeEach(() => {
-    // make sure config is clean;
-    config.injectTestConfig({});
+    // make sure config is clean: back to the baseline, not to an empty scope
+    restoreTestScope();
     cache.clear(); // clear & reload configuration
   });
 
