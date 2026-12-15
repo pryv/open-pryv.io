@@ -15,6 +15,17 @@
   master logs `Audit retention: account trails cut at N days` when it is set (`[ATRC1]` to `[ATRC9]`). Nothing reads
   it yet beyond these checks: the pass that applies it is not in this release's code.
 
+### PostgreSQL audit: the ceiling of a prune no longer depends on the table's statistics
+
+- `pruneRange` / `pruneThrough` with a seq ceiling (the retention of the platform trail, and of the accounts' trails)
+  kept a record chained above the ceiling with `NOT EXISTS (... c.seq > ceiling)`, which PostgreSQL could plan as an
+  anti-join over every chain row of the trail above the ceiling: on a trail of 1 M chained records with no statistics
+  gathered yet (just written or restored), one `pruneThrough` of 1000 records took 445 ms (25 ms once analyzed), and
+  `pruneRange(cutoff, 20000, ceiling)` 2.4 to 2.8 s in both states. Now a scalar lookup of the record's chain row by
+  the unique key `(user_id, eventid)` (`COALESCE(seq, 0) <= ceiling`: same records selected): 21 to 26 ms and 196 to
+  212 ms, the same with and without statistics, the plan an index probe per candidate in both. SQLite unchanged (its
+  lookup already goes by the unique `eventid`).
+
 ### Retention of the accounts' audit trails, groundwork: one removal code, the verifier on any trail
 
 Nothing calls the account trails' removal yet (no configuration key, no pass): what changes in a running core is

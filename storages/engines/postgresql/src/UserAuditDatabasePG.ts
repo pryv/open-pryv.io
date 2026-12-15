@@ -964,9 +964,17 @@ function chainRowOf (r: Record<string, unknown>): AuditChainRow {
   };
 }
 
-/** A prune's condition with a seq ceiling: a record of `audit_events` chained above it stays (`param`: the ceiling's placeholder). */
+/**
+ * A prune's condition with a seq ceiling: a record of `audit_events` chained
+ * above it stays (`param`: the ceiling's placeholder). A scalar lookup of the
+ * record's chain row by the unique key `(user_id, eventid)` (a record outside
+ * the chain reads 0 and goes; a ceiling of 0 keeps every chained record): its
+ * plan is one index probe per candidate whatever the table's statistics,
+ * where a `NOT EXISTS (... seq > ceiling)` could be planned as an anti-join
+ * over every chain row above the ceiling.
+ */
 const ABOVE_CEILING_KEPT = (param: string): string =>
-  ` AND NOT EXISTS (SELECT 1 FROM audit_chain c WHERE c.user_id = $1 AND c.eventid = audit_events.eventid AND c.seq > ${param}::bigint)`;
+  ` AND COALESCE((SELECT c.seq FROM audit_chain c WHERE c.user_id = $1 AND c.eventid = audit_events.eventid), 0) <= ${param}::bigint`;
 
 function boundaryOf (row: Record<string, unknown>): PruneBoundary {
   return { time: Number(row.time), id: String(row.eventid) };
