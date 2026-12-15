@@ -40,8 +40,10 @@
 // ledger's retention) refuses a lower value or the removal of its row,
 // `--force` or not, as the API does; `set` / `unset` of that key alone with
 // `--shorten-ledger-retention` lower or remove it (from a core's shell only:
-// the trust of its files), recorded in this core's platform trail. A write of
-// the `hostings` hierarchy (set, unset, seed, import, revert) that would
+// the trust of its files), recorded in this core's platform trail. Removing
+// the row of a key the boot checks require (`unset`, `core unset`, a
+// `revert` that removes it) is refused unless `--force`, as the API does
+// (409 `core-config-boot-required`). A write of the `hostings` hierarchy (set, unset, seed, import, revert) that would
 // leave a core's hosting or an active administrator grant's scope out of it
 // is refused, as the API does, unless `--allow-orphans` (recorded in this
 // core's platform trail).
@@ -117,6 +119,11 @@ require('@pryv/boiler').init({
   try {
     const { getConfig } = require('@pryv/boiler');
     const config = await getConfig();
+    // The boot cache is a file of this core: read or removed without the store (it may be down).
+    if (args.command === 'cache') {
+      await exitOnceWritten(args.sub === 'show' ? cacheShowCommand(config) : cacheClearCommand(config));
+      return;
+    }
     const storages = require('storages');
     await storages.init(config);
     const ctx = { config, db: storages.platformDB, pc: require('../components/business/src/platformConfig/index.ts') };
@@ -125,7 +132,7 @@ require('@pryv/boiler').init({
       case 'list': status = await listCommand(ctx); break;
       case 'get': status = await getCommand(ctx, args.key); break;
       case 'set': status = await setCommand(ctx, args.key, args.value, args.force, args.shortenLedgerRetention, args.allowOrphans); break;
-      case 'unset': status = await unsetCommand(ctx, args.key, args.shortenLedgerRetention, args.allowOrphans); break;
+      case 'unset': status = await unsetCommand(ctx, args.key, args.shortenLedgerRetention, args.allowOrphans, args.force); break;
       case 'seed': status = await seedCommand(ctx, args.keys, args.allowOrphans); break;
       case 'export': status = await exportCommand(ctx); break;
       case 'import': status = await importCommand(ctx, args.file, args.force, args.allowOrphans, args.withCoreRows); break;
@@ -143,6 +150,93 @@ require('@pryv/boiler').init({
 })();
 
 // ------------------------------------------------------------ commands
+
+function bootCache () {
+  return require('../components/business/src/platformConfig/bootCache.ts');
+}
+
+function cacheShowCommand (config) {
+  const d = bootCache().describeCacheFile(config);
+  if (d.path == null) {
+    console.log('No boot cache on this core: ' + d.problem + '.');
+    return 0;
+  }
+  if (!d.present) {
+    console.log(`No boot cache file (${d.path}): the master writes it at its next load of the platform store.`);
+    return 0;
+  }
+  if (d.problem != null && d.owner != null) {
+    // Most likely this command runs as another user than the service (root on a raw install): it cannot judge the file.
+    console.log(`${d.path}: not read by this command, ${d.problem}. Run it as the user the service runs as: ` +
+      'the service\'s processes use the file when it is theirs. `cache clear` removes it; the master writes a new one at its next load.');
+    return 0;
+  }
+  if (d.problem != null) {
+    console.log(`${d.path}: not used, ${d.problem}. \`cache clear\` removes it; the master writes a new one at its next load.`);
+    return 0;
+  }
+  const ageMin = Math.max(0, Math.round((Date.now() - d.writtenAt) / 60000));
+  console.log(`${d.path}: revision ${d.rev}, written ${iso(d.writtenAt)} (${ageMin} minute(s) ago) by release ${d.release}.`);
+  if (d.entries.length === 0) console.log('  (no value: the store held no row this core applies)');
+  for (const e of d.entries) {
+    const label = e.family === 'core' ? 'this core' : 'platform';
+    console.log(`  [${label}] ${e.key}` + (e.known ? ' = ' + JSON.stringify(e.value) : ' (not a key of this release: not read, value not shown)'));
+  }
+  console.log('Each value is checked again against this core\'s files at each start; the store\'s values replace them as soon as it answers.');
+  return 0;
+}
+
+function cacheClearCommand (config) {
+  const bc = bootCache();
+  const d = bc.describeCacheFile(config);
+  if (!bc.removeBootCache(config)) {
+    console.log(d.path == null ? 'No boot cache on this core: nothing to do.' : `No boot cache file (${d.path}): nothing to do.`);
+    return 0;
+  }
+  log(config, 'cache clear');
+  console.log(`${d.path} removed: the processes started next take their files' values until the platform store answers.`);
+  const { BOOT_REQUIRED_KEYS, configPath } = require('../components/business/src/platformConfig/index.ts');
+  const missing = BOOT_REQUIRED_KEYS.filter((key) => {
+    const v = config.getLocal(configPath(key));
+    return v == null || v === '';
+  });
+  if (missing.length > 0) {
+    console.log('Not in this core\'s files, required by the boot checks when their feature is on: ' + missing.join(', ') +
+      ': a start while the platform store does not answer fails until it does.');
+  }
+  return 0;
+}
+
+/** Removes `key` from this core's boot cache too (an `unset` on its shell): never read back at a start while the store is down. */
+function uncache (config, family, key) {
+  try {
+    const done = bootCache().removeCachedKey(config, family, key);
+    if (done.removed) console.log(key + ' removed from this core\'s boot cache too.');
+    else if (done.problem != null) {
+      console.error(`platform-config: this core's boot cache was not changed (${done.problem}): it may still hold ${key} ` +
+        '(run this command as the user the service runs as, or `cache clear` removes the file; the master rewrites it at its next load).');
+    }
+  } catch (err) {
+    console.error(`platform-config: ${key} is still in this core's boot cache (${err.message}): \`cache clear\` removes the file.`);
+  }
+}
+
+/**
+ * The guard of a key the boot checks require (`BOOT_REQUIRED_KEYS`): removing
+ * its row is refused (1) unless `--force`, as the API does (409
+ * `core-config-boot-required`): the cores whose files lack the line lose the
+ * value at once.
+ */
+function bootRequiredRefused (pc, key, force) {
+  if (!pc.BOOT_REQUIRED_KEYS.includes(key)) return false;
+  if (force) {
+    console.log(`Removed although the boot checks require ${key} (--force): the cores whose files lack the line lose the value at once.`);
+    return false;
+  }
+  console.error(`platform-config: refused: ${key} is required at boot; the cores whose files lack the line lose the value at once, ` +
+    'and their sign-ins or password resets may break.\n(--force removes it anyway)');
+  return true;
+}
 
 function by (config) {
   return { kind: 'cli', coreId: String(config.get('core:id') || 'single') };
@@ -296,10 +390,12 @@ async function setCommand ({ config, db, pc }, key, raw, force, shorten, allowOr
   }
 }
 
-async function unsetCommand ({ config, db, pc }, key, shorten, allowOrphans) {
+async function unsetCommand ({ config, db, pc }, key, shorten, allowOrphans, force) {
   if (shorten) refuseUnrecordedShortening(config);
   // Removing a row that does not exist changes nothing: no check.
-  const orphans = pc.isValidKeyName(key) && await pc.getEntry(db, key) != null
+  const hasRow = pc.isValidKeyName(key) && await pc.getEntry(db, key) != null;
+  if (hasRow && bootRequiredRefused(pc, key, force)) return 1;
+  const orphans = hasRow
     ? await orphansGate({ config, db, pc }, new Map([[key, undefined]]), allowOrphans)
     : { ok: true, change: null };
   if (!orphans.ok) return 1;
@@ -314,6 +410,7 @@ async function unsetCommand ({ config, db, pc }, key, shorten, allowOrphans) {
     throw err;
   }
   const { before, rev } = removed;
+  uncache(config, 'platform', key);
   if (before == null) {
     console.log(key + ' has no row in the platform store: nothing to do.');
     return 0;
@@ -490,6 +587,10 @@ async function revertCommand ({ config, db, pc }, rawRev, force, allowOrphans) {
     const shortening = lengthenOnlyProblem(pc, c.key, current, c.before == null ? undefined : c.before.value);
     if (shortening != null) { problems.push(shortening); shortens = true; continue; }
     if (c.before != null) for (const p of await crossCheck(config, pc, c.key, c.before.value)) checks.push(c.key + ': ' + p);
+    // Reverting the creation of the row of a key the boot checks require removes it (as `unset`, refused without --force).
+    if (c.before == null && current != null && pc.BOOT_REQUIRED_KEYS.includes(c.key)) {
+      checks.push(c.key + ': required at boot, the cores whose files lack the line would lose the value at once');
+    }
   }
   if (problems.length > 0) {
     console.error('platform-config: nothing reverted:\n  ' + problems.join('\n  ') + (shortens ? SHORTEN_ELSEWHERE_HINT : ''));
@@ -576,7 +677,7 @@ async function coreCommand (ctx, args) {
     case 'list': return await coreListCommand(ctx);
     case 'get': return await coreGetCommand(ctx, args.key);
     case 'set': return await coreSetCommand(ctx, args.key, args.value, args.force);
-    case 'unset': return await coreUnsetCommand(ctx, args.key);
+    case 'unset': return await coreUnsetCommand(ctx, args.key, args.force);
     case 'history': return await coreHistoryCommand(ctx);
     case 'prune': return await corePruneCommand(ctx, args.coreId);
     default: throw new Error('unknown core command');
@@ -697,9 +798,11 @@ function whenAppliedCore (pc, key) {
   return '.';
 }
 
-async function coreUnsetCommand ({ config, db }, key) {
+async function coreUnsetCommand ({ config, db, pc }, key, force) {
   const coreId = thisCoreId(config);
+  if (pc.BOOT_REQUIRED_KEYS.includes(key) && await pc.getCoreEntry(db, coreId, key) != null && bootRequiredRefused(pc, key, force)) return 1;
   const { before, rev } = await coreRows().unsetCoreEntry(db, coreId, key, by(config), writeOptions(config));
+  uncache(config, 'core', key);
   if (before == null) {
     console.log(key + ' has no row of core ' + coreId + ': nothing to do.');
     return 0;
@@ -892,6 +995,12 @@ function parseArgs (list) {
     case 'set': exactly(2, 'set <key> <value>'); out.key = rest[0]; out.value = rest[1]; break;
     case 'import': exactly(1, 'import <file>'); out.file = rest[0]; break;
     case 'seed': exactly(0, 'seed [--keys a,b]'); break;
+    case 'cache': {
+      out.sub = rest.shift() ?? null;
+      if (out.sub !== 'show' && out.sub !== 'clear') throw new Error('unknown cache command ' + JSON.stringify(out.sub) + ' (show, clear)');
+      exactly(0, 'cache ' + out.sub + ' takes no argument');
+      break;
+    }
     case 'core': {
       out.sub = rest.shift() ?? null;
       switch (out.sub) {
@@ -907,8 +1016,8 @@ function parseArgs (list) {
   }
   if (out.withCoreRows && out.command !== 'import') throw new Error('--with-core-rows goes with import');
   if (out.keys != null && out.command !== 'seed') throw new Error('--keys goes with seed');
-  if (out.force && !['set', 'import', 'revert'].includes(out.command) && !(out.command === 'core' && out.sub === 'set')) {
-    throw new Error('--force goes with set, import, revert or core set');
+  if (out.force && !['set', 'unset', 'import', 'revert'].includes(out.command) && !(out.command === 'core' && (out.sub === 'set' || out.sub === 'unset'))) {
+    throw new Error('--force goes with set, unset, import, revert, core set or core unset');
   }
   if (out.shortenLedgerRetention && (!['set', 'unset'].includes(out.command) || out.key !== SHORTEN_KEY)) {
     throw new Error('--shorten-ledger-retention goes with set or unset of ' + SHORTEN_KEY + ' only');
@@ -953,13 +1062,22 @@ function printUsage (stream) {
     '  node bin/platform-config.js core history        the last changes of this core\'s rows (100 kept)',
     '  node bin/platform-config.js core prune <coreId> remove the rows, restart revision and history of a core that',
     '                                                left the platform (no core-info row left; never this core)',
+    '  node bin/platform-config.js cache show          this core\'s boot cache (the store values it applied at its',
+    '                                                last load, read by its processes when they start): file,',
+    '                                                revision, age, keys and values (works while the store is down)',
+    '  node bin/platform-config.js cache clear         remove it: the processes started next take their files\'',
+    '                                                values until the store answers (says which values the boot',
+    '                                                checks require that the files do not hold)',
     '',
     'Options:',
     '  --config <file>   a host-config file layered on top (multi-core joiner), as for bin/master.js',
     '  --with-core-rows  import: also write the rows of this core of an export (`cores.<this core>`); the',
     '                    rows of the other cores are written on each of them',
     '  --force           set, import, revert, core set: write a value although the boot checks of its area on this',
-    '                    core refuse it (as the API does, they refuse it without this option)',
+    '                    core refuse it (as the API does, they refuse it without this option); unset, core unset,',
+    '                    revert: remove the row of a key the boot checks require (service.*, auth.trustedApps,',
+    '                    the password-reset and verification pages), refused without it: the cores whose files',
+    '                    lack the line lose the value at once',
     '  --shorten-ledger-retention',
     '                    set, unset of accountErasure.ledger.retentionDays only: lower or remove its store',
     '                    row, which the store otherwise only lengthens (the API, the portal and --force',

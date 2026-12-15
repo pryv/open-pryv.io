@@ -62,9 +62,10 @@ export default function systemAdminCoreConfig (expressApp: Application, app: { s
     call(req, res, next, Object.assign({}, body(req), { coreId: req.params.coreId, key: req.params.key }, validateOnly === undefined ? {} : { validateOnly }));
   });
   expressApp.delete(base + '/:key', setMethodId('system.coreConfig.delete'), (req: PryvRequest, res: Response, next: NextFunction) => {
-    const ifRev = (req.query as Record<string, unknown> | undefined)?.ifRev;
+    const query = (req.query as Record<string, unknown> | undefined) ?? {};
     const params: Record<string, unknown> = { coreId: req.params.coreId, key: req.params.key };
-    if (ifRev !== undefined) params.ifRev = ifRev;
+    if (query.ifRev !== undefined) params.ifRev = query.ifRev;
+    if (query.force !== undefined) params.force = query.force;
     call(req, res, next, params);
   });
   expressApp.post(base + '/seed', contentType.json, setMethodId('system.coreConfig.seed'), (req: PryvRequest, res: Response, next: NextFunction) => {

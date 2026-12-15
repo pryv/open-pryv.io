@@ -301,11 +301,14 @@ describe('[PDX] data policy in the platform store', function () {
   it('[PDX9] what records the administrators\' own acts or proves erasures, and the private hosts webhook calls may reach, cannot be written', async () => {
     const VALUES = { 'webhooks.allowedPrivateHosts': ['10.0.0.0/8'] };
     for (const key of ['audit.platformTrail.retentionDays', 'audit.platformTrail.pruneOnlyExported', 'audit.active', 'audit.onUserDelete',
-      'accountErasure.ledger.enabled', 'integrity.isActive.events', 'storages.contentIndexes', 'webhooks.allowedPrivateHosts']) {
+      'accountErasure.ledger.enabled', 'integrity.algorithm', 'webhooks.allowedPrivateHosts']) {
       const res = await put(key, VALUES[key] ?? (key.endsWith('Days') ? 30 : false));
       assert.equal(res.status, 404, key + ': ' + JSON.stringify(res.body));
       assert.equal(res.body.error.id, 'unknown-resource', key);
     }
+    // An integrity check is turned off by a file line only: a row holds `true` (it reaches the processes through the boot cache).
+    const off = await put('integrity.isActive.events', false);
+    assert.equal(off.status, 400, JSON.stringify(off.body));
     assert.deepEqual(await platformConfig.listEntries(db), [], 'nothing written');
   });
 

@@ -6,6 +6,7 @@
  */
 import { SCHEMA, CORE_SCHEMA } from './schema.ts';
 import type { SchemaMap } from './schema.ts';
+import { cacheFileSettingProblem } from './cachePath.ts';
 
 /**
  * This core's switch over the platform-wide configuration held in the
@@ -13,6 +14,7 @@ import type { SchemaMap } from './schema.ts';
  *
  *   platform.configStore.ignore     PER-CORE  true: the core loads no value from the store (false)
  *   platform.configStore.localOnly  PER-CORE  configuration keys the core always takes from its files ([])
+ *   platform.configStore.cacheFile  PER-CORE  the boot cache: an absolute path, or false (cachePath.ts)
  *
  * - `ignore: true`: the escape hatch for a harmful row. The core keeps its
  *   files' values for every key (one warning at boot); it still serves the
@@ -96,6 +98,8 @@ function resolve (config: ConfigReader): { settings: ConfigStoreSettings; report
       }
     }
   }
+  const cacheFileProblem = cacheFileSettingProblem(readLocal(config, 'platform:configStore:cacheFile'));
+  if (cacheFileProblem != null) problem('platform.configStore.cacheFile', cacheFileProblem);
   if (ignore && localOnly.length > 0) {
     warnings.push("'platform.configStore.localOnly' is set but not used: 'platform.configStore.ignore' is true, this core loads no value from the platform store.");
   }

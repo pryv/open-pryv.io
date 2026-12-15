@@ -60,7 +60,9 @@ require('@pryv/boiler').init({
         }
       }
     }
-  ]
+  ],
+  // The platform configuration's boot cache, before the logger and the storages (platformConfig/bootCache.ts).
+  lateSync: [(c: unknown) => { require('business/src/platformConfig/bootCache.ts').loadBootCache(c); }]
 });
 
 const storage = require('storage');

@@ -105,8 +105,16 @@ describe('[CKCF] bin/check-config.js email verification', function () {
       /emailVerificationPageURL missing or unset: email verification is on by default/);
   });
 
-  it('[CKCF2] a config that turns verifyEmail on without a page URL is a problem', () => {
-    const res = runCheck(BASE + `
+  it('[CKCF2] a config that turns verifyEmail on without a page URL: the platform store must give it (a note), a problem on a core that ignores the store', () => {
+    const fromStore = runCheck(BASE + `
+services:
+  email:
+    sendVerifyEmail: true
+`);
+    assert.strictEqual(fromStore.status, 0, fromStore.stdout + fromStore.stderr);
+    assert.match(fromStore.stdout, /auth\.emailVerificationPageURL: not in the files: must come from this core's boot cache or the platform store at boot/);
+    const res = runCheck(BASE_WITHOUT_PII_KEY + PII_KEY + `  configStore:
+    ignore: true
 services:
   email:
     sendVerifyEmail: true
@@ -313,8 +321,12 @@ describe('[CKBL] bin/check-config.js base layer and trusted apps', function () {
     assert.match(none.stdout, /Base layer: none/);
   });
 
-  it('[CKBL2] in production a missing auth.trustedApps is a problem: the base layer no longer supplies it', () => {
-    const res = runCheck(BASE.replace("  trustedApps: '*@https://app.example.com'\n", ''), 'production');
+  it('[CKBL2] in production a missing auth.trustedApps must come from the platform store (a note); a problem on a core that ignores the store', () => {
+    const withoutApps = BASE.replace("  trustedApps: '*@https://app.example.com'\n", '');
+    const fromStore = runCheck(withoutApps, 'production');
+    assert.strictEqual(fromStore.status, 0, fromStore.stdout + fromStore.stderr);
+    assert.match(fromStore.stdout, /auth\.trustedApps: not in the files: must come from this core's boot cache or the platform store at boot/);
+    const res = runCheck(withoutApps + '  configStore:\n    ignore: true\n', 'production');
     assert.strictEqual(res.status, 1, res.stdout + res.stderr);
     assert.match(res.stderr, /auth\.trustedApps missing or empty/);
     assert.match(res.stderr, /Base layer: NODE_ENV=production/);

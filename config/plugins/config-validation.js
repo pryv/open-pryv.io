@@ -127,19 +127,30 @@ function isMissingOrSentinel (value) {
   return false;
 }
 
-function checkRequiredWhen (config, problems) {
+/**
+ * `defer` (optional, see business/src/platformConfig/deferred.ts): called for
+ * a required value of a key the platform store may hold that has no value at
+ * all here; when it answers true the requirement waits for the store's load.
+ * `watch` (optional, deferred.ts `cacheWatcher`): called for a required value
+ * that is present; one the boot cache gave is checked again after the load.
+ */
+function checkRequiredWhen (config, problems, defer, watch) {
   for (const { path, when, isMissing, hint } of REQUIRED_WHEN) {
     if (!when(config)) continue;
     const value = config.get(path);
+    const message = `required configuration key '${path}' is missing or unset — required for this deployment's feature set.` +
+      (hint ? ' ' + hint : '');
+    const recheck = (c) => when(c) && (isMissing || isMissingOrSentinel)(c.get(path)) ? message : null;
     if ((isMissing || isMissingOrSentinel)(value)) {
+      if (defer != null && (value == null || value === '') && defer(path.split(':').join('.'), message, recheck)) continue;
       problems.push({
-        message: `required configuration key '${path}' is missing or unset — required for this deployment's feature set.` +
-          (hint ? ' ' + hint : ''),
+        message,
         path: path.split(':'),
         payload: { path, presentButEmpty: value === '' || (typeof value === 'string' && (value.includes('REPLACE') || /\$\{[A-Z_][A-Z0-9_]*\}/.test(value))) }
       });
       continue;
     }
+    if (watch != null) watch(path.split(':').join('.'), message, recheck);
     if (SECRET_PATHS.includes(path)) {
       const reason = weakSecretReason(value, { production: process.env.NODE_ENV === 'production' });
       if (reason != null) {
@@ -210,17 +221,22 @@ function checkKeyRoot (config, problems) {
 // `auth.trustedApps` gates the browser login and password-reset flows. Absent,
 // every such call would fail at request time; a malformed entry would be
 // silently skipped. Both refuse the boot instead.
-function checkTrustedApps (config, problems) {
+function checkTrustedApps (config, problems, defer, watch) {
   const { parseTrustedApps } = require('../../components/business/src/auth/trustedApps.ts');
   const value = config.get('auth:trustedApps');
-  if (typeof value !== 'string' || value.trim() === '') {
+  const message = "required configuration key 'auth:trustedApps' is missing or empty: list the origins of your auth UI and apps, e.g. '*@https://account.example.com'.";
+  const missing = (v) => typeof v !== 'string' || v.trim() === '';
+  const recheck = (c) => missing(c.get('auth:trustedApps')) ? message : null;
+  if (missing(value)) {
+    if (defer != null && (value == null || value === '') && defer('auth.trustedApps', message, recheck)) return;
     problems.push({
-      message: "required configuration key 'auth:trustedApps' is missing or empty: list the origins of your auth UI and apps, e.g. '*@https://account.example.com'.",
+      message,
       path: ['auth', 'trustedApps'],
       payload: { path: 'auth:trustedApps' }
     });
     return;
   }
+  if (watch != null) watch('auth.trustedApps', message, recheck);
   for (const error of parseTrustedApps(value).errors) {
     problems.push({
       message: `'auth:trustedApps' entry is invalid: ${error}`,
@@ -930,15 +946,35 @@ function mountOf (dataRoot, mountinfo) {
   return best;
 }
 
-async function validate (config) {
+/**
+ * @param {object} [opts]
+ * @param {Function} [opts.defer] - for a required value the platform store may
+ *   hold (business/src/platformConfig/deferred.ts `deferrer`): a value missing
+ *   here is checked again once the store is loaded instead of refusing the boot
+ * @param {Function} [opts.watch] - for a required value that is present
+ *   (deferred.ts `cacheWatcher`): one the boot cache gave is checked again
+ *   once the store is loaded (its row may be gone)
+ */
+async function validate (config, opts = {}) {
   // Collect every validation problem in one pass so the operator sees the
   // full list in a single boot-and-fail cycle instead of one-per-restart.
   const problems = [];
+  const defer = opts.defer ?? null;
+  const watch = opts.watch ?? null;
 
   checkIncompleteFields(config.get(), false, [], null, problems, config);
 
   const service = config.get('service') || {};
-  const missing = REQUIRED_SERVICE_FIELDS.filter(f => !service[f]);
+  const missing = REQUIRED_SERVICE_FIELDS.filter((f) => {
+    const message = `required service field 'service.${f}' missing: /service/info would be invalid. Set it in your override-config.yml under \`service:\` or in the platform store.`;
+    const recheck = (c) => (c.get('service') || {})[f] ? null : message;
+    if (service[f]) {
+      if (watch != null) watch('service.' + f, message, recheck);
+      return false;
+    }
+    if (defer == null || (service[f] != null && service[f] !== '')) return true;
+    return !defer('service.' + f, message, recheck);
+  });
   if (missing.length > 0) {
     problems.push({
       message: 'required service fields missing — /service/info would be invalid. Set them in your override-config.yml under `service:`.',
@@ -947,10 +983,10 @@ async function validate (config) {
     });
   }
 
-  checkRequiredWhen(config, problems);
+  checkRequiredWhen(config, problems, defer, watch);
   checkOptionalSecrets(config, problems);
   checkKeyRoot(config, problems);
-  checkTrustedApps(config, problems);
+  checkTrustedApps(config, problems, defer, watch);
   checkReturnOrigins(config, problems);
   checkAuditOnUserDeleteMode(config, problems);
   checkAuditChain(config, problems);
@@ -1184,7 +1220,37 @@ function collectWarnings (config) {
   warnings.push(...requesterDisplayWarnings(config));
   // cmc.allowedPeerHosts: an empty list, or a pinned host it leaves out.
   warnings.push(...require('../../components/business/src/outbound/peerFetch.ts').describeCmcConfig(config.get('cmc')).warnings);
+  warnings.push(...bootCachePersistenceWarnings(config));
   return warnings;
+}
+
+/**
+ * Inside the published image, the boot cache of the platform configuration
+ * (business/src/platformConfig/cachePath.ts) on the container's own
+ * filesystem or a tmpfs: lost at each recreation of the container, so the
+ * keys read before the platform store answers fall back to the files at
+ * every deploy, and a start while the store does not answer runs on the
+ * files. A warning, not a problem: nothing is lost that the next load does
+ * not write again.
+ */
+function bootCachePersistenceWarnings (config, deps = {}) {
+  const env = deps.env || process.env;
+  if (typeof env.PRYV_IMAGE_TAG !== 'string' || env.PRYV_IMAGE_TAG === '' || env.PRYV_EPHEMERAL_DATA_OK === 'true') return [];
+  const { cacheFilePath } = require('../../components/business/src/platformConfig/cachePath.ts');
+  const file = cacheFilePath(config);
+  if (file == null) return [];
+  let mountinfo;
+  try {
+    mountinfo = (deps.readMountinfo || (() => fs.readFileSync('/proc/self/mountinfo', 'utf8')))();
+  } catch {
+    return [];
+  }
+  const best = mountOf(path.dirname(file), mountinfo);
+  if (best == null || (best.mountPoint !== '/' && best.fstype !== 'tmpfs')) return [];
+  return [`the boot cache of the platform configuration (${file}) is on the container's ephemeral filesystem (${best.mountPoint}, ${best.fstype}): ` +
+    'it is lost when the container is recreated (the keys read before the platform store answers then take the files\' values until the next restart, ' +
+    "and a start while the store does not answer runs on the files). Set 'platform.configStore.cacheFile' to a path on a mounted volume, " +
+    "e.g. '/app/data/platform-config-cache.json'."];
 }
 
 /**
@@ -1352,17 +1418,54 @@ function revocationLagWarnings (config) {
   return warnings;
 }
 
+/** Whether the configuration path `a` (segments) is `b`, holds it or is under it. */
+function pathsOverlap (a, b) {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/**
+ * The boot checks, with the platform store's share: a value required here
+ * that the store may hold and that no layer gives yet is deferred to the
+ * store's load (`deferred.ts`); a value the boot cache gives never stops the
+ * boot: when the checks fail while the cache scope holds values, the cached
+ * keys under (or holding) a problem's path are left out and the checks run
+ * again, then the whole cache, and only then do the problems (the files'
+ * own) stop the boot.
+ */
+async function validateWithStore (store) {
+  const deferred = require('../../components/business/src/platformConfig/deferred.ts');
+  const run = async () => {
+    deferred.resetDeferred();
+    return await validate(store, { defer: deferred.deferrer(store), watch: deferred.cacheWatcher(store) });
+  };
+  let problems = await run();
+  if (problems.length === 0) return problems;
+  const bootCache = require('../../components/business/src/platformConfig/bootCache.ts');
+  if (!bootCache.cacheInScope()) return problems;
+  const paths = problems.map((p) => (p.path || []).map(String)).filter((p) => p.length > 0);
+  const dropped = bootCache.dropCachedKeys(store, (key) => paths.some((p) => pathsOverlap(key.split('.'), p)), 'the boot checks refuse the configuration they give');
+  if (dropped.length > 0) {
+    problems = await run();
+    if (problems.length === 0) return problems;
+  }
+  if (bootCache.clearCacheScope(store, 'the boot checks refuse the configuration they give').length > 0) problems = await run();
+  return problems;
+}
+
 module.exports = {
   load: async function (store) {
     logger = getLogger('validate-config');
     for (const warning of collectWarnings(store)) {
       logger.warn(warning);
     }
-    const problems = await validate(store);
+    const problems = await validateWithStore(store);
     if (problems.length === 0) return;
     reportProblems(problems);
     process.exit(1);
   },
+  validateWithStore,
   // Exported for unit testing — kept stable so [CV-REQ] / future tests can
   // exercise the validator without booting the boiler init lifecycle.
   validate,
@@ -1404,6 +1507,7 @@ module.exports = {
   checkPgTimeLimits,
   checkAccountLimits,
   checkUserDataRootPersistence,
+  bootCachePersistenceWarnings,
   checkCoreIdentity,
   checkPeerAuth,
   peerAuthWarnings,

@@ -29,7 +29,9 @@ const { getConfig, getLogger } = require('@pryv/boiler').init({
     {
       pluginAsync: require('../../../config/plugins/systemStreams')
     }
-  ]
+  ],
+  // The platform configuration's boot cache, before the logger and the storages (platformConfig/bootCache.ts).
+  lateSync: [(c: unknown) => { require('business/src/platformConfig/bootCache.ts').loadBootCache(c); }]
 });
 // Load configuration file, set up execution context and start the server.
 const Context = require('./context.ts').default;

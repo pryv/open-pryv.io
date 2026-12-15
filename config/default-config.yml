@@ -1137,6 +1137,11 @@ caching:
 # === PER-CORE: local logs ===
 # With no target at all (console, file, fileSync and custom all off), warnings
 # and errors still go to stderr, so the journal / `docker logs` keep them.
+# Per-core row (recent second factor): `console.level` and `file.level` (error, warn,
+# info, debug). Read when each process sets up its logger, before the platform store
+# answers: a row applies through this core's boot cache (platform.configStore.cacheFile),
+# at the next restart of the workers (the master's own logs at a restart of the service).
+# The other `logs` keys stay in the files.
 logs:
   console:
     active: false
@@ -1181,7 +1186,13 @@ uploads:
 # batch, requests, json, streams, audit and routing can also be set per core
 # in the platform store (per-core rows, applied at once; at least 1 there, json
 # maxDepth at least 8 and maxObjectKeys at least 100: turning a limit off stays
-# a line of the files). account, fields, accesses and events stay in the files.
+# a line of the files). account, fields, accesses and events.maxAttachments /
+# maxContentBytes are platform-wide rows of the platform store (recent second
+# factor, applied at once on every core): an account quota may be 0 (off) there,
+# a field limit not (fields.maxClientDataBytes at least 1024, maxDescriptionBytes
+# 256, accesses.maxPermissions 10, events.maxAttachments 1, maxContentBytes 1024);
+# a quota of events or attachment bytes is not applied on a core whose data store
+# cannot count it. events.maxStreamIds stays in the files.
 limits:
   batch:
     # Most result items all the calls of one batch call (POST /<username>/,
@@ -1392,8 +1403,12 @@ trace:
 # attachments: they detect corruption, not a change made by someone who can
 # write the storage. `algorithm`: sha256 or sha512 (md5 and sha1 refuse the
 # boot), for events and accesses; attachment checksums are always sha256.
-# In the configuration files only: read when the storages start, before the
-# platform store answers.
+# Platform store (owner only, recent second factor): `isActive.events`,
+# `isActive.attachments`, `isActive.accesses` hold `true` only (a row turns a
+# check on; turning one off stays a line of a core's files). Read when the
+# storages start, before the store answers: a row applies through each core's
+# boot cache at the next restart of its workers (`accesses`: of the service,
+# the master writes accesses too). `algorithm` stays in the files.
 integrity:
   isActive:
     attachments: true
@@ -1783,9 +1798,23 @@ platform:
   #   A name that is no such key stops the boot.
   # Other cores do not see this switch: in the list route's `coresBehind`, this core reads as
   # up to date even for a key it ignores or pins; its own list route shows what it applies.
+  # - `cacheFile`: the boot cache, a copy of the store values this core applied at its last
+  #   load (never a secret), written by the master (mode 600) and read by every process of
+  #   the core when it starts, before the store answers: it gives the keys read that early
+  #   (integrity switches, log levels) their row's value, and a core that restarts while
+  #   the store does not answer keeps its last configuration, however old the file (no
+  #   maximum age). Each value is checked again against these files at each start (a line
+  #   tightened since wins); a value a boot check refuses is dropped, never stops the boot.
+  #   Default (unset): `platform-config-cache.json` beside the user data root (the parent
+  #   folder of `storages.engines.sqlite.path`, var-pryv/ on a checkout): keep it with the
+  #   data volume. Otherwise an absolute path (a relative one stops the boot). `false`: no
+  #   cache, and the keys read that early take no row on this core. `ignore: true` removes
+  #   the file at the master's start; `node bin/platform-config.js cache show | clear` reads
+  #   or removes it. Never copy it to another core (it is refused there).
   configStore:
     ignore: false
     localOnly: []
+    # cacheFile: /app/data/platform-config-cache.json
 
 # === MIXED ===
 # `enabled` + `email` + `atRestKey` are PLATFORM-WIDE (every core must agree);

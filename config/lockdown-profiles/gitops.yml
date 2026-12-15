@@ -115,10 +115,21 @@ admin:
         - delegation.maxPendingInvitesReceived
         - delegation.maxPendingInvitesSent
         - hostings
+        - integrity.isActive.accesses
+        - integrity.isActive.attachments
+        - integrity.isActive.events
         - letsEncrypt.email
         - letsEncrypt.enabled
         - letsEncrypt.renewBeforeDays
         - letsEncrypt.staging
+        - limits.accesses.maxPermissions
+        - limits.account.maxAccesses
+        - limits.account.maxAttachmentBytes
+        - limits.account.maxEvents
+        - limits.events.maxAttachments
+        - limits.events.maxContentBytes
+        - limits.fields.maxClientDataBytes
+        - limits.fields.maxDescriptionBytes
         - managedStorage.onUserDelete
         - managedStorage.retentionDays
         - managedStorage.userAccess.permissions

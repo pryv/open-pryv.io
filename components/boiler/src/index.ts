@@ -10,7 +10,7 @@
  * @module boiler
  */
 
-import type { ExtraDef } from './config.ts';
+import type { ExtraDef, LateSyncStep } from './config.ts';
 import { Config, PLATFORM_STORE_SCOPE, CORE_STORE_SCOPE, STORE_CACHE_SCOPE, STORE_SCOPES, isStoreScope } from './config.ts';
 import * as logging from './logging.ts';
 
@@ -69,7 +69,9 @@ const boiler = {
    * @param [options.baseFilesDir] - (optional) directory for relative `file://` URLs (default: cwd)
    * @param [options.extraConfigs] - (optional) an array of extra files, data, URLs or plugins to load
    * @param [options.skipOverrideConfig] - (optional) skip override-config.yml and
-   *   bootstrap-config.yml (default: true when NODE_ENV=test)
+   *   bootstrap-config.yml, and the `lateSync` steps (default: true when NODE_ENV=test)
+   * @param [options.lateSync] - (optional) steps run once the synchronous configuration
+   *   is loaded, before the logger is set up (e.g. the platform configuration's boot cache)
    * @param [fullyLoadedCallback] - (optional) called when the config is fully loaded
    */
   init
@@ -91,6 +93,8 @@ type InitOptions = {
   baseFilesDir?: string;
   extraConfigs?: ExtraDef[];
   skipOverrideConfig?: boolean;
+  /** Steps run once the synchronous configuration is loaded, before the logger (skipped with `skipOverrideConfig`). */
+  lateSync?: LateSyncStep[];
   [k: string]: unknown;
 };
 type LoadedCallback = (config: ConfigInstance) => void;
@@ -126,7 +130,8 @@ function init (options: InitOptions, fullyLoadedCallback?: LoadedCallback) {
     baseFilesDir: options.baseFilesDir,
     extras: options.extraConfigs,
     appName: options.appNameWithoutPostfix,
-    skipOverrideConfig: skipOverride
+    skipOverrideConfig: skipOverride,
+    lateSync: options.lateSync
   }, logging);
 
   logger = logging.getLogger('boiler');

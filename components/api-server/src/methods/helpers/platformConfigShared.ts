@@ -38,10 +38,33 @@ export function ifRevParam (params: Record<string, unknown>): { ok: true; ifRev?
 
 /** `validateOnly` of the request: absent / false, or true (also as text from a query string); null when malformed. */
 export function validateOnlyParam (params: Record<string, unknown>): boolean | null {
-  const raw = params.validateOnly;
+  return booleanParam(params.validateOnly);
+}
+
+/** `force` of a removal (`?force=true`): absent / false, or true; null when malformed. */
+export function forceParam (params: Record<string, unknown>): boolean | null {
+  return booleanParam(params.force);
+}
+
+function booleanParam (raw: unknown): boolean | null {
   if (raw === undefined || raw === false || raw === 'false') return false;
   if (raw === true || raw === 'true') return true;
   return null;
+}
+
+/**
+ * The removal of the row of a key the boot checks require
+ * (`BOOT_REQUIRED_KEYS`), not forced: 409 `core-config-boot-required`. The
+ * cores whose files lack the line lose the value at once (their sign-ins,
+ * password resets or service information may break); `force: true` removes
+ * it anyway.
+ */
+export function bootRequiredRefusal (key: string, bootRequired: readonly string[], force: boolean, hasRow: boolean) {
+  if (force || !hasRow || !bootRequired.includes(key)) return null;
+  return new APIError('core-config-boot-required',
+    `"${key}" is required at boot: removing its row leaves the cores whose configuration files lack the line without a value at once, ` +
+    'and their sign-ins, password resets or service information may break. Repeat with `force=true` to remove it anyway.',
+    { httpStatus: 409, data: { key } });
 }
 
 /** The refusal of parameters other than `allowed`, or null. */

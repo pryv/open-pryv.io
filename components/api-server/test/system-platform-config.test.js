@@ -146,7 +146,8 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
       assert.deepEqual({ value: effective.body.keys['service.name'].value, source: effective.body.keys['service.name'].source },
         { value: 'Stored name', source: 'platform-db' });
 
-      const del = await coreRequest.delete(BASE + '/service.name').set('authorization', adminKey);
+      // A key the boot checks require: removed only when forced ([SYPC29]).
+      const del = await coreRequest.delete(BASE + '/service.name?force=true').set('authorization', adminKey);
       assert.equal(del.status, 200, JSON.stringify(del.body));
       assert.equal(del.body.deleted, true);
       assert.equal(del.body.entry.source, 'local');
@@ -476,11 +477,13 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     assert.equal(stale.body.error.id, 'platform-config-rev-moved');
     assert.equal(stale.body.error.data.rev, first.body.rev);
     assert.equal((await platformConfig.getEntry(db, 'service.name')).value, 'First', 'not written');
-    assert.equal((await coreRequest.delete(BASE + '/service.name?ifRev=' + rev0).set('authorization', adminKey)).status, 409);
+    const staleDel = await coreRequest.delete(BASE + '/service.name?force=true&ifRev=' + rev0).set('authorization', adminKey);
+    assert.equal(staleDel.status, 409);
+    assert.equal(staleDel.body.error.id, 'platform-config-rev-moved');
     assert.equal((await put('service.name', { value: 'x', ifRev: 'one' })).status, 400);
     assert.equal((await put('service.name', { value: 'x', ifRev: -1 })).status, 400);
     assert.equal((await coreRequest.delete(BASE + '/service.name?ifRev=x').set('authorization', adminKey)).status, 400);
-    const del = await coreRequest.delete(BASE + '/service.name?ifRev=' + first.body.rev).set('authorization', adminKey);
+    const del = await coreRequest.delete(BASE + '/service.name?force=true&ifRev=' + first.body.rev).set('authorization', adminKey);
     assert.equal(del.status, 200, JSON.stringify(del.body));
     assert.equal(del.body.deleted, true);
     assert.equal((await put('service.name', { value: 'No ifRev' })).status, 200, 'without ifRev: last writer wins, as before');
@@ -499,7 +502,7 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
       assert.equal((await put('service.home', { value: 'https://written-through.example.com' })).status, 200);
       assert.equal((await platformConfig.getEntry(db, 'service.home')).value, 'https://written-through.example.com');
       assert.notEqual(config.get('service:home'), 'https://written-through.example.com');
-      assert.equal((await coreRequest.delete(BASE + '/service.name').set('authorization', adminKey)).status, 200, 'the escape hatch: remove the row');
+      assert.equal((await coreRequest.delete(BASE + '/service.name?force=true').set('authorization', adminKey)).status, 200, 'the escape hatch: remove the row');
     });
     await platformConfig.loadScope(config, db, coreId);
   });
@@ -565,12 +568,41 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     assert.equal((await coreRequest.get(BASE + '/service.name').set('authorization', adminKey)).body.entry.ownerOnly, false);
   });
 
+  it('[SYPC29] removing the row of a key the boot checks require: 409 core-config-boot-required unless forced; nothing to remove, or another key: no refusal', async () => {
+    const { BOOT_REQUIRED_KEYS } = platformConfig;
+    assert.ok(BOOT_REQUIRED_KEYS.includes('service.name') && BOOT_REQUIRED_KEYS.includes('auth.trustedApps'));
+    // (A row never holds an any-origin entry: a value of its own, not the test configuration's.)
+    for (const [key, value] of [['service.name', 'Guarded name'], ['auth.trustedApps', '*@https://sypc29.example.com']]) {
+      assert.equal((await put(key, { value })).status, 200, key);
+      const refused = await coreRequest.delete(BASE + '/' + key).set('authorization', adminKey);
+      assert.equal(refused.status, 409, JSON.stringify(refused.body));
+      assert.equal(refused.body.error.id, 'core-config-boot-required');
+      assert.equal(refused.body.error.data.key, key);
+      assert.match(refused.body.error.message, /cores whose configuration files lack the line/);
+      assert.equal((await platformConfig.getEntry(db, key)).value, value, key + ': still there');
+      assert.equal((await coreRequest.delete(BASE + '/' + key + '?force=false').set('authorization', adminKey)).status, 409, key + ': force=false');
+      assert.equal((await coreRequest.delete(BASE + '/' + key + '?force=maybe').set('authorization', adminKey)).status, 400, key + ': a malformed force');
+      const forced = await coreRequest.delete(BASE + '/' + key + '?force=true').set('authorization', adminKey);
+      assert.equal(forced.status, 200, JSON.stringify(forced.body));
+      assert.equal(forced.body.deleted, true);
+      assert.equal(await platformConfig.getEntry(db, key), null);
+      // No row: nothing to refuse.
+      const nothing = await coreRequest.delete(BASE + '/' + key).set('authorization', adminKey);
+      assert.equal(nothing.status, 200);
+      assert.equal(nothing.body.deleted, false);
+    }
+    // A key no boot check requires: removed without force.
+    assert.ok(!BOOT_REQUIRED_KEYS.includes('auth.passwordComplexityMinLength'));
+    assert.equal((await put('auth.passwordComplexityMinLength', { value: 17 })).status, 200);
+    assert.equal((await coreRequest.delete(BASE + '/auth.passwordComplexityMinLength').set('authorization', adminKey)).status, 200);
+  });
+
   it('[SYPC22] history: the changes newest first, each revertible while its row is unchanged; a revert is the value written back', async () => {
     const start = (await coreRequest.get(BASE).set('authorization', adminKey)).body.rev;
     assert.equal((await put('service.name', { value: 'H1' })).status, 200);
     assert.equal((await put('service.name', { value: 'H2' })).status, 200);
     assert.equal((await put('auth.passwordComplexityMinLength', { value: 17 })).status, 200);
-    assert.equal((await coreRequest.delete(BASE + '/service.name').set('authorization', adminKey)).status, 200);
+    assert.equal((await coreRequest.delete(BASE + '/service.name?force=true').set('authorization', adminKey)).status, 200);
     const res = await coreRequest.get(BASE + '/history').set('authorization', adminKey);
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.equal(res.headers['cache-control'], 'no-store');
@@ -834,6 +866,27 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
       assert.equal(report.status, 0, report.stderr);
       assert.match(report.stdout, /key\(s\) set in this core's files, environment or command line: \d+ removable, \d+ movable to the platform store, \d+ staying\./);
       assert.ok(!report.stdout.includes(adminKey), 'no value printed');
+    });
+
+    it('[SYPC30] unset, and a revert that removes the row, of a key the boot checks require: refused without --force', async () => {
+      assert.equal(run(['set', 'service.name', 'From the shell']).status, 0);
+      const created = await platformConfig.currentRev(db);
+      const refused = run(['unset', 'service.name']);
+      assert.equal(refused.status, 1, refused.stdout);
+      assert.match(refused.stderr, /refused: service\.name is required at boot; the cores whose files lack the line lose the value at once/);
+      assert.match(refused.stderr, /--force removes it anyway/);
+      assert.equal((await platformConfig.getEntry(db, 'service.name')).value, 'From the shell', 'still there');
+      const revertRefused = run(['revert', String(created)]);
+      assert.equal(revertRefused.status, 1);
+      assert.match(revertRefused.stderr, /service\.name: required at boot/);
+      const forced = run(['unset', 'service.name', '--force']);
+      assert.equal(forced.status, 0, forced.stderr);
+      assert.match(forced.stdout, /Removed although the boot checks require service\.name \(--force\)/);
+      assert.equal(await platformConfig.getEntry(db, 'service.name'), null);
+      const nothing = run(['unset', 'service.name']);
+      assert.equal(nothing.status, 0, nothing.stderr);
+      assert.match(nothing.stdout, /nothing to do/);
+      assert.equal(run(['core', 'list', '--force']).status, 2, '--force goes with unset, not with list');
     });
   });
 });

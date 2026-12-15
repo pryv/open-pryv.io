@@ -1213,6 +1213,7 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #   configStore:            # this core only: its use of the platform store
 # #     ignore: false         # true: load no value from the platform store (escape hatch, one warning at boot)
 # #     localOnly: []         # keys, or key prefixes such as oauth.clientRegistration, always taken from this core's files
+# #     cacheFile: /app/data/platform-config-cache.json   # the boot cache, an absolute path (default: beside the user data root; false: none)
 
 # # eventFiles: previews (the size of an attached file is bounded by
 # # uploads.maxSizeMb).

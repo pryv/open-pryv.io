@@ -98,7 +98,8 @@ describe('[PCX] sign-in pages, allow-lists and portal addresses in the platform 
     return body === undefined ? req : req.send(body);
   }
   const put = (key, value, opts = {}) => call('put', BASE + '/' + key, { ...opts, body: { value, ...(opts.extra ?? {}) } });
-  const del = (key, opts = {}) => call('delete', BASE + '/' + key, opts);
+  // Forced: the pages the mails link to are required at boot (their own guard, [SYPC29]); the guards tested here come first.
+  const del = (key, opts = {}) => call('delete', BASE + '/' + key + '?force=true', opts);
   async function set (key, value) {
     const res = await put(key, value);
     assert.equal(res.status, 200, key + ': ' + JSON.stringify(res.body));
