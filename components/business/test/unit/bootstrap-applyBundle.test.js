@@ -384,7 +384,7 @@ describe('[APPLYBUNDLE] applyBundle', function () {
   it('[BV45] writes no cluster credentials when the bundle has none (DNSless: no cluster block at all)', async () => {
     const ca = new ClusterCA({ dir: path.join(tmp, 'issuer-ca-v4-none') });
     ca.ensure();
-    const armored = makeArmoredBundleWithDomain(ca, '');
+    const armored = makeArmoredBundleWithDomain(ca, '', ['203.0.113.5:4002']);
     const result = await applyBundleMod.applyBundle({
       armoredBundle: armored, passphrase: PASSPHRASE, configDir: path.join(tmp, 'config-v4-none'), tlsDir: path.join(tmp, 'tls-v4-none')
     });
@@ -452,7 +452,7 @@ describe('[APPLYBUNDLE] applyBundle', function () {
     });
     // The placeholder above won't pass Bundle.validate — fall back to a real CA.
     const ca = new ClusterCA({ dir: path.join(tmp, 'ca') });
-    const realArmored = makeArmoredBundleWithDomain(ca, '');
+    const realArmored = makeArmoredBundleWithDomain(ca, '', ['203.0.113.5:4002']);
 
     const result = await applyBundleMod.applyBundle({
       armoredBundle: realArmored,
@@ -464,14 +464,59 @@ describe('[APPLYBUNDLE] applyBundle', function () {
     assert.equal(parsed.dnsLess, undefined);
     assert.equal(parsed.dns, undefined);
     // DNSless multi-core: peers find each other via explicit core.url, so
-    // rqlited does NOT need DNS-based peer discovery.
+    // rqlited does NOT need DNS-based peer discovery: it joins through the
+    // issuing core's Raft address the bundle carries.
     assert.equal(parsed.cluster, undefined);
+    assert.deepEqual(parsed.storages.engines.rqlite.joinAddresses, ['203.0.113.5:4002']);
     // Bundle had no node.hosting → pruneNull dropped it from override.core.
     assert.equal(parsed.core.hosting, undefined);
     // No platformSecrets.letsEncrypt in this bundle either.
     assert.equal(parsed.letsEncrypt, undefined);
     // armored unused — keep referenced so lint doesn't complain
     assert.ok(armored.length > 0);
+  });
+
+  it('[DLJN6] a bundle without dns.domain nor Raft join address is refused before anything is written, unless the operator gives a join path', async () => {
+    const ca = new ClusterCA({ dir: path.join(tmp, 'ca') });
+    const armored = makeArmoredBundleWithDomain(ca, '');
+    const configDir = path.join(tmp, 'config');
+    const tlsDir = path.join(tmp, 'tls');
+    await assert.rejects(
+      applyBundleMod.stageBundle({ armoredBundle: armored, passphrase: PASSPHRASE, configDir, tlsDir }),
+      (err) => /could not join the platform's Raft cluster/.test(err.message) &&
+        /storages\.engines\.rqlite\.joinAddresses/.test(err.message) && /the join token is unused/.test(err.message));
+    assert.equal(fs.existsSync(configDir), false, 'nothing written');
+    assert.equal(fs.existsSync(tlsDir), false, 'nothing written');
+
+    // The operator's own join path: accepted, and kept (the bundle sets none).
+    for (const rqlite of [{ joinAddresses: ['203.0.113.5:4002'] }, { external: true }]) {
+      fs.rmSync(configDir, { recursive: true, force: true });
+      fs.mkdirSync(configDir, { recursive: true });
+      fs.writeFileSync(path.join(configDir, 'override-config.yml'), yaml.dump({ storages: { engines: { rqlite } } }));
+      const result = await applyBundleMod.applyBundle({ armoredBundle: armored, passphrase: PASSPHRASE, configDir, tlsDir });
+      const parsed = yaml.load(fs.readFileSync(result.configPath, 'utf8'));
+      assert.equal(parsed.storages.engines.rqlite.joinAddresses, undefined, JSON.stringify(rqlite));
+    }
+
+    // Pure check, both shapes the bundle can carry.
+    const dnsBundle = { cluster: { domain: 'mc.example.com' }, rqlite: {} };
+    assert.equal(applyBundleMod.raftJoinPathProblem(dnsBundle, null), null);
+    assert.equal(applyBundleMod.raftJoinPathProblem({ cluster: { domain: '' }, rqlite: { joinAddresses: ['10.0.0.5:4002'] } }, null), null);
+    assert.match(applyBundleMod.raftJoinPathProblem({ cluster: { domain: '' }, rqlite: {} }, { storages: { engines: { rqlite: { joinAddresses: [] } } } }),
+      /could not join/);
+  });
+
+  it('[DLJN7] a bundle with a dns.domain writes the discovery settings, never the join addresses', async () => {
+    const ca = new ClusterCA({ dir: path.join(tmp, 'ca') });
+    const result = await applyBundleMod.applyBundle({
+      armoredBundle: makeArmoredBundleWithDomain(ca, 'mc.example.com', ['203.0.113.5:4002']),
+      passphrase: PASSPHRASE,
+      configDir: path.join(tmp, 'config'),
+      tlsDir: path.join(tmp, 'tls')
+    });
+    const parsed = yaml.load(fs.readFileSync(result.configPath, 'utf8'));
+    assert.equal(parsed.cluster.discoveryEnabled, true);
+    assert.equal(parsed.storages.engines.rqlite.joinAddresses, undefined);
   });
 
   it('throws on wrong passphrase (decryption fails)', async () => {
@@ -539,7 +584,7 @@ describe('[APPLYBUNDLE] applyBundle', function () {
   });
 });
 
-function makeArmoredBundleWithDomain (ca, domain) {
+function makeArmoredBundleWithDomain (ca, domain, joinAddresses = null) {
   ca.ensure();
   const { certPem, keyPem } = ca.issueNodeCert({ coreId: 'core-b', ip: '203.0.113.7' });
   const bundle = Bundle.assemble({
@@ -556,7 +601,7 @@ function makeArmoredBundleWithDomain (ca, domain) {
         filesReadTokenSecret: 'files-secret-0123456789abcdef0'
       }
     },
-    rqlite: { raftPort: 4002, httpPort: 4001 }
+    rqlite: { raftPort: 4002, httpPort: 4001, joinAddresses }
   });
   return BundleEncryption.encrypt(bundle, PASSPHRASE);
 }

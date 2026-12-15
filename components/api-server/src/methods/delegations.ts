@@ -275,10 +275,10 @@ export default async function produceDelegationsApiMethods (api: { register (...
     // deployment. `resolveTargetCore()` below already went through the helper.
     const coreBaseUrl = platform.coreIdToUrl(coreId);
     const host = safeHost(coreBaseUrl);
-    // The helper falls back to THIS core's own URL when it can resolve neither
-    // (no cached peer url, no domain). Delivering a cross-core invite to
-    // ourselves would be worse than refusing it, so "resolved to self" counts
-    // as unresolved: we already know coreId is not this core.
+    // The helper answers the empty URL when it can resolve neither (no cached
+    // peer url, no domain). Delivering a cross-core invite to ourselves would
+    // be worse than refusing it, so "resolved to self" counts as unresolved
+    // too: we already know coreId is not this core.
     const selfBaseUrl = thisCoreId != null ? platform.coreIdToUrl(thisCoreId) : null;
     if (host == null || (selfBaseUrl != null && coreBaseUrl === selfBaseUrl)) {
       throw delegation.attach.delegationError(

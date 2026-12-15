@@ -160,6 +160,31 @@ describe('[ADSB] setup step of the master boot', function () {
     assert.match(noFile.out.warns.join('\n'), /could not be saved and is not printed/);
   });
 
+  it('[DLSC1] a configuration folder the server cannot write (the Docker image): the code is in the block only, said in an info line, not a warning', async () => {
+    const denied = Object.assign(new Error('EACCES: permission denied, open'), { code: 'EACCES' });
+    const fsDenied = { existsSync: () => false, writeFileSync: () => { throw denied; }, chmodSync: () => {}, unlinkSync: () => {} };
+    const out = { printed: [], logs: [], warns: [] };
+    const result = await runSetupBoot({
+      db: memoryStore(),
+      config: config(),
+      coreId: 'core-a',
+      joining: false,
+      platformInUse: async () => false,
+      configDir: '/app/config',
+      log: (m) => out.logs.push(m),
+      warn: (m) => out.warns.push(m),
+      print: (t) => out.printed.push(t),
+      fs: fsDenied
+    });
+    assert.equal(result.action, 'minted');
+    assert.equal(result.codeFile, null);
+    assert.deepEqual(out.warns, []);
+    assert.match(out.logs.join('\n'), /setup-code\.txt not written \(EACCES: its folder is not writable by the server, as in the Docker image\)/);
+    assert.equal(out.printed.length, 1);
+    assert.ok(codeIn(out.printed[0]) != null, 'the block shows the code');
+    assert.ok(!out.printed[0].includes('Also saved in'), 'the block names no file');
+  });
+
   it('[ADSB6] an operator-supplied hash: nothing secret printed; installed once, never re-armed after use; a new hash replaces it', async () => {
     const db = memoryStore();
     const code = generateCode();

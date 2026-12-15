@@ -295,7 +295,8 @@ describe('[PCH] the hostings hierarchy in the platform store, and the availabili
     const listed = async (id) => (await coreRequest.get('/system/admin/cores').set('authorization', adminKey)).body.cores.find((c) => c.id === id);
 
     it('[PCHA1] close and reopen another core; the list and the registration follow', async () => {
-      await coreRow('pch-core-a', { hosting: 'pch-ha', available: true, release: 'test' });
+      // With its url: /reg/hostings lists a hosting available only when one of its cores has a usable URL here.
+      await coreRow('pch-core-a', { hosting: 'pch-ha', available: true, release: 'test', url: 'https://pch-core-a.example.org/' });
       const closed = await setAvailable('pch-core-a', false);
       assert.equal(closed.status, 200, JSON.stringify(closed.body));
       assert.deepEqual({ available: closed.body.core.available, closed: closed.body.core.closed, joined: closed.body.core.joined, closedInFiles: closed.body.core.closedInFiles },

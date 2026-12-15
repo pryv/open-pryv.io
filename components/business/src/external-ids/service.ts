@@ -31,6 +31,7 @@ import type { ExternalIdsLocalDB, ExternalIdConflictReason } from 'storages/inte
 import { parseBlindedValue } from './value.ts';
 import { getExternalIdsLocal } from './localIndex.ts';
 import { refreshExternalIdTokens } from './refresh.ts';
+import { usableOtherCoreUrl } from 'utils/src/coreUrls.ts';
 
 const logger = getLogger('external-ids');
 
@@ -96,6 +97,10 @@ export interface ExternalIdRestoreSummary {
 
 export interface ExtIdServicePlatform extends ExtIdPlatformHandle {
   coreIdToUrl (coreId: string): string;
+  /** `Platform.resolveCoreUrl`: reads a core's row on a cache miss (absent: `coreIdToUrl`). */
+  resolveCoreUrl? (coreId: string): Promise<string>;
+  /** This core's configured `core.url`. */
+  coreUrl?: string | null;
 }
 
 export class ExternalIdsService {
@@ -321,7 +326,17 @@ export class ExternalIdsService {
     const row = typeof namespace === 'string' ? await getNamespace(this.platform, namespace) : null;
     if (row == null) return null;
     const coreId = await getRowCore(this.platform, tokensFor(this.platform, row, blindedValue));
-    return coreId == null ? null : this.platform.coreIdToUrl(coreId);
+    if (coreId == null) return null;
+    if (coreId === this.platform.coreId) return this.platform.coreIdToUrl(coreId);
+    // Another core: never an empty URL, nor this core's own (a core this one
+    // has not read yet), as the answer.
+    const url = this.platform.resolveCoreUrl != null
+      ? await this.platform.resolveCoreUrl(coreId)
+      : this.platform.coreIdToUrl(coreId);
+    if (usableOtherCoreUrl(this.platform, url) == null) {
+      throw errors.apiUnavailable('The core holding this external id cannot be reached from this core yet; retry shortly.');
+    }
+    return url;
   }
 
   /**

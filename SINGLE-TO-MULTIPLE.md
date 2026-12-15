@@ -201,10 +201,12 @@ curl -s https://core-a.mc.example.com/system/admin/cores -H 'Authorization: <adm
 #       { id: "core-b", available: true, userCount: 0 }
 #   ]}
 
-# Register a user on core-b
+# Register a user on core-b: `hosting` names core-b's hosting (the --hosting
+# of new-core). Without it, the account goes to the available core holding the
+# fewest accounts, whichever core received the request: on a fresh pair, core-a.
 curl -s https://core-b.mc.example.com/users -X POST \
   -H 'Content-Type: application/json' \
-  -d '{"appId":"test","username":"newuser","password":"pass","email":"new@test.com","invitationtoken":"enjoy","languageCode":"en"}'
+  -d '{"appId":"test","username":"newuser","password":"pass","email":"new@test.com","invitationtoken":"enjoy","languageCode":"en","hosting":"us-east-1"}'
 
 # Discover from core-a → should point to core-b
 curl -s 'https://core-a.mc.example.com/reg/cores?username=newuser'
@@ -434,7 +436,30 @@ node bin/bootstrap.js new-core \
     --out /tmp/core-b.bundle.age
 ```
 
-The bundle includes the explicit `core.url`, which the new core writes into its `bootstrap-config.yml` and advertises to PlatformDB on startup. Other cores read this via the `Platform.coreIdToUrl()` cache, so the `/reg/cores` discovery route and the wrong-core middleware return the externally-correct URL.
+The bundle includes the explicit `core.url`, which the new core writes into its `bootstrap-config.yml` and advertises to PlatformDB on startup. Other cores read this via the `Platform.coreIdToUrl()` cache, so the `/reg/cores` discovery route and the wrong-core middleware return the externally-correct URL. A core that has not read the new core's row yet (it re-reads the rows every 30 s, and on a miss) answers 503 rather than a wrong URL: `/reg/cores` for an account of the new core, and a registration for the new core's hosting (`cross-core-registration-failed`), are retried by the client; such a registration is never created on the core that received it.
+
+Each core's service URLs are path-style on its own `core.url`: `service.api` is `<core.url>/{username}/`, `service.register` `<core.url>/reg/` and `service.access` `<core.url>/reg/access/`, unless set under `service:` (or provided by `serviceInfoUrl`).
+
+**How a DNSless core joins the Raft cluster.** Without `dns.domain` there is no DNS discovery (`lsc.<domain>`). The issuing core therefore puts its own Raft address, `core.ip:<raft port>` (`storages.engines.rqlite.raftPort`, 4002 by default), into the bundle, and `--bootstrap` writes it to the new core's `bootstrap-config.yml` as `storages.engines.rqlite.joinAddresses`. At its first start (an empty Raft data dir) the new core's rqlited joins through that address (`-join`, over the same mTLS as any Raft traffic, presenting the cluster credentials when `storages.engines.rqlite.auth` is enforced), as a non-voter unless `--bootstrap-as-voter`; once it holds Raft state it restarts from it and the setting is not used. So:
+
+- the issuing core needs `core.ip` (`new-core` refuses without it on a core with no `dns.domain`), and that address must reach its Raft port from every other core (firewalls, security groups, Docker networks), as each core's own `core.ip` must for the others;
+- `--bootstrap` refuses a bundle that gives no way to join (one issued by an earlier release, or without `core.ip`), before the ack, so the token is not spent: issue a new one, or set `storages.engines.rqlite.joinAddresses` yourself in `override-config.yml` (a list of `host:port`, any running core of the platform);
+- a non-voter that starts with an empty data dir and no way to join refuses to start and says why;
+- a first start whose join fails (issuing core down, Raft port closed, certificate refused) leaves a marker
+  (`join-pending`) in the rqlite data dir: the next start removes what that attempt left and joins again, so fix
+  the cause and restart (a supervisor restarting the container does the same). A core with `joinAddresses` and
+  no `core.ip` refuses to start.
+
+Known limits:
+
+- the bundle carries the **issuing core's** Raft address only: that core must be running and reachable on its
+  Raft port when the new core starts for the first time. To give more cores to join through, set
+  `storages.engines.rqlite.joinAddresses` in the new core's `override-config.yml` after the join (it then wins
+  over `bootstrap-config.yml`; setting it before `--bootstrap` makes the join refuse a key the bundle provides,
+  unless `--bootstrap-force`);
+- the check `--bootstrap` makes before the ack reads the bundle and `override-config.yml` only: a join path given
+  by an environment variable or a `--config` file is not seen, and such a bundle is refused; put the setting in
+  `override-config.yml` for the join.
 
 ### Discovery preflight (required for client SDKs)
 

@@ -26,13 +26,16 @@ const { getLogger, getConfigSync } = require('@pryv/boiler');
 const { REGISTRATION_FORWARD_HEADER, signRegistrationForward } = require('business/src/auth/registrationForward.ts');
 const { registrationForwardSigningKey } = require('business/src/auth/peerSignature.ts');
 const { peerUrlProblem, peerFetchOptions, insecurePeerUrlAllowed } = require('platform/src/coreIdentity.ts');
-const { ApiEndpoint } = require('utils');
+const { ApiEndpoint, coreUrls } = require('utils');
+const { usableOtherCoreUrl } = coreUrls;
 
 type Platform = {
   isSingleCore: boolean;
   coreId: string;
   selectCoreForRegistration: (hosting: unknown) => Promise<string | null>;
   coreIdToUrl: (id: string) => string;
+  resolveCoreUrl: (id: string) => Promise<string>;
+  coreUrl?: string | null;
   validateRegistration: (username: string, invitationToken: unknown, uniqueFields: Record<string, unknown>, hosting: unknown, options?: { pinToSelf?: boolean }) => Promise<{ redirect?: string; invitationClaimed?: boolean } | undefined>;
   releaseInvitationToken: (token: string, username: string) => Promise<void>;
 };
@@ -184,8 +187,17 @@ class Registration {
       if (selectedCoreId == null || selectedCoreId === this.platform.coreId) {
         return next();
       }
-      const targetUrl = this.platform.coreIdToUrl(selectedCoreId);
+      // A core that joined moments ago may not be in this core's URL cache
+      // yet: its row is read from the platform store.
+      const targetUrl = await this.platform.resolveCoreUrl(selectedCoreId);
       const config = getConfigSync();
+      // No usable URL for the selected core, or THIS core's own URL: the
+      // registration cannot be placed there now. Never created here instead:
+      // the hosting asked for may stand for a regulation region.
+      if (usableOtherCoreUrl(this.platform, targetUrl) == null) {
+        return next(forwardFailed('The core selected for this registration cannot be reached from this core yet; retry shortly.',
+          selectedCoreId + ' has no usable URL here (' + JSON.stringify(targetUrl) + ')'));
+      }
       const urlProblem = peerUrlProblem(targetUrl, { allowInsecure: insecurePeerUrlAllowed(config) });
       if (urlProblem != null) throw new Error('Cross-core registration forward refused: ' + urlProblem);
       // The target checks this signature, then records the client address the

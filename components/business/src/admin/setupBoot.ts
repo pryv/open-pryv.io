@@ -113,7 +113,7 @@ export async function runSetupBoot (deps: SetupBootDeps): Promise<SetupBootResul
       }
       const minted = await mintSetupCode(deps.db, { coreId: deps.coreId, ttlMs: cfg.setup.codeTtlMs, now: now() });
       if (minted == null) throw new Error('setup state changed while minting the setup code');
-      const written = writeCodeFile(fs, codeFile, minted, deps);
+      const written = writeCodeFile(fs, codeFile, minted, deps, cfg.setup.printCode);
       if (cfg.setup.printCode) {
         deps.print(setupBlock(minted, deps.config, written));
       } else {
@@ -201,7 +201,7 @@ export function setupBlock (minted: MintedCode, config: ConfigReader, codeFile: 
   return lines.join('\n') + '\n';
 }
 
-function writeCodeFile (fs: FsLike, codeFile: string | null, minted: MintedCode, deps: SetupBootDeps): string | null {
+function writeCodeFile (fs: FsLike, codeFile: string | null, minted: MintedCode, deps: SetupBootDeps, printed: boolean): string | null {
   if (codeFile == null) return null;
   try {
     const { page, portal } = setupAddresses(deps.config);
@@ -218,7 +218,16 @@ function writeCodeFile (fs: FsLike, codeFile: string | null, minted: MintedCode,
     fs.chmodSync(codeFile, 0o600);
     return codeFile;
   } catch (err) {
-    deps.warn(`[setup] could not write ${codeFile}: ${(err as Error).message}`);
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+      // Expected where the configuration folder is not the server's to write
+      // (the Docker image: root-owned, the server runs as `node`): the code is
+      // in the printed block only, which is no fault of the install.
+      deps.log(`[setup] ${codeFile} not written (${code}: its folder is not writable by the server, as in the Docker image)` +
+        (printed ? ': the setup code is in the printed block only' : ''));
+    } else {
+      deps.warn(`[setup] could not write ${codeFile}: ${(err as Error).message}`);
+    }
     return null;
   }
 }
