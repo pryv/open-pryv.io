@@ -158,11 +158,11 @@ class AuditStoragePG {
   async auditTrailsDueBefore (beforeTime: number, afterUserId: string | null, limit: number): Promise<{ due: string[], notOpened: Array<{ userId: string, uid: number }>, next: string | null }> {
     this.checkInitialized();
     const res = await this.readDb.query(
-      'WITH RECURSIVE t(user_id) AS (' +
+      'WITH RECURSIVE trail_ids(user_id) AS (' +
       '  (SELECT user_id FROM audit_events WHERE user_id > $1 ORDER BY user_id LIMIT 1)' +
       '  UNION ALL' +
-      '  SELECT (SELECT e.user_id FROM audit_events e WHERE e.user_id > t.user_id ORDER BY e.user_id LIMIT 1) FROM t WHERE t.user_id IS NOT NULL' +
-      ') SELECT user_id FROM t WHERE user_id IS NOT NULL AND EXISTS (SELECT 1 FROM audit_events d WHERE d.user_id = t.user_id AND d.time < $2) LIMIT $3',
+      '  SELECT (SELECT e.user_id FROM audit_events e WHERE e.user_id > trail_ids.user_id ORDER BY e.user_id LIMIT 1) FROM trail_ids WHERE trail_ids.user_id IS NOT NULL' +
+      ') SELECT user_id FROM trail_ids WHERE user_id IS NOT NULL AND EXISTS (SELECT 1 FROM audit_events d WHERE d.user_id = trail_ids.user_id AND d.time < $2) LIMIT $3',
       [afterUserId ?? '', beforeTime, limit]);
     const due = res.rows.map((r) => String(r.user_id));
     return { due, notOpened: [], next: due.length >= limit && due.length > 0 ? due[due.length - 1] : null };

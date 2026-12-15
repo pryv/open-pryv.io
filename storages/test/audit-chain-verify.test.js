@@ -403,10 +403,12 @@ describe('[ACVU] audit chain verifier (trails in memory)', () => {
     report = await verifyAuditTrail(memoryReader(t), USER, { publicKeys: keysOf(KEY_B) });
     assert.deepStrictEqual(classes(report, 'WARN').sort(), ['no-checkpoint', 'unknown-key']);
     assert.strictEqual(report.status, 'pass', 'warnings only');
-    // Unsigned: a prune anchor written without a key, any other checkpoint.
+    // Unsigned: a prune anchor written without a key, any other checkpoint. The trail is walked from the prune
+    // anchor (the rows left at or below it: below-cut); no record of that cut vouches for it: a gap.
     t.checkpoints = [checkpointOf(t, 2, { pair: null, reason: 'prune' }), checkpointOf(t, 6, { pair: null, reason: 'restore' })];
     report = await verifyAuditTrail(memoryReader(t), USER);
-    assert.deepStrictEqual(classes(report, 'WARN'), ['unsigned-cut@2', 'unsigned-checkpoint@6']);
+    assert.deepStrictEqual(classes(report, 'WARN'), ['below-cut@2', 'unsigned-cut@2', 'unsigned-checkpoint@6']);
+    assert.deepStrictEqual(classes(report), ['seq-gap@1']);
   });
 
   it('[ACVU19] a chain recomputed without the key, or cut and appended to again, after a checkpoint: checkpoint-mismatch at its seq', async () => {
