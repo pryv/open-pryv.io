@@ -684,18 +684,24 @@ class UserAuditDatabasePG {
   /**
    * The oldest prefix of `time < beforeTime` (at most `maxCount` rows, order
    * `time, eventid`): ranges of `idx_audit_time_id`, on the write pool (each
-   * statement returns at once).
+   * statement returns at once). With `ceiling`, `unchained` counts the
+   * selected records that have no chain row (same selection).
    */
   async pruneRange (beforeTime: number, maxCount: number, ceiling: number | null = null): Promise<PruneRange> {
     const prefix = 'SELECT time, eventid FROM audit_events WHERE user_id = $1 AND time < $2' + (ceiling == null ? '' : ABOVE_CEILING_KEPT('$4')) +
       ' ORDER BY time ASC, eventid ASC LIMIT $3';
     const extra = ceiling == null ? [] : [ceiling];
     const values = [this.userId, beforeTime, maxCount, ...extra];
-    const count = Number((await this.db.query(`SELECT count(*)::int AS count FROM (${prefix}) p`, values)).rows[0].count);
-    if (count === 0) return { count: 0, first: null, last: null };
+    const counted = ceiling == null
+      ? `SELECT count(*)::int AS count FROM (${prefix}) p`
+      : `SELECT count(*)::int AS count, (count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM audit_chain c WHERE c.user_id = $1 AND c.eventid = p.eventid)))::int AS unchained FROM (${prefix}) p`;
+    const row = (await this.db.query(counted, values)).rows[0];
+    const count = Number(row.count);
+    const unchained = ceiling == null ? {} : { unchained: Number(row.unchained) };
+    if (count === 0) return { count: 0, first: null, last: null, ...unchained };
     const first = (await this.db.query(prefix, [this.userId, beforeTime, 1, ...extra])).rows[0];
     const last = (await this.db.query(`SELECT time, eventid FROM (${prefix}) p ORDER BY time DESC, eventid DESC LIMIT 1`, values)).rows[0];
-    return { count, first: boundaryOf(first), last: boundaryOf(last) };
+    return { count, first: boundaryOf(first), last: boundaryOf(last), ...unchained };
   }
 
   /**

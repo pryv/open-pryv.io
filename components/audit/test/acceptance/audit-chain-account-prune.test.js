@@ -339,7 +339,76 @@ describe('[AAPR] audit chain: the removal of the oldest records of an account\'s
       assert.deepStrictEqual(await trail.auditCheckpoints(), cps, 'no anchor, no checkpoint');
       assert.deepStrictEqual((await verify(trail, userId, options)).findings, before.findings, 'the same findings');
     });
+
+    it(`[AAPR17] chained records missing from the start while no chained record is due: refused ${signed ? 'with a key' : 'hash-only'}, the old records outside the chain kept, nothing written nor signed`, async () => {
+      const { privateKey, keys } = keyPair();
+      const checkpointer = signed ? new AuditCheckpointer({ privateKey }) : undefined;
+      const options = signed ? { publicKeys: keys } : {};
+      // (a) Seq 1 to 3 removed by hand, seq 4 and 5 not old enough: the old records due are all outside the chain.
+      // (b) The same, with old imported records above seq 4 (a restore): the cut cannot pass seq 4.
+      // (c) Every chained record removed by hand, the head left: no chain row above the start.
+      for (const variant of ['a', 'b', 'c']) {
+        const { userId, trail } = await newTrail();
+        await writeUnchained(trail, [-5, -4, -3]);
+        const ids = await write(trail, [0, 1, 2, 80 * DAY, 80 * DAY + 1]);
+        if (variant === 'b') await trail.importAllEvents(await exportedRows([-300 * DAY, -300 * DAY + 1]));
+        if (signed) await checkpointer.checkpointHead(trail, userId, 'manual');
+        for (const id of ids.slice(0, variant === 'c' ? 5 : 3)) await deleteRecord(trail, userId, id);
+        const before = await verify(trail, userId, options);
+        assert.ok(variant === 'c' ? fails(before).length > 0 : fails(before).includes('seq-gap@1'), JSON.stringify(fails(before)));
+        const count = await trail.countEvents();
+        const cps = await trail.auditCheckpoints();
+        const refused = auditChainPruneRefused.byReason['seq-gap'] ?? 0;
+        const out = await prune(trail, userId, 10, 90 * DAY, signed ? { checkpointer } : {});
+        assert.deepStrictEqual([out.status, out.removed, out.chainFailure], ['chain-failed', 0, { reason: 'seq-gap', seq: 1 }], variant);
+        assert.strictEqual(auditChainPruneRefused.byReason['seq-gap'] - refused, 1);
+        assert.strictEqual(await trail.countEvents(), count, 'nothing removed, the records outside the chain included');
+        assert.deepStrictEqual(await records(trail), [], 'no record written');
+        assert.deepStrictEqual(await trail.auditCheckpoints(), cps, 'no anchor, no checkpoint');
+        assert.deepStrictEqual((await verify(trail, userId, options)).findings, before.findings, 'the same findings');
+      }
+    });
   }
+
+  it('[AAPR18] a trail whose chain starts at seq 1 and has no chained record due: its old records outside the chain go, counted; a hole higher up does not stop them', async () => {
+    const { userId, trail } = await newTrail();
+    await writeUnchained(trail, [-5, -4, -3]);
+    const ids = await write(trail, [80 * DAY, 80 * DAY + 1, 80 * DAY + 2]);
+    await deleteRecord(trail, userId, ids[1]); // seq 2: a hole above the bottom of the range
+    const out = await prune(trail, userId, 10, 90 * DAY);
+    assert.deepStrictEqual([out.status, out.removed], ['pruned', 3]);
+    const result = await lastRecord(trail);
+    assert.deepStrictEqual([result.removed, result.unchained, result.anchor], [3, 3, null]);
+  });
+
+  it('[AAPR19] the account kind refuses the platform trail\'s id', () => {
+    assert.throws(() => accountTrailKind(PT), /platform trail/);
+    assert.strictEqual(accountTrailKind('aapr' + cuid()).refuseGaps, true);
+  });
+
+  it('[AAPR20] the count of the records outside the chain is the engine\'s: an audit storage that does not give it records null', async () => {
+    const { userId, trail } = await newTrail();
+    await writeUnchained(trail, [-2, -1]);
+    await write(trail, [0, 1, 2, 3]);
+    const counted = [];
+    const proxy = new Proxy(trail, {
+      get (target, prop) {
+        if (prop === 'pruneRange') {
+          return async (...a) => {
+            const { unchained, ...r } = await target.pruneRange(...a);
+            if (a[2] != null) counted.push(unchained);
+            return r;
+          };
+        }
+        const v = target[prop];
+        return typeof v === 'function' ? v.bind(target) : v;
+      }
+    });
+    const out = await prune(proxy, userId, 2.5, 20);
+    assert.deepStrictEqual([out.status, out.removed], ['pruned', 5]);
+    assert.deepStrictEqual(counted, [2], 'the engine counted them on the selection of what goes');
+    assert.strictEqual((await lastRecord(trail)).unchained, null);
+  });
 
   it('[AAPR8] chained records missing inside the range (a restore removed by hand): refused at the first missing seq', async () => {
     const { userId, trail } = await newTrail();

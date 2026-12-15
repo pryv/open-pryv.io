@@ -13,12 +13,20 @@ none of it.
   (`PLATFORM_TRAIL_KIND`). The platform trail removes, records and logs as before; its tests are unchanged.
 - `accountTrailKind(userId)`: the record `account.auditPruned` in the account's own trail (`{ diff: { retentionDays,
   before? }, result: { cutoffTime, removed, unchained, first, last, capped, trigger, anchor } }`, `unchained` counting
-  the removed records outside the audit chain; no export), at most 20 statements of removal a visit, and a range
-  with chained records missing between the previous prune anchor (or seq 1) and the cut refused, with or without a
-  checkpoint key: `chain-failed`, class `seq-gap`, the first missing seq; nothing written, signed nor removed. A trail
-  whose chained records were removed by hand is never cut by the retention (`[AAPR7]` to `[AAPR9]`, `[AAPR13]`).
-  The platform trail keeps cutting such a range with its anchor `from: gap`. `verifyChainRange` also reports
-  `firstMissing`.
+  the removed records outside the audit chain, null when the audit storage does not count them; no export), at most
+  20 statements of removal a visit, and a range with chained records missing between the previous prune anchor (or
+  seq 1) and the cut refused, with or without a checkpoint key: `chain-failed`, class `seq-gap`, the first missing
+  seq; nothing written, signed nor removed. When no chained record is due, the chain must still resume right above
+  the previous anchor (or at seq 1), else the same refusal: the old records outside the chain of such a trail are
+  kept too (`[AAPR17]`; a hole higher up does not stop them, `[AAPR18]`). A trail whose chained records were removed
+  by hand is never cut by the retention (`[AAPR7]` to `[AAPR9]`, `[AAPR13]`). The platform trail keeps cutting such a
+  range with its anchor `from: gap`. `accountTrailKind` throws on the platform trail's id (`[AAPR19]`).
+  `verifyChainRange` also reports `firstMissing`.
+- `pruneRange(beforeTime, maxCount, ceiling)` (both audit engines): with a ceiling, the answer also holds
+  `unchained`, how many of the selected records have no chain row, counted within the same bounded selection
+  (`PruneRange.unchained`, optional; absent without a ceiling). The account record takes it from the selection of
+  what goes, so its count costs what the removal costs, never a read over every record older than the cut
+  (`[ACH32]`, `[AAPR20]`).
 - The verifier reads any trail from its latest prune anchor (no longer the platform trail only); the record that
   vouches for an anchor is matched on the action of the trail's kind (`admin.platformTrail.pruned` on the platform
   trail, `account.auditPruned` on an account's trail, never the other: `[AAPR11]`); the prune hint is worded for both.
@@ -40,6 +48,15 @@ none of it.
   file leaves `-wal` and `-shm` files owned by whoever opens it; such a trail is returned in `notOpened` with its
   uid) one read-only statement, a yield after each file, never through the handle cache (`[ATDB1]` to `[ATDB3]` on
   both engines, `[SQDP1]`).
+
+### SQLite audit: the chain rows after a seq are read from that seq
+
+- `auditChainRows(afterSeq, limit)` (SQLite audit engine) read the chain from seq 1 whatever `afterSeq` (one condition
+  `(? IS NULL OR c.seq > ?)`, which SQLite does not use as a range on the key): two statements now, a range on the
+  key when `afterSeq` is given (`[SQPS2]`). Measured on a trail of 1.74 M chained records: reading the rows after the
+  head took 75 ms warm and up to 6.5 s while the trail was being written (the read-back of a retention's record, on
+  the platform trail too); now under 11 ms. The verifier, which pages through the chain by `afterSeq`, no longer
+  reads the chain again from its start for every page.
 
 ### Audit: an unknown action is reported as such
 

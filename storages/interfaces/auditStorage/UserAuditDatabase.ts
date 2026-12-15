@@ -104,6 +104,13 @@ export interface PruneRange {
   first: PruneBoundary | null;
   /** The newest record of the prefix (the boundary to hand to `pruneThrough`), null when it is empty. */
   last: PruneBoundary | null;
+  /**
+   * Asked with a `ceiling`: how many records of the prefix have no chain row
+   * (outside the audit chain), counted within the same selection. Optional:
+   * an engine that does not count them leaves it out (the caller records
+   * null); absent without a ceiling.
+   */
+  unchained?: number;
 }
 
 /** Row type counted as an error by `summarize`. */
@@ -232,7 +239,8 @@ export interface UserAuditDatabase {
    * in the order `(time ASC, id ASC)`: how many, the first and the last. Reads
    * only. With `ceiling` (the cut of `chainCutThrough`), only the records a
    * prune may remove: those outside the audit chain, and those whose chain
-   * seq is at most `ceiling` (a record chained above the cut stays).
+   * seq is at most `ceiling` (a record chained above the cut stays), and
+   * `unchained`, how many of them have no chain row.
    */
   pruneRange? (beforeTime: number, maxCount: number, ceiling?: number | null): Promise<PruneRange>;
   /**

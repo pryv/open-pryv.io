@@ -714,10 +714,15 @@ type ChainJoinRow = { c_seq: number, c_eventid: string, c_origin: ChainOrigin, c
 /**
  * Chain rows with `seq > afterSeq` (every row, whatever its seq, when
  * `afterSeq` is null), in seq order, each with its record as read back
- * (hidden rows included), or null when the record is gone.
+ * (hidden rows included), or null when the record is gone. Two statements:
+ * one condition `(? IS NULL OR c.seq > ?)` is not a range on the key, and
+ * SQLite would read the chain from seq 1 whatever `afterSeq`.
  */
 AuditUserDatabase.prototype.auditChainRows = async function (this: UserDatabaseInstance, afterSeq: number | null, limit: number): Promise<AuditChainRow[]> {
-  return this.db.prepare<ChainJoinRow>(CHAIN_ROWS_SELECT + 'WHERE (? IS NULL OR c.seq > ?) ORDER BY c.seq ASC LIMIT ?').all(afterSeq, afterSeq, limit).map(chainRowOf);
+  const rows = afterSeq == null
+    ? this.db.prepare<ChainJoinRow>(CHAIN_ROWS_SELECT + 'ORDER BY c.seq ASC LIMIT ?').all(limit)
+    : this.db.prepare<ChainJoinRow>(CHAIN_ROWS_SELECT + 'WHERE c.seq > ? ORDER BY c.seq ASC LIMIT ?').all(afterSeq, limit);
+  return rows.map(chainRowOf);
 };
 
 /** The chain rows of these records (each with its record as read back), in seq order. */
@@ -1095,17 +1100,23 @@ const prunePrefix = (ceiling: number | null): string =>
 /**
  * The oldest prefix of `time < beforeTime` (at most `maxCount` rows, order
  * `time, eventid`; `eventid` compared as bytes): the `time` index, read only.
- * With `ceiling`, the records chained above it are left out.
+ * With `ceiling`, the records chained above it are left out, and `unchained`
+ * counts the selected records that have no chain row (same selection).
  */
-AuditUserDatabase.prototype.pruneRange = async function (this: UserDatabaseInstance, beforeTime: number, maxCount: number, ceiling: number | null = null): Promise<{ count: number, first: { time: number, id: string } | null, last: { time: number, id: string } | null }> {
+AuditUserDatabase.prototype.pruneRange = async function (this: UserDatabaseInstance, beforeTime: number, maxCount: number, ceiling: number | null = null): Promise<{ count: number, first: { time: number, id: string } | null, last: { time: number, id: string } | null, unchained?: number }> {
   const prefix = prunePrefix(ceiling);
   const extra = ceiling == null ? {} : { ceiling };
   const binds = { before: beforeTime, limit: maxCount, ...extra };
-  const count = Number((this.db.prepare(`SELECT count(*) AS n FROM (${prefix})`).get(binds) as { n: number }).n);
-  if (count === 0) return { count: 0, first: null, last: null };
+  const counted = ceiling == null
+    ? `SELECT count(*) AS n FROM (${prefix})`
+    : `SELECT count(*) AS n, coalesce(sum(NOT EXISTS (SELECT 1 FROM audit_chain c WHERE c.eventid = p.eventid)), 0) AS u FROM (${prefix}) p`;
+  const row = this.db.prepare(counted).get(binds) as { n: number, u?: number };
+  const count = Number(row.n);
+  const unchained = ceiling == null ? {} : { unchained: Number(row.u) };
+  if (count === 0) return { count: 0, first: null, last: null, ...unchained };
   const first = this.db.prepare(prefix).get({ before: beforeTime, limit: 1, ...extra }) as { time: number, eventid: string };
   const last = this.db.prepare(`SELECT time, eventid FROM (${prefix}) ORDER BY time DESC, eventid DESC LIMIT 1`).get(binds) as { time: number, eventid: string };
-  return { count, first: { time: first.time, id: first.eventid }, last: { time: last.time, id: last.eventid } };
+  return { count, first: { time: first.time, id: first.eventid }, last: { time: last.time, id: last.eventid }, ...unchained };
 };
 
 /**

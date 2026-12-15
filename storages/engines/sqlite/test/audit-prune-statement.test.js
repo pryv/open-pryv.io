@@ -17,7 +17,8 @@ const { SqliteStorage: Storage } = require('storages/engines/sqlite/src/userSQLi
  * [SQPS] One removal call of the SQLite audit engine is one synchronous
  * block of the event loop: it removes at most 500 records whatever the limit
  * asked (the caller calls again), and updates the access / action listing
- * for the records it removed only.
+ * for the records it removed only. The chain rows a removal reads after a
+ * seq are read from that seq, not from the start of the chain.
  */
 describe('[SQPS] SQLite audit removal: one call is bounded', function () {
   this.timeout(30_000);
@@ -56,5 +57,24 @@ describe('[SQPS] SQLite audit removal: one call is bounded', function () {
     assert.deepStrictEqual(await db.pruneThrough(boundary, 1000), { removed: 0 });
     assert.strictEqual(await db.countEvents(), 0);
     assert.deepStrictEqual([await db.getAllAccesses(), await db.getAllActions()], [[], []]);
+  });
+
+  it('[SQPS2] the chain rows after a seq are read from that seq (a range on the key), not from seq 1', async () => {
+    const statements = [];
+    const prepare = db.db.prepare;
+    db.db.prepare = function (sql) {
+      const statement = prepare.call(this, sql);
+      const all = statement.all;
+      statement.all = function (...args) { statements.push({ sql, args }); return all.apply(this, args); };
+      return statement;
+    };
+    try {
+      await db.auditChainRows(5, 10);
+    } finally {
+      db.db.prepare = prepare;
+    }
+    assert.strictEqual(statements.length, 1);
+    const plan = db.db.prepare('EXPLAIN QUERY PLAN ' + statements[0].sql).all(...statements[0].args).map((r) => r.detail);
+    assert.ok(plan.some((d) => /^SEARCH c USING INTEGER PRIMARY KEY \(rowid>\?\)/.test(d)) && !plan.includes('SCAN c'), JSON.stringify(plan));
   });
 });

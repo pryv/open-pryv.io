@@ -9,6 +9,7 @@ import { AuditCheckpointer } from './auditCheckpoints.ts';
 import { verifyChainRange, chainRowProblem, unverifiedOf, anchorHolds } from 'storages/interfaces/auditStorage/auditChainVerify.ts';
 import type { UnverifiedAnchor, GenesisValues } from 'storages/interfaces/auditStorage/auditChainVerify.ts';
 import { countAuditChainPruneRefused } from 'storages/interfaces/auditStorage/auditChain.ts';
+import { isPlatformTrail } from 'storages/interfaces/auditStorage/AuditStorage.ts';
 import type { AuditChainCut, AuditCheckpoint, AuditChainHead, AuditChainRow } from 'storages/interfaces/auditStorage/auditChain.ts';
 
 /**
@@ -64,8 +65,11 @@ export type TrailBoundary = { time: number; id: string };
 type TrailEvent = { id?: string; time?: number; type?: string; streamIds?: string[]; content?: { record?: { result?: Record<string, unknown> } } };
 type TrailQuery = { query: unknown[]; options?: { sort?: Record<string, number>; limit?: number } };
 export type PrunableTrail = {
-  /** With `ceiling`: only the records a prune may remove (outside the chain, or chained at most that seq). */
-  pruneRange: (beforeTime: number, maxCount: number, ceiling?: number | null) => Promise<{ count: number; first: TrailBoundary | null; last: TrailBoundary | null }>;
+  /**
+   * With `ceiling`: only the records a prune may remove (outside the chain, or chained at most that seq), and
+   * `unchained`, how many of them are outside the chain (an engine that does not count them leaves it out).
+   */
+  pruneRange: (beforeTime: number, maxCount: number, ceiling?: number | null) => Promise<{ count: number; first: TrailBoundary | null; last: TrailBoundary | null; unchained?: number }>;
   pruneThrough: (boundary: TrailBoundary, limit: number, ceiling?: number | null) => Promise<{ removed: number }>;
   /** The trail's ordinary read: the record of a removal is read back, the exports looked up. */
   getEvents: (params: TrailQuery) => TrailEvent[] | null | Promise<TrailEvent[] | null>;
@@ -101,7 +105,7 @@ export type ExportRef = { recordId: string; sha256: string; fromTime: number | n
 
 /** What started a removal: the daily pass of the core, or a command run by hand. */
 export type PruneTrigger = 'pass' | 'cli';
-type PruneRangeResult = { count: number; first: TrailBoundary | null; last: TrailBoundary | null };
+type PruneRangeResult = { count: number; first: TrailBoundary | null; last: TrailBoundary | null; unchained?: number };
 
 /** What a removal states, from which a kind of trail builds the record of it (`TrailKind.recordOf`). */
 export type PruneFacts = {
@@ -274,6 +278,31 @@ async function checkRowsAtOrBelow (trail: PrunableTrail, anchorSeq: number): Pro
   }
 }
 
+/**
+ * A kind that refuses gaps: the first chain row above the previous anchor
+ * `afterSeq` (or above 0) must be at `afterSeq + 1`; when it is higher, or
+ * when there is none while the head is above `afterSeq`, chained records were
+ * removed there without a prune anchor: throws `PruneRefused` (`seq-gap`).
+ * Only the bottom of the range: a hole higher up is met by the range check of
+ * the cut that reaches it. A trail with no chain row and no head has no chain.
+ */
+async function refuseGapAbove (trail: PrunableTrail, afterSeq: number): Promise<void> {
+  if (typeof trail.auditChainRows !== 'function') {
+    throw new PruneRefused('chain-unreadable', null, 'the audit storage cannot read the chain of the trail: the start of the range cannot be checked');
+  }
+  const [first] = await trail.auditChainRows(afterSeq, 1);
+  if (first != null && first.seq === afterSeq + 1) return;
+  let found = first != null ? `the first chain row above it is at seq ${first.seq}` : '';
+  if (first == null) {
+    const head = typeof trail.auditChainHead === 'function' ? await trail.auditChainHead() : null;
+    if (head == null || !(head.seq > afterSeq)) return;
+    found = `no chain row is left above it, the head is at seq ${head.seq}`;
+  }
+  const seq = afterSeq + 1;
+  throw new PruneRefused('seq-gap', seq, `chained records are missing from the audit chain from seq ${seq} (${found}): ` +
+    'they were removed without a prune anchor (by hand, or by a script); a trail with chained records missing is not cut by the retention');
+}
+
 const FROMS = new Set(['genesis', 'prune-anchor', 'gap']);
 
 type LoggerLike = { info: (msg: string) => void; warn: (msg: string) => void; error: (msg: string, err?: unknown) => void };
@@ -355,6 +384,9 @@ async function pruneAnchor (kind: TrailKind<unknown>, trail: PrunableTrail, last
   // What a removal takes at or below the previous anchor has no range check of its own: each record's own hash first.
   if (previous != null) await checkRowsAtOrBelow(trail, afterSeq);
   const cut = await trail.chainCutThrough(last, count, afterSeq);
+  // No chained record above the previous anchor goes (the early returns below): a kind that refuses gaps still checks
+  // that the chain resumes right above it, else the records outside the chain would go from a trail it refuses.
+  if (kind.refuseGaps && (cut == null || cut.rowHash == null || cut.seq <= afterSeq)) await refuseGapAbove(trail, afterSeq);
   if (cut == null) return { anchor: null, stored: false, ceiling: afterSeq };
   const head = typeof trail.auditChainHead === 'function' ? await trail.auditChainHead() : null;
   const record = previous == null ? null : await previousAnchorRecord(kind, trail, previous, checkpoints, checkpointer, head, logger);
@@ -502,32 +534,6 @@ export async function planPrune (trail: PrunableTrail, options: { allowedCutoff:
     capped,
     heldBack: allowed.count - range.count
   };
-}
-
-/** Whether `a` comes after `b` in the order of a prune (`time`, then `id` as bytes). */
-const isAfter = (a: TrailBoundary, b: TrailBoundary): boolean => a.time > b.time || (a.time === b.time && a.id > b.id);
-
-/**
- * How many records outside the audit chain are among the `goes.count`
- * oldest records older than `cutoffTime` that a removal through `goes.last`
- * takes (information for the record): the oldest records outside the chain
- * (`pruneRange` with the ceiling 0), those after `goes.last` left out.
- */
-async function unchainedAmong (trail: PrunableTrail, cutoffTime: number, goes: PruneRangeResult): Promise<number> {
-  if (goes.count === 0 || goes.last == null) return 0;
-  const last = goes.last;
-  const all = await trail.pruneRange(cutoffTime, goes.count, 0);
-  if (all.last == null || !isAfter(all.last, last)) return all.count;
-  // Some of them come after the boundary (the removal stopped before them): the largest count whose last is not.
-  let lo = 0;
-  let hi = all.count - 1;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    const r = await trail.pruneRange(cutoffTime, mid, 0);
-    if (r.last != null && !isAfter(r.last, last)) lo = mid;
-    else hi = mid - 1;
-  }
-  return lo;
 }
 
 export type TrailPruneDeps<R> = {
@@ -709,7 +715,8 @@ export async function pruneTrail<R> (kind: TrailKind<R>, deps: TrailPruneDeps<R>
         logger.warn(`${label}: the recorded exports could not be read (exportRef left null): ` + (err instanceof Error ? err.message : String(err)));
       }
     }
-    const unchained = !kind.countsUnchained ? null : ceiling == null ? goes.count : await unchainedAmong(deps.trail, cutoffTime, goes);
+    // Counted by the engine within the selection of what goes (its cost is the removal's); not counted: null.
+    const unchained = !kind.countsUnchained ? null : ceiling == null ? goes.count : (goes.unchained ?? null);
     // ⚑ The record first: no record, no removal. Written, then read back from
     // the trail: a writer that reports success without storing is caught here.
     let recorded = false;
@@ -839,8 +846,8 @@ export type AccountPrunedRecord = {
   result: {
     cutoffTime: number;
     removed: number;
-    /** How many of the removed records were outside the audit chain (information). */
-    unchained: number;
+    /** How many of the removed records were outside the audit chain (information); null: the audit storage does not count them. */
+    unchained: number | null;
     first: TrailBoundary | null;
     last: TrailBoundary | null;
     capped: boolean;
@@ -858,6 +865,8 @@ export type AccountPrunedRecord = {
  * trails of a core holds its own.
  */
 export function accountTrailKind (userId: string): TrailKind<AccountPrunedRecord> {
+  // The platform trail has its own kind (its record, its exports, its windows): never an account's.
+  if (isPlatformTrail(userId)) throw new Error(`the trail "${userId}" is the platform trail, not an account's trail: its retention is its own`);
   return {
     trailId: userId,
     prunedMethodId: ACCOUNT_PRUNED_METHOD_ID,
@@ -870,7 +879,7 @@ export function accountTrailKind (userId: string): TrailKind<AccountPrunedRecord
     maxBatches: PRUNE_ACCOUNT_MAX_BATCHES,
     recordOf: (f) => ({
       diff: { retentionDays: f.retentionDays, ...(f.before != null ? { before: f.before } : {}) },
-      result: { cutoffTime: f.cutoffTime, removed: f.removed, unchained: f.unchained ?? 0, first: f.first, last: f.last, capped: f.capped, trigger: f.trigger, anchor: f.anchor }
+      result: { cutoffTime: f.cutoffTime, removed: f.removed, unchained: f.unchained, first: f.first, last: f.last, capped: f.capped, trigger: f.trigger, anchor: f.anchor }
     })
   };
 }

@@ -538,7 +538,7 @@ export default function auditChainConformance (getStorage, getUserId, cleanupFn,
       assert.deepStrictEqual(await db.chainCutThrough(boundary, 3, 1), { seq: 1, rowHash: null, continuous: true }, 'no chained record above the previous cut may go');
       // With the ceiling, what may go: the record outside the chain and seq 1; seq 3 waits.
       assert.strictEqual((await db.pruneRange(times[2] + 1, 10)).count, 3);
-      assert.deepStrictEqual(await db.pruneRange(times[2] + 1, 10, 1), { count: 2, first: { time: 1765000001, id: unchainedId }, last: { time: times[0], id: ids[0] } });
+      assert.deepStrictEqual(await db.pruneRange(times[2] + 1, 10, 1), { count: 2, first: { time: 1765000001, id: unchainedId }, last: { time: times[0], id: ids[0] }, unchained: 1 });
       assert.strictEqual((await db.pruneThrough(boundary, 3, 1)).removed, 2);
       const left = await db.auditChainRows(null, 10);
       assert.deepStrictEqual(left.map((r) => r.seq), [2, 3, 4], 'nothing chained is kept at or below the cut');
@@ -552,6 +552,34 @@ export default function auditChainConformance (getStorage, getUserId, cleanupFn,
       // A ceiling below a record keeps it whatever its time.
       assert.strictEqual((await db.pruneThrough(boundary2, 10, 2)).removed, 1, 'seq 2 only');
       assert.deepStrictEqual((await db.auditChainRows(null, 10)).map((r) => r.seq), [4]);
+    });
+
+    it('[ACH32] pruneRange() with a ceiling counts the selected records that are outside the chain (unchained), capped or not, as a listing of the same selection does', async () => {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      // Outside the chain and chained, mixed in time; the chained ones not in time order (seq 2 is the newest).
+      const unchainedAt = [1765000100, 1765000103, 1765000104, 1765000108];
+      const chainedAt = [1765000101, 1765000109, 1765000102, 1765000105, 1765000106, 1765000107];
+      storage.useAuditChain(false);
+      try {
+        for (const t of unchainedAt) await db.createEvent(auditRow(uid('acc32u'), t));
+      } finally {
+        storage.useAuditChain(true);
+      }
+      for (const t of chainedAt) assert.ok((await db.createEvent(auditRow(uid('acc32c'), t)))?.seq != null, 'chained');
+      // The selection listed: the records older than `before`, oldest first, outside the chain or chained at most `ceiling`, at most `max`.
+      const all = (await db.getEvents({ query: [] })).sort((a, b) => a.time - b.time);
+      const seqOf = new Map((await db.auditChainRowsOf(all.map((e) => e.id))).map((r) => [r.eventId, r.seq]));
+      const listed = (before, max, ceiling) => {
+        const sel = all.filter((e) => e.time < before && (!seqOf.has(e.id) || seqOf.get(e.id) <= ceiling)).slice(0, max);
+        return { count: sel.length, unchained: sel.filter((e) => !seqOf.has(e.id)).length };
+      };
+      for (const [before, max, ceiling] of [[1765000200, 100, 6], [1765000200, 100, 1], [1765000200, 100, 0], [1765000200, 3, 6], [1765000200, 5, 6],
+        [1765000200, 6, 3], [1765000105, 100, 6], [1765000104, 2, 4], [1765000100, 100, 6]]) {
+        const range = await db.pruneRange(before, max, ceiling);
+        assert.deepStrictEqual({ count: range.count, unchained: range.unchained }, listed(before, max, ceiling), JSON.stringify({ before, max, ceiling }));
+      }
+      assert.strictEqual((await db.pruneRange(1765000200, 100)).unchained, undefined, 'not counted without a ceiling');
     });
 
     it('[ACH31] after a removal the access and action listings hold exactly the ids of the records left: an id whose every record went drops out; one with records left, or left only above the ceiling, stays', async () => {
