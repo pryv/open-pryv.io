@@ -379,6 +379,13 @@
   for a field with two versions). Restores read either order, so earlier bundles are unchanged in meaning.
   Conformance test `[UAX3]`.
 
+### Test: `[AUAB3]` finds the aborted call's own audit record
+
+- `audit/test/acceptance/audit-abort-release.test.js` `[AUAB3]` counted audit rows and read the newest one, but
+  the records of the earlier tests' calls are written after their answers (`Result.onEnd`) and could land in
+  between, so under load it read another call's record (failed once). The control call and the aborted call
+  now each run on an access of their own and their records are found by that access's stream.
+
 ## 2.0.0-rc.107 - 2026-12-13
 
 ### PostgreSQL: an OR-ed stream query that keeps every event keeps every event

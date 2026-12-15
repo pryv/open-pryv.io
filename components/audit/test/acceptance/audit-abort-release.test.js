@@ -114,7 +114,7 @@ describe('[AUAB] aborted audit queries release their pooled client', function ()
 
   // Issue a real request and kill it once the server has started streaming AND
   // is provably holding a client.
-  function abortMidResponse () {
+  function abortMidResponse (authToken = token) {
     return new Promise((resolve, reject) => {
       const { port } = coreServer.address();
       const req = http.get({
@@ -124,7 +124,7 @@ describe('[AUAB] aborted audit queries release their pooled client', function ()
         // without it the response is a handful of events, finishes instantly,
         // and the abort lands after the cursor is already closed.
         path: eventsPath + '?streams[]=' + encodeURIComponent(':_audit:') + '&limit=' + SEEDED,
-        headers: { Authorization: token }
+        headers: { Authorization: authToken }
       }, (res) => {
         res.once('data', async () => {
           // Fail rather than skip if no client is ever checked out: that would
@@ -199,31 +199,53 @@ describe('[AUAB] aborted audit queries release their pooled client', function ()
   }
 
   it('[AUAB3] an aborted call is still written to the audit log', async function () {
+    // Each call below runs on an access of its own and is the only call made
+    // with it, so its record is found by that access's stream. Counting rows or
+    // taking the newest one is not enough: the records of the earlier tests'
+    // calls are written after their responses and can land at any point here,
+    // standing in for the record this test is waiting for.
+    //
     // Control first. Without it, a red result here cannot distinguish "the
     // abort path loses the audit record" from "this test cannot see audit
     // records at all", and the second is the likelier mistake.
-    const beforeControl = await countAuditRows();
-    await coreRequest.get(eventsPath).set('Authorization', token).query({ limit: 1 });
-    const controlGrew = await countGrewFrom(beforeControl);
-    assert.ok(controlGrew,
-      'PREMISE FAILED: a normal completed call did not grow the audit row count, ' +
+    const control = await newAccess();
+    await coreRequest.get(eventsPath).set('Authorization', control.token).query({ limit: 1 });
+    const controlRecords = await recordsOfAccess(control.id);
+    assert.strictEqual(controlRecords.length, 1,
+      'PREMISE FAILED: a normal completed call did not produce its audit record, ' +
       'so this test cannot observe audit writes and proves nothing about aborts');
+    assert.strictEqual(controlRecords[0].type, 'audit-log/pryv-api');
 
-    const beforeAbort = await countAuditRows();
+    const aborting = await newAccess();
     // The audit record is written AFTER the response, through the same onEnd
     // path that the already-closed guard has to keep alive.
-    await abortMidResponse();
-    const abortGrew = await countGrewFrom(beforeAbort);
+    await abortMidResponse(aborting.token);
+    const abortRecords = await recordsOfAccess(aborting.id);
 
-    assert.ok(abortGrew, 'the aborted call must still have produced an audit record');
+    assert.strictEqual(abortRecords.length, 1, 'the aborted call must still have produced one audit record');
     // ...recorded as what happened: the client left, the call did not succeed.
-    const latest = await audit.storage.db.query(
-      `SELECT type, content FROM audit_events
-       WHERE user_id = $1 AND eventid NOT LIKE 'auab-%'
-       ORDER BY created DESC LIMIT 1`, [userId]);
-    assert.strictEqual(latest.rows[0].type, 'audit-log/pryv-api-error');
-    assert.strictEqual(latest.rows[0].content.id, 'client-closed-request');
+    assert.strictEqual(abortRecords[0].type, 'audit-log/pryv-api-error');
+    assert.strictEqual(abortRecords[0].content.id, 'client-closed-request');
   });
+
+  async function newAccess () {
+    const access = (await user.access({ type: 'personal', token: cuid() })).attrs;
+    await user.session(access.token);
+    return access;
+  }
+
+  // The audit records of the calls made with one access (`access-<id>` is in
+  // every record's streams), once at least one has landed.
+  async function recordsOfAccess (accessId) {
+    const res = await pollUntil(
+      () => audit.storage.db.query(
+        `SELECT type, content FROM audit_events
+         WHERE user_id = $1 AND $2 = ANY(string_to_array(stream_ids, ' '))`,
+        [userId, 'access-' + accessId]),
+      (result) => result.rows.length > 0,
+      { timeoutMs: 8000 });
+    return res.rows;
+  }
 
   // The reason the pools are split. A streamed read holds its connection for as
   // long as the HTTP client takes to drain it, and there is no response
