@@ -63,7 +63,9 @@
   spawning rqlited, and its early-exit error names rqlited's own output and the join only for a joining start.
   `bin/master.js` is unchanged. A joining start (join, join-configured, or a non-voter's discovery start on an
   empty data dir) writes `join-pending` in the data dir and removes it once rqlited is ready; a marker found at
-  start clears the data dir (the credentials file kept) so the start joins again (`clearIncompleteJoin`).
+  start removes rqlited's own entries of the data dir (`raft.db`, `raft`, `db.sqlite*`, `wsnapshots`, `rsnapshots`,
+  `extensions`, the marker; anything else stays) so the start goes on from an empty Raft data dir
+  (`clearIncompleteJoin`, test `[DLJNE]`).
   `joinAddresses` without `core.ip` (no DNS discovery) is refused. Tests `[DLJN1]`..`[DLJN5]`, `[DLJNB]`..`[DLJND]`.
 - Bootstrap: `resolveContext` sends `core.ip:raftPort` as `rqlite.joinAddresses` when the issuing core has no
   `dns.domain`; `cliOps.newCore` refuses a DNSless bundle without it; `Bundle` assembles and validates the optional
@@ -72,8 +74,9 @@
   (`raftJoinPathProblem`). Tests `[DLJN6]`..`[DLJN9]`, `[DLJNA]`.
 - `config/plugins/public-url.js`: a core URL without `dns.domain` gives path-style service URLs (operator values and
   `serviceInfoUrl` win). `config-validation.js` `checkDerivedServiceUrls` (called next to `checkKeyRoot`) refuses a
-  boot with no service URLs and no public URL to derive them from, deferring to the platform store's load (`defer`
-  / `watch`) where the store may hold them. Tests `[DLSU1]`, `[DLSV1]`, `[DLSV2]`.
+  boot with no service URLs and no public URL to derive them from (`core:url` as core-identity leaves it, or an
+  active dnsLess with `publicUrl`); the three keys are not platform-store keys, so nothing is deferred. Tests
+  `[DLSU1]`, `[DLSV1]`, `[DLSV2]`.
 - `Platform.coreIdToUrl` no longer answers this core's URL for another core id (no `dns.domain`): the empty URL, and
   a background re-read of the core rows. New `Platform.resolveCoreUrl` reads the core-info row on a miss (same URL
   rules as the cache). The registration forward, the registration redirect and `auth.cores` use it and refuse an

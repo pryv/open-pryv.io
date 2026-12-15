@@ -175,9 +175,9 @@
   DNSless member and for a single core whose `dnsLess.isActive` is left to its default; a value set under
   `service:` is kept, and with `serviceInfoUrl` the fetched service information provides them as before. Before,
   a DNSless member advertised none and `POST /users` answered 500 after creating the account. A core with no
-  public URL at all (no `core.url`, `dnsLess.publicUrl` nor `dns.domain`) and no `service.api` / `register` /
-  `access` now refuses to boot, unless the platform store may hold them (then checked once it is loaded, as the
-  other service fields).
+  public URL to derive them from (no `core.url`, no active dnsLess with `dnsLess.publicUrl`, no `dns.domain` with
+  dnsLess off) and no `service.api` / `register` / `access` in its files or service information now refuses to
+  boot. These three keys are not platform-store keys.
 - **Registration placement on a DNSless platform:** for up to 30 s after a core joined, the other cores answered
   their OWN URL for it: a registration asked for the new core's hosting was "forwarded" to the receiving core and
   created there for good, and `/reg/cores` pointed at the wrong core. A core URL not yet known is now read from the
