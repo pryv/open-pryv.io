@@ -186,6 +186,24 @@ describe('[PCUR] core URL cache and platform names refresh', () => {
     assert.strictEqual(await p.resolveCoreUrl('core-a'), 'http://a.example.com:3100/');
   });
 
+  it('[DLCU2] misses do not turn each request into a store read: one list re-read and one row read per few seconds', async () => {
+    let infoReads = 0;
+    let allReads = 0;
+    const db = {
+      async getAllCoreInfos () { allReads++; return [{ id: 'core-a', url: 'http://a.example.com:3100/' }]; },
+      async getCoreInfo () { infoReads++; return null; }
+    };
+    const values = { 'core:id': 'core-a', 'core:url': 'http://a.example.com:3100', 'cluster:allowInsecurePeerUrl': true };
+    const p = new Platform();
+    p._setDependenciesForTests(db, null, { get: (key) => values[key] });
+    for (let i = 0; i < 20; i++) {
+      assert.strictEqual(await p.resolveCoreUrl('core-gone'), '');
+      await wait(2);
+    }
+    assert.strictEqual(allReads, 1, 'one background list re-read');
+    assert.strictEqual(infoReads, 1, 'one row read');
+  });
+
   it('[PCUR-02] a failed refresh keeps the previous URLs', async () => {
     let fail = false;
     const db = {

@@ -414,11 +414,16 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
         for (const region of Object.values(regions)) {
           for (const zone of Object.values(region.zones || {})) {
             for (const [hKey, hosting] of Object.entries(zone.hostings || {})) {
-              const cores = hostingCores[hKey] || [];
-              hosting.available = cores.length > 0;
-              hosting.availableCore = cores.length > 0
-                ? platform.coreIdToUrl(cores[0].id)
-                : '';
+              // The first core of the hosting this core has a usable URL for
+              // (never an empty URL, nor this core's own for another core);
+              // none: the hosting is not available from here for now.
+              let availableCore = '';
+              for (const core of hostingCores[hKey] || []) {
+                const url = await homeCoreUrl(core.id);
+                if (url != null) { availableCore = url; break; }
+              }
+              hosting.available = availableCore !== '';
+              hosting.availableCore = availableCore;
             }
           }
         }

@@ -106,6 +106,8 @@ const { INVITATION_CONSUMER_DELETED } = require('./invitationConsumers.ts');
 
 /** How often a multi-core core re-reads the other cores' URLs (as the embedded DNS does). */
 const CORE_URL_REFRESH_INTERVAL_MS = 30_000;
+/** The least time between two store reads a core URL miss triggers (the whole list, or one core's row). */
+const CORE_URL_MISS_INTERVAL_MS = 3_000;
 
 /** The hosting key of a core with no `core:hosting` (as `auth.hostings` lists it). */
 const DEFAULT_HOSTING = 'default';
@@ -144,8 +146,13 @@ class Platform {
   initialized: boolean = false;
   // In-memory cache of coreId → public URL.
   #coreUrlCache: Map<string, string>;
-  // The background re-read a cache miss started (one at a time), or null.
+  // The background re-read a cache miss started (one at a time), or null, and
+  // when the last one started (at most one per CORE_URL_MISS_INTERVAL_MS).
   #coreUrlMissRefresh: Promise<void> | null = null;
+  #coreUrlMissRefreshAt: number = 0;
+  // resolveCoreUrl: core id -> when its row last gave no usable URL (not read
+  // again within CORE_URL_MISS_INTERVAL_MS).
+  #coreUrlRowMisses: Map<string, number> = new Map();
   // Hosted-site names reserved as usernames: this core's `hostedSites` keys
   // plus the `sites` advertised by every core-info row, so a core whose config
   // misses a name still refuses it. Refreshed with the core-info reads.
@@ -775,27 +782,42 @@ class Platform {
   async resolveCoreUrl (coreId: string): Promise<string> {
     const known = this.coreIdToUrl(coreId);
     if (known !== '' || !isValidCoreId(coreId) || this.domain != null || coreId === this.coreId) return known;
+    // A row read moments ago gave nothing usable: not read again yet (an
+    // unauthenticated route must not turn each request into a store read).
+    const missedAt = this.#coreUrlRowMisses.get(coreId);
+    if (missedAt != null && Date.now() - missedAt < CORE_URL_MISS_INTERVAL_MS) return '';
+    const miss = (): string => {
+      if (this.#coreUrlRowMisses.size > 1000) this.#coreUrlRowMisses.clear();
+      this.#coreUrlRowMisses.set(coreId, Date.now());
+      return '';
+    };
     let info: { id?: string, url?: string } | null = null;
     try {
       info = await this.#db.getCoreInfo(coreId);
     } catch (err) {
       logger.warn('resolveCoreUrl: could not read the core-info row of ' + coreId + ': ' + ((err as Error)?.message ?? err));
-      return '';
+      return miss();
     }
     const url = info?.url;
-    if (typeof url !== 'string' || url === '') return '';
+    if (typeof url !== 'string' || url === '') return miss();
     const problem = peerUrlProblem(url, { allowInsecure: insecurePeerUrlAllowed(this.#config) });
     if (problem != null) {
       logger.warn('ignoring the URL of a core-info row: ' + problem);
-      return '';
+      return miss();
     }
+    this.#coreUrlRowMisses.delete(coreId);
     this.#coreUrlCache.set(coreId, url);
     return withTrailingSlash(url);
   }
 
-  /** Re-read the core URLs in the background, one read at a time (a miss of `coreIdToUrl`). */
+  /**
+   * Re-read the core URLs in the background (a miss of `coreIdToUrl`): one
+   * read at a time, and at most one per CORE_URL_MISS_INTERVAL_MS.
+   */
   #refreshCoreUrlsSoon (): void {
     if (this.#coreUrlMissRefresh != null || this.#db == null) return;
+    if (Date.now() - this.#coreUrlMissRefreshAt < CORE_URL_MISS_INTERVAL_MS) return;
+    this.#coreUrlMissRefreshAt = Date.now();
     this.#coreUrlMissRefresh = this._refreshCoreUrlCache()
       .catch((err: unknown) => {
         logger.warn('core URL cache refresh failed (previous URLs kept): ' + ((err as Error)?.message ?? err));
