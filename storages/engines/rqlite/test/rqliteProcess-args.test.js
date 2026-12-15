@@ -20,7 +20,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { buildArgs, bootWarnings, raftTlsProblem, raftStartMode, joinAddressesFrom, joinAddressesProblem, configuredJoinTargets, hasRaftState, start, stop, JOIN_PENDING_FILE } = require('../src/rqliteProcess.ts');
+const { buildArgs, bootWarnings, raftTlsProblem, raftStartMode, joinAddressesFrom, joinAddressesProblem, configuredJoinTargets, hasRaftState, start, stop, JOIN_PENDING_FILE, clearIncompleteJoin } = require('../src/rqliteProcess.ts');
 const { readAuthConfig, basicAuthHeader, authFilePath, writeAuthFile, removeAuthFile, cleartextCredentialsWarning } = require('../src/auth.ts');
 
 describe('[RQARGS] rqliteProcess.buildArgs', () => {
@@ -609,10 +609,14 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
         assert.match(err.message, /join to the platform's cluster through 10\.0\.0\.5:4002 failed/);
         assert.match(err.message, /storages\.engines\.rqlite\.auth/, 'no credentials: named as a cause');
         assert(fs.existsSync(path.join(f.dataDir, 'raft.db')) && pending(f), 'raft.db and the marker left behind');
+        // An unrelated file in a (shared) data dir is never removed.
+        fs.writeFileSync(path.join(f.dataDir, 'operator-notes.txt'), 'keep me');
         // A supervisor restarts the core: still a join, not a restart from that raft.db.
         const again = await f.start('fail', member);
         assert.match(again.message, /join to the platform's cluster through 10\.0\.0\.5:4002 failed/);
-        assert.match(f.warns.join('\n'), /never completed its join to the platform's cluster .*removed what it left \(.*raft\.db/);
+        assert.match(f.warns.join('\n'), /never completed its join to the platform's cluster .*removing what rqlited left there \(.*raft\.db/);
+        assert.doesNotMatch(f.warns.join('\n'), /operator-notes/);
+        assert.equal(fs.readFileSync(path.join(f.dataDir, 'operator-notes.txt'), 'utf8'), 'keep me');
         // Once the cluster is reachable: joins, becomes ready, the marker goes.
         assert.equal(await f.start('ready', member), null);
         assert.equal(pending(f), false, 'marker removed once ready');
@@ -664,6 +668,22 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
         assert(!second.includes('-disco-mode') && !second.includes('-bootstrap-expect'), 'never the bootstrap flags: ' + second.join(' '));
       } finally {
         f.cleanup();
+      }
+    });
+
+    it('[DLJNE] clearing an incomplete join removes rqlited\'s own entries and the marker only', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dljne-'));
+      try {
+        const own = ['raft.db', 'db.sqlite', 'db.sqlite-shm', 'db.sqlite-wal', JOIN_PENDING_FILE];
+        for (const name of own) fs.writeFileSync(path.join(dir, name), '');
+        for (const name of ['raft', 'wsnapshots', 'rsnapshots', 'extensions']) fs.mkdirSync(path.join(dir, name, 'sub'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'other.txt'), 'x');
+        fs.mkdirSync(path.join(dir, 'backups'));
+        const removed = clearIncompleteJoin(dir);
+        assert.deepEqual(removed.sort(), [...own, 'raft', 'wsnapshots', 'rsnapshots', 'extensions'].sort());
+        assert.deepEqual(fs.readdirSync(dir).sort(), ['backups', 'other.txt']);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
       }
     });
 

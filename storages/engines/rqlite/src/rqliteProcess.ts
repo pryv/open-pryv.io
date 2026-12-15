@@ -372,15 +372,27 @@ function hasRaftState (dataDir: string): boolean {
 const JOIN_PENDING_FILE = 'join-pending';
 
 /**
- * Remove what an incomplete join left in `dataDir` (rqlited's files: an empty
- * log at most; a node that joined but was stopped before the marker was
- * removed re-replicates the platform store from the leader), keeping the
- * names in `keep`. Returns the removed names. Exported for tests.
+ * What rqlited keeps in its data dir: the Raft log (`raft.db`), its
+ * directory of Raft state (`raft`), the SQLite store and its sidecars
+ * (`db.sqlite*`), the snapshot stores (`wsnapshots`, `rsnapshots`) and the
+ * extensions directory (seen with rqlited 10.7.5 after a failed join:
+ * `db.sqlite db.sqlite-shm db.sqlite-wal extensions raft raft.db wsnapshots`).
  */
-function clearIncompleteJoin (dataDir: string, keep: string[]): string[] {
+function isRqlitedEntry (name: string): boolean {
+  return ['raft.db', 'raft', 'wsnapshots', 'rsnapshots', 'extensions', JOIN_PENDING_FILE].includes(name) || /^db\.sqlite/.test(name);
+}
+
+/**
+ * Remove what an incomplete join left in `dataDir`: rqlited's own entries
+ * (`isRqlitedEntry`, an empty log at most; a node that joined but was stopped
+ * before the marker was removed re-replicates the platform store from the
+ * leader) and the marker. Any other entry (a data dir shared with other
+ * files) is left where it is. Returns the removed names. Exported for tests.
+ */
+function clearIncompleteJoin (dataDir: string): string[] {
   const removed: string[] = [];
   for (const name of fs.readdirSync(dataDir)) {
-    if (keep.includes(name)) continue;
+    if (!isRqlitedEntry(name)) continue;
     fs.rmSync(path.join(dataDir, name), { recursive: true, force: true });
     removed.push(name);
   }
@@ -556,9 +568,11 @@ async function start (opts: RqliteOpts): Promise<void> {
   if (fs.existsSync(joinPendingFile)) {
     // The previous start joined and never became ready: what it left is not
     // Raft state of this platform's cluster. Cleared, so this start joins again.
-    const removed = clearIncompleteJoin(absDataDir, [path.basename(authFile)]);
+    // Named before the removal, so a removal that fails half-way still left a line.
+    const left = fs.readdirSync(absDataDir).filter(isRqlitedEntry);
     warn(`rqlited: the previous start of this core never completed its join to the platform's cluster (${JOIN_PENDING_FILE} ` +
-      `was left in ${absDataDir}): removed what it left (${removed.join(', ') || 'nothing'}); this start joins again`);
+      `was left in ${absDataDir}): removing what rqlited left there (${left.join(', ')}); this start goes on from an empty Raft data dir`);
+    clearIncompleteJoin(absDataDir);
   }
 
   // The credentials file is written at each start (a changed password applies
