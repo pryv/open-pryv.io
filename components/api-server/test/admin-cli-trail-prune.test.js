@@ -19,6 +19,7 @@ const { spawnSync } = require('child_process');
 const { childStorageEngineEnv } = require('test-helpers');
 const retention = require('audit/src/platformTrailRetention.ts');
 const { MANIFEST_SUFFIX } = require('audit/src/platformTrailExport.ts');
+const { emptyPlatformTrail } = require('test-helpers/src/emptyPlatformTrail.ts');
 
 const CLI = path.resolve(__dirname, '../../../bin/admin.js');
 
@@ -39,8 +40,8 @@ function runCli (args, env = {}) {
  * (`trigger: 'cli'`, subject cli), the export watermark, never while another
  * removal of the core runs.
  *
- * The records removed are written here, dated April 2003 (no other record of a
- * test run is that old), and removed after.
+ * The records removed are written here, dated April 2003, in a platform trail
+ * emptied before each test and after the last.
  */
 describe('[PTRP] bin/admin.js audit prune', function () {
   this.timeout(180000);
@@ -63,8 +64,10 @@ describe('[PTRP] bin/admin.js audit prune', function () {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptrp-'));
   });
 
+  // The platform trail emptied, so the records written below sit in the audit chain in their time order (a record
+  // backdated above newer ones in the chain waits: the cut of a prune keeps no chained record below it).
   async function removeOld () {
-    if (trail != null) await trail.pruneThrough({ time: T + 100 * DAY, id: '￿' }, 100000);
+    if (trail != null) await emptyPlatformTrail(trail);
   }
 
   beforeEach(async () => {

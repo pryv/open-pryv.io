@@ -19,14 +19,15 @@ const require = createRequire(import.meta.url);
  * record, no removal), its cap per pass, its window of a day per core.
  *
  * The pass runs on the real audit storage of the test core with the real
- * clock: the records it removes are written here, dated more than a day ago
- * (nothing else in the trail of a test run is that old).
+ * clock: the records it removes are written here, dated more than a day ago,
+ * in a platform trail emptied before each test.
  */
 
 const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
 const retention = require('audit/src/platformTrailRetention.ts');
 const { prunePlatformTrailPass } = require('api-server/src/methods/helpers/platformTrailPrune.ts');
 const { checkPlatformTrailRetention } = require('../../../config/plugins/config-validation.js');
+const { emptyPlatformTrail } = require('test-helpers/src/emptyPlatformTrail.ts');
 
 const DAY = 86400;
 
@@ -148,10 +149,12 @@ describe('[PTRT] platform trail retention: the pass', function () {
     runKey = retention.PRUNE_RUN_STATE_PREFIX + String(config.get('core:id') ?? 'single');
   });
 
-  // Every record dated more than a day ago is this file's: removed, and the windows released, before each test.
+  // The platform trail emptied (records, audit chain, checkpoints), and the windows released, before each test: the
+  // records written here are then in the audit chain in their time order, as a trail written live is (a record
+  // backdated above a later one in the chain waits: the cut of a prune never leaves a chained record below it).
   async function reset () {
     if (trail == null) return;
-    await trail.pruneThrough({ time: Date.now() / 1000 - DAY, id: '￿' }, 1000000);
+    await emptyPlatformTrail(trail);
     await platformDB.deleteAccessState(stateKey);
     await platformDB.deleteAccessState(runKey);
   }

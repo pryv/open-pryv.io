@@ -372,7 +372,7 @@ export default function auditChainVerifyConformance (getStorage, getUserId, clea
       const row = (await db.auditChainRows(seq - 1, 1))[0];
       const cp = { seq, rowHash: row.rowHash, timeMs: Date.now(), reason: 'periodic', keyId: auditChainKeyId(KEY.publicKey), signature: null };
       cp.signature = signCheckpoint(userId, cp, KEY.privateKey);
-      assert.deepStrictEqual(await db.writeCheckpoint(cp), { stored: true });
+      assert.deepStrictEqual(await db.writeCheckpoint(cp), { stored: true, existing: null });
       return cp;
     }
 
