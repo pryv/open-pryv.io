@@ -108,7 +108,14 @@ require('@pryv/boiler').init({
 
     let exitCode = 0;
     if (args.restore) {
-      exitCode = await runRestore(args);
+      const anchorTrouble = auditAnchorTroubleNow();
+      try {
+        exitCode = await runRestore(args);
+      } finally {
+        // The `restore` checkpoints' anchor lines, queued, are written before
+        // the process ends (never changes the exit code: the restore stands).
+        await flushAuditAnchor(anchorTrouble);
+      }
     } else if (args.output) {
       await runBackup(args);
     } else {
@@ -145,6 +152,33 @@ async function initStorage () {
   }
 
   console.log('Storage initialized');
+}
+
+/** The audit chain anchor lines that failed or were dropped in this process so far. */
+function auditAnchorTroubleNow () {
+  const { auditAnchorTrouble } = require('../components/audit/src/auditCheckpoints.ts');
+  return auditAnchorTrouble.file + auditAnchorTrouble.command + auditAnchorTrouble.dropped;
+}
+
+/**
+ * Waits for the anchor of the audit checkpoints signed by this process (the
+ * `restore` checkpoints) and says how many lines failed since `before`.
+ * Never throws.
+ */
+async function flushAuditAnchor (before) {
+  try {
+    const { getAuditCheckpointer } = require('../components/audit/src/auditCheckpoints.ts');
+    const anchor = getAuditCheckpointer()?.anchor;
+    if (anchor == null) return;
+    await anchor.flush();
+    const failed = auditAnchorTroubleNow() - before;
+    if (failed > 0) {
+      console.error(`WARNING: ${failed} audit checkpoint anchor line(s) could not be written (see the errors above): ` +
+        'run node bin/audit-chain.js checkpoint --reanchor once the anchor is reachable.');
+    }
+  } catch (err) {
+    console.error(`WARNING: the audit checkpoint anchor could not be flushed: ${err.message}`);
+  }
 }
 
 // ---------------------------------------------------------------------------

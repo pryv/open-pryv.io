@@ -89,6 +89,9 @@ describe('[SQCH] UserSQLite audit chain conformance', () => {
         db.prepare('ALTER TABLE audit_chain RENAME TO audit_chain_broken').run();
         return async () => { db.prepare('ALTER TABLE audit_chain_broken RENAME TO audit_chain').run(); };
       },
+      deleteRecordOnly: async (storage, userId, eventId) => { (await handle(storage, userId)).prepare('DELETE FROM events WHERE eventid = ?').run(eventId); },
+      // A column missing from the row: its insert fails (a named parameter is missing).
+      badImportRow: (row) => { const { type: _type, ...rest } = row; return rest; },
       scrub: async (storage, userId) => {
         const { scrubAuditFile } = require('storages/engines/sqlite/src/auditAccessIntegrityScrub.ts');
         return await scrubAuditFile(storage.existingPathForUser(userId));

@@ -182,17 +182,23 @@ const userAccountStorage = (_internals.createUserAccountStorage as (impl: unknow
 
   // -- Migration methods --
 
+  /**
+   * One order on every engine, so bundles of an account made on different
+   * engines are equal: passwords by time, store key-values by store then key,
+   * field versions by field then time. Names sort byte-wise (`COLLATE "C"`),
+   * as SQLite sorts them.
+   */
   async _exportAll (userId: string): Promise<UserExport> {
     const passwords = await db.query(
       'SELECT time, hash, created_by FROM passwords WHERE user_id = $1 ORDER BY time',
       [userId]
     );
     const storeData = await db.query(
-      'SELECT store_id, key, value FROM store_key_values WHERE user_id = $1',
+      'SELECT store_id, key, value FROM store_key_values WHERE user_id = $1 ORDER BY store_id COLLATE "C", key COLLATE "C"',
       [userId]
     );
     const accountFieldsData = await db.query(
-      'SELECT field, value, time, created_by FROM account_fields WHERE user_id = $1 ORDER BY field, time',
+      'SELECT field, value, time, created_by FROM account_fields WHERE user_id = $1 ORDER BY field COLLATE "C", time',
       [userId]
     );
     return {

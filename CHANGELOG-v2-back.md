@@ -197,6 +197,44 @@
   next cut; the previous record pushed out of a full lookup window; no head to sign; the record written outside the
   chain), `[CKBVK]`.
 
+### Audit chain: backup and restore
+
+- `importAllEvents` (both engines) links each row it inserts with origin `restore`, in the order given, one
+  transaction per batch of 500 rows (`auditChainImport.batchSize`) under the trail's serialisation (SQLite: an
+  immediate transaction; PostgreSQL: the trail's advisory lock, through the trail's queue in the process): on a trail
+  with a chain it continues after the head, else it starts there (genesis counting the records already there); a
+  row whose id is already stored is skipped and left as it is; a lost head or a taken position restarts the chain at
+  the first row of the batch. Live records of the trail go between two batches (measured on a laptop: a batch of 500
+  commits in about 0.08 s on PostgreSQL, 0.03 s on SQLite). A failure of the chain step inserts that batch outside the
+  chain (logged, counted), never fails the import; a failure of a row's own insert fails as before. It resolves
+  `{ imported, linked, chained, firstSeq, lastSeq }` (`AuditImportResult`; `linked` < `imported` when rows went
+  outside the chain), and an import that throws carries what it did before as the error's `importResult`; with the
+  chain off it inserts as before and says how many rows it inserted. A batch also stops once it has held the
+  trail's lock for 250 ms (`auditChainImport.maxMs`, at least one row). A row whose id already has a chain row (its
+  record was gone) is inserted without a new link, the rest of its batch staying chained. PostgreSQL: rows inserted
+  outside the chain before a row of a fallen-back batch fails are counted and logged.
+- Backup: each account's entry of the run manifest carries `auditChain: { headSeq, headHash, lastCheckpoint }`, read
+  right after the account's audit export (covered by the run's signature; the chain's own tables are not backed up;
+  readers ignore unknown fields, so no format change). `readAuditChainSummary`, and `auditChainSummaryOf` which checks
+  a manifest's summary field by field before use.
+- Restore: `account.restored` carries `record.auditChain: { imported, linked, firstSeq, lastSeq, failed, source }`
+  (`source`: the backup's summary when it has a well-formed one, the newest run's for a chain of runs; `failed` when
+  the import stopped on an error, the counts then being what it did before; a count the engine did not give is left
+  out, never 0) when the import ran with the chain on or failed, or the backup has a summary; then a `restore`
+  checkpoint of the trail's head is written through the process's checkpointer (`AuditCheckpointer.checkpointHead`:
+  signed and anchored with a key, unsigned without; never throws). An audit import that fails still only logs a
+  warning and the account's data is restored; imported records left outside the chain are warned about.
+  `bin/backup.js --restore` waits for the anchor of its checkpoints before it exits and says how many anchor lines
+  failed (exit code unchanged).
+- Tests: `[ACH20]`-`[ACH29]` (engines: a fresh trail, a kept trail with a row already stored, live writes of two
+  handles during an import, a failing chain step (the verifier's verdict) and a restart, the chain off, the platform
+  trail refused, a fresh trail whose first batch fell back, a row whose id has a chain row, a row failing partway,
+  the time bound), `[ACKP9]`, `[ACRS]` (bin/backup.js round trips: backup, erase, restore and verify; a signed and
+  anchored restore checkpoint; a kept trail under `keep`; an incremental run set; a backup without the summary or
+  with a malformed one, each check pinned; a restore under another user id; the CLI waiting for a slow anchor
+  command and reporting a failing one; a signed last checkpoint through the manifest; an import failing partway),
+  `[AARS]` follows the new field.
+
 ### Key root apart from the admin key
 
 - `business/src/keys/keyRoot.ts`: `readKeyRoot(config)` (`auth.keyRoot`, else `auth.adminAccessKey`;
@@ -292,6 +330,16 @@
   Production is unchanged (the variable is read under `NODE_ENV=test` only).
 - Test files named on the command line now replace the component's default spec (`.mocharc.js`):
   `just test api-server test/x.test.js` runs that file only; mocha used to add it to the whole suite.
+
+### Backup: account data in one order on both engines
+
+- `UserAccountStorage._exportAll` lists the account data in one order on PostgreSQL and SQLite: passwords by
+  time, store key-values by store then key, field versions by field then time (oldest first; SQLite listed
+  them newest first, PostgreSQL left store key-values unordered). Names sort byte-wise (`COLLATE "C"` on
+  PostgreSQL, whatever the database's collation). A bundle of an account made on one engine now equals the
+  one made on the other, which `just test-backup-roundtrip` compares (it failed on the `account` content
+  for a field with two versions). Restores read either order, so earlier bundles are unchanged in meaning.
+  Conformance test `[UAX3]`.
 
 ## 2.0.0-rc.107 - 2026-12-13
 

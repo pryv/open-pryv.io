@@ -198,6 +198,12 @@ describe('[AARS] audit record of an account restore', function () {
     }
   }
 
+  /** The words of a restore record, its audit chain part apart (checked by [ACRS]). */
+  function wordsOf (record) {
+    const { auditChain: _chain, ...words } = record.content.record;
+    return words;
+  }
+
   function assertNoneOf (record, values) {
     const serialized = JSON.stringify(record);
     for (const value of values) {
@@ -222,7 +228,12 @@ describe('[AARS] audit record of an account restore', function () {
     assert.strictEqual(record.createdBy, 'system');
     assert.deepStrictEqual(record.streamIds, ['action-account.restored']);
     assert.deepStrictEqual(record.content.source, { name: 'backup' });
-    assert.deepStrictEqual(record.content.record, { backupDate: await backupDateOf(u), target: 'new', afterErasure: 'completed' });
+    assert.deepStrictEqual(wordsOf(record), { backupDate: await backupDateOf(u), target: 'new', afterErasure: 'completed' });
+    if (config.get('audit:chain:active') === true) {
+      // What the import linked: counts and seqs only (the details: [ACRS]).
+      const chain = record.content.record.auditChain;
+      assert.ok(chain.imported >= 1 && Number.isSafeInteger(chain.firstSeq) && chain.lastSeq >= chain.firstSeq, JSON.stringify(chain));
+    }
     assert.match(record.content.record.backupDate, /^\d{4}-\d{2}-\d{2}$/);
     assertNoneOf(record, [u.username, u.dir, path.basename(u.dir), u.streamId]);
   });
@@ -233,7 +244,7 @@ describe('[AARS] audit record of an account restore', function () {
     await restoreUser(u, { overwrite: true });
     const found = await restoreRecords(u.id);
     assert.strictEqual(found.length, 1, JSON.stringify(found));
-    assert.deepStrictEqual(found[0].content.record, { backupDate: await backupDateOf(u), target: 'existing' });
+    assert.deepStrictEqual(wordsOf(found[0]), { backupDate: await backupDateOf(u), target: 'existing' });
   });
 
   // Mutation caught: `1970-01-01` or `Invalid Date` written.
@@ -249,7 +260,7 @@ describe('[AARS] audit record of an account restore', function () {
       await restoreUser(u, { overwrite: true }, change);
       const found = await restoreRecords(u.id);
       assert.strictEqual(found.length, 1, name + ': ' + JSON.stringify(found));
-      assert.deepStrictEqual(found[0].content.record, { target: 'existing' }, name);
+      assert.deepStrictEqual(wordsOf(found[0]), { target: 'existing' }, name);
     }
   });
 
@@ -280,7 +291,7 @@ describe('[AARS] audit record of an account restore', function () {
       assert.ok(deleted != null, JSON.stringify(actions));
       assert.strictEqual(restored.length, 1, JSON.stringify(actions));
       assert.ok(deleted.time <= restored[0].time);
-      assert.deepStrictEqual(restored[0].content.record, { backupDate: await backupDateOf(u), target: 'new', afterErasure: 'completed' });
+      assert.deepStrictEqual(wordsOf(restored[0]), { backupDate: await backupDateOf(u), target: 'new', afterErasure: 'completed' });
     });
   });
 
@@ -407,7 +418,7 @@ describe('[AARS] audit record of an account restore', function () {
     assert.ok(await exists(u));
     const found = await restoreRecords(u.id);
     assert.strictEqual(found.length, 1, JSON.stringify(found));
-    assert.deepStrictEqual(found[0].content.record, { backupDate: await backupDateOf(u), target: 'existing' });
+    assert.deepStrictEqual(wordsOf(found[0]), { backupDate: await backupDateOf(u), target: 'existing' });
   });
 
   // Mutation caught: the withdrawn erasure not carried to the record.
@@ -429,7 +440,7 @@ describe('[AARS] audit record of an account restore', function () {
     await restoreUser(after, { overwrite: true, restoreErased: true });
     let found = await restoreRecords(after.id);
     assert.strictEqual(found.length, 1, JSON.stringify(found));
-    assert.deepStrictEqual(found[0].content.record, { backupDate: await backupDateOf(after), target: 'existing', afterErasure: 'unfinished' });
+    assert.deepStrictEqual(wordsOf(found[0]), { backupDate: await backupDateOf(after), target: 'existing', afterErasure: 'unfinished' });
     // started before the backup: only withdrawn
     const fx = getNewFixture();
     fixtures.push(fx);
@@ -485,7 +496,7 @@ describe('[AARS] audit record of an account restore', function () {
     assert.match(r.stdout, /the account removed/);
     const found = await restoreRecords(kept.id);
     assert.strictEqual(found.length, 1, JSON.stringify(found));
-    assert.deepStrictEqual(found[0].content.record, { backupDate: await backupDateOf(kept), target: 'existing' });
+    assert.deepStrictEqual(wordsOf(found[0]), { backupDate: await backupDateOf(kept), target: 'existing' });
     assert.deepStrictEqual(await restoreRecords(emptied.id), []);
     assert.deepStrictEqual(await restoreRecords(removed.id), []);
   });

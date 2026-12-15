@@ -251,6 +251,30 @@ export default function conformanceTests (getStorage, cleanupFn, newUserId) {
         await storage._clearAll(dst);
       });
 
+      // A backup made on either engine must list the account data in the same
+      // order, so bundles of one account made on different engines are equal.
+      it('[UAX3] _exportAll() lists passwords by time, field versions by field then time and store keys by store then key, on every engine', async () => {
+        const uId = await newId();
+        await storage.addPasswordHash(uId, 'hash_late', 'test', 3000);
+        await storage.addPasswordHash(uId, 'hash_early', 'test', 1000);
+        await storage.setAccountField(uId, 'language', 'fr', 'test', 2500);
+        await storage.setAccountField(uId, 'email', 'b@example.com', 'test', 2000);
+        await storage.setAccountField(uId, 'language', 'en', 'test', 1500);
+        await storage.setAccountField(uId, 'email', 'a@example.com', 'test', 1000);
+        await storage.getKeyValueDataForStore('order-z').set(uId, 'b', 1);
+        await storage.getKeyValueDataForStore('order-a').set(uId, 'z', 2);
+        await storage.getKeyValueDataForStore('order-a').set(uId, 'm', 3);
+        // names sort byte-wise: an upper-case letter before every lower-case one
+        await storage.getKeyValueDataForStore('order-a').set(uId, 'Y', 4);
+        const exported = await storage._exportAll(uId);
+        assert.deepStrictEqual(exported.passwords.map((p) => p.time), [1000, 3000]);
+        assert.deepStrictEqual(exported.accountFields.map((f) => [f.field, f.time]),
+          [['email', 1000], ['email', 2000], ['language', 1500], ['language', 2500]]);
+        assert.deepStrictEqual(exported.storeKeyValues.map((kv) => [kv.storeId, kv.key]),
+          [['order-a', 'Y'], ['order-a', 'm'], ['order-a', 'z'], ['order-z', 'b']]);
+        await storage._clearAll(uId);
+      });
+
       it('[UAX2] _importAll() must accept a legacy export whose password history lacks createdBy', async () => {
         const dst = await newId();
         const time = timestamp.now('-1d');

@@ -396,6 +396,101 @@ function reportAuditChainTrouble (logger: ErrorLogger | null | undefined, kind: 
     `chained writes queued: ${auditChainQueue.depth}, at most ${auditChainQueue.maxDepth})`);
 }
 
+// ---- Import (a restore) and the summary of a backup run ----
+
+/**
+ * What `importAllEvents` did: the rows inserted (a row whose id is already
+ * there is skipped), how many of them it linked (the others are outside the
+ * chain: a batch whose chain step failed, or a row whose id already had a
+ * chain row), whether the chain was on, and the first and last seq it linked
+ * (null when it linked none). Rows are linked with origin `restore`, in the
+ * order given, one transaction per batch under the trail's lock; the seqs
+ * between the first and the last may also hold records written live between
+ * two batches. An import that throws carries what it did before the failure
+ * as the error's `importResult`.
+ */
+interface AuditImportResult {
+  imported: number;
+  linked: number;
+  chained: boolean;
+  firstSeq: number | null;
+  lastSeq: number | null;
+}
+
+/**
+ * Rows an import links per transaction, holding the trail's lock (a live
+ * record of that trail waits about this long for it), and the time after
+ * which a batch stops early (a slow database, large records). Measured on a
+ * laptop, records of about 300 bytes: 500 rows commit in about 0.08 s on
+ * PostgreSQL and 0.03 s on SQLite (the throughput is the same from 250 to
+ * 2000 rows a batch), far under the 5 s a record may wait for the chain.
+ * Tests change them.
+ */
+const auditChainImport: { batchSize: number, maxMs: number } = { batchSize: 500, maxMs: 250 };
+
+/** `err` with `result` (a copy) attached as `importResult`, when it is an object. */
+function withImportResult (err: unknown, result: AuditImportResult): unknown {
+  if (err != null && typeof err === 'object' && !('importResult' in err)) (err as { importResult?: AuditImportResult }).importResult = { ...result };
+  return err;
+}
+
+/**
+ * The audit chain of an account as a backup run found it, kept in the run's
+ * manifest (each account's entry): the head right after the account's audit
+ * export (every chained record the run exported has a seq at or below it;
+ * records newer than the run's snapshot may be chained below it too), and the
+ * stored checkpoint of the highest seq (a signed one before an unsigned one
+ * at the same seq), or null.
+ */
+interface AuditChainSummary {
+  headSeq: number;
+  headHash: string;
+  lastCheckpoint: AuditCheckpoint | null;
+}
+
+const KEY_ID_RE = /^sha256:[0-9a-f]{64}$/;
+const SIGNATURE_RE = /^[A-Za-z0-9+/]{1,256}={0,2}$/;
+
+/** A checkpoint read from input (a backup manifest), or null when it is not a well-formed one. */
+function checkpointOf (v: unknown): AuditCheckpoint | null {
+  if (v == null || typeof v !== 'object' || Array.isArray(v)) return null;
+  const c = v as Record<string, unknown>;
+  const signed = c.keyId != null || c.signature != null;
+  const ok = Number.isSafeInteger(c.seq) && (c.seq as number) >= 1 && typeof c.rowHash === 'string' && HEX64.test(c.rowHash) &&
+    Number.isSafeInteger(c.timeMs) && (c.timeMs as number) >= 0 && REASONS.includes(c.reason as CheckpointReason) &&
+    (!signed || (typeof c.keyId === 'string' && KEY_ID_RE.test(c.keyId) && typeof c.signature === 'string' && SIGNATURE_RE.test(c.signature)));
+  if (!ok) return null;
+  return { seq: c.seq as number, rowHash: c.rowHash as string, timeMs: c.timeMs as number, reason: c.reason as CheckpointReason, keyId: signed ? c.keyId as string : null, signature: signed ? c.signature as string : null };
+}
+
+/**
+ * The summary of a backup manifest's entry, checked (a manifest is input,
+ * and the summary is copied into an audit record): only its known fields,
+ * each well-formed, else null. A malformed `lastCheckpoint` alone is dropped.
+ */
+function auditChainSummaryOf (value: unknown): AuditChainSummary | null {
+  if (value == null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const s = value as Record<string, unknown>;
+  if (!Number.isSafeInteger(s.headSeq) || (s.headSeq as number) < 1 || typeof s.headHash !== 'string' || !HEX64.test(s.headHash)) return null;
+  return { headSeq: s.headSeq as number, headHash: s.headHash as string, lastCheckpoint: checkpointOf(s.lastCheckpoint) };
+}
+
+type SummaryTrail = { auditChainHead?: () => Promise<AuditChainHead | null>, auditCheckpoints?: () => Promise<AuditCheckpoint[]> };
+
+/** The summary of a trail now (see `AuditChainSummary`), null when it has no chain or its engine cannot tell. */
+async function readAuditChainSummary (trail: SummaryTrail): Promise<AuditChainSummary | null> {
+  if (typeof trail.auditChainHead !== 'function') return null;
+  const head = await trail.auditChainHead();
+  if (head == null) return null;
+  let last: AuditCheckpoint | null = null;
+  if (typeof trail.auditCheckpoints === 'function') {
+    for (const cp of await trail.auditCheckpoints()) {
+      if (last == null || cp.seq > last.seq || (cp.seq === last.seq && last.signature == null && cp.signature != null)) last = cp;
+    }
+  }
+  return { headSeq: head.seq, headHash: head.rowHash, lastCheckpoint: last };
+}
+
 /** Tests only: forget the rate limit of the trouble log. */
 function resetAuditChainTroubleLogTestOnly (): void {
   lastTroubleLog.restart = 0;
@@ -431,6 +526,10 @@ export {
   auditChainUnchainedBy,
   auditChainQueue,
   reportAuditChainTrouble,
-  resetAuditChainTroubleLogTestOnly
+  resetAuditChainTroubleLogTestOnly,
+  auditChainImport,
+  withImportResult,
+  auditChainSummaryOf,
+  readAuditChainSummary
 };
-export type { ChainOrigin, CheckpointReason, UnchainedReason, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainSwitch, AuditAnchorLine, AuditChainCut };
+export type { ChainOrigin, CheckpointReason, UnchainedReason, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainSwitch, AuditAnchorLine, AuditChainCut, AuditImportResult, AuditChainSummary };

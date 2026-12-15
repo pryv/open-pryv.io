@@ -36,7 +36,7 @@ import { spawn } from 'node:child_process';
 import { createPublicKey } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
 import { auditChainKey, auditChainKeyId, signCheckpoint, anchorLineOf, checkpointSignatureValid } from 'storages/interfaces/auditStorage/auditChain.ts';
-import type { AuditChainPosition, AuditCheckpoint, CheckpointReason } from 'storages/interfaces/auditStorage/auditChain.ts';
+import type { AuditChainPosition, AuditChainHead, AuditCheckpoint, CheckpointReason } from 'storages/interfaces/auditStorage/auditChain.ts';
 
 type ConfigReader = { get: (key: string) => unknown };
 type LoggerLike = { info: (msg: string) => void; warn: (msg: string) => void; error: (msg: string, err?: unknown) => void };
@@ -441,6 +441,29 @@ export class AuditCheckpointer {
       return null;
     } finally {
       this.#inFlight.delete(userId);
+    }
+  }
+
+  /**
+   * A checkpoint of the trail's head now, with `reason` (a restore's, after
+   * its record), through `store` like every other one: signed when a key is
+   * configured, else unsigned (hash-only), anchored when signed. Resolves the
+   * checkpoint, or null when the trail has no chain head (or its engine
+   * cannot tell). Never throws: a failure is logged and counted.
+   */
+  async checkpointHead (trail: CheckpointTrail & { auditChainHead?: () => Promise<AuditChainHead | null> }, userId: string, reason: CheckpointReason): Promise<AuditCheckpoint | null> {
+    try {
+      if (typeof trail.auditChainHead !== 'function') return null;
+      const head = await trail.auditChainHead();
+      if (head == null) return null;
+      const cp = this.build(userId, head.seq, head.rowHash, reason);
+      await this.store(trail, userId, cp);
+      return cp;
+    } catch (err) {
+      auditCheckpointTrouble.failed++;
+      this.#logger?.error(`audit chain: the ${reason} checkpoint of trail ${JSON.stringify(userId)} was not written (${auditCheckpointTrouble.failed} since start): ` +
+        ((err as Error)?.message ?? String(err)));
+      return null;
     }
   }
 

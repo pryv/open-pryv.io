@@ -14,7 +14,7 @@
 
 import type { Readable } from 'stream';
 import type { StoredEvent } from '../_shared/domain.ts';
-import type { AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainCut } from './auditChain.ts';
+import type { AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainCut, AuditImportResult } from './auditChain.ts';
 
 type QueryClause = { type: string; content: unknown };
 type StreamFilter = unknown;
@@ -197,8 +197,16 @@ export interface UserAuditDatabase {
    * others are inserted. Refused (throws, nothing written) on the platform
    * trail: an imported record carries an old time with a new position, which
    * the prune of that trail must never meet.
+   *
+   * With the audit chain on, every row inserted is linked with origin
+   * `restore`, in the order given, under the trail's serialisation, one
+   * transaction per batch (`auditChainImport.batchSize`): on a trail with a
+   * chain it continues, else it starts there. A failure of the chain step
+   * never fails the import: that batch is inserted outside the chain (logged,
+   * counted), as a record written live would be. Resolves with what was done
+   * (`AuditImportResult`); an engine written before it may resolve void.
    */
-  importAllEvents (events: AuditExportRow[]): Promise<void>;
+  importAllEvents (events: AuditExportRow[]): Promise<AuditImportResult | void>;
 
   // Retention: removal of an oldest prefix. Optional (feature-detected, not in
   // REQUIRED_METHODS); an engine implements both or neither.

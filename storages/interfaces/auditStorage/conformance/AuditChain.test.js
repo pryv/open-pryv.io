@@ -97,6 +97,19 @@ export default function auditChainConformance (getStorage, getUserId, cleanupFn,
     return rows;
   }
 
+  /** The verifier's report of a trail, read through the engine's read surface. */
+  async function verify (userDb, userId) {
+    const { verifyAuditTrail } = require('../auditChainVerify.ts');
+    return await verifyAuditTrail({
+      sidecarTables: 'present',
+      head: () => userDb.auditChainHead(),
+      chainRows: (afterSeq, limit) => userDb.auditChainRows(afterSeq, limit),
+      unchainedRows: (afterId, limit) => userDb.auditUnchainedRows(afterId, limit),
+      rowStats: async () => ({ count: await userDb.countEvents(), minTime: null, maxTime: null }),
+      checkpoints: () => userDb.auditCheckpoints()
+    }, userId, {});
+  }
+
   describe('Audit chain conformance', function () {
     this.timeout(60_000);
     let storage;
@@ -556,6 +569,235 @@ export default function auditChainConformance (getStorage, getUserId, cleanupFn,
       const rows = await db.auditChainRowsOf([ids[2], outside, ids[0]]);
       assert.deepStrictEqual(rows.map((r) => [r.seq, r.eventId, r.event?.id]), [[1, ids[0], ids[0]], [3, ids[2], ids[2]]]);
       assert.deepStrictEqual(await db.auditChainRowsOf([]), []);
+    });
+
+    // -- The import of a restore: rows linked with origin `restore` --
+
+    /** Raw rows of `count` records, as a backup exports them (written in a trail of their own, then exported). */
+    async function exportedRows (prefix, count, extra = () => ({})) {
+      const sourceId = trail();
+      const source = await storage.forUser(sourceId);
+      const ids = [];
+      for (let i = 0; i < count; i++) {
+        const event = { ...auditRow(uid(prefix), 1765000000 + i), ...extra(i) };
+        ids.push(event.id);
+        await source.createEvent(event);
+      }
+      const rows = await source.exportAllEvents();
+      // In the order written (an export has no order).
+      return ids.map((id) => rows.find((r) => r.eventid === id));
+    }
+
+    async function withBatchSize (size, body) {
+      const previous = chainHelpers.auditChainImport.batchSize;
+      chainHelpers.auditChainImport.batchSize = size;
+      try {
+        return await body();
+      } finally {
+        chainHelpers.auditChainImport.batchSize = previous;
+      }
+    }
+
+    it('[ACH20] an import onto a trail without a chain starts it: every row linked with origin `restore`, in the order given, from the genesis of the trail', async () => {
+      const rows = await exportedRows('acc20', 5);
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      const before = Date.now();
+      const result = await withBatchSize(2, () => db.importAllEvents(rows));
+      assert.deepStrictEqual(result, { imported: 5, linked: 5, chained: true, firstSeq: 1, lastSeq: 5 });
+      const head = await db.auditChainHead();
+      assert.strictEqual(head.preChainCount, 0);
+      assert.ok(head.startedMs >= before && head.startedMs <= Date.now());
+      const chain = await checkTrail(db, userId);
+      assert.deepStrictEqual(chain.map((r) => r.origin), ['restore', 'restore', 'restore', 'restore', 'restore']);
+      assert.deepStrictEqual(chain.map((r) => r.eventId), rows.map((r) => r.eventid));
+      assert.deepStrictEqual(await db.auditUnchainedRows(null, 10), []);
+    });
+
+    it('[ACH21] an import onto a kept trail continues its chain: a row already stored is skipped and left as it is, the others linked after the head', async () => {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      const keptId = uid('acc21k');
+      const p1 = await db.createEvent(auditRow(keptId, 1765000000));
+      await db.createEvent(auditRow(uid('acc21'), 1765000001));
+      const kept = (await db.auditChainRows(0, 10))[0];
+      const rows = await exportedRows('acc21i', 3);
+      // The backup holds the kept record too, with other content.
+      const [sameId] = await exportedRows('acc21s', 1, () => ({ id: keptId, description: 'from the backup' }));
+      const result = await db.importAllEvents([rows[0], sameId, rows[1], rows[2]]);
+      assert.deepStrictEqual(result, { imported: 3, linked: 3, chained: true, firstSeq: 3, lastSeq: 5 });
+      const chain = await checkTrail(db, userId);
+      assert.deepStrictEqual(chain.map((r) => r.origin), ['live', 'live', 'restore', 'restore', 'restore']);
+      assert.deepStrictEqual(chain.slice(2).map((r) => r.eventId), rows.map((r) => r.eventid));
+      assert.deepStrictEqual(chain[0], kept, 'the stored record and its chain row untouched');
+      assert.strictEqual(chain[0].event.description, undefined);
+      assert.strictEqual((await db.auditChainHead()).startedMs, p1.startedMs, 'the same chain');
+      // Nothing new: nothing linked, the head unchanged.
+      const head = await db.auditChainHead();
+      assert.deepStrictEqual(await db.importAllEvents(rows), { imported: 0, linked: 0, chained: true, firstSeq: null, lastSeq: null });
+      assert.deepStrictEqual(await db.auditChainHead(), head);
+    });
+
+    it('[ACH22] records written live during an import (this handle and a second one) stay chained: one chain, batches and live records interleaved', async () => {
+      const rows = await exportedRows('acc22i', 12);
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      const other = await hooks.otherStorage();
+      try {
+        const db2 = await other.forUser(userId);
+        await db.createEvent(auditRow(uid('acc22a'), 1765000100));
+        const result = await withBatchSize(3, async () => {
+          const importing = db.importAllEvents(rows);
+          const live = [];
+          for (let i = 0; i < 6; i++) {
+            live.push(db.createEvent(auditRow(uid('acc22a'), 1765000101 + i)));
+            live.push(db2.createEvent(auditRow(uid('acc22b'), 1765000201 + i)));
+          }
+          const positions = await Promise.all(live);
+          for (const p of positions) assert.ok(p?.seq != null, 'a live record chained');
+          return await importing;
+        });
+        assert.strictEqual(result.imported, 12);
+        assert.strictEqual(result.linked, 12);
+        assert.ok(result.firstSeq >= 2 && result.lastSeq >= result.firstSeq + 11 && result.lastSeq <= 25, JSON.stringify(result));
+        const chain = await checkTrail(db, userId);
+        assert.strictEqual(chain.length, 25);
+        assert.strictEqual(chain.filter((r) => r.origin === 'restore').length, 12);
+        assert.deepStrictEqual(chain.filter((r) => r.origin === 'restore').map((r) => r.eventId), rows.map((r) => r.eventid), 'in the order given');
+        assert.deepStrictEqual(await db.auditUnchainedRows(null, 100), [], 'no record outside the chain');
+      } finally {
+        await hooks.closeOtherStorage?.(other);
+      }
+    });
+
+    it('[ACH23] an import whose chain step fails imports every row all the same, outside the chain (counted); one that cannot continue the chain restarts it', async () => {
+      const rows = await exportedRows('acc23', 4);
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      await db.createEvent(auditRow(uid('acc23l'), 1765000000));
+      const unchainedBefore = auditChainTrouble.unchained;
+      const restore = await hooks.breakChain(storage, userId);
+      let result;
+      try {
+        result = await withBatchSize(3, () => db.importAllEvents(rows.slice(0, 2)));
+      } finally {
+        await restore();
+      }
+      assert.deepStrictEqual(result, { imported: 2, linked: 0, chained: true, firstSeq: null, lastSeq: null });
+      assert.strictEqual(auditChainTrouble.unchained - unchainedBefore, 1, 'counted once per batch');
+      const outside = (await db.auditUnchainedRows(null, 10)).map((e) => e.id).sort();
+      assert.deepStrictEqual(outside, rows.slice(0, 2).map((r) => r.eventid).sort());
+      // On a trail with a chain, the rows outside it FAIL the verifier.
+      const verdict = await verify(db, userId);
+      assert.strictEqual(verdict.status, 'fail');
+      assert.ok(verdict.findings.some((f) => f.level === 'FAIL' && f.class === 'unchained-row'), JSON.stringify(verdict.findings));
+      // The head lost: the next import restarts the chain at its first row.
+      await hooks.dropHead(storage, userId);
+      const after = await db.importAllEvents(rows.slice(2));
+      assert.deepStrictEqual(after, { imported: 2, linked: 2, chained: true, firstSeq: 2, lastSeq: 3 });
+      const chain = await db.auditChainRows(0, 10);
+      assert.deepStrictEqual(chain.map((r) => [r.seq, r.origin]), [[1, 'live'], [2, 'restart'], [3, 'restore']]);
+      assert.strictEqual(chain[1].prevHash, restartHash(userId, 2));
+      assert.strictEqual(chain[2].prevHash, chain[1].rowHash);
+    });
+
+    it('[ACH24] with the chain off, an import links nothing and says how many rows it inserted', async () => {
+      const rows = await exportedRows('acc24', 2);
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      storage.useAuditChain(false);
+      try {
+        assert.deepStrictEqual(await db.importAllEvents([rows[0], rows[1], rows[0]]), { imported: 2, linked: 0, chained: false, firstSeq: null, lastSeq: null });
+      } finally {
+        storage.useAuditChain(true);
+      }
+      assert.strictEqual(await db.auditChainHead(), null);
+    });
+
+    it('[ACH25] the platform trail is never imported into: refused, nothing written, chain on or off', async () => {
+      const { PLATFORM_TRAIL_USER_ID } = require('../AuditStorage.ts');
+      const rows = await exportedRows('acc25', 1);
+      const db = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+      const count = await db.countEvents();
+      const head = await db.auditChainHead();
+      await assert.rejects(() => db.importAllEvents(rows), /never imported/);
+      storage.useAuditChain(false);
+      try {
+        await assert.rejects(() => db.importAllEvents(rows), /never imported/);
+      } finally {
+        storage.useAuditChain(true);
+      }
+      assert.strictEqual(await db.countEvents(), count);
+      assert.deepStrictEqual(await db.auditChainHead(), head);
+    });
+
+    it('[ACH26] an import onto a fresh trail whose first batch fell back: those rows count as before the chain, the trail verifies', async () => {
+      const rows = await exportedRows('acc26', 4);
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      // The chain's table broken for the first batch only (the trail needs the table to exist first on SQLite).
+      await db.importAllEvents([]);
+      const restore = await hooks.breakChain(storage, userId);
+      let first;
+      try {
+        first = await withBatchSize(2, () => db.importAllEvents(rows.slice(0, 2)));
+      } finally {
+        await restore();
+      }
+      assert.deepStrictEqual(first, { imported: 2, linked: 0, chained: true, firstSeq: null, lastSeq: null });
+      const second = await db.importAllEvents(rows.slice(2));
+      assert.deepStrictEqual(second, { imported: 2, linked: 2, chained: true, firstSeq: 1, lastSeq: 2 });
+      assert.strictEqual((await db.auditChainHead()).preChainCount, 2, 'the rows of the batch that fell back counted before the chain');
+      const verdict = await verify(db, userId);
+      assert.deepStrictEqual(verdict.findings.filter((f) => f.level === 'FAIL'), []);
+      assert.strictEqual(verdict.status, 'pass');
+      assert.strictEqual(verdict.rowsBeforeChain, 2);
+      assert.strictEqual(verdict.restoreRows, 2);
+    });
+
+    it('[ACH27] a row whose id already has a chain row (its record gone) is inserted without a new link: the rest of its batch stays chained', async function () {
+      if (typeof hooks.deleteRecordOnly !== 'function') return this.skip();
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      const goneId = uid('acc27g');
+      await db.createEvent(auditRow(goneId, 1765000000));
+      await db.createEvent(auditRow(uid('acc27'), 1765000001));
+      const [gone] = (await db.exportAllEvents()).filter((r) => r.eventid === goneId);
+      await hooks.deleteRecordOnly(storage, userId, goneId);
+      const rows = await exportedRows('acc27i', 2);
+      const result = await db.importAllEvents([rows[0], gone, rows[1]]);
+      assert.deepStrictEqual(result, { imported: 3, linked: 2, chained: true, firstSeq: 3, lastSeq: 4 });
+      const chain = await checkTrail(db, userId);
+      assert.deepStrictEqual(chain.map((r) => [r.origin, r.eventId]), [['live', goneId], ['live', chain[1].eventId], ['restore', rows[0].eventid], ['restore', rows[1].eventid]],
+        'the record back under its own chain row, the others after the head');
+    });
+
+    it('[ACH28] an import that fails on a row of its own carries what it imported before: the batches before it stay linked', async function () {
+      if (typeof hooks.badImportRow !== 'function') return this.skip();
+      const rows = await exportedRows('acc28', 3);
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      const err = await withBatchSize(2, () => db.importAllEvents([rows[0], rows[1], hooks.badImportRow(rows[2])])).then(() => null, (e) => e);
+      assert.ok(err != null, 'the import fails');
+      assert.deepStrictEqual(err.importResult, { imported: 2, linked: 2, chained: true, firstSeq: 1, lastSeq: 2 });
+      const chain = await checkTrail(db, userId);
+      assert.deepStrictEqual(chain.map((r) => r.eventId), [rows[0].eventid, rows[1].eventid]);
+    });
+
+    it('[ACH29] a batch stops once it has held the lock for `maxMs` (at least one row each): every row linked, one chain', async () => {
+      const rows = await exportedRows('acc29', 4);
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      const previous = chainHelpers.auditChainImport.maxMs;
+      chainHelpers.auditChainImport.maxMs = 0;
+      let result;
+      try {
+        result = await db.importAllEvents(rows);
+      } finally {
+        chainHelpers.auditChainImport.maxMs = previous;
+      }
+      assert.deepStrictEqual(result, { imported: 4, linked: 4, chained: true, firstSeq: 1, lastSeq: 4 });
+      assert.deepStrictEqual((await checkTrail(db, userId)).map((r) => r.eventId), rows.map((r) => r.eventid));
     });
   });
 }
