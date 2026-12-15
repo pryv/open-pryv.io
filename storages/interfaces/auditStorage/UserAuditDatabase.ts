@@ -258,6 +258,19 @@ export interface UserAuditDatabase {
    * never removed (as `pruneRange`). Returns how many went.
    */
   pruneThrough? (boundary: PruneBoundary, limit: number, ceiling?: number | null): Promise<{ removed: number }>;
+  /**
+   * Removes the chained records whose chain row is at most `seq` (the cut of
+   * a prune, a seq ceiling) AND whose `time` is under `beforeTime`, lowest seq
+   * first, at most `limit` of them, with their chain rows, in one statement
+   * (an engine may remove fewer per call, as `pruneThrough`: the caller calls
+   * again). The time condition is a second lock, not the selection: a record
+   * at or below `seq` that is not older than `beforeTime` stays. A chain row
+   * whose record is gone, a record outside the chain, the head and the
+   * checkpoints are never touched; the indexes kept beside the records follow
+   * as in `pruneThrough`. Optional (feature-detected): an engine that chains
+   * and prunes has it. Returns how many went.
+   */
+  pruneChainedThrough? (seq: number, beforeTime: number, limit: number): Promise<{ removed: number }>;
 
   // Audit chain, read surface of the verifier: all or none (see
   // `AUDIT_CHAIN_READ_METHODS` in AuditStorage.ts). `pruneThrough` also

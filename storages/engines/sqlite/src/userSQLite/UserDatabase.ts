@@ -1192,6 +1192,38 @@ AuditUserDatabase.prototype.pruneThrough = async function (this: UserDatabaseIns
   return { removed };
 };
 
+/**
+ * Removes the chained records whose chain row is at most `seq` and whose
+ * `time` is under `beforeTime`, lowest seq first, at most `limit` (and at
+ * most PRUNE_STATEMENT_MAX_ROWS), with their chain rows, in one write
+ * transaction; the access / action terms follow as in `pruneThrough`. The
+ * chain is read first, in seq order, each record looked up by its unique id
+ * (`CROSS JOIN` keeps that order). A chain row whose record is gone, a record
+ * not older than `beforeTime`, a record outside the chain, the head and the
+ * checkpoints stay.
+ */
+AuditUserDatabase.prototype.pruneChainedThrough = async function (this: UserDatabaseInstance, seq: number, beforeTime: number, limit: number): Promise<{ removed: number }> {
+  let removed = 0;
+  const binds = { seq, before: beforeTime, limit: Math.min(limit, PRUNE_STATEMENT_MAX_ROWS) };
+  const pick = this.db.prepare<{ seq: number, rid: number, streamIds: string | null }>('SELECT c.seq AS seq, e.rowid AS rid, e.streamIds AS streamIds ' +
+    'FROM audit_chain c CROSS JOIN events e ON e.eventid = c.eventid WHERE c.seq <= @seq AND e.time < @before ORDER BY c.seq ASC LIMIT @limit');
+  const run = this.db.transaction(() => {
+    const rows = pick.all(binds);
+    if (rows.length === 0) return 0;
+    const candidates = new Set<string>();
+    for (const row of rows) for (const term of termsOf(row.streamIds)) candidates.add(term);
+    this.db.prepare('DELETE FROM audit_chain WHERE seq IN (SELECT value FROM json_each(?))').run(JSON.stringify(rows.map((r) => r.seq)));
+    const changes = this.db.prepare('DELETE FROM events WHERE rowid IN (SELECT value FROM json_each(?))').run(JSON.stringify(rows.map((r) => r.rid))).changes;
+    if (changes > 0) {
+      const drop = this.db.prepare(`DELETE FROM ${TERMS_TABLE} WHERE term = ?`);
+      for (const term of candidates) if (!termHeld(this, term)) drop.run(term);
+    }
+    return changes;
+  });
+  await concurrentSafeWrite.execute(() => { removed = run.immediate(); });
+  return { removed };
+};
+
 // -- Audit summary --
 
 // At most this many rows of the range are aggregated per synchronous window by `summarize`.

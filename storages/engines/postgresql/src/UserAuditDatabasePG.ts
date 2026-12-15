@@ -731,6 +731,28 @@ class UserAuditDatabasePG {
   }
 
   /**
+   * Removes the chained records whose chain row is at most `seq` and whose
+   * `time` is under `beforeTime`, lowest seq first, at most `limit`, with
+   * their chain rows, in one statement on the write pool. The chain is read
+   * in seq order by its primary key, each record's time by a scalar lookup on
+   * the unique key `(user_id, eventid)`: one index probe per chain row
+   * whatever the tables' statistics. A chain row whose record is gone (its
+   * time reads null), a record not older than `beforeTime`, a record outside
+   * the chain, the head and the checkpoints stay.
+   */
+  async pruneChainedThrough (seq: number, beforeTime: number, limit: number): Promise<{ removed: number }> {
+    const res = await this.db.query(
+      'WITH pick AS (SELECT c.eventid FROM audit_chain c WHERE c.user_id = $1 AND c.seq <= $2::bigint ' +
+      'AND (SELECT a.time FROM audit_events a WHERE a.user_id = $1 AND a.eventid = c.eventid) < $3::float8 ORDER BY c.seq ASC LIMIT $4), ' +
+      'gone AS (DELETE FROM audit_events a USING pick WHERE a.user_id = $1 AND a.eventid = pick.eventid RETURNING a.eventid), ' +
+      'unlinked AS (DELETE FROM audit_chain c USING gone WHERE c.user_id = $1 AND c.eventid = gone.eventid) ' +
+      'SELECT count(*)::int AS removed FROM gone',
+      [this.userId, seq, beforeTime, limit]
+    );
+    return { removed: Number(res.rows[0].removed) };
+  }
+
+  /**
    * Import raw rows into THIS account's trail, whatever `user_id` a row
    * carries: an exported row keeps the id of the account it was read from,
    * and a crafted backup could name another account or the platform trail.

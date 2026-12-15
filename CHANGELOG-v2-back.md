@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Audit retention: the cut is chosen by seq order
+
+- `pruneChainedThrough(seq, beforeTime, limit)`: an optional audit storage method (both engines) removing the chained
+  records whose chain row is at most `seq` AND whose time is under `beforeTime`, lowest seq first, at most `limit`
+  (SQLite: at most 500 a statement, as `pruneThrough`), with their chain rows, in one statement or transaction; the
+  access / action terms follow on SQLite as in `pruneThrough`. A record not older than `beforeTime`, a chain row
+  whose record is gone, a record outside the chain, the head and the checkpoints are never touched. PostgreSQL reads
+  each record's time by a scalar lookup on the unique key `(user_id, eventid)`, so that its plan does not depend on
+  the tables' statistics (`[ACH34]`, `[ACH35]`, both engines).
+
 ### Retention of the accounts' audit trails: the setting
 
 - `audit.accountTrails.retentionDays` (`config/default-config.yml`, the `bin/init.js` appendix): per core, in the
