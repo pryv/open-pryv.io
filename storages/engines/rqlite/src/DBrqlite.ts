@@ -45,6 +45,8 @@ const READ_RETRY_MS = 100;
 const MAX_LOCAL_READ_FRESHNESS_MS = 60_000;
 /** Pauses between two reads of this node's applied index during a sync check (the last one repeated). */
 const SYNC_POLL_MS = [25, 50, 100, 200];
+/** Rows per transactional request of `importAll`. */
+const IMPORT_BATCH_SIZE = 500;
 
 /**
  * A statement rqlite did not answer: no leader, leader unreachable, HTTP 503,
@@ -292,9 +294,23 @@ class DBrqlite {
    */
   async execute (sql: string, params?: unknown[]): Promise<RqliteResult> {
     const body = params ? [[sql, ...params]] : [[sql]];
+    return (await this.#postExecute(body, false))[0];
+  }
+
+  /**
+   * Execute several write statements in one request, as one transaction
+   * (`?transaction`: all applied or none). Each statement is `[sql, ...params]`.
+   * One Raft commit for the lot instead of one per statement.
+   */
+  async #executeInTransaction (statements: unknown[][]): Promise<void> {
+    if (statements.length === 0) return;
+    await this.#postExecute(statements, true);
+  }
+
+  async #postExecute (body: unknown[][], transaction: boolean): Promise<RqliteResult[]> {
     let res: Response;
     try {
-      res = await fetch(this.url + '/db/execute?timings', {
+      res = await fetch(this.url + '/db/execute?timings' + (transaction ? '&transaction' : ''), {
         method: 'POST',
         headers: this.#headers(),
         body: JSON.stringify(body)
@@ -311,16 +327,17 @@ class DBrqlite {
       throw res.status === 503 ? new RqliteNoAnswerError(message) : new Error(message);
     }
     const data = await res.json();
-    const result = data.results?.[0];
-    if (result?.error) {
-      throw new Error(`rqlite SQL error: ${result.error}`);
+    const results: RqliteResult[] = Array.isArray(data.results) ? data.results : [];
+    const failed = results.find((r) => r?.error);
+    if (failed != null) {
+      throw new Error(`rqlite SQL error: ${failed.error}`);
     }
-    if (data.error != null || result == null) {
+    if (data.error != null || results.length !== body.length) {
       this.#lostContact();
       throw new RqliteNoAnswerError(`rqlite execute got no result: ${data.error ?? 'no leader yet?'}`);
     }
     this.#answered();
-    return result;
+    return results;
   }
 
   /**
@@ -558,12 +575,14 @@ class DBrqlite {
   }
 
   async importAll (data: PlatformEntry[]) {
-    for (const entry of data) {
-      if (entry.isUnique) {
-        await this.setUserUniqueField(entry.username, entry.field, entry.value);
-      } else {
-        await this.setUserIndexedField(entry.username, entry.field, entry.value);
-      }
+    // The same rows setUserUniqueField / setUserIndexedField write, sent in
+    // transactional batches: one write per row made a large import cost one
+    // Raft commit per row.
+    const statements = data.map((entry) => entry.isUnique
+      ? ['INSERT OR REPLACE INTO keyValue (key, value) VALUES (?, ?)', getUserUniqueKey(entry.field, entry.value), entry.username]
+      : ['INSERT OR REPLACE INTO keyValue (key, value) VALUES (?, ?)', getUserIndexedKey(entry.username, entry.field), entry.value]);
+    for (let i = 0; i < statements.length; i += IMPORT_BATCH_SIZE) {
+      await this.#executeInTransaction(statements.slice(i, i + IMPORT_BATCH_SIZE));
     }
   }
 

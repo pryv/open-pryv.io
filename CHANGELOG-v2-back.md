@@ -46,6 +46,13 @@
   container's own filesystem or a tmpfs, `mountOf`).
 - `[PLCS13]` exempts the `early` keys (they reach the master through its boot cache).
 
+### rqlite platform store: `importAll` in transactional batches
+
+- `DBrqlite.importAll` sends its rows in transactional requests of 500 statements (`?transaction`), not one
+  request (one Raft commit) per row; `bin/migrate-platform.js` imports through it too. The multi-core test suites restore the platform registry with it in their
+  hooks; with a few hundred accounts left by earlier files, the row-by-row import exceeded the hooks' 60 s timeout
+  on a loaded machine. A write failure in a batch applies none of that batch. Test `[PDIM1]`.
+
 ### Audit chain: hash chain of the stored audit records (off by default for now)
 
 - New `storages/interfaces/auditStorage/auditChain.ts`, scheme `chain_v1`: each stored audit record of a trail (an

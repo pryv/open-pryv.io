@@ -597,6 +597,23 @@ export default function conformanceTests (getDB) {
         assert.strictEqual(indexedResult, 'ja');
       });
 
+      it('[PDIM1] importAll() of more rows than one write batch lands every row, unique and indexed', async () => {
+        const prefix = 'impb-' + cuid().slice(-8);
+        const entries = [];
+        for (let i = 0; i < 601; i++) {
+          entries.push({ isUnique: true, username: prefix + i, field: 'email', value: prefix + i + '@test.com' });
+          entries.push({ isUnique: false, username: prefix + i, field: 'lang', value: 'l' + (i % 7) });
+        }
+        await db.importAll(entries);
+        for (const i of [0, 249, 250, 499, 500, 600]) {
+          assert.strictEqual(await db.getUsersUniqueField('email', prefix + i + '@test.com'), prefix + i);
+          assert.strictEqual(await db.getUserIndexedField(prefix + i, 'lang'), 'l' + (i % 7));
+        }
+        const exported = (await db.exportAll()).filter((e) => e.username != null && e.username.startsWith(prefix));
+        assert.strictEqual(exported.length, entries.length);
+        await db.importAll([]);
+      });
+
       it('clearAll() must remove all data', async () => {
         await db.setUserIndexedField('clr-' + cuid(), 'lang', 'pt');
         await db.clearAll();
