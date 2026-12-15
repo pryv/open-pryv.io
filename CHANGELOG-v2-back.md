@@ -382,12 +382,14 @@
   for a field with two versions). Restores read either order, so earlier bundles are unchanged in meaning.
   Conformance test `[UAX3]`.
 
-### Test: `[AUAB3]` finds the aborted call's own audit record
+### Test: `[AUAB3]` and `[AUAB4]` find their own audit records
 
 - `audit/test/acceptance/audit-abort-release.test.js` `[AUAB3]` counted audit rows and read the newest one, but
   the records of the earlier tests' calls are written after their answers (`Result.onEnd`) and could land in
   between, so under load it read another call's record (failed once). The control call and the aborted call
   now each run on an access of their own and their records are found by that access's stream.
+  `[AUAB4]` (an audit write lands promptly while readers pin the read pool) detected its write by a row count
+  the same way; its audited call now also runs on an access of its own and its record is found by that access.
 
 ## 2.0.0-rc.107 - 2026-12-13
 
