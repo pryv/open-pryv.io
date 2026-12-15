@@ -59,4 +59,27 @@ describe('[SQDP] SQLite audit files: the due-trail walk opens no file of another
     // Its own owner's walk opens it.
     assert.ok((await storage.auditTrailsDueBefore(200, null, 1_000_000)).due.includes(userId));
   });
+
+  it('[SQDP2] a file that cannot be examined (a directory in its place) is returned in `failed` and the walk goes on; an absent file is in no list', async () => {
+    const broken = cuid();
+    try {
+      await (await storage.forUser(broken)).createEvent({
+        id: 'sqdp-2', streamIds: ['access-sqdp', 'action-events.get'], type: 'audit-log/pryv-api', time: 100, created: 100, createdBy: 'system', modified: 100, modifiedBy: 'system'
+      });
+      storage.closeUser(broken);
+      const brokenFile = storage.existingPathForUser(broken);
+      for (const f of [brokenFile, brokenFile + '-wal', brokenFile + '-shm']) fs.rmSync(f, { force: true });
+      fs.mkdirSync(brokenFile);
+      let page = await storage.auditTrailsDueBefore(200, null, 1_000_000);
+      assert.deepStrictEqual(page.failed.filter((id) => id === broken), [broken]);
+      assert.ok(!page.due.includes(broken) && !page.notOpened.some((n) => n.userId === broken));
+      assert.ok(page.due.includes(userId), 'the walk went on');
+      fs.rmdirSync(brokenFile);
+      page = await storage.auditTrailsDueBefore(200, null, 1_000_000);
+      assert.ok(!page.failed.includes(broken) && !page.due.includes(broken) && !page.notOpened.some((n) => n.userId === broken), 'absent: no trail here');
+      assert.ok(page.due.includes(userId));
+    } finally {
+      await userLocalDirectory.deleteUserDirectory(broken);
+    }
+  });
 });

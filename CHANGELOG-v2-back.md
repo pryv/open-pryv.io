@@ -71,7 +71,10 @@ none of it.
   are found. SQLite: per file a `stat`, then (a file of another OS user is never opened: a read-only open of a WAL
   file leaves `-wal` and `-shm` files owned by whoever opens it; such a trail is returned in `notOpened` with its
   uid) one read-only statement, a yield after each file, never through the handle cache (`[ATDB1]` to `[ATDB3]` on
-  both engines, `[SQDP1]`).
+  both engines, `[SQDP1]`). A fourth list, `failed`: the trails whose file could not be examined (a `stat` that fails
+  other than by its absence, an open or a read that fails), never skipped in silence; always empty on PostgreSQL
+  (`[SQDP2]`). Measured over 34 000 trail directories (one in ten due): a full walk 20 to 24 s, the directory listings
+  read again per page of 200 ids 1.3 to 1.6 % of it, the longest stretch without a turn of the event loop 12 to 26 ms.
 
 ### SQLite audit: the chain rows after a seq are read from that seq
 

@@ -91,7 +91,10 @@ export interface AuditStorage {
    * trails are files never opens one whose owner is not the OS user of this
    * process (a read-only open leaves files of its own next to it): such a
    * trail is returned in `notOpened`, with the owner's uid, and is not in
-   * `due`; it is in neither when its file is absent.
+   * `due`; it is in neither when its file is absent. A trail whose file
+   * could not be examined (`stat` failed other than by its absence, or the
+   * file could not be opened or read) is returned in `failed`, never
+   * skipped in silence.
    */
   auditTrailsDueBefore?(beforeTime: number, afterUserId: string | null, limit: number): Promise<DueTrails>;
   close(): void;
@@ -102,6 +105,8 @@ export type DueTrails = {
   due: string[];
   /** Trails not opened: their file belongs to another OS user (`uid`). Always empty where the trails are not files. */
   notOpened: Array<{ userId: string, uid: number }>;
+  /** Trails whose file could not be examined (not `stat`ed, opened or read). Always empty where the trails are not files. */
+  failed: string[];
   next: string | null;
 };
 

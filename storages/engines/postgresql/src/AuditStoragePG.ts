@@ -8,6 +8,7 @@
 import { createRequire } from 'node:module';
 import type { Logger } from '@pryv/boiler';
 import type { FillResult } from './auditStreamIndex.ts';
+import type { DueTrails } from '../../../interfaces/auditStorage/AuditStorage.ts';
 const require = createRequire(import.meta.url);
 
 const { LRUCache: LRU } = require('lru-cache');
@@ -155,7 +156,7 @@ class AuditStoragePG {
    * eventid), each tested by its first entry, that stops once `limit` trails
    * are found. Ids in the database's order of text.
    */
-  async auditTrailsDueBefore (beforeTime: number, afterUserId: string | null, limit: number): Promise<{ due: string[], notOpened: Array<{ userId: string, uid: number }>, next: string | null }> {
+  async auditTrailsDueBefore (beforeTime: number, afterUserId: string | null, limit: number): Promise<DueTrails> {
     this.checkInitialized();
     const res = await this.readDb.query(
       'WITH RECURSIVE trail_ids(user_id) AS (' +
@@ -165,7 +166,7 @@ class AuditStoragePG {
       ') SELECT user_id FROM trail_ids WHERE user_id IS NOT NULL AND EXISTS (SELECT 1 FROM audit_events d WHERE d.user_id = trail_ids.user_id AND d.time < $2) LIMIT $3',
       [afterUserId ?? '', beforeTime, limit]);
     const due = res.rows.map((r) => String(r.user_id));
-    return { due, notOpened: [], next: due.length >= limit && due.length > 0 ? due[due.length - 1] : null };
+    return { due, notOpened: [], failed: [], next: due.length >= limit && due.length > 0 ? due[due.length - 1] : null };
   }
 
   async deleteUser (userId: string): Promise<void> {

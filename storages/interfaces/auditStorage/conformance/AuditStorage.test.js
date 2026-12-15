@@ -689,6 +689,7 @@ export default function conformanceTests (getStorage, getUserId, cleanupFn, engi
           const all = await storage.auditTrailsDueBefore(200, null, 1_000_000);
           assert.deepStrictEqual(mine(all.due), [base + 'd1', base + 'd3'], 'in order');
           assert.deepStrictEqual(all.notOpened.filter((n) => n.userId.startsWith(base)), []);
+          assert.deepStrictEqual(mine(all.failed), [], 'every trail examined');
           assert.strictEqual(all.next, null, 'not a full page');
           assert.deepStrictEqual(mine((await storage.auditTrailsDueBefore(100, null, 1_000_000)).due), [], 'the bound is exclusive');
           assert.deepStrictEqual(mine((await storage.auditTrailsDueBefore(1e12, null, 1_000_000)).due), [base + 'd1', base + 'd2', base + 'd3']);

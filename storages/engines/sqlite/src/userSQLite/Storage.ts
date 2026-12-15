@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { fileIdentity } from '../fileIdentity.ts';
 import { closeQuietly } from '../closeQuietly.ts';
 import type { Logger } from '@pryv/boiler';
+import type { DueTrails } from '../../../../interfaces/auditStorage/AuditStorage.ts';
 const require = createRequire(import.meta.url);
 
 const path = require('path');
@@ -182,37 +183,44 @@ class SqliteStorage {
    * (a read-only open of a WAL file leaves `-wal` and `-shm` files owned by
    * whoever opens it, which the server may then be unable to write) and is
    * returned in `notOpened`; only then one read-only statement. A yield to
-   * the event loop after each file. A file that cannot be read is skipped
-   * (logged).
+   * the event loop after each file. A file that cannot be examined (a
+   * `stat` that fails other than by its absence, an open or a read that
+   * fails) is returned in `failed` (and logged), never skipped in silence.
    */
-  async auditTrailsDueBefore (beforeTime: number, afterUserId: string | null, limit: number): Promise<{ due: string[], notOpened: Array<{ userId: string, uid: number }>, next: string | null }> {
+  async auditTrailsDueBefore (beforeTime: number, afterUserId: string | null, limit: number): Promise<DueTrails> {
     this.checkInitialized();
     const ids: string[] = (await _internals.userLocalDirectory.listUserIds()).sort();
     const self = probeOwnerUid ?? (typeof process.getuid === 'function' ? process.getuid() : null);
     const due: string[] = [];
     const notOpened: Array<{ userId: string, uid: number }> = [];
+    const failed: string[] = [];
+    const fail = (userId: string, err: unknown): void => {
+      failed.push(userId);
+      this.logger.warn(`the audit file of ${userId} could not be examined to tell whether a retention is due (${(err as Error)?.message ?? String(err)})`);
+    };
     for (const userId of ids) {
       if (due.length >= limit) break;
       if (afterUserId != null && !(userId > afterUserId)) continue;
       const file = this.existingPathForUser(userId);
-      let owner: number;
+      let owner: number | null = null;
       try {
         owner = (await fs.stat(file)).uid;
-      } catch (_e) {
-        continue; // no audit database there
+      } catch (err) {
+        // Absent: no audit database there. Anything else: not examined.
+        if ((err as { code?: string })?.code !== 'ENOENT') fail(userId, err);
       }
-      if (self != null && owner !== self) {
+      if (owner != null && self != null && owner !== self) {
         notOpened.push({ userId, uid: owner });
-      } else {
+      } else if (owner != null) {
         try {
           if (holdsRecordBefore(file, beforeTime)) due.push(userId);
         } catch (err) {
-          this.logger.warn(`the audit file of ${userId} could not be read to tell whether a retention is due: skipped (${(err as Error)?.message ?? String(err)})`);
+          fail(userId, err);
         }
       }
       await new Promise((resolve) => setImmediate(resolve));
     }
-    return { due, notOpened, next: due.length >= limit && due.length > 0 ? due[due.length - 1] : null };
+    return { due, notOpened, failed, next: due.length >= limit && due.length > 0 ? due[due.length - 1] : null };
   }
 
   /**
