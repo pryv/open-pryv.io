@@ -42,10 +42,25 @@ async function publicUrlToService (config) {
     // (the embedded DNS resolves both to all available cores — see
     // DnsServer.RESERVED_SERVICE_NAMES). This keeps /service/info
     // symmetric across cores and matches the v1 Pryv.io URL shape.
-    // Falls back to the core's own URL when dns.domain isn't set.
+    // Without dns.domain: path-style on the core's own URL (see below).
     const coreUrl = config.get('core:url');
     const dnsDomain = config.get('dns:domain');
-    if (coreUrl && dnsDomain) {
+    if (coreUrl && !dnsDomain) {
+      // No dns.domain, so no per-user subdomain: every endpoint is on this
+      // core's URL with the username in the path, as in the dnsLess branch
+      // above. This is a DNSless multi-core member (`core.url` set, no
+      // `dnsLess` key: core-identity.js), or a single core whose
+      // `dnsLess.isActive` comes from the shipped default (this plugin runs
+      // before default-config.yml is loaded: the branch above does not see
+      // it). A value the operator's files set is kept; with `serviceInfoUrl`
+      // the service information fetched from it provides them, as before.
+      if (config.get('serviceInfoUrl')) return;
+      setDerived(config, existing, {
+        api: buildUrl(coreUrl, '/{username}/'),
+        register: buildUrl(coreUrl, path.join(REG_PATH, '/')),
+        access: buildUrl(coreUrl, path.join(REG_PATH, '/access/'))
+      }, { keepSet: true });
+    } else if (coreUrl && dnsDomain) {
       const regUrl = 'https://reg.' + dnsDomain + '/';
       const accessUrl = 'https://access.' + dnsDomain + '/access/';
       // register/access URLs don't carry the `/reg/` path prefix —
@@ -61,8 +76,12 @@ async function publicUrlToService (config) {
   }
 }
 
-function setDerived (config, existing, derived) {
-  for (const [name, value] of Object.entries(derived)) config.set('service:' + name, value);
+/** `keepSet`: a leaf `existing` already holds (the operator's files) is not overwritten. */
+function setDerived (config, existing, derived, { keepSet = false } = {}) {
+  for (const [name, value] of Object.entries(derived)) {
+    if (keepSet && typeof existing[name] === 'string' && existing[name] !== '') continue;
+    config.set('service:' + name, value);
+  }
   if (existing.assets != null) return;
   if (typeof config.replaceScopeConfig === 'function') {
     config.replaceScopeConfig(DEFAULTS_SCOPE, { service: { assets: { definitions: DEFAULT_ASSETS_DEFINITIONS } } });
