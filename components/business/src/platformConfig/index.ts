@@ -732,18 +732,29 @@ function mergeAsScopes (base: unknown, over: unknown): unknown {
 }
 
 /**
+ * A reader of this core's own values: `getLocal` when the reader has it (a
+ * boiler configuration: the files, without the rows of the store), else
+ * `get` (the readers a load builds read this core's own values already).
+ */
+function ownReader (config: { get: (key: string) => unknown; getLocal?: (key: string) => unknown }): (path: string) => unknown {
+  return typeof config.getLocal === 'function' ? config.getLocal.bind(config) : config.get.bind(config);
+}
+
+/**
  * A reader of `config` with `value` written at `key`: a read of the key, of a
  * path inside it, or of an object holding it sees the value (the rest of the
  * object as `config` has it). An object value of a key without `replaces`
- * merges with the value `config` gives for the key, as a row merges with the
- * files' value (`hostedSites`: the row's sites and the files' sites).
+ * merges with this core's own value of the key (`ownReader`: at a write, the
+ * files, not the row in force; at a load, what the rows applied before give),
+ * as a row merges with the files' value (`hostedSites`: the row's sites and
+ * the files' sites).
  */
-export function withCandidate (config: { get: (key: string) => unknown }, key: string, value: unknown): { get: (path: string) => unknown } {
+export function withCandidate (config: { get: (key: string) => unknown; getLocal?: (key: string) => unknown }, key: string, value: unknown): { get: (path: string) => unknown } {
   const target = key.split('.');
   const merges = isPlainObject(value) && (keyDef(key) ?? coreKeyDef(key))?.replaces !== true;
   let effective: { value: unknown } | null = null;
   const candidate = (): unknown => {
-    if (effective == null) effective = { value: merges ? mergeAsScopes(config.get(configPath(key)), value) : value };
+    if (effective == null) effective = { value: merges ? mergeAsScopes(ownReader(config)(configPath(key)), value) : value };
     return effective.value;
   };
   return {
@@ -768,12 +779,16 @@ export function withCandidate (config: { get: (key: string) => unknown }, key: s
   };
 }
 
-/** The problems the key's `crossCheck` finds with `value` applied that it does not find without it. */
-export async function crossCheckProblems (config: { get: (key: string) => unknown }, key: string, value: unknown, family: Family = 'platform'): Promise<string[]> {
+/**
+ * The problems the key's `crossCheck` finds with `value` applied that it does
+ * not find without it. The check is given the value and a reader of this
+ * core's own values (`ownReader`).
+ */
+export async function crossCheckProblems (config: { get: (key: string) => unknown; getLocal?: (key: string) => unknown }, key: string, value: unknown, family: Family = 'platform'): Promise<string[]> {
   const check = defOf(family, key)?.crossCheck;
   if (check == null) return [];
   const before = new Set(await check(config));
-  return (await check(withCandidate(config, key, value))).filter((p) => !before.has(p));
+  return (await check(withCandidate(config, key, value), { value, own: ownReader(config) })).filter((p) => !before.has(p));
 }
 
 /**

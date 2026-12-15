@@ -145,6 +145,9 @@ export const SHIPPED_POLICY_DEFAULTS: Readonly<Record<string, number>> = Object.
 export type AppliesAt = 'live' | 'restart' | 'host-restart';
 export const APPLIES_AT: readonly AppliesAt[] = Object.freeze(['live', 'restart', 'host-restart']);
 
+/** The value a `crossCheck` judges, with a reader of this core's own values (no row of the store). */
+export type CrossCheckCandidate = { value: unknown; own: (path: string) => unknown };
+
 export type KeyDef = {
   /** JSON schema of the value (draft-04). */
   schema: Record<string, unknown>;
@@ -195,9 +198,11 @@ export type KeyDef = {
    * at each load, on this core's own values: a row with a problem here is not
    * loaded on this core (`applyRows` in index.ts), so a row (written through a
    * core with other files, or straight into the store) never makes a core's
-   * configuration invalid.
+   * configuration invalid. `candidate` (given when a value is judged, never
+   * for the configuration as it is): the value, and a reader of this core's
+   * own values (its files, without the row in force).
    */
-  crossCheck?: (config: { get: (key: string) => unknown }) => Promise<string[]>;
+  crossCheck?: (config: { get: (key: string) => unknown }, candidate?: CrossCheckCandidate) => Promise<string[]>;
   /**
    * The value decides which origins may call `/system` with an administrator
    * session: a write, or the removal of the row, after which this core would
@@ -1397,7 +1402,8 @@ const ACCOUNT_LIMIT_ROWS: Record<string, KeyDef> = {
 /**
  * The hosted sites and the adapter routes (platformConfig/siteRows.ts): one
  * object row each, merged with the files' value by name (a core keeps the
- * static sites and the routes of its files). The API workers mount both
+ * sites and the routes of its files; a sites row only adds sites, a core
+ * whose files define one of its names does not apply it). The API workers mount both
  * when they start (a restart of the workers); the master checks them at its
  * start, and republishes the site names on this core's core-info row after
  * each load (the embedded DNS answers a site name with the cores that list
@@ -1406,7 +1412,7 @@ const ACCOUNT_LIMIT_ROWS: Record<string, KeyDef> = {
  * API's own origin), a route sends a path of every host to a sidecar. A site
  * name held by an account or a name of the platform is refused at write (409
  * `hosted-site-name-in-use`); a row site that fails a core's boot checks is
- * not served on that core, it never stops a boot.
+ * not served on that core nor advertised by it, it never stops a boot.
  */
 const SITE_KEYS: Record<string, KeyDef> = {
   hostedSites: {
@@ -1632,7 +1638,7 @@ const YAML_LOOP = 'YAML-only by decision: the scheduling of the CMC retry loop a
 const YAML_TOPOLOGY = 'YAML-only by decision: topology, read at boot before the platform store';
 const YAML_PII = 'YAML-only by decision: read before the storages, a change needs a data migration';
 const YAML_OWN_ROWS = 'YAML-only by decision: has its own platform-store rows (bin/observability.js)';
-const SITES_OBJECT = 'held by the object key in the schema (hostedSites): a proxied site is written whole, merged by name with the files\' sites; a static site (a folder of one core) stays in its files';
+const SITES_OBJECT = 'held by the object key in the schema (hostedSites): a proxied site is written whole, added to the files\' sites (a site of the files is changed in the files); a static site (a folder of one core) stays in its files';
 const ROUTES_OBJECT = 'held by the object key in the schema (adapterRoutes): a route\'s names and paths, merged by name with the files\' routes; its upstream and limits stay in each core\'s files';
 const YAML_KEY_SCOPE = 'YAML-only by decision: governs the admin key itself, set on each core';
 const YAML_CODE = 'YAML-only by decision: loads code at boot';

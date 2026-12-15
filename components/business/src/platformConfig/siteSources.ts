@@ -4,83 +4,110 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
-import { getLogger, isStoreScope } from '@pryv/boiler';
-import { hostedSiteNames } from '../hostedSites.ts';
+import { isDeepStrictEqual } from 'node:util';
+import { getLogger } from '@pryv/boiler';
+import { describeHostedSites, hostedSitesInputFromConfig, hostedSiteNames, withholdSiteNames } from '../hostedSites.ts';
+import type { HostedSite } from '../hostedSites.ts';
 import { onScopeLoaded } from './index.ts';
 
 /**
- * Where this core's hosted sites and adapter routes come from, for the
- * readers that treat a row of the platform store apart from the files: the
- * boot checks (a site or route of the files that cannot be served stops the
- * boot, one that only a row gives is left out, logged), and the hosted
- * sites' ingress (an upstream a row gives is fetched through the guarded
- * lookup). See siteRows.ts.
+ * Where this core's hosted sites come from, for the readers that treat a
+ * site of a row of the platform store apart from the files' sites: the boot
+ * checks (a site of the files that cannot be served stops the boot, one that
+ * only a row gives is left out, logged), and the hosted sites' ingress (an
+ * upstream a row gives is fetched through the guarded lookup). A row only
+ * adds sites (siteRows.ts): every site this core serves is either the files'
+ * or a row's. See siteRows.ts.
  */
 
-type SourceReader = {
-  getLocal?: (key: string) => unknown;
-  getScopeAndValue?: (key: string) => { scope: string; value: unknown } | null;
-};
+type SitesConfig = { get: (key: string) => unknown; getLocal?: (key: string) => unknown };
 
 /**
- * The names among `names` (of `root`: `hostedSites` or `adapterRoutes`)
- * that this core's own values do not hold: a row of the platform store (or
- * the boot cache) alone gives them. Empty for a reader without `getLocal`.
+ * This core's hosted sites (throws one Error listing every problem, as
+ * `parseHostedSites`) and, among them, those its own values do not give as
+ * they are (`rowOnly`): the sites a row of the platform store (or the boot
+ * cache) gives. Decided by value, from one read of the configuration (no
+ * await between the reads): a site is the files' only when this core's own
+ * values give the very same site; anything else, a reader without
+ * `getLocal` included, counts as a row's (fail-closed: its upstream is
+ * fetched through the guarded lookup).
  */
-export function storeOnlyNames (config: SourceReader, root: 'hostedSites' | 'adapterRoutes', names: Iterable<string>): Set<string> {
-  const getLocal = config.getLocal;
-  if (typeof getLocal !== 'function') return new Set();
-  return new Set([...names].filter((name) => getLocal.call(config, root + ':' + name) === undefined));
-}
-
-/**
- * The hosted sites among `names` whose upstream (`proxy`) a row of the
- * platform store (or the boot cache) gives: the ingress fetches them through
- * the guarded lookup.
- */
-export function storeProxyNames (config: SourceReader, names: Iterable<string>): Set<string> {
-  const scopeOf = config.getScopeAndValue;
-  if (typeof scopeOf !== 'function') return new Set();
-  return new Set([...names].filter((name) => {
-    const found = scopeOf.call(config, 'hostedSites:' + name + ':proxy');
-    return found != null && isStoreScope(found.scope);
-  }));
+export function hostedSitesBySource (config: SitesConfig): { sites: Map<string, HostedSite>; rowOnly: Set<string> } {
+  const input = hostedSitesInputFromConfig(config);
+  const { sites, problems } = describeHostedSites(input);
+  if (problems.length > 0) throw new Error('Invalid hostedSites configuration: ' + problems.join('; '));
+  const own = typeof config.getLocal === 'function'
+    ? describeHostedSites({ ...input, hostedSites: config.getLocal('hostedSites') }).sites
+    : new Map<string, HostedSite>();
+  const rowOnly = new Set([...sites].filter(([name, site]) => !isDeepStrictEqual(site, own.get(name))).map(([name]) => name));
+  return { sites, rowOnly };
 }
 
 type Republisher = {
   coreId: string;
   getCoreInfo: (coreId: string) => Promise<{ sites?: unknown } | null>;
   registerSelf: () => Promise<void>;
+  /** Reads the names of every core again (this process's own included). */
+  refreshPlatformNames?: () => Promise<void>;
+};
+
+type FollowOptions = {
+  /**
+   * The site names this core does not serve, judged again after each load
+   * (the boot checks of the sites a row gives): this process withholds them
+   * (`withholdSiteNames`) before it compares the names. Not given: the
+   * names withheld so far stay.
+   */
+  withheld?: () => Promise<Iterable<string>>;
 };
 
 /**
  * Follows the hosted site names when a row of the platform store changes
- * them: after each load of the configuration scope in this process, reads
- * this core's core-info row as stored and writes it again
- * (`registerSelf`) when its `sites` differ from the names this process now
- * reads, so the embedded DNS of every core answers a new site name with this
- * core and every core reserves it as a username. The API workers serve a
- * new site after their restart (the key's `appliesAt`). Called by the
- * process that registers the core for good (the master); one check at a
- * time. Answers the removal of the listener.
+ * them: after each load of the configuration scope in this process, judges
+ * the withheld names again (`opts.withheld`), reads this core's core-info row
+ * as stored and writes it again (`registerSelf`) when its `sites` differ
+ * from the names this process now reads (`hostedSiteNames`: the withheld
+ * ones left out), so the embedded DNS of every core answers a new site name
+ * with this core and every core reserves it as a username, and a name this
+ * core does not serve is not advertised. The API workers serve a new site
+ * after their restart (the key's `appliesAt`). Called by the process that
+ * registers the core for good (the master); one check at a time, and a load
+ * that lands during a check runs one more once it ends. Answers the removal
+ * of the listener.
  */
-export function followHostedSiteNames (platform: Republisher, config: { get: (key: string) => unknown }): () => void {
+export function followHostedSiteNames (platform: Republisher, config: { get: (key: string) => unknown }, opts: FollowOptions = {}): () => void {
   const logger = getLogger('hosted-sites');
   let running: Promise<void> | null = null;
-  return onScopeLoaded(() => {
-    if (running != null) return;
+  let again = false;
+
+  async function check (): Promise<void> {
+    if (opts.withheld != null) withholdSiteNames(await opts.withheld());
     const names = hostedSiteNames(config).sort();
+    const info = await platform.getCoreInfo(platform.coreId);
+    // No row: the core was removed from the platform meanwhile, not this listener's to undo.
+    if (info == null) return;
+    const stored = Array.isArray(info.sites) ? info.sites.map(String).sort() : [];
+    if (JSON.stringify(stored) === JSON.stringify(names)) return;
+    await platform.registerSelf();
+    if (typeof platform.refreshPlatformNames === 'function') await platform.refreshPlatformNames();
+    logger.info(`[hosted-sites] the site names of this core are now ${JSON.stringify(names)} (its core-info row held ${JSON.stringify(stored)}): the row is written again`);
+  }
+
+  return onScopeLoaded(() => {
+    if (running != null) {
+      again = true;
+      return running;
+    }
     running = (async () => {
-      const info = await platform.getCoreInfo(platform.coreId);
-      // No row: the core was removed from the platform meanwhile, not this listener's to undo.
-      if (info == null) return;
-      const stored = Array.isArray(info.sites) ? info.sites.map(String).sort() : [];
-      if (JSON.stringify(stored) === JSON.stringify(names)) return;
-      await platform.registerSelf();
-      logger.info(`[hosted-sites] the site names of this core are now ${JSON.stringify(names)} (its core-info row held ${JSON.stringify(stored)}): the row is written again`);
-    })()
-      .catch((err: Error) => logger.warn('[hosted-sites] the core-info row was not checked or written again (the next load retries): ' + err.message))
-      .finally(() => { running = null; });
+      do {
+        again = false;
+        try {
+          await check();
+        } catch (err) {
+          logger.warn('[hosted-sites] the core-info row was not checked or written again (the next load retries): ' + (err as Error).message);
+        }
+      } while (again);
+    })().finally(() => { running = null; });
     return running;
   });
 }

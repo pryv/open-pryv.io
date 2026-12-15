@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
 import path from 'node:path';
 import { pipeline } from 'node:stream';
 import send from 'send';
@@ -16,7 +17,17 @@ import type { Logger } from '@pryv/boiler';
 import type { HostedSite, ProxySite, StaticSite } from 'business/src/hostedSites.ts';
 import { redactUrl } from 'utils/src/redactUrl.ts';
 import { guardedLookup } from 'business/src/types.ts';
+import { hostedSitesBySource } from 'business/src/platformConfig/siteSources.ts';
 import { failIngress, hasEncodedSeparatorOrDotSegment } from './ingressGuard.ts';
+
+/**
+ * The guarded lookup as the agent calls it: Node gives a family as a number
+ * or as `IPv4` / `IPv6`.
+ */
+const guardedAgentLookup: net.LookupFunction = (hostname, options, callback) => {
+  const family = options.family === 'IPv4' ? 4 : options.family === 'IPv6' ? 6 : options.family;
+  guardedLookup(hostname, { family, hints: options.hints, all: options.all }, callback);
+};
 
 /**
  * In-process dispatcher for hosted sites: a reserved platform name that
@@ -136,20 +147,30 @@ function buildHostedSitesIngress (opts: {
   logger: Logger;
   upstreamIdleTimeoutMs?: number;
   /**
-   * Proxy sites whose upstream a row of the platform store gives: fetched
-   * over https only, through the guarded lookup of the event types source
-   * (an address that resolves to a private, loopback or link-local address
-   * is refused when the socket connects, answered 502), on sockets of their
-   * own (never one opened for an unguarded upstream).
+   * Proxy sites whose upstream a row of the platform store gives
+   * (`hostedSitesToServe`): fetched over https only, never from an IP
+   * address, through the guarded lookup of the event types source (an
+   * address that resolves to a private, loopback or link-local address is
+   * refused when the socket connects, answered 502), on sockets of their own
+   * (never one opened for an unguarded upstream). Required of a typed caller
+   * (the server states which sites are guarded, an empty set when none).
    */
-  guardedSites?: ReadonlySet<string>;
+  guardedSites: ReadonlySet<string>;
 }) {
   const { sites, logger } = opts;
+  const guardedSites: ReadonlySet<string> = opts.guardedSites ?? new Set<string>();
   const domain = (opts.domain || '').toLowerCase() || null;
   const dnsLess = opts.dnsLess === true;
   const upstreamIdleTimeoutMs = opts.upstreamIdleTimeoutMs ?? DEFAULT_UPSTREAM_IDLE_TIMEOUT_MS;
-  const guardedSites = opts.guardedSites ?? new Set<string>();
-  const guardedAgent = guardedSites.size === 0 ? null : new https.Agent({ keepAlive: true, lookup: guardedLookup as unknown as https.AgentOptions['lookup'] });
+  const guardedAgent = guardedSites.size === 0 ? null : new https.Agent({ keepAlive: true, lookup: guardedAgentLookup });
+  // A guarded upstream the guarded lookup would not see: http, or an IP
+  // address (Node connects to an address without a lookup). Answered 502.
+  const guardedRefused = new Set<string>();
+  for (const site of sites.values()) {
+    if (site.kind !== 'proxy' || !guardedSites.has(site.name)) continue;
+    const upstream = new URL(site.upstream);
+    if (upstream.protocol !== 'https:' || net.isIP(upstream.hostname.replace(/^\[|\]$/g, '')) !== 0) guardedRefused.add(site.name);
+  }
 
   if (sites.size > 0 && !dnsLess && domain == null) {
     throw new Error('hostedSites needs dns.domain (Host match) or dnsLess (path prefix)');
@@ -341,8 +362,8 @@ function buildHostedSitesIngress (opts: {
       if (value != null) headers[name] = value;
     }
     const guarded = guardedSites.has(site.name);
-    if (guarded && (target.protocol !== 'https:' || guardedAgent == null)) {
-      logger.warn(`[hosted-sites] ${site.name}: an upstream of the platform store is fetched over https only, answered 502 ${redactUrl(req.url)}`);
+    if (guarded && (guardedRefused.has(site.name) || guardedAgent == null)) {
+      logger.warn(`[hosted-sites] ${site.name}: an upstream of the platform store is fetched over https from a host name only, answered 502 ${redactUrl(req.url)}`);
       plain(res, 502, 'Bad Gateway', {}, req.method === 'HEAD');
       return;
     }
@@ -513,4 +534,27 @@ async function checkHostedSitesWithRows (
   return { problems, dropped };
 }
 
-export { buildHostedSitesIngress, checkStaticSiteFolders, checkHostedSitesAtBoot, checkHostedSitesWithRows };
+/**
+ * The hosted sites this core serves, from one read of the configuration
+ * (`hostedSitesBySource`: which site a row of the platform store gives is
+ * decided by value, in the same read as the sites): the boot checks run on
+ * each (`checkHostedSitesWithRows`). `problems`: those of the files' sites
+ * (the caller stops the boot); `dropped`: the sites only a row gives that
+ * fail them, left out of `sites` (the caller withholds their names);
+ * `guardedSites`: the row sites served, fetched through the guarded lookup.
+ * Used by the master and the API workers, and by the master after each load.
+ */
+async function hostedSitesToServe (
+  config: { get: (key: string) => unknown; getLocal?: (key: string) => unknown },
+  usersRepository: { usernameExistsOnPlatform: (username: string) => Promise<boolean> },
+  platform: { getAllCoreInfos: () => Promise<Array<{ id?: string }>> }
+): Promise<{ sites: Map<string, HostedSite>; guardedSites: Set<string>; problems: string[]; dropped: Map<string, string[]> }> {
+  const { sites, rowOnly } = hostedSitesBySource(config);
+  if (sites.size === 0) return { sites, guardedSites: new Set(), problems: [], dropped: new Map() };
+  const { problems, dropped } = await checkHostedSitesWithRows(sites, rowOnly, usersRepository, platform);
+  for (const name of dropped.keys()) sites.delete(name);
+  const guardedSites = new Set([...rowOnly].filter((name) => sites.has(name)));
+  return { sites, guardedSites, problems, dropped };
+}
+
+export { buildHostedSitesIngress, checkStaticSiteFolders, checkHostedSitesAtBoot, checkHostedSitesWithRows, hostedSitesToServe };

@@ -19,13 +19,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { Config, PLATFORM_STORE_SCOPE } = require('@pryv/boiler/src/config.ts');
+const { Config, PLATFORM_STORE_SCOPE, STORE_CACHE_SCOPE } = require('@pryv/boiler/src/config.ts');
 const pc = require('business/src/platformConfig/index.ts');
 const { SCHEMA, NOT_IN_STORE } = require('business/src/platformConfig/schema.ts');
 const siteRows = require('business/src/platformConfig/siteRows.ts');
 const siteSources = require('business/src/platformConfig/siteSources.ts');
+const bootCache = require('business/src/platformConfig/bootCache.ts');
 const { describeAdapterRoutes, adapterRoutesInputFromConfig, parseAdapterRoutes } = require('business/src/adapterRoutes.ts');
-const { parseHostedSites, hostedSiteNames } = require('business/src/hostedSites.ts');
+const { parseHostedSites, hostedSiteNames, withholdSiteNames, isSiteNameWithheld } = require('business/src/hostedSites.ts');
 
 const noop = () => {};
 const logging = { getLogger: () => ({ debug: noop, warn: noop, info: noop, error: noop }), initLoggerWithConfig: noop };
@@ -132,18 +133,22 @@ describe('[PSR] hosted sites and adapter routes as platform rows', function () {
     assert.match(siteRows.publicHostProblem('db.home.arpa'), /home\.arpa/);
   });
 
-  it('[PSR3] the cross-check runs the boot checks on the row merged with this core\'s files: a static site of the same name, a name of this core, a loop', async () => {
+  it('[PSR3] the cross-check runs the boot checks on the row merged with this core\'s files: a row only adds sites, a name of this core, a loop', async () => {
     const dns = { dns: { domain: 'psr.example' }, core: { id: 'psr1' }, hostedSites: { account: { static: '/srv/account' }, docs: { proxy: 'https://docs.example.org/', headers: { 'x-extra': '1' } } } };
     const r = reader(dns);
-    // Merged by name: a new name, and a proxy site of the files changed by the row.
-    assert.deepEqual(await pc.crossCheckProblems(r, 'hostedSites', { portal: PROXY, docs: { proxy: 'https://docs.example.net/' } }), []);
-    const merged = pc.withCandidate(r, 'hostedSites', { docs: { proxy: 'https://docs.example.net/' } }).get('hostedSites');
-    assert.deepEqual(merged.docs, { proxy: 'https://docs.example.net/', headers: { 'x-extra': '1' } }, 'the files\' headers stay, the row\'s proxy wins');
-    assert.deepEqual(merged.account, { static: '/srv/account' }, 'a static site of the files stays');
-    // A row site named like a static site of the files: the merged entry is invalid on this core.
+    // A new name: added next to the files' sites.
+    assert.deepEqual(await pc.crossCheckProblems(r, 'hostedSites', { portal: PROXY }), []);
+    const merged = pc.withCandidate(r, 'hostedSites', { portal: PROXY }).get('hostedSites');
+    assert.deepEqual(Object.keys(merged).sort(), ['account', 'docs', 'portal']);
+    // A row never changes a site of the files, proxy or static: refused, change it in the files.
+    const proxy = await pc.crossCheckProblems(r, 'hostedSites', { portal: PROXY, docs: { proxy: 'https://docs.example.net/' } });
+    assert.equal(proxy.length, 1, proxy.join('\n'));
+    assert.match(proxy[0], /hostedSites\.docs: a site of this core's files \(static or proxy\): a row only adds sites, change this one in the files/);
     const collision = await pc.crossCheckProblems(r, 'hostedSites', { account: PROXY });
-    assert.equal(collision.length, 1);
-    assert.match(collision[0], /hostedSites\.account: set exactly one of "static"/);
+    assert.ok(collision.some((p) => /hostedSites\.account: a site of this core's files/.test(p)), collision.join('\n'));
+    // The row in force is not "the files": a boiler-like reader, whose own values are read with getLocal.
+    const withRow = reader({ ...dns, hostedSites: { ...dns.hostedSites, portal: PROXY } }, dns);
+    assert.deepEqual(await pc.crossCheckProblems(withRow, 'hostedSites', { portal: { proxy: 'https://pages.example.net/' } }), [], 'a site of the row in force may change');
     assert.match((await pc.crossCheckProblems(r, 'hostedSites', { psr1: PROXY })).join(), /this core's id/);
     assert.match((await pc.crossCheckProblems(r, 'hostedSites', { loop: { proxy: 'https://reg.psr.example/' } })).join(), /points at this platform/);
     // dnsLess: a site lives under /<name>/, never an API route.
@@ -168,6 +173,15 @@ describe('[PSR] hosted sites and adapter routes as platform rows', function () {
     const tree = { hostedSites: { a: { static: '/a' } } };
     pc.withCandidate(reader(tree), 'hostedSites', { a: { headers: { 'cache-control': 'x' } } }).get('hostedSites');
     assert.deepEqual(tree, { hostedSites: { a: { static: '/a' } } });
+    // At a write the value merges with this core's own values (getLocal), not with the row in force:
+    // a site the new value drops is gone, as the load will see it.
+    const writing = reader({ hostedSites: { a: { static: '/a' }, old: PROXY } }, { hostedSites: { a: { static: '/a' } } });
+    assert.deepEqual(Object.keys(pc.withCandidate(writing, 'hostedSites', { b: PROXY }).get('hostedSites')).sort(), ['a', 'b']);
+    // `constructor` (the one Object.prototype member a site name may be) is a site like any other.
+    assert.ok(ok('hostedSites', { constructor: PROXY }), why('hostedSites', { constructor: PROXY }));
+    const ctor = pc.withCandidate(r, 'hostedSites', { constructor: PROXY });
+    assert.deepEqual(ctor.get('hostedSites:constructor'), PROXY);
+    assert.deepEqual(Object.keys(ctor.get('hostedSites')).sort(), ['a', 'constructor']);
   });
 
   it('[PSR5] an adapter routes row: names and paths only, the paths of the route itself', () => {
@@ -216,16 +230,22 @@ describe('[PSR] hosted sites and adapter routes as platform rows', function () {
     assert.equal(describeAdapterRoutes(adapterRoutesInputFromConfig(reader(broken))).problems.length, 1, 'a reader without getLocal leaves nothing out');
   });
 
-  it('[PSR7] where a site or route comes from: the files, or a row only; an upstream a row gives is guarded', () => {
-    const scopes = { 'hostedSites:docs:proxy': 'platform-store', 'hostedSites:portal:proxy': 'store-cache', 'hostedSites:files:proxy': 'base' };
-    const config = {
-      getLocal: (p) => (p === 'hostedSites:files' || p === 'hostedSites:docs' || p === 'adapterRoutes:calendar') ? {} : undefined,
-      getScopeAndValue: (p) => scopes[p] == null ? null : { scope: scopes[p], value: 'x' }
+  it('[PSR7] where a site comes from, decided by value: the files\' only when this core\'s own values give the very same site, fail-closed otherwise', () => {
+    const topology = { dns: { domain: 'psr.example' } };
+    const files = { ...topology, hostedSites: { files: { proxy: 'https://files.example.org/' }, account: { static: '/srv/account' } } };
+    const merged = { ...topology, hostedSites: { ...files.hostedSites, portal: PROXY } };
+    const bySource = (r) => {
+      const { sites, rowOnly } = siteSources.hostedSitesBySource(r);
+      return { sites: [...sites.keys()].sort(), rowOnly: [...rowOnly].sort() };
     };
-    assert.deepEqual([...siteSources.storeOnlyNames(config, 'hostedSites', ['files', 'docs', 'portal'])], ['portal']);
-    assert.deepEqual([...siteSources.storeOnlyNames(config, 'adapterRoutes', ['calendar', 'notes'])], ['notes']);
-    assert.deepEqual([...siteSources.storeProxyNames(config, ['files', 'docs', 'portal', 'account'])].sort(), ['docs', 'portal']);
-    assert.equal(siteSources.storeOnlyNames({}, 'hostedSites', ['a']).size, 0, 'a reader without getLocal');
+    assert.deepEqual(bySource(reader(merged, files)), { sites: ['account', 'files', 'portal'], rowOnly: ['portal'] });
+    // The same name with another upstream than the files' (whatever made it so): a row's, guarded.
+    const changed = { ...topology, hostedSites: { ...files.hostedSites, files: { proxy: 'https://elsewhere.example.org/' } } };
+    assert.deepEqual(bySource(reader(changed, files)).rowOnly, ['files']);
+    // A reader without getLocal: every site counts as a row's.
+    assert.deepEqual(bySource(reader(merged)).rowOnly, ['account', 'files', 'portal']);
+    // A configuration with a problem throws, as parseHostedSites.
+    assert.throws(() => siteSources.hostedSitesBySource(reader({ hostedSites: { a: PROXY } })), /Invalid hostedSites configuration: .*needs a hostname/);
   });
 
   describe('loaded into a configuration', function () {
@@ -258,17 +278,23 @@ describe('[PSR] hosted sites and adapter routes as platform rows', function () {
       assert.deepEqual([...parseHostedSites(config).keys()].sort(), ['account', 'portal']);
       assert.deepEqual(hostedSiteNames(config).sort(), ['account', 'portal'], 'reserved and advertised');
       assert.deepEqual(config.getLocal('hostedSites'), files.hostedSites, 'the files\' value is still there');
-      assert.deepEqual([...siteSources.storeOnlyNames(config, 'hostedSites', ['account', 'portal'])], ['portal']);
-      assert.deepEqual([...siteSources.storeProxyNames(config, ['account', 'portal'])], ['portal']);
+      // What the master and the API workers serve: the row's site guarded, from the same read as the sites.
+      const bySource = siteSources.hostedSitesBySource(config);
+      assert.deepEqual([...bySource.sites.keys()].sort(), ['account', 'portal']);
+      assert.deepEqual([...bySource.rowOnly], ['portal']);
       assert.deepEqual([...parseAdapterRoutes(config).keys()], ['calendar']);
       assert.deepEqual(parseAdapterRoutes(config).get('calendar').paths, ['/adapter/calendar/', '/adapter/calendar/x/']);
 
-      // A core whose files hold a static site under the row's name: not applied there, its own site stays.
-      const other = boilerConfig({ ...files, hostedSites: { portal: { static: '/srv/portal' } } });
-      await pc.loadScope(other, kv, 'psr1');
-      assert.deepEqual(other.get('hostedSites'), { portal: { static: '/srv/portal' } });
-      const notApplied = await pc.notAppliedRows(other, kv);
-      assert.match(notApplied.get('hostedSites')?.detail ?? '', /set exactly one of "static"/);
+      // A core whose files hold a site under the row's name, static or proxy: not applied there, its own site stays.
+      for (const own of [{ static: '/srv/portal' }, { proxy: 'https://portal.example.org/' }]) {
+        const other = boilerConfig({ ...files, hostedSites: { portal: own } });
+        await pc.loadScope(other, kv, 'psr1');
+        assert.deepEqual(other.get('hostedSites'), { portal: own });
+        const notApplied = await pc.notAppliedRows(other, kv);
+        assert.match(notApplied.get('hostedSites')?.detail ?? '', /hostedSites\.portal: a site of this core's files/);
+        assert.deepEqual([...siteSources.hostedSitesBySource(other).rowOnly], [], 'nothing of a row: nothing guarded');
+        other.replaceScopeConfig(PLATFORM_STORE_SCOPE, {});
+      }
       // A core without any upstream for the routes: the routes row is not applied.
       const bare = boilerConfig({ core: { id: 'psr2' }, dns: { domain: 'psr.example' } });
       await pc.loadScope(bare, kv, 'psr2');
@@ -321,6 +347,93 @@ describe('[PSR] hosted sites and adapter routes as platform rows', function () {
       } finally {
         stop();
         config.replaceScopeConfig(PLATFORM_STORE_SCOPE, {});
+      }
+    });
+
+    it('[PSR10] a load that lands while the master writes the core-info row runs the check once more; a name its checks withhold is not advertised', async () => {
+      const kv = memoryKv();
+      const config = boilerConfig({ core: { id: 'psr1' }, dns: { domain: 'psr.example' } });
+      const infos = { psr1: { id: 'psr1' } };
+      let writes = 0;
+      let gate = null;
+      const platform = {
+        coreId: 'psr1',
+        getCoreInfo: async (id) => infos[id] ?? null,
+        registerSelf: async () => {
+          writes++;
+          // Reads the names, then the write takes a while: a load lands in between.
+          const names = hostedSiteNames(config).sort();
+          if (gate != null) await gate;
+          infos.psr1 = { id: 'psr1', ...(names.length > 0 ? { sites: names } : {}) };
+        }
+      };
+      let withheld = [];
+      const stop = siteSources.followHostedSiteNames(platform, config, { withheld: async () => withheld });
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+      try {
+        let release;
+        gate = new Promise((resolve) => { release = resolve; });
+        kv.rows.set(pc.ROW_PREFIX + 'hostedSites', row({ portal: PROXY }));
+        kv.rows.set(pc.REV_KEY, '1');
+        await pc.loadScope(config, kv, 'psr1');
+        await settle();
+        assert.equal(writes, 1, 'the first write waits');
+        kv.rows.set(pc.ROW_PREFIX + 'hostedSites', row({ portal: PROXY, docs: PROXY }));
+        kv.rows.set(pc.REV_KEY, '2');
+        await pc.loadScope(config, kv, 'psr1');
+        gate = null;
+        release();
+        await settle();
+        assert.equal(writes, 2, 'checked once more after the first write');
+        assert.deepEqual(infos.psr1.sites, ['docs', 'portal']);
+        // A row site its checks do not serve here (an account holds the name): withheld, not advertised.
+        withheld = ['docs'];
+        await pc.loadScope(config, kv, 'psr1');
+        await settle();
+        assert.deepEqual(infos.psr1.sites, ['portal']);
+        assert.deepEqual(hostedSiteNames(config), ['portal']);
+        assert.equal(isSiteNameWithheld('docs'), true);
+      } finally {
+        stop();
+        withholdSiteNames([]);
+        config.replaceScopeConfig(PLATFORM_STORE_SCOPE, {});
+      }
+    });
+
+    it('[PSR11] a row of the boot cache that the boot checks refuse is dropped before the core starts: a static or a proxy site of the files under its name', async () => {
+      const cacheFile = path.join(dir, 'cache', 'platform-config-cache.json');
+      fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+      const local = (hostedSites) => ({
+        auth: { adminAccessKey: 'psr-admin-key-of-at-least-thirty-two-characters' },
+        core: { id: 'psr1' },
+        dns: { domain: 'psr.example' },
+        platform: { configStore: { cacheFile } },
+        ...(hostedSites != null ? { hostedSites } : {})
+      });
+      // A load of the row on a core without the site, the master's write of the cache.
+      const writer = boilerConfig(local());
+      const kv = memoryKv();
+      kv.rows.set(pc.ROW_PREFIX + 'hostedSites', row({ portal: PROXY }));
+      kv.rows.set(pc.REV_KEY, '4');
+      await pc.loadScope(writer, kv, 'psr1');
+      assert.equal(bootCache.writeBootCache(writer), 'written');
+      writer.replaceScopeConfig(PLATFORM_STORE_SCOPE, {});
+      const { validateWithStore } = require('../../../../config/plugins/config-validation.js');
+      try {
+        // The files of the core gain a site of that name meanwhile, then the core starts on the cache.
+        for (const own of [{ static: '/srv/portal' }, { proxy: 'https://portal.example.org/' }]) {
+          bootCache.resetBootCacheStateForTests();
+          const config = boilerConfig(local({ portal: own }));
+          bootCache.loadBootCache(config);
+          assert.equal(config.getScopeAndValue('hostedSites:portal').scope, STORE_CACHE_SCOPE, 'the cached row is read');
+          const problems = (await validateWithStore(config)).filter((p) => String(p.path?.[0]) === 'hostedSites');
+          assert.deepEqual(problems, [], JSON.stringify(problems));
+          assert.ok(bootCache.bootCacheState().dropped.includes('platform:hostedSites'), JSON.stringify(bootCache.bootCacheState()));
+          assert.deepEqual(config.get('hostedSites'), { portal: own }, 'the files\' site, as the master then parses it');
+          assert.deepEqual([...parseHostedSites(config).keys()], ['portal']);
+        }
+      } finally {
+        bootCache.resetBootCacheStateForTests();
       }
     });
   });

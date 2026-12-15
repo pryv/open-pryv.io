@@ -25,8 +25,8 @@ const sessions = require('business/src/admin/sessions.ts');
 const platformConfig = require('business/src/platformConfig/index.ts');
 const { followHostedSiteNames } = require('business/src/platformConfig/siteSources.ts');
 const { heldSiteNames } = require('../src/methods/helpers/hostedSiteNames.ts');
-const { buildHostedSitesIngress, checkHostedSitesWithRows } = require('../src/hostedSitesIngress.ts');
-const { describeHostedSites } = require('business/src/hostedSites.ts');
+const { buildHostedSitesIngress, checkHostedSitesWithRows, hostedSitesToServe } = require('../src/hostedSitesIngress.ts');
+const { describeHostedSites, DNSLESS_ROUTE_SEGMENTS, DISTRIBUTION_NAMES } = require('business/src/hostedSites.ts');
 const types = require('business/src/types.ts');
 
 /* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
@@ -107,12 +107,14 @@ describe('[PSRA] hosted sites and adapter routes in the platform store', functio
   });
 
   it('[PSRA2] owner only, with a recent second factor', async () => {
-    const operator = await put('hostedSites', { psraportal: PROXY }, { auth: await session('operator') });
-    assert.equal(operator.status, 403, JSON.stringify(operator.body));
-    assert.equal(operator.body.error.data.permission, 'config:security');
-    const stale = await put('adapterRoutes', { psracal: { paths: [] } }, { auth: await session('owner', { mfaAt: Date.now() - 60 * MIN }) });
-    assert.equal(stale.status, 403, JSON.stringify(stale.body));
-    assert.equal(stale.body.error.data.stepUp, true);
+    for (const [key, value] of [['hostedSites', { psraportal: PROXY }], ['adapterRoutes', { psracal: { paths: [] } }]]) {
+      const operator = await put(key, value, { auth: await session('operator') });
+      assert.equal(operator.status, 403, key + ' ' + JSON.stringify(operator.body));
+      assert.equal(operator.body.error.data.permission, 'config:security', key);
+      const stale = await put(key, value, { auth: await session('owner', { mfaAt: Date.now() - 60 * MIN }) });
+      assert.equal(stale.status, 403, key + ' ' + JSON.stringify(stale.body));
+      assert.equal(stale.body.error.data.stepUp, true, key);
+    }
     const owner = await put('hostedSites', { psraportal: PROXY }, { auth: await session('owner') });
     assert.equal(owner.status, 200, JSON.stringify(owner.body));
   });
@@ -127,31 +129,40 @@ describe('[PSRA] hosted sites and adapter routes in the platform store', functio
     const dry = await put('hostedSites', { [username]: PROXY }, { extra: { validateOnly: true } });
     assert.equal(dry.status, 409, JSON.stringify(dry.body));
     assert.equal(dry.body.error.id, 'hosted-site-name-in-use');
-    // A core id of the platform (another core's row).
-    await db.setCoreInfo('psracore', { id: 'psracore', ip: null, ipv6: null, cname: null, dnsNames: ['psrastatic'] });
+    // A core id of the platform (another core's row), a name it answers itself, one of its static entries, a DNS record.
+    await db.setCoreInfo('psracore', { id: 'psracore', ip: null, ipv6: null, cname: null, dnsNames: ['psrastatic'], staticNames: ['psraentry'] });
+    await db.setDnsRecord('psrarecord', { a: ['93.184.216.34'] });
     try {
-      const core = await put('hostedSites', { psracore: PROXY, psrastatic: PROXY });
+      const core = await put('hostedSites', { psracore: PROXY, psrastatic: PROXY, psraentry: PROXY, psrarecord: PROXY, psrafree: PROXY });
       assert.equal(core.status, 409, JSON.stringify(core.body));
-      assert.deepEqual(core.body.error.data.names, [{ name: 'psracore', heldBy: 'core' }, { name: 'psrastatic', heldBy: 'dns-name' }]);
+      assert.deepEqual(core.body.error.data.names, [
+        { name: 'psracore', heldBy: 'core' }, { name: 'psrastatic', heldBy: 'dns-name' },
+        { name: 'psraentry', heldBy: 'dns-name' }, { name: 'psrarecord', heldBy: 'dns-name' }
+      ]);
     } finally {
       await db.deleteCoreInfo('psracore');
+      await db.deleteDnsRecord('psrarecord');
     }
     assert.equal((await platformConfig.getEntry(db, 'hostedSites')), null, 'nothing written');
   });
 
-  it('[PSRA4] the schema and the cross-check: no static folder, https to a public host, no site named like a static site of this core', async () => {
+  it('[PSRA4] the schema and the cross-check: no static folder, https to a public host, no site named like a site of this core\'s files', async () => {
     for (const value of [{ s: { static: '/srv/s' } }, { s: { proxy: 'http://pages.example.com/' } }, { s: { proxy: 'https://127.0.0.1/' } },
       { s: { ...PROXY, headers: { 'access-control-allow-origin': '*' } } }, { s: { ...PROXY, hsts: 'never' } }]) {
       const res = await put('hostedSites', value);
       assert.equal(res.status, 400, JSON.stringify(value) + ' ' + JSON.stringify(res.body));
       assert.equal(res.body.error.id, 'invalid-parameters-format');
     }
-    await withInjectedConfig({ hostedSites: { psraportal: { static: '/srv/portal' } } }, async () => {
-      const res = await put('hostedSites', { psraportal: PROXY });
-      assert.equal(res.status, 400, JSON.stringify(res.body));
-      assert.equal(res.body.error.id, 'platform-config-cross-check');
-      assert.match(res.body.error.data.problems.join(), /set exactly one of "static"/);
-    });
+    // A row only adds sites: a site of the files, static or proxy, is changed in the files.
+    for (const own of [{ static: '/srv/portal' }, { proxy: 'https://portal.example.org/' }]) {
+      await withInjectedConfig({ hostedSites: { psraportal: own } }, async () => {
+        const res = await put('hostedSites', { psraportal: PROXY, psraother: PROXY });
+        assert.equal(res.status, 400, JSON.stringify(res.body));
+        assert.equal(res.body.error.id, 'platform-config-cross-check');
+        assert.match(res.body.error.data.problems.join(), /hostedSites\.psraportal: a site of this core's files \(static or proxy\): a row only adds sites, change this one in the files/);
+        assert.equal(await platformConfig.getEntry(db, 'hostedSites'), null);
+      });
+    }
     // dnsLess (this file's topology): a site never takes an API route's place.
     const route = await put('hostedSites', { system: PROXY });
     assert.equal(route.status, 400, JSON.stringify(route.body));
@@ -189,6 +200,21 @@ describe('[PSRA] hosted sites and adapter routes in the platform store', functio
     const files = await checkHostedSitesWithRows(sites, new Set(), usersRepository, platform);
     assert.equal(files.problems.length, 1);
     assert.equal(files.dropped.size, 0);
+    // What the master and the API workers serve, from a row loaded into this core's configuration
+    // (the account created after the write, which the 409 refuses): the row site it holds left out,
+    // the other row site served and guarded, the site of the files served unguarded.
+    const later = 'psra' + cuid().slice(-8).toLowerCase();
+    await withInjectedConfig({ hostedSites: { psrafiles: { proxy: 'https://files.psra.example.org/' } } }, async () => {
+      const res = await put('hostedSites', { [later]: PROXY, psrarow: PROXY });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      await fixtures.user(later);
+      const served = await hostedSitesToServe(config, usersRepository, platform);
+      assert.deepEqual(served.problems, []);
+      assert.deepEqual([...served.dropped.keys()], [later]);
+      assert.match(served.dropped.get(later).join(), /a user named/);
+      assert.deepEqual([...served.sites.keys()].sort(), ['psrafiles', 'psrarow']);
+      assert.deepEqual([...served.guardedSites], ['psrarow']);
+    });
     // The helper the API uses.
     const held = await heldSiteNames([username, 'psraok'], {
       usernameExistsOnPlatform: (n) => usersRepository.usernameExistsOnPlatform(n),
@@ -224,19 +250,34 @@ describe('[PSRA] hosted sites and adapter routes in the platform store', functio
       types._setGuardedResolverForTests(null);
       await new Promise((resolve) => server.close(resolve));
     }
-    // A guarded site whose upstream is http (never from a row, the schema refuses it): refused.
-    const plainGuarded = buildHostedSitesIngress({ sites, domain: 'psra.example', dnsLess: false, logger, guardedSites: new Set(['psraplain']) });
+    // A guarded site whose upstream is http, or an IP address (Node connects to an address without a
+    // lookup; never from a row, the schema refuses both): refused, the guarded lookup never asked.
+    const literal = describeHostedSites({ hostedSites: { psraip: { proxy: 'https://10.0.0.1/' }, psraip6: { proxy: 'https://[fd00::1]/' } }, domain: 'psra.example', dnsLessActive: false }).sites;
+    const plainGuarded = buildHostedSitesIngress({
+      sites: new Map([...sites, ...literal]),
+      domain: 'psra.example',
+      dnsLess: false,
+      logger,
+      guardedSites: new Set(['psraplain', 'psraip', 'psraip6'])
+    });
     const server2 = http.createServer((req, res) => plainGuarded(req, res, (_q, r) => { r.writeHead(404); r.end(); }));
     await new Promise((resolve) => server2.listen(0, '127.0.0.1', resolve));
+    types._setGuardedResolverForTests((hostname, _opts, cb) => { resolved.push(hostname); cb(null, [{ address: '93.184.216.34', family: 4 }]); });
+    resolved.length = 0;
+    warnings.length = 0;
     try {
-      const status = await new Promise((resolve, reject) => {
-        const r = http.request({ host: '127.0.0.1', port: server2.address().port, path: '/', headers: { host: 'psraplain.psra.example' } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
-        r.on('error', reject);
-        r.end();
-      });
-      assert.equal(status, 502);
-      assert.ok(warnings.some((w) => /https only/.test(w)));
+      for (const name of ['psraplain', 'psraip', 'psraip6']) {
+        const status = await new Promise((resolve, reject) => {
+          const r = http.request({ host: '127.0.0.1', port: server2.address().port, path: '/', headers: { host: name + '.psra.example' } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+          r.on('error', reject);
+          r.end();
+        });
+        assert.equal(status, 502, name);
+      }
+      assert.equal(warnings.filter((w) => /fetched over https from a host name only/.test(w)).length, 3, warnings.join('\n'));
+      assert.deepEqual(resolved, []);
     } finally {
+      types._setGuardedResolverForTests(null);
       await new Promise((resolve) => server2.close(resolve));
     }
   });
@@ -262,5 +303,86 @@ describe('[PSRA] hosted sites and adapter routes in the platform store', functio
     } finally {
       stop();
     }
+  });
+
+  it('[PSRA9] bin/platform-config.js set and import: the site name check of the API (refused without --force)', async function () {
+    this.timeout(180000);
+    const path = require('node:path');
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const { spawnSync } = require('node:child_process');
+    const { childStorageEngineEnv } = require('test-helpers');
+    const root = path.resolve(require.resolve('api-server/package.json'), '../../../');
+    // A topology for the sites (the cross-check refuses a site without one).
+    const run = (...args) => {
+      const res = spawnSync('node', [path.join(root, 'bin', 'platform-config.js'), ...args], {
+        cwd: root, env: { ...process.env, ...childStorageEngineEnv(), dns__domain: 'psra-cli.example' }, encoding: 'utf8', timeout: 60000
+      });
+      return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };
+    };
+    const username = 'psra' + cuid().slice(-8).toLowerCase();
+    await fixtures.user(username);
+    const value = JSON.stringify({ [username]: PROXY, psraclifree: PROXY });
+    const refused = run('set', 'hostedSites', value);
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    assert.match(refused.stderr, /hosted-site-name-in-use/);
+    assert.match(refused.stderr, new RegExp(`"${username}" \\(an account\\)`));
+    assert.equal(await platformConfig.getEntry(db, 'hostedSites'), null, 'nothing written');
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'psra-')), 'rows.json');
+    try {
+      fs.writeFileSync(file, JSON.stringify({ entries: { hostedSites: JSON.parse(value) } }));
+      const imported = run('import', file);
+      assert.equal(imported.status, 1, imported.stdout + imported.stderr);
+      assert.match(imported.stderr, /hosted-site-name-in-use[\s\S]*nothing imported/);
+      assert.equal(await platformConfig.getEntry(db, 'hostedSites'), null, 'nothing imported');
+    } finally {
+      fs.rmSync(path.dirname(file), { recursive: true, force: true });
+    }
+    const forced = run('set', 'hostedSites', value, '--force');
+    assert.ok([0, 3].includes(forced.status), forced.stdout + forced.stderr);
+    assert.match(forced.stdout, /Written although a site name is held already/);
+    assert.deepEqual((await platformConfig.getEntry(db, 'hostedSites')).value, JSON.parse(value));
+  });
+
+  it('[PSRA10] an alias is held like the account: the 409 names it, a core\'s boot leaves out a row site of its name', async () => {
+    const username = 'psra' + cuid().slice(-8).toLowerCase();
+    const user = await fixtures.user(username);
+    const usersRepository = await require('business/src/users/index.ts').getUsersRepository();
+    const alias = await usersRepository.mintAlias(username, user.attrs.id);
+    assert.match(alias, /^r-[a-z0-9]{8}$/);
+    assert.equal(await usersRepository.usernameExistsOnPlatform(alias), true, 'this core: the alias index');
+    assert.equal(await platform.getUserCore(alias), coreId, 'the name -> core row another core reads');
+    const res = await put('hostedSites', { [alias]: PROXY });
+    assert.equal(res.status, 409, JSON.stringify(res.body));
+    assert.deepEqual(res.body.error.data.names, [{ name: alias, heldBy: 'account' }]);
+    const { sites } = describeHostedSites({ hostedSites: { [alias]: PROXY }, domain: 'psra.example', dnsLessActive: false });
+    const checked = await checkHostedSitesWithRows(sites, new Set([alias]), usersRepository, platform);
+    assert.deepEqual([...checked.dropped.keys()], [alias]);
+  });
+
+  it('[PSRA11] in dnsLess no first segment of an API route can be a site name: each is in the names a site may not take', () => {
+    const NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+    const segments = new Set();
+    // Express 4: a layer of a route carries its path; a mounted router or middleware its regexp.
+    const walk = (stack) => {
+      for (const layer of stack) {
+        if (layer.route != null) {
+          for (const p of [].concat(layer.route.path)) {
+            const m = typeof p === 'string' ? /^\/([^/]+)/.exec(p) : null;
+            if (m != null) segments.add(m[1].toLowerCase());
+          }
+          continue;
+        }
+        const source = layer.regexp?.source ?? '';
+        const literal = /^\^\\\/([a-z0-9-]+)(?:\\\/|\(\?=|\\\/\?|$)/i.exec(source);
+        if (literal != null && layer.regexp.fast_slash !== true) segments.add(literal[1].toLowerCase());
+        else if (Array.isArray(layer.handle?.stack)) walk(layer.handle.stack);
+      }
+    };
+    walk(globalThis.app.expressApp._router.stack);
+    const asSiteName = [...segments].filter((s) => NAME.test(s));
+    assert.ok(asSiteName.includes('system') && asSiteName.includes('reg'), 'the walk reads the routes: ' + asSiteName.join(', '));
+    const allowed = new Set([...DNSLESS_ROUTE_SEGMENTS, ...DISTRIBUTION_NAMES]);
+    assert.deepEqual(asSiteName.filter((s) => !allowed.has(s)), [], 'route segments a dnsLess site would shadow');
   });
 });

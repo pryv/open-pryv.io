@@ -6,7 +6,9 @@
  */
 import net from 'node:net';
 import { validateHeaderValue } from 'node:http';
+import { isStoreScope } from '@pryv/boiler';
 import { describeHostedSites, hostedSitesInputFromConfig, DISTRIBUTION_NAMES } from '../hostedSites.ts';
+import type { CrossCheckCandidate } from './schema.ts';
 import { describeAdapterRoutes, adapterRoutesInputFromConfig, withoutUnservedRoutes, pathProblem } from '../adapterRoutes.ts';
 
 /**
@@ -16,8 +18,10 @@ import { describeAdapterRoutes, adapterRoutesInputFromConfig, withoutUnservedRou
  * `valueCheck`, `localCheck` and `crossCheck`.
  *
  * A row is an object that merges with the files' value (no `replaces`): a
- * core keeps the sites and routes of its files, the row adds or changes
- * entries by name.
+ * core keeps the sites and routes of its files. A `hostedSites` row only
+ * adds sites (a core whose files define one of its names does not apply
+ * it); an `adapterRoutes` row gives the paths of routes whose upstream the
+ * files give.
  *
  * - A hosted site of a row proxies to a public https host: never `static`
  *   (a folder of one core's disk), never an IP address, a one-label name or
@@ -28,9 +32,9 @@ import { describeAdapterRoutes, adapterRoutesInputFromConfig, withoutUnservedRou
  *   files (`ROW_SITE_HEADERS`: policies that narrow what a page may do, and
  *   the cache), lets only `'self'`, `'none'` or an https origin frame a site,
  *   and cannot turn its Strict-Transport-Security off (`hsts`: `auto` or
- *   `always`). A row site named like a static site of a core's files makes
- *   that core's configuration invalid: the cross-check keeps the row off that
- *   core.
+ *   `always`). A row site named like a site of a core's files (static or
+ *   proxy): the cross-check keeps the row off that core; that site is
+ *   changed in the files.
  * - An adapter route of a row holds its names and paths only: the upstream,
  *   an address of each core's own network, and the limits stay in each
  *   core's files. A route the row names without an upstream in a core's
@@ -191,17 +195,58 @@ export function hostedSitesRowProblem (value: unknown): string | null {
 type ConfigReader = { get: (key: string) => unknown };
 type LocalReader = { get: (key: string) => unknown; getLocal?: (key: string) => unknown };
 
+/** The problem of a row site named like a site of this core's files. */
+function filesSiteProblem (name: string): string {
+  return `hostedSites.${name}: a site of this core's files (static or proxy): a row only adds sites, ` +
+    'change this one in the files of the cores that hold it, or give the row\'s site another name';
+}
+
 /**
  * The boot checks of the hosted sites on a configuration (this core's
  * domain or dnsLess path, its core id, its static DNS entries, the loop
- * back to the platform, a row site named like a static site of the files):
- * the cross-check of the `hostedSites` row. The checks that need the
- * platform (a core id of another core, an account holding the name) are
- * the API's (409 `hosted-site-name-in-use`) and each core's boot (a row
- * site that fails them is not served there).
+ * back to the platform), and, for a row being judged (`candidate`), a site
+ * it names that this core's files define already (any kind: a row only
+ * adds sites, it never changes one of the files): the cross-check of the
+ * `hostedSites` row. A core whose files hold one of the row's names does
+ * not apply the row. The checks that need the platform (a core id of
+ * another core, an account holding the name) are the API's (409
+ * `hosted-site-name-in-use`) and each core's boot (a row site that fails
+ * them is not served there).
  */
-export async function hostedSitesRowProblems (config: ConfigReader): Promise<string[]> {
-  return describeHostedSites(hostedSitesInputFromConfig(config)).problems;
+export async function hostedSitesRowProblems (config: ConfigReader, candidate?: CrossCheckCandidate): Promise<string[]> {
+  const problems = describeHostedSites(hostedSitesInputFromConfig(config)).problems;
+  if (candidate != null && isPlainObject(candidate.value)) {
+    for (const name of Object.keys(candidate.value)) {
+      if (candidate.own('hostedSites:' + name) !== undefined) problems.push(filesSiteProblem(name));
+    }
+  }
+  return problems;
+}
+
+/**
+ * The site names this core's files define that a row of the store (or of
+ * the boot cache) names too, in a boiler configuration (empty for a reader
+ * without `getLocal` / `getScopeAndValue`): the boot checks refuse such a
+ * configuration as the cross-check refuses the row, so a row of the boot
+ * cache that names a site of the files is dropped before the core starts.
+ */
+export function rowNamedFilesSites (config: {
+  getLocal?: (key: string) => unknown;
+  getScopeAndValue?: (key: string) => { scope: string } | null;
+}): string[] {
+  const { getLocal, getScopeAndValue } = config;
+  if (typeof getLocal !== 'function' || typeof getScopeAndValue !== 'function') return [];
+  const local = getLocal.call(config, 'hostedSites');
+  if (!isPlainObject(local)) return [];
+  return Object.keys(local).filter((name) => {
+    const found = getScopeAndValue.call(config, 'hostedSites:' + name);
+    return found != null && isStoreScope(found.scope);
+  });
+}
+
+/** The problems of `rowNamedFilesSites`, as the boot checks report them. */
+export function rowNamedFilesSitesProblems (config: Parameters<typeof rowNamedFilesSites>[0]): Array<{ name: string; message: string }> {
+  return rowNamedFilesSites(config).map((name) => ({ name, message: filesSiteProblem(name) }));
 }
 
 /**

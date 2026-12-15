@@ -304,15 +304,42 @@ function parseHostedSites (config: ConfigReader): Map<string, HostedSite> {
 }
 
 /**
- * The configured site names (lowercased), valid or not. Used where a name
- * must be reserved even if the rest of its entry is wrong: the reservation
- * never depends on the entry being servable.
+ * The site names this process withholds (`withholdSiteNames`): sites only a
+ * row of the platform store gives, which this process's boot checks did not
+ * serve (an account or a core id holds the name).
+ */
+let withheldNames: ReadonlySet<string> = new Set();
+
+/**
+ * Sets the site names this process withholds (replacing the previous set):
+ * `hostedSiteNames` leaves them out, so this core neither advertises them
+ * (its core-info row) nor takes them for a site (the username-rewriter, the
+ * reserved names): the account that holds such a name keeps its host.
+ * Called by the master and the API workers after their boot checks.
+ */
+function withholdSiteNames (names: Iterable<string>): void {
+  withheldNames = new Set([...names].map((n) => n.toLowerCase()));
+}
+
+/** Whether this process withholds the site name (`withholdSiteNames`). */
+function isSiteNameWithheld (name: string): boolean {
+  return withheldNames.has(name.toLowerCase());
+}
+
+/**
+ * The configured site names (lowercased), valid or not, less those this
+ * process withholds (`withholdSiteNames`). Used where a name must be
+ * reserved even if the rest of its entry is wrong: the reservation never
+ * depends on the entry being servable.
  */
 function hostedSiteNames (config: ConfigReader): string[] {
   const raw = config.get('hostedSites');
   if (!isPlainObject(raw)) return [];
-  return Object.keys(raw).map((n) => n.toLowerCase());
+  return Object.keys(raw).map((n) => n.toLowerCase()).filter((n) => !withheldNames.has(n));
 }
 
-export { describeHostedSites, hostedSitesInputFromConfig, parseHostedSites, hostedSiteNames, DNSLESS_ROUTE_SEGMENTS, DISTRIBUTION_NAMES };
+export {
+  describeHostedSites, hostedSitesInputFromConfig, parseHostedSites, hostedSiteNames, withholdSiteNames, isSiteNameWithheld,
+  DNSLESS_ROUTE_SEGMENTS, DISTRIBUTION_NAMES
+};
 export type { HostedSite, StaticSite, ProxySite, HostedSitesInput, HostedSitesReport, HstsMode };
