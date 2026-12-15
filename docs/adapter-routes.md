@@ -39,6 +39,12 @@ adapterRoutes:
 | `maxBodyBytes` | positive integer, bytes |
 | `idleTimeoutMs` | positive integer, milliseconds, at most 86400000 (24 h); below 5000 warns |
 
+The names and `paths` can also come from the platform store, for every core (`adapterRoutes` platform row:
+`bin/platform-config.js set adapterRoutes '{"calendar":{"paths":["/adapter/calendar/"]}}'`, or the API; owner, recent
+second factor). The row merges by name with each core's routes and never holds `upstream`, `maxBodyBytes` nor
+`idleTimeoutMs`: a route it names that a core's files give no upstream is not served on that core (a boot warning), and
+a row none of whose routes has an upstream there is listed as not applied there. Applied at a restart of the workers.
+
 Unknown keys are refused (typo safety). `bin/check-config.js` and the boot validation report every
 problem with its key path. Keep the route names and `paths` identical on every core of a platform
 (the same adapter at the same URL on each); `upstream` is per core.

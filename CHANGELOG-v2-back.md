@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### Platform configuration: hosted sites and adapter routes as platform rows
+
+- `platformConfig/siteRows.ts`: the row schemas (`HOSTED_SITES_VALUE`, `ADAPTER_ROUTES_VALUE`),
+  `publicHostProblem`, the value checks (`hostedSitesRowProblem`, `adapterRoutesRowProblem`), the
+  local check of the routes (`adapterRoutesLocalCheck`: no route of the row has an upstream in this
+  core's files) and the cross-checks (the areas' `describe*` on the merged value).
+- `platformConfig/index.ts` `withCandidate`: an object candidate of a key without `replaces` merges
+  with the value it is applied over (objects key by key, anything else replaced), as the
+  configuration merges its scopes; before, it replaced it, so a cross-check of an object row did not
+  see the files' entries.
+- `platformConfig/siteSources.ts`: `storeOnlyNames` (sites / routes only a row gives on this core),
+  `storeProxyNames` (proxy sites whose upstream a row or the boot cache gives),
+  `followHostedSiteNames` (the master's listener after each load: `registerSelf` again when the
+  stored `sites` differ). `bin/master.js` registers it beside `followHostingRow`.
+- `adapterRoutes.ts`: `adapterRoutesInputFromConfig` leaves out, on a reader with `getLocal`, a route
+  without an upstream that this core's own values do not name (`notServedHere`, a warning each);
+  `withoutUnservedRoutes`, `pathProblem` exported. `hostedSites.ts` exports `DISTRIBUTION_NAMES`.
+- `hostedSitesIngress.ts`: `guardedSites` (an `https.Agent` of their own with `types.ts`
+  `guardedLookup`; an http upstream among them answers 502), `checkHostedSitesWithRows` (a site only
+  a row gives judged on its own and dropped on a problem). `server.ts` and `bin/master.js` use both;
+  the master and the API workers leave out the row-only routes when the `adapter` account check fails.
+- API: `methods/helpers/hostedSiteNames.ts` (`heldSiteNames`: core ids, `dnsNames` / `staticNames`
+  of every core-info row, DNS records, then accounts), used by `system.platformConfig.set` / `validate`.
+- Tests `[PSR1]`..`[PSR9]` (business), `[PSRA1]`..`[PSRA8]` (api-server); `[PLCS11]` and `[PLCS13]`
+  updated (the master reads both keys to check and log them, serves neither).
+
 ### Platform configuration: the boot cache
 
 - boiler: `init({ lateSync })`, steps run at the end of `Config.initSync` (files and defaults loaded,
