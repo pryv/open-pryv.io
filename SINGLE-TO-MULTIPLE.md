@@ -444,7 +444,22 @@ Each core's service URLs are path-style on its own `core.url`: `service.api` is 
 
 - the issuing core needs `core.ip` (`new-core` refuses without it on a core with no `dns.domain`), and that address must reach its Raft port from every other core (firewalls, security groups, Docker networks), as each core's own `core.ip` must for the others;
 - `--bootstrap` refuses a bundle that gives no way to join (one issued by an earlier release, or without `core.ip`), before the ack, so the token is not spent: issue a new one, or set `storages.engines.rqlite.joinAddresses` yourself in `override-config.yml` (a list of `host:port`, any running core of the platform);
-- a non-voter that starts with an empty data dir and no way to join refuses to start and says why.
+- a non-voter that starts with an empty data dir and no way to join refuses to start and says why;
+- a first start whose join fails (issuing core down, Raft port closed, certificate refused) leaves a marker
+  (`join-pending`) in the rqlite data dir: the next start removes what that attempt left and joins again, so fix
+  the cause and restart (a supervisor restarting the container does the same). A core with `joinAddresses` and
+  no `core.ip` refuses to start.
+
+Known limits:
+
+- the bundle carries the **issuing core's** Raft address only: that core must be running and reachable on its
+  Raft port when the new core starts for the first time. To give more cores to join through, set
+  `storages.engines.rqlite.joinAddresses` in the new core's `override-config.yml` after the join (it then wins
+  over `bootstrap-config.yml`; setting it before `--bootstrap` makes the join refuse a key the bundle provides,
+  unless `--bootstrap-force`);
+- the check `--bootstrap` makes before the ack reads the bundle and `override-config.yml` only: a join path given
+  by an environment variable or a `--config` file is not seen, and such a bundle is refused; put the setting in
+  `override-config.yml` for the join.
 
 ### Discovery preflight (required for client SDKs)
 

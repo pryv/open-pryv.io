@@ -153,15 +153,21 @@
   new optional field `rqlite.joinAddresses`) carries the issuing core's Raft address (`core.ip:raftPort`), and
   `--bootstrap` writes it as `storages.engines.rqlite.joinAddresses`; with an empty Raft data dir, rqlited joins
   through it (`-join`, over Raft mTLS, with `-join-as` when `storages.engines.rqlite.auth` is enforced), as a
-  non-voter unless `--bootstrap-as-voter`. A core holding Raft state restarts from it. Issue and consume such
-  bundles with this release on both sides.
+  non-voter unless `--bootstrap-as-voter`. A core holding Raft state restarts from it. A first join that fails
+  leaves a `join-pending` marker in the rqlite data dir: the next start clears what that attempt left and joins
+  again (this also applies to the DNS discovery join, where a voter used to bootstrap a separate cluster on the
+  restart after a failed join). Only the issuing core's address is carried: it must be up at the new core's first
+  start. Issue and consume such bundles with this release on both sides (version 6 is new in this release:
+  2.0.0-rc.107 issues and reads version 5 at most).
 - New configuration key **`storages.engines.rqlite.joinAddresses`** (default `[]`, per core): Raft addresses
-  (`host:port`) of running cores, for a core without DNS discovery; a malformed list stops the start of the
-  core's rqlited, naming the entry. Set it by hand for a core joined with a bundle of an earlier release.
+  (`host:port`) of running cores, for a core without DNS discovery; a malformed list, or a list on a core without
+  `core.ip`, stops the start of the core's rqlited. Set it by hand for a core joined with a bundle of an earlier
+  release.
 - `bin/bootstrap.js new-core` on a core with no `dns.domain` refuses without `core.ip` (before writing anything);
   `bin/master.js --bootstrap` refuses, before the ack (token unused, nothing written), a bundle with neither
   `dns.domain` nor a Raft address unless `override-config.yml` sets `storages.engines.rqlite.joinAddresses` or
-  `storages.engines.rqlite.external: true`. A non-voter with an empty Raft data dir and nothing to join refuses to
+  `storages.engines.rqlite.external: true` (it reads `override-config.yml` only, not environment variables or a
+  `--config` file). A non-voter with an empty Raft data dir and nothing to join refuses to
   start and says why; the "rqlited exited before becoming ready" error now points at rqlited's own output and
   names the join as a likely cause only when the core was joining.
 - **Service URLs of a core without `dns.domain`:** `service.api`, `service.register` and `service.access` are
@@ -173,8 +179,10 @@
   their OWN URL for it: a registration asked for the new core's hosting was "forwarded" to the receiving core and
   created there for good, and `/reg/cores` pointed at the wrong core. A core URL not yet known is now read from the
   platform store; still unknown (or this core's own URL), the registration answers **503
-  `cross-core-registration-failed`** and is not created, and `/reg/cores` (by username or email) answers **503
-  `api-unavailable`**: retry. Platforms with `dns.domain` derive `https://<id>.<domain>` and are not affected.
+  `cross-core-registration-failed`** and is not created, `/reg/cores` (by username or email) and the external-id
+  core lookup (`auth.extIdCores`) answer **503 `api-unavailable`**, and `/reg/hostings` lists a hosting none of
+  whose cores has a known URL as `available: false` (never an empty `availableCore`): retry. A core URL a miss
+  could not find is not read again for 3 s. Platforms with `dns.domain` derive `https://<id>.<domain>` and are not affected.
 - In the Docker image, a core whose configuration folder it cannot write (`/app/config`, no `--config`) logs that
   `setup-code.txt` was not written at info level, not as a warning: the code is in the printed block only.
 

@@ -143,16 +143,16 @@ describe('[PUAS] public-url plugin: derived service URLs and default UI assets',
       fs.writeFileSync(path.join(dir, 'override-config.yml'), JSON.stringify(override));
       return new Config().initSync({ baseConfigDir: dir, extras: [{ plugin: coreIdentity }, { plugin: publicUrl }] }, logging);
     };
-    const member = { core: { id: 'core-b', url: 'http://mbp2.local:3110/' } };
+    const member = { core: { id: 'core-b', url: 'http://core-b.example.com:3110/' } };
     const config = bootMember({ ...member, service: LOCAL_SERVICE });
     assert.strictEqual(config.get('core:isSingleCore'), false);
-    assert.strictEqual(config.get('service:api'), 'http://mbp2.local:3110/{username}/');
-    assert.strictEqual(config.get('service:register'), 'http://mbp2.local:3110/reg/');
-    assert.strictEqual(config.get('service:access'), 'http://mbp2.local:3110/reg/access/');
+    assert.strictEqual(config.get('service:api'), 'http://core-b.example.com:3110/{username}/');
+    assert.strictEqual(config.get('service:register'), 'http://core-b.example.com:3110/reg/');
+    assert.strictEqual(config.get('service:access'), 'http://core-b.example.com:3110/reg/access/');
     assert.strictEqual(config.get('service:assets:definitions'), publicUrl.DEFAULT_ASSETS_DEFINITIONS);
     const own = bootMember({ ...member, service: { ...LOCAL_SERVICE, api: 'https://own.example.com/{username}/' } });
     assert.strictEqual(own.get('service:api'), 'https://own.example.com/{username}/', 'the operator value is kept');
-    assert.strictEqual(own.get('service:register'), 'http://mbp2.local:3110/reg/');
+    assert.strictEqual(own.get('service:register'), 'http://core-b.example.com:3110/reg/');
     // With serviceInfoUrl the service information provides them, as before.
     const viaInfo = bootMember({ ...member, service: LOCAL_SERVICE, serviceInfoUrl: 'file:///nonexistent.json' });
     assert.strictEqual(viaInfo.get('service:api'), undefined);

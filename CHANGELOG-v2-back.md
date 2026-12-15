@@ -61,7 +61,10 @@
   (exported for a boot check). `start()` reads the key from the configuration when
   not given (`configuredJoinAddresses`), refuses a non-voter with an empty data dir and nothing to join before
   spawning rqlited, and its early-exit error names rqlited's own output and the join only for a joining start.
-  `bin/master.js` is unchanged. Tests `[DLJN1]`..`[DLJN5]`.
+  `bin/master.js` is unchanged. A joining start (join, join-configured, or a non-voter's discovery start on an
+  empty data dir) writes `join-pending` in the data dir and removes it once rqlited is ready; a marker found at
+  start clears the data dir (the credentials file kept) so the start joins again (`clearIncompleteJoin`).
+  `joinAddresses` without `core.ip` (no DNS discovery) is refused. Tests `[DLJN1]`..`[DLJN5]`, `[DLJNB]`..`[DLJND]`.
 - Bootstrap: `resolveContext` sends `core.ip:raftPort` as `rqlite.joinAddresses` when the issuing core has no
   `dns.domain`; `cliOps.newCore` refuses a DNSless bundle without it; `Bundle` assembles and validates the optional
   field (1 to 16 `host:port`), still version 6; `applyBundle` writes it for a bundle without a domain and refuses,
@@ -72,7 +75,9 @@
 - `Platform.coreIdToUrl` no longer answers this core's URL for another core id (no `dns.domain`): the empty URL, and
   a background re-read of the core rows. New `Platform.resolveCoreUrl` reads the core-info row on a miss (same URL
   rules as the cache). The registration forward, the registration redirect and `auth.cores` use it and refuse an
-  unusable URL or this core's own (`usableOtherCoreUrl`). Tests `[DLCU1]`, `[DLRF1]`, `[DLRC1]`.
+  unusable URL or this core's own (`usableOtherCoreUrl`); so do the external-id core lookup and `auth.hostings`.
+  Store reads a miss triggers are spaced by 3 s (the list re-read, and per core id the row read). Tests `[DLCU1]`,
+  `[DLCU2]`, `[DLRF1]`, `[DLRC1]`, `[DLXC1]`.
 - `setupBoot`: a code file the server may not write (EACCES, EPERM, EROFS) is an info line, not a warning. Test
   `[DLSC1]`.
 
