@@ -300,7 +300,7 @@ describe('[PDX] data policy in the platform store', function () {
 
   it('[PDX9] what records the administrators\' own acts or proves erasures, and the private hosts webhook calls may reach, cannot be written', async () => {
     const VALUES = { 'webhooks.allowedPrivateHosts': ['10.0.0.0/8'] };
-    for (const key of ['audit.platformTrail.retentionDays', 'audit.platformTrail.pruneOnlyExported', 'audit.active', 'audit.onUserDelete',
+    for (const key of ['audit.platformTrail.retentionDays', 'audit.platformTrail.pruneOnlyExported', 'audit.accountTrails.retentionDays', 'audit.active', 'audit.onUserDelete',
       'accountErasure.ledger.enabled', 'integrity.algorithm', 'webhooks.allowedPrivateHosts']) {
       const res = await put(key, VALUES[key] ?? (key.endsWith('Days') ? 30 : false));
       assert.equal(res.status, 404, key + ': ' + JSON.stringify(res.body));

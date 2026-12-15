@@ -308,6 +308,9 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   // the record of its own acts.
   ['audit.platformTrail.retentionDays', P, c],
   ['audit.platformTrail.pruneOnlyExported', P, c],
+  // The same for the accounts' trails: they record what administrators and
+  // accesses did to each account.
+  ['audit.accountTrails.retentionDays', P, c],
   // The syslog options are handed to a transport: only the known ones are shown.
   ['audit.syslog.active', P, c],
   ['audit.syslog.options.host', P, c],

@@ -298,6 +298,18 @@ function checkPlatformTrailRetention (config, problems) {
 }
 
 /**
+ * `audit.accountTrails.retentionDays`: null (kept) or a whole number of days
+ * from 30 to 36500, the bounds of the platform trail's retention. 0 is
+ * refused (null is the only spelling of "keep").
+ */
+function checkAccountTrailsRetention (config, problems) {
+  const { describeAccountTrailsRetention } = require('../../components/audit/src/accountTrailsRetention.ts');
+  for (const p of describeAccountTrailsRetention(config).problems) {
+    problems.push({ message: p.message, path: p.path, payload: { value: config.get(p.path.join(':')) } });
+  }
+}
+
+/**
  * `audit.chain.active`: true or false (absent reads as false). A value of
  * another type is refused rather than read as a truthy or falsy setting: the
  * operator must know whether the trail is chained.
@@ -1020,6 +1032,7 @@ async function validate (config, opts = {}) {
   checkAuditChain(config, problems);
   checkPlatformTrailFilter(config, problems);
   checkPlatformTrailRetention(config, problems);
+  checkAccountTrailsRetention(config, problems);
   checkDnsTopologyConsistency(config, problems);
   checkDnsLessExplicit(config, problems);
   checkPlatformEngineTopology(config, problems);
@@ -1235,6 +1248,8 @@ function collectWarnings (config) {
   warnings.push(...auditFilterWarnings(config));
   const { describePlatformTrailRetention } = require('../../components/audit/src/platformTrailRetention.ts');
   warnings.push(...describePlatformTrailRetention(config).warnings);
+  const { describeAccountTrailsRetention } = require('../../components/audit/src/accountTrailsRetention.ts');
+  warnings.push(...describeAccountTrailsRetention(config).warnings);
   warnings.push(...oauthWarnings(config));
   const { describeClientMetadataConfig } = require('../../components/oauth2/src/clientMetadataConfig.ts');
   warnings.push(...describeClientMetadataConfig(config.get('oauth:clientMetadataDocuments')).warnings);
@@ -1509,6 +1524,7 @@ module.exports = {
   checkAuditChain,
   checkPlatformTrailFilter,
   checkPlatformTrailRetention,
+  checkAccountTrailsRetention,
   checkDnsTopologyConsistency,
   checkDnsLessExplicit,
   checkPlatformEngineTopology,

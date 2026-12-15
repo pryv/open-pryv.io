@@ -2010,6 +2010,21 @@ audit:
     # it is still kept. Per core, in the configuration files only, like
     # retentionDays.
     pruneOnlyExported: false
+  # The accounts' own audit trails on this core (each account's record of who
+  # did what to its data), the kept trails of erased accounts included
+  # (`onUserDelete: keep`).
+  accountTrails:
+    # Retention in days. null (default): kept. Else a whole number from 30 to
+    # 36500 (0 and anything else refused at boot): the records of an account's
+    # trail older than that are removed, oldest first, after the record of the
+    # removal is written in that trail (`account.auditPruned`; no record, no
+    # removal), the audit chain anchored at the cut. A trail whose chained
+    # records were removed by other means is never cut. The removed records
+    # go nowhere: a backup keeps what it held. Per core, in the configuration
+    # files only (never through /system/admin/platform-config). Choose it with
+    # your obligations: 2190 (six years) for HIPAA or when unsure; under 365
+    # the boot warns.
+    retentionDays: null
 
   syslog:
     # Opt-in: containerized deploys typically have no syslog daemon listening

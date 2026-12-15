@@ -252,6 +252,23 @@ audit:
     assert.match(short.stdout, /retentionDays is 90: shorter than a year/);
   });
 
+  it('[ATRC5] audit.accountTrails.retentionDays gets the boot check: 0 is a problem, under a year a warning', () => {
+    const zero = runCheck(BASE + `
+audit:
+  accountTrails:
+    retentionDays: 0
+`);
+    assert.strictEqual(zero.status, 1, zero.stdout + zero.stderr);
+    assert.match(zero.stderr, /audit\.accountTrails\.retentionDays must be null \(the account trails are kept\) or a whole number of days from 30 to 36500/);
+    const short = runCheck(BASE + `
+audit:
+  accountTrails:
+    retentionDays: 90
+`);
+    assert.strictEqual(short.status, 0, short.stdout + short.stderr);
+    assert.match(short.stdout, /audit\.accountTrails\.retentionDays is 90: shorter than a year/);
+  });
+
   it('[PTRC9] audit.platformTrail.pruneOnlyExported gets the boot check: not a boolean is a problem, on with no retention a warning', () => {
     const text = runCheck(BASE + `
 audit:

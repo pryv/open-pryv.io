@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Retention of the accounts' audit trails: the setting
+
+- `audit.accountTrails.retentionDays` (`config/default-config.yml`, the `bin/init.js` appendix): per core, in the
+  configuration files only (classified `core`, absent from the platform configuration store: a write through
+  `/system/admin/platform-config` is refused, `[PDX9]`), default `null` (kept). Read by
+  `components/audit/src/accountTrailsRetention.ts` (`accountTrailsRetentionDays`, a refused value reads as null). The boot
+  (`checkAccountTrailsRetention`) and `bin/check-config.js` refuse anything but null or a whole number of days from 30
+  to 36500, `0` included (the bounds of the platform trail's retention), and warn when it is under 365 days, when the
+  record of a cut (`account.auditPruned`) would not be kept (audit off, or `audit.storage.filter` dropping it: nothing
+  would be removed), and when `audit.onUserDelete` is `keep` (the kept trails of erased accounts are cut too). The
+  master logs `Audit retention: account trails cut at N days` when it is set (`[ATRC1]` to `[ATRC9]`). Nothing reads
+  it yet beyond these checks: the pass that applies it is not in this release's code.
+
 ### Retention of the accounts' audit trails, groundwork: one removal code, the verifier on any trail
 
 Nothing calls the account trails' removal yet (no configuration key, no pass): what changes in a running core is

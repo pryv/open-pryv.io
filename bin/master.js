@@ -857,6 +857,9 @@ if (cluster.isPrimary) {
     // crashed holder takes the role over, so a crash never stops them until
     // the master restarts (business/src/workerRollingRestart.ts WorkerRoles).
     const workerRoles = createWorkerRoles(['webhooks', 'cmcLoop']);
+    // The retention of the accounts' audit trails, when this core sets one (files only).
+    const accountTrailsRetention = require('audit/src/accountTrailsRetention.ts').accountTrailsRetentionLine(config);
+    if (accountTrailsRetention != null) log(accountTrailsRetention);
     log(`Forking ${numApiWorkers} API worker(s)`);
     for (let i = 0; i < numApiWorkers; i++) {
       forkApiWorker();

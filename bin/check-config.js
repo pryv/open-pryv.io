@@ -774,6 +774,18 @@ try {
   warnings.push(`audit.platformTrail.retentionDays could not be checked here (${err.message}); boot still checks it.`);
 }
 
+// audit.accountTrails.retentionDays: the values boot refuses, and the
+// advisories (under a year; a record of a cut that would not be kept; the kept
+// trails of erased accounts cut too).
+try {
+  const { describeAccountTrailsRetention } = require('../components/audit/src/accountTrailsRetention.ts');
+  const report = describeAccountTrailsRetention(configReader);
+  for (const p of report.problems) problems.push(p.message);
+  for (const w of report.warnings) warnings.push(w);
+} catch (err) {
+  warnings.push(`audit.accountTrails.retentionDays could not be checked here (${err.message}); boot still checks it.`);
+}
+
 // adapterRoutes: shape only (the `adapter` account check needs the database;
 // master.js runs it at boot).
 try {
