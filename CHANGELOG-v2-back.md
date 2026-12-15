@@ -113,9 +113,13 @@
   `auditChainVerify.ts`: own hash, link, stored checkpoints of the range); a failure other than missing seqs removes
   nothing (`unanchored`, ERROR); missing seqs, a restart in the range, or a genesis whose start values are lost give
   `from: gap`. The previous anchor counts only when the core's own key signed it, and its record's `from` /
-  `unverified` are read from the chained record of lowest seq holding it, verified up to the first checkpoint the
-  core's key signed after it. With a key, the head is signed (`periodic`) right after the record, and that is a
-  condition of the removal. When the ceiling is not above the previous anchor, that anchor is reused. A checkpointer
+  `unverified` are read from the chained record of lowest seq holding it (carrying the stored checkpoint in full,
+  signature included: `anchorHolds`, the same match in the verifier), verified up to the first checkpoint the core's
+  key signed after it; a full window of the time-ordered read of the prune records concludes nothing (`from: gap`,
+  ERROR). With a key, the head is signed (`periodic`) right after the record, and that is a condition of the removal
+  (no head to sign: nothing removed). The record of an anchored removal written outside the audit chain removes
+  nothing (`unrecorded`). Records left waiting above the cut are logged with the seq the cut stops at (a WARN when
+  that chain row has no record). `audit prune --dry-run` says "at most". When the ceiling is not above the previous anchor, that anchor is reused. A checkpointer
   that cannot be built in the daily pass removes nothing (ERROR).
 - Verifier: stored checkpoints checked against the chain (`checkpoint-mismatch`) and against the public keys given
   (`checkpoint-bad-signature`; WARN `unsigned-cut`, `unsigned-checkpoint`, `unknown-key`, with keys given
@@ -145,7 +149,9 @@
   no removal; a cut before the first anchor; record times set old by hand and an edit in the range: nothing signed nor
   removed; a backdated record at the head waits; a forged unsigned anchor not laundered; a key rotation; signing
   turned on after hash-only prunes; the record of a prune rewritten; no signed head, no removal; no import; an
-  anchor line whose stored checkpoint was deleted; two processes due on one trail), `[CKBVK]`.
+  anchor line whose stored checkpoint was deleted; two processes due on one trail; a record planted ahead for the
+  next cut; the previous record pushed out of a full lookup window; no head to sign; the record written outside the
+  chain), `[CKBVK]`.
 
 ### Key root apart from the admin key
 

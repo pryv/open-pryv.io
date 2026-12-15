@@ -24,7 +24,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { prunePlatformTrail, PRUNED_METHOD_ID } = require('audit/src/platformTrailRetention.ts');
+const { prunePlatformTrail, PRUNED_METHOD_ID, _setAnchorLookupLimitTestOnly } = require('audit/src/platformTrailRetention.ts');
 const { AuditCheckpointer, AuditAnchor } = require('audit/src/auditCheckpoints.ts');
 const { verifyAuditTrail } = require('storages/interfaces/auditStorage/auditChainVerify.ts');
 const { auditChainKeyId, checkpointSignatureValid, parseAnchorLine, rowHash, canonicalAuditRecord } = require('storages/interfaces/auditStorage/auditChain.ts');
@@ -322,9 +322,10 @@ describe('[ACPA] audit chain: the anchor of a platform trail prune', function ()
     const ids = await write([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 20, 21, 22, 23, 24]);
     const h4 = (await chainRowOf(ids[3])).rowHash;
     // Whoever writes the store: an unsigned prune row at seq 4, the records up to it deleted, a record claiming that prune.
-    await trail.writeCheckpoint({ seq: 4, rowHash: h4, timeMs: Date.now(), reason: 'prune', keyId: null, signature: null });
+    const forged = { seq: 4, rowHash: h4, timeMs: Date.now(), reason: 'prune', keyId: null, signature: null };
+    await trail.writeCheckpoint(forged);
     assert.strictEqual((await trail.pruneThrough({ time: T0 + 3, id: ids[3] }, 4)).removed, 4);
-    await trail.createEvent(row(T0 + 25, PRUNED_METHOD_ID, { subject: { via: 'system' }, result: { anchor: { seq: 4, rowHash: h4, from: 'genesis' } } }));
+    await trail.createEvent(row(T0 + 25, PRUNED_METHOD_ID, { subject: { via: 'system' }, result: { anchor: { ...forged, from: 'genesis' } } }));
     const { privateKey, keys } = keyPair();
     let t = await verify({ publicKeys: keys });
     assert.ok(fails(t).includes('seq-gap@1'), 'before the next prune: ' + JSON.stringify(fails(t)));
@@ -442,6 +443,86 @@ describe('[ACPA] audit chain: the anchor of a platform trail prune', function ()
     await deleteCheckpoint(6, 'prune');
     t = await verify({ publicKeys: keys, anchors });
     assert.deepStrictEqual(fails(t), ['anchor-mismatch@6']);
+  });
+
+  it('[ACPA16] a record planted before the pass with the seq and row hash of the next cut does not stand for its record: the trail stays FAIL with the key, after this prune and the next', async () => {
+    await reset();
+    const ids = await write([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 20, 21, 22, 23, 24]);
+    const h4 = (await chainRowOf(ids[3])).rowHash;
+    const h10 = (await chainRowOf(ids[9])).rowHash;
+    const forged = { seq: 4, rowHash: h4, timeMs: Date.now(), reason: 'prune', keyId: null, signature: null };
+    await trail.writeCheckpoint(forged);
+    assert.strictEqual((await trail.pruneThrough({ time: T0 + 3, id: ids[3] }, 4)).removed, 4);
+    await trail.createEvent(row(T0 + 25, PRUNED_METHOD_ID, { subject: { via: 'system' }, result: { anchor: { ...forged, from: 'genesis' } } }));
+    // The next cut (seq 10) can be computed from the times, its row hash read: a record for it planted ahead.
+    await trail.createEvent(row(T0 + 26, PRUNED_METHOD_ID, { subject: { via: 'system' }, result: { anchor: { seq: 10, rowHash: h10, from: 'genesis' } } }));
+    const { privateKey, keys } = keyPair();
+    const checkpointer = new AuditCheckpointer({ privateKey });
+    assert.strictEqual((await prune(9.5, 30, { checkpointer })).status, 'pruned');
+    const anchor = (await lastRecord()).anchor;
+    assert.deepStrictEqual([anchor.seq, anchor.unverified], [10, [{ seq: 4, keyId: null }]]);
+    let t = await verify({ publicKeys: keys });
+    assert.deepStrictEqual(fails(t), ['seq-gap@4'], 'the planted record is not the record of the cut');
+    assert.strictEqual((await prune(22.5, 40, { checkpointer })).status, 'pruned');
+    assert.deepStrictEqual((await lastRecord()).anchor.unverified, [{ seq: 4, keyId: null }], 'inherited from the true record');
+    t = await verify({ publicKeys: keys });
+    assert.deepStrictEqual(fails(t), ['seq-gap@4'], 'after the next prune too');
+  });
+
+  it('[ACPA17] the record of the previous anchor pushed out of a full lookup window: nothing vouches (from: gap), never a copy read instead', async () => {
+    await reset();
+    await write([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    await prune(5.5, 10.5); // hash-only: cut at 6
+    await write([11, 12, 13]); // seq 12 to 14
+    const { privateKey, keys } = keyPair();
+    const checkpointer = new AuditCheckpointer({ privateKey });
+    await prune(12.5, 20, { checkpointer }); // cut at 13, its record lists the unsigned anchor at 6
+    const trueAnchor = (await lastRecord()).anchor;
+    assert.deepStrictEqual(trueAnchor.unverified, [{ seq: 6, keyId: null }]);
+    // A copy of it without the list (its signature copied), and later-dated forged records of removals.
+    const { unverified, ...copy } = trueAnchor;
+    await trail.createEvent(row(T0 + 50, PRUNED_METHOD_ID, { subject: { via: 'system' }, result: { anchor: copy } }));
+    for (const o of [40, 45]) await trail.createEvent(row(T0 + o, PRUNED_METHOD_ID, { subject: { via: 'system' }, result: { anchor: null } }));
+    const previous = _setAnchorLookupLimitTestOnly(3);
+    try {
+      assert.strictEqual((await prune(13.5, 60, { checkpointer })).status, 'pruned');
+    } finally {
+      _setAnchorLookupLimitTestOnly(previous);
+    }
+    const anchor = (await lastRecord()).anchor;
+    assert.deepStrictEqual([anchor.seq, anchor.from], [14, 'gap']);
+    const t = await verify({ publicKeys: keys });
+    assert.ok(fails(t).includes('seq-gap@1'), JSON.stringify(fails(t)));
+  });
+
+  it('[ACPA18] signing, no head to sign after the record: nothing removed', async () => {
+    await reset();
+    await write([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const { privateKey } = keyPair();
+    const headless = Object.create(trail);
+    headless.auditChainHead = async () => null;
+    const out = await prune(5.5, 10.5, { trail: headless, checkpointer: new AuditCheckpointer({ privateKey }) });
+    assert.deepStrictEqual([out.status, out.removed], ['unanchored', 0]);
+    assert.strictEqual(await trail.countEvents(), 11);
+  });
+
+  it('[ACPA19] the record of an anchored removal written outside the audit chain: nothing removed, no anchor stored', async () => {
+    await reset();
+    await write([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const out = await prune(5.5, 10.5, {
+      record: async (record) => {
+        storage.useAuditChain(false);
+        try {
+          await trail.createEvent(row(T0 + 10.5, PRUNED_METHOD_ID, { subject: { via: 'system' }, ...record }));
+        } finally {
+          storage.useAuditChain(true);
+        }
+        return true;
+      }
+    });
+    assert.deepStrictEqual([out.status, out.removed], ['unrecorded', 0]);
+    assert.strictEqual(await trail.countEvents(), 11);
+    assert.deepStrictEqual(await trail.auditCheckpoints(), []);
   });
 
   it('[ACPA15] two processes due on one trail each sign their own seq: both stored, no error', async () => {

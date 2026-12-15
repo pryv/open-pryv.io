@@ -555,7 +555,8 @@ async function auditPruneCommand ({ config, storages }, a) {
       : plan.exportedUntil != null
         ? 'on: the recorded exports cover the trail until ' + iso(plan.exportedUntil * 1000)
         : 'on: no recorded export covers the oldest record'));
-    console.log('  records     ' + plan.range.count + (plan.range.first != null && plan.range.last != null
+    // At most: a record chained above the audit chain's cut waits (the run says what went).
+    console.log('  records     at most ' + plan.range.count + (plan.range.first != null && plan.range.last != null
       ? ', from ' + iso(plan.range.first.time * 1000) + ' to ' + iso(plan.range.last.time * 1000)
       : '') + (plan.capped ? ' (one run removes at most ' + cap + ': run it again after)' : ''));
     if (pruneOnlyExported) console.log('  held back   ' + plan.heldBack + ' (older than --before, no recorded export covers them)');

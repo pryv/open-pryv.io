@@ -7,7 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import AuditFilter, { ADMIN_ACTS } from './AuditFilter.ts';
 import { AuditCheckpointer } from './auditCheckpoints.ts';
-import { verifyChainRange, unverifiedOf } from 'storages/interfaces/auditStorage/auditChainVerify.ts';
+import { verifyChainRange, unverifiedOf, anchorHolds } from 'storages/interfaces/auditStorage/auditChainVerify.ts';
 import type { UnverifiedAnchor, GenesisValues } from 'storages/interfaces/auditStorage/auditChainVerify.ts';
 import type { AuditChainCut, AuditCheckpoint, AuditChainHead, AuditChainRow } from 'storages/interfaces/auditStorage/auditChain.ts';
 
@@ -300,8 +300,22 @@ function sameAnchor (a: unknown, b: PruneAnchor | null): boolean {
     JSON.stringify(x.unverified ?? []) === JSON.stringify(b.unverified ?? []);
 }
 
-/** Prune records read at most when looking for the one that holds the previous anchor (one per pass: decades of daily passes). */
+/**
+ * Prune records read at most when looking for the one that holds the previous
+ * anchor (one per pass: decades of daily passes). The read is ordered by
+ * time, which whoever writes the store chooses: a full window concludes
+ * nothing (the record is then unknown, `from: gap`).
+ */
 const ANCHOR_LOOKUP_LIMIT = 10000;
+let anchorLookupLimit = ANCHOR_LOOKUP_LIMIT;
+
+/** Tests only: the lookup window of the previous anchor's record; returns the previous one. */
+export function _setAnchorLookupLimitTestOnly (limit: number): number {
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('anchor lookup limit: a positive whole number');
+  const previous = anchorLookupLimit;
+  anchorLookupLimit = limit;
+  return previous;
+}
 
 /** A prune's anchor cannot be signed: the range below it, or the record of the previous anchor, fails its check. */
 class PruneRefused extends Error {}
@@ -311,20 +325,27 @@ const FROMS = new Set(['genesis', 'prune-anchor', 'gap']);
 /**
  * What the record of the previous anchor `cp` says (`from`, `unverified`),
  * read from a VERIFIED row, never from an unchecked one: among the records
- * holding that anchor, the chained one of lowest seq above it (the one the
- * pass wrote; a later copy can be appended by whoever writes the store), its
- * own hash checked, and when this process signs, every row from it up to the
- * first checkpoint its own key signed at or above it (the head, signed right
- * after the record was written), the links and that checkpoint's row
- * checked. Null when no such record is found (nothing vouches). Throws
- * `PruneRefused` when that record, or a row after it, fails its check.
+ * holding that anchor (carrying the stored checkpoint in full, signature
+ * included, `anchorHolds`), the chained one of lowest seq above it (the one
+ * the pass wrote; a copy can only be appended after it, the signature being
+ * unknown before), its own hash checked, and when this process signs, every
+ * row from it up to the first checkpoint its own key signed at or above it
+ * (the head, signed right after the record was written), the links and that
+ * checkpoint's row checked. Null when no such record is found, or when the
+ * time-ordered read of the prune records is full (it concludes nothing:
+ * ERROR logged): nothing vouches. Throws `PruneRefused` when that record, or a
+ * row after it, fails its check.
  */
-async function previousAnchorRecord (trail: PrunableTrail, cp: AuditCheckpoint, checkpoints: AuditCheckpoint[], checkpointer: Pick<AuditCheckpointer, 'verifies' | 'signing'>, head: AuditChainHead | null): Promise<{ from: PruneAnchor['from'], unverified: UnverifiedAnchor[] } | null> {
+async function previousAnchorRecord (trail: PrunableTrail, cp: AuditCheckpoint, checkpoints: AuditCheckpoint[], checkpointer: Pick<AuditCheckpointer, 'verifies' | 'signing'>, head: AuditChainHead | null, logger: LoggerLike): Promise<{ from: PruneAnchor['from'], unverified: UnverifiedAnchor[] } | null> {
   if (typeof trail.auditChainRowsOf !== 'function' || typeof trail.auditChainRows !== 'function') return null;
-  const holders = (await newestOf(trail, PRUNED_METHOD_ID, ANCHOR_LOOKUP_LIMIT)).filter((e) => {
-    const a = e.content?.record?.result?.anchor as Partial<PruneAnchor> | null | undefined;
-    return a != null && a.seq === cp.seq && a.rowHash === cp.rowHash;
-  });
+  const limit = anchorLookupLimit;
+  const read = await newestOf(trail, PRUNED_METHOD_ID, limit);
+  if (read.length >= limit) {
+    logger.error(`platform trail retention: more than ${limit - 1} records of removals in the trail: the record of the prune anchored at seq ${cp.seq} ` +
+      'cannot be told among them (their times are not evidence): the next anchor vouches for nothing below it (from: gap)');
+    return null;
+  }
+  const holders = read.filter((e) => anchorHolds(e.content?.record?.result?.anchor, cp));
   if (holders.length === 0) return null;
   const rows = (await trail.auditChainRowsOf(holders.map((e) => String(e.id)))).filter((r) => r.seq > cp.seq);
   if (rows.length === 0) return null;
@@ -366,7 +387,7 @@ type AnchorPlan = {
  * a failure other than missing seqs throws `PruneRefused`. When the ceiling
  * is not above the previous anchor, that anchor stands as it is (`stored`).
  */
-async function pruneAnchor (trail: PrunableTrail, last: TrailBoundary, count: number, checkpointer: Pick<AuditCheckpointer, 'build' | 'verifies' | 'signing'>, nowMs: number): Promise<AnchorPlan> {
+async function pruneAnchor (trail: PrunableTrail, last: TrailBoundary, count: number, checkpointer: Pick<AuditCheckpointer, 'build' | 'verifies' | 'signing'>, nowMs: number, logger: LoggerLike): Promise<AnchorPlan> {
   if (typeof trail.chainCutThrough !== 'function') return { anchor: null, stored: false, ceiling: null };
   const checkpoints = typeof trail.auditCheckpoints === 'function' ? await trail.auditCheckpoints() : [];
   const previous = checkpoints.filter((c) => c.reason === 'prune').reduce<AuditCheckpoint | null>((a, c) => a == null || c.seq > a.seq ? c : a, null);
@@ -374,7 +395,7 @@ async function pruneAnchor (trail: PrunableTrail, last: TrailBoundary, count: nu
   const cut = await trail.chainCutThrough(last, count, afterSeq);
   if (cut == null) return { anchor: null, stored: false, ceiling: afterSeq };
   const head = typeof trail.auditChainHead === 'function' ? await trail.auditChainHead() : null;
-  const record = previous == null ? null : await previousAnchorRecord(trail, previous, checkpoints, checkpointer, head);
+  const record = previous == null ? null : await previousAnchorRecord(trail, previous, checkpoints, checkpointer, head, logger);
   const inherited = record?.unverified ?? [];
   if (cut.rowHash == null || cut.seq <= afterSeq) {
     if (previous == null) return { anchor: null, stored: false, ceiling: afterSeq };
@@ -669,7 +690,7 @@ export async function prunePlatformTrail (deps: PruneDeps): Promise<PruneOutcome
     const checkpointer = deps.checkpointer ?? new AuditCheckpointer();
     let anchorPlan: AnchorPlan;
     try {
-      anchorPlan = await pruneAnchor(deps.trail, range.last, range.count, checkpointer, now);
+      anchorPlan = await pruneAnchor(deps.trail, range.last, range.count, checkpointer, now, logger);
     } catch (err) {
       if (!(err instanceof PruneRefused)) throw err;
       logger.error(`platform trail retention: ${range.count} record(s) older than ${isoOf(cutoffTime)} NOT removed: ${err.message}. ` +
@@ -681,8 +702,17 @@ export async function prunePlatformTrail (deps: PruneDeps): Promise<PruneOutcome
     // What really goes: the prefix's records outside the chain or chained at most at the ceiling.
     const goes = ceiling == null ? range : await deps.trail.pruneRange(cutoffTime, cap, ceiling);
     if (goes.count < range.count) {
-      logger.info(`platform trail retention: ${range.count - goes.count} record(s) older than ${isoOf(cutoffTime)} wait: chained above the cut ` +
-        `(seq ${String(ceiling)}), after a record that is not old enough yet`);
+      // The chain row the cut stops at: a record not old enough yet (it waits), or a row whose record is gone (it stops the cut for good).
+      const stop = ceiling != null && typeof deps.trail.auditChainRows === 'function' ? (await deps.trail.auditChainRows(ceiling, 1))[0] : undefined;
+      const waiting = `${range.count - goes.count} record(s) older than ${isoOf(cutoffTime)} wait: chained above the cut (seq ${String(ceiling)})`;
+      if (stop != null && stop.event == null) {
+        logger.warn(`platform trail retention: ${waiting}: the chain row at seq ${stop.seq} has no record (gone): no cut passes it; verify the trail ` +
+          '(bin/audit-chain.js verify)');
+      } else {
+        const t = stop?.event?.time;
+        logger.info(`platform trail retention: ${waiting}, after the record at seq ${stop?.seq ?? '?'}` +
+          (typeof t === 'number' ? ` dated ${isoOf(t)}` : '') + ', not old enough yet');
+      }
     }
     if (goes.count === 0 || goes.last == null) return { status: 'nothing', removed: 0, capped: false, ...held };
     const capped = plan.capped && goes.count === range.count;
@@ -717,12 +747,20 @@ export async function prunePlatformTrail (deps: PruneDeps): Promise<PruneOutcome
       });
       if (recorded) {
         const last = goes.last;
-        recorded = (await newestOf(deps.trail, PRUNED_METHOD_ID, READ_BACK_LIMIT)).some((e) => {
+        const written = (await newestOf(deps.trail, PRUNED_METHOD_ID, READ_BACK_LIMIT)).find((e) => {
           const r = e.content?.record?.result;
           return r != null && r.cutoffTime === cutoffTime && r.removed === goes.count && r.trigger === trigger && sameBoundary(r.last, last) &&
             sameAnchor(r.anchor, anchor);
         });
+        recorded = written != null;
         if (!recorded) logger.error('platform trail retention: the record of the removal was reported written but is not in the trail');
+        // The record of an anchored removal must be in the audit chain: written outside it (chain trouble), the
+        // verifier could never find the record of that anchor, and nothing would vouch below it for good.
+        if (written != null && anchor != null && typeof deps.trail.auditChainRowsOf === 'function' &&
+          (await deps.trail.auditChainRowsOf([String(written.id)])).length === 0) {
+          recorded = false;
+          logger.error('platform trail retention: the record of the removal was written outside the audit chain: the next pass writes it again');
+        }
       }
     } catch (err) {
       logger.error('platform trail retention: the record of the removal was not written', err);
@@ -744,13 +782,16 @@ export async function prunePlatformTrail (deps: PruneDeps): Promise<PruneOutcome
         return { status: 'unanchored', removed: 0, capped: false, ...held };
       }
     }
-    // Signing: the head is signed at once, so the record just written (its
-    // anchor's `from` and `unverified`) does not sit in an unsigned tail. Not
-    // stored, nothing removed (the next pass reuses the anchor).
-    if (checkpointer.signing && ceiling != null && typeof deps.trail.auditChainHead === 'function') {
+    // Signing, an anchored removal: the head is signed at once, so the record
+    // just written (its anchor's `from` and `unverified`) does not sit in an
+    // unsigned tail. Not stored (or no head to sign), nothing removed (the
+    // next pass reuses the anchor).
+    if (checkpointer.signing && anchor != null) {
       try {
+        if (typeof deps.trail.auditChainHead !== 'function') throw new Error('the audit storage cannot read the head of the trail');
         const head = await deps.trail.auditChainHead();
-        if (head != null) await checkpointer.store(deps.trail, PLATFORM_TRAIL, checkpointer.build(PLATFORM_TRAIL, head.seq, head.rowHash, 'periodic', now));
+        if (head == null) throw new Error('the trail has no head');
+        await checkpointer.store(deps.trail, PLATFORM_TRAIL, checkpointer.build(PLATFORM_TRAIL, head.seq, head.rowHash, 'periodic', now));
       } catch (err) {
         logger.error(`platform trail retention: ${goes.count} record(s) older than ${isoOf(cutoffTime)} NOT removed: the head of the trail could not be ` +
           `signed after the record of the removal: ${err instanceof Error ? err.message : String(err)}`);

@@ -452,6 +452,21 @@ async function verifyChainRange (readRows: (afterSeq: number, limit: number) => 
   return out;
 }
 
+/**
+ * Whether the `anchor` of a prune record holds the stored checkpoint `cp`:
+ * it carries it in full (`seq`, `rowHash`, `timeMs`, `keyId`, `signature`).
+ * A record planted before a pass can guess the seq and row hash of the next
+ * cut, never the signature of the process that cuts: any copy of the true
+ * record comes after it in the chain. For an unsigned anchor nothing more can
+ * be asked (hash-only).
+ */
+function anchorHolds (anchor: unknown, cp: AuditCheckpoint): boolean {
+  if (anchor == null || typeof anchor !== 'object') return false;
+  const a = anchor as Partial<AuditCheckpoint>;
+  return a.seq === cp.seq && a.rowHash === cp.rowHash && a.timeMs === cp.timeMs && (a.keyId ?? null) === (cp.keyId ?? null) &&
+    (a.signature ?? null) === (cp.signature ?? null);
+}
+
 /** An entry of `anchor.unverified` in the record of a prune: an earlier prune anchor the process that pruned could not verify with its own key. */
 type UnverifiedAnchor = { seq: number, keyId: string | null };
 
@@ -679,7 +694,7 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
     if (start != null && vouched == null && row.seq > start.seq) {
       const content = e.content as { action?: unknown, record?: { result?: { anchor?: { seq?: unknown, rowHash?: unknown, from?: unknown, unverified?: unknown } } } } | undefined;
       const a = content?.action === PRUNED_ACTION ? content.record?.result?.anchor : undefined;
-      if (a != null && a.seq === start.seq && a.rowHash === start.rowHash) {
+      if (a != null && anchorHolds(a, start)) {
         vouched = typeof a.from === 'string' ? a.from : 'unknown';
         vouchedUnverified = unverifiedOf(a);
       }
@@ -1084,5 +1099,5 @@ function formatAuditChainReport (report: AuditChainVerifyReport): string {
   return lines.join('\n') + '\n';
 }
 
-export { verifyAuditTrail, verifyAuditStore, verifyChainRange, unverifiedOf, verifyExitCode, formatAuditChainReport, AuditStoreUnreadableError, PAGE_SIZE as AUDIT_CHAIN_VERIFY_PAGE_SIZE, ID_LIST_MAX, FINDINGS_PER_CLASS_MAX };
+export { verifyAuditTrail, verifyAuditStore, verifyChainRange, unverifiedOf, anchorHolds, verifyExitCode, formatAuditChainReport, AuditStoreUnreadableError, PAGE_SIZE as AUDIT_CHAIN_VERIFY_PAGE_SIZE, ID_LIST_MAX, FINDINGS_PER_CLASS_MAX };
 export type { AuditTrailReader, AuditReadOnlyStore, AuditChainFinding, AuditTrailReport, AuditChainVerifyReport, AuditChainVerifySummary, TrailRowStats, SidecarTables, AuditRecordLike, VerifyOptions, StoreVerifyOptions, ChainRangeCheck, UnverifiedAnchor, GenesisValues };

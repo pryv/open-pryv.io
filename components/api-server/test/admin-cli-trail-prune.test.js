@@ -161,7 +161,7 @@ describe('[PTRP] bin/admin.js audit prune', function () {
     const res = runCli(['audit', 'prune', '--before', at(T + 1.5 * DAY), '--dry-run']);
     assert.strictEqual(res.status, 0, res.stdout + res.stderr);
     assert.match(res.stdout, /Dry run: nothing removed, nothing recorded/);
-    assert.match(res.stdout, new RegExp('records +2, from ' + at(T).replace(/\./g, '\\.') + ' to ' + at(T + DAY).replace(/\./g, '\\.')));
+    assert.match(res.stdout, new RegExp('records +at most 2, from ' + at(T).replace(/\./g, '\\.') + ' to ' + at(T + DAY).replace(/\./g, '\\.')));
     assert.match(res.stdout, /watermark +off/);
     assert.deepStrictEqual(await left(), Object.keys(IDS));
     assert.deepStrictEqual(await prunedSince(seen), []);
