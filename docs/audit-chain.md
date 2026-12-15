@@ -75,8 +75,9 @@ and lists the records outside the chain.
   is written to; an idle trail's tail stays unsigned until its next record or the next `checkpoint` run), are
   protected by the hash chain only.
 - **Records written before the chain started** for a trail (history before the upgrade) are counted, not
-  protected: the genesis records how many there were, so one more or one less is found, but one removed and one
-  inserted is not.
+  protected: the genesis records how many there were, so one more than counted is found (`unchained-row`), but
+  one fewer is not (the report only shows a lower count of rows before the chain), nor one removed and one
+  inserted.
 - **Records suppressed before they are written** (a patched server, a process that does not chain) are outside
   what the chain can show, except as records outside the chain when they do get stored.
 - **Clocks are not checked.** A record's `time` is data like any other field; the chain's order is carried by the
