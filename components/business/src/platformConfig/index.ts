@@ -719,20 +719,40 @@ export async function restartPending (db: KvStore, coreIds: string[]): Promise<{
 
 // ---------------------------------------------------------------- cross-check
 
+function isPlainObject (v: unknown): v is Record<string, unknown> {
+  return v != null && typeof v === 'object' && !Array.isArray(v);
+}
+
+/** `over` merged into `base` as the configuration merges its scopes: objects key by key, anything else replaced. */
+function mergeAsScopes (base: unknown, over: unknown): unknown {
+  if (!isPlainObject(base) || !isPlainObject(over)) return over;
+  const out: Record<string, unknown> = structuredClone(base);
+  for (const [k, v] of Object.entries(over)) out[k] = mergeAsScopes(base[k], v);
+  return out;
+}
+
 /**
  * A reader of `config` with `value` written at `key`: a read of the key, of a
  * path inside it, or of an object holding it sees the value (the rest of the
- * object as `config` has it).
+ * object as `config` has it). An object value of a key without `replaces`
+ * merges with the value `config` gives for the key, as a row merges with the
+ * files' value (`hostedSites`: the row's sites and the files' sites).
  */
 export function withCandidate (config: { get: (key: string) => unknown }, key: string, value: unknown): { get: (path: string) => unknown } {
   const target = key.split('.');
+  const merges = isPlainObject(value) && (keyDef(key) ?? coreKeyDef(key))?.replaces !== true;
+  let effective: { value: unknown } | null = null;
+  const candidate = (): unknown => {
+    if (effective == null) effective = { value: merges ? mergeAsScopes(config.get(configPath(key)), value) : value };
+    return effective.value;
+  };
   return {
     get (path: string): unknown {
       const segs = path.split(':');
       const n = Math.min(segs.length, target.length);
       for (let i = 0; i < n; i++) if (segs[i] !== target[i]) return config.get(path);
       if (segs.length >= target.length) {
-        let node: unknown = value;
+        let node: unknown = candidate();
         for (const seg of segs.slice(target.length)) {
           if (node == null || typeof node !== 'object') return undefined;
           node = (node as Record<string, unknown>)[seg];
@@ -742,7 +762,7 @@ export function withCandidate (config: { get: (key: string) => unknown }, key: s
       // An object holding the key: a copy with the value set inside.
       const base = config.get(path);
       const copy: Record<string, unknown> = base != null && typeof base === 'object' && !Array.isArray(base) ? structuredClone(base as Record<string, unknown>) : {};
-      setPath(copy, target.slice(segs.length).join('.'), value);
+      setPath(copy, target.slice(segs.length).join('.'), candidate());
       return copy;
     }
   };

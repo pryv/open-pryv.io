@@ -314,5 +314,5 @@ function hostedSiteNames (config: ConfigReader): string[] {
   return Object.keys(raw).map((n) => n.toLowerCase());
 }
 
-export { describeHostedSites, hostedSitesInputFromConfig, parseHostedSites, hostedSiteNames, DNSLESS_ROUTE_SEGMENTS };
+export { describeHostedSites, hostedSitesInputFromConfig, parseHostedSites, hostedSiteNames, DNSLESS_ROUTE_SEGMENTS, DISTRIBUTION_NAMES };
 export type { HostedSite, StaticSite, ProxySite, HostedSitesInput, HostedSitesReport, HstsMode };
