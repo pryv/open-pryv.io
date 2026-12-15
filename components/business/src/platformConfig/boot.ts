@@ -6,6 +6,8 @@
  */
 import { loadScope, loadedState, startPolling, configStoreSettings, coreIdRowsProblem } from './index.ts';
 import type { ScopedConfig, KvStore } from './index.ts';
+import { bootCacheState, cacheInScope, applyWaitingEntries } from './bootCache.ts';
+import { setDataStoreProbe } from './schema.ts';
 
 /**
  * Boot step of the platform-wide configuration held in the platform store,
@@ -14,8 +16,9 @@ import type { ScopedConfig, KvStore } from './index.ts';
  * then (`poll`, the default) checks for a change every
  * `platform.configPollSeconds` and reloads on a message of a sibling worker.
  *
- * A platform store that does not answer at boot leaves the local values in
- * force; the periodic check loads the rows once it answers.
+ * A platform store that does not answer at boot leaves in force the values
+ * the process started on (its boot cache, see `bootCache.ts`, else its
+ * files); the periodic check loads the rows once it answers.
  */
 
 type LoggerLike = { info: (msg: string) => void; warn: (msg: string) => void };
@@ -40,6 +43,11 @@ async function platformDB (): Promise<KvStore> {
 export async function runPlatformConfigBoot (opts: { config: ScopedConfig; logger: LoggerLike; db?: KvStore; poll?: boolean }): Promise<{ rev: number; keys: string[] } | null> {
   const { config, logger } = opts;
   const db = opts.db ?? await platformDB();
+  // The local data store, for the account quotas' local check (the storages are started by now).
+  try {
+    const storages = await import('storages');
+    setDataStoreProbe(() => (storages as { dataStoreModule?: unknown }).dataStoreModule);
+  } catch { /* no storages in this process: a quota row is not applied here */ }
   const coreId = coreIdOf(config);
   if (configStoreSettings(config).ignore) {
     logger.warn('[platform-config-ignored] platform.configStore.ignore is true: this core loads no value from the platform store ' +
@@ -52,7 +60,16 @@ export async function runPlatformConfigBoot (opts: { config: ScopedConfig; logge
     loaded = await loadScope(config, db, coreId);
     if (loaded.keys.length > 0) logger.info(`[platform-config] revision ${loaded.rev}: ${loaded.keys.join(', ')} from the platform store`);
   } catch (err) {
-    logger.warn('[platform-config] the platform store did not answer: the local values stay until the next check (' + (err as Error).message + ')');
+    // The cached entries that could not be judged before the storages started (the account quotas): judged now.
+    applyWaitingEntries(config);
+    const cache = bootCacheState();
+    if (cache.usedAtBoot && cacheInScope()) {
+      const age = cache.writtenAt != null ? Math.max(0, Math.round((Date.now() - cache.writtenAt) / 60000)) : null;
+      logger.warn(`[platform-config-cache] the platform store did not answer: running on the configuration cached at revision ${cache.rev}` +
+        (age != null ? `, written ${age} minute(s) ago` : '') + ', until the next check (' + (err as Error).message + ')');
+    } else {
+      logger.warn('[platform-config] the platform store did not answer: the local values stay until the next check (' + (err as Error).message + ')');
+    }
   }
   if (opts.poll === false) return loaded;
   if (stopPolling == null) stopPolling = startPolling(config, db, coreId);

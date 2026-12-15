@@ -79,6 +79,13 @@ class Server {
     // cache, password-check slots), then this core's lockdown: all before any
     // method is registered or served.
     await loadStoreConfigAndReaders({ config, logger: this.logger });
+    {
+      // A value the boot checks required and deferred to the store's load (platformConfig/deferred.ts).
+      const { settleDeferred } = require('business/src/platformConfig/deferred.ts');
+      const { loadedState } = require('business/src/platformConfig/index.ts');
+      const unmet: string[] = settleDeferred(config, loadedState() != null);
+      if (unmet.length > 0) throw new Error('Configuration is invalid: ' + unmet.join('; '));
+    }
     await require('business/src/admin/lockdownBoot.ts').runLockdownBoot({ config, logger: this.logger });
     // register API methods
     await this.registerApiMethods();

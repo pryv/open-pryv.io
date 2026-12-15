@@ -69,8 +69,11 @@ export default function systemAdminConfig (expressApp: Application, app: { syste
     call(req, res, next, Object.assign({}, body(req), { key: req.params.key }, validateOnly === undefined ? {} : { validateOnly }));
   });
   expressApp.delete(base + '/:key', setMethodId('system.platformConfig.delete'), (req: PryvRequest, res: Response, next: NextFunction) => {
-    const ifRev = (req.query as Record<string, unknown> | undefined)?.ifRev;
-    call(req, res, next, ifRev === undefined ? { key: req.params.key } : { key: req.params.key, ifRev });
+    const query = (req.query as Record<string, unknown> | undefined) ?? {};
+    const params: Record<string, unknown> = { key: req.params.key };
+    if (query.ifRev !== undefined) params.ifRev = query.ifRev;
+    if (query.force !== undefined) params.force = query.force;
+    call(req, res, next, params);
   });
   expressApp.post(base + '/seed', contentType.json, setMethodId('system.platformConfig.seed'), (req: PryvRequest, res: Response, next: NextFunction) => {
     call(req, res, next, Object.assign({}, body(req)));

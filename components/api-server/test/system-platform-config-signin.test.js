@@ -128,8 +128,9 @@ describe('[SYPF] sign-in policy in the platform store', function () {
     return (origin != null ? req.set('Origin', origin) : req).send({ value });
   };
   const dryRun = (key, value) => coreRequest.put(BASE + '/' + key).set('authorization', adminKey).send({ value, validateOnly: true });
+  // Forced: `auth.trustedApps` is required at boot (its own guard, [SYPC29]); the guards tested here come first.
   const del = (key, auth = adminKey, origin = null) => {
-    const req = coreRequest.delete(BASE + '/' + key).set('authorization', auth);
+    const req = coreRequest.delete(BASE + '/' + key + '?force=true').set('authorization', auth);
     return origin != null ? req.set('Origin', origin) : req;
   };
   const changePassword = (user, oldPassword, newPassword) =>

@@ -62,8 +62,9 @@ describe('[PLCF] files report and secret fingerprints', function () {
     assert.match(lines['service.name'].reason, /default/);
     assert.equal(lines['portal.modules.order'].status, 'removable', 'equal to the store row this core applies');
     assert.match(lines['portal.modules.order'].reason, /store row/);
-    assert.equal(lines['service.terms'].status, 'floor', 'equal to the row, but required at boot');
-    assert.match(lines['service.terms'].reason, /boot/);
+    // Required at boot: removable once equal to the row (the boot cache or the store gives it), with the caveat.
+    assert.equal(lines['service.terms'].status, 'removable', 'equal to the row, required at boot: the boot cache gives it');
+    assert.match(lines['service.terms'].reason, /boot cache.*downgraded/);
     assert.equal(lines['service.support'].status, 'movable');
     assert.match(lines['service.support'].reason, /another value/);
     assert.equal(lines['service.home'].status, 'movable');

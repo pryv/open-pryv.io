@@ -13,7 +13,7 @@ import {
   schema, keyDef, configPath, isValidKeyName, valueErrors, listEntries, getEntry, setEntry, unsetEntry, currentRev, coresBehind,
   notAppliedRows, configStoreSettings, isPinnedLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL,
   restartPending, listHistory, revertProblem, crossCheckProblems, readerWith, seed, seedCandidate, LengthenOnlyError, lengthenOnlyRefusal,
-  operatorLocal, rowNotApplied, listCoreEntries, notAppliedCoreRows, isValidCoreId
+  operatorLocal, rowNotApplied, listCoreEntries, notAppliedCoreRows, isValidCoreId, BOOT_REQUIRED_KEYS
 } from 'business/src/platformConfig/index.ts';
 import type { ScopedConfig, Entry, KeyDef, KvStore, NotApplied, UpdatedBy, WriteOptions, FloorOrder } from 'business/src/platformConfig/index.ts';
 import { askMaster } from './helpers/workersRestart.ts';
@@ -23,7 +23,7 @@ import { closedOf, closedInFiles, joined, availableFrom } from 'business/src/adm
 import type { CoreInfo } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
 import { holdsPlatformPermission, STEP_UP_MESSAGE } from './helpers/ownerGate.ts';
 import {
-  ifRevParam, validateOnlyParam, extraParams, revMoved, writeOptionsFor, updatedByOf as sharedUpdatedByOf,
+  ifRevParam, validateOnlyParam, forceParam, bootRequiredRefusal, extraParams, revMoved, writeOptionsFor, updatedByOf as sharedUpdatedByOf,
   stepUpMissing as sharedStepUpMissing, auditValue as sharedAuditValue, recordAct as sharedRecordAct
 } from './helpers/platformConfigShared.ts';
 import { reloadAfterWrite, coreIdOf } from 'business/src/platformConfig/boot.ts';
@@ -113,6 +113,12 @@ import { platform } from 'platform';
  * lifts it: only `bin/platform-config.js --shorten-ledger-retention`, from a
  * core's shell (`WriteOptions.allowShortening`, never set here).
  *
+ * A key the boot checks require (`BOOT_REQUIRED_KEYS`: the service fields,
+ * the trusted applications, the reset and verification pages): the removal
+ * of its row answers 409 `core-config-boot-required` (`data.key`) unless
+ * `force: true` (DELETE `?force=true`): the cores whose files lack the line
+ * lose the value at once.
+ *
  * The hostings hierarchy (`hostings`, one row replacing the files' value
  * whole): a write, the dry run, the removal of the row or a seed after which
  * a core's hosting or an active administrator grant's scope would no longer
@@ -201,6 +207,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       stepUp: def.sensitive || def.stepUp === true,
       capability: def.capability,
       ownerOnly: def.ownerOnly === true,
+      early: def.early === true,
       locked: lockedOf(key, def),
       pinnedLocal: isPinnedLocal(settings, key)
     };
@@ -591,13 +598,15 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   systemAPI.register('system.platformConfig.delete',
     auditAs('subject'),
     wrap(async (context: Context, params, result: ResultBag) => {
-      const extra = extraParams(params, ['key', 'ifRev']);
+      const extra = extraParams(params, ['key', 'ifRev', 'force']);
       if (extra != null) return extra;
       const key = keyParam(params);
       if (key == null) return unknownKey(params.key);
       const def = keyDef(key);
       const rev = ifRevParam(params);
       if (!rev.ok) return errors.invalidParametersFormat('`ifRev` must be a revision (a non-negative integer).', { key });
+      const force = forceParam(params);
+      if (force == null) return errors.invalidParametersFormat('`force` must be `true` or `false`.', { key });
       // A key this release does not know (a stale row, or a key of a newer
       // release during an upgrade) is treated as sensitive, under `config`
       // (its capability is unknown here, see the header). A key this core
@@ -612,6 +621,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (lockedOut != null) return lockedOut;
       const shortens = await lengthenOnlyCheck(key, undefined);
       if (shortens != null) return shortens;
+      const bootRequired = bootRequiredRefusal(key, BOOT_REQUIRED_KEYS, force, await getEntry(db(), key) != null);
+      if (bootRequired != null) return bootRequired;
       const inUse = await hostingsInUseCheck(changes);
       if (inUse.refusal != null) return inUse.refusal;
       if (stepUpMissing(def ?? UNKNOWN_KEY_DEF, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
