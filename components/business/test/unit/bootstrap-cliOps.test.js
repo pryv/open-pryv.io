@@ -111,6 +111,22 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.equal(db._coreInfos.get('core-b').url, 'http://127.0.0.1:3001');
     });
 
+    it('[DLJNA] without dns.domain: refuses a bundle with no Raft join address before writing anything, carries the one given', async () => {
+      const db = makeFakeDB();
+      for (const rqlite of [{ raftPort: 4002, httpPort: 4001 }, { raftPort: 4002, httpPort: 4001, joinAddresses: [] }]) {
+        await assert.rejects(cliOps.newCore(optsIn(tmp, db, { dnsDomain: null, rqlite })), /no dns\.domain \(DNSless multi-core\) and no core\.ip/);
+        assert.equal(db._coreInfos.size, 0);
+        assert.equal(fs.existsSync(path.join(tmp, 'ca')), false, 'no CA generated');
+        assert.equal(fs.existsSync(path.join(tmp, 'bundle.age')), false);
+      }
+      const result = await cliOps.newCore(optsIn(tmp, db, {
+        dnsDomain: null, url: 'https://core-b.example.com', rqlite: { raftPort: 4002, httpPort: 4001, joinAddresses: ['10.0.0.5:4002'] }
+      }));
+      const bundle = Bundle.validate(BundleEncryption.decrypt(fs.readFileSync(result.outPath, 'utf8'), result.passphrase));
+      assert.equal(bundle.cluster.domain, '');
+      assert.deepEqual(bundle.rqlite.joinAddresses, ['10.0.0.5:4002']);
+    });
+
     it('writes a decryptable, schema-valid bundle and pre-registers in PlatformDB + DNS', async () => {
       const db = makeFakeDB();
       const out = path.join(tmp, 'bundle.age');

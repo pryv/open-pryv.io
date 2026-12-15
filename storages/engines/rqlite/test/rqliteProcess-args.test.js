@@ -20,7 +20,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { buildArgs, bootWarnings, raftTlsProblem, raftStartMode, joinAddressesFrom, hasRaftState, start } = require('../src/rqliteProcess.ts');
+const { buildArgs, bootWarnings, raftTlsProblem, raftStartMode, joinAddressesFrom, joinAddressesProblem, configuredJoinTargets, hasRaftState, start } = require('../src/rqliteProcess.ts');
 const { readAuthConfig, basicAuthHeader, authFilePath, writeAuthFile, removeAuthFile, cleartextCredentialsWarning } = require('../src/auth.ts');
 
 describe('[RQARGS] rqliteProcess.buildArgs', () => {
@@ -480,6 +480,109 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
       } finally {
         fs.rmSync(dataDir, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe('core without DNS discovery: join through storages.engines.rqlite.joinAddresses', () => {
+    const tls = { caFile: '/tls/ca.crt', certFile: '/tls/node.crt', keyFile: '/tls/node.key' };
+
+    it('[DLJN1] the start mode: join addresses on an empty data dir join (voter or non-voter); Raft state, bootstrapCluster or DNS discovery win', () => {
+      assert.equal(raftStartMode({ hasRaftState: false, hasJoinAddresses: true }), 'join-configured');
+      assert.equal(raftStartMode({ hasRaftState: false, hasJoinAddresses: true, nonVoter: true }), 'join-configured');
+      assert.equal(raftStartMode({ hasRaftState: true, hasJoinAddresses: true }), 'standalone');
+      assert.equal(raftStartMode({ hasRaftState: false, hasJoinAddresses: true, bootstrapCluster: true }), 'standalone');
+      assert.equal(raftStartMode({ hasRaftState: false, hasJoinAddresses: false }), 'standalone');
+      assert.equal(raftStartMode({ dnsDomain: 'mc.example.com', discoveryEnabled: true, hasRaftState: false, hasJoinAddresses: true }), 'join');
+    });
+
+    it('[DLJN2] the configured addresses: validated, the Raft port added to a bare host, this core and duplicates left out', () => {
+      assert.equal(joinAddressesProblem(null), null);
+      assert.equal(joinAddressesProblem([]), null);
+      assert.equal(joinAddressesProblem(['10.0.0.5:4002', 'core-a.lan', '[fd00::1]:4102', 'fd00::2']), null);
+      assert.equal(joinAddressesProblem('10.0.0.5:4002, 10.0.0.6:4002'), null, 'an environment override (comma-separated)');
+      assert.match(joinAddressesProblem({ a: 1 }), /must be a list/);
+      assert.match(joinAddressesProblem([4002]), /must be a list/);
+      assert.match(joinAddressesProblem(['http://10.0.0.5:4002']), /is not a Raft address/);
+      assert.match(joinAddressesProblem(['10.0.0.5:99999']), /is not a Raft address/);
+      assert.deepEqual(configuredJoinTargets(['10.0.0.5:4002', '10.0.0.6', '10.0.0.6:4002', '[fd00::1]:4102', 'fd00::2'], '10.0.0.5', 4002),
+        ['10.0.0.6:4002', '[fd00::1]:4102', '[fd00::2]:4002']);
+      assert.deepEqual(configuredJoinTargets(['10.0.0.5:4102'], '10.0.0.5', 4002), ['10.0.0.5:4102'], 'another port of the same host is another node');
+      assert.deepEqual(configuredJoinTargets(null, '10.0.0.5', 4002), []);
+      assert.throws(() => configuredJoinTargets(['not an address'], null, 4002), /is not a Raft address/);
+    });
+
+    it('[DLJN3] the join keeps Raft mTLS and the credentials of the DNS path: -join, -raft-non-voter, -node-* and -join-as', () => {
+      const args = buildArgs({
+        ...baseOpts,
+        coreIp: '10.0.0.6',
+        nonVoter: true,
+        joinAddresses: ['10.0.0.5:4002'],
+        tls,
+        auth: { username: 'pryv', password: 'secret', enforce: true },
+        authFile: '/var/pryv/rqlite-data/auth.json'
+      });
+      assert.equal(args[args.indexOf('-join') + 1], '10.0.0.5:4002');
+      assert(args.includes('-raft-non-voter'), args.join(' '));
+      assert.equal(args[args.indexOf('-node-ca-cert') + 1], '/tls/ca.crt');
+      assert.equal(args[args.indexOf('-node-cert') + 1], '/tls/node.crt');
+      assert.equal(args[args.indexOf('-node-key') + 1], '/tls/node.key');
+      assert(args.includes('-node-verify-client'), args.join(' '));
+      assert.equal(args[args.indexOf('-join-as') + 1], 'pryv');
+      assert(!args.includes('-disco-mode'), args.join(' '));
+      assert(!args.includes('-bootstrap-expect'), args.join(' '));
+      assert.equal(args[args.indexOf('-raft-adv-addr') + 1], '10.0.0.6:4002');
+      // Without TLS or enforced credentials: neither set of flags.
+      const plain = buildArgs({ ...baseOpts, coreIp: '10.0.0.6', joinAddresses: ['10.0.0.5:4002'] });
+      assert(!plain.includes('-node-ca-cert') && !plain.includes('-join-as'), plain.join(' '));
+      assert(!plain.includes('-raft-non-voter'), 'a voter');
+    });
+
+    /** start() with a fake rqlited that records its argv and exits; resolves with that argv. */
+    async function argvOfStart (opts) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dljn-'));
+      const argvFile = path.join(dir, 'argv.json');
+      const bin = path.join(dir, 'fake-rqlited');
+      fs.writeFileSync(bin, `#!${process.execPath}\nrequire('fs').writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));\nprocess.exit(3);\n`, { mode: 0o755 });
+      const dataDir = path.join(dir, 'data');
+      try {
+        let error = null;
+        try {
+          await start({ ...baseOpts, binPath: bin, dataDir, httpPort: 47_000 + Math.floor(Math.random() * 1000), log () {}, warn () {}, ...opts(dataDir) });
+        } catch (err) { error = err; }
+        return { argv: fs.existsSync(argvFile) ? JSON.parse(fs.readFileSync(argvFile, 'utf8')) : null, error };
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    it('[DLJN4] start() passes -join to an empty data dir only, and the exit names the join, not only the port', async () => {
+      const member = () => ({ coreIp: '10.0.0.6', nonVoter: true, tls, bootstrapCluster: false, configuredJoinAddresses: ['10.0.0.5:4002'] });
+      const first = await argvOfStart(member);
+      assert.equal(first.argv[first.argv.indexOf('-join') + 1], '10.0.0.5:4002');
+      assert(first.argv.includes('-raft-non-voter'));
+      assert.match(first.error.message, /rqlited exited before becoming ready \(code=3/);
+      assert.match(first.error.message, /join to the platform's cluster through 10\.0\.0\.5:4002 failed/);
+      assert.match(first.error.message, /storages\.engines\.rqlite\.auth/, 'no credentials: named as a cause');
+      const restart = await argvOfStart((dataDir) => {
+        fs.mkdirSync(dataDir, { recursive: true });
+        fs.writeFileSync(path.join(dataDir, 'raft.db'), '');
+        return member();
+      });
+      assert(!restart.argv.includes('-join'), 'a node holding Raft state restarts from it: ' + restart.argv.join(' '));
+      assert.doesNotMatch(restart.error.message, /join to the platform's cluster/);
+    });
+
+    it('[DLJN5] start() refuses a non-voter with an empty data dir and nothing to join, and a list naming only this core, before rqlited is spawned', async () => {
+      const none = await argvOfStart(() => ({ coreIp: '10.0.0.6', nonVoter: true, tls, bootstrapCluster: false, configuredJoinAddresses: null }));
+      assert.equal(none.argv, null, 'rqlited was not spawned');
+      assert.match(none.error.message, /non-voter \(core\.nonVoter\) starting with an empty Raft data dir/);
+      assert.match(none.error.message, /storages\.engines\.rqlite\.joinAddresses/);
+      const self = await argvOfStart(() => ({ coreIp: '10.0.0.6', tls, bootstrapCluster: false, configuredJoinAddresses: ['10.0.0.6:4002'] }));
+      assert.equal(self.argv, null);
+      assert.match(self.error.message, /lists only its own Raft address/);
+      const bad = await argvOfStart(() => ({ coreIp: '10.0.0.6', tls, bootstrapCluster: false, configuredJoinAddresses: ['https://x'] }));
+      assert.equal(bad.argv, null);
+      assert.match(bad.error.message, /is not a Raft address/);
     });
   });
 

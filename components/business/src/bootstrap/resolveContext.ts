@@ -36,7 +36,13 @@ export interface BootstrapContext {
     rqliteAuth: { username: string; password: string; enforce: boolean } | null;
     ledgerHmacKey: string | null;
   };
-  rqlite: { raftPort: number; httpPort: number };
+  /**
+   * `joinAddresses`: this core's Raft address (`core.ip:raftPort`) when it has
+   * no `dns.domain` (DNSless multi-core): its joiners have no DNS discovery and
+   * join the Raft cluster through it. Null with a `dns.domain` (discovery) or
+   * without `core.ip`.
+   */
+  rqlite: { raftPort: number; httpPort: number; joinAddresses: string[] | null };
 }
 
 /**
@@ -107,14 +113,26 @@ export function resolveContext (config: ConfigReader, args: CliArgs): BootstrapC
     : (typeof rawRaftPort === 'string' && /^[0-9]+$/.test(rawRaftPort) ? Number(rawRaftPort) : 4002);
   const httpPort = httpPortFromUrl(config.get('storages:engines:rqlite:url')) ?? 4001;
 
+  // Bundle v6 `rqlite.joinAddresses`: without a dns.domain the joiner has no
+  // DNS discovery; it joins through this core's Raft address, which this
+  // core's rqlited advertises (`-raft-adv-addr core.ip:raftPort`).
+  const coreIp = firstString(config.get('core:ip'));
+  const joinAddresses = dnsDomain == null && coreIp != null ? [raftAddress(coreIp, raftPort)] : null;
+
   return {
     caDir,
     tokensPath,
     dnsDomain,
     ackUrlBase,
     secrets: { adminAccessKey, filesReadTokenSecret, keyRoot, letsEncryptAtRestKey, piiHmacKey, peer, rqliteAuth, ledgerHmacKey },
-    rqlite: { raftPort, httpPort }
+    rqlite: { raftPort, httpPort, joinAddresses }
   };
+}
+
+/** `host:port`, an IPv6 host in brackets. */
+export function raftAddress (host: string, port: number): string {
+  const bare = host.trim().replace(/^\[|\]$/g, '');
+  return (bare.includes(':') ? `[${bare}]` : bare) + ':' + port;
 }
 
 /** A set, non-placeholder secret value. */

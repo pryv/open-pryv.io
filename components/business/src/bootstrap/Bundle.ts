@@ -54,6 +54,10 @@ import type {} from 'node:fs';
  *     copies it into its bootstrap config, so it derives the same keys. A
  *     platform without it sends none: the joiner derives from the admin key
  *     the bundle carries, like the issuer. A v5 joiner refuses a v6 bundle.
+ *     Also optional in v6: `rqlite.joinAddresses`, the Raft address(es)
+ *     (`host:port`) of the issuing core, sent by an issuer without
+ *     `dns.domain` (DNSless multi-core): its joiner has no DNS discovery and
+ *     joins the platform's Raft cluster through them.
  */
 
 const BUNDLE_VERSION = 6;
@@ -84,7 +88,7 @@ type AssembleInput = {
     rqlite?: { auth?: RqliteAuthSecrets | null } | null;
     accountErasure?: { ledger?: { hmacKey?: string | null } | null } | null;
   };
-  rqlite?: { raftPort?: number; httpPort?: number };
+  rqlite?: { raftPort?: number; httpPort?: number; joinAddresses?: string[] | null };
 };
 
 type PlatformSecretsAssembled = {
@@ -102,8 +106,12 @@ type BundleShape = {
   cluster: { domain: string; ackUrl: string; joinToken: string; ca: { certPem: string } };
   node: { id: string; ip: string | null; hosting: string | null; url: string | null; certPem: string; keyPem: string };
   platformSecrets: PlatformSecretsAssembled;
-  rqlite: { raftPort: number; httpPort: number };
+  rqlite: { raftPort: number; httpPort: number; joinAddresses?: string[] };
 };
+
+// `host:port` (an IPv6 host in brackets): what rqlited's `-join` takes.
+const RAFT_ADDRESS_RE = /^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+):\d{1,5}$/;
+const MAX_JOIN_ADDRESSES = 16;
 
 /**
  * Assemble a bundle object (latest version, `issuedAt` now) from its
@@ -135,6 +143,7 @@ type BundleShape = {
  * @param [input.rqlite]
  * @param [input.rqlite.raftPort=4002]
  * @param [input.rqlite.httpPort=4001]
+ * @param [input.rqlite.joinAddresses] - Raft addresses (`host:port`) a joiner without DNS discovery joins through; omitted when null or empty
  */
 function assemble (input: AssembleInput): BundleShape {
   if (!input || typeof input !== 'object') {
@@ -177,6 +186,14 @@ function assemble (input: AssembleInput): BundleShape {
   if (ledgerHmacKey != null) {
     platformSecrets.accountErasure = { ledger: { hmacKey: ledgerHmacKey } };
   }
+  const rqliteOut: BundleShape['rqlite'] = {
+    raftPort: rqlite.raftPort ?? 4002,
+    httpPort: rqlite.httpPort ?? 4001
+  };
+  if (rqlite.joinAddresses != null && rqlite.joinAddresses.length > 0) {
+    validateJoinAddresses(rqlite.joinAddresses, 'Bundle.assemble');
+    rqliteOut.joinAddresses = [...rqlite.joinAddresses];
+  }
   return {
     version: BUNDLE_VERSION,
     issuedAt: new Date().toISOString(),
@@ -195,11 +212,16 @@ function assemble (input: AssembleInput): BundleShape {
       keyPem: input.node.keyPem
     },
     platformSecrets,
-    rqlite: {
-      raftPort: rqlite.raftPort ?? 4002,
-      httpPort: rqlite.httpPort ?? 4001
-    }
+    rqlite: rqliteOut
   };
+}
+
+/** v6 `rqlite.joinAddresses`, when present: 1 to 16 Raft addresses (`host:port`). */
+function validateJoinAddresses (value: unknown, context: string): void {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_JOIN_ADDRESSES ||
+    !value.every((v) => typeof v === 'string' && RAFT_ADDRESS_RE.test(v))) {
+    throw new Error(`${context}: rqlite.joinAddresses must be a list of 1 to ${MAX_JOIN_ADDRESSES} Raft addresses (host:port, an IPv6 host in brackets)`);
+  }
 }
 
 /**
@@ -257,6 +279,7 @@ function validate (bundleIn: unknown): BundleShape {
   validateRqliteAuthSecrets(bundle.platformSecrets.rqlite);
   validateLedgerSecrets(bundle.platformSecrets.accountErasure);
   requireAll(bundle.rqlite, REQUIRED_RQLITE, 'bundle.rqlite');
+  if (bundle.rqlite.joinAddresses !== undefined) validateJoinAddresses(bundle.rqlite.joinAddresses, 'Bundle.validate');
   return bundle;
 }
 
