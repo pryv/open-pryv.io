@@ -387,24 +387,33 @@ if (cluster.isPrimary) {
     // registration advertises it (the embedded DNS answers a site name with the
     // cores that advertise it). The folders are checked first, without the
     // database; then no core id and no existing user may be a site name. The
-    // api workers repeat the checks before they listen.
+    // api workers repeat the checks before they listen. A site only a row of
+    // the platform store gives never stops the boot: one that fails the checks
+    // is logged, and the api workers leave it out.
     {
       const { parseHostedSites } = require('../components/business/src/hostedSites.ts');
+      const { storeOnlyNames } = require('../components/business/src/platformConfig/siteSources.ts');
       const sites = parseHostedSites(config);
       if (sites.size > 0) {
-        const { checkStaticSiteFolders, checkHostedSitesAtBoot } = require('../components/api-server/src/hostedSitesIngress.ts');
+        const { checkStaticSiteFolders, checkHostedSitesWithRows } = require('../components/api-server/src/hostedSitesIngress.ts');
+        const storeOnly = storeOnlyNames(config, 'hostedSites', sites.keys());
         let problems = checkStaticSiteFolders(sites);
         if (problems.length === 0) {
           const { getUsersRepository } = require('../components/business/src/users/index.ts');
           const { getPlatform } = require('../components/platform/src/index.ts');
-          problems = await checkHostedSitesAtBoot(sites, await getUsersRepository(), await getPlatform());
+          const checked = await checkHostedSitesWithRows(sites, storeOnly, await getUsersRepository(), await getPlatform());
+          problems = checked.problems;
+          for (const [name, siteProblems] of checked.dropped) {
+            sites.delete(name);
+            for (const p of siteProblems) error(`[hosted-sites] ${p} (a site of the platform store: not served on this core)`);
+          }
         }
         if (problems.length > 0) {
           for (const p of problems) error('[hosted-sites] ' + p);
           throw new Error('hosted sites configuration is invalid (see above)');
         }
         for (const site of sites.values()) {
-          log(`[hosted-sites] ${site.name}: ${site.kind === 'static' ? 'static ' + site.root : 'proxy ' + site.upstream}`);
+          log(`[hosted-sites] ${site.name}: ${site.kind === 'static' ? 'static ' + site.root : 'proxy ' + site.upstream}${storeOnly.has(site.name) ? ' (platform store)' : ''}`);
         }
       }
     }
@@ -413,13 +422,23 @@ if (cluster.isPrimary) {
     // With a route configured no account may be named `adapter` (in dnsLess its
     // API lives under /adapter/...). Checked here so a refusal is one clear
     // line, not a worker crash loop; the api workers repeat it before they listen.
+    // Routes only a row of the platform store gives never stop the boot (logged,
+    // left out by the api workers); a route the row names without an upstream in
+    // this core's files is not served here.
     {
-      const { parseAdapterRoutes, checkAdapterRoutesAtBoot } = require('../components/business/src/adapterRoutes.ts');
+      const { parseAdapterRoutes, checkAdapterRoutesAtBoot, adapterRoutesInputFromConfig } = require('../components/business/src/adapterRoutes.ts');
+      const { storeOnlyNames } = require('../components/business/src/platformConfig/siteSources.ts');
       const routes = parseAdapterRoutes(config);
+      for (const name of adapterRoutesInputFromConfig(config).notServedHere) {
+        warn(`[adapter-routes] ${name}: named by the platform store, no upstream in this core's files: not served on this core`);
+      }
       if (routes.size > 0) {
         const { getUsersRepository } = require('../components/business/src/users/index.ts');
         const problems = await checkAdapterRoutesAtBoot(routes, await getUsersRepository());
-        if (problems.length > 0) {
+        if (problems.length > 0 && storeOnlyNames(config, 'adapterRoutes', routes.keys()).size === routes.size) {
+          for (const p of problems) error(`[adapter-routes] ${p} (routes of the platform store: not served on this core)`);
+          routes.clear();
+        } else if (problems.length > 0) {
           for (const p of problems) error('[adapter-routes] ' + p);
           throw new Error('adapter routes configuration is invalid (see above)');
         }
@@ -829,6 +848,15 @@ if (cluster.isPrimary) {
       (await getPlatform()).followHostingRow();
     } catch (err) {
       warn('[core-hosting] a change of this core\'s hosting in the platform store is not followed (the core-info row keeps the hosting read at start): ' + err.message);
+    }
+    // The hosted site names may come from a row of the platform store: the
+    // master writes the core-info row again (`sites`) when a load changes them.
+    try {
+      const { getPlatform } = require('../components/platform/src/index.ts');
+      const { followHostedSiteNames } = require('../components/business/src/platformConfig/siteSources.ts');
+      followHostedSiteNames(await getPlatform(), config);
+    } catch (err) {
+      warn('[hosted-sites] a change of the site names in the platform store is not followed (the core-info row keeps the names read at start): ' + err.message);
     }
 
     // Read once, before the API workers are forked: each API worker is told

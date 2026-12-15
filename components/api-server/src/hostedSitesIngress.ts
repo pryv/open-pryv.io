@@ -15,6 +15,7 @@ import type { TLSSocket } from 'node:tls';
 import type { Logger } from '@pryv/boiler';
 import type { HostedSite, ProxySite, StaticSite } from 'business/src/hostedSites.ts';
 import { redactUrl } from 'utils/src/redactUrl.ts';
+import { guardedLookup } from 'business/src/types.ts';
 import { failIngress, hasEncodedSeparatorOrDotSegment } from './ingressGuard.ts';
 
 /**
@@ -134,11 +135,21 @@ function buildHostedSitesIngress (opts: {
   dnsLess: boolean;
   logger: Logger;
   upstreamIdleTimeoutMs?: number;
+  /**
+   * Proxy sites whose upstream a row of the platform store gives: fetched
+   * over https only, through the guarded lookup of the event types source
+   * (an address that resolves to a private, loopback or link-local address
+   * is refused when the socket connects, answered 502), on sockets of their
+   * own (never one opened for an unguarded upstream).
+   */
+  guardedSites?: ReadonlySet<string>;
 }) {
   const { sites, logger } = opts;
   const domain = (opts.domain || '').toLowerCase() || null;
   const dnsLess = opts.dnsLess === true;
   const upstreamIdleTimeoutMs = opts.upstreamIdleTimeoutMs ?? DEFAULT_UPSTREAM_IDLE_TIMEOUT_MS;
+  const guardedSites = opts.guardedSites ?? new Set<string>();
+  const guardedAgent = guardedSites.size === 0 ? null : new https.Agent({ keepAlive: true, lookup: guardedLookup as unknown as https.AgentOptions['lookup'] });
 
   if (sites.size > 0 && !dnsLess && domain == null) {
     throw new Error('hostedSites needs dns.domain (Host match) or dnsLess (path prefix)');
@@ -329,8 +340,15 @@ function buildHostedSitesIngress (opts: {
       const value = req.headers[name];
       if (value != null) headers[name] = value;
     }
+    const guarded = guardedSites.has(site.name);
+    if (guarded && (target.protocol !== 'https:' || guardedAgent == null)) {
+      logger.warn(`[hosted-sites] ${site.name}: an upstream of the platform store is fetched over https only, answered 502 ${redactUrl(req.url)}`);
+      plain(res, 502, 'Bad Gateway', {}, req.method === 'HEAD');
+      return;
+    }
     const client = target.protocol === 'https:' ? https : http;
-    const proxyReq = client.request(target, { method: req.method, headers }, (proxyRes: IncomingMessage) => {
+    const requestOptions = guarded ? { method: req.method, headers, agent: guardedAgent as https.Agent } : { method: req.method, headers };
+    const proxyReq = client.request(target, requestOptions, (proxyRes: IncomingMessage) => {
       if (res.destroyed) {
         proxyRes.destroy();
         return;
@@ -472,4 +490,27 @@ async function checkHostedSitesAtBoot (
   return problems;
 }
 
-export { buildHostedSitesIngress, checkStaticSiteFolders, checkHostedSitesAtBoot };
+/**
+ * The boot checks of `checkHostedSitesAtBoot` with the sites only a row of
+ * the platform store gives (`storeOnly`) judged one by one: such a site that
+ * fails them is left out on this core (`dropped`, with its problems), never
+ * stops the boot; the problems of the files' sites do (`problems`).
+ */
+async function checkHostedSitesWithRows (
+  sites: Map<string, HostedSite>,
+  storeOnly: ReadonlySet<string>,
+  usersRepository: { usernameExistsOnPlatform: (username: string) => Promise<boolean> },
+  platform: { getAllCoreInfos: () => Promise<Array<{ id?: string }>> }
+): Promise<{ problems: string[]; dropped: Map<string, string[]> }> {
+  const own = new Map([...sites].filter(([name]) => !storeOnly.has(name)));
+  const problems = own.size > 0 ? await checkHostedSitesAtBoot(own, usersRepository, platform) : [];
+  const dropped = new Map<string, string[]>();
+  for (const [name, site] of sites) {
+    if (!storeOnly.has(name)) continue;
+    const siteProblems = await checkHostedSitesAtBoot(new Map([[name, site]]), usersRepository, platform);
+    if (siteProblems.length > 0) dropped.set(name, siteProblems);
+  }
+  return { problems, dropped };
+}
+
+export { buildHostedSitesIngress, checkStaticSiteFolders, checkHostedSitesAtBoot, checkHostedSitesWithRows };

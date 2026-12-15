@@ -23,11 +23,12 @@ const { WebhooksService } = require('webhooks/src/service.ts');
 const { buildHfsIngress } = require('./hfsIngress.ts');
 const { buildPreviewsIngress, previewsWorkerRuns } = require('./previewsIngress.ts');
 const { usernameInHost } = require('business/src/usernameSubdomains.ts');
-const { buildHostedSitesIngress, checkHostedSitesAtBoot } = require('./hostedSitesIngress.ts');
+const { buildHostedSitesIngress, checkHostedSitesWithRows } = require('./hostedSitesIngress.ts');
+const { storeOnlyNames, storeProxyNames } = require('business/src/platformConfig/siteSources.ts');
 const { guardIngress } = require('./ingressGuard.ts');
 const { applyResponseIdleTimeout, readResponseIdleTimeoutMs } = require('./callLimits.ts');
 const { parseHostedSites } = require('business/src/hostedSites.ts');
-const { parseAdapterRoutes, checkAdapterRoutesAtBoot } = require('business/src/adapterRoutes.ts');
+const { parseAdapterRoutes, checkAdapterRoutesAtBoot, adapterRoutesInputFromConfig } = require('business/src/adapterRoutes.ts');
 const { buildAdapterIngress, attachAdapterContinueCheck, adapterAddressingFor } = require('./adapterIngress.ts');
 const { getPlatform } = require('platform');
 const { checkValidityWindow, clockSkewSecondsFromConfig } = require('business/src/acme/certUtils.ts');
@@ -104,8 +105,10 @@ class Server {
       logger: this.logger
     });
     // Hosted sites answer next (after adapter routes, below): their traffic never reaches HFS or the API
-    // middleware. A site that cannot be served (no folder, or its name is a
-    // core id or a user's) stops the boot, so this core never advertises it half-way.
+    // middleware. A site of the files that cannot be served (no folder, or its
+    // name is a core id or a user's) stops the boot, so this core never
+    // advertises it half-way; a site only a row of the platform store gives is
+    // left out on this core instead.
     const sites = parseHostedSites(config);
     const platform = await getPlatform();
     if (platformEarly) await platform.registerSelf();
@@ -113,9 +116,13 @@ class Server {
     // them current, so a DNS record written on another core is learnt within
     // the interval (unref'd timer, a failed read keeps the previous names).
     if (usernameInHost(config)) platform.startPlatformNamesRefresh();
-    const siteProblems = await checkHostedSitesAtBoot(sites, await getUsersRepository(), platform);
-    if (siteProblems.length > 0) {
-      throw new Error('Hosted sites cannot be served: ' + siteProblems.join('; '));
+    const siteCheck = await checkHostedSitesWithRows(sites, storeOnlyNames(config, 'hostedSites', sites.keys()), await getUsersRepository(), platform);
+    if (siteCheck.problems.length > 0) {
+      throw new Error('Hosted sites cannot be served: ' + siteCheck.problems.join('; '));
+    }
+    for (const [name, problems] of siteCheck.dropped) {
+      sites.delete(name);
+      this.logger.error(`hosted site ${name} (platform store) not served on this core: ${problems.join('; ')}`);
     }
     for (const site of sites.values()) {
       this.logger.info(`hosted site ${site.name}: ${site.kind === 'static' ? 'static ' + site.root : 'proxy ' + site.upstream}`);
@@ -124,7 +131,8 @@ class Server {
       sites,
       domain: (config.get('dns:domain') as string) || null,
       dnsLess: config.get('dnsLess:isActive') === true,
-      logger: this.logger
+      logger: this.logger,
+      guardedSites: storeProxyNames(config, sites.keys())
     });
     // Image previews, the same way: `/{user}/previews/events/{id}` (or
     // `/previews/events/{id}` with the username in the host) goes to the previews
@@ -149,14 +157,25 @@ class Server {
     // Adapter routes answer before everything else (Socket.IO's own path
     // aside): `/adapter/<name>/...` on every host goes to the route's sidecar.
     // No core route starts like that, so nothing of the API is shadowed.
+    // A route a row of the platform store names without an upstream in this
+    // core's files is not served here (left out by parseAdapterRoutes).
     const adapterRoutes = parseAdapterRoutes(config);
+    for (const name of adapterRoutesInputFromConfig(config).notServedHere ?? []) {
+      this.logger.warn(`adapter route ${name} (platform store) not served on this core: no upstream in this core's files`);
+    }
     let toAdapters = toSites;
     let adaptersDispatch: { refuseBeforeContinue: unknown } | null = null;
     if (adapterRoutes.size > 0) {
       const adapterProblems = await checkAdapterRoutesAtBoot(adapterRoutes, await getUsersRepository());
-      if (adapterProblems.length > 0) {
+      // When only a row of the platform store gives the routes, a problem leaves them out instead of stopping the boot.
+      if (adapterProblems.length > 0 && storeOnlyNames(config, 'adapterRoutes', adapterRoutes.keys()).size === adapterRoutes.size) {
+        this.logger.error('adapter routes of the platform store not served on this core: ' + adapterProblems.join('; '));
+        adapterRoutes.clear();
+      } else if (adapterProblems.length > 0) {
         throw new Error('Adapter routes cannot be served: ' + adapterProblems.join('; '));
       }
+    }
+    if (adapterRoutes.size > 0) {
       for (const route of adapterRoutes.values()) {
         this.logger.info(`adapter route ${route.name}: ${route.upstream} paths ${route.paths.join(' ')}`);
       }
