@@ -5,6 +5,7 @@ change made to the stored records afterwards can be found offline. Optional sign
 optional copy of them kept outside the store (the anchor) make a rewrite of the chain itself detectable.
 This page is for the operator who runs a core and for the auditor who checks its audit log.
 
+- [How it works](#how-it-works)
 - [What the chain proves, and what it does not](#what-the-chain-proves-and-what-it-does-not)
 - [Configuration](#configuration)
 - [Key custody and rotation](#key-custody-and-rotation)
@@ -80,6 +81,10 @@ and lists the records outside the chain.
   what the chain can show, except as records outside the chain when they do get stored.
 - **Clocks are not checked.** A record's `time` is data like any other field; the chain's order is carried by the
   links. The verifier makes no check of record times along the chain.
+- **A whole trail removed with its chain and its checkpoints** leaves nothing in the store for `verify` to read.
+  Only the anchor copy keeps a trace of it: with `--anchors` on the whole store, its lines read as the
+  `anchored-trail-absent` warning, which the operator matches with the erasure ledger (an erased account); a trail
+  that is absent with no erasure recorded is an incident. Without an anchor copy nothing shows it.
 
 ## Configuration
 
@@ -115,8 +120,9 @@ The boot logs one line:
 
 **A failure of the chain never loses a record and never fails a call.** When the chain step fails (the trail's lock
 not obtained in time, 5 seconds per record on PostgreSQL, queue wait included; a damaged or missing chain table;
-on PostgreSQL a trail's queue of 1000 waiting writes full in one process), the record is written once outside the chain, and an ERROR is logged (at most once a minute, with the
-count since the process started); the verifier then reports that record (`unchained-row`). When the head of a
+on PostgreSQL a trail's queue of 1000 waiting writes full in one process), the record is written once outside the
+chain, and an ERROR is logged (at most once a minute, with the count since the process started); the verifier
+then reports that record (`unchained-row`). When the head of a
 trail is missing while chain rows exist, or the next position is already taken, the server writes a `restart`
 row and goes on; the verifier reports it (`restart`). The trail chains again by itself from the next record.
 
@@ -292,7 +298,7 @@ node bin/audit-chain.js verify --config verify.yml \
 |---|---|---|
 | `row-mismatch` | the stored record no longer hashes to its chain row: an edit | treat as an incident: the record at that seq was changed |
 | `row-missing` | a chain row whose record is gone: a deletion | incident |
-| `link-broken` | a row does not link to the one before it, or a seq repeated, out of order, below 1 | incident (rows inserted or reordered) |
+| `link-broken` | a row does not link to the one before it, or a seq repeated, out of order, below 1; with two rows at one seq, the one named is the one read second, not necessarily the one inserted | incident (rows inserted or reordered) |
 | `seq-gap` | positions missing from the chain: records and chain rows deleted | incident; on the platform trail, see [retention](#platform-trail-retention-with-the-chain) |
 | `genesis-mismatch` | the first row does not start from this trail's genesis: a rebuilt or grafted trail | incident |
 | `genesis-unverifiable` | the chain's start values were lost with its head | permanent, see below |
@@ -328,8 +334,9 @@ Nothing repairs these; the operator explains each once, in writing, to whoever a
   is `unchained-row`: none can be shown to predate the chain), or its next position was taken. A signed checkpoint
   taken before the restart still proves the records up to its seq.
 - **`genesis-unverifiable`**: as above; the chain's start values went with the head.
-- **A platform trail whose oldest records were removed while the chain was on, by a build without prune anchors**:
-  `seq-gap` at its start for good, since nothing vouches for the cut.
+- **A platform trail whose oldest chained records were removed without a prune anchor** (by hand, or by a build
+  that predates prune anchors; no release does this): `seq-gap` at its start for good, since nothing vouches for
+  the cut. Records removed before the trail was chained are not this case: they predate the chain.
 - **A prune anchor no key vouches for** (`seq-gap` with keys given, "rests on a prune anchor no key given vouches
   for"): signing was turned on after hash-only prunes, or an old key is lost. Without keys it reads as the
   `unsigned-cut` / `unknown-key` warning.
@@ -344,7 +351,13 @@ Nothing repairs these; the operator explains each once, in writing, to whoever a
   them, `verify` reports them as information (`rows before the chain`) and fails nothing. Run the auditor's
   `--chain-since` with the time the last process of the platform was upgraded.
 - **Rollback to a release without the chain:** its records are outside the chain; after upgrading again they are
-  `unchained-row` in every trail that was chained, and the chain continues from its head.
+  `unchained-row` in every trail that was chained, and the chain continues from its head. **With a platform-trail
+  retention set** (`audit.platformTrail.retentionDays`), such a release's retention pass removes records and leaves
+  their chain rows (it does not know the chain's tables): after upgrading again, each is `row-missing` (FAIL) for
+  good, and no later cut passes the first of them, so the retention stops there (the WARN of
+  [Platform-trail retention with the chain](#platform-trail-retention-with-the-chain)). Set `retentionDays` to
+  `null` before rolling back, and set it again after the upgrade; if that was not done, explain the `row-missing`
+  findings once, as a permanent finding.
 - **Turning the chain off** (`audit.chain.active: false` in every process, then a restart): records are written
   without chain rows. In a trail that was chained, each record written while it was off is `unchained-row`; a
   trail never chained stays `no-chain` (a warning). Turned on again, the chain continues from its head; the
@@ -353,26 +366,37 @@ Nothing repairs these; the operator explains each once, in writing, to whoever a
 ## Platform-trail retention with the chain
 
 With `audit.platformTrail.retentionDays` set (INSTALL.md, "Platform trail: retention and export"), the platform
-trail's oldest records are removed. With the chain, a removal never leaves a cut nobody can check:
+trail's oldest records are removed. With the chain, each removal leaves a prune anchor at its cut, from which
+`verify` starts the platform trail's chain. Signed, the anchor vouches for the cut to whoever holds the core's
+public key; unsigned (hash-only) it does not (`unsigned-cut`). In both cases, a rewrite of the removed range that
+also removed its stored checkpoints is found only against the anchor copy (`anchor-mismatch` on the anchor lines
+below the cut whose stored checkpoint is gone): the pass checks the range as the verifier would, no more, so it signs
+over such a rewrite and removes the evidence of it from the store.
 
 - **The cut is a seq ceiling.** The pass picks the records old enough (oldest first, by time), then removes only
   those chained up to the highest seq below which every chained record is old enough, plus old records outside the
   chain. No chained record is ever kept below a cut. A record with an old time chained above newer ones simply
   waits until the cut reaches it.
-- **The range is verified before anything is signed.** Every record from the previous anchor up to the cut is
-  checked against its hash and its link, and every stored checkpoint of the range. Then the pass writes a `prune`
+- **What goes is checked before anything is signed.** Every record from the previous anchor up to the cut is
+  checked against its hash and its link, and every stored checkpoint of the range. A record left at or below the
+  previous anchor (the rest of a removal stopped before its end, or whatever someone who planted an anchor put
+  there) goes too: it is checked against its own hash only, since nothing links it to what was removed before (the
+  verifier reports such rows as `below-cut`, and with keys an anchor no key vouches for as a `seq-gap`). Then the
+  pass writes a `prune`
   checkpoint at the cut (signed with the core's key, unsigned in hash-only mode: `unsigned-cut`), puts it in the
   record of the removal (`admin.platformTrail.pruned`, `result.anchor`), stores it, signs the head at once when it
   has a key, and only then removes. The verifier starts the platform trail's chain from the latest prune anchor
   (with keys given, the latest one they signed).
-- **A platform trail that fails its own verification is not pruned.** The pass removes nothing and writes no
-  record; it logs an ERROR naming the seq and the class of the first failure, with `prune refused: <class>; N
-  refused since start`, at every sweep until the finding is dealt with. Run `verify --user platform-trail` to read
-  it.
+- **A failure of that check removes nothing.** The pass writes no record and no anchor; it logs an ERROR naming
+  the seq and the class of the first failure, with `prune refused: <class>; N refused since start`, at every sweep
+  until the finding is dealt with. `bin/admin.js audit prune` prints the class and the seq on standard error and
+  exits 1. Run `verify --user platform-trail` to read it. What the check does not cover, the links below the
+  previous anchor and the anchor itself, stays the verifier's to report.
 - **A record dated in the future**, or **a chain row whose record is gone**, holds the retention back from that seq:
   the log says `... wait: chained above the cut (seq S), after the record at seq N dated <time>, not old enough
-  yet` (INFO), or `... the chain row at seq N has no record (gone): no cut passes it; verify the trail` (WARN). A
-  future date passes with time; a missing record is a `row-missing` finding to deal with as an incident.
+  yet` (INFO), or `... the chain row at seq N has no record (gone): no cut passes it; verify the trail` (WARN);
+  `bin/admin.js audit prune` says how many records wait and why. A future date passes with time; a missing record
+  is a `row-missing` finding to deal with as an incident.
 - The record's `anchor.from` says what the anchor vouches for below it: `genesis` or `prune-anchor` when the chain
   was whole, `gap` when it was not (missing seqs, a `restart` inside the range, a genesis whose start values were
   lost, or a record of the previous anchor that could not be found among the records of removals). Anchors the
@@ -396,8 +420,10 @@ trail's oldest records are removed. With the chain, a removal never leaves a cut
 - **`record.auditChain.source` is the backup's claim** (the summary of the backup run), copied after a shape check,
   verified by nobody. Under another account id, its `lastCheckpoint` can only be checked by whoever knows the
   source account's id (the signature is bound to it).
-- **An overwrite restore** (or an erasure then a restore without `audit.onUserDelete: keep`) removes the trail, its
-  chain and its checkpoints, and starts a new chain at seq 1, signed when the restoring process has the key. It
+- **Under `audit.onUserDelete: erase` (the default), an overwrite restore**, or a restore after an erasure, removes
+  the trail, its chain and its checkpoints, and starts a new chain at seq 1, signed when the restoring process has
+  the key. (Under `keep`, an overwrite restore keeps the trail: its chain continues and the imported records are
+  linked after it.) It
   passes `verify --pubkey`; with `--anchors`, the earlier anchor lines of that trail FAIL for good
   (`anchor-mismatch`), explained by the `account.restored` record: note its time and the backup it came from with
   the anchors, for the auditor. Never edit the anchors file.
