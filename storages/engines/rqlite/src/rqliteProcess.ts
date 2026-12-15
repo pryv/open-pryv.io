@@ -12,6 +12,9 @@
  * Single-core: starts rqlited as a standalone node (no join).
  * Multi-core (`cluster.discoveryEnabled`): finds its peers through DNS
  * discovery on lsc.{dns.domain}.
+ * DNSless multi-core member (no DNS discovery): joins through the Raft
+ * addresses of `storages.engines.rqlite.joinAddresses` (written by the join
+ * bundle) when its Raft data dir is empty.
  */
 
 import type { ChildProcess } from 'child_process';
@@ -73,6 +76,12 @@ interface RqliteOpts {
    * instead of the discovery flags.
    */
   joinAddresses?: string[] | null;
+  /**
+   * `storages.engines.rqlite.joinAddresses`: the Raft addresses a core
+   * without DNS discovery joins through when its Raft data dir is empty (see
+   * `raftStartMode`). Absent: read from the configuration by `start()`.
+   */
+  configuredJoinAddresses?: unknown;
   coreIp?: string | null;
   /**
    * Address the HTTP API listens on (`storages.engines.rqlite.httpBindAddr`).
@@ -165,10 +174,13 @@ function buildArgs (opts: RqliteOpts): string[] {
   }
 
   if (joinAddresses != null) {
-    // A voting core that is not the platform's first, starting from an empty
-    // data dir: it joins the cluster through the other cores' Raft addresses
-    // and never bootstraps one of its own. rqlited exits when the join fails
-    // (after its join attempts), and the boot fails with it.
+    // A core starting from an empty data dir that must join the platform's
+    // cluster: a voting core that is not the platform's first (DNS
+    // discovery), or any core without DNS discovery that has join addresses
+    // configured. It joins through the other cores' Raft addresses and never
+    // bootstraps a cluster of its own. rqlited exits when the join fails
+    // (after its join attempts), and the boot fails with it. The Raft TLS
+    // flags and `-join-as` below apply to the join as to any other start.
     if (joinAddresses.length === 0) {
       throw new Error('rqlite: no other core to join (the platform\'s other cores\' Raft addresses are needed)');
     }
@@ -230,30 +242,161 @@ function buildArgs (opts: RqliteOpts): string[] {
   return args;
 }
 
-type RaftStartMode = 'standalone' | 'discovery' | 'join';
+type RaftStartMode = 'standalone' | 'discovery' | 'join' | 'join-configured';
 
 /**
  * How rqlited starts its Raft node. Pure; exported for tests.
- * - `standalone`: no DNS discovery (single-core): rqlited bootstraps a
- *   one-node cluster on an empty data dir.
+ * - `standalone`: no DNS discovery and nothing to join: rqlited bootstraps a
+ *   one-node cluster on an empty data dir (single-core, the first core of a
+ *   DNSless platform), or restarts from the Raft state it holds.
  * - `discovery`: DNS discovery flags (with `-bootstrap-expect 1` for a
  *   voter): a non-voter (it never bootstraps), a node that holds Raft state
  *   (the flags are ignored on a restart), or the platform's first core
  *   allowed to bootstrap the cluster (`bootstrapCluster`).
  * - `join`: a voting core with an empty data dir that may not bootstrap:
- *   `-join` to the other cores, never a cluster of its own (with the
- *   discovery flags it would bootstrap a separate one-node cluster whenever
- *   the existing one is unreachable at that moment).
+ *   `-join` to the other cores listed in `lsc.<domain>`, never a cluster of
+ *   its own (with the discovery flags it would bootstrap a separate one-node
+ *   cluster whenever the existing one is unreachable at that moment).
+ * - `join-configured`: no DNS discovery (a DNSless multi-core member), an
+ *   empty data dir and join addresses configured
+ *   (`storages.engines.rqlite.joinAddresses`, written by the join bundle):
+ *   `-join` to those addresses, voter or non-voter. `-join` is passed for an
+ *   empty data dir only: a node holding Raft state restarts from it
+ *   (`standalone`), whatever the configuration lists. What a join that never
+ *   completed left in the data dir is not Raft state: `start()` clears it
+ *   first (`JOIN_PENDING_FILE`), here and for `join` / `discovery` alike.
  */
-function raftStartMode (opts: { dnsDomain?: string | null; discoveryEnabled?: boolean; nonVoter?: boolean; hasRaftState: boolean; bootstrapCluster?: boolean }): RaftStartMode {
-  if (opts.dnsDomain == null || opts.discoveryEnabled !== true) return 'standalone';
+function raftStartMode (opts: { dnsDomain?: string | null; discoveryEnabled?: boolean; nonVoter?: boolean; hasRaftState: boolean; bootstrapCluster?: boolean; hasJoinAddresses?: boolean }): RaftStartMode {
+  if (opts.dnsDomain == null || opts.discoveryEnabled !== true) {
+    if (opts.hasJoinAddresses === true && !opts.hasRaftState && opts.bootstrapCluster !== true) return 'join-configured';
+    return 'standalone';
+  }
   if (opts.nonVoter === true || opts.hasRaftState || opts.bootstrapCluster === true) return 'discovery';
   return 'join';
+}
+
+/**
+ * Why `storages.engines.rqlite.joinAddresses` is unusable, or null. Pure;
+ * used by `start()` (a malformed list stops it), exported for a boot check.
+ * Null, an empty list and a list of `host:port` (IPv6 hosts in brackets) or
+ * bare hosts (the Raft port is added) are accepted; a comma-separated string
+ * (an environment override) is read as a list.
+ */
+function joinAddressesProblem (value: unknown): string | null {
+  const list = joinAddressList(value);
+  if (list == null) return 'storages.engines.rqlite.joinAddresses must be a list of Raft addresses (host:port), or null';
+  for (const entry of list) {
+    if (parseRaftAddress(entry, 4002) == null) {
+      return `storages.engines.rqlite.joinAddresses: ${JSON.stringify(entry)} is not a Raft address (host:port, an IPv6 host in brackets)`;
+    }
+  }
+  return null;
+}
+
+/** `value` as a list of strings (null and '' give an empty list), or null when it is not one. */
+function joinAddressList (value: unknown): string[] | null {
+  if (value == null || value === '') return [];
+  if (typeof value === 'string') return value.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
+  if (!Array.isArray(value)) return null;
+  if (!value.every((v) => typeof v === 'string')) return null;
+  return value.map((s: string) => s.trim()).filter((s: string) => s.length > 0);
+}
+
+/** `entry` as `{ host, port }` (host without brackets), the Raft port added to a bare host; null when invalid. */
+function parseRaftAddress (entry: string, raftPort: number): { host: string; port: number } | null {
+  const text = entry.trim();
+  let host: string;
+  let port: string | null = null;
+  const bracketed = /^\[([0-9A-Fa-f:.]+)\](?::(\d+))?$/.exec(text);
+  if (bracketed != null) {
+    host = bracketed[1];
+    port = bracketed[2] ?? null;
+  } else if ((text.match(/:/g) ?? []).length > 1) {
+    // A bare IPv6 address: no port can be told apart.
+    if (!/^[0-9A-Fa-f:.]+$/.test(text)) return null;
+    host = text;
+  } else {
+    const m = /^([A-Za-z0-9.-]+)(?::(\d+))?$/.exec(text);
+    if (m == null) return null;
+    host = m[1];
+    port = m[2] ?? null;
+  }
+  const portNumber = port == null ? raftPort : Number(port);
+  if (host === '' || !Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535) return null;
+  return { host, port: portNumber };
+}
+
+/**
+ * The configured join addresses as rqlited's `-join` takes them (`host:port`,
+ * IPv6 in brackets), duplicates and this core's own Raft address
+ * (`coreIp:raftPort`) left out. Pure; exported for tests. Throws on an
+ * invalid list (see `joinAddressesProblem`).
+ */
+function configuredJoinTargets (value: unknown, coreIp: string | null, raftPort: number): string[] {
+  const problem = joinAddressesProblem(value);
+  if (problem != null) throw new Error(problem);
+  const own = coreIp?.trim().replace(/^\[|\]$/g, '') ?? null;
+  const out: string[] = [];
+  for (const entry of joinAddressList(value) as string[]) {
+    const { host, port } = parseRaftAddress(entry, raftPort)!;
+    if (host === own && port === raftPort) continue;
+    const formatted = (host.includes(':') ? `[${host}]` : host) + ':' + port;
+    if (!out.includes(formatted)) out.push(formatted);
+  }
+  return out;
+}
+
+/** Why a core without DNS discovery cannot start: it must join and has nothing to join. */
+function noConfiguredJoinMessage (detail: string): string {
+  return `rqlite: ${detail}, so it must join the platform's Raft cluster, and it has no way to: it has no DNS discovery ` +
+    '(dns.domain + cluster.discoveryEnabled) and storages.engines.rqlite.joinAddresses lists no other core. ' +
+    'A core joined with a bundle of this release gets the issuing core\'s Raft address there; otherwise set it to the ' +
+    'Raft address of a running core of the platform (its core.ip and storages.engines.rqlite.raftPort, e.g. 10.0.0.5:4002).';
 }
 
 /** Whether rqlited's data dir holds Raft state (rqlite's own test: its `raft.db` exists). */
 function hasRaftState (dataDir: string): boolean {
   return fs.existsSync(path.join(dataDir, 'raft.db'));
+}
+
+/**
+ * Written in the data dir before a start that joins the platform's cluster,
+ * removed once that rqlited is ready (a node that answers ready has joined: a
+ * failed join makes rqlited exit). rqlited creates `raft.db` when it opens its
+ * store, before the join, and leaves it when the join fails: without this
+ * marker the next start would read that as Raft state and drop `-join` (a
+ * non-voter then cannot start, a voter bootstraps a separate cluster). Still
+ * there at a start: the previous join never completed (failed, or the master
+ * stopped before it ended), see `clearIncompleteJoin`.
+ */
+const JOIN_PENDING_FILE = 'join-pending';
+
+/**
+ * What rqlited keeps in its data dir: the Raft log (`raft.db`), its
+ * directory of Raft state (`raft`), the SQLite store and its sidecars
+ * (`db.sqlite*`), the snapshot stores (`wsnapshots`, `rsnapshots`) and the
+ * extensions directory (seen with rqlited 10.7.5 after a failed join:
+ * `db.sqlite db.sqlite-shm db.sqlite-wal extensions raft raft.db wsnapshots`).
+ */
+function isRqlitedEntry (name: string): boolean {
+  return ['raft.db', 'raft', 'wsnapshots', 'rsnapshots', 'extensions', JOIN_PENDING_FILE].includes(name) || /^db\.sqlite/.test(name);
+}
+
+/**
+ * Remove what an incomplete join left in `dataDir`: rqlited's own entries
+ * (`isRqlitedEntry`, an empty log at most; a node that joined but was stopped
+ * before the marker was removed re-replicates the platform store from the
+ * leader) and the marker. Any other entry (a data dir shared with other
+ * files) is left where it is. Returns the removed names. Exported for tests.
+ */
+function clearIncompleteJoin (dataDir: string): string[] {
+  const removed: string[] = [];
+  for (const name of fs.readdirSync(dataDir)) {
+    if (!isRqlitedEntry(name)) continue;
+    fs.rmSync(path.join(dataDir, name), { recursive: true, force: true });
+    removed.push(name);
+  }
+  return removed;
 }
 
 /**
@@ -277,6 +420,16 @@ function noJoinTargetMessage (dnsDomain: string, detail: string): string {
 /** The IPv4 addresses `name` resolves to. */
 async function resolveLsc (name: string): Promise<string[]> {
   return await require('node:dns').promises.resolve4(name);
+}
+
+/** `storages.engines.rqlite.joinAddresses` from the configuration (null when unreadable). */
+async function joinAddressesFromConfig (): Promise<unknown> {
+  try {
+    const { getConfig } = require('@pryv/boiler');
+    return (await getConfig()).get('storages:engines:rqlite:joinAddresses') ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** `storages.engines.rqlite.bootstrapCluster` from the configuration (false when unreadable). */
@@ -410,10 +563,21 @@ async function start (opts: RqliteOpts): Promise<void> {
 
   fs.mkdirSync(absDataDir, { recursive: true });
 
+  const authFile = authFilePath(absDataDir);
+  const joinPendingFile = path.join(absDataDir, JOIN_PENDING_FILE);
+  if (fs.existsSync(joinPendingFile)) {
+    // The previous start joined and never became ready: what it left is not
+    // Raft state of this platform's cluster. Cleared, so this start joins again.
+    // Named before the removal, so a removal that fails half-way still left a line.
+    const left = fs.readdirSync(absDataDir).filter(isRqlitedEntry);
+    warn(`rqlited: the previous start of this core never completed its join to the platform's cluster (${JOIN_PENDING_FILE} ` +
+      `was left in ${absDataDir}): removing what rqlited left there (${left.join(', ')}); this start goes on from an empty Raft data dir`);
+    clearIncompleteJoin(absDataDir);
+  }
+
   // The credentials file is written at each start (a changed password applies
   // with a restart) and removed when rqlited is not to require credentials, so
   // a stale file never outlives its configuration.
-  const authFile = authFilePath(absDataDir);
   if (auth?.enforce) {
     writeAuthFile(authFile, auth);
   } else {
@@ -424,9 +588,39 @@ async function start (opts: RqliteOpts): Promise<void> {
   // A voting core with an empty data dir joins the platform's cluster unless
   // it may bootstrap it (see `raftStartMode`).
   const bootstrapCluster = opts.bootstrapCluster ?? await bootstrapClusterFromConfig();
-  const mode = raftStartMode({ ...opts, hasRaftState: hasRaftState(absDataDir), bootstrapCluster });
+  const configuredJoin = opts.configuredJoinAddresses !== undefined ? opts.configuredJoinAddresses : await joinAddressesFromConfig();
+  const raftPort = opts.raftPort ?? 4002;
+  // Validated before the mode is chosen: a malformed list is a refusal, not "nothing to join".
+  const configuredTargets = configuredJoinTargets(configuredJoin, opts.coreIp ?? null, raftPort);
+  const configuredJoinListed = (joinAddressList(configuredJoin) ?? []).length > 0;
+  const dnsDiscovery = opts.dnsDomain != null && opts.discoveryEnabled === true;
+  if (configuredJoinListed && !dnsDiscovery && !opts.coreIp) {
+    // Without core.ip the Raft port is bound and advertised on loopback, and
+    // no Raft TLS is required (see raftTlsProblem): a join from there would be
+    // plaintext and unreachable for the other cores.
+    throw new Error('rqlite: storages.engines.rqlite.joinAddresses is set but core.ip is not: a core that joins the platform\'s ' +
+      'cluster needs core.ip (the address the other cores reach its Raft port on) and storages.engines.rqlite.tls ' +
+      '(see SINGLE-TO-MULTIPLE.md); remove joinAddresses on a single core.');
+  }
+  const raftState = hasRaftState(absDataDir);
+  const mode = raftStartMode({ ...opts, hasRaftState: raftState, bootstrapCluster, hasJoinAddresses: configuredJoinListed });
   let joinAddresses: string[] | null = null;
-  if (mode === 'join') {
+  if (mode === 'join-configured') {
+    if (configuredTargets.length === 0) {
+      throw new Error(noConfiguredJoinMessage('this core starts with an empty Raft data dir and storages.engines.rqlite.joinAddresses ' +
+        'lists only its own Raft address'));
+    }
+    joinAddresses = configuredTargets;
+    log(`rqlited: empty Raft data dir, joining the platform's cluster through ${joinAddresses.join(', ')} (storages.engines.rqlite.joinAddresses)`);
+  } else if (mode === 'standalone' && opts.nonVoter === true && !raftState) {
+    // rqlited would exit at once ("cannot create a new non-voting node
+    // without joining it to an existing cluster"): said here, with the cause.
+    if (bootstrapCluster === true && configuredJoinListed) {
+      throw new Error('rqlite: this core is a non-voter (core.nonVoter) with storages.engines.rqlite.bootstrapCluster: true, ' +
+        'which makes it skip storages.engines.rqlite.joinAddresses, and a non-voter cannot bootstrap a cluster: remove bootstrapCluster.');
+    }
+    throw new Error(noConfiguredJoinMessage('this core is a non-voter (core.nonVoter) starting with an empty Raft data dir'));
+  } else if (mode === 'join') {
     const dnsDomain = opts.dnsDomain as string;
     let records: string[];
     try {
@@ -434,7 +628,7 @@ async function start (opts: RqliteOpts): Promise<void> {
     } catch (err: unknown) {
       throw new Error(noJoinTargetMessage(dnsDomain, `lsc.${dnsDomain} could not be resolved (${(err as Error)?.message ?? String(err)})`));
     }
-    joinAddresses = joinAddressesFrom(records, opts.coreIp ?? null, opts.raftPort ?? 4002);
+    joinAddresses = joinAddressesFrom(records, opts.coreIp ?? null, raftPort);
     if (joinAddresses.length === 0) throw new Error(noJoinTargetMessage(dnsDomain, `lsc.${dnsDomain} lists no other core`));
     log(`rqlited: empty Raft data dir on a voting core, joining the platform's cluster through ${joinAddresses.join(', ')}`);
   }
@@ -455,6 +649,13 @@ async function start (opts: RqliteOpts): Promise<void> {
   const httpPort = opts.httpPort || 4001;
   // Resolved before spawn so a bad config value never orphans a child process.
   const readyTimeoutMs = resolveReadyTimeoutMs(opts.readyTimeoutMs);
+
+  // Whether this start joins a cluster (as opposed to bootstrapping one or
+  // restarting from the Raft state it holds): only then can the join itself
+  // be the cause of an exit. A voter with the discovery flags and an empty
+  // data dir bootstraps (bootstrapCluster), it does not join.
+  const joining = !raftState && (joinAddresses != null || (mode === 'discovery' && opts.nonVoter === true));
+  if (joining) fs.writeFileSync(joinPendingFile, new Date().toISOString() + '\n', { mode: 0o600 });
 
   log(`Starting rqlited: ${absBinPath} ${args.join(' ')}`);
 
@@ -488,17 +689,19 @@ async function start (opts: RqliteOpts): Promise<void> {
   const earlyExit = new Promise<never>((_resolve, reject) => { rejectEarlyExit = reject; });
   earlyExit.catch(() => {}); // settled by the race below; avoid an unhandled rejection
   const onEarlyExit = (code: number | null, signal: string | null) => {
-    // A joining node without credentials is refused by a cluster that
-    // requires them, and rqlited exits.
-    const authHint = auth == null
-      ? ' (a cluster that requires credentials refuses a joiner without them: see storages.engines.rqlite.auth)'
-      : '';
-    const joinHint = joinAddresses != null
-      ? `; or its join to the platform's cluster through ${joinAddresses.join(', ')} failed (this core never bootstraps a cluster of its own: ` +
-        'start it once those cores are reachable)'
-      : '';
-    rejectEarlyExit(new Error(`rqlited exited before becoming ready (code=${code} signal=${signal}); ` +
-      `something else may already hold port ${httpPort} or the data dir ${absDataDir}${authHint}${joinHint}`));
+    const output = opts.logFile != null && opts.logFile !== '' ? `rqlited's output (${opts.logFile})` : 'rqlited\'s output above';
+    const causes: string[] = [];
+    if (joining) {
+      const target = joinAddresses != null ? `through ${joinAddresses.join(', ')}` : `through lsc.${opts.dnsDomain}`;
+      causes.push(`its join to the platform's cluster ${target} failed (the cores unreachable on the Raft port, or refusing ` +
+        'this node\'s certificate: this core never bootstraps a cluster of its own)');
+      // A joining node without credentials is refused by a cluster that
+      // requires them, and rqlited exits.
+      if (auth == null) causes.push('the cluster requires credentials and this core has none (storages.engines.rqlite.auth)');
+    }
+    causes.push(`another process already holds port ${httpPort} or ${opts.raftPort ?? 4002}, or the data dir ${absDataDir}`);
+    rejectEarlyExit(new Error(`rqlited exited before becoming ready (code=${code} signal=${signal}); ${output} gives the cause. ` +
+      `Likely: ${causes.join('; or ')}`));
   };
   child.on('error', (err: Error) => {
     log(`rqlited spawn error: ${err.message}`);
@@ -543,6 +746,8 @@ async function start (opts: RqliteOpts): Promise<void> {
       `(pid ${answeringPid ?? 'unknown'}) is not the one just started (pid ${child.pid}); another ` +
       `rqlited already holds the port or the data dir ${absDataDir}. Stop it before starting the master.`);
   }
+  // Ready: the join (if any) is done, the data dir now holds this node's state.
+  if (joining) fs.rmSync(joinPendingFile, { force: true });
   log(`rqlited HTTP API ready in ${formatSeconds(elapsedMs)}`);
 }
 
@@ -666,4 +871,4 @@ async function waitForExternal (url: string, timeoutMs: number | undefined, log:
   log(`External rqlited HTTP API ready in ${formatSeconds(elapsedMs)}`);
 }
 
-export { start, stop, isRunning, waitForExternal, waitForReady, resolveReadyTimeoutMs, buildArgs, bootWarnings, raftTlsProblem, raftStartMode, joinAddressesFrom, hasRaftState, DEFAULT_READY_TIMEOUT_MS, STOP_KILL_TIMEOUT_MS };
+export { start, stop, isRunning, waitForExternal, waitForReady, resolveReadyTimeoutMs, buildArgs, bootWarnings, raftTlsProblem, raftStartMode, joinAddressesFrom, joinAddressesProblem, configuredJoinTargets, hasRaftState, clearIncompleteJoin, JOIN_PENDING_FILE, DEFAULT_READY_TIMEOUT_MS, STOP_KILL_TIMEOUT_MS };

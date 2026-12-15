@@ -835,6 +835,32 @@ describe('[RGMC] register: multi-core', function () {
         await platform.deleteUserUniqueField('email', email);
       }
     });
+
+    it('[DLRC1] answers 503 instead of an unusable url, or this core\'s own url, for an account of another core', async function () {
+      const email = testUser + '@dlrc1.example';
+      await platform.setUserUniqueField(testUser, 'email', email);
+      await require('../src/routes/reg/emailLookupBudget.ts').clear();
+      try {
+        for (const url of ['', 'null/', buildCoreUrl(CORE_A)]) {
+          platform.coreIdToUrl = function (id) {
+            return id === CORE_B ? url : Object.getPrototypeOf(platform).coreIdToUrl.call(platform, id);
+          };
+          for (const query of [{ username: testUser }, { email }]) {
+            const res = await request.get('/reg/cores').query(query);
+            assert.strictEqual(res.status, 503, JSON.stringify({ url, query, body: res.body }));
+            assert.strictEqual(res.body.error.id, 'api-unavailable');
+            assert.strictEqual(res.body.core, undefined);
+          }
+        }
+        delete platform.coreIdToUrl;
+        const ok = await request.get('/reg/cores').query({ username: testUser });
+        assert.strictEqual(ok.status, 200, JSON.stringify(ok.body));
+        assert.strictEqual(ok.body.core.url, buildCoreUrl(CORE_B));
+      } finally {
+        delete platform.coreIdToUrl;
+        await platform.deleteUserUniqueField('email', email);
+      }
+    });
   });
 
   // ----------------------------------------------------------------
@@ -1224,6 +1250,23 @@ describe('[RGMC] register: multi-core', function () {
       assert.ok(coreBInfo.userCount >= 1, 'core-b should have >= 1 user');
       assert.strictEqual(coreAInfo.url, buildCoreUrl(CORE_A));
       assert.strictEqual(coreBInfo.url, buildCoreUrl(CORE_B));
+    });
+
+    it('[DLAC1] lists a core that joined moments ago (no dns.domain, not in this core\'s URL cache yet) with its URL, never this core\'s', async function () {
+      config.injectTestConfig({ dnsLess: { isActive: false }, core: { id: CORE_A, ip: '10.0.0.1', hosting: 'us-east-1', available: true } });
+      try {
+        assert.strictEqual(platform.domain, null);
+        await seedCore('core-dlac', { url: 'https://core-dlac.example.org/' });
+        const res = await request.get('/system/admin/cores').set('Authorization', 'some_key_yo');
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        assert.strictEqual(res.body.cores.find((c) => c.id === 'core-dlac').url, 'https://core-dlac.example.org/');
+        assert.strictEqual(res.body.cores.find((c) => c.id === CORE_A).url, buildCoreUrl(CORE_A));
+      } finally {
+        const db = getPlatformDB();
+        if (typeof db.deleteCoreInfo === 'function') await db.deleteCoreInfo('core-dlac');
+        else await seedCore('core-dlac', { available: false });
+        await setupMultiCore(CORE_A);
+      }
     });
 
     it('[MC07B] lists the fingerprints of each core\'s secrets (keyed by the secret itself, never a value, only for a secret strong enough) and its release', async function () {

@@ -61,6 +61,40 @@
   hooks; with a few hundred accounts left by earlier files, the row-by-row import exceeded the hooks' 60 s timeout
   on a loaded machine. A write failure in a batch applies none of that batch. Test `[PDIM1]`.
 
+### DNSless multi-core join, service URLs and core URL resolution
+
+- `rqliteProcess`: new start mode `join-configured` (`raftStartMode`, option `hasJoinAddresses`): no DNS discovery,
+  an empty data dir and `storages.engines.rqlite.joinAddresses` set give `-join <addresses>` (this core's own
+  address and duplicates left out, `configuredJoinTargets`); the list is validated by `joinAddressesProblem`
+  (exported for a boot check). `start()` reads the key from the configuration when
+  not given (`configuredJoinAddresses`), refuses a non-voter with an empty data dir and nothing to join before
+  spawning rqlited, and its early-exit error names rqlited's own output and the join only for a joining start.
+  `bin/master.js` is unchanged. A joining start (join, join-configured, or a non-voter's discovery start on an
+  empty data dir) writes `join-pending` in the data dir and removes it once rqlited is ready; a marker found at
+  start removes rqlited's own entries of the data dir (`raft.db`, `raft`, `db.sqlite*`, `wsnapshots`, `rsnapshots`,
+  `extensions`, the marker; anything else stays) so the start goes on from an empty Raft data dir
+  (`clearIncompleteJoin`, test `[DLJNE]`).
+  `joinAddresses` without `core.ip` (no DNS discovery) is refused. Tests `[DLJN1]`..`[DLJN5]`, `[DLJNB]`..`[DLJND]`.
+- Bootstrap: `resolveContext` sends `core.ip:raftPort` as `rqlite.joinAddresses` when the issuing core has no
+  `dns.domain`; `cliOps.newCore` refuses a DNSless bundle without it; `Bundle` assembles and validates the optional
+  field (1 to 16 `host:port`), still version 6; `applyBundle` writes it for a bundle without a domain and refuses,
+  in `stageBundle` before anything is written or acked, a bundle that leaves the joiner no Raft join path
+  (`raftJoinPathProblem`). Tests `[DLJN6]`..`[DLJN9]`, `[DLJNA]`.
+- `config/plugins/public-url.js`: a core URL without `dns.domain` gives path-style service URLs (operator values and
+  `serviceInfoUrl` win). `config-validation.js` `checkDerivedServiceUrls` (called next to `checkKeyRoot`) refuses a
+  boot with no service URLs and no public URL to derive them from (`core:url` as core-identity leaves it, or an
+  active dnsLess with `publicUrl`); the three keys are not platform-store keys, so nothing is deferred. Tests
+  `[DLSU1]`, `[DLSV1]`, `[DLSV2]`.
+- `Platform.coreIdToUrl` no longer answers this core's URL for another core id (no `dns.domain`): the empty URL, and
+  a background re-read of the core rows. New `Platform.resolveCoreUrl` reads the core-info row on a miss (same URL
+  rules as the cache). The registration forward, the registration redirect and `auth.cores` use it and refuse an
+  unusable URL or this core's own (`usableOtherCoreUrl`); so do the external-id core lookup and `auth.hostings`;
+  `system.listCores` lists each core with `resolveCoreUrl` (test `[DLAC1]`).
+  Store reads a miss triggers are spaced by 3 s (the list re-read, and per core id the row read). Tests `[DLCU1]`,
+  `[DLCU2]`, `[DLRF1]`, `[DLRC1]`, `[DLXC1]`.
+- `setupBoot`: a code file the server may not write (EACCES, EPERM, EROFS) is an info line, not a warning. Test
+  `[DLSC1]`.
+
 ### Audit chain: hash chain of the stored audit records (off by default for now)
 
 - New `storages/interfaces/auditStorage/auditChain.ts`, scheme `chain_v1`: each stored audit record of a trail (an
@@ -355,6 +389,13 @@
   one made on the other, which `just test-backup-roundtrip` compares (it failed on the `account` content
   for a field with two versions). Restores read either order, so earlier bundles are unchanged in meaning.
   Conformance test `[UAX3]`.
+
+### Test: `[AUAB3]` finds the aborted call's own audit record
+
+- `audit/test/acceptance/audit-abort-release.test.js` `[AUAB3]` counted audit rows and read the newest one, but
+  the records of the earlier tests' calls are written after their answers (`Result.onEnd`) and could land in
+  between, so under load it read another call's record (failed once). The control call and the aborted call
+  now each run on an access of their own and their records are found by that access's stream.
 
 ## 2.0.0-rc.107 - 2026-12-13
 

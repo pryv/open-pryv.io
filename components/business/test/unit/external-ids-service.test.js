@@ -173,6 +173,22 @@ describe('[XIDS] external ids service', () => {
     assert.strictEqual(await coreB.lookupCoreUrl(ns, v), 'https://core-a.example.test/');
   });
 
+  it('[DLXC1] the lookup never answers an empty url, nor this core\'s own, for an id held by another core: 503', async () => {
+    const v = value();
+    await coreA.claim('u1', ns, v);
+    for (const url of ['', 'https://core-b.example.test/']) {
+      const platform = coreB.platform;
+      const saved = platform.coreIdToUrl;
+      platform.resolveCoreUrl = async (id) => id === 'core-a' ? url : saved(id);
+      try {
+        await assertApiError(coreB.lookupCoreUrl(ns, v), 'api-unavailable');
+      } finally {
+        delete platform.resolveCoreUrl;
+      }
+    }
+    assert.strictEqual(await coreB.lookupCoreUrl(ns, v), 'https://core-a.example.test/');
+  });
+
   it('[XIDS4] a second id in the same namespace is refused (namespace-taken); replace swaps it', async () => {
     const v1 = value();
     const v2 = value();

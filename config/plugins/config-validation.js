@@ -946,6 +946,33 @@ function mountOf (dataRoot, mountinfo) {
   return best;
 }
 
+// service.api / register / access: set (the files, or the service
+// information of serviceInfoUrl), or derived by the public-url plugin from
+// this core's public URL. These three keys are not platform-store keys. A core
+// with neither would boot and answer every registration with an error after
+// creating the account. The master runs no public-url plugin: a public URL is
+// enough here, the workers derive from it. "A public URL" is what the plugin
+// derives from: core.url as the core-identity plugin leaves it (explicit, or
+// https://<core.id>.<dns.domain> when dnsLess is off), or dnsLess.publicUrl
+// with dnsLess active. dns.domain with dnsLess active and no URL gives none.
+const DERIVED_SERVICE_FIELDS = ['api', 'register', 'access'];
+function checkDerivedServiceUrls (config, problems) {
+  if (config.get('core:url')) return;
+  if (config.get('dnsLess:isActive') === true && config.get('dnsLess:publicUrl')) return;
+  const missing = DERIVED_SERVICE_FIELDS.filter((f) => {
+    const v = (config.get('service') || {})[f];
+    return typeof v !== 'string' || v === '';
+  });
+  if (missing.length === 0) return;
+  problems.push({
+    message: 'service.api, service.register and service.access are not set and cannot be derived: this core has no ' +
+      'public URL. Set dnsLess.publicUrl (single core), core.url (a DNSless multi-core member) or dns.domain + core.id ' +
+      'with dnsLess.isActive: false (multi-core with per-user subdomains), or set them under `service:`.',
+    path: ['service'],
+    payload: { missing }
+  });
+}
+
 /**
  * @param {object} [opts]
  * @param {Function} [opts.defer] - for a required value the platform store may
@@ -986,6 +1013,7 @@ async function validate (config, opts = {}) {
   checkRequiredWhen(config, problems, defer, watch);
   checkOptionalSecrets(config, problems);
   checkKeyRoot(config, problems);
+  checkDerivedServiceUrls(config, problems);
   checkTrustedApps(config, problems, defer, watch);
   checkReturnOrigins(config, problems);
   checkAuditOnUserDeleteMode(config, problems);
@@ -1474,6 +1502,7 @@ module.exports = {
   checkRequiredWhen,
   checkOptionalSecrets,
   checkKeyRoot,
+  checkDerivedServiceUrls,
   checkTrustedApps,
   checkReturnOrigins,
   checkAuditOnUserDeleteMode,

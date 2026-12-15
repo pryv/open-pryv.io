@@ -80,6 +80,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['storages.engines.rqlite.localReadFreshnessMs', P, c],
   ['storages.engines.rqlite.logFile', P, c],
   ['storages.engines.rqlite.bootstrapCluster', P, c],
+  ['storages.engines.rqlite.joinAddresses', P, c],
   ['storages.engines.rqlite.tls.**', P, c],
   // The same credentials on every core; `enforce` differs between cores during a rollout.
   ['storages.engines.rqlite.auth.password', S, p],
