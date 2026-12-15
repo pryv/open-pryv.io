@@ -20,7 +20,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { buildArgs, bootWarnings, raftTlsProblem, raftStartMode, joinAddressesFrom, joinAddressesProblem, configuredJoinTargets, hasRaftState, start } = require('../src/rqliteProcess.ts');
+const { buildArgs, bootWarnings, raftTlsProblem, raftStartMode, joinAddressesFrom, joinAddressesProblem, configuredJoinTargets, hasRaftState, start, stop, JOIN_PENDING_FILE } = require('../src/rqliteProcess.ts');
 const { readAuthConfig, basicAuthHeader, authFilePath, writeAuthFile, removeAuthFile, cleartextCredentialsWarning } = require('../src/auth.ts');
 
 describe('[RQARGS] rqliteProcess.buildArgs', () => {
@@ -555,21 +555,127 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
       }
     }
 
-    it('[DLJN4] start() passes -join to an empty data dir only, and the exit names the join, not only the port', async () => {
-      const member = () => ({ coreIp: '10.0.0.6', nonVoter: true, tls, bootstrapCluster: false, configuredJoinAddresses: ['10.0.0.5:4002'] });
-      const first = await argvOfStart(member);
-      assert.equal(first.argv[first.argv.indexOf('-join') + 1], '10.0.0.5:4002');
-      assert(first.argv.includes('-raft-non-voter'));
-      assert.match(first.error.message, /rqlited exited before becoming ready \(code=3/);
-      assert.match(first.error.message, /join to the platform's cluster through 10\.0\.0\.5:4002 failed/);
-      assert.match(first.error.message, /storages\.engines\.rqlite\.auth/, 'no credentials: named as a cause');
-      const restart = await argvOfStart((dataDir) => {
-        fs.mkdirSync(dataDir, { recursive: true });
-        fs.writeFileSync(path.join(dataDir, 'raft.db'), '');
-        return member();
-      });
-      assert(!restart.argv.includes('-join'), 'a node holding Raft state restarts from it: ' + restart.argv.join(' '));
-      assert.doesNotMatch(restart.error.message, /join to the platform's cluster/);
+    /**
+     * A fake rqlited that, like the real one, creates `raft.db` in its data dir
+     * when it opens its store, then either exits (a failed join: mode `fail`)
+     * or answers /readyz and /status on its -http-addr port until SIGTERM
+     * (mode `ready`). Every argv is appended to `argvs()`.
+     */
+    function fakeRqlited () {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dljn-fake-'));
+      const argvFile = path.join(dir, 'argv.jsonl');
+      const modeFile = path.join(dir, 'mode');
+      const bin = path.join(dir, 'fake-rqlited');
+      fs.writeFileSync(bin, [
+        `#!${process.execPath}`,
+        'const fs = require("fs"); const path = require("path");',
+        'const args = process.argv.slice(2);',
+        `fs.appendFileSync(${JSON.stringify(argvFile)}, JSON.stringify(args) + "\\n");`,
+        'const dataDir = args[args.length - 1];',
+        'fs.mkdirSync(dataDir, { recursive: true }); fs.writeFileSync(path.join(dataDir, "raft.db"), "");',
+        `if (fs.readFileSync(${JSON.stringify(modeFile)}, "utf8").trim() !== "ready") process.exit(3);`,
+        'const port = Number(args[args.indexOf("-http-addr") + 1].split(":").pop());',
+        'require("http").createServer((req, res) => { res.setHeader("content-type", "application/json");',
+        '  res.end(req.url.startsWith("/status") ? JSON.stringify({ os: { pid: process.pid } }) : "{}"); }).listen(port, "127.0.0.1");',
+        'process.on("SIGTERM", () => process.exit(0));'
+      ].join('\n'), { mode: 0o755 });
+      const dataDir = path.join(dir, 'data');
+      const httpPort = 47_000 + Math.floor(Math.random() * 1000);
+      const warns = [];
+      return {
+        dataDir,
+        warns,
+        argvs: () => fs.existsSync(argvFile) ? fs.readFileSync(argvFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [],
+        async start (mode, opts) {
+          fs.writeFileSync(modeFile, mode);
+          try {
+            await start({ ...baseOpts, binPath: bin, dataDir, httpPort, log () {}, warn: (m) => warns.push(m), ...opts });
+            return null;
+          } catch (err) { return err; }
+        },
+        cleanup () { fs.rmSync(dir, { recursive: true, force: true }); }
+      };
+    }
+    const joinOf = (argv) => argv.includes('-join') ? argv[argv.indexOf('-join') + 1] : null;
+    const pending = (f) => fs.existsSync(path.join(f.dataDir, JOIN_PENDING_FILE));
+
+    it('[DLJN4] a failed first join (raft.db left behind) does not count as Raft state: the next start joins again; ready removes the marker', async function () {
+      this.timeout(20000);
+      const f = fakeRqlited();
+      const member = { coreIp: '10.0.0.6', nonVoter: true, tls, bootstrapCluster: false, configuredJoinAddresses: ['10.0.0.5:4002'] };
+      try {
+        const err = await f.start('fail', member);
+        assert.match(err.message, /rqlited exited before becoming ready \(code=3/);
+        assert.match(err.message, /join to the platform's cluster through 10\.0\.0\.5:4002 failed/);
+        assert.match(err.message, /storages\.engines\.rqlite\.auth/, 'no credentials: named as a cause');
+        assert(fs.existsSync(path.join(f.dataDir, 'raft.db')) && pending(f), 'raft.db and the marker left behind');
+        // A supervisor restarts the core: still a join, not a restart from that raft.db.
+        const again = await f.start('fail', member);
+        assert.match(again.message, /join to the platform's cluster through 10\.0\.0\.5:4002 failed/);
+        assert.match(f.warns.join('\n'), /never completed its join to the platform's cluster .*removed what it left \(.*raft\.db/);
+        // Once the cluster is reachable: joins, becomes ready, the marker goes.
+        assert.equal(await f.start('ready', member), null);
+        assert.equal(pending(f), false, 'marker removed once ready');
+        await stop(() => {});
+        // A later restart holds Raft state (and no marker): no -join.
+        assert.equal(await f.start('ready', member), null);
+        await stop(() => {});
+        assert.deepEqual(f.argvs().map(joinOf), ['10.0.0.5:4002', '10.0.0.5:4002', '10.0.0.5:4002', null]);
+        assert(f.argvs().every((a) => a.includes('-raft-non-voter')));
+      } finally {
+        await stop(() => {});
+        f.cleanup();
+      }
+    });
+
+    it('[DLJNB] a voter whose first join failed joins again on restart, never bootstraps a cluster of its own', async function () {
+      this.timeout(20000);
+      const f = fakeRqlited();
+      try {
+        await f.start('fail', { coreIp: '10.0.0.6', tls, bootstrapCluster: false, configuredJoinAddresses: ['10.0.0.5:4002'] });
+        await f.start('fail', { coreIp: '10.0.0.6', tls, bootstrapCluster: false, configuredJoinAddresses: ['10.0.0.5:4002'] });
+        const [first, second] = f.argvs();
+        assert.equal(joinOf(first), '10.0.0.5:4002');
+        assert.equal(joinOf(second), '10.0.0.5:4002', 'the restart still joins: ' + second.join(' '));
+        assert(!second.includes('-raft-non-voter') && !second.includes('-bootstrap-expect'));
+      } finally {
+        f.cleanup();
+      }
+    });
+
+    it('[DLJNC] the DNS join mode too: a voter whose join failed joins again, without -bootstrap-expect', async function () {
+      this.timeout(20000);
+      const f = fakeRqlited();
+      const opts = {
+        coreIp: '10.0.0.6',
+        tls,
+        bootstrapCluster: false,
+        dnsDomain: 'mc.example.com',
+        discoveryEnabled: true,
+        configuredJoinAddresses: null,
+        resolveLsc: async () => ['10.0.0.5', '10.0.0.6']
+      };
+      try {
+        await f.start('fail', opts);
+        await f.start('fail', opts);
+        const [first, second] = f.argvs();
+        assert.equal(joinOf(first), '10.0.0.5:4002');
+        assert.equal(joinOf(second), '10.0.0.5:4002', second.join(' '));
+        assert(!second.includes('-disco-mode') && !second.includes('-bootstrap-expect'), 'never the bootstrap flags: ' + second.join(' '));
+      } finally {
+        f.cleanup();
+      }
+    });
+
+    it('[DLJND] join addresses without core.ip are refused before rqlited is spawned', async () => {
+      const f = fakeRqlited();
+      try {
+        const err = await f.start('fail', { tls: null, bootstrapCluster: false, configuredJoinAddresses: ['10.0.0.5:4002'] });
+        assert.match(err.message, /joinAddresses is set but core\.ip is not/);
+        assert.deepEqual(f.argvs(), []);
+      } finally {
+        f.cleanup();
+      }
     });
 
     it('[DLJN5] start() refuses a non-voter with an empty data dir and nothing to join, and a list naming only this core, before rqlited is spawned', async () => {
