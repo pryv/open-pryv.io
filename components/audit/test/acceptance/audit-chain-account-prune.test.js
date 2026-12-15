@@ -126,6 +126,10 @@ describe('[AAPR] audit chain: the removal of the oldest records of an account\'s
     return await trail.exportAllEvents();
   }
 
+  /** The newest of raw rows in the order of a prune (`time`, then id): an export's order is not guaranteed. */
+  const newestOf = (rows) => rows.map((e) => ({ time: e.time, id: e.eventid ?? e.id }))
+    .reduce((a, b) => (b.time > a.time || (b.time === a.time && b.id > a.id) ? b : a));
+
   /** A removal by hand from an account's trail of the records older than T0 + `beforeOffset`, its record written at T0 + `recordOffset`. */
   async function prune (trail, userId, beforeOffset, recordOffset, extra = {}) {
     return await pruneTrail(accountTrailKind(userId), {
@@ -410,6 +414,43 @@ describe('[AAPR] audit chain: the removal of the oldest records of an account\'s
     assert.strictEqual((await lastRecord(trail)).unchained, null);
   });
 
+  it('[AAPR21] a visit gives the event loop back before it writes the record of the cut: a task queued at its start has run, and a write to the trail issued during the range check is done and chained above the cut', async () => {
+    const { userId, trail } = await newTrail();
+    await write(trail, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    let queuedRan = false;
+    let written = null;
+    let writing = null;
+    let seenAtRecord = null;
+    const proxy = new Proxy(trail, {
+      get (target, prop) {
+        if (prop === 'auditChainRows') {
+          return async (...a) => {
+            // The first page of the range check: a write to this trail, issued from another task.
+            if (writing == null) setImmediate(() => { writing = target.createEvent(row(T0 + 50)).then((r) => { written = r; }); });
+            if (writing == null) writing = 'issued';
+            return await target.auditChainRows(...a);
+          };
+        }
+        const v = target[prop];
+        return typeof v === 'function' ? v.bind(target) : v;
+      }
+    });
+    setImmediate(() => { queuedRan = true; });
+    const out = await prune(proxy, userId, 5.5, 20, {
+      record: async (record) => {
+        seenAtRecord = { queuedRan, written: written != null };
+        await trail.createEvent(row(T0 + 20, ACCOUNT_PRUNED_METHOD_ID, record, ['action-' + ACCOUNT_PRUNED_METHOD_ID]));
+        return true;
+      }
+    });
+    if (writing instanceof Promise) await writing;
+    assert.deepStrictEqual(seenAtRecord, { queuedRan: true, written: true }, 'the loop was given back before the record was written');
+    assert.deepStrictEqual([out.status, out.removed], ['pruned', 6]);
+    const cut = (await lastRecord(trail)).anchor.seq;
+    assert.ok(written.seq > cut, `the write is chained above the cut (seq ${written.seq}, cut ${cut})`);
+    assert.deepStrictEqual(fails(await verify(trail, userId)), []);
+  });
+
   it('[AAPR8] chained records missing inside the range (a restore removed by hand): refused at the first missing seq', async () => {
     const { userId, trail } = await newTrail();
     await write(trail, [0, 1]); // seq 1, 2
@@ -417,7 +458,7 @@ describe('[AAPR] audit chain: the removal of the oldest records of an account\'s
     const done = await trail.importAllEvents(imported); // seq 3 to 5, origin restore
     assert.deepStrictEqual([done.firstSeq, done.lastSeq], [3, 5]);
     await write(trail, [2]); // seq 6
-    const last = imported.map((e) => ({ time: e.time, id: e.eventid ?? e.id })).pop();
+    const last = newestOf(imported);
     assert.strictEqual((await trail.pruneThrough(last, 3)).removed, 3, 'the imported records removed with no ceiling');
     const out = await prune(trail, userId, 2.5, 20);
     assert.deepStrictEqual([out.status, out.removed, out.chainFailure], ['chain-failed', 0, { reason: 'seq-gap', seq: 3 }]);
@@ -430,7 +471,7 @@ describe('[AAPR] audit chain: the removal of the oldest records of an account\'s
     const imported = await exportedRows([-300 * DAY, -300 * DAY + 1, -300 * DAY + 2]);
     await trail.importAllEvents(imported); // seq 4 to 6
     await write(trail, [40]); // seq 7
-    const last = imported.map((e) => ({ time: e.time, id: e.eventid ?? e.id })).pop();
+    const last = newestOf(imported);
     assert.strictEqual((await trail.pruneThrough(last, 3)).removed, 3);
     let out = await prune(trail, userId, 10, 45); // seq 1, 2; seq 3 is not old enough: cut at 2, its record seq 8
     assert.deepStrictEqual([out.status, out.removed], ['pruned', 2]);

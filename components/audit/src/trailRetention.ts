@@ -69,7 +69,7 @@ export type PrunableTrail = {
    * With `ceiling`: only the records a prune may remove (outside the chain, or chained at most that seq), and
    * `unchained`, how many of them are outside the chain (an engine that does not count them leaves it out).
    */
-  pruneRange: (beforeTime: number, maxCount: number, ceiling?: number | null) => Promise<{ count: number; first: TrailBoundary | null; last: TrailBoundary | null; unchained?: number }>;
+  pruneRange: (beforeTime: number, maxCount: number, ceiling?: number | null, through?: TrailBoundary | null) => Promise<{ count: number; first: TrailBoundary | null; last: TrailBoundary | null; unchained?: number }>;
   pruneThrough: (boundary: TrailBoundary, limit: number, ceiling?: number | null) => Promise<{ removed: number }>;
   /** The trail's ordinary read: the record of a removal is read back, the exports looked up. */
   getEvents: (params: TrailQuery) => TrailEvent[] | null | Promise<TrailEvent[] | null>;
@@ -160,6 +160,27 @@ export type TrailKind<R> = {
   recordOf: (facts: PruneFacts) => R;
 };
 
+/**
+ * A turn of the event loop. On an engine that answers synchronously (SQLite)
+ * the steps of a removal are joined by microtasks only: without it, the reads
+ * before the first removal would run as one block. Awaited after each page of
+ * chain rows the removal reads and between its steps; nothing a check relies
+ * on is held across it (the cut is a seq ceiling fixed before the range is
+ * verified, the record is found by its place in the chain, the run window
+ * keeps a second run out).
+ */
+const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+/** The trail's chain rows after `afterSeq`, the loop given back after each page. */
+function yieldingRows (trail: PrunableTrail): (afterSeq: number, limit: number) => Promise<AuditChainRow[]> {
+  const read = trail.auditChainRows!.bind(trail) as (afterSeq: number, limit: number) => Promise<AuditChainRow[]>;
+  return async (afterSeq, limit) => {
+    const rows = await read(afterSeq, limit);
+    await turn();
+    return rows;
+  };
+}
+
 /** Records read at most when looking for a removal record or a covering export. */
 const READ_BACK_LIMIT = 20;
 const EXPORT_LOOKUP_LIMIT = 100;
@@ -187,6 +208,7 @@ async function chainedSince (trail: PrunableTrail, methodId: string, afterSeq: n
   let cursor = afterSeq;
   for (let i = 0; i < READ_BACK_PAGES; i++) {
     const page = await trail.auditChainRows(cursor, READ_BACK_PAGE);
+    await turn();
     for (const row of page) {
       const e = row.event as TrailEvent | null | undefined;
       if (e != null && Array.isArray(e.streamIds) && e.streamIds.includes('action-' + methodId) && matches(e)) return { event: e };
@@ -262,6 +284,7 @@ async function checkRowsAtOrBelow (trail: PrunableTrail, anchorSeq: number): Pro
   let cursor = 0;
   for (;;) {
     const page = await trail.auditChainRows(cursor, BELOW_ANCHOR_PAGE);
+    await turn();
     for (const row of page) {
       if (!(row.seq <= anchorSeq)) return;
       if (row.event == null) continue;
@@ -340,8 +363,7 @@ async function previousAnchorRecord (kind: TrailKind<unknown>, trail: PrunableTr
     ? checkpoints.filter((c) => c.seq >= row.seq && checkpointer.verifies(kind.trailId, c)).reduce<AuditCheckpoint | null>((a, c) => a == null || c.seq < a.seq ? c : a, null)
     : null;
   const upTo = covering?.seq ?? (checkpointer.signing ? Math.max(head?.seq ?? row.seq, row.seq) : row.seq);
-  const readRows = trail.auditChainRows.bind(trail) as (afterSeq: number, limit: number) => Promise<AuditChainRow[]>;
-  const check = await verifyChainRange(readRows, kind.trailId, {
+  const check = await verifyChainRange(yieldingRows(trail), kind.trailId, {
     afterSeq: row.seq - 1, afterHash: row.prevHash, genesis: null, upTo, checkpoints: covering != null ? [covering] : []
   });
   const failure = check.failures[0];
@@ -400,8 +422,7 @@ async function pruneAnchor (kind: TrailKind<unknown>, trail: PrunableTrail, last
   const genesis: GenesisValues | null = previous == null && head?.preChainCount != null && head.startedMs != null
     ? { preChainCount: head.preChainCount, startedMs: head.startedMs }
     : null;
-  const readRows = trail.auditChainRows.bind(trail) as (afterSeq: number, limit: number) => Promise<AuditChainRow[]>;
-  const check = await verifyChainRange(readRows, kind.trailId, { afterSeq, afterHash: previous?.rowHash ?? null, genesis, upTo: cut.seq, checkpoints });
+  const check = await verifyChainRange(yieldingRows(trail), kind.trailId, { afterSeq, afterHash: previous?.rowHash ?? null, genesis, upTo: cut.seq, checkpoints });
   const failure = check.failures[0];
   if (failure != null) {
     throw new PruneRefused(failure.class, failure.seq, `the audit chain below the cut at seq ${cut.seq} fails its check (${check.failureCount} failure(s)); the first: seq ${failure.seq}: ` +
@@ -662,6 +683,7 @@ export async function pruneTrail<R> (kind: TrailKind<R>, deps: TrailPruneDeps<R>
       }
     }
     const plan = await planPrune(deps.trail, { allowedCutoff, pruneOnlyExported: watermark, cap });
+    await turn();
     const { range, cutoffTime } = plan;
     const held = watermark ? { heldBack: plan.heldBack } : {};
     if (plan.heldBack > 0) {
@@ -685,9 +707,13 @@ export async function pruneTrail<R> (kind: TrailKind<R>, deps: TrailPruneDeps<R>
       await release();
       return { status: 'chain-failed', removed: 0, capped: false, ...held, chainFailure: { reason: err.reason, seq: err.seq } };
     }
+    await turn();
     const { anchor, stored: anchorStored, ceiling } = anchorPlan;
-    // What really goes: the prefix's records outside the chain or chained at most at the ceiling.
-    const goes = ceiling == null ? range : await deps.trail.pruneRange(cutoffTime, cap, ceiling);
+    // What really goes: the prefix's records outside the chain or chained at most at the ceiling, read inside the
+    // planned window (through its last record): a ceiling that holds records back never sends the read through
+    // every due record of the trail.
+    const goes = ceiling == null ? range : await deps.trail.pruneRange(cutoffTime, cap, ceiling, range.last);
+    await turn();
     let wait: PruneOutcome['waiting'];
     if (goes.count < range.count) {
       // The chain row the cut stops at: a record not old enough yet (it waits), or a row whose record is gone (it stops the cut for good).
@@ -745,6 +771,7 @@ export async function pruneTrail<R> (kind: TrailKind<R>, deps: TrailPruneDeps<R>
         trigger,
         anchor
       }));
+      await turn();
       if (recorded) {
         const last = goes.last;
         const isOurs = (e: TrailEvent | null | undefined): boolean => {

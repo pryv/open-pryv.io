@@ -240,9 +240,14 @@ export interface UserAuditDatabase {
    * only. With `ceiling` (the cut of `chainCutThrough`), only the records a
    * prune may remove: those outside the audit chain, and those whose chain
    * seq is at most `ceiling` (a record chained above the cut stays), and
-   * `unchained`, how many of them have no chain row.
+   * `unchained`, how many of them have no chain row. With `through` (the
+   * last record of a window read before, meaningful with a ceiling), none
+   * after it in that order: the read stops at the window even when the
+   * ceiling leaves fewer than `maxCount` records in it (an engine that
+   * ignores it reads on, through every record older than `beforeTime`, and
+   * records beyond the window may then fill the selection up to `maxCount`).
    */
-  pruneRange? (beforeTime: number, maxCount: number, ceiling?: number | null): Promise<PruneRange>;
+  pruneRange? (beforeTime: number, maxCount: number, ceiling?: number | null, through?: PruneBoundary | null): Promise<PruneRange>;
   /**
    * Removes the oldest records up to and including `boundary` in the order
    * `(time ASC, id ASC)`, at most `limit` of them (the oldest first), in one

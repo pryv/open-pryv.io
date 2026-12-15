@@ -1094,18 +1094,24 @@ UserDatabase.prototype.deleteEvents = async function (this: UserDatabaseInstance
 
 /** A prune's condition with a seq ceiling: a record chained above `@ceiling` stays. */
 const ABOVE_CEILING_KEPT = ' AND NOT EXISTS (SELECT 1 FROM audit_chain c WHERE c.eventid = events.eventid AND c.seq > @ceiling)';
-const prunePrefix = (ceiling: number | null): string =>
-  'SELECT rowid, time, eventid FROM events WHERE time < @before' + (ceiling == null ? '' : ABOVE_CEILING_KEPT) + ' ORDER BY time ASC, eventid ASC LIMIT @limit';
+/** The window's bound (`through`): records after `(@throughTime, @throughId)` in the order `time, eventid` are left out. */
+const THROUGH_BOUND = ' AND time <= @throughTime AND (time < @throughTime OR eventid <= @throughId)';
+const prunePrefix = (ceiling: number | null, through: boolean): string =>
+  'SELECT rowid, time, eventid FROM events WHERE time < @before' + (through ? THROUGH_BOUND : '') + (ceiling == null ? '' : ABOVE_CEILING_KEPT) +
+  ' ORDER BY time ASC, eventid ASC LIMIT @limit';
 
 /**
  * The oldest prefix of `time < beforeTime` (at most `maxCount` rows, order
  * `time, eventid`; `eventid` compared as bytes): the `time` index, read only.
  * With `ceiling`, the records chained above it are left out, and `unchained`
- * counts the selected records that have no chain row (same selection).
+ * counts the selected records that have no chain row (same selection). With
+ * `through` (the last record of a window read before), none after it: the
+ * read stops at the window even when the ceiling leaves fewer than
+ * `maxCount` records in it.
  */
-AuditUserDatabase.prototype.pruneRange = async function (this: UserDatabaseInstance, beforeTime: number, maxCount: number, ceiling: number | null = null): Promise<{ count: number, first: { time: number, id: string } | null, last: { time: number, id: string } | null, unchained?: number }> {
-  const prefix = prunePrefix(ceiling);
-  const extra = ceiling == null ? {} : { ceiling };
+AuditUserDatabase.prototype.pruneRange = async function (this: UserDatabaseInstance, beforeTime: number, maxCount: number, ceiling: number | null = null, through: { time: number, id: string } | null = null): Promise<{ count: number, first: { time: number, id: string } | null, last: { time: number, id: string } | null, unchained?: number }> {
+  const prefix = prunePrefix(ceiling, through != null);
+  const extra = { ...(ceiling == null ? {} : { ceiling }), ...(through == null ? {} : { throughTime: through.time, throughId: through.id }) };
   const binds = { before: beforeTime, limit: maxCount, ...extra };
   const counted = ceiling == null
     ? `SELECT count(*) AS n FROM (${prefix})`

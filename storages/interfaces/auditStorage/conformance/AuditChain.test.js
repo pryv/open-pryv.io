@@ -582,6 +582,41 @@ export default function auditChainConformance (getStorage, getUserId, cleanupFn,
       assert.strictEqual((await db.pruneRange(1765000200, 100)).unchained, undefined, 'not counted without a ceiling');
     });
 
+    it('[ACH33] pruneRange() with a ceiling and `through` selects nothing after that record: records outside the chain beyond it wait, the chained ones above the ceiling inside it stay out', async () => {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      // Chained 1..6 at these times (seq 2 the newest, so a ceiling of 1 holds 3 to 6 back); outside the chain on both sides of the window's end.
+      const chainedAt = [1765000101, 1765000109, 1765000102, 1765000105, 1765000106, 1765000107];
+      const unchainedAt = [1765000100, 1765000103, 1765000104, 1765000108, 1765000110];
+      for (const t of chainedAt) assert.ok((await db.createEvent(auditRow(uid('acc33c'), t)))?.seq != null, 'chained');
+      storage.useAuditChain(false);
+      try {
+        for (const t of unchainedAt) await db.createEvent(auditRow(uid('acc33u'), t));
+      } finally {
+        storage.useAuditChain(true);
+      }
+      const all = (await db.getEvents({ query: [] })).sort((a, b) => a.time - b.time || (a.id < b.id ? -1 : 1));
+      const seqOf = new Map((await db.auditChainRowsOf(all.map((e) => e.id))).map((r) => [r.eventId, r.seq]));
+      const listed = (before, max, ceiling, through) => {
+        const sel = all.filter((e) => e.time < before && (e.time < through.time || (e.time === through.time && e.id <= through.id)) &&
+          (!seqOf.has(e.id) || seqOf.get(e.id) <= ceiling)).slice(0, max);
+        return { count: sel.length, unchained: sel.filter((e) => !seqOf.has(e.id)).length, first: sel[0]?.id ?? null, last: sel[sel.length - 1]?.id ?? null };
+      };
+      for (const [before, max, ceiling, windowSize] of [[1765000200, 6, 1, 6], [1765000200, 100, 1, 6], [1765000200, 4, 0, 4], [1765000200, 100, 6, 7],
+        [1765000200, 100, 3, 1], [1765000106, 100, 2, 5]]) {
+        // The window: the oldest `windowSize` records older than `before` (what the plan read first), its last record the bound.
+        const window = await db.pruneRange(before, windowSize);
+        const through = window.last;
+        const range = await db.pruneRange(before, max, ceiling, through);
+        const want = listed(before, max, ceiling, through);
+        assert.deepStrictEqual({ count: range.count, unchained: range.unchained, first: range.first?.id ?? null, last: range.last?.id ?? null }, want,
+          JSON.stringify({ before, max, ceiling, windowSize }));
+      }
+      // Without the bound the same ceiling lets records beyond the window in (what the bound is for).
+      const window = await db.pruneRange(1765000200, 6);
+      assert.ok((await db.pruneRange(1765000200, 6, 1)).count > (await db.pruneRange(1765000200, 6, 1, window.last)).count);
+    });
+
     it('[ACH31] after a removal the access and action listings hold exactly the ids of the records left: an id whose every record went drops out; one with records left, or left only above the ceiling, stays', async () => {
       const userId = trail();
       const db = await storage.forUser(userId);

@@ -685,12 +685,20 @@ class UserAuditDatabasePG {
    * The oldest prefix of `time < beforeTime` (at most `maxCount` rows, order
    * `time, eventid`): ranges of `idx_audit_time_id`, on the write pool (each
    * statement returns at once). With `ceiling`, `unchained` counts the
-   * selected records that have no chain row (same selection).
+   * selected records that have no chain row (same selection). With
+   * `through` (the last record of a window read before), none after it in
+   * the order `time, eventid`.
    */
-  async pruneRange (beforeTime: number, maxCount: number, ceiling: number | null = null): Promise<PruneRange> {
-    const prefix = 'SELECT time, eventid FROM audit_events WHERE user_id = $1 AND time < $2' + (ceiling == null ? '' : ABOVE_CEILING_KEPT('$4')) +
+  async pruneRange (beforeTime: number, maxCount: number, ceiling: number | null = null, through: PruneBoundary | null = null): Promise<PruneRange> {
+    const extra: unknown[] = ceiling == null ? [] : [ceiling];
+    const ceilingParam = '$4';
+    let bound = '';
+    if (through != null) {
+      bound = ` AND (time, eventid) <= ($${4 + extra.length}::float8, $${5 + extra.length}::text)`;
+      extra.push(through.time, through.id);
+    }
+    const prefix = 'SELECT time, eventid FROM audit_events WHERE user_id = $1 AND time < $2' + bound + (ceiling == null ? '' : ABOVE_CEILING_KEPT(ceilingParam)) +
       ' ORDER BY time ASC, eventid ASC LIMIT $3';
-    const extra = ceiling == null ? [] : [ceiling];
     const values = [this.userId, beforeTime, maxCount, ...extra];
     const counted = ceiling == null
       ? `SELECT count(*)::int AS count FROM (${prefix}) p`

@@ -15,6 +15,22 @@
   master logs `Audit retention: account trails cut at N days` when it is set (`[ATRC1]` to `[ATRC9]`). Nothing reads
   it yet beyond these checks: the pass that applies it is not in this release's code.
 
+### Audit retention: a visit reads inside its window and gives the event loop back
+
+- `pruneRange(beforeTime, maxCount, ceiling, through)` (both audit engines, `through` optional): no record after
+  `through` in the order `time, id`. The removal (`pruneTrail`, the platform trail's retention and the accounts') reads
+  what goes with `through` set to the last record of the window it planned: when the seq ceiling held records of the
+  window back, fewer than `maxCount` qualified and the read went on through every due record of the trail (on SQLite,
+  a trail of 1.74 M records with 775 000 due: 417 to 1 847 ms per capped visit, on the event loop). Records beyond the
+  window (outside the chain, or left at or below the previous anchor) no longer fill a held-back visit up to its cap:
+  they go at a later one. Nothing chained above the ceiling ever goes (`[ACH33]`, both engines).
+- `pruneTrail` awaits a turn of the event loop after each page of chain rows it reads (the range check, the rows
+  left at or below the previous anchor, the read-back of its record) and between its steps (after the plan, the
+  anchor, the read of what goes, the record): on SQLite the reads before the first removal ran as one block (665 to
+  2 111 ms on that trail). `verifyChainRange` and the engines are unchanged (`[AAPR21]`).
+- `[AAPR8]`, `[AAPR9]` take the newest imported record by its time, not the last of an export (whose order is not
+  guaranteed: the PostgreSQL scan order made them fail now and then).
+
 ### PostgreSQL audit: the ceiling of a prune no longer depends on the table's statistics
 
 - `pruneRange` / `pruneThrough` with a seq ceiling (the retention of the platform trail, and of the accounts' trails)
