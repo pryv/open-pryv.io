@@ -21,7 +21,7 @@ const require = createRequire(import.meta.url);
  */
 
 const assert = require('node:assert');
-const { listeningAgent, snapshotMemoryConfig } = require('test-helpers');
+const { listeningAgent, snapshotMemoryConfig, injectTestConfigSnapshot } = require('test-helpers');
 const cuid = require('cuid');
 const charlatan = require('charlatan');
 
@@ -52,6 +52,7 @@ describe('[RGMC] register: multi-core', function () {
   // hide every later injection of `core.id` for the rest of the run.
   let restoreCoreId;
   let restoreCore;
+  let restoreTestScope;
 
   function getPlatformDB () {
     return require('storages').platformDB;
@@ -66,6 +67,9 @@ describe('[RGMC] register: multi-core', function () {
     config = await getConfig();
     restoreCoreId = snapshotMemoryConfig(['core:id']);
     restoreCore = snapshotMemoryConfig(['core:isSingleCore', 'core:url', 'core:id']);
+    // The test scope as the run set it (initCore's dnsLess baseline included):
+    // put back as it was, never emptied, so later files keep their topology.
+    restoreTestScope = injectTestConfigSnapshot({});
     // Ensure storages are initialized
     const app = getApplication(true);
     await app.initiate();
@@ -100,7 +104,7 @@ describe('[RGMC] register: multi-core', function () {
       await getPlatformDB().importAll(savedPlatformData);
     }
     // Re-register default 'single' core for subsequent tests
-    config.injectTestConfig({});
+    if (restoreTestScope != null) restoreTestScope();
     if (restoreCore != null) restoreCore();
     await platform.registerSelf();
     await accessState.clear();
@@ -157,7 +161,7 @@ describe('[RGMC] register: multi-core', function () {
   }
 
   function restoreSingleCore () {
-    config.injectTestConfig({});
+    restoreTestScope();
     config.set('core:isSingleCore', true);
     config.set('core:url', null);
     if (restoreCoreId != null) restoreCoreId();

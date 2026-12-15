@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Tests: no reset of the test configuration scope to empty; whole values in the ciphertext checks
+
+- `reg-multicore.test.js`, `reg-multicore-dnsless-false.test.js` and the cache acceptance test reset the test
+  configuration scope with `injectTestConfig({})`, which removed the baseline `initCore` puts there
+  (`dnsLess.isActive`): every later test file of the run ran without it unless it injected its own. They now put
+  back the scope as it was (`injectTestConfigSnapshot`).
+- `[ADKS5]` and `[ACTR2C]` checked that a 3- or 4-character fragment of the plain text ("Ada", "1980") was absent
+  from the stored ciphertext, which random ciphertext contains by chance now and then: they look for the whole values.
+
 ### Platform configuration: the boot cache
 
 - boiler: `init({ lateSync })`, steps run at the end of `Config.initSync` (files and defaults loaded,
