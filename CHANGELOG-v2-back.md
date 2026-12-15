@@ -287,6 +287,16 @@
 - Test files named on the command line now replace the component's default spec (`.mocharc.js`):
   `just test api-server test/x.test.js` runs that file only; mocha used to add it to the whole suite.
 
+### Backup: account data in one order on both engines
+
+- `UserAccountStorage._exportAll` lists the account data in one order on PostgreSQL and SQLite: passwords by
+  time, store key-values by store then key, field versions by field then time (oldest first; SQLite listed
+  them newest first, PostgreSQL left store key-values unordered). Names sort byte-wise (`COLLATE "C"` on
+  PostgreSQL, whatever the database's collation). A bundle of an account made on one engine now equals the
+  one made on the other, which `just test-backup-roundtrip` compares (it failed on the `account` content
+  for a field with two versions). Restores read either order, so earlier bundles are unchanged in meaning.
+  Conformance test `[UAX3]`.
+
 ## 2.0.0-rc.107 - 2026-12-13
 
 ### PostgreSQL: an OR-ed stream query that keeps every event keeps every event

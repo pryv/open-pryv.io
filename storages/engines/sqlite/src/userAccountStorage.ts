@@ -232,7 +232,7 @@ async function _getPasswordHistory (userId: string): Promise<Array<{ hash: strin
 async function _getAllStoreData (userId: string): Promise<Array<{ storeId: string; key: string; value: string }>> {
   const db = await getUserDB(userId);
   const res: Array<{ storeId: string; key: string; value: string }> = [];
-  const getALL = db.prepare('SELECT * FROM storeKeyValueData');
+  const getALL = db.prepare('SELECT * FROM storeKeyValueData ORDER BY storeId, key');
   for (const entry of getALL.iterate()) {
     res.push(entry as { storeId: string; key: string; value: string });
   }
@@ -322,7 +322,9 @@ async function clearHistory (userId: string): Promise<void> {
  * Store key-values are exported as values (format `STORE_KEY_VALUES_FORMAT`,
  * as on PostgreSQL), not as their stored JSON text. A stored text that does
  * not parse (written raw by an earlier import; `get` cannot read it either)
- * is exported as that string.
+ * is exported as that string. The order is the one of every engine:
+ * passwords by time, store key-values by store then key, field versions by
+ * field then time (names byte-wise).
  */
 async function _exportAll (userId: string): Promise<{ storeKeyValuesFormat: number, passwords: Array<{ hash: string; time: number; createdBy: string }>, storeKeyValues: Array<{ storeId: string; key: string; value: unknown }>, accountFields: Array<{ field: string; value: unknown; time: number; createdBy: string }> }> {
   const passwords = await _getPasswordHistory(userId);
@@ -332,7 +334,7 @@ async function _exportAll (userId: string): Promise<{ storeKeyValuesFormat: numb
     return { storeId: kv.storeId, key: kv.key, value };
   });
   const db = await getUserDB(userId);
-  const accountFieldRows = db.prepare('SELECT field, value, time, createdBy FROM account_fields ORDER BY field, time DESC').all() as Array<{ field: string; value: string; time: number; createdBy: string }>;
+  const accountFieldRows = db.prepare('SELECT field, value, time, createdBy FROM account_fields ORDER BY field, time').all() as Array<{ field: string; value: string; time: number; createdBy: string }>;
   const accountFields = accountFieldRows.map(r => ({ field: r.field, value: JSON.parse(r.value), time: r.time, createdBy: r.createdBy }));
   return { storeKeyValuesFormat: STORE_KEY_VALUES_FORMAT, passwords, storeKeyValues, accountFields };
 }
