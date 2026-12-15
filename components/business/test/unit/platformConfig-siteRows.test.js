@@ -19,12 +19,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { Config, PLATFORM_STORE_SCOPE, STORE_CACHE_SCOPE } = require('@pryv/boiler/src/config.ts');
+const { Config, PLATFORM_STORE_SCOPE } = require('@pryv/boiler/src/config.ts');
 const pc = require('business/src/platformConfig/index.ts');
 const { SCHEMA, NOT_IN_STORE } = require('business/src/platformConfig/schema.ts');
 const siteRows = require('business/src/platformConfig/siteRows.ts');
 const siteSources = require('business/src/platformConfig/siteSources.ts');
-const bootCache = require('business/src/platformConfig/bootCache.ts');
 const { describeAdapterRoutes, adapterRoutesInputFromConfig, parseAdapterRoutes } = require('business/src/adapterRoutes.ts');
 const { parseHostedSites, hostedSiteNames, withholdSiteNames, isSiteNameWithheld } = require('business/src/hostedSites.ts');
 
@@ -397,43 +396,6 @@ describe('[PSR] hosted sites and adapter routes as platform rows', function () {
         stop();
         withholdSiteNames([]);
         config.replaceScopeConfig(PLATFORM_STORE_SCOPE, {});
-      }
-    });
-
-    it('[PSR11] a row of the boot cache that the boot checks refuse is dropped before the core starts: a static or a proxy site of the files under its name', async () => {
-      const cacheFile = path.join(dir, 'cache', 'platform-config-cache.json');
-      fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
-      const local = (hostedSites) => ({
-        auth: { adminAccessKey: 'psr-admin-key-of-at-least-thirty-two-characters' },
-        core: { id: 'psr1' },
-        dns: { domain: 'psr.example' },
-        platform: { configStore: { cacheFile } },
-        ...(hostedSites != null ? { hostedSites } : {})
-      });
-      // A load of the row on a core without the site, the master's write of the cache.
-      const writer = boilerConfig(local());
-      const kv = memoryKv();
-      kv.rows.set(pc.ROW_PREFIX + 'hostedSites', row({ portal: PROXY }));
-      kv.rows.set(pc.REV_KEY, '4');
-      await pc.loadScope(writer, kv, 'psr1');
-      assert.equal(bootCache.writeBootCache(writer), 'written');
-      writer.replaceScopeConfig(PLATFORM_STORE_SCOPE, {});
-      const { validateWithStore } = require('../../../../config/plugins/config-validation.js');
-      try {
-        // The files of the core gain a site of that name meanwhile, then the core starts on the cache.
-        for (const own of [{ static: '/srv/portal' }, { proxy: 'https://portal.example.org/' }]) {
-          bootCache.resetBootCacheStateForTests();
-          const config = boilerConfig(local({ portal: own }));
-          bootCache.loadBootCache(config);
-          assert.equal(config.getScopeAndValue('hostedSites:portal').scope, STORE_CACHE_SCOPE, 'the cached row is read');
-          const problems = (await validateWithStore(config)).filter((p) => String(p.path?.[0]) === 'hostedSites');
-          assert.deepEqual(problems, [], JSON.stringify(problems));
-          assert.ok(bootCache.bootCacheState().dropped.includes('platform:hostedSites'), JSON.stringify(bootCache.bootCacheState()));
-          assert.deepEqual(config.get('hostedSites'), { portal: own }, 'the files\' site, as the master then parses it');
-          assert.deepEqual([...parseHostedSites(config).keys()], ['portal']);
-        }
-      } finally {
-        bootCache.resetBootCacheStateForTests();
       }
     });
   });

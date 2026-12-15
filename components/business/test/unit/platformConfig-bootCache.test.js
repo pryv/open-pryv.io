@@ -719,6 +719,30 @@ describe('[PCBW] the boot checks with the boot cache (config-validation.js valid
     assert.deepEqual(await validation.validateWithStore(down), []);
     assert.deepEqual(deferred.settleDeferred(down, false), []);
   });
+
+  it('[PCBW7] a cached hosted sites row naming a site of the files (static or proxy) is left out before the master parses the sites; one that only adds a site stays', async () => {
+    const { parseHostedSites } = require('business/src/hostedSites.ts');
+    const row = { portal: { proxy: 'https://pages.example.com/portal/' } };
+    const withSites = (hostedSites) => (t) => {
+      t.dnsLess = { ...t.dnsLess, isActive: true };
+      t.hostedSites = hostedSites;
+    };
+    // Baseline: a row adding a site to a core without one of that name stays.
+    const adds = coreWith({ hostedSites: row }, withSites({ docs: { proxy: 'https://docs.example.org/' } }));
+    assert.deepEqual((await validation.validateWithStore(adds)).map((p) => p.message), []);
+    assert.deepEqual(bootCache.bootCacheState().dropped, []);
+    assert.deepEqual([...parseHostedSites(adds).keys()].sort(), ['docs', 'portal']);
+    for (const own of [{ static: '/srv/portal' }, { proxy: 'https://portal.example.org/' }]) {
+      bootCache.resetBootCacheStateForTests();
+      deferred.resetDeferred();
+      const config = coreWith({ hostedSites: row }, withSites({ portal: own }));
+      assert.equal(config.getScopeAndValue('hostedSites:portal').scope, STORE_CACHE_SCOPE, 'the cached row is read');
+      assert.deepEqual((await validation.validateWithStore(config)).map((p) => p.message), [], JSON.stringify(own));
+      assert.deepEqual(bootCache.bootCacheState().dropped, ['platform:hostedSites'], 'that row only');
+      assert.deepEqual(config.get('hostedSites'), { portal: own }, 'the files\' site');
+      assert.deepEqual([...parseHostedSites(config).keys()], ['portal']);
+    }
+  });
 });
 
 describe('[PCDR] boot requirements deferred to the store\'s load', function () {

@@ -38,7 +38,7 @@
 - API: `methods/helpers/hostedSiteNames.ts` (`heldSiteNames`: core ids, `dnsNames` / `staticNames`
   of every core-info row, DNS records, then accounts and their aliases), used by
   `system.platformConfig.set` / `validate` and by `bin/platform-config.js set` / `import`.
-- Tests `[PSR1]`..`[PSR11]` (business), `[PSRA1]`..`[PSRA11]` and `[HSB4]` (api-server); `[PLCS11]`
+- Tests `[PSR1]`..`[PSR10]` and `[PCBW7]` (business), `[PSRA1]`..`[PSRA11]` and `[HSB4]` (api-server); `[PLCS11]`
   and `[PLCS13]` updated (the master reads both keys to check and log them, serves neither).
   `[PSRA11]` walks the express routes: no first segment of an API route may be a dnsLess site name.
 
