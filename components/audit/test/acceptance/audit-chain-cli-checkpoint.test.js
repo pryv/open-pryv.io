@@ -149,6 +149,45 @@ describe('[ACCK] bin/audit-chain.js keygen and checkpoint', function () {
     assert.match(res.stderr, /--pubkey: .* is not an Ed25519 public key/);
   });
 
+  it('[ACCK4] verify --anchors reads the file line by line: with --user, the lines of other trails never reach the verdict; a directory or a truncated last line cannot run', async () => {
+    const keyFile = path.join(tmpDir, 'key-' + cuid() + '.pem');
+    assert.strictEqual(runCli(['keygen', '--out', keyFile]).status, 0);
+    const publicKey = crypto.createPublicKey(crypto.createPrivateKey(fs.readFileSync(keyFile)));
+    const pubFile = path.join(tmpDir, 'pub-' + cuid() + '.pem');
+    fs.writeFileSync(pubFile, publicKey.export({ type: 'spki', format: 'pem' }));
+    const anchorFile = path.join(tmpDir, 'anchors-' + cuid() + '.jsonl');
+    const userId = 'acck-' + cuid();
+    const db = await auditStorage.forUser(userId);
+    const t0 = Math.floor(Date.now() / 1000) - 60;
+    for (let i = 0; i < 3; i++) await db.createEvent(auditRow(cuid(), t0 + i));
+    assert.strictEqual(runCli(['checkpoint', '--user', userId], { privateKeyFile: keyFile, anchorFile }).status, 0);
+    const own = fs.readFileSync(anchorFile, 'utf8').trim().split('\n');
+    // Lines of two other trails, interleaved: one of a trail of this store whose checkpoint is not stored, one of a trail gone.
+    const other = 'acck-' + cuid();
+    await (await auditStorage.forUser(other)).createEvent(auditRow(cuid(), t0));
+    const foreign = (u) => JSON.stringify({ ...JSON.parse(own[0]), userId: u });
+    const mixed = path.join(tmpDir, 'anchors-mixed-' + cuid() + '.jsonl');
+    fs.writeFileSync(mixed, [foreign(other), own[0], '', foreign('gone-' + cuid())].join('\n') + '\n');
+    let res = runCli(['verify', '--user', userId, '--pubkey', pubFile, '--anchors', mixed, '--json']);
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    let report = JSON.parse(res.stdout);
+    assert.deepStrictEqual(report.trails.map((t) => [t.userId, t.status, t.anchors]), [[userId, 'pass', { checked: 1, belowCut: 0 }]]);
+    assert.deepStrictEqual(report.anchoredTrailsAbsent, []);
+    // The other trail asked for: its line fails it.
+    res = runCli(['verify', '--user', other, '--anchors', mixed, '--json']);
+    assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+    report = JSON.parse(res.stdout);
+    assert.ok(report.trails[0].findings.some((f) => f.class === 'anchor-mismatch'), JSON.stringify(report.trails[0].findings));
+    // A directory, a truncated last line: could not run.
+    res = runCli(['verify', '--user', userId, '--anchors', tmpDir]);
+    assert.strictEqual(res.status, 2, res.stdout + res.stderr);
+    assert.match(res.stderr, /--anchors: .* cannot be read/);
+    fs.writeFileSync(mixed, own[0] + '\n' + own[0].slice(0, 40));
+    res = runCli(['verify', '--user', userId, '--anchors', mixed]);
+    assert.strictEqual(res.status, 2, res.stdout + res.stderr);
+    assert.match(res.stderr, /--anchors: line 2 of .* is not an audit chain anchor line/);
+  });
+
   it('[ACCK3] checkpoint without a key, with a key that is not the configured key id, or for an unknown trail: exit 2, nothing signed', async () => {
     const userId = 'acck-' + cuid();
     const db = await auditStorage.forUser(userId);

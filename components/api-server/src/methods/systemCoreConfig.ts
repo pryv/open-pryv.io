@@ -9,7 +9,7 @@ import type { ResultBag } from './_types.ts';
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import { auditAs, wrap } from './helpers/adminAudit.ts';
 import {
-  configPath, isValidKeyName, valueErrors, coreKeyDef, coreRowKeys, isCoreKey, getCoreEntry, listCoreEntries, listEntries,
+  configPath, isValidKeyName, valueErrors, coreKeyDef, coreRowKeys, isCoreKey, getCoreEntry, getEntry, listCoreEntries, listEntries,
   currentRev, notAppliedRows, notAppliedCoreRows, configStoreSettings, isPinnedLocal, crossCheckProblems, rowNotApplied, restartPending,
   operatorLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL, CORE_SOURCE_LABEL, coreIdRowsProblem, STORE_CORE_ID_PATTERN,
   BOOT_REQUIRED_KEYS
@@ -24,7 +24,8 @@ import type { AdminPermission } from 'business/src/admin/permissions.ts';
 import { lockdownView, lockdownRefusal, lockdownKeyRefusal } from 'business/src/admin/lockdown.ts';
 import { holdsPlatformPermission, STEP_UP_MESSAGE } from './helpers/ownerGate.ts';
 import {
-  ifRevParam, validateOnlyParam, forceParam, bootRequiredRefusal, extraParams, revMoved, writeOptionsFor, updatedByOf, stepUpMissing, auditValue, recordAct
+  ifRevParam, validateOnlyParam, forceParam, bootRequiredRefusal, extraParams, revMoved, writeOptionsFor, updatedByOf, stepUpMissing, auditValue, recordAct,
+  valueRefusal
 } from './helpers/platformConfigShared.ts';
 import type { ConfigMethodContext as Context } from './helpers/platformConfigShared.ts';
 import { factory as errors, APIError } from 'errors';
@@ -127,6 +128,12 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   /** Whether a row of a core is loadable (as the scope load judges it). */
   function loadable (key: string, entry: Entry | null): boolean {
     return entry != null && coreKeyDef(key) != null && valueErrors(key, entry.value, 'core') == null;
+  }
+
+  /** Whether the platform row of `key` gives this core a value (a row its schema takes and this core applies). */
+  async function platformRowApplies (key: string): Promise<boolean> {
+    const entry = await getEntry(db(), key);
+    return entry != null && valueErrors(key, entry.value) == null && rowNotApplied(config, entry) == null;
   }
 
   /**
@@ -358,7 +365,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     const pinned = pinnedRefusal(key);
     if (pinned != null) return pinned;
     const schemaErrors = valueErrors(key, params.value, 'core');
-    if (schemaErrors != null) return errors.invalidParametersFormat(`The value of "${key}" does not match its schema.`, { key, errors: schemaErrors });
+    if (schemaErrors != null) return valueRefusal(key, schemaErrors);
     const problems = await crossCheckProblems(config, key, params.value, 'core');
     if (problems.length > 0) {
       return new APIError('platform-config-cross-check',
@@ -394,7 +401,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     try {
       written = await setCoreEntry(db(), coreId, key, params.value, updatedByOf(config, context.adminSubject), writeOptionsFor(config, rev.ifRev));
     } catch (err) {
-      if (err instanceof InvalidValueError) return errors.invalidParametersFormat(`The value of "${key}" does not match its schema.`, { key, errors: err.errors });
+      if (err instanceof InvalidValueError) return valueRefusal(key, err.errors);
       if (err instanceof UnknownKeyError) return unknownKey(key);
       if (err instanceof RevisionMovedError) return revMoved(err);
       throw err;
@@ -433,8 +440,12 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (locked != null) return locked;
       const notHeld = permissionRefusal(key, def, context.adminSubject);
       if (notHeld != null) return notHeld;
-      // A platform key the boot checks require that accepts a row of a core (`perCore`): as the platform row.
-      const bootRequired = bootRequiredRefusal(key, BOOT_REQUIRED_KEYS, force, row != null);
+      // A platform key the boot checks require that accepts a row of a core (`perCore`): refused as the platform
+      // row is, but only when nothing from the store would give this core a value once its row is gone (no
+      // platform row this core applies); whether its files hold the line is not knowable from here.
+      const bootRequired = row != null && BOOT_REQUIRED_KEYS.includes(key)
+        ? bootRequiredRefusal(key, BOOT_REQUIRED_KEYS, force, !await platformRowApplies(key))
+        : null;
       if (bootRequired != null) return bootRequired;
       const needsStepUp = def.sensitive || def.stepUp === true || def.platformScope === true;
       if (stepUpMissing(config, needsStepUp ? { ...def, stepUp: true } : def, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
@@ -447,7 +458,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         throw err;
       }
       if (removed.before != null) {
-        recordAct(config, context, key, def, removed.before, null, { target: { coreId } });
+        // A removal asked with `force=true` says so in its record (only then).
+        recordAct(config, context, key, def, removed.before, null, force ? { target: { coreId }, force: true } : { target: { coreId } });
         await reloadQuietly();
       }
       result.key = key;

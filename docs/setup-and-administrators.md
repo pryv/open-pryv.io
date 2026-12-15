@@ -371,6 +371,12 @@ removal goes past what the recorded exports cover, and with no export nothing is
 the record first; never while the daily pass runs); `--dry-run` shows what would go (INSTALL.md, "Platform trail:
 retention and export").
 
+Every stored audit record, of the accounts' trails and of the platform trail, is linked to the one before it by a
+hash (`audit.chain.active`, on by default), with optional signed checkpoints and an optional copy of them kept
+outside the store; `node bin/audit-chain.js verify` checks a copy of the store offline. What it proves and what it
+does not, the keys, the anchor, the auditor's runbook, the findings, and what a prune and a restore do to the chain:
+[docs/audit-chain.md](audit-chain.md).
+
 ## Consent counterparties: `bin/admin.js cmc audit-peers`
 
 `node bin/admin.js cmc audit-peers [--username <name>] [--offline] [--json] [--max-hosts <n>]` lists the consent

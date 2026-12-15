@@ -149,6 +149,13 @@ Per-user audit trail. SQLite is the default (per-user file via the
 alternative for deployments standardising on a single relational
 backend.
 
+Each trail is hash-chained for tamper evidence (`audit.chain.active`): the
+chain rows live in tables beside the records (`audit_chain`,
+`audit_chain_head`, `audit_checkpoints`, in each SQLite audit file or in the
+PostgreSQL database), are not part of backups, and are verified offline with
+`node bin/audit-chain.js verify`. See [docs/audit-chain.md](docs/audit-chain.md),
+also for what a restore records in `account.restored`.
+
 ### Managed store storage
 
 base code: [storages/engines/postgresql/src/dataStore/managedDataStorePG.ts](storages/engines/postgresql/src/dataStore/managedDataStorePG.ts) and [storages/engines/sqlite/src/dataStore/managedDataStoreSQLite.ts](storages/engines/sqlite/src/dataStore/managedDataStoreSQLite.ts), contract in [storages/interfaces/managedStorage/ManagedStorage.ts](storages/interfaces/managedStorage/ManagedStorage.ts)

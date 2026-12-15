@@ -596,6 +596,15 @@ async function auditPruneCommand ({ config, storages }, a) {
   const heldBack = outcome.heldBack ?? 0;
   const heldLine = (out = console.log) => out(heldBack + ' record(s) older than ' + iso(before * 1000) + ' are left: no recorded export covers them ' +
     '(audit.platformTrail.pruneOnlyExported). Export them first (node bin/admin.js audit export), then run this again.');
+  // Records older than the cut chained above the audit chain's cut: they wait (or, after a row whose record is gone, stay).
+  const waiting = outcome.waiting;
+  const waitingLine = () => {
+    if (waiting == null || waiting.count === 0) return;
+    console.log(waiting.count + ' record(s) older than ' + iso(before * 1000) + ' wait: they are chained in the audit chain above the cut, ' +
+      (waiting.gone
+        ? 'after the chain row at seq ' + waiting.stopSeq + ', whose record is gone: no cut passes it. Verify the trail: node bin/audit-chain.js verify --user platform-trail.'
+        : 'after a record not old enough yet' + (waiting.stopSeq != null ? ' (seq ' + waiting.stopSeq + ')' : '') + ': they go once it is.'));
+  };
   switch (outcome.status) {
     case 'pruned': {
       const result = written?.result ?? {};
@@ -608,11 +617,26 @@ async function auditPruneCommand ({ config, storages }, a) {
           : 'no single recorded export holds them all'));
       if (outcome.capped) console.log('More are due (one run removes at most ' + cap + '): run the same command again.');
       if (heldBack > 0) heldLine();
+      waitingLine();
       return 0;
     }
     case 'nothing':
-      console.log('No record older than ' + iso(before * 1000) + ' in the platform trail of this core: nothing removed.');
+      if (waiting != null && waiting.count > 0) {
+        console.log('Nothing removed from the platform trail of this core.');
+        waitingLine();
+      } else {
+        console.log('No record older than ' + iso(before * 1000) + ' in the platform trail of this core: nothing removed.');
+      }
       return 0;
+    case 'chain-failed': {
+      const failure = outcome.chainFailure ?? { reason: 'unknown', seq: null };
+      console.error('admin: refused, nothing written nor removed: the audit chain of the platform trail fails the check a removal makes first ' +
+        (failure.reason === 'chain-unreadable'
+          ? '(the audit storage cannot read the chain)'
+          : '(first failure: ' + failure.reason + (failure.seq != null ? ' at seq ' + failure.seq : '') + ')') +
+        '. Verify the trail and deal with the finding before removing anything: node bin/audit-chain.js verify --user platform-trail');
+      return 1;
+    }
     case 'unexported':
       console.error('admin: nothing removed.');
       heldLine(console.error);

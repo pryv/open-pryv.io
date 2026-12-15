@@ -279,6 +279,63 @@ describe('[PCR] the rows of one core through the API', function () {
     assert.deepEqual({ target: set.target, before: set.before }, { target: { coreId }, before: 12 });
   });
 
+  it('[PCR12] the audit record of a removal asked with force=true says `force: true`; a removal not forced has no such field', async function () {
+    const storage = require('storages').auditStorage;
+    if (config.get('audit:active') !== true || storage?.acceptsPlatformTrail?.() !== true) return this.skip();
+    const since = Date.now() / 1000 - 1;
+    assert.equal((await put('pcr.size', 21)).status, 200);
+    assert.equal((await del('pcr.size', { query: '?force=true' })).status, 200);
+    assert.equal((await put('pcr.size', 22)).status, 200);
+    assert.equal((await del('pcr.size')).status, 200);
+    const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+    // The record of a call is written after its response: wait for both.
+    const deadline = Date.now() + 10000;
+    let records = [];
+    const find = (before) => records.find((r) => r.key === 'pcr.size' && r.before === before);
+    while ((find(21) == null || find(22) == null) && Date.now() < deadline) {
+      if (records.length > 0) await new Promise((resolve) => setTimeout(resolve, 50));
+      const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+      records = (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-system.coreConfig.delete'] }]] }] }))
+        .filter((e) => e.time >= since).map((e) => e.content.record);
+    }
+    const forced = find(21);
+    const plain = find(22);
+    assert.ok(forced != null && plain != null, JSON.stringify(records));
+    assert.deepEqual({ target: forced.target, after: forced.after, changed: forced.changed, force: forced.force },
+      { target: { coreId }, after: null, changed: true, force: true });
+    assert.deepEqual({ target: plain.target, after: plain.after }, { target: { coreId }, after: null });
+    assert.equal('force' in plain, false, JSON.stringify(plain));
+  });
+
+  it('[PCR13] a core\'s own row of a key the boot checks require: its removal is refused (409) only when no platform row would give this core a value', async () => {
+    // No such key is `perCore` in this release: a test schema marks one so (the guard reads the key list itself).
+    assert.ok(pc.BOOT_REQUIRED_KEYS.includes('service.name'));
+    pc.setSchemaForTests({ ...pc.SCHEMA, ...PLATFORM, 'service.name': { ...pc.SCHEMA['service.name'], perCore: true } });
+    try {
+      assert.equal((await put('service.name', 'Core name')).status, 200);
+      const refused = await del('service.name');
+      assert.equal(refused.status, 409, JSON.stringify(refused.body));
+      assert.equal(refused.body.error.id, 'core-config-boot-required');
+      assert.equal(refused.body.error.data.key, 'service.name');
+      assert.equal((await pc.getCoreEntry(db, coreId, 'service.name')).value, 'Core name', 'kept');
+      // A platform row this core applies stays behind: removed without force.
+      await pc.setEntry(db, 'service.name', 'Platform name', { kind: 'cli', coreId });
+      const removed = await del('service.name');
+      assert.equal(removed.status, 200, JSON.stringify(removed.body));
+      assert.equal(removed.body.deleted, true);
+      assert.equal(await pc.getCoreEntry(db, coreId, 'service.name'), null);
+      // That platform row pinned away by this core (its files decide): refused again; forced: removed.
+      assert.equal((await put('service.name', 'Core name again')).status, 200);
+      await withInjectedConfig({ platform: { configStore: { localOnly: ['service.name'] } } }, async () => {
+        assert.equal((await del('service.name')).status, 409, 'a platform row this core does not apply gives it nothing');
+        assert.equal((await del('service.name', { query: '?force=true' })).status, 200);
+      });
+      assert.equal(await pc.getCoreEntry(db, coreId, 'service.name'), null);
+    } finally {
+      pc.setSchemaForTests({ ...pc.SCHEMA, ...PLATFORM });
+    }
+  });
+
   it('[PCR9] a platform key with a row of this core: the lockdown of its own capability refuses it; a dry run tells nothing to a caller without the owner permission', async () => {
     await withInjectedConfig({ admin: { lockdown: { capabilities: { config: 'readonly' } } } }, async () => {
       for (const res of [await put('pcr.sender', 'Locked'), await del('pcr.sender')]) {

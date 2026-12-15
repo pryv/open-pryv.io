@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+### Audit chain: on by default; restore ranges, anchors read as a stream, refused prunes counted
+
+- `audit.chain.active` defaults to `true` (`config/default-config.yml`, the `bin/init.js` appendix and the tests
+  that pin the default follow).
+- The verifier's trail report gains `restoreRanges` (runs of consecutive chained `restore` seqs, each with
+  `fromSeq`, `toSeq`, `count` and the id and time of its first and last record; a `restart` row, a live row or a
+  missing seq ends a run; at most `RESTORE_RANGES_MAX` = 1000, then `restoreRangesTruncated`) and a text line;
+  information only (`[ACVU23]`, conformance `[ACH30]` on both engines).
+- `bin/audit-chain.js verify --anchors` reads the file with `readline` (never one string; a read error after the
+  open, such as a directory, is "cannot be read", exit 2) and keeps, with `--user`, only the lines of those trails;
+  `verifyAuditStore` takes the anchor lines already grouped by trail (a `Map`). `anchoredTrailsAbsent.lastSeq` no
+  longer spreads the list into `Math.max` (`[ACCK4]`).
+- `PruneRefused` carries the class of the first failure (`chain-unreadable` when the storage cannot read the chain);
+  `auditChainPruneRefused` (beside `auditChainTrouble`) counts refused prunes in all and by class, and the pass's
+  ERROR line says both (`[ACPA6]`).
+- `prunePlatformTrail`: a `PruneRefused` (now also carrying the seq of the first failure) returns its own status
+  `chain-failed` with `chainFailure: { reason, seq }`, no longer `unanchored` (kept for a store failure of the anchor
+  or of the signed head); `bin/admin.js audit prune` prints the class, the seq and the `verify` command on stderr
+  (`[PTRP9]`, `[ACPA6]`, `[ACPA11]`). `checkRowsAtOrBelow`: before a removal, each chain row left at or below the
+  previous prune anchor whose record is present is checked with `chainRowProblem` (exported by the verifier), a
+  failure refusing the prune; the reuse path included (`[ACPA20]`). The record of a removal is read back among the
+  chain rows written after the head read before the write (`chainedSince`), the time-ordered read of the newest 20
+  records of removals kept only for a record outside the chain (`[ACPA21]`: 20 records of removals dated in the
+  future no longer end every pass `unrecorded`, and a full anchor lookup window reaches `from: gap`). The outcome
+  gains `waiting: { count, stopSeq, gone }` for records older than the cut chained above it, which the CLI prints
+  (`[PTRP10]`). The verifier's message for a platform trail cut before its first prune anchor names the condition
+  (removed without a prune anchor), not a release.
+- Measured (a laptop, PostgreSQL local): an import batch holds the trail's lock at most 0.29 s with 5 ms added to
+  every statement (300-byte and 50 KB records) and 0.26 s with 50 KB records without added latency; SQLite with 50 KB
+  records 0.36 s; live writes fired on the same trail during each import were all chained.
+
+### Tests: no reset of the test configuration scope to empty; whole values in the ciphertext checks
+
+- `reg-multicore.test.js`, `reg-multicore-dnsless-false.test.js` and the cache acceptance test reset the test
+  configuration scope with `injectTestConfig({})`, which removed the baseline `initCore` puts there
+  (`dnsLess.isActive`): every later test file of the run ran without it unless it injected its own. They now put
+  back the scope as it was (`injectTestConfigSnapshot`).
+- `[ADKS5]` and `[ACTR2C]` checked that a 3- or 4-character fragment of the plain text ("Ada", "1980") was absent
+  from the stored ciphertext, which random ciphertext contains by chance now and then: they look for the whole values.
+
 ### Platform configuration: the boot cache
 
 - boiler: `init({ lateSync })`, steps run at the end of `Config.initSync` (files and defaults loaded,
@@ -45,6 +85,14 @@
 - `config-validation.js`: `bootCachePersistenceWarnings` (image only: the cache's folder on the
   container's own filesystem or a tmpfs, `mountOf`).
 - `[PLCS13]` exempts the `early` keys (they reach the master through its boot cache).
+- Follow-ups: `platformConfigShared.ts` `valueRefusal` (the 400 of `valueErrors`, the reason of a
+  `valueCheck` in the message) and `recordAct`'s `extra` carrying `force: true` on a forced removal;
+  `systemCoreConfig.ts` `platformRowApplies` (the per-core boot-required guard looks at the platform
+  row); the log-level rows' `valueCheck` `logLevelFloorProblem` (schema still lists `error` so the
+  check can say why); `filesReport.ts` lists a per-core line whose value a row's `valueCheck` refuses as
+  `floor`. Test codes of `platformConfig-bootCache.test.js` that collided with other files renamed:
+  `[PCB1]`..`[PCB9]` -> `[PCBC1]`..`[PCBC9]`, describe `[PCB]` -> `[PCBC]`, `[PCDR]`/`[PCDR1]`/`[PCDR2]` ->
+  `[PCDF]`/`[PCDF1]`/`[PCDF2]`.
 
 ### rqlite platform store: `importAll` in transactional batches
 
@@ -87,7 +135,7 @@
 - `setupBoot`: a code file the server may not write (EACCES, EPERM, EROFS) is an info line, not a warning. Test
   `[DLSC1]`.
 
-### Audit chain: hash chain of the stored audit records (off by default for now)
+### Audit chain: hash chain of the stored audit records
 
 - New `storages/interfaces/auditStorage/auditChain.ts`, scheme `chain_v1`: each stored audit record of a trail (an
   account's, and the platform trail) is linked to the one before it by a SHA-256 hash over its 17 stored fields
@@ -114,7 +162,7 @@
   `auditChainTrails`; per trail: `auditChainHead`, `auditChainRows`, `auditUnchainedRows`, `auditCheckpoints` (the
   read surface of an offline verifier). `pruneThrough` removes the chain rows of the records it removes; PostgreSQL
   `deleteUser` removes the records, chain rows, head and checkpoints in one transaction under the trail's lock.
-- New key `audit.chain.active` (default `false` in this release; platform-wide, in the configuration files only,
+- New key `audit.chain.active` (default `true`, see above; platform-wide, in the configuration files only,
   never through the platform configuration API), checked at boot and by `bin/check-config.js`. The audit component
   hands it to the storage at start, and so do the command-line tools that write the platform trail.
 - The access-integrity scrub of audit records (both engines) never edits a record in the chain; a chained record that

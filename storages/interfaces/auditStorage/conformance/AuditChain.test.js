@@ -638,6 +638,27 @@ export default function auditChainConformance (getStorage, getUserId, cleanupFn,
       assert.deepStrictEqual(await db.auditChainHead(), head);
     });
 
+    it('[ACH30] the verifier locates the imported rows: import, live write, import gives two ranges of restore seqs with their end records', async () => {
+      const first = await exportedRows('acc30a', 3);
+      const second = await exportedRows('acc30b', 2);
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      await db.importAllEvents(first);
+      const liveId = uid('acc30l');
+      await db.createEvent(auditRow(liveId, 1765000500));
+      await db.importAllEvents(second);
+      const verdict = await verify(db, userId);
+      assert.deepStrictEqual([verdict.status, verdict.findings.filter((f) => f.level === 'FAIL')], ['pass', []]);
+      assert.strictEqual(verdict.restoreRows, 5);
+      const ends = (r) => [r.fromSeq, r.toSeq, r.count, r.first.id, r.last.id];
+      assert.deepStrictEqual(verdict.restoreRanges.map(ends), [
+        [1, 3, 3, first[0].eventid, first[2].eventid],
+        [5, 6, 2, second[0].eventid, second[1].eventid]
+      ]);
+      assert.deepStrictEqual([verdict.restoreRanges[0].first.time, verdict.restoreRanges[1].last.time], [1765000000, 1765000001]);
+      assert.strictEqual(verdict.restoreRangesTruncated, false);
+    });
+
     it('[ACH22] records written live during an import (this handle and a second one) stay chained: one chain, batches and live records interleaved', async () => {
       const rows = await exportedRows('acc22i', 12);
       const userId = trail();

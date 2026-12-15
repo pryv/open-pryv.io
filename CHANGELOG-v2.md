@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+### Operator notice: the audit chain is on by default
+
+- **`audit.chain.active` now defaults to `true`**: every stored audit record (the accounts' trails and the
+  platform trail) is linked to the one before it by a hash, in the same transaction, on both audit engines. Set it
+  to `false` in every process to keep it off. Without `audit.chain.checkpoint.privateKeyFile` the chain runs
+  hash-only (start log `Audit chain: on, hash-only (no checkpoint key)`).
+- **Upgrade every process of a core together, and every core of a platform**: records written by an older image
+  after the upgrade (or while the chain is off) are reported by `verify` as records outside the chain
+  (`unchained-row`, a failure); records written before the upgrade are counted as "before the chain", not
+  protected. The full operator and auditor guide (what the chain proves and what it does not, keys, the anchor, the
+  `verify` runbook and every finding, retention and restore) is [docs/audit-chain.md](docs/audit-chain.md).
+- **What `verify` cannot find**, stated: no secret enters a hash, so whoever can write the store can recompute the
+  chain from any position, cut its tail and move the head back, rebuild a trail, or drop the chain's tables
+  (`no-chain`, a warning). Signed checkpoints (`--pubkey`) make a rewrite below the last checkpoint fail for whoever
+  lacks the key; only the anchor copy kept outside the store (`--anchors`) finds a rewrite that also removed or
+  re-signed the checkpoints, and a removed tail. Records before the chain are counted, not protected.
+- **A platform trail whose oldest chained records were removed without a prune anchor** (by hand, or by a build that
+  predates prune anchors; no release does this) reports a gap at its start (`seq-gap`) for good: explain it once,
+  as a restart.
+- **Rolling back to a release without the chain while a platform-trail retention is set**: that release's pass
+  removes records and leaves their chain rows; after upgrading again they are `row-missing` (a failure) for good and
+  the retention stops at the first of them. Set `audit.platformTrail.retentionDays` to `null` before such a rollback.
+- `verify` reads `--anchors` line by line (with `--user`, only the lines of those trails are kept; a very large copy
+  is verified per `--user` or split by period), and lists where the imported (`restore`) records are: per trail,
+  `restoreRanges` in `--json` (the runs of their positions with the first and last record of each, at most 1000) and
+  one text line `restore rows: N in K range(s) (seqs ...)`. Neither changes a result or an exit code.
+- A platform-trail prune refused because the audit chain fails the check a removal makes first now says in its
+  ERROR line the class of the first failure and how many prunes were refused since the process started.
+  `bin/admin.js audit prune` prints on standard error that nothing was written nor removed, the class and the
+  position of the first failure, and the `verify` command to run (it said before that the anchor could not be
+  stored and to run it again). The records a removal takes at or below the previous prune anchor (the rest of a
+  removal stopped before its end) are now checked against their own hash too: an edited one refuses the prune.
+- `bin/admin.js audit prune` says how many records older than `--before` wait, chained above the cut of the audit
+  chain, instead of "No record older than ...". Records of removals dated in the future no longer stop the
+  retention: the record a removal writes is found by its place in the audit chain, not among the newest by time.
+
 ### Platform configuration: the boot cache, the keys read before the store answers
 
 - **Boot cache.** The master of each core keeps a copy of the platform store values the core applied
@@ -32,7 +68,10 @@
   processes that read them): platform rows `integrity.isActive.events`, `.attachments` (restart of the
   workers) and `.accesses` (restart of the service), `true` only, owner only, second factor (turning a
   check off stays a file line); per-core rows `logs.console.level` and `logs.file.level` (second
-  factor). On a core without a boot cache (`cacheFile: false`) these rows are listed as not applied.
+  factor), `warn`, `info` or `debug` only: a row never hides warnings, `error` stays a line of the
+  configuration files (a write of `error` answers 400 `invalid-parameters-format`, "a row may not hide
+  warnings ... set "error" in the configuration files"; a stored or cached `error` row is not applied;
+  the files report lists an `error` line as staying in the files). On a core without a boot cache (`cacheFile: false`) these rows are listed as not applied.
   When one of them changed while a core was down, its master logs `[platform-config-early]` and the
   core is listed for a restart of the service once more; when the master cannot write the file, it
   logs an error and its workers stay listed for a restart. Entries of the platform and per-core lists
@@ -56,8 +95,17 @@
   `/system/admin/core-config/<coreId>/<key>` for a key that accepts a row of a core) answers 409
   `core-config-boot-required` (`data.key`) unless `?force=true`: the cores whose files lack the line
   lose the value at once, and their sign-ins or password resets may break. `force` must be `true` or
-  `false` (400 otherwise). `bin/platform-config.js unset`, `core unset` and a `revert` that removes such
-  a row are refused (exit 1) unless `--force`. Removing a key that has no row is not refused.
+  `false` (400 otherwise). The removal of a core's own row is refused only when no platform row this
+  core applies would give it a value once the row is gone. `bin/platform-config.js unset`, `core unset`
+  and a `revert` that removes such a row are refused (exit 1) unless `--force`. Removing a key that has
+  no row is not refused. A removal asked with `force=true` (any key, both routes) has `force: true` in
+  its audit record, beside `key`, `before`, `after`, `changed` (and `target.coreId`); a removal not
+  forced has no such field. From the shell, `core unset --force` puts `force: true` in its
+  platform-trail record (`admin.cli.coreConfig.unset`); `unset --force` and `revert --force`, which
+  write no platform-trail record, name `--force` in the tool's log line.
+- **A value a key's own check refuses** (trusted proxies, the trusted applications, the hostings
+  hierarchy, the log levels) answers its reason in the 400's message (`The value of "<key>" is refused:
+  <reason>.`), not only in `data.errors`; schema refusals keep "does not match its schema".
 - **`system.coreConfig.list`** answers `bootCache: { enabled, present, rev, writtenAt, problem,
   usedAtBoot, bootRev, dropped }` (no value; `problem` names no path).
 - **CLI:** `node bin/platform-config.js cache show | clear` (this core's cache, works while the store is
@@ -73,8 +121,9 @@
   back to 2.0.0-rc.107 ignores the cache (the file stays, unread) and the rows of the new keys (the
   cores run on their files): keep the boot-required lines in the files of a core you may roll back; a
   lockdown block listing the new keys stops an earlier core.
-  Tests: `[PCB1]`..`[PCB19]`, `[PCBW1]`..`[PCBW6]`, `[PCDR1]`, `[PCDR2]`, `[PCK19]`, `[PCK20]`, `[PCK22]`,
-  `[SYPC29]`, `[SYPC30]`, `[CVBC1]`, `[PLCF1]` (files report).
+  Tests: `[PCBC1]`..`[PCBC9]`, `[PCB10]`..`[PCB20]`, `[PCBW1]`..`[PCBW6]`, `[PCDF1]`, `[PCDF2]`, `[PCK2]`,
+  `[PCK19]`, `[PCK20]`, `[PCK22]`..`[PCK25]`, `[PCR12]`, `[PCR13]`, `[SYPC29]`..`[SYPC31]`, `[CVBC1]`,
+  `[PLCF1]` (files report).
 
 ### New command: `bin/audit-chain.js verify`
 
@@ -82,12 +131,10 @@
   PostgreSQL a role holding `SELECT` on the audit tables suffices): reports edited, deleted, reordered, hidden or
   inserted audit records and the records outside the chain, per trail, as text or `--json`; `--user <id>`,
   `--chain-since <time with its zone>`, `--config <file>`. Exit 0 nothing found (`NOTHING VERIFIED` when no trail
-  is chained), 1 a failure found, 2 could not run. Useful once `audit.chain.active` is on.
-- Limits in this release (no signed checkpoints yet): the command proves that no change was made that did not also
-  rewrite everything after it (an edit, a deletion, an insert or a reorder of records through the records alone);
-  whoever can write the store can still recompute the chain, cut its tail or drop the chain's tables. A platform
-  trail pruned by its retention reports a gap at its start (`seq-gap`), which cannot yet be told from a deletion:
-  do not rely on the chain of a core with `audit.platformTrail.retentionDays` set until prune anchors ship.
+  is chained), 1 a failure found, 2 could not run.
+- Without signed checkpoints, the command proves that no change was made that did not also rewrite everything after
+  it (an edit, a deletion, an insert or a reorder of records through the records alone); see the limits in the
+  operator notice above and the checkpoints and prune anchors below.
 
 ### Audit chain: signed checkpoints, `keygen` and `checkpoint` commands, prune anchors
 
@@ -113,12 +160,13 @@
   when it has one; no anchor stored, no removal. The cut is a position in the chain, not a time: no chained record
   is ever kept below it, so a record that is old enough waits when an earlier one in the chain is not (records written
   out of time order wait a pass or two). Before it signs a cut the core verifies the chain from the previous anchor up
-  to it (each record's own hash, each link, each stored checkpoint): a platform trail that fails its own verification
-  is not pruned (status `unanchored`, an ERROR naming the position and the class of the failure) until the operator
-  has dealt with it (run `verify`). With a key, the head of the trail is signed right after the record of the removal
+  to it (each record's own hash, each link, each stored checkpoint), and each record left at or below the previous
+  anchor against its own hash: a failure removes nothing (an ERROR naming the position and the class of the
+  failure) until the operator has dealt with it (run `verify`). With a key, the head of the trail is signed right after the record of the removal
   (no signed head, no removal). `verify` walks the platform trail from its latest anchor (a WARN `unsigned-cut` without
-  a key; a WARN `below-cut` for records left at or below it by an interrupted removal). A trail pruned with the chain
-  on by a release without anchors keeps its gap (`seq-gap`) for good: explain it once, as a restart. An anchor that
+  a key; a WARN `below-cut` for records left at or below it by an interrupted removal). A platform trail whose oldest
+  chained records were removed without a prune anchor (by hand, or by a build that predates prune anchors; no release
+  does this) keeps its gap (`seq-gap`) for good: explain it once, as a restart. An anchor that
   rests on an earlier one the core could not verify with its own key (signed by an earlier key, or before signing was
   turned on) lists it (`result.anchor.unverified`): `verify --pubkey` then fails unless that earlier anchor is signed
   by a key given, so keep every public key a core ever signed with.
