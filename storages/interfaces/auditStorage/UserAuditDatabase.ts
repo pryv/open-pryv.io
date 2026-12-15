@@ -14,7 +14,7 @@
 
 import type { Readable } from 'stream';
 import type { StoredEvent } from '../_shared/domain.ts';
-import type { AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainCut, AuditImportResult } from './auditChain.ts';
+import type { AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditImportResult } from './auditChain.ts';
 
 type QueryClause = { type: string; content: unknown };
 type StreamFilter = unknown;
@@ -223,9 +223,11 @@ export interface UserAuditDatabase {
   // included; rows without a time are never part of a prefix), and what goes
   // is always a contiguous oldest prefix of it, up to a boundary the caller
   // read beforehand with `pruneRange`: never a selection, but for the seq
-  // ceiling of the audit chain (`chainCutThrough`): a record of the prefix
-  // chained above the cut stays until a later cut reaches it, so that no
-  // chained record is ever kept below a cut. The audit chain of the records
+  // ceiling of the audit chain (the cut, chosen by the retention in seq
+  // order; the chained records at or below it go by seq,
+  // `pruneChainedThrough`): a record of the prefix chained above the cut
+  // stays until a later cut reaches it, so that no chained record is ever
+  // kept below a cut. The audit chain of the records
   // stays verifiable after such a cut from the anchor stored at it beforehand
   // (a checkpoint, reason `prune`, over the ceiling, signed only after the
   // range below it was verified); a selective delete would break it. Never add a selective delete for a
@@ -237,7 +239,7 @@ export interface UserAuditDatabase {
   /**
    * The oldest records with `time < beforeTime`, at most `maxCount` of them,
    * in the order `(time ASC, id ASC)`: how many, the first and the last. Reads
-   * only. With `ceiling` (the cut of `chainCutThrough`), only the records a
+   * only. With `ceiling` (the cut of a prune, a seq), only the records a
    * prune may remove: those outside the audit chain, and those whose chain
    * seq is at most `ceiling` (a record chained above the cut stays), and
    * `unchained`, how many of them have no chain row. With `through` (the
@@ -300,16 +302,6 @@ export interface UserAuditDatabase {
    * found at `(seq, reason)` before it, if any.
    */
   writeCheckpoint? (checkpoint: AuditCheckpoint): Promise<{ stored: boolean, existing?: AuditCheckpoint | null }>;
-  /**
-   * The cut of a prune, read before anything is removed, as a seq ceiling
-   * (see `AuditChainCut`): the prefix is the oldest records up to `boundary`
-   * in the order `(time ASC, id ASC)`, at most `count` of them; the ceiling
-   * is the chain row just below the lowest seq above `afterSeq` whose record
-   * is not in the prefix (the highest chain row above `afterSeq` when all of
-   * them are in it), or `afterSeq` when there is none. Null when no record of
-   * the prefix is chained.
-   */
-  chainCutThrough? (boundary: PruneBoundary, count: number, afterSeq?: number): Promise<AuditChainCut | null>;
   /** The chain rows of these records (with each record as read back), in seq order; a record outside the chain is absent. */
   auditChainRowsOf? (eventIds: string[]): Promise<AuditChainRow[]>;
 }

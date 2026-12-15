@@ -29,6 +29,10 @@
   visit costs about its cap); `PRUNE_ACCOUNT_VISITS = 4` visits per trail and per pass for the pass to come. The
   record's `unchained` is the count of the window's records outside the chain (read with the ceiling 0), no longer an
   engine's optional field (`[AAPR20]`).
+- `chainCutThrough(boundary, count, afterSeq)` is removed from the audit storage interface, both engines and
+  `AUDIT_CHAIN_READ_METHODS` (an optional method, feature-detected, that only the retention called), with the type
+  `AuditChainCut`; its conformance assertions are replaced by those of `pruneChainedThrough` (`[ACH18]`, `[ACH31]`
+  keep their `pruneRange` / `pruneThrough` parts).
 
 ### Retention of the accounts' audit trails: the setting
 

@@ -114,10 +114,10 @@ export type DueTrails = {
  * The audit chain's surface on a per-user database (all or none, feature
  * detected): the head of the trail, the chain rows in seq order joined with
  * their records, the records outside the chain, the stored checkpoints; the
- * storing of a checkpoint and the cut of a prune.
+ * storing of a checkpoint.
  */
 const AUDIT_CHAIN_READ_METHODS: readonly string[] = Object.freeze(['auditChainHead', 'auditChainRows', 'auditUnchainedRows', 'auditCheckpoints',
-  'writeCheckpoint', 'chainCutThrough']);
+  'writeCheckpoint']);
 
 /*
  * The offline verifier does not go through an `AuditStorage` (its `init`

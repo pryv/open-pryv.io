@@ -103,21 +103,6 @@ interface AuditCheckpoint {
   signature: string | null;
 }
 
-/**
- * The cut of a prune (`chainCutThrough`), a seq ceiling: `seq` is the highest
- * seq a prune may remove, the chain row just below the lowest seq above
- * `afterSeq` whose record is not old enough, so that no chained record is
- * kept below the cut. `rowHash` is the hash of that row, null when the
- * ceiling is not above `afterSeq` (no chained record above the previous cut
- * may go: `seq` is then `afterSeq`). `continuous`: every seq after `afterSeq`
- * up to the ceiling is in the chain (nothing removed there without an anchor).
- */
-interface AuditChainCut {
-  seq: number;
-  rowHash: string | null;
-  continuous: boolean;
-}
-
 /** Shared by a storage and its per-user databases: whether records are chained. */
 type AuditChainSwitch = { on: boolean };
 
@@ -550,4 +535,4 @@ export {
   auditChainSummaryOf,
   readAuditChainSummary
 };
-export type { ChainOrigin, CheckpointReason, UnchainedReason, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainSwitch, AuditAnchorLine, AuditChainCut, AuditImportResult, AuditChainSummary };
+export type { ChainOrigin, CheckpointReason, UnchainedReason, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainSwitch, AuditAnchorLine, AuditImportResult, AuditChainSummary };

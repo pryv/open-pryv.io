@@ -514,7 +514,7 @@ export default function auditChainConformance (getStorage, getUserId, cleanupFn,
       await checkTrail(db, userId);
     });
 
-    it('[ACH18] the cut of a prune is a seq ceiling: it stops below the first record above the previous cut that is not old enough; a prune with it keeps no chained record below the cut', async () => {
+    it('[ACH18] a prune with a seq ceiling keeps every record chained above it, whatever its time; the records outside the chain and those chained at most at it go', async () => {
       const userId = trail();
       const db = await storage.forUser(userId);
       // Times out of seq order: seq 2 is newer than seq 3.
@@ -527,29 +527,18 @@ export default function auditChainConformance (getStorage, getUserId, cleanupFn,
       } finally {
         storage.useAuditChain(true);
       }
-      const positions = [];
-      for (let i = 0; i < 4; i++) positions.push(await db.createEvent(auditRow(ids[i], times[i])));
-      // Only the record outside the chain: no cut.
-      assert.strictEqual(await db.chainCutThrough({ time: 1765000001, id: unchainedId }, 1), null);
-      // The three oldest records: outside the chain, seq 1, seq 3; seq 2 is not old enough: the ceiling stops at seq 1.
+      for (let i = 0; i < 4; i++) await db.createEvent(auditRow(ids[i], times[i]));
+      // The three oldest records: outside the chain, seq 1, seq 3; seq 2 is not old enough: a cut at seq 1.
       const boundary = { time: times[2], id: ids[2] };
-      assert.deepStrictEqual(await db.chainCutThrough(boundary, 3), { seq: 1, rowHash: positions[0].rowHash, continuous: true });
-      assert.deepStrictEqual(await db.chainCutThrough(boundary, 2), { seq: 1, rowHash: positions[0].rowHash, continuous: true });
-      assert.deepStrictEqual(await db.chainCutThrough(boundary, 3, 1), { seq: 1, rowHash: null, continuous: true }, 'no chained record above the previous cut may go');
       // With the ceiling, what may go: the record outside the chain and seq 1; seq 3 waits.
       assert.strictEqual((await db.pruneRange(times[2] + 1, 10)).count, 3);
       assert.deepStrictEqual(await db.pruneRange(times[2] + 1, 10, 1), { count: 2, first: { time: 1765000001, id: unchainedId }, last: { time: times[0], id: ids[0] }, unchained: 1 });
       assert.strictEqual((await db.pruneThrough(boundary, 3, 1)).removed, 2);
       const left = await db.auditChainRows(null, 10);
       assert.deepStrictEqual(left.map((r) => r.seq), [2, 3, 4], 'nothing chained is kept at or below the cut');
-      // Everything above the previous cut is old enough: the ceiling is the highest chain row.
-      const boundary2 = { time: times[3], id: ids[3] };
-      assert.deepStrictEqual(await db.chainCutThrough(boundary2, 3, 1), { seq: 4, rowHash: positions[3].rowHash, continuous: true });
-      // A chain row missing between the previous cut and the next one: not continuous.
-      assert.strictEqual((await db.pruneThrough(boundary, 1)).removed, 1, 'seq 3 removed with no ceiling');
-      assert.deepStrictEqual(await db.chainCutThrough(boundary2, 2, 1), { seq: 4, rowHash: positions[3].rowHash, continuous: false });
-      assert.deepStrictEqual(await db.chainCutThrough(boundary2, 2, 0), { seq: 4, rowHash: positions[3].rowHash, continuous: false });
       // A ceiling below a record keeps it whatever its time.
+      const boundary2 = { time: times[3], id: ids[3] };
+      assert.strictEqual((await db.pruneThrough(boundary, 1)).removed, 1, 'seq 3 removed with no ceiling');
       assert.strictEqual((await db.pruneThrough(boundary2, 10, 2)).removed, 1, 'seq 2 only');
       assert.deepStrictEqual((await db.auditChainRows(null, 10)).map((r) => r.seq), [4]);
     });
@@ -632,9 +621,8 @@ export default function auditChainConformance (getStorage, getUserId, cleanupFn,
       const above = await write(1765000103, ['access-above', 'action-above.b']); // seq 5: old enough, chained above the cut
       const range = await db.pruneRange(1765000400, 100);
       assert.deepStrictEqual([range.count, range.last.id], [4, above]);
-      const cut = await db.chainCutThrough(range.last, range.count);
-      assert.strictEqual(cut.seq, 3);
-      assert.strictEqual((await db.pruneThrough(range.last, 100, cut.seq)).removed, 3);
+      // The cut is seq 3 (seq 4 is not old enough).
+      assert.strictEqual((await db.pruneThrough(range.last, 100, 3)).removed, 3);
       const left = await db.getEvents({ query: [] });
       const listed = new Set(left.flatMap((e) => e.streamIds));
       const expected = (prefix) => [...listed].filter((s) => s.startsWith(prefix)).sort();

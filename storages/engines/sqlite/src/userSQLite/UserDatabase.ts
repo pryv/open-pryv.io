@@ -15,7 +15,7 @@ import type { NormalizedCondition, ScalarValue } from '../../../../shared/conten
 
 import type { StoredEvent } from '../../../../interfaces/_shared/domain.ts';
 import type { SummarizeParams, SummaryGroup } from '../../../../interfaces/auditStorage/UserAuditDatabase.ts';
-import type { AuditChainSwitch, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainCut, ChainOrigin, CheckpointReason, AuditImportResult } from '../../../../interfaces/auditStorage/auditChain.ts';
+import type { AuditChainSwitch, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, ChainOrigin, CheckpointReason, AuditImportResult } from '../../../../interfaces/auditStorage/auditChain.ts';
 
 // EventRow equals the canonical SqliteStmt's default row shape, so the
 // shared statement type applies unparameterized.
@@ -785,28 +785,6 @@ AuditUserDatabase.prototype.writeCheckpoint = async function (this: UserDatabase
   });
   await concurrentSafeWrite.execute(() => { run.immediate(); });
   return { stored, existing };
-};
-
-/**
- * The cut of a prune, a seq ceiling (see `AuditChainCut`): the prefix is
- * what `pruneThrough(boundary, count)` would meet; the ceiling stops just
- * below the lowest seq above `afterSeq` whose record is not in it. Null when
- * no record of the prefix is chained. One read transaction.
- */
-AuditUserDatabase.prototype.chainCutThrough = async function (this: UserDatabaseInstance, boundary: { time: number, id: string }, count: number, afterSeq: number = 0): Promise<AuditChainCut | null> {
-  const prefix = 'SELECT eventid FROM events WHERE time <= @time AND (time < @time OR eventid <= @id) ORDER BY time ASC, eventid ASC LIMIT @limit';
-  const binds = { time: boundary.time, id: boundary.id, limit: count };
-  const read = this.db.transaction((): AuditChainCut | null => {
-    if (this.db.prepare(`SELECT 1 FROM audit_chain WHERE eventid IN (${prefix}) LIMIT 1`).get(binds) == null) return null;
-    const stop = this.db.prepare<{ seq: number }>(`SELECT seq FROM audit_chain WHERE seq > @after AND eventid NOT IN (${prefix}) ORDER BY seq ASC LIMIT 1`)
-      .get({ ...binds, after: afterSeq });
-    const top = this.db.prepare<{ seq: number, row_hash: string }>('SELECT seq, row_hash FROM audit_chain WHERE seq > ? AND seq < ? ORDER BY seq DESC LIMIT 1')
-      .get(afterSeq, stop?.seq ?? Number.MAX_SAFE_INTEGER);
-    if (top == null) return { seq: afterSeq, rowHash: null, continuous: true };
-    const n = Number(this.db.prepare<{ n: number }>('SELECT count(*) AS n FROM audit_chain WHERE seq > ? AND seq <= ?').get(afterSeq, top.seq)?.n ?? 0);
-    return { seq: top.seq, rowHash: top.row_hash, continuous: n === top.seq - afterSeq };
-  });
-  return read();
 };
 
 AuditUserDatabase.prototype.getAllActions = function (this: UserDatabaseInstance): EventRow[] {

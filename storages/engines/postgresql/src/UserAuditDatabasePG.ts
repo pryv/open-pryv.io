@@ -10,7 +10,7 @@ import type { Readable as ReadableType } from 'node:stream';
 import type { DatabasePG } from './DatabasePG.ts';
 
 import type { AuditEvent, SummarizeParams, SummaryGroup, PruneBoundary, PruneRange } from '../../../interfaces/auditStorage/UserAuditDatabase.ts';
-import type { AuditChainSwitch, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainCut, ChainOrigin, CheckpointReason, UnchainedReason, AuditImportResult } from '../../../interfaces/auditStorage/auditChain.ts';
+import type { AuditChainSwitch, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, ChainOrigin, CheckpointReason, UnchainedReason, AuditImportResult } from '../../../interfaces/auditStorage/auditChain.ts';
 const require = createRequire(import.meta.url);
 
 const { Readable } = require('stream');
@@ -504,29 +504,6 @@ class UserAuditDatabasePG {
       ? null
       : { seq: cp.seq, rowHash: String(r.p_row_hash), timeMs: Number(r.p_time_ms), reason: cp.reason, keyId: r.p_key_id == null ? null : String(r.p_key_id), signature: r.p_signature == null ? null : String(r.p_signature) };
     return { stored: Number(r.stored) > 0, existing };
-  }
-
-  /**
-   * The cut of a prune, a seq ceiling (see `AuditChainCut`): the prefix is
-   * what `pruneThrough(boundary, count)` would meet; the ceiling stops just
-   * below the lowest seq above `afterSeq` whose record is not in it. Null
-   * when no record of the prefix is chained. One statement (one snapshot).
-   */
-  async chainCutThrough (boundary: PruneBoundary, count: number, afterSeq: number = 0): Promise<AuditChainCut | null> {
-    const res = await this.db.query(
-      'WITH prefix AS (SELECT eventid FROM audit_events WHERE user_id = $1 AND (time, eventid) <= ($2::float8, $3::text) ORDER BY time ASC, eventid ASC LIMIT $4), ' +
-      'stop_at AS (SELECT c.seq FROM audit_chain c WHERE c.user_id = $1 AND c.seq > $5 AND c.eventid NOT IN (SELECT eventid FROM prefix) ORDER BY c.seq ASC LIMIT 1), ' +
-      'ceil_row AS (SELECT c.seq, c.row_hash FROM audit_chain c WHERE c.user_id = $1 AND c.seq > $5 ' +
-      'AND c.seq < COALESCE((SELECT seq FROM stop_at), 9223372036854775807) ORDER BY c.seq DESC LIMIT 1) ' +
-      'SELECT EXISTS (SELECT 1 FROM audit_chain c JOIN prefix p ON c.eventid = p.eventid WHERE c.user_id = $1) AS chained, ' +
-      '(SELECT seq FROM ceil_row) AS seq, (SELECT row_hash FROM ceil_row) AS row_hash, ' +
-      '(SELECT count(*) FROM audit_chain c2 WHERE c2.user_id = $1 AND c2.seq > $5 AND c2.seq <= COALESCE((SELECT seq FROM ceil_row), $5::bigint))::bigint AS n',
-      [this.userId, boundary.time, boundary.id, count, afterSeq]);
-    const r = res.rows[0];
-    if (r == null || r.chained !== true) return null;
-    if (r.seq == null) return { seq: afterSeq, rowHash: null, continuous: true };
-    const seq = Number(r.seq);
-    return { seq, rowHash: String(r.row_hash), continuous: Number(r.n) === seq - afterSeq };
   }
 
   /** Migration copy only (as on SQLite): never chained. */
