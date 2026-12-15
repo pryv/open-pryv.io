@@ -1899,7 +1899,8 @@ audit:
   # anchor and the offline check (node bin/audit-chain.js verify):
   # docs/audit-chain.md.
   chain:
-    active: false
+    # On by default: set false in every process of every core to keep it off.
+    active: true
     # Signed checkpoints: the head of each trail signed with an Ed25519 key,
     # so that a chain recomputed by someone without the key no longer
     # matches. Off until a key file is set (the chain is then hash-only).

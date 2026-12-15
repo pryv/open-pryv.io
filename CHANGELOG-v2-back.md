@@ -21,7 +21,7 @@
   every statement (300-byte and 50 KB records) and 0.26 s with 50 KB records without added latency; SQLite with 50 KB
   records 0.36 s; live writes fired on the same trail during each import were all chained.
 
-### Audit chain: hash chain of the stored audit records (off by default for now)
+### Audit chain: hash chain of the stored audit records
 
 - New `storages/interfaces/auditStorage/auditChain.ts`, scheme `chain_v1`: each stored audit record of a trail (an
   account's, and the platform trail) is linked to the one before it by a SHA-256 hash over its 17 stored fields
@@ -48,7 +48,7 @@
   `auditChainTrails`; per trail: `auditChainHead`, `auditChainRows`, `auditUnchainedRows`, `auditCheckpoints` (the
   read surface of an offline verifier). `pruneThrough` removes the chain rows of the records it removes; PostgreSQL
   `deleteUser` removes the records, chain rows, head and checkpoints in one transaction under the trail's lock.
-- New key `audit.chain.active` (default `false` in this release; platform-wide, in the configuration files only,
+- New key `audit.chain.active` (default `true`, see above; platform-wide, in the configuration files only,
   never through the platform configuration API), checked at boot and by `bin/check-config.js`. The audit component
   hands it to the storage at start, and so do the command-line tools that write the platform trail.
 - The access-integrity scrub of audit records (both engines) never edits a record in the chain; a chained record that
