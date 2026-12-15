@@ -835,6 +835,32 @@ describe('[RGMC] register: multi-core', function () {
         await platform.deleteUserUniqueField('email', email);
       }
     });
+
+    it('[DLRC1] answers 503 instead of an unusable url, or this core\'s own url, for an account of another core', async function () {
+      const email = testUser + '@dlrc1.example';
+      await platform.setUserUniqueField(testUser, 'email', email);
+      await require('../src/routes/reg/emailLookupBudget.ts').clear();
+      try {
+        for (const url of ['', 'null/', buildCoreUrl(CORE_A)]) {
+          platform.coreIdToUrl = function (id) {
+            return id === CORE_B ? url : Object.getPrototypeOf(platform).coreIdToUrl.call(platform, id);
+          };
+          for (const query of [{ username: testUser }, { email }]) {
+            const res = await request.get('/reg/cores').query(query);
+            assert.strictEqual(res.status, 503, JSON.stringify({ url, query, body: res.body }));
+            assert.strictEqual(res.body.error.id, 'api-unavailable');
+            assert.strictEqual(res.body.core, undefined);
+          }
+        }
+        delete platform.coreIdToUrl;
+        const ok = await request.get('/reg/cores').query({ username: testUser });
+        assert.strictEqual(ok.status, 200, JSON.stringify(ok.body));
+        assert.strictEqual(ok.body.core.url, buildCoreUrl(CORE_B));
+      } finally {
+        delete platform.coreIdToUrl;
+        await platform.deleteUserUniqueField('email', email);
+      }
+    });
   });
 
   // ----------------------------------------------------------------

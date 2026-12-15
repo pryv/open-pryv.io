@@ -75,6 +75,7 @@ const { ALIAS_SHAPE_RE } = require('business/src/users/aliasShape.ts');
 const IDNA_RESERVED_LABEL_RE = /^..--/;
 const { hostedSiteNames } = require('business/src/hostedSites.ts');
 const { coreIdProblem, isValidCoreId, peerUrlProblem, insecurePeerUrlAllowed } = require('./coreIdentity.ts');
+const { usableOtherCoreUrl } = require('utils/src/coreUrls.ts') as typeof import('../../utils/src/coreUrls.ts');
 const { validateDnsRecord } = require('dns-server/src/recordValidation.ts');
 const { issuerLabelUnderDomain } = require('oauth2/src/issuerHost.ts');
 const { getAPIVersion } = require('middleware/src/project_version.ts');
@@ -143,6 +144,8 @@ class Platform {
   initialized: boolean = false;
   // In-memory cache of coreId → public URL.
   #coreUrlCache: Map<string, string>;
+  // The background re-read a cache miss started (one at a time), or null.
+  #coreUrlMissRefresh: Promise<void> | null = null;
   // Hosted-site names reserved as usernames: this core's `hostedSites` keys
   // plus the `sites` advertised by every core-info row, so a core whose config
   // misses a name still refuses it. Refreshed with the core-info reads.
@@ -735,9 +738,14 @@ class Platform {
    *     by each core's `registerSelf()` when it has an explicit `core.url`
    *     (a peer row whose id or URL breaks the rules is left out).
    *  2. Derivation `https://<coreId>.<dns.domain>`.
-   *  3. This core's `core.url` when there is no `dns.domain`.
+   *  3. Without `dns.domain`: this core's `core.url`, for THIS core's id only.
+   *     Another core whose row this core has not read yet (a core that joined
+   *     less than a refresh ago) has no URL here: the empty string, and the
+   *     cache is re-read in the background. Answering this core's own URL for
+   *     it would send its requests (a registration forward) back here.
    * Always with a trailing `/`; the empty string for an invalid core id or
-   * when none of these gives a URL.
+   * when none of these gives a URL (callers treat it as unusable, see
+   * `usableCoreUrlOf`). `resolveCoreUrl` reads the store on a miss instead.
    *
    * Stays synchronous so its many call sites don't need a cascade rewrite.
    * The cache is refreshed on `init()`, after this core's `registerSelf()`,
@@ -750,18 +758,49 @@ class Platform {
       logger.warn('coreIdToUrl: refusing invalid core id ' + JSON.stringify(coreId));
       return '';
     }
-    let url;
-    if (this.#coreUrlCache.has(coreId)) {
-      url = this.#coreUrlCache.get(coreId);
-    } else {
-      const domain = this.domain;
-      if (domain != null) {
-        url = 'https://' + coreId + '.' + domain;
-      } else {
-        url = this.coreUrl;
-      }
+    if (this.#coreUrlCache.has(coreId)) return withTrailingSlash(this.#coreUrlCache.get(coreId));
+    const domain = this.domain;
+    if (domain != null) return withTrailingSlash('https://' + coreId + '.' + domain);
+    if (coreId === this.coreId) return withTrailingSlash(this.coreUrl);
+    this.#refreshCoreUrlsSoon();
+    return '';
+  }
+
+  /**
+   * `coreIdToUrl`, but a core id missing from the cache (no `dns.domain`) is
+   * looked up in the platform store once (its core-info row, with the same
+   * rules as the cache refresh) and cached when it carries a usable URL.
+   * The empty string when the store has none either, or does not answer.
+   */
+  async resolveCoreUrl (coreId: string): Promise<string> {
+    const known = this.coreIdToUrl(coreId);
+    if (known !== '' || !isValidCoreId(coreId) || this.domain != null || coreId === this.coreId) return known;
+    let info: { id?: string, url?: string } | null = null;
+    try {
+      info = await this.#db.getCoreInfo(coreId);
+    } catch (err) {
+      logger.warn('resolveCoreUrl: could not read the core-info row of ' + coreId + ': ' + ((err as Error)?.message ?? err));
+      return '';
     }
+    const url = info?.url;
+    if (typeof url !== 'string' || url === '') return '';
+    const problem = peerUrlProblem(url, { allowInsecure: insecurePeerUrlAllowed(this.#config) });
+    if (problem != null) {
+      logger.warn('ignoring the URL of a core-info row: ' + problem);
+      return '';
+    }
+    this.#coreUrlCache.set(coreId, url);
     return withTrailingSlash(url);
+  }
+
+  /** Re-read the core URLs in the background, one read at a time (a miss of `coreIdToUrl`). */
+  #refreshCoreUrlsSoon (): void {
+    if (this.#coreUrlMissRefresh != null || this.#db == null) return;
+    this.#coreUrlMissRefresh = this._refreshCoreUrlCache()
+      .catch((err: unknown) => {
+        logger.warn('core URL cache refresh failed (previous URLs kept): ' + ((err as Error)?.message ?? err));
+      })
+      .finally(() => { this.#coreUrlMissRefresh = null; });
   }
 
   /**
@@ -1832,7 +1871,12 @@ class Platform {
     //    (step 3) and reject the client's follow-up registration on the target
     //    core, permanently reserving a name with no user behind it.
     if (!this.isSingleCore && selectedCoreId !== this.coreId) {
-      return { redirect: this.coreIdToUrl(selectedCoreId) };
+      const redirect = await this.resolveCoreUrl(selectedCoreId);
+      // Never this core's own URL, nor no URL, for another core.
+      if (usableOtherCoreUrl(this, redirect) == null) {
+        throw errors.apiUnavailable('The core selected for this registration cannot be reached from this core yet; retry shortly.');
+      }
+      return { redirect };
     }
 
     // 6. Consume the invitation token atomically: of concurrent registrations

@@ -153,6 +153,39 @@ describe('[PCUR] core URL cache and platform names refresh', () => {
     assert.ok(reads >= 4);
   });
 
+  it('[DLCU1] without dns.domain: a core missing from the cache is never given this core\'s URL; the store is read on a miss', async () => {
+    const rows = [{ id: 'core-a', url: 'http://a.example.com:3100/' }];
+    let infoReads = 0;
+    let allReads = 0;
+    const db = {
+      async getAllCoreInfos () { allReads++; return rows.map((r) => ({ ...r })); },
+      async getCoreInfo (id) { infoReads++; return rows.find((r) => r.id === id) ?? null; }
+    };
+    const values = { 'core:id': 'core-a', 'core:url': 'http://a.example.com:3100', 'cluster:allowInsecurePeerUrl': true };
+    const p = new Platform();
+    p._setDependenciesForTests(db, null, { get: (key) => values[key] });
+    await p._refreshCoreUrlCache();
+    assert.strictEqual(p.coreIdToUrl('core-a'), 'http://a.example.com:3100/');
+    // core-b joined after the last read: not this core's URL, the empty one.
+    rows.push({ id: 'core-b', url: 'http://b.example.com:3110/' });
+    const readsBefore = allReads;
+    assert.strictEqual(p.coreIdToUrl('core-b'), '');
+    // ...and the miss re-reads the cache in the background.
+    await until(() => allReads > readsBefore);
+    await until(() => p.coreIdToUrl('core-b') === 'http://b.example.com:3110/');
+
+    // resolveCoreUrl reads the row at once on a miss, and caches it.
+    rows.push({ id: 'core-c', url: 'http://c.example.com:3120/' });
+    assert.strictEqual(await p.resolveCoreUrl('core-c'), 'http://c.example.com:3120/');
+    assert.strictEqual(infoReads, 1);
+    assert.strictEqual(p.coreIdToUrl('core-c'), 'http://c.example.com:3120/');
+    // A core with no row, or a row with no usable URL: the empty URL, never this core's.
+    rows.push({ id: 'core-d', url: 'https://user:pw@d.example.com/' });
+    assert.strictEqual(await p.resolveCoreUrl('core-x'), '');
+    assert.strictEqual(await p.resolveCoreUrl('core-d'), '');
+    assert.strictEqual(await p.resolveCoreUrl('core-a'), 'http://a.example.com:3100/');
+  });
+
   it('[PCUR-02] a failed refresh keeps the previous URLs', async () => {
     let fail = false;
     const db = {
