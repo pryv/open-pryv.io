@@ -356,7 +356,12 @@ class Audit {
     // null-id row, which is the worse of the two. Assign it here, above both.
     if (event.id == null) event.id = cuid();
 
-    return this.filter.isAudited(methodId) as Destinations;
+    // An action the filter does not know (absent from ApiMethods.ts) is said
+    // as such: a record that cannot be written, counted (`invalid-record`).
+    // A known one the filter drops (`false`) goes on as before.
+    const destinations = this.filter.isAudited(methodId) as Destinations | boolean | undefined;
+    if (destinations == null) throw new Error(`unknown audit action "${methodId}": not written`);
+    return destinations as Destinations;
   }
 
   async reloadConfig () {

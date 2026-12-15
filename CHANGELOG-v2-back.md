@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Audit: an unknown action is reported as such
+
+- `Audit.eventForUser` with an action id the audit filter does not know (absent from `ApiMethods.ts`) rejects with
+  `unknown audit action "<id>": not written`, counted as a lost record (`invalid-record`), instead of a `TypeError`
+  on destructuring the filter's answer. A known id the filter drops goes on as before (`[AUNA1]`).
+
 ### SQLite: an audit removal updates the access / action terms of the rows it removed only
 
 - `pruneThrough` (SQLite audit engine) no longer refills the whole access / action terms table after each statement
