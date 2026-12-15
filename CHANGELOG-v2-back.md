@@ -11,6 +11,24 @@
   whose record is gone, a record outside the chain, the head and the checkpoints are never touched. PostgreSQL reads
   each record's time by a scalar lookup on the unique key `(user_id, eventid)`, so that its plan does not depend on
   the tables' statistics (`[ACH34]`, `[ACH35]`, both engines).
+- `pruneTrail` (the platform trail's retention and the accounts') chooses the cut by seq order, one code for every
+  kind: from the previous prune anchor the chain rows are walked page by page (a turn of the event loop after each)
+  while their records are older than the cutoff, up to the visit's cap less the records left at or below the
+  previous anchor and the records of the window outside the chain; the walk stops at a row whose record is gone, has
+  no time or is not old enough (`waiting`, as before). The cut was looked for inside the oldest records by time, and a
+  trail then stopped being cut for good as soon as the chain row right above the previous anchor was not among them:
+  a restore of more records than a visit's cap behind any newer chained record, the record of the previous cut
+  included. Now a chained record leaves once every record chained before it, back to the previous cut, is old
+  enough, whatever the order of their times. The range check, the anchor, the record and its read-back are
+  unchanged; the chained records go by seq (`pruneChainedThrough`, the records left at or below the previous anchor
+  included), then the records of the window outside the chain by time (`pruneThrough` with the ceiling 0). On a trail
+  whose records were chained in the order of their times the visits are the ones the choice by time made. A kind that
+  refuses gaps checks the bottom of the range at every visit, and the walk refuses a hole it meets inside the range
+  (`[APSQ1]` to `[APSQ9]`, both kinds and both engines; the platform trail's tests unchanged).
+- An account trail's visit is at most 5 000 records (`PRUNE_ACCOUNT_MAX_BATCHES = 5`, was 20 000: every read of a
+  visit costs about its cap); `PRUNE_ACCOUNT_VISITS = 4` visits per trail and per pass for the pass to come. The
+  record's `unchained` is the count of the window's records outside the chain (read with the ceiling 0), no longer an
+  engine's optional field (`[AAPR20]`).
 
 ### Retention of the accounts' audit trails: the setting
 
@@ -63,8 +81,8 @@ none of it.
   (`PLATFORM_TRAIL_KIND`). The platform trail removes, records and logs as before; its tests are unchanged.
 - `accountTrailKind(userId)`: the record `account.auditPruned` in the account's own trail (`{ diff: { retentionDays,
   before? }, result: { cutoffTime, removed, unchained, first, last, capped, trigger, anchor } }`, `unchained` counting
-  the removed records outside the audit chain, null when the audit storage does not count them; no export), at most
-  20 statements of removal a visit, and a range with chained records missing between the previous prune anchor (or
+  the removed records outside the audit chain; no export), at most 5 statements of removal of 1000 a visit, and a
+  range with chained records missing between the previous prune anchor (or
   seq 1) and the cut refused, with or without a checkpoint key: `chain-failed`, class `seq-gap`, the first missing
   seq; nothing written, signed nor removed. When no chained record is due, the chain must still resume right above
   the previous anchor (or at seq 1), else the same refusal: the old records outside the chain of such a trail are
@@ -74,9 +92,8 @@ none of it.
   `verifyChainRange` also reports `firstMissing`.
 - `pruneRange(beforeTime, maxCount, ceiling)` (both audit engines): with a ceiling, the answer also holds
   `unchained`, how many of the selected records have no chain row, counted within the same bounded selection
-  (`PruneRange.unchained`, optional; absent without a ceiling). The account record takes it from the selection of
-  what goes, so its count costs what the removal costs, never a read over every record older than the cut
-  (`[ACH32]`, `[AAPR20]`).
+  (`PruneRange.unchained`, optional; absent without a ceiling), never a read over every record older than the cut
+  (`[ACH32]`).
 - The verifier reads any trail from its latest prune anchor (no longer the platform trail only); the record that
   vouches for an anchor is matched on the action of the trail's kind (`admin.platformTrail.pruned` on the platform
   trail, `account.auditPruned` on an account's trail, never the other: `[AAPR11]`); the prune hint is worded for both.

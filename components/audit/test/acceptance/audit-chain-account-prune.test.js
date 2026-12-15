@@ -390,17 +390,17 @@ describe('[AAPR] audit chain: the removal of the oldest records of an account\'s
     assert.strictEqual(accountTrailKind('aapr' + cuid()).refuseGaps, true);
   });
 
-  it('[AAPR20] the count of the records outside the chain is the engine\'s: an audit storage that does not give it records null', async () => {
+  it('[AAPR20] the count of the records outside the chain is the read of the window with the ceiling 0: an audit storage that does not count `unchained` records it all the same', async () => {
     const { userId, trail } = await newTrail();
     await writeUnchained(trail, [-2, -1]);
     await write(trail, [0, 1, 2, 3]);
-    const counted = [];
+    const ceilings = [];
     const proxy = new Proxy(trail, {
       get (target, prop) {
         if (prop === 'pruneRange') {
           return async (...a) => {
-            const { unchained, ...r } = await target.pruneRange(...a);
-            if (a[2] != null) counted.push(unchained);
+            const { unchained: _unchained, ...r } = await target.pruneRange(...a);
+            if (a[2] != null) ceilings.push(a[2]);
             return r;
           };
         }
@@ -410,8 +410,8 @@ describe('[AAPR] audit chain: the removal of the oldest records of an account\'s
     });
     const out = await prune(proxy, userId, 2.5, 20);
     assert.deepStrictEqual([out.status, out.removed], ['pruned', 5]);
-    assert.deepStrictEqual(counted, [2], 'the engine counted them on the selection of what goes');
-    assert.strictEqual((await lastRecord(trail)).unchained, null);
+    assert.deepStrictEqual(ceilings, [0, 3], 'the records outside the chain read with the ceiling 0, what goes with the cut');
+    assert.strictEqual((await lastRecord(trail)).unchained, 2);
   });
 
   it('[AAPR21] a visit gives the event loop back before it writes the record of the cut: a task queued at its start has run, and a write to the trail issued during the range check is done and chained above the cut', async () => {
