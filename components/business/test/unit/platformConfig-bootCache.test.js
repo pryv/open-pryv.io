@@ -668,6 +668,31 @@ describe('[PCBW] the boot checks with the boot cache (config-validation.js valid
     assert.equal(config.get('service:home'), filesTree.service.home);
   });
 
+  it('[PCBW6] a secret of the files (auth.keyRoot, auth.adminAccessKey, every key the store never holds as a secret) is never written to the cache nor read from it', async () => {
+    const { NOT_IN_STORE } = pc;
+    const secrets = Object.entries(NOT_IN_STORE).filter(([, why]) => /^secret:/.test(why)).map(([k]) => k).filter((k) => !k.includes('*'));
+    for (const key of ['auth.keyRoot', 'auth.adminAccessKey']) assert.ok(secrets.includes(key), key + ' is a secret the store never holds');
+    // Not a key of the store: no row of it is applied, so the master never writes it.
+    for (const key of secrets) {
+      assert.equal(pc.keyDef(key), null, key);
+      assert.equal(pc.coreKeyDef(key), null, key);
+    }
+    // A hand-made file signed with the right key and holding them: each refused, the files' values stay.
+    const platform = Object.fromEntries(secrets.map((k) => [k, 'from-the-cache-' + k]));
+    const config = coreWith(platform);
+    const state = bootCache.bootCacheState();
+    const refused = new Set(state.dropped);
+    for (const key of secrets) {
+      assert.ok(refused.has('platform:' + key), key + ' refused');
+      assert.notEqual(config.get(key.split('.').join(':')), 'from-the-cache-' + key, key + ' never read from the cache');
+    }
+    assert.deepEqual(state.keys, { platform: [], core: [] });
+    // And per-core: the same.
+    const judged = bootCache.judgeCache(config, { platform: {}, core: { 'auth.keyRoot': 'x', 'auth.adminAccessKey': 'y' } });
+    assert.deepEqual(judged.entries, []);
+    assert.deepEqual(judged.refused.map((r) => r.id).sort(), ['core:auth.adminAccessKey', 'core:auth.keyRoot']);
+  });
+
   it('[PCBW5] a required value only the cache gave, its row removed while the core was down: the settle step after the load stops the boot', async () => {
     const config = coreWith({ 'service.name': 'Cached name' }, (t) => { delete t.service.name; });
     assert.deepEqual(await validation.validateWithStore(config), []);
