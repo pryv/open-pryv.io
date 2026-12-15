@@ -9,6 +9,7 @@ import AuditFilter, { ADMIN_ACTS } from './AuditFilter.ts';
 import { AuditCheckpointer } from './auditCheckpoints.ts';
 import { verifyChainRange, unverifiedOf, anchorHolds } from 'storages/interfaces/auditStorage/auditChainVerify.ts';
 import type { UnverifiedAnchor, GenesisValues } from 'storages/interfaces/auditStorage/auditChainVerify.ts';
+import { countAuditChainPruneRefused } from 'storages/interfaces/auditStorage/auditChain.ts';
 import type { AuditChainCut, AuditCheckpoint, AuditChainHead, AuditChainRow } from 'storages/interfaces/auditStorage/auditChain.ts';
 
 const PLATFORM_TRAIL = 'platform-trail';
@@ -317,8 +318,18 @@ export function _setAnchorLookupLimitTestOnly (limit: number): number {
   return previous;
 }
 
-/** A prune's anchor cannot be signed: the range below it, or the record of the previous anchor, fails its check. */
-class PruneRefused extends Error {}
+/**
+ * A prune's anchor cannot be signed: the range below it, or the record of the
+ * previous anchor, fails its check. `reason`: the class of the first failure,
+ * or `chain-unreadable`.
+ */
+class PruneRefused extends Error {
+  reason: string;
+  constructor (reason: string, message: string) {
+    super(message);
+    this.reason = reason;
+  }
+}
 
 const FROMS = new Set(['genesis', 'prune-anchor', 'gap']);
 
@@ -360,7 +371,7 @@ async function previousAnchorRecord (trail: PrunableTrail, cp: AuditCheckpoint, 
   });
   const failure = check.failures[0];
   if (failure != null) {
-    throw new PruneRefused(`the record of the prune anchored at seq ${cp.seq} (chained at seq ${row.seq}) fails its check: seq ${failure.seq}: ${failure.class}: ${failure.message}`);
+    throw new PruneRefused(failure.class, `the record of the prune anchored at seq ${cp.seq} (chained at seq ${row.seq}) fails its check: seq ${failure.seq}: ${failure.class}: ${failure.message}`);
   }
   if (check.missing > 0) return null;
   const content = row.event?.content as { record?: { result?: { anchor?: { from?: unknown, unverified?: unknown } } } } | undefined;
@@ -401,7 +412,7 @@ async function pruneAnchor (trail: PrunableTrail, last: TrailBoundary, count: nu
     if (previous == null) return { anchor: null, stored: false, ceiling: afterSeq };
     return { anchor: { ...previous, from: record?.from ?? 'gap', ...(inherited.length > 0 ? { unverified: inherited } : {}) }, stored: true, ceiling: afterSeq };
   }
-  if (typeof trail.auditChainRows !== 'function') throw new PruneRefused('the audit storage cannot read the chain of the trail: the range of the cut cannot be verified');
+  if (typeof trail.auditChainRows !== 'function') throw new PruneRefused('chain-unreadable', 'the audit storage cannot read the chain of the trail: the range of the cut cannot be verified');
   // The server signs only what it verified: the range from the previous anchor (or genesis) up to the cut.
   const genesis: GenesisValues | null = previous == null && head?.preChainCount != null && head.startedMs != null
     ? { preChainCount: head.preChainCount, startedMs: head.startedMs }
@@ -410,7 +421,7 @@ async function pruneAnchor (trail: PrunableTrail, last: TrailBoundary, count: nu
   const check = await verifyChainRange(readRows, PLATFORM_TRAIL, { afterSeq, afterHash: previous?.rowHash ?? null, genesis, upTo: cut.seq, checkpoints });
   const failure = check.failures[0];
   if (failure != null) {
-    throw new PruneRefused(`the audit chain below the cut at seq ${cut.seq} fails its check (${check.failureCount} failure(s)); the first: seq ${failure.seq}: ` +
+    throw new PruneRefused(failure.class, `the audit chain below the cut at seq ${cut.seq} fails its check (${check.failureCount} failure(s)); the first: seq ${failure.seq}: ` +
       `${failure.class}: ${failure.message}`);
   }
   // Whole since the previous anchor (or seq 1, its genesis checked), no restart, and that anchor vouched in turn: else nothing vouches below.
@@ -693,8 +704,10 @@ export async function prunePlatformTrail (deps: PruneDeps): Promise<PruneOutcome
       anchorPlan = await pruneAnchor(deps.trail, range.last, range.count, checkpointer, now, logger);
     } catch (err) {
       if (!(err instanceof PruneRefused)) throw err;
+      const refused = countAuditChainPruneRefused(err.reason);
       logger.error(`platform trail retention: ${range.count} record(s) older than ${isoOf(cutoffTime)} NOT removed: ${err.message}. ` +
-        'A platform trail that fails its own verification is not pruned: verify it (bin/audit-chain.js verify) and deal with the finding first');
+        'A platform trail that fails its own verification is not pruned: verify it (bin/audit-chain.js verify) and deal with the finding first ' +
+        `(prune refused: ${err.reason}; ${refused} refused since start)`);
       await release();
       return { status: 'unanchored', removed: 0, capped: false, ...held };
     }

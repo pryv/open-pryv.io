@@ -69,6 +69,11 @@
  * Output is bounded: id lists are capped (`ID_LIST_MAX`, `idsTruncated`,
  * counts exact), findings of one class in one trail too (`FINDINGS_PER_CLASS_MAX`,
  * then one finding carrying `suppressed`).
+ *
+ * Information beside the findings, per trail: the records before the chain
+ * (counted), the chained `restore` rows (imported history, not witnessed:
+ * their count and `restoreRanges`, the runs of their seqs with the records at
+ * both ends, capped at RESTORE_RANGES_MAX).
  */
 
 import type { KeyObject } from 'node:crypto';
@@ -163,6 +168,15 @@ interface AuditChainFinding {
 
 type TrailStatus = 'pass' | 'fail' | 'not-chained' | 'unreadable';
 
+/** A run of consecutive chained `restore` rows: its seqs, its size, the records at its two ends (time in seconds). */
+interface RestoreRange {
+  fromSeq: number;
+  toSeq: number;
+  count: number;
+  first: { id: string, time: number | null };
+  last: { id: string, time: number | null };
+}
+
 interface AuditTrailReport {
   userId: string;
   status: TrailStatus;
@@ -179,6 +193,15 @@ interface AuditTrailReport {
   rowsBeforeChain: number | 'unknown' | null;
   /** Chained records whose origin is `restore` (imported: history not witnessed). */
   restoreRows: number;
+  /**
+   * Where the `restore` rows are: the runs of consecutive seqs whose origin is
+   * `restore`, in seq order (a `restart` row, a live row or a missing seq ends
+   * a run), with the records at both ends (the read API shows neither seq nor
+   * origin). At most RESTORE_RANGES_MAX, then `restoreRangesTruncated`;
+   * `restoreRows` stays exact. Information only: no verdict depends on it.
+   */
+  restoreRanges: RestoreRange[];
+  restoreRangesTruncated: boolean;
   /** The stored checkpoints: how many, how many with a signature checked by a given key, how many below what is kept (not checkable). */
   checkpoints: { stored: number, signatureVerified: number, belowCut: number };
   /** The anchor lines of this trail: how many were checked, how many are below what is kept (not checkable). */
@@ -242,14 +265,16 @@ type VerifyOptions = {
   anchors?: AuditAnchorLine[] | null;
 };
 
-/** `verifyAuditStore`: the options of every trail, and the anchor lines of all of them. */
-type StoreVerifyOptions = Omit<VerifyOptions, 'anchors'> & { userIds?: string[] | null, anchors?: AuditAnchorLine[] | null };
+/** `verifyAuditStore`: the options of every trail, and the anchor lines of all of them (a list, or already grouped by trail). */
+type StoreVerifyOptions = Omit<VerifyOptions, 'anchors'> & { userIds?: string[] | null, anchors?: AuditAnchorLine[] | Map<string, AuditAnchorLine[]> | null };
 
 const PAGE_SIZE = 1000;
 /** At most this many ids in one finding (its count stays exact). */
 const ID_LIST_MAX = 1000;
 /** At most this many findings of one class in one trail; the rest is one finding carrying `suppressed`. */
 const FINDINGS_PER_CLASS_MAX = 1000;
+/** At most this many ranges of `restore` rows in one trail's report. */
+const RESTORE_RANGES_MAX = 1000;
 
 function msOf (time: unknown): number | null {
   return typeof time === 'number' && Number.isFinite(time) ? Math.round(time * 1000) : null;
@@ -502,6 +527,8 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
     chainStart: null,
     rowsBeforeChain: null,
     restoreRows: 0,
+    restoreRanges: [],
+    restoreRangesTruncated: false,
     checkpoints: { stored: 0, signatureVerified: 0, belowCut: 0 },
     anchors: { checked: 0, belowCut: 0 },
     walkFrom: null,
@@ -602,6 +629,8 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
   let met = 0; // records met by the walk
   let genesisUnverifiable = false;
   let minChainedTime: number | null = null;
+  // The run of `restore` rows the next one may extend (null once a run could not be kept).
+  let restoreRun: RestoreRange | null = null;
   let page = firstPage;
   let lastRead: number | null = null;
   while (page.length > 0) {
@@ -656,6 +685,23 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
     page = await reader.chainRows(last, pageSize);
   }
 
+  function noteRestoreRow (row: AuditChainRow, e: AuditRecordLike): void {
+    const at = { id: row.eventId, time: typeof e.time === 'number' ? e.time : null };
+    if (restoreRun != null && row.seq === restoreRun.toSeq + 1) {
+      restoreRun.toSeq = row.seq;
+      restoreRun.count++;
+      restoreRun.last = at;
+      return;
+    }
+    if (report.restoreRanges.length >= RESTORE_RANGES_MAX) {
+      report.restoreRangesTruncated = true;
+      restoreRun = null;
+      return;
+    }
+    restoreRun = { fromSeq: row.seq, toSeq: row.seq, count: 1, first: at, last: at };
+    report.restoreRanges.push(restoreRun);
+  }
+
   function checkLink (row: AuditChainRow): void {
     const genesis = known ? { preChainCount: head!.preChainCount as number, startedMs: head!.startedMs as number } : null;
     const p = chainLinkProblem(userId, row, prev, genesis);
@@ -688,7 +734,10 @@ async function verifyAuditTrail (reader: AuditTrailReader, userId: string, optio
         message: `seq ${row.seq}: the record ${row.eventId} carries ${['deleted', 'headId', 'trashed'].filter((k) => k === 'trashed' ? e.trashed === true : e[k] != null).join(', ')}: hidden from reads`
       });
     }
-    if (row.origin === 'restore') report.restoreRows++;
+    if (row.origin === 'restore') {
+      report.restoreRows++;
+      noteRestoreRow(row, e);
+    }
     if (typeof e.time === 'number' && (minChainedTime == null || e.time < minChainedTime)) minChainedTime = e.time;
     // The record of the prune whose anchor the walk starts from: what it vouches for below the cut.
     if (start != null && vouched == null && row.seq > start.seq) {
@@ -947,6 +996,8 @@ function unreadableTrail (userId: string, message: string, remedy: string | null
     chainStart: null,
     rowsBeforeChain: null,
     restoreRows: 0,
+    restoreRanges: [],
+    restoreRangesTruncated: false,
     checkpoints: { stored: 0, signatureVerified: 0, belowCut: 0 },
     anchors: { checked: 0, belowCut: 0 },
     walkFrom: null,
@@ -963,11 +1014,15 @@ function unreadableTrail (userId: string, message: string, remedy: string | null
 async function verifyAuditStore (store: AuditReadOnlyStore, options: StoreVerifyOptions = {}): Promise<AuditChainVerifyReport> {
   const storeTrails = options.userIds == null ? await store.trails() : null;
   const userIds = [...new Set(options.userIds ?? storeTrails as string[])];
-  const anchorsOf = new Map<string, AuditAnchorLine[]>();
-  for (const a of options.anchors ?? []) {
-    const list = anchorsOf.get(a.userId) ?? [];
-    list.push(a);
-    anchorsOf.set(a.userId, list);
+  let anchorsOf = new Map<string, AuditAnchorLine[]>();
+  if (options.anchors instanceof Map) {
+    anchorsOf = options.anchors;
+  } else {
+    for (const a of options.anchors ?? []) {
+      const list = anchorsOf.get(a.userId) ?? [];
+      list.push(a);
+      anchorsOf.set(a.userId, list);
+    }
   }
   const trails: AuditTrailReport[] = [];
   for (const userId of userIds) {
@@ -987,7 +1042,7 @@ async function verifyAuditStore (store: AuditReadOnlyStore, options: StoreVerify
   if (storeTrails != null) {
     const held = new Set(storeTrails);
     for (const [userId, list] of anchorsOf) {
-      if (!held.has(userId)) anchoredTrailsAbsent.push({ userId, anchoredCheckpoints: list.length, lastSeq: Math.max(...list.map((a) => a.seq)) });
+      if (!held.has(userId)) anchoredTrailsAbsent.push({ userId, anchoredCheckpoints: list.length, lastSeq: list.reduce((m, a) => a.seq > m ? a.seq : m, 0) });
     }
     anchoredTrailsAbsent.sort((a, b) => a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0);
   }
@@ -1046,6 +1101,12 @@ function formatAuditChainReport (report: AuditChainVerifyReport): string {
       const before = t.rowsBeforeChain === 'unknown' ? 'unknown' : String(t.rowsBeforeChain ?? 0);
       lines.push(`trail ${t.userId}: ${t.status === 'pass' ? 'PASS' : 'FAIL'} (${t.rows} rows: ${t.chainRows} in the chain, head at seq ${t.headSeq ?? '(missing)'})`);
       lines.push(`  INFO rows before the chain: ${before}; restored rows: ${t.restoreRows}`);
+      if (t.restoreRows > 0) {
+        const k = t.restoreRanges.length;
+        const listed = t.restoreRanges.slice(0, TEXT_IDS_MAX).map((r) => r.fromSeq === r.toSeq ? String(r.fromSeq) : `${r.fromSeq}-${r.toSeq}`);
+        lines.push(`  INFO restore rows: ${t.restoreRows} in ${k}${t.restoreRangesTruncated ? ' or more' : ''} range(s) (seqs ${listed.join(', ')}` +
+          (k > TEXT_IDS_MAX || t.restoreRangesTruncated ? ', ...; --json lists them with their first and last records' : '') + ')');
+      }
       if (t.walkFrom != null) {
         lines.push(`  INFO verified from the prune anchor at seq ${t.walkFrom.seq} (the records before it were removed by the retention)`);
       }
@@ -1099,5 +1160,5 @@ function formatAuditChainReport (report: AuditChainVerifyReport): string {
   return lines.join('\n') + '\n';
 }
 
-export { verifyAuditTrail, verifyAuditStore, verifyChainRange, unverifiedOf, anchorHolds, verifyExitCode, formatAuditChainReport, AuditStoreUnreadableError, PAGE_SIZE as AUDIT_CHAIN_VERIFY_PAGE_SIZE, ID_LIST_MAX, FINDINGS_PER_CLASS_MAX };
-export type { AuditTrailReader, AuditReadOnlyStore, AuditChainFinding, AuditTrailReport, AuditChainVerifyReport, AuditChainVerifySummary, TrailRowStats, SidecarTables, AuditRecordLike, VerifyOptions, StoreVerifyOptions, ChainRangeCheck, UnverifiedAnchor, GenesisValues };
+export { verifyAuditTrail, verifyAuditStore, verifyChainRange, unverifiedOf, anchorHolds, verifyExitCode, formatAuditChainReport, AuditStoreUnreadableError, PAGE_SIZE as AUDIT_CHAIN_VERIFY_PAGE_SIZE, ID_LIST_MAX, FINDINGS_PER_CLASS_MAX, RESTORE_RANGES_MAX };
+export type { AuditTrailReader, AuditReadOnlyStore, AuditChainFinding, AuditTrailReport, AuditChainVerifyReport, AuditChainVerifySummary, TrailRowStats, SidecarTables, AuditRecordLike, VerifyOptions, StoreVerifyOptions, ChainRangeCheck, UnverifiedAnchor, GenesisValues, RestoreRange };

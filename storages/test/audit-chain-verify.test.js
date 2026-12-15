@@ -17,7 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { rowHash, canonicalAuditRecord, genesisHash, restartHash, signCheckpoint, auditChainKeyId, anchorLineOf, parseAnchorLine } from '../interfaces/auditStorage/auditChain.ts';
-import { verifyAuditTrail, verifyAuditStore, verifyExitCode, formatAuditChainReport, AuditStoreUnreadableError } from '../interfaces/auditStorage/auditChainVerify.ts';
+import { verifyAuditTrail, verifyAuditStore, verifyExitCode, formatAuditChainReport, AuditStoreUnreadableError, RESTORE_RANGES_MAX } from '../interfaces/auditStorage/auditChainVerify.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const V = JSON.parse(fs.readFileSync(path.join(HERE, 'fixtures', 'audit-chain-golden-vectors.json'), 'utf8'));
@@ -495,7 +495,63 @@ describe('[ACVU] audit chain verifier (trails in memory)', () => {
     const nc = await verifyAuditTrail(memoryReader({ outside: [{ id: 'x', time: 1 }] }), USER, { anchors });
     assert.deepStrictEqual(classes(nc), ['anchor-mismatch']);
   });
+
+  it('[ACVU23] where the restore rows are: runs of consecutive restore seqs with their end records, a restart ends a run, capped, no verdict changed', async () => {
+    // import, live write, import
+    let t = buildOrigins(['restore', 'restore', 'restore', 'live', 'restore', 'restore']);
+    let report = await verifyAuditTrail(memoryReader(t), USER);
+    assert.deepStrictEqual([report.status, classes(report), classes(report, 'WARN')], ['pass', [], []]);
+    assert.strictEqual(report.restoreRows, 5);
+    assert.deepStrictEqual(report.restoreRanges, [
+      { fromSeq: 1, toSeq: 3, count: 3, first: { id: 'cev0001', time: 1765000001 }, last: { id: 'cev0003', time: 1765000003 } },
+      { fromSeq: 5, toSeq: 6, count: 2, first: { id: 'cev0005', time: 1765000005 }, last: { id: 'cev0006', time: 1765000006 } }
+    ]);
+    assert.strictEqual(report.restoreRangesTruncated, false);
+    let store = await verifyAuditStore(memoryStore({ [USER]: t }));
+    assert.deepStrictEqual([store.result, verifyExitCode(store)], ['pass', 0]);
+    assert.match(formatAuditChainReport(store), /INFO restore rows: 5 in 2 range\(s\) \(seqs 1-3, 5-6\)\n/);
+    // A restart row ends a run (and is the only finding).
+    t = buildOrigins(['restore', 'restore', 'restart', 'restore']);
+    report = await verifyAuditTrail(memoryReader(t), USER);
+    assert.deepStrictEqual(classes(report), ['restart@3']);
+    assert.deepStrictEqual(report.restoreRanges.map((r) => [r.fromSeq, r.toSeq, r.count]), [[1, 2, 2], [4, 4, 1]]);
+    // A missing seq ends a run too.
+    t = buildOrigins(['restore', 'restore', 'restore', 'restore']);
+    t.chain.splice(2, 1); // the row at seq 3 and its record deleted
+    report = await verifyAuditTrail(memoryReader(t), USER);
+    assert.ok(classes(report).includes('seq-gap@3'));
+    assert.deepStrictEqual(report.restoreRanges.map((r) => [r.fromSeq, r.toSeq]), [[1, 2], [4, 4]]);
+    // Capped at RESTORE_RANGES_MAX ranges, the count of restore rows exact, the verdict unchanged.
+    const origins = [];
+    for (let i = 0; i <= RESTORE_RANGES_MAX; i++) origins.push('restore', 'live');
+    t = buildOrigins(origins);
+    report = await verifyAuditTrail(memoryReader(t), USER);
+    assert.deepStrictEqual([report.status, classes(report)], ['pass', []]);
+    assert.strictEqual(report.restoreRows, RESTORE_RANGES_MAX + 1);
+    assert.strictEqual(report.restoreRanges.length, RESTORE_RANGES_MAX);
+    assert.strictEqual(report.restoreRangesTruncated, true);
+    store = await verifyAuditStore(memoryStore({ [USER]: t }));
+    assert.deepStrictEqual([store.result, verifyExitCode(store)], ['pass', 0]);
+    assert.match(formatAuditChainReport(store), new RegExp(`INFO restore rows: ${RESTORE_RANGES_MAX + 1} in ${RESTORE_RANGES_MAX} or more range\\(s\\) \\(seqs 1, 3, 5, .*, \\.\\.\\.; --json lists`));
+    // No restore row: no line, no range.
+    report = await verifyAuditTrail(memoryReader(buildTrail(3)), USER);
+    assert.deepStrictEqual([report.restoreRows, report.restoreRanges, report.restoreRangesTruncated], [0, [], false]);
+  });
 });
+
+/** A well-formed chain whose row `i` has origin `origins[i]` (a restart row on its restart hash). */
+function buildOrigins (origins) {
+  const t = buildTrail(origins.length);
+  let prev = t.chain[0].prevHash;
+  t.chain.forEach((r, i) => {
+    r.origin = origins[i];
+    r.prevHash = r.origin === 'restart' ? restartHash(USER, r.seq) : prev;
+    r.rowHash = rowHash(r.seq, r.origin, r.prevHash, canonicalAuditRecord(r.event));
+    prev = r.rowHash;
+  });
+  t.head.rowHash = prev;
+  return t;
+}
 
 function memoryStore (trails) {
   return {

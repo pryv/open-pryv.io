@@ -27,7 +27,7 @@ const path = require('node:path');
 const { prunePlatformTrail, PRUNED_METHOD_ID, _setAnchorLookupLimitTestOnly } = require('audit/src/platformTrailRetention.ts');
 const { AuditCheckpointer, AuditAnchor } = require('audit/src/auditCheckpoints.ts');
 const { verifyAuditTrail } = require('storages/interfaces/auditStorage/auditChainVerify.ts');
-const { auditChainKeyId, checkpointSignatureValid, parseAnchorLine, rowHash, canonicalAuditRecord } = require('storages/interfaces/auditStorage/auditChain.ts');
+const { auditChainKeyId, checkpointSignatureValid, parseAnchorLine, rowHash, canonicalAuditRecord, auditChainPruneRefused } = require('storages/interfaces/auditStorage/auditChain.ts');
 
 describe('[ACPA] audit chain: the anchor of a platform trail prune', function () {
   this.timeout(60_000);
@@ -286,19 +286,24 @@ describe('[ACPA] audit chain: the anchor of a platform trail prune', function ()
       const r = await chainRowOf(ids[i]);
       await trail.updateEvent(ids[i], { ...r.event, time: T0 + i });
     }
+    let refused = { total: auditChainPruneRefused.total, mismatch: auditChainPruneRefused.byReason['row-mismatch'] ?? 0 };
     let out = await prune(5.5, 40, { checkpointer: new AuditCheckpointer({ privateKey }) });
     assert.deepStrictEqual([out.status, out.removed], ['unanchored', 0]);
     assert.strictEqual(await trail.countEvents(), 10, 'every record kept, no record of a removal written');
     assert.deepStrictEqual(await trail.auditCheckpoints(), [], 'nothing signed');
+    assert.deepStrictEqual([auditChainPruneRefused.total - refused.total, auditChainPruneRefused.byReason['row-mismatch'] - refused.mismatch], [1, 1],
+      'the refused prune is counted once, with the class of its first failure');
     // (b) A record inside the range edited.
     await reset();
     ids = await write([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     const r = await chainRowOf(ids[2]);
     await trail.updateEvent(ids[2], { ...r.event, description: 'edited' });
+    refused = { total: auditChainPruneRefused.total };
     out = await prune(5.5, 40, { checkpointer: new AuditCheckpointer({ privateKey }) });
     assert.deepStrictEqual([out.status, out.removed], ['unanchored', 0]);
     assert.strictEqual(await trail.countEvents(), 10);
     assert.deepStrictEqual(await trail.auditCheckpoints(), []);
+    assert.strictEqual(auditChainPruneRefused.total - refused.total, 1);
   });
 
   it('[ACPA7] one backdated record appended at the head waits above the cut; every other record stays linked, and a deletion among them is found with the key', async () => {
