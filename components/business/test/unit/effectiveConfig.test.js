@@ -146,7 +146,7 @@ describe('[CFGU] effective configuration document', function () {
 
   it('[CFC0] the secret and opaque paths are classified as such', function () {
     const secrets = [
-      'auth.adminAccessKey', 'auth.accessTokensKey', 'auth.filesReadTokenSecret', 'platform.piiHmacKey', 'letsEncrypt.atRestKey', 'oauth.stateKey',
+      'auth.adminAccessKey', 'auth.keyRoot', 'auth.accessTokensKey', 'auth.filesReadTokenSecret', 'platform.piiHmacKey', 'letsEncrypt.atRestKey', 'oauth.stateKey',
       'sso.stateKey', 'sso.providers.x.clientSecret', 'oauth.signingKeys.0.privateKeyPem', 'services.mfa.methods.totp.secretsKey',
       'services.email.key', 'services.email.smtp.auth.user', 'services.email.smtp.auth.pass', 'storages.engines.postgresql.user',
       'storages.engines.postgresql.password', 'storages.engines.s3.accessKeyId', 'storages.engines.s3.secretAccessKey',
@@ -373,6 +373,11 @@ describe('[CFGU] effective configuration document', function () {
     const withAdmin = build({ 'override-file': { auth: { adminAccessKey: 'an-admin-key-0123456789abcdef' } } });
     assert.equal(withAdmin.keys['auth.adminAccessKey'].set, true);
     assert.equal(withAdmin.keys['auth.adminAccessKey'].fingerprint, undefined);
+    // nor for the key root (it may hold the admin key's former value)
+    const withRoot = build({ 'override-file': { auth: { keyRoot: 'a-key-root-0123456789abcdef0123456789' } } });
+    assert.equal(withRoot.keys['auth.keyRoot'].set, true);
+    assert.equal(withRoot.keys['auth.keyRoot'].fingerprint, undefined);
+    assert.equal(JSON.stringify(withRoot).includes('a-key-root-0123456789abcdef0123456789'), false);
     // hidden parts still move the digests
     const u1 = build({ 'override-file': { auth: { passwordResetPageURL: 'https://h.example.com/?t=one' } } });
     const u2 = build({ 'override-file': { auth: { passwordResetPageURL: 'https://h.example.com/?t=two' } } });

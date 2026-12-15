@@ -73,8 +73,65 @@
   back to 2.0.0-rc.107 ignores the cache (the file stays, unread) and the rows of the new keys (the
   cores run on their files): keep the boot-required lines in the files of a core you may roll back; a
   lockdown block listing the new keys stops an earlier core.
-  Tests: `[PCB1]`..`[PCB19]`, `[PCBW1]`..`[PCBW5]`, `[PCDR1]`, `[PCDR2]`, `[PCK19]`, `[PCK20]`, `[PCK22]`,
+  Tests: `[PCB1]`..`[PCB19]`, `[PCBW1]`..`[PCBW6]`, `[PCDR1]`, `[PCDR2]`, `[PCK19]`, `[PCK20]`, `[PCK22]`,
   `[SYPC29]`, `[SYPC30]`, `[CVBC1]`, `[PLCF1]` (files report).
+
+### New command: `bin/audit-chain.js verify`
+
+- Verifies the audit chain of a core's audit store offline, opened read-only (nothing created or changed; on
+  PostgreSQL a role holding `SELECT` on the audit tables suffices): reports edited, deleted, reordered, hidden or
+  inserted audit records and the records outside the chain, per trail, as text or `--json`; `--user <id>`,
+  `--chain-since <time with its zone>`, `--config <file>`. Exit 0 nothing found (`NOTHING VERIFIED` when no trail
+  is chained), 1 a failure found, 2 could not run. Useful once `audit.chain.active` is on.
+- Limits in this release (no signed checkpoints yet): the command proves that no change was made that did not also
+  rewrite everything after it (an edit, a deletion, an insert or a reorder of records through the records alone);
+  whoever can write the store can still recompute the chain, cut its tail or drop the chain's tables. A platform
+  trail pruned by its retention reports a gap at its start (`seq-gap`), which cannot yet be told from a deletion:
+  do not rely on the chain of a core with `audit.platformTrail.retentionDays` set until prune anchors ship.
+
+### Operator notice: the key root `auth.keyRoot`, apart from the admin key
+
+- New optional secret **`auth.keyRoot`** (platform-wide, the same on every core, YAML only): the root of
+  the keys that protect stored access tokens and session ids, TOTP secrets, the erasure ledger, account
+  transfer identities and links, the hashed budget and challenge keys and the telemetry credentials. A
+  string used as is, never decoded. Until it is set, these keys are still derived from
+  `auth.adminAccessKey`, which is also sent as a credential: the core warns at every start, and the setup
+  checks list a new `key-root` check (`warn`). **`auth.keyRoot` becomes mandatory in a later release.**
+- To separate them without touching stored data: set `auth.keyRoot` to **the current value of
+  `auth.adminAccessKey`** on every core and restart (every derived key stays byte for byte the same:
+  nothing is migrated, backups restore as before), then set a new `auth.adminAccessKey` on every core.
+  The procedure is "Rotating the admin key" in `SINGLE-TO-MULTIPLE.md`. New installs made with
+  `bin/init.js` get a generated `auth.keyRoot`.
+- **A core now refuses to start when its key root is not the one the platform's data was written
+  under**: `auth.adminAccessKey` changed while `auth.keyRoot` is unset, or `auth.keyRoot` differs between
+  cores. Before, TOTP codes and the telemetry credentials failed silently. The first core started with
+  this release records the root's check value in the platform store (row `key-root/check`); command-line
+  tools never write it, and an earlier release ignores it (rollback: put the former admin key value back
+  in `auth.adminAccessKey` first). A platform whose cores already hold different admin keys is refused
+  now: make them equal, or set the same `auth.keyRoot` everywhere. Command-line tools do not check the
+  key root yet: run them with the configuration of the core.
+- `auth.keyRoot` itself cannot be changed in this release (`bin/access-tokens.js rekey` serves
+  `auth.accessTokensKey`). When its value is believed exposed, give each purpose kept at rest its own new
+  dedicated key: "Taking the stored data off an exposed root" in `SINGLE-TO-MULTIPLE.md`.
+- The boot refuses an `auth.keyRoot` that is not a string, a placeholder (in production, also a short or
+  a published value), or equal to `auth.filesReadTokenSecret`, `cluster.peerKey` or the rqlite password.
+- Join bundles are **version 6** (`platformSecrets.auth.keyRoot`, when the issuing core has one): a
+  joining core on an earlier release refuses them; upgrade the joiner first.
+- The per-destination budget of MFA SMS codes is counted under a new key, once: during a rolling upgrade
+  a destination can receive up to twice its daily budget, for one day.
+- The startup snapshot line `[platform-config-snapshot]` carries `auth.keyRoot.fingerprint` when the key
+  is set (the hash of a platform without it is unchanged).
+
+### `access-info`: the same access id as `accesses.get`; an access deletes itself by its base id
+
+- `GET /access-info` now returns `id`, `createdBy` and `modifiedBy` in the wire form `accesses.get`,
+  `accesses.getOne`, `accesses.create` and `accesses.update` use: `<base>:<serial>` once the access was
+  updated in place (unchanged for an access never updated). Before, it returned the bare base id, which
+  `accesses.delete` refused with `409 stale-resource`. A client that compares the `access-info` id with
+  base ids it stored should compare the part before `:`.
+- `accesses.delete` of an access by itself (the token deletes its own access) accepts its bare base id
+  even when the access was updated in place: no `stale-resource` for a self-delete. Deleting another
+  access by a stale id is still refused as before.
 
 ### Per-core configuration: a core id the platform store cannot name
 

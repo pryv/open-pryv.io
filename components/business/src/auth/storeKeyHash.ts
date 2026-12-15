@@ -15,22 +15,22 @@
  * addresses or running a mailing list through it. An HMAC under a platform-wide
  * secret is not.
  *
- * The HMAC key is HKDF-derived from `auth.adminAccessKey` with its own purpose
- * label. That setting is identical on every core (the bootstrap bundle carries
- * it), so every core computes the same store key for the same input. Rotating
- * it only resets the budgets and challenges in flight.
+ * The HMAC key is HKDF-derived from the platform key root (`auth.keyRoot`,
+ * else `auth.adminAccessKey`) with its own purpose label. That root is
+ * identical on every core (the bootstrap bundle carries it), so every core
+ * computes the same store key for the same input. Changing it only resets the
+ * budgets and challenges in flight.
  *
- * Without the setting (a bare development core), the plain sha256 is used, the
+ * Without a root (a bare development core), the plain sha256 is used, the
  * same as before.
  */
 
 import { createHash, createHmac } from 'node:crypto';
 import { getConfigSync, getLogger } from '@pryv/boiler';
-import { deriveKey } from '../acme/AtRestEncryption.ts';
+import { purposeKey } from '../keys/keyRoot.ts';
 
 export const STORE_KEY_HASH_PURPOSE = 'store-key-hash-v1';
 
-let cached: { secret: string, key: Buffer } | null = null;
 let fallbackWarned = false;
 
 // A server does not boot without the setting, so only a process whose config
@@ -40,18 +40,16 @@ function warnFallbackOnce (): void {
   if (fallbackWarned) return;
   fallbackWarned = true;
   try {
-    getLogger('store-key-hash').warn('auth.adminAccessKey is not readable in this process: store keys built from ' +
+    getLogger('store-key-hash').warn('no key root (auth.keyRoot, auth.adminAccessKey) is readable in this process: store keys built from ' +
       'client addresses and emails use an unkeyed sha256 here, unlike the other processes of the platform.');
   } catch { /* no logger yet either */ }
 }
 
 function currentKey (): Buffer | null {
-  let secret: unknown = null;
+  let config: { get: (key: string) => unknown };
   // Read per call (config not ready yet: the unkeyed fallback, like a core without the setting).
-  try { secret = getConfigSync().get('auth:adminAccessKey'); } catch { secret = null; }
-  if (typeof secret !== 'string' || secret.length === 0) return null;
-  if (cached?.secret !== secret) cached = { secret, key: deriveKey(secret, STORE_KEY_HASH_PURPOSE) };
-  return cached.key;
+  try { config = getConfigSync(); } catch { return null; }
+  return purposeKey(config, STORE_KEY_HASH_PURPOSE);
 }
 
 /** Hex HMAC-SHA256 of `value` under the platform's store-key secret (see above). */

@@ -354,6 +354,14 @@ function createAuditStorage () {
   return new SqliteStorage('audit');
 }
 
+/**
+ * Optional: the audit store opened read-only for the offline verifier of the
+ * audit chain (see `auditChainReadOnly.ts`). Needs no `init` of the engine.
+ */
+function openAuditReadOnly (options: { path: string, storageId?: string }): unknown {
+  return require('./auditChainReadOnly.ts').openAuditReadOnly(options);
+}
+
 /** The audit copies of the access hash removed (see `auditAccessIntegrityScrub.ts`); run when this engine holds the audit. */
 async function scrubAccessAuditIntegrity (options: { force?: boolean } = {}): Promise<unknown> {
   return await require('./auditAccessIntegrityScrub.ts').scrubAccessAuditIntegrity(options);
@@ -370,4 +378,4 @@ function getTokensAtRest (): unknown {
   return require('./tokensAtRest.ts');
 }
 
-export { init, initStorageLayer, getTokensAtRest, getUserAccountStorage, getUsersLocalIndex, getExternalIdsLocal, getDeletionNoticesLocal, getErasuresLocal, getDataStoreModule, createManagedDataStore, createAuditStorage, scrubAccessAuditIntegrity, createSeriesConnection };
+export { init, initStorageLayer, getTokensAtRest, getUserAccountStorage, getUsersLocalIndex, getExternalIdsLocal, getDeletionNoticesLocal, getErasuresLocal, getDataStoreModule, createManagedDataStore, createAuditStorage, openAuditReadOnly, scrubAccessAuditIntegrity, createSeriesConnection };

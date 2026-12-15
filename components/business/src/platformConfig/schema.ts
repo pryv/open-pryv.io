@@ -1605,7 +1605,7 @@ const BEFORE_STORE = 'not in the store yet: reconciled when each process starts 
 
 const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [SECRET, [
-    'invitationTokens', 'auth.adminAccessKey', 'auth.filesReadTokenSecret', 'services.mfa.methods.totp.secretsKey',
+    'invitationTokens', 'auth.adminAccessKey', 'auth.keyRoot', 'auth.filesReadTokenSecret', 'services.mfa.methods.totp.secretsKey',
     'account.autoDeletion.transfer.identitySecretsKey', 'accountErasure.ledger.hmacKey', 'platform.piiHmacKey',
     'letsEncrypt.atRestKey', 'observability.otlp.headers', 'oauth.extensionOptions', 'custom.dataStores.*.settings'
   ]],

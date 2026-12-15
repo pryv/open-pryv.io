@@ -34,6 +34,13 @@ if (process.env.MOCHA_PARALLEL === '1' && process.env.MOCHA_WORKER_ID != null) {
   require('./parallelWorkerSetup.ts').presetWorkerEnv();
 }
 
+// The api-servers the tests start in child processes inherit this: they run
+// no account auto-deletion sweep (see `Server.start`). A child that lives long
+// enough would otherwise run a pass over the data the tests share, at a moment
+// no test controls: it completes the erasures a test left unfinished on
+// purpose, and erases or purges what is due. `PRYV_TEST_ACCOUNT_SWEEP=1` keeps it.
+if (process.env.PRYV_TEST_ACCOUNT_SWEEP == null) process.env.PRYV_TEST_ACCOUNT_SWEEP = '0';
+
 require('./api-server-tests-config.ts');
 const { getConfig, getConfigUnsafe } = require('@pryv/boiler');
 

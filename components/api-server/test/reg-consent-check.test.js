@@ -225,4 +225,21 @@ describe('[RCCK] auth-request consent check (remote arm)', () => {
     assert.strictEqual(mismatched.kind, 'grant');
     assert.strictEqual(mismatched.reason, 'mandatory-refused');
   });
+
+  it('[RCC08] an access updated in place (access-info id `<base>:<serial>`) still has its injected audit entry subtracted', async () => {
+    const fetchFn = accessInfoFetch(200, {
+      id: 'acc-1:3',
+      type: 'app',
+      permissions: [
+        { streamId: ':_system:account', level: 'none' },
+        { streamId: 'diary', level: 'read' },
+        { streamId: ':_audit:access-acc-1', level: 'read' }
+      ]
+    });
+    const outcome = await checkAcceptedGrant(
+      { app: APP, username: 'alice', token: 'tok-1', consentForm: CONSENT_FORM },
+      { platform: remotePlatform('https://core-b.example.com/'), fetch: fetchFn }
+    );
+    assert.deepStrictEqual(outcome, { ok: true });
+  });
 });

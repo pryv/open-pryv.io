@@ -295,6 +295,18 @@ for (const key of ['adminAccessKey', 'filesReadTokenSecret']) {
   }
 }
 
+// auth.keyRoot: the root of the derived keys (mirrors checkKeyRoot and the
+// warnings of config/plugins/config-validation.js).
+{
+  const { describeKeyRoot } = require('../components/business/src/keys/keyRoot.ts');
+  const report = describeKeyRoot(configReader);
+  problems.push(...report.problems);
+  warnings.push(...report.warnings);
+  for (const p of describeKeyRoot(configReader, { production: true }).problems) {
+    if (!report.problems.includes(p)) warnings.push(`${p.split(':')[0]}: a production core refuses to boot with it`);
+  }
+}
+
 // oauth.stateKey, sso.stateKey: required while their feature is on
 // (oauth.consentUrl set, sso.enabled true), optional otherwise; a set value is
 // a secret held to the same rule either way (mirrors the REQUIRED_WHEN entries
@@ -915,9 +927,10 @@ if (get('accountErasure.ledger') != null) {
     for (const p of report.problems) problems.push(`${p.path.join('.')} ${p.message}`);
     for (const w of report.warnings) warnings.push(w);
     const key = get('accountErasure.ledger.hmacKey');
-    if (get('accountErasure.ledger.enabled') !== false && (key == null || key === '')) {
-      warnings.push('accountErasure.ledger.hmacKey is not set: the erasure ledger key is derived from auth.adminAccessKey. Set it ' +
-        '(base64 of 32 random bytes, the same on every core) before rotating the admin key, or the records written before cannot be looked up after.');
+    const keyRoot = get('auth.keyRoot');
+    if (get('accountErasure.ledger.enabled') !== false && (key == null || key === '') && (keyRoot == null || keyRoot === '')) {
+      warnings.push('accountErasure.ledger.hmacKey and auth.keyRoot are not set: the erasure ledger key is derived from auth.adminAccessKey. Set ' +
+        'auth.keyRoot (to the current value of auth.adminAccessKey, the same on every core) before rotating the admin key, or the records written before cannot be looked up after.');
     }
   } catch (err) {
     warnings.push(`accountErasure.ledger could not be checked here (${err.message}); master.js still checks it at boot.`);

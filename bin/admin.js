@@ -363,7 +363,7 @@ async function auditTailCommand ({ config, storages }, a) {
   if (a.username != null) {
     const { accountNameHash } = require('../components/business/src/admin/accountNames.ts');
     if (accountNameHash(a.username, config) == null) {
-      console.error('admin: this core has no key to hash account names (accountErasure.ledger.hmacKey or auth.adminAccessKey): the trail cannot be searched by username.');
+      console.error('admin: this core has no key to hash account names (accountErasure.ledger.hmacKey, auth.keyRoot or auth.adminAccessKey): the trail cannot be searched by username.');
       return 1;
     }
   }

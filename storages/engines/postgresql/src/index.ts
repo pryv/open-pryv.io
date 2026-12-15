@@ -401,6 +401,15 @@ function createAuditStorage (): unknown {
   return new AuditStoragePG(auditDb, auditReadDb, { seesUsersIndex: _internals.databasePG != null });
 }
 
+/**
+ * Optional: the audit store opened read-only for the offline verifier of the
+ * audit chain (see `auditChainReadOnly.ts`): a pool of its own, no schema
+ * DDL. Needs no `init` of the engine.
+ */
+function openAuditReadOnly (options: { host: string, port: number, database: string, user: string, password?: string }): unknown {
+  return require('./auditChainReadOnly.ts').openAuditReadOnly(options);
+}
+
 // -- FileStorage (PostgreSQL) -------------------------------------------
 
 async function createFileStorage (): Promise<unknown> {
@@ -464,6 +473,7 @@ export {
   createPlatformDB,
   createSeriesConnection,
   createAuditStorage,
+  openAuditReadOnly,
   createFileStorage,
   getMigrationsCapability,
   reconcileContentIndexes

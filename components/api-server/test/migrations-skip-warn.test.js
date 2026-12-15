@@ -53,10 +53,21 @@ describe('[MIGSKIP] applyOrAnnounce', () => {
     };
   }
 
+  it('[MSWKR] the key-root check runs first: its refusal stops the start before any migration runs', async () => {
+    const runner = fakeRunner({ applied: [] });
+    const refusal = Object.assign(new Error('key root: not the platform\'s'), { name: 'KeyRootMismatchError' });
+    for (const autoRun of [true, false]) {
+      let err = null;
+      try { await applyOrAnnounce({ runner, logger: makeLogger(), autoRun, keyRootGuard: async () => { throw refusal; } }); } catch (e) { err = e; }
+      assert.strictEqual(err, refusal);
+    }
+    assert.deepStrictEqual(runner._calls, { runAll: 0, status: 0 });
+  });
+
   it('[MSW01] autoRun=true with no pending: emits "No pending migrations."', async () => {
     const logger = makeLogger();
     const runner = fakeRunner({ applied: [] });
-    const res = await applyOrAnnounce({ runner, logger, autoRun: true });
+    const res = await applyOrAnnounce({ runner, logger, autoRun: true, keyRootGuard: null });
 
     assert.strictEqual(res.mode, 'applied');
     assert.deepStrictEqual(res.applied, []);
@@ -77,7 +88,7 @@ describe('[MIGSKIP] applyOrAnnounce', () => {
       { engineId: 'postgresql', filename: '20260601_120100_b.js', fromVersion: 1, toVersion: 2, durationMs: 7, dryRun: false }
     ];
     const runner = fakeRunner({ applied });
-    const res = await applyOrAnnounce({ runner, logger, autoRun: true });
+    const res = await applyOrAnnounce({ runner, logger, autoRun: true, keyRootGuard: null });
 
     assert.strictEqual(res.mode, 'applied');
     assert.strictEqual(res.applied.length, 2);
@@ -98,7 +109,7 @@ describe('[MIGSKIP] applyOrAnnounce', () => {
       { engineId: 'rqlite', currentVersion: 2, discovered: [], pending: [] }
     ];
     const runner = fakeRunner({ statuses });
-    const res = await applyOrAnnounce({ runner, logger, autoRun: false });
+    const res = await applyOrAnnounce({ runner, logger, autoRun: false, keyRootGuard: null });
 
     assert.strictEqual(res.mode, 'skipped');
     assert.deepStrictEqual(res.applied, []);
@@ -122,7 +133,7 @@ describe('[MIGSKIP] applyOrAnnounce', () => {
       }
     ];
     const runner = fakeRunner({ statuses });
-    const res = await applyOrAnnounce({ runner, logger, autoRun: false });
+    const res = await applyOrAnnounce({ runner, logger, autoRun: false, keyRootGuard: null });
 
     assert.strictEqual(res.mode, 'skipped');
     assert.strictEqual(res.pending.length, 1);
@@ -167,7 +178,7 @@ describe('[MIGSKIP] applyOrAnnounce', () => {
       }
     ];
     const runner = fakeRunner({ statuses });
-    const res = await applyOrAnnounce({ runner, logger, autoRun: false });
+    const res = await applyOrAnnounce({ runner, logger, autoRun: false, keyRootGuard: null });
 
     assert.strictEqual(res.mode, 'skipped');
     // mongodb engine has nothing pending — must be filtered out

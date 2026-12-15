@@ -82,6 +82,72 @@
 - Cost measured on a laptop (500 writes): PostgreSQL `createEvent` about 0.35 to 0.45 ms more per record, SQLite about
   0.05 ms; the count of the records written before the chain, on a 200 000-record trail, 19 ms (PostgreSQL) and
   under 1 ms (SQLite), once per trail.
+- PostgreSQL: a record written outside the chain is counted as such only once it is stored; a failure of that write
+  (the users-index refusal, a duplicate id) is thrown uncounted, as on the chained path. The "found stored" rule for a
+  conflicting id applies after a failed chained transaction only: on the queue and lock-timeout paths nothing was
+  inserted before, so a duplicate id is refused. Tests `[PGCL1]` (reason counted), `[PGCL7]`.
+
+### Audit chain: offline verifier `bin/audit-chain.js verify`
+
+- New `storages/interfaces/auditStorage/auditChainVerify.ts`: walks each trail in seq order from seq 1, recomputes
+  every row hash from the record as stored, checks every link (the row before, the genesis, or the restart hash of
+  the row's own seq) and the head, and lists the records outside the chain. FAIL classes `row-mismatch`,
+  `row-missing`, `link-broken`, `seq-gap`, `genesis-mismatch`, `genesis-unverifiable` (the head was lost: the chain's
+  start values are unknown, and every record outside the chain fails), `head-mismatch`, `restart`, `unchained-row`
+  (after the chain's start, more before it than its genesis counted, or after `--chain-since`); WARN `no-chain` (the
+  chain's tables absent or empty: reported `NOT CHAINED`, never as verified) and `row-hidden`. No check of record
+  times along the chain (they are not in seq order across fallbacks and processes). Checkpoints and anchors are
+  not checked yet.
+- The walk reads the chain from its lowest seq (no lower bound): a row at seq 0, below 0, repeated, out of order or
+  not an integer is `link-broken`; every record of the trail must be met by the walk or the list outside the chain,
+  once (else `unchained-row`, `why: not-reached`). A head row is evidence of a chain: read whenever its table exists,
+  a head without chain rows is `head-mismatch`, never `no-chain`. Output bounded: id lists capped at 1000
+  (`idsTruncated`, counts exact), findings of one class in one trail capped at 1000 (one more finding carries
+  `suppressed`). `result: nothing-verified` (exit 0) when no trail is chained; a missing SQLite users' directory is
+  exit 2. `--chain-since` needs a zone; a record outside the chain without a time fails under it. A trail that fails
+  to read to its end is reported unreadable, the others kept. JSON summary: `passed` / `failed` (chained trails),
+  `notChainedFailed`, `failFindings` / `warnFindings`. The engine read surface `auditChainRows` takes `afterSeq`
+  null (no lower bound); the PostgreSQL trail list includes ids found only in `audit_chain`.
+- New optional engine export `openAuditReadOnly(options)` (both engines, feature-detected by the command; no `init`
+  of the engine): SQLite opens each audit file `readonly` + `fileMustExist`, never runs the file's setup, walks the
+  users' directory without creating it, one read transaction per trail; PostgreSQL uses a pool of its own with
+  `default_transaction_read_only`, each trail in `REPEATABLE READ READ ONLY`, paged `SELECT`s only (a role holding
+  `SELECT` on the audit tables suffices), the chain's tables looked up with `to_regclass`. The SQLite
+  `AuditUserDatabase` takes `readOnly`; `UserAuditDatabasePG` exports `fromDB`; `Storage.ts` exports
+  `databaseFileName`.
+- Tests: `[ACVU]` (trails in memory, the reference vectors through the verifier), `[SQCV]` / `[PGCV]` (tamper battery
+  on each engine: each stored field edited, records deleted, swapped, inserted, renamed, a chain grafted from another
+  trail, the head removed, lost and restarted, a taken seq, the chain's tables empty or removed), `[ACCL]` (the
+  command: exit codes, text and JSON, the SQLite file unchanged byte for byte, no table created, a read-only
+  directory, a verify while the trail is written, a SELECT-only PostgreSQL role, a database without the chain's
+  tables).
+
+### Key root apart from the admin key
+
+- `business/src/keys/keyRoot.ts`: `readKeyRoot(config)` (`auth.keyRoot`, else `auth.adminAccessKey`;
+  a non-string `auth.keyRoot` throws), `purposeKey(config, label)` (HKDF, cached), `keyRootCheck(ikm)`
+  and `describeKeyRoot(config)` (boot problems and warnings, setup check). Every fallback that derived a
+  key from `auth.adminAccessKey` reads the root instead: `accesses/tokenProtection.ts`,
+  `auth/storeKeyHash.ts`, `autoDeletion/state.ts` (`resolveIdentityKey` / `resolveLinkKey` take the root),
+  `erasureLedger/index.ts`, `mfa/totpKeys.ts`, `Platform` observability at-rest key. The purpose labels
+  are unchanged, so a root equal to the former admin key gives the same keys, token `kid` and ledger
+  `keyId`.
+- `mfa/smsSendLimits.ts`: the destination counter key is an HMAC under the purpose key
+  `mfa-sms-destination-v1` (it was keyed with the admin key string itself).
+- `business/src/keys/keyRootGuard.ts`: the platform store row `key-root/check`
+  (`{ v: 1, checks: [<16 hex>], writtenAt, coreId }`), written insert-if-absent by the first core,
+  checked by `keyRootAtBoot` (row read at the strongest consistency; a lost first write whose row is still not
+  readable refuses), which the master runs before the schema migrations (`applyOrAnnounce`: some migrations seal
+  rows under keys derived from the root) and again before the token checks (`tokensAtRestAtBoot`), before any
+  worker serves (`keyRootGuard` option of both: tests replace or skip it). `verifyKeyRoot` reads without writing.
+- Bootstrap bundle v6: `Bundle.ts`, `resolveContext.ts` (refuses a set but unusable root), `cliOps.ts`,
+  `applyBundle.ts`.
+- Config: `auth.keyRoot` in `default-config.yml`, classified SECRET / platform-wide in
+  `effectiveConfig/classification.ts`, never fingerprinted in the effective configuration
+  (`snapshot.ts`), in the SECRET group of `platformConfig/schema.ts`, in `cluster.peerKey`'s distinct
+  secrets (`peerSignature.ts`); `config-validation.js` `checkKeyRoot` and its warnings; `bin/check-config.js`
+  the same, and the ledger hint names `auth.keyRoot`; `bin/init.js` generates it for new installs.
+- Setup checks: `key-root` (`ok`, or `warn` while unset or equal to the admin key).
 
 ### Per-core configuration: a core id the platform store cannot name
 
@@ -140,6 +206,17 @@
   (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
   `system-platform-config-services.test.js` samples them.
 - `TransferSendOutcome` gains `no-template` (2.0.0-rc.107 mail fallback).
+
+### Tests: no account auto-deletion sweep in the test suites' child servers
+
+- `Server.start` does not start the account auto-deletion sweep when `NODE_ENV=test` and
+  `PRYV_TEST_ACCOUNT_SWEEP=0`; the test helpers (`helpers-base.ts`) set that variable (unless already set),
+  so every api-server a suite starts in a child process inherits it. A child that lived 10 minutes ran
+  its first pass over the data the tests share: it resumed an erasure a test had left unfinished on
+  purpose, which made `[ERLR8]` fail now and then (its restore found that erasure running again).
+  Production is unchanged (the variable is read under `NODE_ENV=test` only).
+- Test files named on the command line now replace the component's default spec (`.mocharc.js`):
+  `just test api-server test/x.test.js` runs that file only; mocha used to add it to the whole suite.
 
 ## 2.0.0-rc.107 - 2026-12-13
 

@@ -80,14 +80,18 @@ function smsDestination (content: Record<string, unknown> | null | undefined): s
   return JSON.stringify(sorted);
 }
 
-// Keyed with the platform's shared secret when there is one: the key is
-// replicated to every core, and an unkeyed phone hash is reversed by
-// enumerating numbers.
+const DESTINATION_KEY_PURPOSE = 'mfa-sms-destination-v1';
+
+// Keyed with a purpose key of the platform key root when there is one (the
+// same on every core): an unkeyed phone hash is reversed by enumerating
+// numbers.
 function destinationKeyPart (destination: string): string {
-  let secret: unknown = null;
-  try { secret = require('@pryv/boiler').getConfigSync().get('auth:adminAccessKey'); } catch { secret = null; }
-  if (typeof secret === 'string' && secret.length > 0) {
-    return createHmac('sha256', secret).update('mfa-sms-destination:' + destination).digest('hex');
+  let key: Buffer | null = null;
+  let config: { get: (key: string) => unknown } | null = null;
+  try { config = require('@pryv/boiler').getConfigSync(); } catch { config = null; }
+  if (config != null) key = require('../keys/keyRoot.ts').purposeKey(config, DESTINATION_KEY_PURPOSE);
+  if (key != null) {
+    return createHmac('sha256', key).update('mfa-sms-destination:' + destination).digest('hex');
   }
   return createHash('sha256').update('mfa-sms-destination:' + destination).digest('hex');
 }
@@ -230,5 +234,5 @@ function warn (msg: string): void {
   }
 }
 
-export { SmsSendLimiter, SEND_LIMIT_DEFAULTS, smsDestination };
+export { SmsSendLimiter, SEND_LIMIT_DEFAULTS, smsDestination, destinationKeyPart, DESTINATION_KEY_PURPOSE };
 export type { SendLimits };

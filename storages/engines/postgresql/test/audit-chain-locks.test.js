@@ -14,6 +14,7 @@ const { DatabasePG } = require('../src/DatabasePG.ts');
 const { AuditStoragePG } = require('../src/AuditStoragePG.ts');
 const { AUDIT_CHAIN_LOCK_CLASS, _setAuditChainLockTimeoutTestOnly, _setAuditChainQueueCapTestOnly } = require('../src/UserAuditDatabasePG.ts');
 const { auditChainTrouble, auditChainUnchainedBy, auditChainQueue } = require('storages/interfaces/auditStorage/auditChain.ts');
+const { UNINDEXED_USER_ERRCODE } = require('../src/unindexedWritesGuard.ts');
 
 /**
  * The locks of a chained audit write on PostgreSQL: the wait for the trail's
@@ -82,6 +83,7 @@ describe('[PGCL] PostgreSQL audit chain: locks and the pool', function () {
     await userDb.createEvent(auditRow(cuid(), 1765000000));
     const head = await userDb.auditChainHead();
     const unchained = auditChainTrouble.unchained;
+    const lockTimeouts = auditChainUnchainedBy['lock-timeout'];
     const release = await holdWith('SELECT pg_advisory_lock($1, hashtext($2))', [AUDIT_CHAIN_LOCK_CLASS, userId], 'SELECT pg_advisory_unlock_all()');
     const id = cuid();
     let res;
@@ -94,6 +96,7 @@ describe('[PGCL] PostgreSQL audit chain: locks and the pool', function () {
     }
     assert.strictEqual(res, undefined, 'written outside the chain');
     assert.strictEqual(auditChainTrouble.unchained, unchained + 1);
+    assert.strictEqual(auditChainUnchainedBy['lock-timeout'], lockTimeouts + 1, 'counted with its reason');
     assert.strictEqual(await userDb.countEvents(), 2);
     assert.deepStrictEqual((await userDb.auditUnchainedRows(null, 10)).map((e) => e.id), [id]);
     assert.deepStrictEqual(await userDb.auditChainHead(), head);
@@ -205,6 +208,51 @@ describe('[PGCL] PostgreSQL audit chain: locks and the pool', function () {
     assert.strictEqual(await userDb.countEvents(), 11);
     assert.strictEqual(auditChainUnchainedBy['queue-full'] - before, 7);
     assert.ok(userDb.chainQueueDepthMax <= 3, 'depth ' + userDb.chainQueueDepthMax);
+  });
+
+  it('[PGCL7] a write outside the chain that fails is the record\'s own failure: a duplicate id is refused (lock timeout, full queue), a refused record is not counted', async () => {
+    const userId = trail();
+    const userDb = await storage.forUser(userId);
+    const id = cuid();
+    await userDb.createEvent(auditRow(id, 1765000000));
+    const head = await userDb.auditChainHead();
+    const trouble = { ...auditChainTrouble };
+    const by = { ...auditChainUnchainedBy };
+    // The trail's lock held: the duplicate goes to the fallback by lock timeout.
+    let release = await holdWith('SELECT pg_advisory_lock($1, hashtext($2))', [AUDIT_CHAIN_LOCK_CLASS, userId], 'SELECT pg_advisory_unlock_all()');
+    try {
+      await assert.rejects(userDb.createEvent(auditRow(id, 1765000001)), (err) => err.code === '23505');
+    } finally {
+      await release();
+    }
+    // The queue full (cap 1, one write waiting on the held lock): the duplicate goes straight to the fallback.
+    const previousCap = _setAuditChainQueueCapTestOnly(1);
+    release = await holdWith('SELECT pg_advisory_lock($1, hashtext($2))', [AUDIT_CHAIN_LOCK_CLASS, userId], 'SELECT pg_advisory_unlock_all()');
+    const waitingId = cuid();
+    try {
+      const waiting = userDb.createEvent(auditRow(waitingId, 1765000002));
+      waiting.catch(() => {}); // awaited below, before the lock is released
+      await assert.rejects(userDb.createEvent(auditRow(id, 1765000003)), (err) => err.code === '23505');
+      assert.strictEqual(await waiting, undefined, 'the waiting write went outside the chain (lock timeout)');
+    } finally {
+      await release();
+      _setAuditChainQueueCapTestOnly(previousCap);
+    }
+    // The users-index refusal on a fallback path: thrown, nothing counted.
+    storage.refuseUnindexedUsers(true);
+    release = await holdWith('SELECT pg_advisory_lock($1, hashtext($2))', [AUDIT_CHAIN_LOCK_CLASS, userId], 'SELECT pg_advisory_unlock_all()');
+    try {
+      await assert.rejects(userDb.createEvent(auditRow(cuid(), 1765000004)), (err) => err.code === UNINDEXED_USER_ERRCODE);
+    } finally {
+      await release();
+      storage.refuseUnindexedUsers(false);
+    }
+    assert.strictEqual(auditChainTrouble.unchained, trouble.unchained + 1, 'only the waiting write is counted');
+    assert.strictEqual(auditChainUnchainedBy['lock-timeout'], by['lock-timeout'] + 1);
+    assert.strictEqual(auditChainUnchainedBy['queue-full'], by['queue-full']);
+    assert.strictEqual(await userDb.countEvents(), 2);
+    assert.deepStrictEqual((await userDb.auditUnchainedRows(null, 10)).map((e) => e.id), [waitingId]);
+    assert.deepStrictEqual(await userDb.auditChainHead(), head);
   });
 
   it('[PGCL4] the answer of a committed chained write lost (connection dropped after the commit): the record is not reported as failed', async () => {

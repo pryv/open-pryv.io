@@ -130,7 +130,8 @@ describe('[MGHS] storage migrations status', function () {
       const res = await applyOrAnnounce({
         runner: { runAll: async () => [], status: async () => statuses() },
         logger: { info: () => {}, warn: (m) => warn.push(m) },
-        autoRun: false
+        autoRun: false,
+        keyRootGuard: null
       });
       const summary = summarizeStatus(statuses());
       assert.deepStrictEqual(res.pending.map((s) => s.engineId),

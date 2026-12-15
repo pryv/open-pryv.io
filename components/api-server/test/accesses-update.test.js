@@ -136,6 +136,71 @@ describe('[ACUP] accesses.update', function () {
     });
   });
 
+  describe('[ACUP09] access-info and self-delete after an update in place', function () {
+    beforeEach(resetAccesses);
+
+    async function updateSharedOnce () {
+      const res = await coreRequest
+        .put(path(sharedAccessId))
+        .set('Authorization', personalToken)
+        .send({ name: 'Renamed shared' });
+      assert.strictEqual(res.status, 200);
+      assert.strictEqual(res.body.access.id, sharedAccessId + ':1');
+    }
+
+    it('[AISD1] access-info returns the same wire id as accesses.get (composite once versioned)', async function () {
+      await updateSharedOnce();
+      const info = await coreRequest
+        .get('/' + username + '/access-info')
+        .set('Authorization', sharedAccessToken);
+      assert.strictEqual(info.status, 200);
+      assert.strictEqual(info.body.id, sharedAccessId + ':1');
+      assert.strictEqual(info.body.serial, undefined);
+      const list = await coreRequest.get(basePath).set('Authorization', personalToken);
+      const listed = list.body.accesses.find((a) => a.id.startsWith(sharedAccessId));
+      assert.strictEqual(info.body.id, listed.id);
+      assert.strictEqual(info.body.createdBy, listed.createdBy);
+      assert.strictEqual(info.body.modifiedBy, listed.modifiedBy);
+    });
+
+    it('[AISD2] access-info on a never-updated access keeps the bare id', async function () {
+      const info = await coreRequest
+        .get('/' + username + '/access-info')
+        .set('Authorization', sharedAccessToken);
+      assert.strictEqual(info.status, 200);
+      assert.strictEqual(info.body.id, sharedAccessId);
+    });
+
+    it('[AISD3] an access deletes itself with the id access-info gave it', async function () {
+      await updateSharedOnce();
+      const info = await coreRequest
+        .get('/' + username + '/access-info')
+        .set('Authorization', sharedAccessToken);
+      const res = await coreRequest
+        .delete(path(info.body.id))
+        .set('Authorization', sharedAccessToken);
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+    });
+
+    it('[AISD4] an access deletes itself by its bare base id after an update in place', async function () {
+      await updateSharedOnce();
+      const res = await coreRequest
+        .delete(path(sharedAccessId))
+        .set('Authorization', sharedAccessToken);
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+    });
+
+    it('[AISD5] (guard) deleting another versioned access by its stale bare id is still refused', async function () {
+      await updateSharedOnce();
+      const res = await coreRequest
+        .delete(path(sharedAccessId))
+        .set('Authorization', personalToken);
+      assert.strictEqual(res.status, 409);
+      assert.strictEqual(res.body.error.id, ErrorIds.StaleResource);
+      assert.strictEqual(res.body.error.data.currentSerial, 1);
+    });
+  });
+
   describe('[ACUP02] caller-vs-target matrix', function () {
     beforeEach(resetAccesses);
 
