@@ -218,7 +218,16 @@ function writeCodeFile (fs: FsLike, codeFile: string | null, minted: MintedCode,
     fs.chmodSync(codeFile, 0o600);
     return codeFile;
   } catch (err) {
-    deps.warn(`[setup] could not write ${codeFile}: ${(err as Error).message}`);
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+      // Expected where the configuration folder is not the server's to write
+      // (the Docker image: root-owned, the server runs as `node`): the code is
+      // in the printed block only, which is no fault of the install.
+      deps.log(`[setup] ${codeFile} not written (${code}: its folder is not writable by the server, as in the Docker image): ` +
+        'the setup code is in the printed block only');
+    } else {
+      deps.warn(`[setup] could not write ${codeFile}: ${(err as Error).message}`);
+    }
     return null;
   }
 }
