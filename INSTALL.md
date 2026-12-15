@@ -1273,11 +1273,11 @@ endpoint, which takes that path before any other handler.
 
 The platform store can hold proxied sites for every core: `node bin/platform-config.js set hostedSites
 '{"portal":{"proxy":"https://pryv.github.io/app-web-platform-portal/"}}'`, or the API / portal (owner, with a recent
-second factor). The row merges by name with each core's own `hostedSites` (a core keeps its static sites; a row site
-of the same name as a proxy site of the files changes its upstream and keeps the files' other settings) and is served
+second factor). The row adds sites to each core's own `hostedSites` (a core keeps the sites of its files) and is served
 after a restart of the workers (`POST /system/admin/core/restart-workers`); the master of each core lists the new names
 on its core-info row at its next load of the store (within `platform.configPollSeconds`), so they are reserved as
-usernames and answered by the embedded DNS before the workers restart. A row is narrower than the files:
+usernames and answered by the embedded DNS before the workers restart. A row only adds sites: it never changes a site
+of a core's files (static or proxy), which is changed in those files. A row is narrower than the files:
 
 - no `static` (a folder is one core's disk): proxied sites only, `https://` to a public host name (no IP address, no
   one-label name, no `localhost`, `.local`, `.internal`, `.lan`, `home.arpa` or other private or reserved domain). The
@@ -1286,11 +1286,18 @@ usernames and answered by the embedded DNS before the workers restart. A row is 
 - `headers` limited to `cache-control`, `content-security-policy`, `cross-origin-embedder-policy`,
   `cross-origin-opener-policy`, `cross-origin-resource-policy`, `permissions-policy` and `x-robots-tag`;
   `frameAncestors` limited to `'self'`, `'none'` (alone) and `https://` origins without wildcard; `hsts` `auto` or
-  `always` (never `never`); at most 20 sites.
+  `always` (never `never`); at most 20 sites. A `content-security-policy` may carry `report-uri` / `report-to`: the
+  browsers of the site's visitors then send their violation reports where the row says.
 - A site name already held by an account, a core id, a static DNS entry or OAuth issuer label of a core, or a DNS
-  record is refused at write (409 `hosted-site-name-in-use`). On a core whose files hold a static site of the same name,
-  or where the boot checks refuse a row site (an account created meanwhile), the row (or that site) is not served
-  there and the boot goes on: the list route says why (`notApplied`), the boot logs name the site.
+  record is refused at write (409 `hosted-site-name-in-use`, through the API and `bin/platform-config.js`, whose
+  `--force` writes it anyway).
+- **The whole row** is not applied on a core whose files hold a site under one of its names (static or proxy), or
+  where its sites cannot be served (no `dns.domain` nor dnsLess, a name of that core, an API route in dnsLess): one
+  name in conflict keeps all the row's sites off that core. The list route says why (`notApplied`); the write through
+  that core is refused (400 `platform-config-cross-check`).
+- **One site** of an applied row is left out on a core whose boot checks refuse it (an account or a core id holding
+  its name, for instance an account created between the write and the restart): the other sites are served, the boot
+  goes on, the boot logs name the site, and that core does not advertise the name (the account keeps its host).
 
 Removing the row gives each core its files' sites back (after a restart of the workers). A core that must keep its own
 sites pins the key (`platform.configStore.localOnly: [hostedSites]`).
