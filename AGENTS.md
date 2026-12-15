@@ -26,7 +26,7 @@ bin/              Entry points and admin CLIs
   migrate-platform.js  Move platform data between rqlite and postgresql
   check-config.js / config-to-env.js  Validate a config / convert it to an env file
   integrity-check.js Per-user integrity verification + platform DB check (--platform)
-  audit-chain.js    Audit chain: offline `verify` of the audit store, opened read-only (engine export `openAuditReadOnly`)
+  audit-chain.js    Audit chain: offline `verify` of the audit store, opened read-only (engine export `openAuditReadOnly`); `keygen`, `checkpoint` (signs idle trails)
   mail.js           Mail template admin (in-process email)
   oauth-client.js   OAuth2 client registry admin (app-account and registry clients, status, purge)
   observability.js  Optional APM admin (enable / disable / set-license-key)

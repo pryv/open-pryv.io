@@ -1927,6 +1927,31 @@ audit:
   # logged as an error.
   chain:
     active: false
+    # Signed checkpoints: the head of each trail signed with an Ed25519 key,
+    # so that a chain recomputed by someone without the key no longer
+    # matches. Off until a key file is set (the chain is then hash-only).
+    checkpoint:
+      # A checkpoint after this many chained records of a trail, or after
+      # this many seconds with a record chained since the last one.
+      # Platform-wide (the same on every core).
+      everyRows: 1000
+      everySeconds: 3600
+      # The private key, a PEM file readable by the core's user only, kept
+      # off the database volume (`node bin/audit-chain.js keygen --out <file>`
+      # writes one and prints its public key). Per core.
+      privateKeyFile: null
+      # When set, the key id the key file must have (sha256:<hex> of its
+      # public key, printed by keygen): the boot refuses another key.
+      keyId: null
+      # Optional copies of each signed checkpoint kept outside the store (one
+      # JSON line each): appended to a file (another volume, a WORM store),
+      # and/or written to the standard input of a command, given as a list
+      # (program, then arguments; no shell). The command must take its
+      # credentials from its own environment or files, never from its
+      # arguments. Without such a copy, someone who can write the store can
+      # delete the checkpoints and recompute the chain. Never blocks a write.
+      anchorFile: null
+      anchorCommand: null
   storage:
     filter:
       methods:

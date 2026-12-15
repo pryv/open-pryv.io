@@ -19,6 +19,7 @@ const { spawnSync } = require('child_process');
 const { childStorageEngineEnv } = require('test-helpers');
 const retention = require('audit/src/platformTrailRetention.ts');
 const { MANIFEST_SUFFIX } = require('audit/src/platformTrailExport.ts');
+const { emptyPlatformTrail } = require('test-helpers/src/emptyPlatformTrail.ts');
 
 const CLI = path.resolve(__dirname, '../../../bin/admin.js');
 
@@ -39,8 +40,8 @@ function runCli (args, env = {}) {
  * (`trigger: 'cli'`, subject cli), the export watermark, never while another
  * removal of the core runs.
  *
- * The records removed are written here, dated April 2003 (no other record of a
- * test run is that old), and removed after.
+ * The records removed are written here, dated April 2003, in a platform trail
+ * emptied before each test and after the last.
  */
 describe('[PTRP] bin/admin.js audit prune', function () {
   this.timeout(180000);
@@ -63,8 +64,10 @@ describe('[PTRP] bin/admin.js audit prune', function () {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptrp-'));
   });
 
+  // The platform trail emptied, so the records written below sit in the audit chain in their time order (a record
+  // backdated above newer ones in the chain waits: the cut of a prune keeps no chained record below it).
   async function removeOld () {
-    if (trail != null) await trail.pruneThrough({ time: T + 100 * DAY, id: '￿' }, 100000);
+    if (trail != null) await emptyPlatformTrail(trail);
   }
 
   beforeEach(async () => {
@@ -158,7 +161,7 @@ describe('[PTRP] bin/admin.js audit prune', function () {
     const res = runCli(['audit', 'prune', '--before', at(T + 1.5 * DAY), '--dry-run']);
     assert.strictEqual(res.status, 0, res.stdout + res.stderr);
     assert.match(res.stdout, /Dry run: nothing removed, nothing recorded/);
-    assert.match(res.stdout, new RegExp('records +2, from ' + at(T).replace(/\./g, '\\.') + ' to ' + at(T + DAY).replace(/\./g, '\\.')));
+    assert.match(res.stdout, new RegExp('records +at most 2, from ' + at(T).replace(/\./g, '\\.') + ' to ' + at(T + DAY).replace(/\./g, '\\.')));
     assert.match(res.stdout, /watermark +off/);
     assert.deepStrictEqual(await left(), Object.keys(IDS));
     assert.deepStrictEqual(await prunedSince(seen), []);
@@ -195,7 +198,13 @@ describe('[PTRP] bin/admin.js audit prune', function () {
     assert.deepStrictEqual(result.first, { time: T, id: 'ptrp-0' });
     assert.deepStrictEqual(result.last, { time: T + DAY, id: 'ptrp-1' });
     assert.strictEqual(result.capped, false);
-    assert.strictEqual(result.anchor, null);
+    if ((await require('@pryv/boiler').getConfig()).get('audit:chain:active') === true) {
+      // The records removed are chained: the anchor at the cut (unsigned: no checkpoint key here), stored in the trail.
+      assert.deepStrictEqual([result.anchor?.reason, result.anchor?.keyId, result.anchor?.signature], ['prune', null, null]);
+      assert.ok((await trail.auditCheckpoints()).some((c) => c.reason === 'prune' && c.seq === result.anchor.seq && c.rowHash === result.anchor.rowHash));
+    } else {
+      assert.strictEqual(result.anchor, null);
+    }
     assert.ok('exportRef' in result);
     // Nothing older left: nothing to do, nothing recorded.
     const again = runCli(['audit', 'prune', '--before', at(T + 1.5 * DAY), '--yes']);

@@ -89,6 +89,46 @@
   trail pruned by its retention reports a gap at its start (`seq-gap`), which cannot yet be told from a deletion:
   do not rely on the chain of a core with `audit.platformTrail.retentionDays` set until prune anchors ship.
 
+### Audit chain: signed checkpoints, `keygen` and `checkpoint` commands, prune anchors
+
+- New configuration keys under `audit.chain.checkpoint` (files only, never through the platform configuration API):
+  `everyRows` (1000) and `everySeconds` (3600), platform-wide; `privateKeyFile` (null), `keyId` (null), `anchorFile`
+  (null), `anchorCommand` (null, a list: program then arguments, no shell), per core. With a key file (an Ed25519 PEM
+  readable by the core's user only, kept off the database volume), the head of each trail is signed every `everyRows`
+  records or `everySeconds`; without one the chain stays hash-only (start log: `Audit chain: on, hash-only (no
+  checkpoint key)` or `on, checkpoints signed by sha256:...`). The boot and `bin/check-config.js` refuse a key file
+  that cannot be read or is not an Ed25519 private key, a `keyId` that is not the key file's, an anchor without a key
+  file; they warn when other users can read the key file. Each signed checkpoint can be copied outside the store:
+  appended to `anchorFile` and/or written to the standard input of `anchorCommand` (which must take its credentials
+  from its own environment or files, never from its arguments); the copy never delays a write.
+- `node bin/audit-chain.js keygen --out <file>`: writes a new key (mode 600, never over an existing file), prints its
+  public key (stdout) and key id. `node bin/audit-chain.js checkpoint [--user <id>]...`: signs the heads of the
+  trails with records chained since their last checkpoint (run it from cron for idle trails), as the server's OS user.
+- `verify --pubkey <file>` (repeatable: every key the core signed with) checks the checkpoint signatures: a chain
+  recomputed by someone without the key fails at the next checkpoint. `verify --anchors <file>` checks the anchor
+  lines: a chain recomputed by someone who also removed the checkpoints, or a cut tail, fails. Without an anchor copy
+  out of reach, whoever can write the store can delete the checkpoints and recompute the chain.
+- The platform trail's retention (`audit.platformTrail.retentionDays`, `bin/admin.js audit prune`) now leaves an
+  anchor at each cut (in `result.anchor` of `admin.platformTrail.pruned`, until now null), signed with the core's key
+  when it has one; no anchor stored, no removal. The cut is a position in the chain, not a time: no chained record
+  is ever kept below it, so a record that is old enough waits when an earlier one in the chain is not (records written
+  out of time order wait a pass or two). Before it signs a cut the core verifies the chain from the previous anchor up
+  to it (each record's own hash, each link, each stored checkpoint): a platform trail that fails its own verification
+  is not pruned (status `unanchored`, an ERROR naming the position and the class of the failure) until the operator
+  has dealt with it (run `verify`). With a key, the head of the trail is signed right after the record of the removal
+  (no signed head, no removal). `verify` walks the platform trail from its latest anchor (a WARN `unsigned-cut` without
+  a key; a WARN `below-cut` for records left at or below it by an interrupted removal). A trail pruned with the chain
+  on by a release without anchors keeps its gap (`seq-gap`) for good: explain it once, as a restart. An anchor that
+  rests on an earlier one the core could not verify with its own key (signed by an earlier key, or before signing was
+  turned on) lists it (`result.anchor.unverified`): `verify --pubkey` then fails unless that earlier anchor is signed
+  by a key given, so keep every public key a core ever signed with.
+- `checkpoint --reanchor`: sends every signed checkpoint stored for the trails to the anchor again, to fill the holes a
+  failed or dropped anchor line left (the anchor copy may have such holes after an anchor failure; the copy then holds
+  duplicates, which `verify` accepts). The boot and `bin/check-config.js` also warn when the key file, or its
+  directory, can be written by other users; `keygen` recommends setting `keyId`. `--pubkey` takes a public key: the
+  auditor needs no private key.
+- The platform trail refuses an import (`importAllEvents`): nothing restores records into it.
+
 ### Operator notice: the key root `auth.keyRoot`, apart from the admin key
 
 - New optional secret **`auth.keyRoot`** (platform-wide, the same on every core, YAML only): the root of

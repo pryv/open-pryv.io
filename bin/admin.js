@@ -555,14 +555,24 @@ async function auditPruneCommand ({ config, storages }, a) {
       : plan.exportedUntil != null
         ? 'on: the recorded exports cover the trail until ' + iso(plan.exportedUntil * 1000)
         : 'on: no recorded export covers the oldest record'));
-    console.log('  records     ' + plan.range.count + (plan.range.first != null && plan.range.last != null
+    // At most: a record chained above the audit chain's cut waits (the run says what went).
+    console.log('  records     at most ' + plan.range.count + (plan.range.first != null && plan.range.last != null
       ? ', from ' + iso(plan.range.first.time * 1000) + ' to ' + iso(plan.range.last.time * 1000)
       : '') + (plan.capped ? ' (one run removes at most ' + cap + ': run it again after)' : ''));
     if (pruneOnlyExported) console.log('  held back   ' + plan.heldBack + ' (older than --before, no recorded export covers them)');
     return 0;
   }
+  // The anchor at the cut is signed with this core's checkpoint key, when it has one.
+  let checkpointer;
+  try {
+    checkpointer = require('../components/audit/src/auditCheckpoints.ts').createAuditCheckpointer(config, require('@pryv/boiler').getLogger('audit-chain'));
+  } catch (err) {
+    console.error('admin: refused, nothing done: the audit chain checkpoint key: ' + err.message);
+    return 1;
+  }
   let written = null;
   const outcome = await retention.prunePlatformTrail({
+    checkpointer,
     retentionDays,
     before,
     pruneOnlyExported,
@@ -613,6 +623,9 @@ async function auditPruneCommand ({ config, storages }, a) {
       return 1;
     case 'unrecorded':
       console.error('admin: nothing removed: the record of the removal could not be written in the trail, or was not found there once written (see above).');
+      return 1;
+    case 'unanchored':
+      console.error('admin: nothing removed: the anchor of the audit chain at the cut could not be stored in the trail (see above); its record is in the trail; run it again.');
       return 1;
     case 'refused':
       console.error('admin: refused, nothing done: ' + limitLine + '.');

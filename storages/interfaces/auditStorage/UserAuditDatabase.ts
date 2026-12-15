@@ -14,7 +14,7 @@
 
 import type { Readable } from 'stream';
 import type { StoredEvent } from '../_shared/domain.ts';
-import type { AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint } from './auditChain.ts';
+import type { AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainCut } from './auditChain.ts';
 
 type QueryClause = { type: string; content: unknown };
 type StreamFilter = unknown;
@@ -192,7 +192,12 @@ export interface UserAuditDatabase {
    * array form, and consumers feature-detect this method.
    */
   exportAllEventsStreamed? (): AsyncIterable<AuditExportRow>;
-  /** Rows whose id is already stored are skipped (the stored row is kept); the others are inserted. */
+  /**
+   * Rows whose id is already stored are skipped (the stored row is kept); the
+   * others are inserted. Refused (throws, nothing written) on the platform
+   * trail: an imported record carries an old time with a new position, which
+   * the prune of that trail must never meet.
+   */
   importAllEvents (events: AuditExportRow[]): Promise<void>;
 
   // Retention: removal of an oldest prefix. Optional (feature-detected, not in
@@ -202,26 +207,34 @@ export interface UserAuditDatabase {
   // `(time ASC, id ASC)` over every row of the trail (history and deleted rows
   // included; rows without a time are never part of a prefix), and what goes
   // is always a contiguous oldest prefix of it, up to a boundary the caller
-  // read beforehand with `pruneRange`: never a selection. A hash chain of the
-  // records stays verifiable after such a cut from an anchor at the boundary;
-  // a selective delete would break it. Never add a selective delete for a
-  // retention. A record written between the two calls with a time older than
+  // read beforehand with `pruneRange`: never a selection, but for the seq
+  // ceiling of the audit chain (`chainCutThrough`): a record of the prefix
+  // chained above the cut stays until a later cut reaches it, so that no
+  // chained record is ever kept below a cut. The audit chain of the records
+  // stays verifiable after such a cut from the anchor stored at it beforehand
+  // (a checkpoint, reason `prune`, over the ceiling, signed only after the
+  // range below it was verified); a selective delete would break it. Never add a selective delete for a
+  // retention. Only the platform trail is pruned: the trail of an account is
+  // never pruned (it goes whole, with its account). A record written between the two calls with a time older than
   // the prefix's first (no writer of a trail backdates: every record takes the
   // time of its write) would be part of the prefix removed.
 
   /**
    * The oldest records with `time < beforeTime`, at most `maxCount` of them,
    * in the order `(time ASC, id ASC)`: how many, the first and the last. Reads
-   * only.
+   * only. With `ceiling` (the cut of `chainCutThrough`), only the records a
+   * prune may remove: those outside the audit chain, and those whose chain
+   * seq is at most `ceiling` (a record chained above the cut stays).
    */
-  pruneRange? (beforeTime: number, maxCount: number): Promise<PruneRange>;
+  pruneRange? (beforeTime: number, maxCount: number, ceiling?: number | null): Promise<PruneRange>;
   /**
    * Removes the oldest records up to and including `boundary` in the order
    * `(time ASC, id ASC)`, at most `limit` of them (the oldest first), in one
    * statement. The indexes kept beside the records (access and action ids)
-   * no longer list a removed record. Returns how many went.
+   * no longer list a removed record. With `ceiling`, a record whose chain seq
+   * is above it is never removed (as `pruneRange`). Returns how many went.
    */
-  pruneThrough? (boundary: PruneBoundary, limit: number): Promise<{ removed: number }>;
+  pruneThrough? (boundary: PruneBoundary, limit: number, ceiling?: number | null): Promise<{ removed: number }>;
 
   // Audit chain, read surface of the verifier: all or none (see
   // `AUDIT_CHAIN_READ_METHODS` in AuditStorage.ts). `pruneThrough` also
@@ -240,6 +253,29 @@ export interface UserAuditDatabase {
   auditUnchainedRows? (afterId: string | null, limit: number): Promise<AuditEvent[]>;
   /** The stored checkpoints, in seq order. */
   auditCheckpoints? (): Promise<AuditCheckpoint[]>;
+  /**
+   * Stores a checkpoint of the trail, one per `(seq, reason)`: an existing
+   * unsigned one is replaced by a signed one, any other existing one is kept
+   * (and returned as `existing`, for the caller to compare). Moves the head's
+   * `last_checkpoint_*` forward, when its seq is higher, only when this call
+   * stored it. Refuses (throws) a checkpoint whose `(seq, rowHash)` is not a
+   * chain row of the trail. Never under the trail's write lock: a chained
+   * write is not delayed by it. Returns whether it was stored, and the row
+   * found at `(seq, reason)` before it, if any.
+   */
+  writeCheckpoint? (checkpoint: AuditCheckpoint): Promise<{ stored: boolean, existing?: AuditCheckpoint | null }>;
+  /**
+   * The cut of a prune, read before anything is removed, as a seq ceiling
+   * (see `AuditChainCut`): the prefix is the oldest records up to `boundary`
+   * in the order `(time ASC, id ASC)`, at most `count` of them; the ceiling
+   * is the chain row just below the lowest seq above `afterSeq` whose record
+   * is not in the prefix (the highest chain row above `afterSeq` when all of
+   * them are in it), or `afterSeq` when there is none. Null when no record of
+   * the prefix is chained.
+   */
+  chainCutThrough? (boundary: PruneBoundary, count: number, afterSeq?: number): Promise<AuditChainCut | null>;
+  /** The chain rows of these records (with each record as read back), in seq order; a record outside the chain is absent. */
+  auditChainRowsOf? (eventIds: string[]): Promise<AuditChainRow[]>;
 }
 
 const REQUIRED_METHODS: string[] = [

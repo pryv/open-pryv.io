@@ -145,6 +145,8 @@ describe('[SQCV] UserSQLite audit chain verifier conformance', () => {
             db.prepare('INSERT INTO audit_chain (seq, eventid, origin, prev_hash, row_hash, chain_version) VALUES (?, ?, \'live\', ?, ?, 1)')
               .run(seq, eventId, '0'.repeat(64), '0'.repeat(64));
           },
+          setChainRow: async (seq, prevHash, rowHash) => { db.prepare('UPDATE audit_chain SET prev_hash = ?, row_hash = ? WHERE seq = ?').run(prevHash, rowHash, seq); },
+          deleteCheckpoints: async () => { db.prepare('DELETE FROM audit_checkpoints').run(); },
           dropChainTable: async () => {
             db.prepare('DROP TABLE audit_chain').run();
             storage.closeUser(userId);

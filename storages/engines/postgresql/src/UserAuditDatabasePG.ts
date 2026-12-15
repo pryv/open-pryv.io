@@ -10,14 +10,14 @@ import type { Readable as ReadableType } from 'node:stream';
 import type { DatabasePG } from './DatabasePG.ts';
 
 import type { AuditEvent, SummarizeParams, SummaryGroup, PruneBoundary, PruneRange } from '../../../interfaces/auditStorage/UserAuditDatabase.ts';
-import type { AuditChainSwitch, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, ChainOrigin, CheckpointReason, UnchainedReason } from '../../../interfaces/auditStorage/auditChain.ts';
+import type { AuditChainSwitch, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainCut, ChainOrigin, CheckpointReason, UnchainedReason } from '../../../interfaces/auditStorage/auditChain.ts';
 const require = createRequire(import.meta.url);
 
 const { Readable } = require('stream');
 const { UNINDEXED_USER_ERRCODE } = require('./unindexedWritesGuard.ts');
 const { COVERED_PREFIX } = require('./auditStreamIndex.ts');
 const { summaryBudgetError, summaryAccessFilter, SUMMARY_ERROR_TYPE } = require('../../../interfaces/auditStorage/UserAuditDatabase.ts');
-const { isPlatformTrail } = require('../../../interfaces/auditStorage/AuditStorage.ts');
+const { isPlatformTrail, platformTrailImportError } = require('../../../interfaces/auditStorage/AuditStorage.ts');
 const { CHAIN_VERSION, canonicalAuditRecord, rowHash, genesisHash, restartHash, reportAuditChainTrouble, auditChainQueue } = require('../../../interfaces/auditStorage/auditChain.ts');
 
 /**
@@ -445,19 +445,16 @@ class UserAuditDatabasePG {
    * (hidden rows included), or null when the record is gone.
    */
   async auditChainRows (afterSeq: number | null, limit: number): Promise<AuditChainRow[]> {
-    const res = await this.readDb.query(
-      'SELECT c.seq AS c_seq, c.eventid AS c_eventid, c.origin AS c_origin, c.prev_hash AS c_prev_hash, c.row_hash AS c_row_hash, ' +
-      'c.chain_version AS c_chain_version, a.* FROM audit_chain c LEFT JOIN audit_events a ON a.user_id = c.user_id AND a.eventid = c.eventid ' +
-      'WHERE c.user_id = $1 AND ($2::bigint IS NULL OR c.seq > $2::bigint) ORDER BY c.seq ASC LIMIT $3', [this.userId, afterSeq, limit]);
-    return res.rows.map((r) => ({
-      seq: Number(r.c_seq),
-      eventId: String(r.c_eventid),
-      origin: r.c_origin as ChainOrigin,
-      prevHash: String(r.c_prev_hash),
-      rowHash: String(r.c_row_hash),
-      chainVersion: Number(r.c_chain_version),
-      event: r.eventid == null ? null : fromDB(r as AuditRow) as Record<string, unknown>
-    }));
+    const res = await this.readDb.query(CHAIN_ROWS_SELECT + 'WHERE c.user_id = $1 AND ($2::bigint IS NULL OR c.seq > $2::bigint) ORDER BY c.seq ASC LIMIT $3',
+      [this.userId, afterSeq, limit]);
+    return res.rows.map(chainRowOf);
+  }
+
+  /** The chain rows of these records (each with its record as read back), in seq order. */
+  async auditChainRowsOf (eventIds: string[]): Promise<AuditChainRow[]> {
+    if (eventIds.length === 0) return [];
+    const res = await this.readDb.query(CHAIN_ROWS_SELECT + 'WHERE c.user_id = $1 AND c.eventid = ANY($2::text[]) ORDER BY c.seq ASC', [this.userId, eventIds]);
+    return res.rows.map(chainRowOf);
   }
 
   /** Records without a chain row whose id sorts after `afterId`, in id order (hidden rows included). */
@@ -480,6 +477,56 @@ class UserAuditDatabasePG {
       keyId: c.key_id == null ? null : String(c.key_id),
       signature: c.signature == null ? null : String(c.signature)
     }));
+  }
+
+  /**
+   * Stores a checkpoint and moves the head's last checkpoint forward when it
+   * stored it: one statement on the write pool, outside the trail's lock. An
+   * existing unsigned row at `(seq, reason)` is replaced by a signed one; any
+   * other existing row is kept and returned. Refused when `(seq, rowHash)` is
+   * not a chain row of this trail.
+   */
+  async writeCheckpoint (cp: AuditCheckpoint): Promise<{ stored: boolean, existing: AuditCheckpoint | null }> {
+    const res = await this.db.query(
+      'WITH ok AS (SELECT 1 FROM audit_chain WHERE user_id = $1 AND seq = $2 AND row_hash = $3), ' +
+      'prior AS (SELECT row_hash, time_ms, key_id, signature FROM audit_checkpoints WHERE user_id = $1 AND seq = $2 AND reason = $5), ' +
+      'ins AS (INSERT INTO audit_checkpoints (user_id, seq, row_hash, time_ms, reason, key_id, signature) SELECT $1, $2, $3, $4, $5, $6, $7 FROM ok ' +
+      'ON CONFLICT (user_id, seq, reason) DO UPDATE SET row_hash = EXCLUDED.row_hash, time_ms = EXCLUDED.time_ms, key_id = EXCLUDED.key_id, ' +
+      'signature = EXCLUDED.signature WHERE audit_checkpoints.signature IS NULL AND EXCLUDED.signature IS NOT NULL RETURNING 1), ' +
+      'upd AS (UPDATE audit_chain_head SET last_checkpoint_seq = $2, last_checkpoint_ms = $4 WHERE user_id = $1 AND EXISTS (SELECT 1 FROM ins) ' +
+      'AND (last_checkpoint_seq IS NULL OR last_checkpoint_seq < $2) RETURNING 1) ' +
+      'SELECT (SELECT count(*) FROM ok)::int AS ok, (SELECT count(*) FROM ins)::int AS stored, ' +
+      'p.row_hash AS p_row_hash, p.time_ms AS p_time_ms, p.key_id AS p_key_id, p.signature AS p_signature FROM (SELECT 1) one LEFT JOIN prior p ON true',
+      [this.userId, cp.seq, cp.rowHash, cp.timeMs, cp.reason, cp.keyId, cp.signature]);
+    const r = res.rows[0];
+    if (Number(r.ok) === 0) throw new Error(`the checkpoint at seq ${cp.seq} does not match the audit chain of the trail: not stored`);
+    const existing: AuditCheckpoint | null = r.p_row_hash == null
+      ? null
+      : { seq: cp.seq, rowHash: String(r.p_row_hash), timeMs: Number(r.p_time_ms), reason: cp.reason, keyId: r.p_key_id == null ? null : String(r.p_key_id), signature: r.p_signature == null ? null : String(r.p_signature) };
+    return { stored: Number(r.stored) > 0, existing };
+  }
+
+  /**
+   * The cut of a prune, a seq ceiling (see `AuditChainCut`): the prefix is
+   * what `pruneThrough(boundary, count)` would meet; the ceiling stops just
+   * below the lowest seq above `afterSeq` whose record is not in it. Null
+   * when no record of the prefix is chained. One statement (one snapshot).
+   */
+  async chainCutThrough (boundary: PruneBoundary, count: number, afterSeq: number = 0): Promise<AuditChainCut | null> {
+    const res = await this.db.query(
+      'WITH prefix AS (SELECT eventid FROM audit_events WHERE user_id = $1 AND (time, eventid) <= ($2::float8, $3::text) ORDER BY time ASC, eventid ASC LIMIT $4), ' +
+      'stop_at AS (SELECT c.seq FROM audit_chain c WHERE c.user_id = $1 AND c.seq > $5 AND c.eventid NOT IN (SELECT eventid FROM prefix) ORDER BY c.seq ASC LIMIT 1), ' +
+      'ceil_row AS (SELECT c.seq, c.row_hash FROM audit_chain c WHERE c.user_id = $1 AND c.seq > $5 ' +
+      'AND c.seq < COALESCE((SELECT seq FROM stop_at), 9223372036854775807) ORDER BY c.seq DESC LIMIT 1) ' +
+      'SELECT EXISTS (SELECT 1 FROM audit_chain c JOIN prefix p ON c.eventid = p.eventid WHERE c.user_id = $1) AS chained, ' +
+      '(SELECT seq FROM ceil_row) AS seq, (SELECT row_hash FROM ceil_row) AS row_hash, ' +
+      '(SELECT count(*) FROM audit_chain c2 WHERE c2.user_id = $1 AND c2.seq > $5 AND c2.seq <= COALESCE((SELECT seq FROM ceil_row), $5::bigint))::bigint AS n',
+      [this.userId, boundary.time, boundary.id, count, afterSeq]);
+    const r = res.rows[0];
+    if (r == null || r.chained !== true) return null;
+    if (r.seq == null) return { seq: afterSeq, rowHash: null, continuous: true };
+    const seq = Number(r.seq);
+    return { seq, rowHash: String(r.row_hash), continuous: Number(r.n) === seq - afterSeq };
   }
 
   /** Migration copy only (as on SQLite): never chained. */
@@ -639,12 +686,14 @@ class UserAuditDatabasePG {
    * `time, eventid`): ranges of `idx_audit_time_id`, on the write pool (each
    * statement returns at once).
    */
-  async pruneRange (beforeTime: number, maxCount: number): Promise<PruneRange> {
-    const prefix = 'SELECT time, eventid FROM audit_events WHERE user_id = $1 AND time < $2 ORDER BY time ASC, eventid ASC LIMIT $3';
-    const values = [this.userId, beforeTime, maxCount];
+  async pruneRange (beforeTime: number, maxCount: number, ceiling: number | null = null): Promise<PruneRange> {
+    const prefix = 'SELECT time, eventid FROM audit_events WHERE user_id = $1 AND time < $2' + (ceiling == null ? '' : ABOVE_CEILING_KEPT('$4')) +
+      ' ORDER BY time ASC, eventid ASC LIMIT $3';
+    const extra = ceiling == null ? [] : [ceiling];
+    const values = [this.userId, beforeTime, maxCount, ...extra];
     const count = Number((await this.db.query(`SELECT count(*)::int AS count FROM (${prefix}) p`, values)).rows[0].count);
     if (count === 0) return { count: 0, first: null, last: null };
-    const first = (await this.db.query(prefix, [this.userId, beforeTime, 1])).rows[0];
+    const first = (await this.db.query(prefix, [this.userId, beforeTime, 1, ...extra])).rows[0];
     const last = (await this.db.query(`SELECT time, eventid FROM (${prefix}) p ORDER BY time DESC, eventid DESC LIMIT 1`, values)).rows[0];
     return { count, first: boundaryOf(first), last: boundaryOf(last) };
   }
@@ -652,16 +701,17 @@ class UserAuditDatabasePG {
   /**
    * Removes the oldest rows through `boundary` (order `time, eventid`), at
    * most `limit`, and their audit chain rows, in one statement on the write
-   * pool. The trigger on `audit_events` removes their rows of
-   * `audit_event_streams`.
+   * pool; with `ceiling`, never a row chained above it. The trigger on
+   * `audit_events` removes their rows of `audit_event_streams`.
    */
-  async pruneThrough (boundary: PruneBoundary, limit: number): Promise<{ removed: number }> {
+  async pruneThrough (boundary: PruneBoundary, limit: number, ceiling: number | null = null): Promise<{ removed: number }> {
     const res = await this.db.query(
       'WITH gone AS (DELETE FROM audit_events WHERE user_id = $1 AND eventid IN (' +
-      'SELECT eventid FROM audit_events WHERE user_id = $1 AND (time, eventid) <= ($2::float8, $3::text) ORDER BY time ASC, eventid ASC LIMIT $4) ' +
+      'SELECT eventid FROM audit_events WHERE user_id = $1 AND (time, eventid) <= ($2::float8, $3::text)' + (ceiling == null ? '' : ABOVE_CEILING_KEPT('$5')) +
+      ' ORDER BY time ASC, eventid ASC LIMIT $4) ' +
       'RETURNING eventid), unlinked AS (DELETE FROM audit_chain c USING gone WHERE c.user_id = $1 AND c.eventid = gone.eventid) ' +
       'SELECT count(*)::int AS removed FROM gone',
-      [this.userId, boundary.time, boundary.id, limit]
+      [this.userId, boundary.time, boundary.id, limit, ...(ceiling == null ? [] : [ceiling])]
     );
     return { removed: Number(res.rows[0].removed) };
   }
@@ -670,8 +720,10 @@ class UserAuditDatabasePG {
    * Import raw rows into THIS account's trail, whatever `user_id` a row
    * carries: an exported row keeps the id of the account it was read from,
    * and a crafted backup could name another account or the platform trail.
+   * Refused on the platform trail itself.
    */
   async importAllEvents (events: AuditRow[]): Promise<void> {
+    if (isPlatformTrail(this.userId)) throw platformTrailImportError();
     for (const event of events) {
       const userId = this.userId;
       await this.db.query(
@@ -750,6 +802,26 @@ function fromDB (row: AuditRow): AuditEvent {
   if (row.modified_by != null) event.modifiedBy = row.modified_by as string;
   return event;
 }
+
+/** A chain row joined with its record (null when the record is gone): the select list, then `WHERE ...`. */
+const CHAIN_ROWS_SELECT = 'SELECT c.seq AS c_seq, c.eventid AS c_eventid, c.origin AS c_origin, c.prev_hash AS c_prev_hash, c.row_hash AS c_row_hash, ' +
+  'c.chain_version AS c_chain_version, a.* FROM audit_chain c LEFT JOIN audit_events a ON a.user_id = c.user_id AND a.eventid = c.eventid ';
+
+function chainRowOf (r: Record<string, unknown>): AuditChainRow {
+  return {
+    seq: Number(r.c_seq),
+    eventId: String(r.c_eventid),
+    origin: r.c_origin as ChainOrigin,
+    prevHash: String(r.c_prev_hash),
+    rowHash: String(r.c_row_hash),
+    chainVersion: Number(r.c_chain_version),
+    event: r.eventid == null ? null : fromDB(r as AuditRow) as Record<string, unknown>
+  };
+}
+
+/** A prune's condition with a seq ceiling: a record of `audit_events` chained above it stays (`param`: the ceiling's placeholder). */
+const ABOVE_CEILING_KEPT = (param: string): string =>
+  ` AND NOT EXISTS (SELECT 1 FROM audit_chain c WHERE c.user_id = $1 AND c.eventid = audit_events.eventid AND c.seq > ${param}::bigint)`;
 
 function boundaryOf (row: Record<string, unknown>): PruneBoundary {
   return { time: Number(row.time), id: String(row.eventid) };

@@ -41,6 +41,8 @@
  */
 
 import crypto from 'node:crypto';
+import type { KeyObject } from 'node:crypto';
+import { ed25519Key, signingKeyFingerprint } from '../backup/chain.ts';
 
 /** Version of the scheme, stored on each chain row. */
 const CHAIN_VERSION = 1;
@@ -99,6 +101,21 @@ interface AuditCheckpoint {
   reason: CheckpointReason;
   keyId: string | null;
   signature: string | null;
+}
+
+/**
+ * The cut of a prune (`chainCutThrough`), a seq ceiling: `seq` is the highest
+ * seq a prune may remove, the chain row just below the lowest seq above
+ * `afterSeq` whose record is not old enough, so that no chained record is
+ * kept below the cut. `rowHash` is the hash of that row, null when the
+ * ceiling is not above `afterSeq` (no chained record above the previous cut
+ * may go: `seq` is then `afterSeq`). `continuous`: every seq after `afterSeq`
+ * up to the ceiling is in the chain (nothing removed there without an anchor).
+ */
+interface AuditChainCut {
+  seq: number;
+  rowHash: string | null;
+  continuous: boolean;
 }
 
 /** Shared by a storage and its per-user databases: whether records are chained. */
@@ -257,6 +274,82 @@ function checkpointMessage (userId: string, seq: number, rowHashHex: string, tim
     text(decimal(timeMs, 'time_ms')), NUL, text(reason)]);
 }
 
+// ---- Checkpoint signatures (Ed25519) and anchor lines ----
+
+/** A key that is not an Ed25519 key of the kind asked: the message never quotes the key. */
+class AuditChainKeyError extends Error {
+  constructor (message: string) {
+    super(message);
+    this.name = 'AuditChainKeyError';
+  }
+}
+
+/** An Ed25519 key (private or public) from PEM bytes or a KeyObject. */
+function auditChainKey (key: string | Buffer | KeyObject, kind: 'private' | 'public'): KeyObject {
+  let obj: KeyObject;
+  try {
+    obj = key instanceof crypto.KeyObject ? key : kind === 'private' ? crypto.createPrivateKey(key) : crypto.createPublicKey(key);
+  } catch {
+    throw new AuditChainKeyError(`not an Ed25519 ${kind} key (it cannot be read as a ${kind} key)`);
+  }
+  if (obj.asymmetricKeyType !== 'ed25519') throw new AuditChainKeyError(`not an Ed25519 ${kind} key (${String(obj.asymmetricKeyType ?? obj.type)})`);
+  try {
+    return ed25519Key(obj, kind);
+  } catch {
+    throw new AuditChainKeyError(`not an Ed25519 ${kind} key (a ${kind} key is required)`);
+  }
+}
+
+/** The key id of a checkpoint: `sha256:<hex>` of the SPKI DER of the public key (as the backup run signatures). */
+function auditChainKeyId (key: KeyObject): string {
+  return signingKeyFingerprint(key);
+}
+
+/** The signature of a checkpoint: Ed25519 over {@link checkpointMessage}, standard padded base64. */
+function signCheckpoint (userId: string, cp: Pick<AuditCheckpoint, 'seq' | 'rowHash' | 'timeMs' | 'reason'>, privateKey: KeyObject): string {
+  return crypto.sign(null, checkpointMessage(userId, cp.seq, cp.rowHash, cp.timeMs, cp.reason), privateKey).toString('base64');
+}
+
+/** Whether `cp.signature` is the signature of `cp` by `publicKey` (false for anything malformed, never a throw). */
+function checkpointSignatureValid (userId: string, cp: Pick<AuditCheckpoint, 'seq' | 'rowHash' | 'timeMs' | 'reason' | 'signature'>, publicKey: KeyObject): boolean {
+  try {
+    if (typeof cp.signature !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(cp.signature)) return false;
+    return crypto.verify(null, checkpointMessage(userId, cp.seq, cp.rowHash, cp.timeMs, cp.reason), publicKey, Buffer.from(cp.signature, 'base64'));
+  } catch {
+    return false;
+  }
+}
+
+/** One line of an anchor file: a signed checkpoint of a trail, kept outside the store. */
+interface AuditAnchorLine {
+  v: 1;
+  userId: string;
+  seq: number;
+  rowHash: string;
+  timeMs: number;
+  reason: CheckpointReason;
+  keyId: string;
+  signature: string;
+}
+
+/** The anchor line of a signed checkpoint (keys in this order; a reader parses JSON and never depends on it), newline included. */
+function anchorLineOf (userId: string, cp: AuditCheckpoint): string {
+  if (cp.keyId == null || cp.signature == null) throw new Error('only a signed checkpoint is anchored');
+  const line: AuditAnchorLine = { v: 1, userId, seq: cp.seq, rowHash: cp.rowHash, timeMs: cp.timeMs, reason: cp.reason, keyId: cp.keyId, signature: cp.signature };
+  return JSON.stringify(line) + '\n';
+}
+
+/** An anchor line read back; throws on anything that is not one. */
+function parseAnchorLine (text: string): AuditAnchorLine {
+  const v = JSON.parse(text) as Record<string, unknown>;
+  const ok = v != null && typeof v === 'object' && v.v === 1 && typeof v.userId === 'string' && v.userId !== '' &&
+    Number.isSafeInteger(v.seq) && (v.seq as number) >= 1 && typeof v.rowHash === 'string' && HEX64.test(v.rowHash) &&
+    Number.isSafeInteger(v.timeMs) && (v.timeMs as number) >= 0 && REASONS.includes(v.reason as CheckpointReason) &&
+    typeof v.keyId === 'string' && typeof v.signature === 'string';
+  if (!ok) throw new Error('not an audit chain anchor line');
+  return v as unknown as AuditAnchorLine;
+}
+
 // ---- Trouble at write time: counted, logged at most once a minute per kind ----
 
 type TroubleKind = 'restart' | 'unchained';
@@ -327,10 +420,17 @@ export {
   genesisHash,
   restartHash,
   checkpointMessage,
+  AuditChainKeyError,
+  auditChainKey,
+  auditChainKeyId,
+  signCheckpoint,
+  checkpointSignatureValid,
+  anchorLineOf,
+  parseAnchorLine,
   auditChainTrouble,
   auditChainUnchainedBy,
   auditChainQueue,
   reportAuditChainTrouble,
   resetAuditChainTroubleLogTestOnly
 };
-export type { ChainOrigin, CheckpointReason, UnchainedReason, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainSwitch };
+export type { ChainOrigin, CheckpointReason, UnchainedReason, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainSwitch, AuditAnchorLine, AuditChainCut };

@@ -187,6 +187,10 @@ describe('[PGCV] PostgreSQL audit chain verifier conformance', function () {
             [userId, seq, eventId, '0'.repeat(64)]);
         },
         rewindHead: async (seq, rowHash) => { await db.query('UPDATE audit_chain_head SET seq = $2, row_hash = $3 WHERE user_id = $1', [userId, seq, rowHash]); },
+        setChainRow: async (seq, prevHash, rowHash) => {
+          await db.query('UPDATE audit_chain SET prev_hash = $3, row_hash = $4 WHERE user_id = $1 AND seq = $2', [userId, seq, prevHash, rowHash]);
+        },
+        deleteCheckpoints: async () => { await db.query('DELETE FROM audit_checkpoints WHERE user_id = $1', [userId]); },
         graftFrom: async (donor) => {
           await db.withTransaction(async (client) => {
             for (const table of CHAIN_TABLES) await client.query(`DELETE FROM ${table} WHERE user_id = $1`, [userId]);

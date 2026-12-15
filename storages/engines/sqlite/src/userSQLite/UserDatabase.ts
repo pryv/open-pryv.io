@@ -15,7 +15,7 @@ import type { NormalizedCondition, ScalarValue } from '../../../../shared/conten
 
 import type { StoredEvent } from '../../../../interfaces/_shared/domain.ts';
 import type { SummarizeParams, SummaryGroup } from '../../../../interfaces/auditStorage/UserAuditDatabase.ts';
-import type { AuditChainSwitch, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, ChainOrigin, CheckpointReason } from '../../../../interfaces/auditStorage/auditChain.ts';
+import type { AuditChainSwitch, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainCut, ChainOrigin, CheckpointReason } from '../../../../interfaces/auditStorage/auditChain.ts';
 
 // EventRow equals the canonical SqliteStmt's default row shape, so the
 // shared statement type applies unparameterized.
@@ -32,6 +32,7 @@ const fullTextSearch = require('./fullTextSearch.ts');
 const { toSQLiteStreamFilter } = require('./streamQueryUtils.ts');
 const { summaryBudgetError, summaryInterruptedError, summaryAccessFilter, SUMMARY_ERROR_TYPE } = require('../../../../interfaces/auditStorage/UserAuditDatabase.ts');
 const { CHAIN_VERSION, canonicalAuditRecord, rowHash, genesisHash, restartHash, reportAuditChainTrouble } = require('../../../../interfaces/auditStorage/auditChain.ts');
+const { isPlatformTrail, platformTrailImportError } = require('../../../../interfaces/auditStorage/AuditStorage.ts');
 
 /** A raw events-table row: arbitrary columns per eventsSchema. */
 type EventRow = Record<string, unknown>;
@@ -714,14 +715,23 @@ type ChainJoinRow = { c_seq: number, c_eventid: string, c_origin: ChainOrigin, c
  * (hidden rows included), or null when the record is gone.
  */
 AuditUserDatabase.prototype.auditChainRows = async function (this: UserDatabaseInstance, afterSeq: number | null, limit: number): Promise<AuditChainRow[]> {
-  const rows = this.db.prepare<ChainJoinRow>('SELECT c.seq AS c_seq, c.eventid AS c_eventid, c.origin AS c_origin, c.prev_hash AS c_prev_hash, ' +
-    'c.row_hash AS c_row_hash, c.chain_version AS c_chain_version, e.* FROM audit_chain c LEFT JOIN events e ON e.eventid = c.eventid ' +
-    'WHERE (? IS NULL OR c.seq > ?) ORDER BY c.seq ASC LIMIT ?').all(afterSeq, afterSeq, limit);
-  return rows.map((r) => {
-    const { c_seq: seq, c_eventid: eventId, c_origin: origin, c_prev_hash: prevHash, c_row_hash: hash, c_chain_version: chainVersion, ...rest } = r;
-    return { seq, eventId, origin, prevHash, rowHash: hash, chainVersion, event: rest.eventid == null ? null : eventsSchema.fromDB(rest) };
-  });
+  return this.db.prepare<ChainJoinRow>(CHAIN_ROWS_SELECT + 'WHERE (? IS NULL OR c.seq > ?) ORDER BY c.seq ASC LIMIT ?').all(afterSeq, afterSeq, limit).map(chainRowOf);
 };
+
+/** The chain rows of these records (each with its record as read back), in seq order. */
+AuditUserDatabase.prototype.auditChainRowsOf = async function (this: UserDatabaseInstance, eventIds: string[]): Promise<AuditChainRow[]> {
+  if (eventIds.length === 0) return [];
+  return this.db.prepare<ChainJoinRow>(CHAIN_ROWS_SELECT + 'WHERE c.eventid IN (SELECT value FROM json_each(?)) ORDER BY c.seq ASC')
+    .all(JSON.stringify(eventIds)).map(chainRowOf);
+};
+
+const CHAIN_ROWS_SELECT = 'SELECT c.seq AS c_seq, c.eventid AS c_eventid, c.origin AS c_origin, c.prev_hash AS c_prev_hash, ' +
+  'c.row_hash AS c_row_hash, c.chain_version AS c_chain_version, e.* FROM audit_chain c LEFT JOIN events e ON e.eventid = c.eventid ';
+
+function chainRowOf (r: ChainJoinRow): AuditChainRow {
+  const { c_seq: seq, c_eventid: eventId, c_origin: origin, c_prev_hash: prevHash, c_row_hash: hash, c_chain_version: chainVersion, ...rest } = r;
+  return { seq, eventId, origin, prevHash, rowHash: hash, chainVersion, event: rest.eventid == null ? null : eventsSchema.fromDB(rest) };
+}
 
 /** Records with no chain row whose id sorts after `afterId`, in id order (hidden rows included). */
 AuditUserDatabase.prototype.auditUnchainedRows = async function (this: UserDatabaseInstance, afterId: string | null, limit: number): Promise<DomainEvent[]> {
@@ -735,6 +745,61 @@ type CheckpointRow = { seq: number, row_hash: string, time_ms: number, reason: C
 AuditUserDatabase.prototype.auditCheckpoints = async function (this: UserDatabaseInstance): Promise<AuditCheckpoint[]> {
   return this.db.prepare<CheckpointRow>('SELECT * FROM audit_checkpoints ORDER BY seq ASC, reason ASC').all()
     .map((c) => ({ seq: c.seq, rowHash: c.row_hash, timeMs: c.time_ms, reason: c.reason, keyId: c.key_id, signature: c.signature }));
+};
+
+/**
+ * Stores a checkpoint and moves the head's last checkpoint forward when it
+ * stored it, in one write transaction of its own: never the one of a chained
+ * write. An existing unsigned row at `(seq, reason)` is replaced by a signed
+ * one; any other existing row is kept and returned. Refused when `(seq,
+ * rowHash)` is not a chain row of this trail.
+ */
+AuditUserDatabase.prototype.writeCheckpoint = async function (this: UserDatabaseInstance, cp: AuditCheckpoint): Promise<{ stored: boolean, existing: AuditCheckpoint | null }> {
+  let stored = false;
+  let existing: AuditCheckpoint | null = null;
+  const run = this.db.transaction(() => {
+    const row = this.db.prepare<{ row_hash: string }>('SELECT row_hash FROM audit_chain WHERE seq = ?').get(cp.seq);
+    if (row == null || row.row_hash !== cp.rowHash) throw new Error(`the checkpoint at seq ${cp.seq} does not match the audit chain of the trail: not stored`);
+    const prior = this.db.prepare<CheckpointRow>('SELECT * FROM audit_checkpoints WHERE seq = ? AND reason = ?').get(cp.seq, cp.reason);
+    existing = prior == null ? null : { seq: prior.seq, rowHash: prior.row_hash, timeMs: prior.time_ms, reason: prior.reason, keyId: prior.key_id, signature: prior.signature };
+    if (prior == null) {
+      this.db.prepare('INSERT INTO audit_checkpoints (seq, row_hash, time_ms, reason, key_id, signature) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(cp.seq, cp.rowHash, cp.timeMs, cp.reason, cp.keyId, cp.signature);
+      stored = true;
+    } else if (prior.signature == null && cp.signature != null) {
+      this.db.prepare('UPDATE audit_checkpoints SET row_hash = ?, time_ms = ?, key_id = ?, signature = ? WHERE seq = ? AND reason = ?')
+        .run(cp.rowHash, cp.timeMs, cp.keyId, cp.signature, cp.seq, cp.reason);
+      stored = true;
+    }
+    if (stored) {
+      this.db.prepare('UPDATE audit_chain_head SET last_checkpoint_seq = ?, last_checkpoint_ms = ? WHERE id = 1 AND (last_checkpoint_seq IS NULL OR last_checkpoint_seq < ?)')
+        .run(cp.seq, cp.timeMs, cp.seq);
+    }
+  });
+  await concurrentSafeWrite.execute(() => { run.immediate(); });
+  return { stored, existing };
+};
+
+/**
+ * The cut of a prune, a seq ceiling (see `AuditChainCut`): the prefix is
+ * what `pruneThrough(boundary, count)` would meet; the ceiling stops just
+ * below the lowest seq above `afterSeq` whose record is not in it. Null when
+ * no record of the prefix is chained. One read transaction.
+ */
+AuditUserDatabase.prototype.chainCutThrough = async function (this: UserDatabaseInstance, boundary: { time: number, id: string }, count: number, afterSeq: number = 0): Promise<AuditChainCut | null> {
+  const prefix = 'SELECT eventid FROM events WHERE time <= @time AND (time < @time OR eventid <= @id) ORDER BY time ASC, eventid ASC LIMIT @limit';
+  const binds = { time: boundary.time, id: boundary.id, limit: count };
+  const read = this.db.transaction((): AuditChainCut | null => {
+    if (this.db.prepare(`SELECT 1 FROM audit_chain WHERE eventid IN (${prefix}) LIMIT 1`).get(binds) == null) return null;
+    const stop = this.db.prepare<{ seq: number }>(`SELECT seq FROM audit_chain WHERE seq > @after AND eventid NOT IN (${prefix}) ORDER BY seq ASC LIMIT 1`)
+      .get({ ...binds, after: afterSeq });
+    const top = this.db.prepare<{ seq: number, row_hash: string }>('SELECT seq, row_hash FROM audit_chain WHERE seq > ? AND seq < ? ORDER BY seq DESC LIMIT 1')
+      .get(afterSeq, stop?.seq ?? Number.MAX_SAFE_INTEGER);
+    if (top == null) return { seq: afterSeq, rowHash: null, continuous: true };
+    const n = Number(this.db.prepare<{ n: number }>('SELECT count(*) AS n FROM audit_chain WHERE seq > ? AND seq <= ?').get(afterSeq, top.seq)?.n ?? 0);
+    return { seq: top.seq, rowHash: top.row_hash, continuous: n === top.seq - afterSeq };
+  });
+  return read();
 };
 
 AuditUserDatabase.prototype.getAllActions = function (this: UserDatabaseInstance): EventRow[] {
@@ -1019,18 +1084,24 @@ UserDatabase.prototype.deleteEvents = async function (this: UserDatabaseInstance
 
 // -- Retention: removal of an oldest prefix (audit trails) --
 
-const PRUNE_PREFIX = 'SELECT rowid, time, eventid FROM events WHERE time < @before ORDER BY time ASC, eventid ASC LIMIT @limit';
+/** A prune's condition with a seq ceiling: a record chained above `@ceiling` stays. */
+const ABOVE_CEILING_KEPT = ' AND NOT EXISTS (SELECT 1 FROM audit_chain c WHERE c.eventid = events.eventid AND c.seq > @ceiling)';
+const prunePrefix = (ceiling: number | null): string =>
+  'SELECT rowid, time, eventid FROM events WHERE time < @before' + (ceiling == null ? '' : ABOVE_CEILING_KEPT) + ' ORDER BY time ASC, eventid ASC LIMIT @limit';
 
 /**
  * The oldest prefix of `time < beforeTime` (at most `maxCount` rows, order
  * `time, eventid`; `eventid` compared as bytes): the `time` index, read only.
+ * With `ceiling`, the records chained above it are left out.
  */
-AuditUserDatabase.prototype.pruneRange = async function (this: UserDatabaseInstance, beforeTime: number, maxCount: number): Promise<{ count: number, first: { time: number, id: string } | null, last: { time: number, id: string } | null }> {
-  const binds = { before: beforeTime, limit: maxCount };
-  const count = Number((this.db.prepare(`SELECT count(*) AS n FROM (${PRUNE_PREFIX})`).get(binds) as { n: number }).n);
+AuditUserDatabase.prototype.pruneRange = async function (this: UserDatabaseInstance, beforeTime: number, maxCount: number, ceiling: number | null = null): Promise<{ count: number, first: { time: number, id: string } | null, last: { time: number, id: string } | null }> {
+  const prefix = prunePrefix(ceiling);
+  const extra = ceiling == null ? {} : { ceiling };
+  const binds = { before: beforeTime, limit: maxCount, ...extra };
+  const count = Number((this.db.prepare(`SELECT count(*) AS n FROM (${prefix})`).get(binds) as { n: number }).n);
   if (count === 0) return { count: 0, first: null, last: null };
-  const first = this.db.prepare(PRUNE_PREFIX).get({ before: beforeTime, limit: 1 }) as { time: number, eventid: string };
-  const last = this.db.prepare(`SELECT time, eventid FROM (${PRUNE_PREFIX}) ORDER BY time DESC, eventid DESC LIMIT 1`).get(binds) as { time: number, eventid: string };
+  const first = this.db.prepare(prefix).get({ before: beforeTime, limit: 1, ...extra }) as { time: number, eventid: string };
+  const last = this.db.prepare(`SELECT time, eventid FROM (${prefix}) ORDER BY time DESC, eventid DESC LIMIT 1`).get(binds) as { time: number, eventid: string };
   return { count, first: { time: first.time, id: first.eventid }, last: { time: last.time, id: last.eventid } };
 };
 
@@ -1041,12 +1112,14 @@ AuditUserDatabase.prototype.pruneRange = async function (this: UserDatabaseInsta
  * terms table is refilled when rows went (about one row read per distinct
  * term, see `fillTerms`).
  */
-AuditUserDatabase.prototype.pruneThrough = async function (this: UserDatabaseInstance, boundary: { time: number, id: string }, limit: number): Promise<{ removed: number }> {
+AuditUserDatabase.prototype.pruneThrough = async function (this: UserDatabaseInstance, boundary: { time: number, id: string }, limit: number, ceiling: number | null = null): Promise<{ removed: number }> {
   let removed = 0;
   // The audit chain rows of the removed records go with them, in the same
-  // transaction (the head and the checkpoints are kept).
-  const prefix = 'SELECT rowid FROM events WHERE time <= @time AND (time < @time OR eventid <= @id) ORDER BY time ASC, eventid ASC LIMIT @limit';
-  const binds = { time: boundary.time, id: boundary.id, limit };
+  // transaction (the head and the checkpoints are kept); with a ceiling, a
+  // record chained above it stays.
+  const prefix = 'SELECT rowid FROM events WHERE time <= @time AND (time < @time OR eventid <= @id)' + (ceiling == null ? '' : ABOVE_CEILING_KEPT) +
+    ' ORDER BY time ASC, eventid ASC LIMIT @limit';
+  const binds = { time: boundary.time, id: boundary.id, limit, ...(ceiling == null ? {} : { ceiling }) };
   const run = this.db.transaction(() => {
     this.db.prepare(`DELETE FROM audit_chain WHERE eventid IN (SELECT eventid FROM events WHERE rowid IN (${prefix}))`).run(binds);
     return this.db.prepare(`DELETE FROM events WHERE rowid IN (${prefix})`).run(binds).changes;
@@ -1192,6 +1265,7 @@ UserDatabase.prototype.importAllEvents = async function (this: UserDatabaseInsta
  * kept after an erasure adds the backup's rows it lacks.
  */
 AuditUserDatabase.prototype.importAllEvents = async function (this: UserDatabaseInstance, events: EventRow[]): Promise<void> {
+  if (isPlatformTrail(this.userId)) throw platformTrailImportError();
   await importRows(this, events, true);
 };
 

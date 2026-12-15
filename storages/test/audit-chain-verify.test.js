@@ -15,7 +15,8 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { rowHash, canonicalAuditRecord, genesisHash, restartHash } from '../interfaces/auditStorage/auditChain.ts';
+import crypto from 'node:crypto';
+import { rowHash, canonicalAuditRecord, genesisHash, restartHash, signCheckpoint, auditChainKeyId, anchorLineOf, parseAnchorLine } from '../interfaces/auditStorage/auditChain.ts';
 import { verifyAuditTrail, verifyAuditStore, verifyExitCode, formatAuditChainReport, AuditStoreUnreadableError } from '../interfaces/auditStorage/auditChainVerify.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -43,12 +44,13 @@ function readBack (event) {
 }
 
 /** A trail in memory, as a reader of a store opened read-only gives it. */
-function memoryReader ({ head, chain = [], outside = [], sidecarTables = 'present' }) {
+function memoryReader ({ head, chain = [], outside = [], sidecarTables = 'present', checkpoints = [] }) {
   const all = [...chain.filter((r) => r.event != null).map((r) => r.event), ...outside];
   const times = all.map((e) => e.time).filter((t) => typeof t === 'number');
   return {
     sidecarTables,
     head: async () => head ?? null,
+    checkpoints: async () => [...checkpoints].sort((a, b) => a.seq - b.seq || (a.reason < b.reason ? -1 : 1)),
     chainRows: async (afterSeq, limit) => chain.filter((r) => afterSeq == null || r.seq > afterSeq).sort((a, b) => a.seq - b.seq).slice(0, limit),
     unchainedRows: async (afterId, limit) => [...outside].sort((a, b) => a.id < b.id ? -1 : 1).filter((e) => afterId == null || e.id > afterId).slice(0, limit),
     rowStats: async () => ({ count: all.length, minTime: times.length ? Math.min(...times) : null, maxTime: times.length ? Math.max(...times) : null })
@@ -369,6 +371,129 @@ describe('[ACVU] audit chain verifier (trails in memory)', () => {
     const gap = report.findings.find((f) => f.class === 'seq-gap');
     assert.strictEqual(gap.seq, 1);
     assert.match(gap.hint, /retention prune/);
+  });
+
+  // ---- Signed checkpoints and anchors ----
+
+  const KEY_A = crypto.generateKeyPairSync('ed25519');
+  const KEY_B = crypto.generateKeyPairSync('ed25519');
+  const keysOf = (...pairs) => new Map(pairs.map((p) => [auditChainKeyId(p.publicKey), p.publicKey]));
+
+  /** A checkpoint of `trail` at `seq` (its row as it is now), signed by `pair` (unsigned without one). */
+  function checkpointOf (trail, seq, { pair = KEY_A, reason = 'periodic', timeMs = 1765000500000, userId = USER } = {}) {
+    const cp = { seq, rowHash: trail.chain.find((r) => r.seq === seq).rowHash, timeMs, reason, keyId: null, signature: null };
+    if (pair != null) {
+      cp.keyId = auditChainKeyId(pair.publicKey);
+      cp.signature = signCheckpoint(userId, cp, pair.privateKey);
+    }
+    return cp;
+  }
+  const anchorOf = (cp, userId = USER) => parseAnchorLine(anchorLineOf(userId, cp));
+
+  it('[ACVU18] signed checkpoints: verified with the key given; not checked without it (unknown-key); with keys given, none signed by them (no-checkpoint) or a tail after the last (tail-unsigned)', async () => {
+    const t = buildTrail(6);
+    t.checkpoints = [checkpointOf(t, 3), checkpointOf(t, 5)];
+    let report = await verifyAuditTrail(memoryReader(t), USER, { publicKeys: keysOf(KEY_A) });
+    assert.deepStrictEqual(classes(report), []);
+    assert.deepStrictEqual(classes(report, 'WARN'), ['tail-unsigned@6']);
+    assert.deepStrictEqual(report.checkpoints, { stored: 2, signatureVerified: 2, belowCut: 0 });
+    report = await verifyAuditTrail(memoryReader(t), USER);
+    assert.deepStrictEqual(classes(report, 'WARN'), ['unknown-key'], 'no key given: not checked, no other warning');
+    assert.match(report.findings[0].message, /no public key given/);
+    report = await verifyAuditTrail(memoryReader(t), USER, { publicKeys: keysOf(KEY_B) });
+    assert.deepStrictEqual(classes(report, 'WARN').sort(), ['no-checkpoint', 'unknown-key']);
+    assert.strictEqual(report.status, 'pass', 'warnings only');
+    // Unsigned: a prune anchor written without a key, any other checkpoint.
+    t.checkpoints = [checkpointOf(t, 2, { pair: null, reason: 'prune' }), checkpointOf(t, 6, { pair: null, reason: 'restore' })];
+    report = await verifyAuditTrail(memoryReader(t), USER);
+    assert.deepStrictEqual(classes(report, 'WARN'), ['unsigned-cut@2', 'unsigned-checkpoint@6']);
+  });
+
+  it('[ACVU19] a chain recomputed without the key, or cut and appended to again, after a checkpoint: checkpoint-mismatch at its seq', async () => {
+    const t = buildTrail(6);
+    t.checkpoints = [checkpointOf(t, 4)];
+    t.chain[1].event.description = 'edited';
+    rechain(t, 2);
+    let report = await verifyAuditTrail(memoryReader(t), USER, { publicKeys: keysOf(KEY_A) });
+    assert.deepStrictEqual(classes(report), ['checkpoint-mismatch@4'], 'the chain itself is consistent: only the checkpoint finds it');
+
+    // Truncate after seq 2, append three other records: seq 3 to 5 again, the checkpoint at 4 no longer matches.
+    const u = buildTrail(5);
+    u.checkpoints = [checkpointOf(u, 4)];
+    for (const r of u.chain.filter((x) => x.seq >= 3)) r.event = { ...r.event, content: { action: 'events.get', n: 'appended' } };
+    rechain(u, 3);
+    report = await verifyAuditTrail(memoryReader(u), USER, { publicKeys: keysOf(KEY_A) });
+    assert.deepStrictEqual(classes(report), ['checkpoint-mismatch@4']);
+    // A cut tail: the checkpoint is above the head.
+    const v = buildTrail(5);
+    v.checkpoints = [checkpointOf(v, 5)];
+    v.chain.pop();
+    v.head.seq = 4;
+    v.head.rowHash = v.chain[3].rowHash;
+    report = await verifyAuditTrail(memoryReader(v), USER, { publicKeys: keysOf(KEY_A) });
+    assert.deepStrictEqual(classes(report), ['checkpoint-mismatch@5']);
+    assert.match(report.findings[0].message, /no row there/);
+  });
+
+  it('[ACVU20] a forged signature: checkpoint-bad-signature at its seq; a signature without a key id too', async () => {
+    const t = buildTrail(4);
+    const forged = checkpointOf(t, 3, { pair: KEY_B });
+    forged.keyId = auditChainKeyId(KEY_A.publicKey); // claims the operator's key
+    const noKeyId = { ...checkpointOf(t, 4), keyId: null };
+    t.checkpoints = [forged, noKeyId];
+    const report = await verifyAuditTrail(memoryReader(t), USER, { publicKeys: keysOf(KEY_A) });
+    assert.deepStrictEqual(classes(report), ['checkpoint-bad-signature@3', 'checkpoint-bad-signature@4']);
+    // Bound to the trail: another trail's valid checkpoint copied here does not verify.
+    const u = buildTrail(4);
+    u.checkpoints = [checkpointOf(u, 3, { userId: 'another-trail' })];
+    assert.deepStrictEqual(classes(await verifyAuditTrail(memoryReader(u), USER, { publicKeys: keysOf(KEY_A) })), ['checkpoint-bad-signature@3']);
+  });
+
+  it('[ACVU21] key rotation: checkpoints of both keys verify with both given; with the new one only, the old ones are not checked', async () => {
+    const t = buildTrail(6);
+    t.checkpoints = [checkpointOf(t, 2, { pair: KEY_A }), checkpointOf(t, 6, { pair: KEY_B })];
+    let report = await verifyAuditTrail(memoryReader(t), USER, { publicKeys: keysOf(KEY_A, KEY_B) });
+    assert.deepStrictEqual([classes(report), classes(report, 'WARN'), report.checkpoints.signatureVerified], [[], [], 2]);
+    report = await verifyAuditTrail(memoryReader(t), USER, { publicKeys: keysOf(KEY_B) });
+    assert.deepStrictEqual(classes(report, 'WARN'), ['unknown-key']);
+    assert.strictEqual(report.findings[0].count, 1);
+  });
+
+  it('[ACVU22] anchors: each must match the chain and a stored checkpoint; checkpoints removed from the store with the chain recomputed are found; an anchored trail absent from the store warns', async () => {
+    const t = buildTrail(6);
+    const cps = [checkpointOf(t, 2), checkpointOf(t, 5)];
+    t.checkpoints = cps.map((c) => ({ ...c }));
+    const anchors = cps.map((c) => anchorOf(c));
+    let report = await verifyAuditTrail(memoryReader(t), USER, { publicKeys: keysOf(KEY_A), anchors });
+    assert.deepStrictEqual(classes(report), []);
+    assert.deepStrictEqual(report.anchors, { checked: 2, belowCut: 0 });
+    // Someone who can write the store, without the key: the chain recomputed from seq 3, the checkpoints removed.
+    t.chain[2].event.description = 'edited';
+    rechain(t, 3);
+    t.checkpoints = [];
+    report = await verifyAuditTrail(memoryReader(t), USER, { publicKeys: keysOf(KEY_A) });
+    assert.deepStrictEqual(classes(report), [], 'without the anchor copy, this is not found (the documented limit)');
+    assert.deepStrictEqual(classes(report, 'WARN'), ['no-checkpoint']);
+    report = await verifyAuditTrail(memoryReader(t), USER, { publicKeys: keysOf(KEY_A), anchors });
+    assert.deepStrictEqual(classes(report), ['anchor-mismatch@2', 'anchor-mismatch@5']);
+    assert.match(report.findings.find((f) => f.seq === 2).message, /not stored in the trail/);
+    assert.match(report.findings.find((f) => f.seq === 5).message, /row differs.*not stored/);
+    // An anchor line edited: its signature does not verify.
+    const u = buildTrail(3);
+    const cp = checkpointOf(u, 3);
+    u.checkpoints = [cp];
+    const edited = { ...anchorOf(cp), timeMs: cp.timeMs + 1 };
+    report = await verifyAuditTrail(memoryReader(u), USER, { publicKeys: keysOf(KEY_A), anchors: [edited] });
+    assert.deepStrictEqual(classes(report), ['anchor-mismatch@3']);
+    assert.match(report.findings[0].message, /stored checkpoint differs; its signature does not verify/);
+    // The store report: the anchors of a trail the store does not hold.
+    const store = await verifyAuditStore(memoryStore({ [USER]: buildTrail(1) }), { anchors: [...anchors, { ...anchors[0], userId: 'gone-account' }] });
+    assert.deepStrictEqual(store.anchoredTrailsAbsent, [{ userId: 'gone-account', anchoredCheckpoints: 1, lastSeq: 2 }]);
+    assert.strictEqual(store.summary.warnFindings, 1);
+    assert.match(formatAuditChainReport(store), /WARN anchored-trail-absent: trail gone-account is not in the store, but 1 checkpoints of it are anchored \(the last at seq 2\)/);
+    // Anchors of a trail without a chain: it had one.
+    const nc = await verifyAuditTrail(memoryReader({ outside: [{ id: 'x', time: 1 }] }), USER, { anchors });
+    assert.deepStrictEqual(classes(nc), ['anchor-mismatch']);
   });
 });
 

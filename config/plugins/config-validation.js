@@ -301,15 +301,19 @@ function checkPlatformTrailRetention (config, problems) {
  * `audit.chain.active`: true or false (absent reads as false). A value of
  * another type is refused rather than read as a truthy or falsy setting: the
  * operator must know whether the trail is chained.
+ * `audit.chain.checkpoint.*`: the periods in range; the key file readable and
+ * an Ed25519 private key (never echoed), matching `keyId` when set; no
+ * anchor without a key file (only signed checkpoints are anchored). The
+ * warnings (a key file other users can read) are logged by the audit at its
+ * start and printed by bin/check-config.js.
  */
 function checkAuditChain (config, problems) {
-  const value = config.get('audit:chain:active');
-  if (value == null || typeof value === 'boolean') return;
-  problems.push({
-    message: `'audit:chain:active' must be true or false. Got: ${JSON.stringify(value)}.`,
-    path: ['audit', 'chain', 'active'],
-    payload: { value }
-  });
+  const { describeAuditChainConfig } = require('../../components/audit/src/auditCheckpoints.ts');
+  for (const p of describeAuditChainConfig(config).problems) {
+    // The value of the key file, the key id and the anchor command are not echoed.
+    const echo = p.path.join('.') === 'audit.chain.active' || /every(Rows|Seconds)$/.test(p.path[p.path.length - 1]);
+    problems.push({ message: p.message, path: p.path, payload: echo ? { value: config.get(p.path.join(':')) } : {} });
+  }
 }
 
 function checkAuditOnUserDeleteMode (config, problems) {

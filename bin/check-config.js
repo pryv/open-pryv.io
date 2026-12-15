@@ -1103,6 +1103,13 @@ const bootReader = {
   bootValidation.checkWebhooks(bootReader, found);
   bootValidation.checkManagedStorageRetention(bootReader, found);
   for (const p of found) problems.push(p.message);
+  // audit.chain.checkpoint: a key file other users can read, an anchor file whose directory is missing.
+  try {
+    const { describeAuditChainConfig } = require('../components/audit/src/auditCheckpoints.ts');
+    for (const w of describeAuditChainConfig(bootReader).warnings) warnings.push(w);
+  } catch (err) {
+    warnings.push(`audit.chain.checkpoint could not be checked here (${err.message}); boot still checks it.`);
+  }
 }
 
 // A `REPLACE` placeholder or an unexpanded `${VAR}` left in any value of a
