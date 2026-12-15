@@ -19,6 +19,7 @@ const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 
 const http = require('node:http');
 const { withInjectedConfig } = require('test-helpers');
+const { injectTestConfigSnapshot } = require('test-helpers/src/withInjectedConfig.ts');
 const roles = require('business/src/admin/roles.ts');
 const sessions = require('business/src/admin/sessions.ts');
 const platformConfig = require('business/src/platformConfig/index.ts');
@@ -36,7 +37,7 @@ const PROXY = { proxy: 'https://pages.example.com/portal/' };
 
 describe('[PSRA] hosted sites and adapter routes in the platform store', function () {
   this.timeout(120000);
-  let db, adminKey, coreId, config, platform, fixtures;
+  let db, adminKey, coreId, config, platform, fixtures, restoreTopology;
   const roleUsers = [];
 
   before(async function () {
@@ -45,6 +46,10 @@ describe('[PSRA] hosted sites and adapter routes in the platform store', functio
     const app = globalThis.app;
     if (!app.systemAPI.has('system.platformConfig.list')) await require('api-server/src/methods/systemPlatformConfig.ts').default(app.systemAPI);
     config = await require('@pryv/boiler').getConfig();
+    // A topology the sites can answer on (the hosted sites' boot checks refuse a site without one),
+    // whatever an earlier test file of the run left in the test scope.
+    restoreTopology = injectTestConfigSnapshot({ dnsLess: { isActive: true } });
+    assert.equal(config.get('dnsLess:isActive'), true, 'dnsLess for the sites of this file');
     adminKey = config.get('auth:adminAccessKey');
     db = require('storages').platformDB;
     platform = require('platform').platform;
@@ -67,6 +72,7 @@ describe('[PSRA] hosted sites and adapter routes in the platform store', functio
   after(async () => {
     await reset();
     config.replaceScopeConfig('platform-store', {});
+    restoreTopology?.();
     await platform.registerSelf();
     await fixtures.clean();
   });
@@ -146,12 +152,11 @@ describe('[PSRA] hosted sites and adapter routes in the platform store', functio
       assert.equal(res.body.error.id, 'platform-config-cross-check');
       assert.match(res.body.error.data.problems.join(), /set exactly one of "static"/);
     });
-    // dnsLess (the test configuration): a site never takes an API route's place.
-    if (config.get('dnsLess:isActive') === true) {
-      const res = await put('hostedSites', { system: PROXY });
-      assert.equal(res.status, 400, JSON.stringify(res.body));
-      assert.equal(res.body.error.id, 'platform-config-cross-check');
-    }
+    // dnsLess (this file's topology): a site never takes an API route's place.
+    const route = await put('hostedSites', { system: PROXY });
+    assert.equal(route.status, 400, JSON.stringify(route.body));
+    assert.equal(route.body.error.id, 'platform-config-cross-check');
+    assert.match(route.body.error.data.problems.join(), /API route/);
   });
 
   it('[PSRA5] a row of routes holds names and paths; it applies where this core\'s files give a route an upstream', async () => {
