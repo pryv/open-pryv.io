@@ -14,7 +14,8 @@ const require = createRequire(import.meta.url);
  *   1. Issuing core    → cliOps.newCore() mints token, pre-registers in
  *                        PlatformDB, writes bundle to disk.
  *   2. New core        → consumer.consume() decrypts, applies, POSTs ack.
- *   3. Issuing core    → ackHandler verifies token, flips available:true.
+ *   3. Issuing core    → ackHandler verifies and consumes the token; the
+ *                        core stays available:false until it starts.
  *
  * No master.js, no rqlited — we run a real `http.createServer` carrying
  * the ack route and a shared in-memory PlatformDB so the issuer and the
@@ -34,6 +35,7 @@ const TokenStore = require('../../src/bootstrap/TokenStore.ts').default;
 const cliOps = require('../../src/bootstrap/cliOps.ts');
 const consumer = require('../../src/bootstrap/consumer.ts');
 const ackHandler = require('../../src/bootstrap/ackHandler.ts');
+const ClusterCA = require('../../src/bootstrap/ClusterCA.ts').default;
 
 function makeFakeDB () {
   const cores = new Map();
@@ -102,13 +104,15 @@ describe('[BOOTSTRAPE2E] bootstrap full flow', function () {
 
   beforeEach(() => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pryv-e2e-'));
+    // The issuing core holds the cluster CA (`init-ca-holder`): new-core never creates one.
+    new ClusterCA({ dir: path.join(tmp, 'ca') }).ensure();
   });
 
   afterEach(() => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  it('happy path: issue → consume → ack flips available, bundle deleted', async () => {
+  it('happy path: issue → consume → ack consumes the token (the core stays unavailable until it starts), bundle deleted', async () => {
     const platformDB = makeFakeDB();
     const tokensPath = path.join(tmp, 'issuer-tokens.json');
     const tokenStore = new TokenStore({ path: tokensPath });
@@ -119,7 +123,7 @@ describe('[BOOTSTRAPE2E] bootstrap full flow', function () {
       const outPath = path.join(tmp, 'bundle.age');
       const issued = await cliOps.newCore({
         platformDB,
-        caDir: path.join(tmp, 'issuer-ca'),
+        caDir: path.join(tmp, 'ca'),
         tokensPath,
         dnsDomain: 'mc.example.com',
         ackUrlBase: baseUrl,
@@ -147,9 +151,10 @@ describe('[BOOTSTRAPE2E] bootstrap full flow', function () {
         log: () => {}
       });
 
-      // 3. Ack landed: PlatformDB shows available:true, snapshot returned
+      // 3. Ack landed: token burned, snapshot returned; the row is left
+      //    unavailable (its Raft join comes after the ack and may fail)
       assert.equal(result.coreId, 'core-b');
-      assert.equal(platformDB._cores.get('core-b').available, true);
+      assert.equal(platformDB._cores.get('core-b').available, false);
       assert.equal(result.bundleDeleted, true);
       assert.equal(fs.existsSync(outPath), false);
       assert.equal(result.ackResponse.ok, true);
@@ -159,6 +164,41 @@ describe('[BOOTSTRAPE2E] bootstrap full flow', function () {
       );
       // Token was burned (replay protection)
       assert.equal(tokenStore.listActive().length, 0);
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
+
+  it('[ACKRV] a core acked whose join then failed (never started) is unavailable, and revoke-token --ip removes it', async () => {
+    const platformDB = makeFakeDB();
+    const tokensPath = path.join(tmp, 'tokens.json');
+    const tokenStore = new TokenStore({ path: tokensPath });
+    const { server, baseUrl } = await startAckServer({ tokenStore, platformDB });
+    try {
+      const outPath = path.join(tmp, 'bundle.age');
+      const issued = await cliOps.newCore({
+        platformDB,
+        caDir: path.join(tmp, 'ca'),
+        tokensPath,
+        dnsDomain: 'mc.example.com',
+        ackUrlBase: baseUrl,
+        secrets: {
+          adminAccessKey: 'admin-key-0123456789abcdef0123',
+          filesReadTokenSecret: 'files-secret-0123456789abcdef0'
+        },
+        rqlite: { raftPort: 4002, httpPort: 4001 },
+        coreId: 'core-b',
+        ip: '203.0.113.7',
+        outPath
+      });
+      await consumer.consume({
+        bundlePath: outPath, passphrase: issued.passphrase, configDir: path.join(tmp, 'cfg'), tlsDir: path.join(tmp, 'tls'), log: () => {}
+      });
+      assert.equal(platformDB._cores.get('core-b').available, false);
+      const revoked = await cliOps.revokeToken({ tokensPath, coreId: 'core-b', platformDB, ip: '203.0.113.7' });
+      assert.equal(revoked.unregister.coreInfoDeleted, true);
+      assert.equal(platformDB._cores.get('core-b'), undefined);
+      assert.equal(platformDB._dns.get('lsc'), undefined);
     } finally {
       await new Promise(resolve => server.close(resolve));
     }
@@ -203,7 +243,6 @@ describe('[BOOTSTRAPE2E] bootstrap full flow', function () {
       assert.equal(platformDB._cores.get('core-b').available, false);
 
       await consumer.consume(consumeOpts);
-      assert.equal(platformDB._cores.get('core-b').available, true);
       assert.equal(tokenStore.listActive().length, 0);
     } finally {
       await new Promise(resolve => server.close(resolve));
@@ -501,14 +540,12 @@ describe('[BOOTSTRAPE2E] bootstrap full flow', function () {
       };
 
       await assert.rejects(consumer.consume(consumeOpts), /clock skew of -1(19|20)\.\ds/);
-      assert.equal(platformDB._cores.get('core-b').available, false, 'core not flipped available');
       assert.equal(tokenStore.listActive().length, 1, 'join token not burned');
       assert.equal(fs.existsSync(outPath), true, 'bundle kept');
 
       clock.offsetMs = 0;
       const result = await consumer.consume(consumeOpts);
       assert.equal(result.coreId, 'core-b');
-      assert.equal(platformDB._cores.get('core-b').available, true);
       assert.equal(tokenStore.listActive().length, 0);
     } finally {
       await new Promise(resolve => server.close(resolve));

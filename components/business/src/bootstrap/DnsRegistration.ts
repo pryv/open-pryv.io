@@ -16,14 +16,15 @@ import { joined } from '../admin/coreAvailability.ts';
  * bundle is handed to the operator, so by the time the new core boots:
  *
  *  - `/reg/cores?username=…` and `/reg/hostings` already know about it
- *    (as `available:false` until the ack endpoint flips it on).
+ *    (as `available:false` until the new core starts and writes its own
+ *    row, once its rqlited joined the cluster: `Platform.registerSelf`).
  *  - the stored `lsc` record lists its IP next to the other cores' (the ack
  *    answer returns that list as `lscIps`; a DNS server run by the operator
  *    can publish it). The embedded DNS does not serve this row: it answers
  *    `lsc.{domain}` from the core-info rows, leaving out the cores marked
- *    unavailable, so the new core appears there once its ack has flipped it
- *    on. Its rqlited starts after the ack and needs only the existing
- *    (available) peers to join.
+ *    unavailable, so the new core appears there once it started. Its rqlited
+ *    starts after the ack and needs only the existing (available) peers to
+ *    join.
  *  - `{core-id}.{domain}` already resolves to its IP.
  *
  * The only non-trivial mutation is the `lsc` record: the DNS-records API
@@ -86,7 +87,7 @@ async function registerNewCore ({ platformDB, coreId, ip, url = null, hosting = 
   requireInput({ platformDB, coreId, ip });
 
   // A fresh row: an administrator's closure of a former row (`closed`) is not
-  // kept; the core stays unavailable until its join acknowledgement anyway.
+  // kept; the core stays unavailable until it starts and writes its own row anyway.
   const coreInfo = {
     id: coreId,
     ip,
@@ -130,7 +131,8 @@ async function registerNewCore ({ platformDB, coreId, ip, url = null, hosting = 
  * when the operator decides not to deploy the core the bundle was issued
  * for, and by `new-core`'s rollback. Intentionally does NOT touch other
  * cores' entries in `lsc`. `coreInfoDeleted` is true when the core-info row
- * was found not yet acked, also when it could only be left in place (no
+ * was found unavailable and never started (acked or not: an acked core whose
+ * join failed is removed too), also when it could only be left in place (no
  * `deleteCoreInfo`). A core that joined (its row has a `release`) is left
  * whole, row and DNS entries.
  *
@@ -142,7 +144,7 @@ async function unregisterNewCore ({ platformDB, coreId, ip }: UnregisterOpts): P
   requireInput({ platformDB, coreId, ip });
 
   // Only remove the core-info row of a core that never joined (no `release`:
-  // a running core writes its release at each start) and is not acked. A
+  // a running core writes its release at each start) and is unavailable. A
   // joined core keeps its row and its DNS entries, also when it is
   // unavailable (an administrator or its files closed it to new accounts).
   let coreInfoDeleted = false;

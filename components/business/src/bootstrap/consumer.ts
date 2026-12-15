@@ -212,7 +212,8 @@ async function checkClockAndAck ({ applied, trustSystemCa, clockSkewSeconds, clo
   }
 
   // Check this core's clock against the issuing core's BEFORE the ack: once
-  // acked, the token is burned and the cluster considers this core up.
+  // acked, the token is burned (the core is opened to new accounts by its own
+  // start, once its rqlited joined the cluster).
   await checkClockSkew({
     origin: new URL(applied.ackUrl).origin, caCertPem: ackCa, clockSkewSeconds, clockProbe, log
   });

@@ -233,6 +233,25 @@
   `[DLCU2]`, `[DLRF1]`, `[DLRC1]`, `[DLXC1]`.
 - `setupBoot`: a code file the server may not write (EACCES, EPERM, EROFS) is an info line, not a warning. Test
   `[DLSC1]`.
+- `rqliteProcess.start()`: a `join-pending` marker found while a process accepts connections on this core's rqlite
+  HTTP or Raft port (loopback; `acceptsConnections`) refuses the start, naming the port and the answering rqlited's
+  pid, and removes nothing (an rqlited of the previous start still running on the data dir). Test `[DLJNF]`; the
+  fake-rqlited harness uses random HTTP and Raft ports. The `joinAddresses`-without-`core.ip` refusal is now
+  `joinWithoutCoreIpProblem` (exported; test `[DLJNG]`).
+- `bin/check-config.js` reports the two refusals with the boot's wording: `checkDerivedServiceUrls` (given `core.url`
+  as `deriveCoreIdentity` leaves it; not judged when `serviceInfoUrl` is set) and `joinWithoutCoreIpProblem`. Tests
+  `[CKDS1]`, `[CKJA1]`.
+- Bootstrap `cliOps.newCore` never calls `ClusterCA.ensure()`: `issuingCaProblem` refuses, before any read of the
+  rows or write, a CA dir without `ca.key` + `ca.crt` or whose `ca.crt` differs (SHA-256 fingerprint) from the new
+  option `trustedCaFile` (`resolveContext` reads `storages.engines.rqlite.tls.caFile`; not compared when unset).
+  `newCore` no longer returns `caCreated`; `bin/bootstrap.js new-core` drops the "back up the CA" step. Tests
+  `[BNCA1]`, `[BNCA2]`, `[BRCXA]`; the cliOps and e2e suites create the CA first.
+- `ackHandler` no longer writes the core-info row: the token is consumed and the snapshot returned; `available`
+  is written by the core's own `Platform.registerSelf` (after its storages, so after its Raft join). Tests
+  `[ACKAV]`, `[ACKRV]` (revoke-token --ip removes an acked core that never started); the e2e suite asserts the row
+  stays unavailable after the ack. `DnsRegistration.unregisterNewCore`
+  is unchanged (it removes an unavailable row without `release`, which now includes an acked core that never
+  started).
 
 ### Audit chain: hash chain of the stored audit records
 

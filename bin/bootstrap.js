@@ -126,7 +126,8 @@ async function runNewCore (args) {
     ttlMs,
     allowInsecurePeerUrl: config.get('cluster:allowInsecurePeerUrl') === true,
     replace: args.replace === true,
-    isNameHeldByAccount: async (name) => (await require('platform').getPlatform()).isNameHeldByAccount(name)
+    isNameHeldByAccount: async (name) => (await require('platform').getPlatform()).isNameHeldByAccount(name),
+    trustedCaFile: ctx.trustedCaFile
   });
 
   console.log('');
@@ -144,10 +145,6 @@ async function runNewCore (args) {
   console.log('  1. Transfer the bundle file AND passphrase to the new core');
   console.log('     out-of-band (different channel from the file itself).');
   console.log('  2. On the new core: bin/master.js --bootstrap <file>');
-  if (result.caCreated) {
-    console.log('  3. BACK UP ' + ctx.caDir + ' on this host — losing the CA');
-    console.log('     private key prevents adding any further cores.');
-  }
 }
 
 async function runInitCaHolder (args) {
