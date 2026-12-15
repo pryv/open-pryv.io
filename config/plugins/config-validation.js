@@ -946,6 +946,34 @@ function mountOf (dataRoot, mountinfo) {
   return best;
 }
 
+// service.api / register / access: set (files, service information, platform
+// store), or derived by the public-url plugin from this core's public URL
+// (core.url, dnsLess.publicUrl, or dns.domain). A core with none of these
+// would boot and answer every registration with an error after creating the
+// account. The master runs no public-url plugin: a public URL is enough here,
+// the workers derive from it. A value the platform store may hold is
+// deferred to its load, as the other service fields are.
+const DERIVED_SERVICE_FIELDS = ['api', 'register', 'access'];
+function checkDerivedServiceUrls (config, problems, defer = null, watch = null) {
+  const derivable = (c) => Boolean(c.get('core:url') || c.get('dnsLess:publicUrl') || c.get('dns:domain'));
+  const missingIn = (c) => DERIVED_SERVICE_FIELDS.filter((f) => {
+    const v = (c.get('service') || {})[f];
+    return typeof v !== 'string' || v === '';
+  });
+  if (derivable(config)) return;
+  const message = 'service.api, service.register and service.access are not set and cannot be derived: this core has no ' +
+    'public URL. Set dnsLess.publicUrl (single core), core.url (a DNSless multi-core member) or dns.domain + core.id ' +
+    '(multi-core with per-user subdomains), or set them under `service:` (or in the platform store).';
+  const recheck = (c) => (derivable(c) || missingIn(c).length === 0) ? null : message;
+  const missing = missingIn(config);
+  for (const f of DERIVED_SERVICE_FIELDS) {
+    if (!missing.includes(f) && watch != null) watch('service.' + f, message, recheck);
+  }
+  const refused = missing.filter((f) => !(defer != null && defer('service.' + f, message, recheck)));
+  if (refused.length === 0) return;
+  problems.push({ message, path: ['service'], payload: { missing: refused } });
+}
+
 /**
  * @param {object} [opts]
  * @param {Function} [opts.defer] - for a required value the platform store may
@@ -986,6 +1014,7 @@ async function validate (config, opts = {}) {
   checkRequiredWhen(config, problems, defer, watch);
   checkOptionalSecrets(config, problems);
   checkKeyRoot(config, problems);
+  checkDerivedServiceUrls(config, problems, defer, watch);
   checkTrustedApps(config, problems, defer, watch);
   checkReturnOrigins(config, problems);
   checkAuditOnUserDeleteMode(config, problems);
@@ -1474,6 +1503,7 @@ module.exports = {
   checkRequiredWhen,
   checkOptionalSecrets,
   checkKeyRoot,
+  checkDerivedServiceUrls,
   checkTrustedApps,
   checkReturnOrigins,
   checkAuditOnUserDeleteMode,

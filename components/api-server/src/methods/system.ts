@@ -361,11 +361,15 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         const withFingerprints = holdsConfigSecurity(context);
         // The place of each core in the hostings hierarchy this core reads.
         const hostings = hostingsOf(config);
+        // A core that joined moments ago may not be in this core's URL cache
+        // yet: its row is read (never this core's URL, '' when unknown).
+        const urls = new Map<string, string>();
+        for (const core of allCores as Array<{ id: string }>) urls.set(core.id, await platform.resolveCoreUrl(core.id));
         result.cores = allCores.map((core: { id: string; hosting?: string; available?: boolean; release?: unknown; secretFingerprints?: unknown; closed?: unknown; availableFile?: unknown }) => {
           const closure = closedOf(core);
           return {
             id: core.id,
-            url: platform.coreIdToUrl(core.id),
+            url: urls.get(core.id) ?? '',
             hosting: core.hosting || null,
             available: core.available !== false,
             // Why it is closed: an administrator (`closed`, with when and by whom), its files (`closedInFiles`), or not joined yet.

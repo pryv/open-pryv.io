@@ -71,11 +71,14 @@
   in `stageBundle` before anything is written or acked, a bundle that leaves the joiner no Raft join path
   (`raftJoinPathProblem`). Tests `[DLJN6]`..`[DLJN9]`, `[DLJNA]`.
 - `config/plugins/public-url.js`: a core URL without `dns.domain` gives path-style service URLs (operator values and
-  `serviceInfoUrl` win). Test `[DLSU1]`.
+  `serviceInfoUrl` win). `config-validation.js` `checkDerivedServiceUrls` (called next to `checkKeyRoot`) refuses a
+  boot with no service URLs and no public URL to derive them from, deferring to the platform store's load (`defer`
+  / `watch`) where the store may hold them. Tests `[DLSU1]`, `[DLSV1]`, `[DLSV2]`.
 - `Platform.coreIdToUrl` no longer answers this core's URL for another core id (no `dns.domain`): the empty URL, and
   a background re-read of the core rows. New `Platform.resolveCoreUrl` reads the core-info row on a miss (same URL
   rules as the cache). The registration forward, the registration redirect and `auth.cores` use it and refuse an
-  unusable URL or this core's own (`usableOtherCoreUrl`); so do the external-id core lookup and `auth.hostings`.
+  unusable URL or this core's own (`usableOtherCoreUrl`); so do the external-id core lookup and `auth.hostings`;
+  `system.listCores` lists each core with `resolveCoreUrl` (test `[DLAC1]`).
   Store reads a miss triggers are spaced by 3 s (the list re-read, and per core id the row read). Tests `[DLCU1]`,
   `[DLCU2]`, `[DLRF1]`, `[DLRC1]`, `[DLXC1]`.
 - `setupBoot`: a code file the server may not write (EACCES, EPERM, EROFS) is an info line, not a warning. Test

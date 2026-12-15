@@ -1252,6 +1252,23 @@ describe('[RGMC] register: multi-core', function () {
       assert.strictEqual(coreBInfo.url, buildCoreUrl(CORE_B));
     });
 
+    it('[DLAC1] lists a core that joined moments ago (no dns.domain, not in this core\'s URL cache yet) with its URL, never this core\'s', async function () {
+      config.injectTestConfig({ dnsLess: { isActive: false }, core: { id: CORE_A, ip: '10.0.0.1', hosting: 'us-east-1', available: true } });
+      try {
+        assert.strictEqual(platform.domain, null);
+        await seedCore('core-dlac', { url: 'https://core-dlac.example.org/' });
+        const res = await request.get('/system/admin/cores').set('Authorization', 'some_key_yo');
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        assert.strictEqual(res.body.cores.find((c) => c.id === 'core-dlac').url, 'https://core-dlac.example.org/');
+        assert.strictEqual(res.body.cores.find((c) => c.id === CORE_A).url, buildCoreUrl(CORE_A));
+      } finally {
+        const db = getPlatformDB();
+        if (typeof db.deleteCoreInfo === 'function') await db.deleteCoreInfo('core-dlac');
+        else await seedCore('core-dlac', { available: false });
+        await setupMultiCore(CORE_A);
+      }
+    });
+
     it('[MC07B] lists the fingerprints of each core\'s secrets (keyed by the secret itself, never a value, only for a secret strong enough) and its release', async function () {
       const { secretFingerprint, fingerprintable } = require('business/src/platformConfig/secretFingerprints.ts');
       const res = await request.get('/system/admin/cores').set('Authorization', 'some_key_yo');

@@ -174,14 +174,18 @@
   derived path-style from the core's own URL (`<url>/{username}/`, `<url>/reg/`, `<url>/reg/access/`), for a
   DNSless member and for a single core whose `dnsLess.isActive` is left to its default; a value set under
   `service:` is kept, and with `serviceInfoUrl` the fetched service information provides them as before. Before,
-  a DNSless member advertised none and `POST /users` answered 500 after creating the account.
+  a DNSless member advertised none and `POST /users` answered 500 after creating the account. A core with no
+  public URL at all (no `core.url`, `dnsLess.publicUrl` nor `dns.domain`) and no `service.api` / `register` /
+  `access` now refuses to boot, unless the platform store may hold them (then checked once it is loaded, as the
+  other service fields).
 - **Registration placement on a DNSless platform:** for up to 30 s after a core joined, the other cores answered
   their OWN URL for it: a registration asked for the new core's hosting was "forwarded" to the receiving core and
   created there for good, and `/reg/cores` pointed at the wrong core. A core URL not yet known is now read from the
   platform store; still unknown (or this core's own URL), the registration answers **503
   `cross-core-registration-failed`** and is not created, `/reg/cores` (by username or email) and the external-id
   core lookup (`auth.extIdCores`) answer **503 `api-unavailable`**, and `/reg/hostings` lists a hosting none of
-  whose cores has a known URL as `available: false` (never an empty `availableCore`): retry. A core URL a miss
+  whose cores has a known URL as `available: false` (never an empty `availableCore`): retry.
+  `/system/admin/cores` reads such a core's row and lists it with its URL at once. A core URL a miss
   could not find is not read again for 3 s. Platforms with `dns.domain` derive `https://<id>.<domain>` and are not affected.
 - In the Docker image, a core whose configuration folder it cannot write (`/app/config`, no `--config`) logs that
   `setup-code.txt` was not written at info level, not as a warning: the code is in the printed block only.
