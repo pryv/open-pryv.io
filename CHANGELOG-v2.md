@@ -145,6 +145,39 @@
   its anchor settings). `bin/backup.js --restore` waits for the anchor copy of those checkpoints before it exits and
   prints a warning with the count of anchor lines that failed (then run `bin/audit-chain.js checkpoint --reanchor`).
 
+### DNSless multi-core: a joining core joins the Raft cluster; service URLs; registration placement
+
+- **A DNSless multi-core member (`core.url`, no `dns.domain`) now joins the platform's Raft cluster.** Before, its
+  rqlited had no way to find the other cores (no DNS discovery): a non-voter exited at its first start, after the
+  ack had spent the join token and the issuing core listed it as available. The join bundle (still **version 6**,
+  new optional field `rqlite.joinAddresses`) carries the issuing core's Raft address (`core.ip:raftPort`), and
+  `--bootstrap` writes it as `storages.engines.rqlite.joinAddresses`; with an empty Raft data dir, rqlited joins
+  through it (`-join`, over Raft mTLS, with `-join-as` when `storages.engines.rqlite.auth` is enforced), as a
+  non-voter unless `--bootstrap-as-voter`. A core holding Raft state restarts from it. Issue and consume such
+  bundles with this release on both sides.
+- New configuration key **`storages.engines.rqlite.joinAddresses`** (default `[]`, per core): Raft addresses
+  (`host:port`) of running cores, for a core without DNS discovery; a malformed list stops the start of the
+  core's rqlited, naming the entry. Set it by hand for a core joined with a bundle of an earlier release.
+- `bin/bootstrap.js new-core` on a core with no `dns.domain` refuses without `core.ip` (before writing anything);
+  `bin/master.js --bootstrap` refuses, before the ack (token unused, nothing written), a bundle with neither
+  `dns.domain` nor a Raft address unless `override-config.yml` sets `storages.engines.rqlite.joinAddresses` or
+  `storages.engines.rqlite.external: true`. A non-voter with an empty Raft data dir and nothing to join refuses to
+  start and says why; the "rqlited exited before becoming ready" error now points at rqlited's own output and
+  names the join as a likely cause only when the core was joining.
+- **Service URLs of a core without `dns.domain`:** `service.api`, `service.register` and `service.access` are
+  derived path-style from the core's own URL (`<url>/{username}/`, `<url>/reg/`, `<url>/reg/access/`), for a
+  DNSless member and for a single core whose `dnsLess.isActive` is left to its default; a value set under
+  `service:` is kept, and with `serviceInfoUrl` the fetched service information provides them as before. Before,
+  a DNSless member advertised none and `POST /users` answered 500 after creating the account.
+- **Registration placement on a DNSless platform:** for up to 30 s after a core joined, the other cores answered
+  their OWN URL for it: a registration asked for the new core's hosting was "forwarded" to the receiving core and
+  created there for good, and `/reg/cores` pointed at the wrong core. A core URL not yet known is now read from the
+  platform store; still unknown (or this core's own URL), the registration answers **503
+  `cross-core-registration-failed`** and is not created, and `/reg/cores` (by username or email) answers **503
+  `api-unavailable`**: retry. Platforms with `dns.domain` derive `https://<id>.<domain>` and are not affected.
+- In the Docker image, a core whose configuration folder it cannot write (`/app/config`, no `--config`) logs that
+  `setup-code.txt` was not written at info level, not as a warning: the code is in the printed block only.
+
 ### Operator notice: the key root `auth.keyRoot`, apart from the admin key
 
 - New optional secret **`auth.keyRoot`** (platform-wide, the same on every core, YAML only): the root of

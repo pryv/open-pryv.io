@@ -53,6 +53,29 @@
   hooks; with a few hundred accounts left by earlier files, the row-by-row import exceeded the hooks' 60 s timeout
   on a loaded machine. A write failure in a batch applies none of that batch. Test `[PDIM1]`.
 
+### DNSless multi-core join, service URLs and core URL resolution
+
+- `rqliteProcess`: new start mode `join-configured` (`raftStartMode`, option `hasJoinAddresses`): no DNS discovery,
+  an empty data dir and `storages.engines.rqlite.joinAddresses` set give `-join <addresses>` (this core's own
+  address and duplicates left out, `configuredJoinTargets`); the list is validated by `joinAddressesProblem`
+  (exported for a boot check). `start()` reads the key from the configuration when
+  not given (`configuredJoinAddresses`), refuses a non-voter with an empty data dir and nothing to join before
+  spawning rqlited, and its early-exit error names rqlited's own output and the join only for a joining start.
+  `bin/master.js` is unchanged. Tests `[DLJN1]`..`[DLJN5]`.
+- Bootstrap: `resolveContext` sends `core.ip:raftPort` as `rqlite.joinAddresses` when the issuing core has no
+  `dns.domain`; `cliOps.newCore` refuses a DNSless bundle without it; `Bundle` assembles and validates the optional
+  field (1 to 16 `host:port`), still version 6; `applyBundle` writes it for a bundle without a domain and refuses,
+  in `stageBundle` before anything is written or acked, a bundle that leaves the joiner no Raft join path
+  (`raftJoinPathProblem`). Tests `[DLJN6]`..`[DLJN9]`, `[DLJNA]`.
+- `config/plugins/public-url.js`: a core URL without `dns.domain` gives path-style service URLs (operator values and
+  `serviceInfoUrl` win). Test `[DLSU1]`.
+- `Platform.coreIdToUrl` no longer answers this core's URL for another core id (no `dns.domain`): the empty URL, and
+  a background re-read of the core rows. New `Platform.resolveCoreUrl` reads the core-info row on a miss (same URL
+  rules as the cache). The registration forward, the registration redirect and `auth.cores` use it and refuse an
+  unusable URL or this core's own (`usableOtherCoreUrl`). Tests `[DLCU1]`, `[DLRF1]`, `[DLRC1]`.
+- `setupBoot`: a code file the server may not write (EACCES, EPERM, EROFS) is an info line, not a warning. Test
+  `[DLSC1]`.
+
 ### Audit chain: hash chain of the stored audit records (off by default for now)
 
 - New `storages/interfaces/auditStorage/auditChain.ts`, scheme `chain_v1`: each stored audit record of a trail (an

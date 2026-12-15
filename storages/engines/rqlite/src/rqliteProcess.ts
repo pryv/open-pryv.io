@@ -275,7 +275,7 @@ function raftStartMode (opts: { dnsDomain?: string | null; discoveryEnabled?: bo
 
 /**
  * Why `storages.engines.rqlite.joinAddresses` is unusable, or null. Pure;
- * shared by `start()`, the boot config validation and the join bundle checks.
+ * used by `start()` (a malformed list stops it), exported for a boot check.
  * Null, an empty list and a list of `host:port` (IPv6 hosts in brackets) or
  * bare hosts (the Raft port is added) are accepted; a comma-separated string
  * (an environment override) is read as a list.
