@@ -388,6 +388,14 @@ describe('[PCK] the keys a row of a core may hold in this release', function () 
     assert.equal(errs('core.hosting', 'ch-gva'), null);
     assert.notEqual(errs('core.hosting', '-bad'), null);
     assert.notEqual(errs('cluster.apiWorkers', 65), null);
+    // The log levels: a row never hides warnings (`error` stays a file line, refused with its reason).
+    for (const key of ['logs.console.level', 'logs.file.level']) {
+      for (const level of ['warn', 'info', 'debug']) assert.equal(errs(key, level), null, key + ' ' + level);
+      const refused = errs(key, 'error');
+      assert.equal(refused?.[0]?.code, 'VALUE_REFUSED', key);
+      assert.match(refused[0].message, /a row may not hide warnings .*set "error" in the configuration files/);
+      assert.notEqual(errs(key, 'silly'), null, key + ': not a level of the logger');
+    }
   });
 
   it('[PCK9] files report: a per-core key line is movable to a row of this core, removable when equal to the row this core applies, kept when the row is not applied; the mail sender looks at this core\'s row first', () => {
@@ -420,5 +428,21 @@ describe('[PCK] the keys a row of a core may hold in this release', function () 
     assert.match(lines['cluster.previewsWorker'].reason, /core set/);
     assert.equal(lines['http.trustedProxies'].status, 'movable');
     assert.equal(lines['services.email.from.address'].status, 'removable', 'equal to this core\'s row, which wins over the platform row');
+  });
+
+  it('[PCK25] files report: a log level line no row may hold (`error`) stays in the files; `warn` is movable', () => {
+    const { filesReport } = require('business/src/platformConfig/filesReport.ts');
+    const override = { logs: { console: { level: 'error' }, file: { level: 'warn' } } };
+    const scopes = [
+      { name: 'memory', tree: {} },
+      { name: 'override-file', tree: override },
+      { name: 'default-file', tree: { logs: { console: { level: 'info' }, file: { level: 'info' } } } }
+    ];
+    const at = (tree, p) => p.split(':').reduce((n, s) => (n == null ? undefined : n[s]), tree);
+    const config = { get: (p) => at(override, p), getLocal: (p) => at(override, p) };
+    const lines = Object.fromEntries(filesReport({ scopes, rows: new Map(), config, coreRows: new Map(), coreNotApplied: new Map() }).map((l) => [l.key, l]));
+    assert.equal(lines['logs.console.level'].status, 'floor');
+    assert.match(lines['logs.console.level'].reason, /a row of this core may not hold this value: a row may not hide warnings/);
+    assert.equal(lines['logs.file.level'].status, 'movable');
   });
 });

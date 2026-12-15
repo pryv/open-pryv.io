@@ -1506,6 +1506,21 @@ function trustedProxiesProblem (value: unknown): string | null {
   return checkTrustedProxiesConfig(value, 0).problems[0]?.message ?? null;
 }
 
+/**
+ * The log levels of the logger (boiler logging.ts). The schema takes every
+ * level the files take, so that `logLevelFloorProblem` can say why a row
+ * refuses one; the levels a row may hold are `ROW_LOG_LEVELS`.
+ */
+const logLevel = (): Record<string, unknown> => ({ type: 'string', enum: ['error', 'warn', 'info', 'debug'] });
+/** The log levels a row may hold: none that hides warnings. */
+const ROW_LOG_LEVELS: readonly string[] = Object.freeze(['warn', 'info', 'debug']);
+
+/** A row of a log level never hides warnings: `error` stays a line of the configuration files. */
+function logLevelFloorProblem (value: unknown): string | null {
+  if (typeof value === 'string' && ROW_LOG_LEVELS.includes(value)) return null;
+  return `a row may not hide warnings (it holds one of ${ROW_LOG_LEVELS.join(', ')}); set ${JSON.stringify(value)} in the configuration files`;
+}
+
 export const CORE_SCHEMA: SchemaMap = Object.freeze({
   // Placement: which scoped administrator grants cover the core.
   'core.hosting': CORE({ type: 'string', pattern: HOSTING_KEY }, 'live', { stepUp: true, platformScope: true }),
@@ -1576,9 +1591,10 @@ export const CORE_SCHEMA: SchemaMap = Object.freeze({
   'oauth.audienceBoundSessions': CORE({ enum: [true] }, 'live', { stepUp: true, ownerOnly: true }),
   // Read when each process sets up its logger (boiler logging.ts), before any row: through the boot
   // cache, at the next start of the workers (the master's at a restart of the service). A debug level
-  // may log request details: a recent second factor.
-  'logs.console.level': CORE({ enum: ['error', 'warn', 'info', 'debug'] }, 'restart', { stepUp: true, early: true, localCheck: earlyLocalCheck }),
-  'logs.file.level': CORE({ enum: ['error', 'warn', 'info', 'debug'] }, 'restart', { stepUp: true, early: true, localCheck: earlyLocalCheck })
+  // may log request details: a recent second factor. A row never hides warnings (`warn` at least, the
+  // files may still say `error`): `logLevelFloorProblem`, checked at write, at each load and on the boot cache.
+  'logs.console.level': CORE(logLevel(), 'restart', { stepUp: true, early: true, localCheck: earlyLocalCheck, valueCheck: logLevelFloorProblem }),
+  'logs.file.level': CORE(logLevel(), 'restart', { stepUp: true, early: true, localCheck: earlyLocalCheck, valueCheck: logLevelFloorProblem })
 });
 
 /**

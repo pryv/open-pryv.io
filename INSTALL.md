@@ -517,7 +517,8 @@ node bin/platform-config.js seed
   parent folder of `storages.engines.sqlite.path`; `platform.configStore.cacheFile` sets another absolute path, a
   relative one stops the boot, `false` turns it off). Every process of the core reads it when it starts, before the
   store answers: the keys read that early follow their row (`integrity.isActive.*` from the platform store, the
-  per-core `logs.console.level` / `logs.file.level`), and a core restarted while the store does not answer runs on
+  per-core `logs.console.level` / `logs.file.level`, which a row holds at `warn`, `info` or `debug` only: a level
+  that hides warnings, `error`, stays a line of the files), and a core restarted while the store does not answer runs on
   the configuration it last applied (one warning) instead of its files alone, however old the file is (there is no
   maximum age). A core without a cache (`cacheFile: false`) does not apply the rows of the keys read that early
   (listed as not applied there). Each value is checked again against the core's files at each start (a file line
@@ -546,7 +547,9 @@ node bin/platform-config.js seed
   earlier release reads neither the cache nor the store at that point. Removing the row of one of these keys is
   refused (409 `core-config-boot-required`; `bin/platform-config.js unset` exits 1) unless forced (`?force=true`,
   `--force`): the cores whose files lack the line lose the value at once, and their sign-ins or password resets
-  may break.
+  may break (a core's own row: only when no platform row would give that core a value). A forced removal says
+  `force: true` in its audit record (from the shell: in the platform-trail record of `core unset`, and in the
+  tool's log line of `unset` and `revert`).
 - Observability settings (enabled, endpoint, reporting interval, application name, log level) can also be changed
   from the administration portal (platform scope, recent second factor); the OTLP headers only from
   `bin/observability.js set-header`. A new endpoint is used by every core at its next restart with the headers that

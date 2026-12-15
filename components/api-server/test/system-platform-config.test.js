@@ -597,6 +597,35 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     assert.equal((await coreRequest.delete(BASE + '/auth.passwordComplexityMinLength').set('authorization', adminKey)).status, 200);
   });
 
+  it('[SYPC31] the audit record of a forced removal says `force: true`; a removal not forced has no such field', async function () {
+    const storage = require('storages').auditStorage;
+    if (config.get('audit:active') !== true || storage?.acceptsPlatformTrail?.() !== true) return this.skip();
+    const since = Date.now() / 1000 - 1;
+    assert.equal((await put('service.name', { value: 'Forced away' })).status, 200);
+    assert.equal((await coreRequest.delete(BASE + '/service.name?force=true').set('authorization', adminKey)).status, 200);
+    assert.equal((await put('test-only.dnsLabel', { value: 'plain' })).status, 200);
+    assert.equal((await coreRequest.delete(BASE + '/test-only.dnsLabel').set('authorization', adminKey)).status, 200);
+    const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+    // The record of a call is written after its response: wait for both.
+    const deadline = Date.now() + 10000;
+    let records = [];
+    const forcedOf = () => records.find((r) => r.key === 'service.name' && r.before === 'Forced away');
+    const plainOf = () => records.find((r) => r.key === 'test-only.dnsLabel' && r.before === 'plain');
+    while ((forcedOf() == null || plainOf() == null) && Date.now() < deadline) {
+      if (records.length > 0) await new Promise((resolve) => setTimeout(resolve, 50));
+      const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+      records = (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-system.platformConfig.delete'] }]] }] }))
+        .filter((e) => e.time >= since).map((e) => e.content.record);
+    }
+    const forced = forcedOf();
+    const plain = plainOf();
+    assert.ok(forced != null && plain != null, JSON.stringify(records));
+    assert.deepEqual({ before: forced.before, after: forced.after, changed: forced.changed, force: forced.force },
+      { before: 'Forced away', after: null, changed: true, force: true });
+    assert.deepEqual({ before: plain.before, after: plain.after, changed: plain.changed }, { before: 'plain', after: null, changed: true });
+    assert.equal('force' in plain, false, JSON.stringify(plain));
+  });
+
   it('[SYPC22] history: the changes newest first, each revertible while its row is unchanged; a revert is the value written back', async () => {
     const start = (await coreRequest.get(BASE).set('authorization', adminKey)).body.rev;
     assert.equal((await put('service.name', { value: 'H1' })).status, 200);
