@@ -53,6 +53,8 @@ type EventQueries = {
   create: SqliteStmt,
   /** Prepared on first use (imports only). */
   createIfAbsent?: SqliteStmt,
+  /** Prepared on first use (removals only, see `termHeld`). */
+  termProbe?: SqliteStmt,
   deleteByHeadId: SqliteStmt,
   deleteById: SqliteStmt
 };
@@ -1107,11 +1109,46 @@ AuditUserDatabase.prototype.pruneRange = async function (this: UserDatabaseInsta
 };
 
 /**
+ * Rows read at most, per term, when looking for a row that still holds it
+ * after a removal (`termHeld`): past it the term stays listed.
+ */
+const TERM_PROBE_MAX_ROWS = 1000;
+
+/**
+ * Rows removed by one `pruneThrough` at most, whatever its `limit` (a caller
+ * that asks for more calls again): one call is one synchronous block of the
+ * event loop, which grows with the batch (the terms of the rows removed).
+ * Measured on a trail of 1.74 M records, 965 000 of them left after a
+ * removal of 775 000: 500 rows block at most 41 ms, 1000 rows up to 63 ms.
+ */
+const PRUNE_STATEMENT_MAX_ROWS = 500;
+
+/**
+ * Whether a row of the trail still holds the access / action id `term`, in
+ * its stored case: the rows holding its lower-cased token are read through
+ * the full-text index, newest first (a removal takes the oldest), until one
+ * holds the id. Reaching TERM_PROBE_MAX_ROWS without an answer reads as held:
+ * a listed id with no row is harmless, a missing one is not.
+ */
+function termHeld (udb: UserDatabaseInstance, term: string): boolean {
+  const probe = udb.eventQueries.termProbe ??= udb.db.prepare('SELECT streamIds FROM events_fts WHERE streamIds MATCH ? ORDER BY rowid DESC LIMIT ?');
+  let read = 0;
+  for (const row of probe.iterate('"' + term.toLowerCase().replace(/"/g, '""') + '"', TERM_PROBE_MAX_ROWS) as Iterable<{ streamIds: string | null }>) {
+    if (termsOf(row.streamIds).includes(term)) return true;
+    read++;
+  }
+  return read >= TERM_PROBE_MAX_ROWS;
+}
+
+/**
  * Removes the oldest rows through `boundary` (order `time, eventid`), at most
- * `limit`, and their audit chain rows, in one write transaction (safe against
- * the other processes writing this file). The full-text index follows by its trigger; the access / action
- * terms table is refilled when rows went (about one row read per distinct
- * term, see `fillTerms`).
+ * `limit` (and at most PRUNE_STATEMENT_MAX_ROWS), and their audit chain rows,
+ * in one write transaction (safe against the other processes writing this
+ * file). The full-text index follows by its trigger. The access / action terms table follows in the same transaction,
+ * for the ids of the removed rows only: an id no row holds any more is
+ * dropped (`termHeld`). The work is bounded by the batch, not by the trail
+ * (a refill of the whole table, `rebuildTerms`, blocked for 0.1 s and more
+ * per statement on a large trail).
  */
 AuditUserDatabase.prototype.pruneThrough = async function (this: UserDatabaseInstance, boundary: { time: number, id: string }, limit: number, ceiling: number | null = null): Promise<{ removed: number }> {
   let removed = 0;
@@ -1120,13 +1157,21 @@ AuditUserDatabase.prototype.pruneThrough = async function (this: UserDatabaseIns
   // record chained above it stays.
   const prefix = 'SELECT rowid FROM events WHERE time <= @time AND (time < @time OR eventid <= @id)' + (ceiling == null ? '' : ABOVE_CEILING_KEPT) +
     ' ORDER BY time ASC, eventid ASC LIMIT @limit';
-  const binds = { time: boundary.time, id: boundary.id, limit, ...(ceiling == null ? {} : { ceiling }) };
+  const binds = { time: boundary.time, id: boundary.id, limit: Math.min(limit, PRUNE_STATEMENT_MAX_ROWS), ...(ceiling == null ? {} : { ceiling }) };
   const run = this.db.transaction(() => {
+    const candidates = new Set<string>();
+    for (const row of this.db.prepare(`SELECT streamIds FROM events WHERE rowid IN (${prefix})`).iterate(binds) as Iterable<{ streamIds: string | null }>) {
+      for (const term of termsOf(row.streamIds)) candidates.add(term);
+    }
     this.db.prepare(`DELETE FROM audit_chain WHERE eventid IN (SELECT eventid FROM events WHERE rowid IN (${prefix}))`).run(binds);
-    return this.db.prepare(`DELETE FROM events WHERE rowid IN (${prefix})`).run(binds).changes;
+    const changes = this.db.prepare(`DELETE FROM events WHERE rowid IN (${prefix})`).run(binds).changes;
+    if (changes > 0) {
+      const drop = this.db.prepare(`DELETE FROM ${TERMS_TABLE} WHERE term = ?`);
+      for (const term of candidates) if (!termHeld(this, term)) drop.run(term);
+    }
+    return changes;
   });
   await concurrentSafeWrite.execute(() => { removed = run.immediate(); });
-  if (removed > 0) await rebuildTerms(this);
   return { removed };
 };
 

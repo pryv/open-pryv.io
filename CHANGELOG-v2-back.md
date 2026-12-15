@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### SQLite: an audit removal updates the access / action terms of the rows it removed only
+
+- `pruneThrough` (SQLite audit engine) no longer refills the whole access / action terms table after each statement
+  that removed a row (`rebuildTerms`): in its delete transaction it reads the in-range ids of the rows it is about to
+  remove, removes them, then drops each such id that no remaining row holds (`termHeld`: the full-text index read
+  newest first, the id lower-cased, rows read until one holds it in its stored case, at most 1000 rows; past that the
+  term stays). The work is bounded by the batch, not by the trail. `deleteEvents` still refills the table.
+- One `pruneThrough` call removes at most 500 records whatever its `limit` (`PRUNE_STATEMENT_MAX_ROWS`; the callers
+  already call again until the prefix is removed): the interface now says an engine may remove fewer per call.
+- Measured on a laptop, 60 statements per case: on a trail of 1.74 M records and 308 ids, the old refill cost 48 to
+  58 ms of every statement (the full-text vocabulary read 40 to 45 ms), whatever the batch; the delete itself 6 ms at
+  p50 for 1000 records. After the change, one statement blocks at most 21 ms (500 records) on that trail, 27 ms on a
+  trail of 5 000 access ids, 41 ms on a trail just after a removal of 775 000 records, 24 ms with 400 to 600 ids per
+  batch; at 1000 records the trail after the mass removal reached 63 ms, hence the bound of 500. The platform trail's
+  retention on SQLite removes the same records and lists the same terms (`[ACH31]`, `[SQPS1]`).
+
 ### Audit chain: on by default; restore ranges, anchors read as a stream, refused prunes counted
 
 - `audit.chain.active` defaults to `true` (`config/default-config.yml`, the `bin/init.js` appendix and the tests

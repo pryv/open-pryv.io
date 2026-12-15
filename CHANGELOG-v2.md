@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### SQLite audit: the platform trail's retention no longer stalls the server
+
+- With the SQLite audit engine, each statement of a removal by the platform trail's retention (the daily pass of
+  `audit.platformTrail.retentionDays`, `bin/admin.js audit prune`) held the server for 0.1 to 0.4 s on a large trail,
+  whatever its size, rebuilding a listing of every access and action of the trail. It now updates that listing for
+  the records it removes only, in statements of at most 500 records: at most about 40 ms each, measured on a laptop
+  on a trail of 1.7 M records. The same records are removed; nothing to configure.
+
 ### Operator notice: the audit chain is on by default
 
 - **`audit.chain.active` now defaults to `true`**: every stored audit record (the accounts' trails and the
