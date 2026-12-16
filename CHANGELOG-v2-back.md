@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### PostgreSQL audit: a page of the chain looks its records up by key on a core with many small accounts
+
+- Cause: `auditChainRows` and `auditChainRowsOf` (`CHAIN_ROWS_SELECT`) joined each chain row to its record with a
+  plain `LEFT JOIN audit_events`. The account id being `ACCOUNT_ID` (a value unknown at plan time), the planner
+  counts an average account: on a core with many small accounts, a few rows. It then joined a page of 50 by reading
+  all of the account's records through any index starting with `user_id` (`idx_audit_created_by`), by a hash join
+  or a join filter, stale statistics or not. Measured on a 20 000-record trail beside 2000 accounts of 2 records:
+  20 000 records and 19 900 chain rows read for one page; a verification (`bin/audit-chain.js verify`) or the
+  platform trail's retention reads the chain page by page, so its reads grew with the square of the trail.
+- The record is now a lateral lookup by its key (`LEFT JOIN LATERAL (... LIMIT 1) a ON true`): one probe of
+  `audit_events_pkey` per chain row read, in every state measured (3 large accounts only; 200 accounts of 5 records;
+  2000 of 2; each stale and after `ANALYZE`). Same results.
+- `auditUnchainedRows` measured in the same states, not changed: a merge anti-join of `audit_events_pkey` and
+  `audit_chain_user_id_eventid_key`, both read in key order and stopped at the limit, in every one of them.
+- `[PGAK1]` now seeds 2000 small accounts before its first `ANALYZE`: without the change it failed on every run
+  (the records of a page read through `idx_audit_created_by`). Before, it failed now and then in a full
+  `storages:postgresql` run, depending on how many accounts the earlier test files left in the shared tables.
+
 ### `just clean-test-data`: the PostgreSQL drop is retried
 
 - Right after a large load, `dropdb --force` of the test database can be refused while autovacuum works on it (the
@@ -19,7 +37,8 @@
   an average account and the two-column index wins in every state. Same results.
 - The statements changed: the import batch's duplicate check and its read of the head and the highest seq
   (`max(seq)`, also read before every chained write: `CHAIN_STATE_OF_TRAIL`), `auditChainRows`, `auditChainRowsOf`
-  and `auditUnchainedRows` (what `bin/audit-chain.js verify`, the platform trail's retention and a restore read).
+  and `auditUnchainedRows` (what `bin/audit-chain.js verify` and the platform trail's retention read; a restore reads
+  the first two).
 - The import: the duplicate check runs inside the batch's `auditChainImport.maxMs` (250 ms). In those states it grew
   with the account (0.25 ms per 1000 chained records): past about 400 000 records a batch stopped before its 500
   rows, and from about 720 000 to 820 000 records each batch imported ONE record. It is now `unnest($2)` with one
