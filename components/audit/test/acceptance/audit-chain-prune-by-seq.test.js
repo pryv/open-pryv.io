@@ -233,6 +233,9 @@ describe('[APSQ] audit chain: the cut of a removal is chosen by seq order', func
         const left = await idsLeft(t);
         assert.ok([...own, ...old].every((id) => !left.has(id)), 'every record due went');
         assert.strictEqual(left.size, 2, 'the records of the two cuts are left');
+        // The first visit took seq 1 to 3 (outside the window by time) and seq 4 (inside it): its record spans the four.
+        const firstVisit = (await recordsOf(t)).at(-1).content.record.result;
+        assert.deepStrictEqual([firstVisit.first, firstVisit.last], [{ time: T0 - 100 * DAY, id: old[0] }, { time: T0 + 2, id: own[2] }]);
       });
 
       for (const order of ['reverse', 'time']) {
@@ -384,10 +387,25 @@ describe('[APSQ] audit chain: the cut of a removal is chosen by seq order', func
     let out = await visit(t, 10 * DAY, 80 * DAY);
     let result = (await recordsOf(t))[0].content.record.result;
     assert.deepStrictEqual([out.status, out.removed, result.anchor.seq, result.anchor.from], ['pruned', 4, 4, 'prune-anchor'], 'the three left below the anchor and seq 4');
+    assert.deepStrictEqual([result.first, result.last], [{ time: T0, id: ids[0] }, { time: T0 + 3, id: ids[3] }], 'the span includes the records left below the anchor');
     const left = await idsLeft(t);
     assert.ok(ids.slice(0, 4).every((id) => !left.has(id)) && ids.slice(4).every((id) => left.has(id)));
     out = await visit(t, 10 * DAY, 80 * DAY + 1);
     result = (await recordsOf(t))[0].content.record.result;
     assert.deepStrictEqual([out.status, out.removed, result.anchor.seq], ['pruned', 4, 8]);
+
+    // The records left below the anchor outside the window by time (a restore of older records fills it): the
+    // record's span is theirs.
+    const u = await newTrail('account');
+    const own = await write(u.trail, [0, 1, 2]); // seq 1 to 3
+    const top = (await u.trail.auditChainRows(2, 1))[0];
+    const cpu = { seq: 3, rowHash: top.rowHash, timeMs: Date.now(), reason: 'prune', keyId: null, signature: null };
+    await u.trail.writeCheckpoint(cpu);
+    await u.trail.createEvent(row(T0 + 50 * DAY, ACCOUNT_PRUNED_METHOD_ID, { result: { anchor: { ...cpu, from: 'genesis' } } })); // seq 4
+    await addOld(u, [-100 * DAY, -99 * DAY, -98 * DAY, -97 * DAY]); // seq 5 to 8: the window
+    out = await visit(u, 10 * DAY, 80 * DAY);
+    result = (await recordsOf(u))[0].content.record.result;
+    assert.deepStrictEqual([out.status, out.removed, out.waiting], ['pruned', 3, { count: 4, stopSeq: 4, gone: false }]);
+    assert.deepStrictEqual([result.first, result.last], [{ time: T0, id: own[0] }, { time: T0 + 2, id: own[2] }]);
   });
 });

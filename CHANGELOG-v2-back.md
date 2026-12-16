@@ -6,7 +6,10 @@
 
 - `pruneChainedThrough(seq, beforeTime, limit)`: an optional audit storage method (both engines) removing the chained
   records whose chain row is at most `seq` AND whose time is under `beforeTime`, lowest seq first, at most `limit`
-  (SQLite: at most 500 a statement, as `pruneThrough`), with their chain rows, in one statement or transaction; the
+  (SQLite: at most 100 a statement, `PRUNE_CHAINED_STATEMENT_MAX_ROWS`, for every trail: removed by seq, the records of
+  a restore chained in a scattered time order lie apart in the indexes and one statement dirties about ten pages per
+  record, 65 to 177 ms for 500 rows and 21 to 31 ms for 100 on such a trail of 1 M records; `pruneThrough` keeps its
+  500, `[SQPS4]`), with their chain rows, in one statement or transaction; the
   access / action terms follow on SQLite as in `pruneThrough`. A record not older than `beforeTime`, a chain row
   whose record is gone, a record outside the chain, the head and the checkpoints are never touched. PostgreSQL reads
   each record's time by a scalar lookup on the unique key `(user_id, eventid)` and removes the records by that key
@@ -35,7 +38,8 @@
   included), then the records of the window outside the chain by time (`pruneThrough` with the ceiling 0). On a trail
   whose records were chained in the order of their times the visits are the ones the choice by time made. A kind that
   refuses gaps checks the bottom of the range at every visit, and the walk refuses a hole it meets inside the range
-  (`[APSQ1]` to `[APSQ9]`, both kinds and both engines; the platform trail's tests unchanged).
+  (`[APSQ1]` to `[APSQ10]`, both kinds and both engines; the platform trail's tests unchanged). The record's `first` /
+  `last` span everything the removal states, the records left at or below the previous anchor included.
 - An account trail's visit is at most 5 000 records (`PRUNE_ACCOUNT_MAX_BATCHES = 5`, was 20 000: every read of a
   visit costs about its cap); `PRUNE_ACCOUNT_VISITS = 4` visits per trail and per pass for the pass to come. The
   record's `unchained` is the count of the window's records outside the chain (read with the ceiling 0), no longer an
@@ -67,6 +71,11 @@
   a trail of 1.74 M records with 775 000 due: 417 to 1 847 ms per capped visit, on the event loop). Records beyond the
   window (outside the chain, or left at or below the previous anchor) no longer fill a held-back visit up to its cap:
   they go at a later one. Nothing chained above the ceiling ever goes (`[ACH33]`, both engines).
+- SQLite: with `through` the cutoff is written as a filter (`+time < @before`), so the `time` index is ranged on the
+  window's bound only. With both upper bounds usable SQLite ranged it on the cutoff and filtered the window: a read
+  that the ceiling kept under its limit walked every index entry older than the cutoff (about 22 ms per million due
+  records and per statement, whatever the window; on a restored trail of 1 M records the read with the ceiling 0
+  went from 29 to 5.4 ms, the read of what goes from 64 to 13.4 ms). Same rows (`[SQPS3]`).
 - `pruneTrail` awaits a turn of the event loop after each page of chain rows it reads (the range check, the rows
   left at or below the previous anchor, the read-back of its record) and between its steps (after the plan, the
   anchor, the read of what goes, the record): on SQLite the reads before the first removal ran as one block (665 to
@@ -74,7 +83,7 @@
 - `[AAPR8]`, `[AAPR9]` take the newest imported record by its time, not the last of an export (whose order is not
   guaranteed: the PostgreSQL scan order made them fail now and then).
 
-### PostgreSQL audit: the ceiling of a prune no longer depends on the table's statistics
+### PostgreSQL audit: the ceiling of a prune is a lookup by the unique key
 
 - `pruneRange` / `pruneThrough` with a seq ceiling (the retention of the platform trail, and of the accounts' trails)
   kept a record chained above the ceiling with `NOT EXISTS (... c.seq > ceiling)`, which PostgreSQL could plan as an
@@ -83,7 +92,8 @@
   `pruneRange(cutoff, 20000, ceiling)` 2.4 to 2.8 s in both states. Now a scalar lookup of the record's chain row by
   the unique key `(user_id, eventid)` (`COALESCE(seq, 0) <= ceiling`: same records selected): 21 to 26 ms and 196 to
   212 ms, the same with and without statistics, the plan an index probe per candidate in both. SQLite unchanged (its
-  lookup already goes by the unique `eventid`).
+  lookup already goes by the unique `eventid`). With statistics that do not know the account yet (stale), the
+  lookup alone is not enough: see the account id's binding under "the cut is chosen by seq order".
 
 ### Retention of the accounts' audit trails, groundwork: one removal code, the verifier on any trail
 

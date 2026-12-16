@@ -125,6 +125,10 @@ export type PruneFacts = {
   removed: number;
   /** How many of the removed records are outside the audit chain (kinds that count them; null otherwise). */
   unchained: number | null;
+  /**
+   * The oldest and the newest (`time, id`) of everything the removal states: the records of the window, the chained
+   * records taken by seq and the records left at or below the previous anchor (leftovers) included.
+   */
   first: TrailBoundary | null;
   last: TrailBoundary | null;
   capped: boolean;
@@ -488,9 +492,9 @@ type CutPlan = {
 };
 
 /**
- * The cut of a visit and its anchor (R3 of the retention's design, one code
- * for every kind), given the window by time `range` (the oldest `cap` records
- * older than `cutoffTime`): the records left at or below the previous anchor
+ * The cut of a visit and its anchor (one code for every kind), given the
+ * window by time `range` (the oldest `cap` records older than
+ * `cutoffTime`): the records left at or below the previous anchor
  * have their own hash checked and the old ones counted
  * (`checkRowsAtOrBelow`); a kind that refuses gaps checks that the chain
  * resumes right above the previous anchor; the records of the window outside
