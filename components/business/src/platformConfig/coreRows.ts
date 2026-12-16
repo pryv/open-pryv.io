@@ -7,10 +7,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import { getLogger } from '@pryv/boiler';
 import {
-  CORE_RESTART_REV_PREFIX, CORE_HISTORY_PREFIX, CORE_ROW_PREFIX, HISTORY_MAX, UnknownKeyError, InvalidValueError,
-  coreKeyDef, coreRowKeys, coreRowPrefix, isValidCoreId, isValidKeyName, valueErrors, parseRow, serialize, updateRow, casUpdate,
+  CORE_RESTART_REV_PREFIX, CORE_HISTORY_PREFIX, CORE_ROW_PREFIX, HISTORY_MAX, UnknownKeyError,
+  coreKeyDef, coreRowKeys, coreRowPrefix, isValidCoreId, isValidKeyName, parseRow, serialize, updateRow, casUpdate,
   bumpRevAfterWrite, checkUpdatedBy, historyValue, restartKind, parseRestartRevs, parseHistoryRow, currentRev, listCoreEntries,
-  listExactPrefix, seedCandidate
+  listExactPrefix, seedCandidate, storedValue, sameStored, secretOf, SECRET_SEED_SKIP, prepareWrite
 } from './index.ts';
 import type { KvStore, Entry, UpdatedBy, WriteOptions, HistoryEntry, HistoryChange, HistoryValue, ScopedConfig } from './index.ts';
 
@@ -107,13 +107,13 @@ async function afterCoreChange (db: KvStore, coreId: string, bumped: { rev: numb
  */
 export async function setCoreEntry (db: KvStore, coreId: string, key: string, value: unknown, by: UpdatedBy, opts: WriteOptions = {}): Promise<{ before: Entry | null; after: Entry; rev: number; revBumped: boolean }> {
   checkKey(key);
-  const errors = valueErrors(key, value, 'core');
-  if (errors != null) throw new InvalidValueError(key, errors);
-  const after: Entry = { key, value, updatedAt: Date.now(), updatedBy: checkUpdatedBy(by) };
+  // A secret key: sealed under this core's key (`opts.seal`, see index.ts `writeSealer`).
+  const { stored, updatedAt } = prepareWrite('core', key, value, opts);
+  const after: Entry = { key, value: stored, updatedAt, updatedBy: checkUpdatedBy(by) };
   const raw = serialize(after);
   const done = await updateRow(db, rowKey(coreId, key), (current) => {
     const row = parseRow(key, current);
-    return row != null && isDeepStrictEqual(row.value, value) ? current : raw;
+    return row != null && sameStored(row.value, stored) ? current : raw;
   }, opts.ifRev);
   const before = parseRow(key, done.before);
   if (done.after === done.before && before != null) return { before, after: before, rev: await currentRev(db), revBumped: false };
@@ -159,7 +159,9 @@ export async function seedCore (config: Pick<ScopedConfig, 'getLocal' | 'getScop
     if (failure != null) { skipped.push({ key, reason: failure }); continue; }
     const candidate = seedCandidate(config, key, 'core');
     if ('skip' in candidate) { skipped.push({ key, reason: candidate.skip }); continue; }
-    const entry: Entry = { key, value: candidate.value, updatedAt: Date.now(), updatedBy: checkedBy };
+    if (secretOf(coreKeyDef(key)) != null && opts.seal == null) { skipped.push({ key, reason: SECRET_SEED_SKIP }); continue; }
+    const updatedAt = Date.now();
+    const entry: Entry = { key, value: storedValue('core', key, candidate.value, updatedAt, opts), updatedAt, updatedBy: checkedBy };
     try {
       if (await db.setPlatformKvIfAbsent(rowKey(coreId, key), serialize(entry))) {
         written.push(key);

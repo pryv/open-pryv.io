@@ -929,6 +929,10 @@ function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite'
 #     from:
 #       name: 'My Pryv'
 #       address: 'no-reply@example.com'
+#     # The SMTP host, port, TLS and credential (or url and key of a mail
+#     # service) can also be rows of this core in the platform store (the
+#     # portal's mail delivery section): the credential sealed under
+#     # core.secretsKey and bound to the host, port and TLS; owner only.
 #     smtp:
 #       host: smtp.example.com
 #       port: 587
@@ -944,7 +948,10 @@ function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite'
 # # methods.totp.secretsKey is a base64 32-byte at-rest key for TOTP secrets;
 # # leave empty to derive it from auth.keyRoot (else auth.adminAccessKey:
 # # rotating that key then invalidates enrolments). Legacy single-valued mode
-# # is still honoured.
+# # is still honoured. The SMS method's settings, limits and endpoints can be
+# # set for every core in the platform store (owner, second factor); the
+# # endpoints, which carry the provider's credentials, sealed under auth.keyRoot,
+# # with a row of one core for a region with its own provider.
 # # services:
 # #   mfa:
 # #     active: true
@@ -1218,6 +1225,11 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #     ignore: false         # true: load no value from the platform store (escape hatch, one warning at boot)
 # #     localOnly: []         # keys, or key prefixes such as oauth.clientRegistration, always taken from this core's files
 # #     cacheFile: /app/data/platform-config-cache.json   # the boot cache, an absolute path (default: beside the user data root; false: none)
+# #     secrets: true         # false: no secret row of the platform store applied, written through or cached on this core
+# # core.secretsKey (written above, generated): seals this core's own secrets in
+# # the platform store (its SMTP credential, a region's SMS provider); only this
+# # core holds it. Back it up with this file; without it those secrets are set
+# # again. A secret of the whole platform is sealed under auth.keyRoot.
 
 # # eventFiles: previews (the size of an attached file is bounded by
 # # uploads.maxSizeMb).
@@ -2829,6 +2841,11 @@ async function main () {
   // and a later rotation of that key would leave the ledger rows unmatched.
   // A core that joins later receives it in its bootstrap bundle (v5).
   config.accountErasure = { ledger: { hmacKey: genSecret(32) } };
+  // This core's own key for its secrets in the platform store (SMTP
+  // credentials, a region's SMS provider): generated whatever the secrets
+  // answer, never shared (a core that joins later generates its own). Back
+  // it up with this file: without it those secrets are set again.
+  config.core = { ...(config.core || {}), secretsKey: genSecret(48) };
 
   if (tlsStrategy === 'letsEncrypt') {
     // master.js's selfSignedPlaceholder + ACME orchestrator both need
@@ -2932,6 +2949,13 @@ async function main () {
         `core.id ${SUBDOMAIN_CORE_ID}: this core is https://${SUBDOMAIN_CORE_ID}.<domain>, the host the A record names.`,
         'Never change it on a running platform: accounts are mapped to their core by this id.'],
       { dns: config.dns, dnsLess: config.dnsLess, core: config.core });
+  }
+  if (dnsLess) {
+    // (With a domain, core.secretsKey is in the core block above.)
+    yamlBody += section(yaml, 'This core\'s secrets key',
+      ['core.secretsKey seals this core\'s own secrets in the platform store (its SMTP credential, a',
+        'region\'s SMS provider); no other core holds it. Back it up with this file.'],
+      { core: config.core });
   }
 
   const httpDoc = ['Workers bind on `port`.',
@@ -3329,6 +3353,7 @@ async function main () {
   if (rqlitePassword != null) generated.push(['storages.engines.rqlite.auth.password', rqlitePassword]);
   generated.push(['cluster.peerKey', clusterPeerKey]);
   generated.push(['accountErasure.ledger.hmacKey', config.accountErasure.ledger.hmacKey]);
+  generated.push(['core.secretsKey', config.core.secretsKey]);
   const fullyInteractive = !OPTS.dryRun && !OPTS.nonInteractive && OPTS.configFrom == null && OPTS.profile == null &&
     process.stdout.isTTY === true && process.stdin.isTTY === true;
   if (!fullyInteractive) {

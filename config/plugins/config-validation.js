@@ -216,6 +216,11 @@ function checkKeyRoot (config, problems) {
   for (const message of describeKeyRoot(config, { production: process.env.NODE_ENV === 'production' }).problems) {
     problems.push({ message, path: ['auth', 'keyRoot'], payload: { path: 'auth:keyRoot' } });
   }
+  // `core.secretsKey`, the key of this core's own secrets in the platform store: when set, a real secret.
+  const { describeCoreSecretsKey } = require('../../components/business/src/platformConfig/secrets.ts');
+  for (const message of describeCoreSecretsKey(config, { production: process.env.NODE_ENV === 'production' }).problems) {
+    problems.push({ message, path: ['core', 'secretsKey'], payload: { path: 'core:secretsKey' } });
+  }
 }
 
 // `auth.trustedApps` gates the browser login and password-reset flows. Absent,

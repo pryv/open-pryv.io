@@ -22,6 +22,9 @@
       "isActive": true,
       "publicUrl": "https://pryv.example.com"
     },
+    "core": {
+      "secretsKey": "<secret>"
+    },
     "http": {
       "ip": "0.0.0.0",
       "port": 443,

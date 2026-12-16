@@ -362,8 +362,8 @@ Before you start: every core runs a release with `auth.keyRoot`. On a multi-core
    - The snapshot line `auth.adminAccessKey.fingerprint` differs between cores during the rollout: expected.
 3. Update whatever holds the admin key (operator scripts, monitoring, break-glass notes). Bundles issued from now on
    carry the new admin key and the key root.
-4. Nothing else: no `bin/access-tokens.js rekey`, no TOTP enrolment lost, no ledger key to set first. The `key-root`
-   setup check is now `ok`.
+4. Nothing else: no `bin/access-tokens.js rekey`, no TOTP enrolment lost, no ledger key to set first, and each core's
+   boot cache (`platform-config-cache.json`) stays valid. The `key-root` setup check is now `ok`.
 
 To undo the rotation, put the former value back in `auth.adminAccessKey`: the key root never moved. To go back to a
 release without `auth.keyRoot`, put that former value back in `auth.adminAccessKey` first; that release ignores

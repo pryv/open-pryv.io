@@ -152,7 +152,8 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['services.mfa.methods.totp.secretsKey', S, p],
   ['services.mfa.methods.sms.active', P, p],
   ['services.mfa.methods.sms.mode', P, p],
-  ['services.mfa.methods.sms.endpoints', O, c],
+  // A platform row (sealed), which a core may override with a row of its own.
+  ['services.mfa.methods.sms.endpoints', O, p],
   ['services.mfa.methods.sms.contentKeys', P, p],
   ['services.mfa.methods.sms.codeLength', P, p],
   ['services.mfa.methods.sms.codeTtlSeconds', P, p],
@@ -217,6 +218,8 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['integrity.algorithm', P, p],
   ['accessTracking.**', P, p],
   ['core.**', P, c],
+  // Seals the secrets of this core in the platform store (never shown).
+  ['core.secretsKey', S, c],
   ['dns.domain', P, p],
   ['dns.**', P, c],
   ['dns.staticEntries.**', P, p],
@@ -268,6 +271,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['platform.configStore.ignore', P, c],
   ['platform.configStore.localOnly', P, c],
   ['platform.configStore.cacheFile', P, c],
+  ['platform.configStore.secrets', P, c],
 
   ['letsEncrypt.enabled', P, p],
   ['letsEncrypt.email', P, p],
@@ -443,7 +447,9 @@ const NAME_EXCEPTION_TABLE: string[] = [
   'webhooks.allowedPrivateHosts',
   'cmc.allowedPrivateHosts',
   'hostedSites.*.headers.**',
-  'service.**'
+  'service.**',
+  // A switch (true / false) of this core: whether it takes the secrets of the platform store.
+  'platform.configStore.secrets'
 ];
 export const NAME_EXCEPTIONS: readonly string[][] = NAME_EXCEPTION_TABLE.map((s) => s.split('.'));
 

@@ -41,6 +41,9 @@ function otherValue (key, def, current) {
     return value === current ? value - 1 : value;
   }
   if (key === 'http.trustedProxies') return ['loopback', '10.9.0.0/16'];
+  // The mail transport's destinations (its credentials are secrets: [PSRW]).
+  if (key === 'services.email.smtp.host') return 'smtp-pck3.example.com';
+  if (key === 'services.email.url') return 'https://mail-pck3.example.com/sendmail/';
   return null;
 }
 
@@ -94,7 +97,8 @@ describe('[PCK] the per-core keys through the API', function () {
   const del = (key, auth = adminKey) => coreRequest.delete(base() + '/' + key).set('authorization', auth);
 
   it('[PCK3] every key read at use: its row is what this core reads at once, over the files; its removal gives the files back', async () => {
-    const live = Object.entries(pc.CORE_SCHEMA).filter(([key, def]) => def.appliesAt === 'live' && key !== 'core.hosting');
+    // (A secret needs the keys that seal it: [PSRW].)
+    const live = Object.entries(pc.CORE_SCHEMA).filter(([key, def]) => def.appliesAt === 'live' && key !== 'core.hosting' && def.secret == null);
     assert.ok(live.length >= 20);
     for (const [key, def] of live) {
       const path = pc.configPath(key);
@@ -465,8 +469,8 @@ describe('[PCK] the per-core keys through the API', function () {
         get: (k) => k === 'platform:configStore:cacheFile' ? file : config.get(k),
         getLocal: (k) => k === 'platform:configStore:cacheFile' ? file : config.getLocal(k)
       };
-      const write = (content, adminKey = config.get('auth:adminAccessKey')) => {
-        const key = Buffer.from(crypto.hkdfSync('sha256', adminKey, Buffer.alloc(0), 'pryv-platform-config-cache:' + coreId, 32));
+      const write = (content, root = config.get('auth:keyRoot') || config.get('auth:adminAccessKey')) => {
+        const key = Buffer.from(crypto.hkdfSync('sha256', root, Buffer.alloc(0), 'platform-config-cache-v1:' + coreId, 32));
         const mac = crypto.createHmac('sha256', key).update(bootCache.canonical(content)).digest('hex');
         fs.writeFileSync(file, JSON.stringify({ ...content, mac }), { mode: 0o600 });
       };

@@ -15,6 +15,8 @@
 //   node bin/platform-config.js list
 //   node bin/platform-config.js get <key>
 //   node bin/platform-config.js set <key> <value>     # JSON, or a plain string
+//   node bin/platform-config.js set --secret <key>    # a secret: the value from stdin or --value-file, sealed
+//   node bin/platform-config.js secrets status        # every secret row: set, opens here, applied or why not
 //   node bin/platform-config.js unset <key>           # the key reads the files again
 //   node bin/platform-config.js seed [--keys a,b]     # copy this core's values where no row exists
 //   node bin/platform-config.js export                # JSON of the rows
@@ -136,10 +138,15 @@ require('@pryv/boiler').init({
     switch (args.command) {
       case 'list': status = await listCommand(ctx); break;
       case 'get': status = await getCommand(ctx, args.key); break;
-      case 'set': status = await setCommand(ctx, args.key, args.value, args.force, args.shortenLedgerRetention, args.allowOrphans); break;
+      case 'set':
+        status = isSecretWrite(ctx, 'platform', args)
+          ? await setSecretCommand(ctx, 'platform', args)
+          : await setCommand(ctx, args.key, args.value, args.force, args.shortenLedgerRetention, args.allowOrphans);
+        break;
       case 'unset': status = await unsetCommand(ctx, args.key, args.shortenLedgerRetention, args.allowOrphans, args.force); break;
-      case 'seed': status = await seedCommand(ctx, args.keys, args.allowOrphans); break;
-      case 'export': status = await exportCommand(ctx); break;
+      case 'seed': status = await seedCommand(ctx, args.keys, args.allowOrphans, args.withSecrets); break;
+      case 'export': status = await exportCommand(ctx, args.noSecrets); break;
+      case 'secrets': status = await secretsStatusCommand(ctx); break;
       case 'import': status = await importCommand(ctx, args.file, args.force, args.allowOrphans, args.withCoreRows); break;
       case 'history': status = await historyCommand(ctx); break;
       case 'revert': status = await revertCommand(ctx, args.rev, args.force, args.allowOrphans); break;
@@ -185,6 +192,10 @@ function cacheShowCommand (config) {
   if (d.entries.length === 0) console.log('  (no value: the store held no row this core applies)');
   for (const e of d.entries) {
     const label = e.family === 'core' ? 'this core' : 'platform';
+    if (e.secret != null) {
+      console.log(`  [${label}] ${e.key} (secret, sealed` + (e.secret.fingerprint != null ? ', fingerprint ' + e.secret.fingerprint : '') + ')');
+      continue;
+    }
     console.log(`  [${label}] ${e.key}` + (e.known ? ' = ' + JSON.stringify(e.value) : ' (not a key of this release: not read, value not shown)'));
   }
   console.log('Each value is checked again against this core\'s files at each start; the store\'s values replace them as soon as it answers.');
@@ -273,7 +284,7 @@ function whenApplied (pc, key) {
 function describe ({ config, pc }, key, entry, rowsNotApplied) {
   const def = pc.keyDef(key);
   const local = config.getLocal(pc.configPath(key));
-  const valid = entry != null && def != null && pc.valueErrors(key, entry.value) == null;
+  const valid = entry != null && def != null && pc.rowLoadable(key, entry.value);
   const notApplied = valid ? rowsNotApplied.get(key) ?? null : null;
   const loadable = valid && notApplied == null;
   return { def, local, loadable, notApplied, effective: loadable ? entry.value : local };
@@ -291,6 +302,16 @@ async function listCommand (ctx) {
     const d = describe(ctx, key, entry, rowsNotApplied);
     const flags = [d.def.appliesAt, d.def.sensitive ? 'sensitive' : null, pc.isPinnedLocal(pc.configStoreSettings(config), key) ? 'pinned to this core\'s files' : null]
       .filter(Boolean).join(', ');
+    if (isSecretKey(pc, 'platform', key)) {
+      // A secret: by fingerprint only.
+      if (entry == null) console.log(key + ' (secret, no row; this core\'s files: ' + localSecretText(ctx, 'platform', key) + ')  [local, ' + flags + ']');
+      else {
+        console.log(key + ' ' + sealedText(pc, entry.value) + '  [' + (d.loadable ? 'platform store' : 'local') + ', ' + flags + '] opens here: ' +
+          (opensHere(ctx, 'platform', entry.value) ? 'yes' : 'no') + (d.notApplied != null ? ', not applied on this core: ' + d.notApplied.detail : '') +
+          '; this core\'s files: ' + localSecretText(ctx, 'platform', key));
+      }
+      continue;
+    }
     if (d.notApplied != null) {
       console.log(key + ' = ' + JSON.stringify(d.local) + '  [local, ' + flags + ']  (the store holds ' + JSON.stringify(entry.value) +
         ', not applied on this core: ' + d.notApplied.detail + ')');
@@ -307,7 +328,9 @@ async function listCommand (ctx) {
     }
   }
   for (const [key, entry] of rows) {
-    if (pc.keyDef(key) == null) console.log(key + ' = ' + JSON.stringify(entry.value) + '  [not a key of this release: ignored here, a newer core may use it]');
+    if (pc.keyDef(key) == null) {
+      console.log(key + ' = ' + (pc.isSealed(entry.value) ? sealedText(pc, entry.value) : JSON.stringify(entry.value)) + '  [not a key of this release: ignored here, a newer core may use it]');
+    }
   }
   return 0;
 }
@@ -318,6 +341,22 @@ async function getCommand (ctx, key) {
   const entry = await pc.getEntry(db, key);
   if (pc.keyDef(key) == null && entry == null) throw new pc.UnknownKeyError(key);
   const d = describe(ctx, key, entry, await pc.notAppliedRows(config, db));
+  if (isSecretKey(pc, 'platform', key) || (entry != null && pc.isSealed(entry.value))) {
+    const local = pc.localSecretView('platform', config, key, d.local);
+    console.log(JSON.stringify({
+      key,
+      secret: true,
+      source: d.loadable ? 'platform-db' : 'local',
+      set: entry != null,
+      fingerprint: entry != null ? pc.secretView(entry.value).fingerprint ?? null : null,
+      opensHere: entry != null ? opensHere(ctx, 'platform', entry.value) : undefined,
+      notApplied: d.notApplied?.detail,
+      local: local.set ? local : undefined,
+      updatedAt: entry?.updatedAt,
+      updatedBy: entry?.updatedBy
+    }, null, 2));
+    return 0;
+  }
   console.log(JSON.stringify({
     key,
     source: d.loadable ? 'platform-db' : 'local',
@@ -453,12 +492,13 @@ async function unsetCommand ({ config, db, pc }, key, shorten, allowOrphans, for
   }
   if (shorten) await recordShortening(config, pc, key, before, undefined);
   await recordOrphans(config, orphans.change);
+  if (pc.isSealed(before.value) || isSecretKey(pc, 'platform', key)) await recordPlatformSecretAct(config, 'admin.cli.platformConfig.unset', key, secretShown(pc, before.value), null);
   log(config, 'unset ' + key + (shorten ? ' --shorten-ledger-retention' : '') + (orphans.change != null ? ' --allow-orphans' : '') + (force ? ' --force' : ''));
   console.log(key + ' removed from the platform store (revision ' + rev + '): each core reads its configuration files again.');
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
 }
 
-async function seedCommand ({ config, db, pc }, keys, allowOrphans) {
+async function seedCommand ({ config, db, pc }, keys, allowOrphans, withSecrets) {
   // What the seed would write for the hostings hierarchy (where no row is): checked first.
   const seeded = new Map();
   if (keys == null || keys.includes('hostings')) {
@@ -467,12 +507,42 @@ async function seedCommand ({ config, db, pc }, keys, allowOrphans) {
   }
   const orphans = await orphansGate({ config, db, pc }, seeded, allowOrphans);
   if (!orphans.ok) return 1;
-  const out = await pc.seed(config, db, by(config), keys ?? undefined, writeOptions(config));
+  const coreId = thisCoreId(config);
+  // --with-secrets: this core's file secrets too, sealed (the platform keys under the key root; below, this core's own keys).
+  let sealer = null;
+  if (withSecrets) {
+    if (!pc.configStoreSettings(config).secrets) throw new Error('--with-secrets: this core takes no secret from the platform store (platform.configStore.secrets: false)');
+    const sealing = pc.sealingKey('platform', config);
+    if ('problem' in sealing) console.log('Platform secrets not seeded: ' + sealing.problem.message);
+    else {
+      const reader = await pc.readerWith(config, db);
+      sealer = pc.writeSealer('platform', coreId, config, (p) => reader.get(p));
+    }
+  }
+  // With --with-secrets, --keys may name this core's own secret keys too (seeded below).
+  const platformKeys = keys == null ? undefined : withSecrets ? keys.filter((k) => pc.keyDef(k) != null || !isSecretKey(pc, 'core', k)) : keys;
+  const out = await pc.seed(config, db, by(config), platformKeys, { ...writeOptions(config), ...(sealer != null ? { seal: sealer } : {}) });
   for (const key of out.written) console.log('written  ' + key);
   for (const s of out.skipped) console.log('skipped  ' + s.key + ' (' + s.reason + ')');
   if (out.written.includes('hostings')) await recordOrphans(config, orphans.change);
-  if (out.written.length > 0) log(config, 'seed ' + out.written.join(','));
+  for (const e of out.entries) if (pc.isSealed(e.value)) await recordPlatformSecretAct(config, 'admin.cli.platformConfig.set', e.key, null, pc.secretView(e.value));
+  if (out.written.length > 0) log(config, 'seed ' + out.written.join(',') + (withSecrets ? ' --with-secrets' : ''));
   console.log(out.written.length + ' key(s) written (revision ' + out.rev + ').');
+  if (withSecrets && pc.isValidCoreId(coreId)) {
+    const ownKeys = pc.coreRowKeys().filter((k) => isSecretKey(pc, 'core', k) && (keys == null || keys.includes(k)));
+    const sealing = pc.sealingKey('core', config);
+    if (ownKeys.length > 0 && 'problem' in sealing) {
+      console.log('Secrets of this core not seeded: ' + sealing.problem.message);
+    } else if (ownKeys.length > 0) {
+      const reader = await pc.readerWith(config, db);
+      const own = await coreRows().seedCore(config, db, coreId, by(config), ownKeys,
+        { ...writeOptions(config), seal: pc.writeSealer('core', coreId, config, (p) => reader.get(p)) });
+      for (const key of own.written) console.log('written  ' + key + ' (row of this core' + sealedForText(pc, 'core', key, reader) + ')');
+      for (const s of own.skipped) console.log('skipped  ' + s.key + ' (row of this core: ' + s.reason + ')');
+      for (const e of own.entries) await recordCoreAct(config, 'admin.cli.coreConfig.set', { coreId, key: e.key }, null, pc.secretView(e.value), { secret: true });
+      if (own.written.length > 0) log(config, 'seed --with-secrets (rows of this core) ' + own.written.join(','));
+    }
+  }
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
 }
 
@@ -481,17 +551,26 @@ async function seedCommand ({ config, db, pc }, keys, allowOrphans) {
  * `otherKeys` (import leaves them out); the rows of each core under
  * `cores: { <coreId>: { key: value } }`.
  */
-async function exportCommand ({ db, pc }) {
+async function exportCommand ({ db, pc }, noSecrets) {
   const entries = {};
   const otherKeys = {};
-  for (const e of await pc.listEntries(db)) (pc.keyDef(e.key) != null ? entries : otherKeys)[e.key] = e.value;
+  // A secret as its sealed object, exactly as the store holds it (no option asks for a clear value); --no-secrets leaves them out.
+  const left = [];
+  for (const e of await pc.listEntries(db)) {
+    if (noSecrets && pc.isSealed(e.value)) { left.push(e.key); continue; }
+    (pc.keyDef(e.key) != null ? entries : otherKeys)[e.key] = e.value;
+  }
   const doc = { rev: await pc.currentRev(db), entries };
   if (Object.keys(otherKeys).length > 0) doc.otherKeys = otherKeys;
   const cores = {};
   for (const coreId of await coreRows().coresWithRows(db)) {
-    const rows = await pc.listCoreEntries(db, coreId);
+    const rows = (await pc.listCoreEntries(db, coreId)).filter((e) => {
+      if (noSecrets && pc.isSealed(e.value)) { left.push(coreId + ':' + e.key); return false; }
+      return true;
+    });
     if (rows.length > 0) cores[coreId] = Object.fromEntries(rows.map((e) => [e.key, e.value]));
   }
+  if (left.length > 0) console.error('Left out (--no-secrets): ' + left.join(', '));
   if (Object.keys(cores).length > 0) doc.cores = cores;
   console.log(JSON.stringify(doc, null, 2));
   return 0;
@@ -517,17 +596,39 @@ async function importCommand ({ config, db, pc }, file, force, allowOrphans, wit
     console.log('Not imported (rows of cores' + (withCoreRows ? ' other than this one: import them on each core' : ': --with-core-rows imports this core\'s') + '): ' + others.join(', '));
   }
   const ownRows = withCoreRows && cores[thisCore] != null && typeof cores[thisCore] === 'object' ? cores[thisCore] : {};
+  const problems = [];
+  const checks = [];
+  const ctx = { config, db, pc };
+  // A secret: its sealed object only (a clear value is refused: `set --secret` is the way in); one this core cannot open needs --force.
+  const sealedProblem = (family, key, value, label) => {
+    if (!pc.isSealed(value)) return label + key + ': a secret written in clear in this file: refused (`' + (family === 'core' ? 'core ' : '') + 'set --secret` is the way in)';
+    if (opensHere(ctx, family, value)) return null;
+    const owner = family === 'core' ? 'this core\'s core.secretsKey' : 'this core\'s key root';
+    if (force) {
+      console.log('Imported although sealed under another key than ' + owner + ' (--force): ' + label + key + ' is not applied where that key is missing');
+      return null;
+    }
+    return label + key + ': sealed under another key than ' + owner + ' (--force imports it; the cores that cannot open it keep their files\' value)';
+  };
   for (const [key, value] of Object.entries(ownRows)) {
+    if (pc.isValidKeyName(key) && isSecretKey(pc, 'core', key)) {
+      const why = sealedProblem('core', key, value, 'row of this core ');
+      if (why != null) problems.push(why);
+      continue;
+    }
     if (!pc.isValidKeyName(key) || pc.coreKeyDef(key) == null || pc.valueErrors(key, value, 'core') != null) {
       console.error('platform-config: nothing imported: the row of this core "' + key + '" is not a per-core key of this release or its value is refused by the schema');
       return 1;
     }
   }
-  const problems = [];
-  const checks = [];
   let shortens = false;
   for (const [key, value] of Object.entries(entries)) {
     if (!pc.isValidKeyName(key) || pc.keyDef(key) == null) { problems.push(key + ': not a key of this release (a row of an older or newer release)'); continue; }
+    if (isSecretKey(pc, 'platform', key)) {
+      const why = sealedProblem('platform', key, value, '');
+      if (why != null) problems.push(why);
+      continue;
+    }
     if (pc.valueErrors(key, value) != null) { problems.push(key + ': value refused by the schema'); continue; }
     const shortening = lengthenOnlyProblem(pc, key, await pc.getEntry(db, key), value);
     if (shortening != null) { problems.push(shortening); shortens = true; continue; }
@@ -541,6 +642,7 @@ async function importCommand ({ config, db, pc }, file, force, allowOrphans, wit
   // `core.hosting` in the hierarchy this core reads, with the imported
   // platform rows), refused without --force.
   for (const [key, value] of Object.entries(ownRows)) {
+    if (isSecretKey(pc, 'core', key)) continue;
     for (const p of await coreProblems({ config, db, pc }, key, value, new Map(Object.entries(entries)))) checks.push('row of this core ' + key + ': ' + p);
   }
   if (crossCheckRefused(checks, force)) {
@@ -561,9 +663,16 @@ async function importCommand ({ config, db, pc }, file, force, allowOrphans, wit
   let rev = await pc.currentRev(db);
   try {
     for (const key of keys) {
-      rev = (await pc.setEntry(db, key, entries[key], by(config), writeOptions(config))).rev;
+      const secret = isSecretKey(pc, 'platform', key);
+      const done = await pc.setEntry(db, key, entries[key], by(config), secret ? { ...writeOptions(config), asSealed: true } : writeOptions(config));
+      rev = done.rev;
       written.push(key);
       if (key === 'hostings') await recordOrphans(config, orphans.change);
+      if (secret) {
+        await recordPlatformSecretAct(config, 'admin.cli.platformConfig.set', key, done.before == null ? null : pc.secretView(done.before.value), pc.secretView(done.after.value));
+        // An older export puts an older credential back: its sealing time says so.
+        console.log(key + ': ' + sealedText(pc, done.after.value) + ' sealed at ' + iso(done.after.value.at));
+      }
     }
   } catch (err) {
     if (written.length > 0) log(config, 'import (partial) ' + written.join(',') + (force ? ' --force' : ''));
@@ -575,9 +684,15 @@ async function importCommand ({ config, db, pc }, file, force, allowOrphans, wit
   log(config, 'import ' + keys.join(',') + (orphans.change != null ? ' --allow-orphans' : '') + (force ? ' --force' : ''));
   console.log(keys.length + ' key(s) imported (revision ' + rev + ').');
   for (const [key, value] of Object.entries(ownRows)) {
-    const { before, rev: coreRev } = await coreRows().setCoreEntry(db, thisCore, key, value, by(config), writeOptions(config));
-    await recordCoreAct(config, 'admin.cli.coreConfig.set', { coreId: thisCore, key }, before?.value ?? null, value);
-    console.log('row of this core: ' + key + ' = ' + JSON.stringify(value) + ' (revision ' + coreRev + ')');
+    const secret = isSecretKey(pc, 'core', key);
+    const { before, rev: coreRev } = await coreRows().setCoreEntry(db, thisCore, key, value, by(config), secret ? { ...writeOptions(config), asSealed: true } : writeOptions(config));
+    if (secret) {
+      await recordCoreAct(config, 'admin.cli.coreConfig.set', { coreId: thisCore, key }, before == null ? null : pc.secretView(before.value), pc.secretView(value), { secret: true });
+      console.log('row of this core: ' + key + ' ' + sealedText(pc, value) + ' sealed at ' + iso(value.at) + ' (revision ' + coreRev + ')');
+    } else {
+      await recordCoreAct(config, 'admin.cli.coreConfig.set', { coreId: thisCore, key }, before?.value ?? null, value);
+      console.log('row of this core: ' + key + ' = ' + JSON.stringify(value) + ' (revision ' + coreRev + ')');
+    }
   }
   if (Object.keys(ownRows).length > 0) log(config, 'import --with-core-rows ' + Object.keys(ownRows).join(',') + (force ? ' --force' : ''));
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
@@ -722,7 +837,7 @@ async function coreCommand (ctx, args) {
   switch (args.sub) {
     case 'list': return await coreListCommand(ctx);
     case 'get': return await coreGetCommand(ctx, args.key);
-    case 'set': return await coreSetCommand(ctx, args.key, args.value, args.force);
+    case 'set': return isSecretWrite(ctx, 'core', args) ? await setSecretCommand(ctx, 'core', args) : await coreSetCommand(ctx, args.key, args.value, args.force);
     case 'unset': return await coreUnsetCommand(ctx, args.key, args.force);
     case 'history': return await coreHistoryCommand(ctx);
     case 'prune': return await corePruneCommand(ctx, args.coreId);
@@ -734,10 +849,10 @@ async function coreCommand (ctx, args) {
 async function coreView ({ config, db, pc }, key, row, notApplied, platformRows, platformNotApplied) {
   const def = pc.coreKeyDef(key);
   const local = config.getLocal(pc.configPath(key));
-  const valid = row != null && def != null && pc.valueErrors(key, row.value, 'core') == null;
+  const valid = row != null && def != null && pc.rowLoadable(key, row.value, 'core');
   const why = valid ? notApplied.get(key) ?? null : null;
   const platform = !pc.isCoreKey(key) ? platformRows.get(key) ?? null : null;
-  const platformApplied = platform != null && pc.valueErrors(key, platform.value) == null && !platformNotApplied.has(key);
+  const platformApplied = platform != null && pc.rowLoadable(key, platform.value) && !platformNotApplied.has(key);
   const source = valid && why == null ? 'core-db' : platformApplied ? 'platform-db' : 'local';
   const effective = source === 'core-db' ? row.value : source === 'platform-db' ? platform.value : local;
   return { def, local, valid, notApplied: why, source, effective };
@@ -762,13 +877,21 @@ async function coreListCommand (ctx) {
     const row = c.rows.get(key) ?? null;
     const v = await coreView(ctx, key, row, c.notApplied, c.platformRows, c.platformNotApplied);
     const flags = [v.def.appliesAt, pc.isCoreKey(key) ? 'per-core key' : 'platform key, per-core row accepted'].join(', ');
+    if (isSecretKey(pc, 'core', key)) {
+      // A secret: by fingerprint only.
+      let text = key + ' ' + (row != null ? sealedText(pc, row.value) + ', opens here: ' + (opensHere(ctx, 'core', row.value) ? 'yes' : 'no') : '(secret, no row of this core)') +
+        '  [' + v.source + ', ' + flags + ']';
+      if (v.notApplied != null) text += '  (not applied: ' + v.notApplied.detail + ')';
+      console.log(text + '; this core\'s files: ' + localSecretText(ctx, 'core', key));
+      continue;
+    }
     let line = key + ' = ' + JSON.stringify(v.effective) + '  [' + v.source + ', ' + flags + ']';
     if (row != null && !v.valid) line += '  (the row of this core is refused by the schema)';
     if (v.notApplied != null) line += '  (the row of this core holds ' + JSON.stringify(row.value) + ', not applied: ' + v.notApplied.detail + ')';
     console.log(line);
   }
   for (const [key, row] of c.rows) {
-    if (pc.coreKeyDef(key) == null) console.log(key + ' = ' + JSON.stringify(row.value) + '  [not a per-core key of this release: ignored here]');
+    if (pc.coreKeyDef(key) == null) console.log(key + ' = ' + (pc.isSealed(row.value) ? sealedText(pc, row.value) : JSON.stringify(row.value)) + '  [not a per-core key of this release: ignored here]');
   }
   return 0;
 }
@@ -780,6 +903,23 @@ async function coreGetCommand (ctx, key) {
   const row = c.rows.get(key) ?? null;
   if (pc.coreKeyDef(key) == null && row == null) throw new pc.UnknownKeyError(key);
   const v = await coreView(ctx, key, row, c.notApplied, c.platformRows, c.platformNotApplied);
+  if (isSecretKey(pc, 'core', key) || (row != null && pc.isSealed(row.value))) {
+    const local = pc.localSecretView('core', ctx.config, key, v.local);
+    console.log(JSON.stringify({
+      coreId: c.coreId,
+      key,
+      secret: true,
+      source: v.source,
+      set: row != null,
+      fingerprint: row != null ? pc.secretView(row.value).fingerprint ?? null : null,
+      opensHere: row != null ? opensHere(ctx, 'core', row.value) : undefined,
+      notApplied: v.notApplied?.detail,
+      local: local.set ? local : undefined,
+      updatedAt: row?.updatedAt,
+      updatedBy: row?.updatedBy
+    }, null, 2));
+    return 0;
+  }
   console.log(JSON.stringify({
     coreId: c.coreId,
     key,
@@ -854,7 +994,11 @@ async function coreUnsetCommand ({ config, db, pc }, key, force) {
     return 0;
   }
   // A removal asked with --force says so in its record and its log line (only then).
-  await recordCoreAct(config, 'admin.cli.coreConfig.unset', { coreId, key }, before.value, null, force ? { force: true } : {});
+  // A secret: recorded by its fingerprint, never the sealed value; a secret
+  // key whose row holds something else (planted in the store) by its presence only.
+  const secret = pc.isSealed(before.value) || isSecretKey(pc, 'core', key);
+  await recordCoreAct(config, 'admin.cli.coreConfig.unset', { coreId, key }, secret ? secretShown(pc, before.value) : before.value, null,
+    { ...(force ? { force: true } : {}), ...(secret ? { secret: true } : {}) });
   log(config, 'core unset ' + key + (force ? ' --force' : ''));
   console.log(key + ' removed from the rows of core ' + coreId + ' (revision ' + rev + '): this core reads the platform row, else its files, again.');
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
@@ -901,6 +1045,244 @@ async function recordCoreAct (config, act, target, before, after, extra = {}) {
     recordsMissing++;
     console.error('platform-config: the platform-trail record of the write was not written: ' + ((err && err.message) || err));
   }
+}
+
+// ------------------------------------------------------------ secrets
+
+/** The definition of `key` in a family (null: not a key of it). */
+function defIn (pc, family, key) {
+  if (!pc.isValidKeyName(key)) return null;
+  return family === 'core' ? pc.coreKeyDef(key) : pc.keyDef(key);
+}
+
+/** Whether `key` is a secret of the family (`KeyDef.secret`). */
+function isSecretKey (pc, family, key) {
+  return pc.secretOf(defIn(pc, family, key)) != null;
+}
+
+/** A `set` / `core set` that takes the secret path: `--secret`, or a secret key (refused there without it). */
+function isSecretWrite ({ pc }, family, args) {
+  return args.secret || isSecretKey(pc, family, args.key);
+}
+
+/** What a record shows of the row of a secret key: the fingerprint of a sealed value, the presence of anything else. */
+function secretShown (pc, value) {
+  return pc.isSealed(value) ? pc.secretView(value) : { set: true };
+}
+
+/** The destination a secret of `key` is sealed for, as this core reads it (not secret): '' when the key is bound to none. */
+function sealedForText (pc, family, key, reader) {
+  const bound = pc.secretOf(defIn(pc, family, key))?.boundTo ?? [];
+  if (bound.length === 0) return '';
+  const dest = pc.destinationOf(bound, (p) => reader.get(p));
+  // A URL of the files may hold credentials: never printed.
+  const shown = (v) => JSON.stringify(typeof v === 'string' ? v.replace(/\/\/[^/@?#]*@/, '//<credentials>@') : v);
+  return ', sealed for ' + bound.map((k) => k + '=' + shown(dest[k])).join(' ');
+}
+
+/** How a sealed value prints (never a value). */
+function sealedText (pc, value) {
+  const v = pc.secretView(value);
+  return '(secret, set' + (v.fingerprint != null ? ', fingerprint ' + v.fingerprint : '') + ')';
+}
+
+/** Whether this core holds the key that opens a sealed value of the family. */
+function opensHere ({ config, pc }, family, value) {
+  const material = pc.openingKey(family, config);
+  return pc.isSealed(value) && material != null && material.check === value.kc;
+}
+
+/** What this core's files give for a secret key, by fingerprint. */
+function localSecretText ({ config, pc }, family, key) {
+  const local = config.getLocal(pc.configPath(key));
+  const v = pc.localSecretView(family, config, key, local);
+  if (!v.set) return 'none';
+  return 'set' + (v.fingerprint != null ? ' (fingerprint ' + v.fingerprint + ')' : '');
+}
+
+/**
+ * The value of a secret, from `--value-file` (a file only its owner may read)
+ * or stdin (a prompt without echo on a terminal, else the piped text), never
+ * an argument. For a key whose value is a text (`services.email.key`) the
+ * text as it is, quotes included; for another key JSON when it parses and the
+ * key's schema takes it (an object such as `{ "user": ..., "pass": ... }`),
+ * else the text. One trailing line break dropped.
+ */
+async function readSecretValue (pc, family, key, valueFile) {
+  let raw;
+  if (valueFile != null) {
+    const file = path.resolve(process.cwd(), valueFile);
+    const st = fs.statSync(file);
+    if ((st.mode & 0o044) !== 0) throw new Error('--value-file: ' + valueFile + ' is readable by other users: `chmod 600` it first');
+    raw = fs.readFileSync(file, 'utf8');
+  } else {
+    raw = await readStdinSecret('Value of ' + key + ' (not shown): ');
+  }
+  raw = raw.replace(/\r?\n$/, '');
+  if (raw === '') throw new Error('no value given for ' + key);
+  if (defIn(pc, family, key)?.schema?.type === 'string') return raw;
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch (_e) { parsed = undefined; }
+  if (parsed !== undefined && pc.valueErrors(key, parsed, family) == null) return parsed;
+  return raw;
+}
+
+/** Reads stdin whole (a pipe), or a line typed without echo (a terminal: the prompt on stderr). */
+function readStdinSecret (prompt) {
+  return new Promise((resolve, reject) => {
+    const stdin = process.stdin;
+    if (!stdin.isTTY) {
+      const chunks = [];
+      stdin.on('data', (c) => chunks.push(Buffer.from(c)));
+      stdin.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      stdin.on('error', reject);
+      return;
+    }
+    process.stderr.write(prompt);
+    stdin.setRawMode(true);
+    stdin.setEncoding('utf8');
+    stdin.resume();
+    let value = '';
+    const done = (fn) => {
+      stdin.setRawMode(false);
+      stdin.pause();
+      stdin.removeListener('data', onData);
+      process.stderr.write('\n');
+      fn();
+    };
+    function onData (chunk) {
+      for (const c of chunk) {
+        if (c === '\r' || c === '\n' || c === '\u0004') return done(() => resolve(value));
+        if (c === '\u0003') return done(() => reject(new Error('cancelled')));
+        if (c === '\u007f' || c === '\b') value = value.slice(0, -1);
+        else value += c;
+      }
+    }
+    stdin.on('data', onData);
+  });
+}
+
+/** The platform-trail record of a secret write of the platform rows (`before` / `after` as fingerprints; best-effort, exit 3). */
+async function recordPlatformSecretAct (config, act, key, before, after) {
+  try {
+    const plan = shellTrail().shellTrailPlan(config, act);
+    if (plan == null) return;
+    if (plan.problem != null) throw new Error(plan.problem);
+    await shellTrail().writeShellRecord(plan, 'platform-config-cli', { target: { key }, diff: { before, after }, secret: true });
+  } catch (err) {
+    recordsMissing++;
+    console.error('platform-config: the platform-trail record of the write was not written: ' + ((err && err.message) || err));
+  }
+}
+
+/**
+ * `set --secret <key>` / `core set --secret <key>`: the value read from stdin
+ * or `--value-file` (never an argument), checked (schema, the boot checks of
+ * its area unless --force), sealed under this core's key of the family
+ * (`auth.keyRoot` for the platform, `core.secretsKey` for this core) with the
+ * destination this core reads, written, recorded in this core's platform
+ * trail; nothing of the value printed.
+ */
+async function setSecretCommand (ctx, family, args) {
+  const { config, db, pc } = ctx;
+  const key = args.key;
+  const def = defIn(pc, family, key);
+  if (def == null) throw new pc.UnknownKeyError(key);
+  const set = family === 'core' ? 'core set' : 'set';
+  if (pc.secretOf(def) == null) {
+    console.error('platform-config: --secret: ' + key + ' is not a secret key (`' + set + ' ' + key + ' <value>`)');
+    return 1;
+  }
+  if (!args.secret) {
+    console.error('platform-config: refused: ' + key + ' is a secret: its value is never given as an argument (the process list, the shell history). ' +
+      'Use `' + set + ' --secret ' + key + '` (the value from stdin, or --value-file <file>).');
+    return 1;
+  }
+  if (!pc.configStoreSettings(config).secrets) {
+    console.error('platform-config: refused: this core takes no secret from the platform store (platform.configStore.secrets: false): write it through another core.');
+    return 1;
+  }
+  const sealing = pc.sealingKey(family, config);
+  if ('problem' in sealing) {
+    console.error('platform-config: refused: ' + sealing.problem.message);
+    return 1;
+  }
+  const value = await readSecretValue(pc, family, key, args.valueFile);
+  const errors = pc.valueErrors(key, value, family);
+  if (errors != null) {
+    const paths = pc.secretErrorPaths(def, errors).join(', ');
+    console.error('platform-config: refused: the value of ' + key + ' does not match its schema (at ' + paths + '; a secret: the value is not quoted)');
+    return 1;
+  }
+  const problems = family === 'core' ? await coreProblems(ctx, key, value) : await crossCheck(config, pc, key, value);
+  if (crossCheckRefused(problems.map((p) => key + ': ' + p), args.force)) return 1;
+  const coreId = thisCoreId(config);
+  const reader = await pc.readerWith(config, db);
+  const opts = { ...writeOptions(config), seal: pc.writeSealer(family, coreId, config, (p) => reader.get(p)) };
+  const done = family === 'core'
+    ? await coreRows().setCoreEntry(db, coreId, key, value, by(config), opts)
+    : await pc.setEntry(db, key, value, by(config), opts);
+  const view = (e) => e == null ? null : pc.secretView(e.value);
+  if (family === 'core') await recordCoreAct(config, 'admin.cli.coreConfig.set', { coreId, key }, view(done.before), view(done.after), { secret: true });
+  else await recordPlatformSecretAct(config, 'admin.cli.platformConfig.set', key, view(done.before), view(done.after));
+  log(config, set + ' --secret ' + key + (args.force ? ' --force' : ''));
+  const where = family === 'core' ? 'the row of core ' + coreId : 'the platform store';
+  console.log(key + ': set, sealed in ' + where + ' ' + sealedText(pc, done.after.value) + sealedForText(pc, family, key, reader) + ' (revision ' + done.rev + '). ' +
+    (family === 'core' ? 'This core reads it' : 'Running cores read it') + ' within platform.configPollSeconds' +
+    (family === 'core' ? whenAppliedCore(pc, key) : whenApplied(pc, key)));
+  return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
+}
+
+/**
+ * `secrets status`: every secret key of both families on this core: whether a
+ * row exists, its fingerprint, whether this core opens it, applies it (or
+ * why not: the key, the destination, the switch), and the line of this core's
+ * files (by fingerprint). No value.
+ */
+async function secretsStatusCommand (ctx) {
+  const { config, db, pc } = ctx;
+  const coreId = thisCoreId(config);
+  const ownRows = pc.isValidCoreId(coreId);
+  const platformRows = new Map((await pc.listEntries(db)).map((e) => [e.key, e]));
+  const platformNotApplied = await pc.notAppliedRows(config, db);
+  const coreRowsOf = new Map(ownRows ? (await pc.listCoreEntries(db, coreId)).map((e) => [e.key, e]) : []);
+  const coreNotApplied = ownRows ? await pc.notAppliedCoreRows(config, db, coreId) : new Map();
+  const settings = pc.configStoreSettings(config);
+  console.log('core ' + coreId + ': platform secrets ' + (pc.openingKey('platform', config) != null ? 'can be opened' : 'cannot be opened (no key root)') +
+    ', its own secrets ' + (pc.openingKey('core', config) != null ? 'can be opened (core.secretsKey set)' : 'cannot be sealed nor opened (core.secretsKey not set, or shorter than 32 characters)') +
+    (settings.secrets ? '' : '; platform.configStore.secrets: false (no secret row applied here)'));
+  // Another core holding the same core.secretsKey (a copied configuration file) opens this core's secrets.
+  const ownCheck = pc.openingKey('core', config)?.check;
+  if (ownCheck != null) {
+    const shared = pc.sharedSecretsKeyCores(await db.getAllCoreInfos(), coreId, ownCheck);
+    console.log(shared.length === 0
+      ? 'core.secretsKey: no other core publishes the same key'
+      : 'WARNING core.secretsKey: core(s) ' + shared.join(', ') + ' hold the same key (each opens the other\'s secrets): set a new random value on one of them, restart it, then enter its secrets again');
+  }
+  const line = (family, key, row, notApplied) => {
+    let text = '  ' + key + ': ';
+    if (row == null) text += 'no row';
+    else if (!pc.isSealed(row.value)) text += 'a row that is not sealed (never applied)';
+    else {
+      text += 'row ' + sealedText(pc, row.value) + ', opens here: ' + (opensHere(ctx, family, row.value) ? 'yes' : 'no');
+      const why = notApplied.get(key);
+      text += why == null ? ', applied' : ', not applied (' + why.reason + ': ' + why.detail + ')';
+      text += ', updated ' + iso(row.updatedAt) + ' on ' + row.updatedBy.coreId;
+    }
+    text += '; this core\'s files: ' + localSecretText(ctx, family, key);
+    return text;
+  };
+  console.log('platform rows:');
+  for (const key of Object.keys(pc.schema()).filter((k) => isSecretKey(pc, 'platform', k)).sort()) {
+    console.log(line('platform', key, platformRows.get(key) ?? null, platformNotApplied));
+  }
+  if (ownRows) {
+    console.log('rows of this core (' + coreId + '):');
+    for (const key of pc.coreRowKeys().filter((k) => isSecretKey(pc, 'core', k))) {
+      console.log(line('core', key, coreRowsOf.get(key) ?? null, coreNotApplied));
+    }
+  }
+  return 0;
 }
 
 // ------------------------------------------------------------ helpers
@@ -1015,7 +1397,25 @@ function log (config, act) {
 }
 
 function parseArgs (list) {
-  const out = { command: null, sub: null, key: null, value: null, file: null, keys: null, config: null, rev: null, coreId: null, force: false, shortenLedgerRetention: false, allowOrphans: false, withCoreRows: false };
+  const out = {
+    command: null,
+    sub: null,
+    key: null,
+    value: null,
+    file: null,
+    keys: null,
+    config: null,
+    rev: null,
+    coreId: null,
+    force: false,
+    shortenLedgerRetention: false,
+    allowOrphans: false,
+    withCoreRows: false,
+    secret: false,
+    valueFile: null,
+    noSecrets: false,
+    withSecrets: false
+  };
   const rest = [];
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
@@ -1030,6 +1430,10 @@ function parseArgs (list) {
     else if (a === '--shorten-ledger-retention') out.shortenLedgerRetention = true;
     else if (a === '--allow-orphans') out.allowOrphans = true;
     else if (a === '--with-core-rows') out.withCoreRows = true;
+    else if (a === '--secret') out.secret = true;
+    else if (a === '--value-file') out.valueFile = value();
+    else if (a === '--no-secrets') out.noSecrets = true;
+    else if (a === '--with-secrets') out.withSecrets = true;
     else if (a.startsWith('--')) throw new Error('unknown option ' + a);
     else rest.push(a);
   }
@@ -1039,9 +1443,18 @@ function parseArgs (list) {
     case 'list': case 'export': case 'history': case 'files-report': exactly(0, out.command + ' takes no argument'); break;
     case 'revert': exactly(1, 'revert <rev>'); out.rev = rest[0]; break;
     case 'get': case 'unset': exactly(1, out.command + ' <key>'); out.key = rest[0]; break;
-    case 'set': exactly(2, 'set <key> <value>'); out.key = rest[0]; out.value = rest[1]; break;
+    case 'set':
+      // A secret is never an argument (the process list, the shell history): read from stdin or --value-file.
+      if (out.secret) { exactly(1, 'set --secret <key> (the value from stdin, or --value-file <file>)'); out.key = rest[0]; } else { exactly(2, 'set <key> <value>'); out.key = rest[0]; out.value = rest[1]; }
+      break;
     case 'import': exactly(1, 'import <file>'); out.file = rest[0]; break;
-    case 'seed': exactly(0, 'seed [--keys a,b]'); break;
+    case 'seed': exactly(0, 'seed [--keys a,b] [--with-secrets]'); break;
+    case 'secrets': {
+      out.sub = rest.shift() ?? null;
+      if (out.sub !== 'status') throw new Error('unknown secrets command ' + JSON.stringify(out.sub) + ' (status)');
+      exactly(0, 'secrets status takes no argument');
+      break;
+    }
     case 'cache': {
       out.sub = rest.shift() ?? null;
       if (out.sub !== 'show' && out.sub !== 'clear') throw new Error('unknown cache command ' + JSON.stringify(out.sub) + ' (show, clear)');
@@ -1053,7 +1466,9 @@ function parseArgs (list) {
       switch (out.sub) {
         case 'list': case 'history': exactly(0, 'core ' + out.sub + ' takes no argument'); break;
         case 'get': case 'unset': exactly(1, 'core ' + out.sub + ' <key>'); out.key = rest[0]; break;
-        case 'set': exactly(2, 'core set <key> <value>'); out.key = rest[0]; out.value = rest[1]; break;
+        case 'set':
+          if (out.secret) { exactly(1, 'core set --secret <key> (the value from stdin, or --value-file <file>)'); out.key = rest[0]; } else { exactly(2, 'core set <key> <value>'); out.key = rest[0]; out.value = rest[1]; }
+          break;
         case 'prune': exactly(1, 'core prune <coreId>'); out.coreId = rest[0]; break;
         default: throw new Error('unknown core command ' + JSON.stringify(out.sub) + ' (list, get, set, unset, history, prune)');
       }
@@ -1072,6 +1487,11 @@ function parseArgs (list) {
   if (out.allowOrphans && !['set', 'unset', 'seed', 'import', 'revert'].includes(out.command)) {
     throw new Error('--allow-orphans goes with set, unset, seed, import or revert');
   }
+  const isSet = out.command === 'set' || (out.command === 'core' && out.sub === 'set');
+  if (out.secret && !isSet) throw new Error('--secret goes with set or core set');
+  if (out.valueFile != null && !out.secret) throw new Error('--value-file goes with set --secret or core set --secret');
+  if (out.noSecrets && out.command !== 'export') throw new Error('--no-secrets goes with export');
+  if (out.withSecrets && out.command !== 'seed') throw new Error('--with-secrets goes with seed');
   return out;
 }
 
@@ -1084,6 +1504,12 @@ function printUsage (stream) {
     '  node bin/platform-config.js list                every key the store may hold, its value and where it comes from',
     '  node bin/platform-config.js get <key>',
     '  node bin/platform-config.js set <key> <value>   the value as JSON, or a plain string',
+    '  node bin/platform-config.js set --secret <key>  a secret (SMS endpoints): the value from stdin (a prompt',
+    '                                                without echo, or a pipe) or --value-file <file> (mode 600),',
+    '                                                never an argument; sealed under auth.keyRoot (which must be',
+    '                                                set), never printed back (a fingerprint instead)',
+    '  node bin/platform-config.js secrets status      every secret of the store: set, fingerprint, whether this core',
+    '                                                opens and applies it (or why not), this core\'s file line',
     '  node bin/platform-config.js unset <key>         remove the row: the key reads the files again',
     '  node bin/platform-config.js seed [--keys a,b]   copy this core\'s current values where no row exists',
     '  node bin/platform-config.js export              the rows as JSON (rows of keys this release does not',
@@ -1105,6 +1531,9 @@ function printUsage (stream) {
     '  node bin/platform-config.js core get <key>',
     '  node bin/platform-config.js core set <key> <value>',
     '                                                a row of this core, over the platform row and the files',
+    '  node bin/platform-config.js core set --secret <key>',
+    '                                                a secret of this core (SMTP credential, mail service key,',
+    '                                                SMS endpoints): as set --secret, sealed under core.secretsKey',
     '  node bin/platform-config.js core unset <key>    remove it: the platform row, else the files, again',
     '  node bin/platform-config.js core history        the last changes of this core\'s rows (100 kept)',
     '  node bin/platform-config.js core prune <coreId> remove the rows, restart revision and history of a core that',
@@ -1131,6 +1560,14 @@ function printUsage (stream) {
     '                    refuse it). From a core\'s shell only; recorded in this core\'s platform trail',
     '                    (admin.cli.platformConfig.ledgerRetentionShortened); the next pass of the sweep',
     '                    then purges the erasure records past the shorter retention',
+    '  --secret          set, core set: the key is a secret, its value read from stdin or --value-file',
+    '  --value-file <f>  with --secret: read the value from this file (JSON or text; refused when other users',
+    '                    may read it)',
+    '  --with-secrets    seed: also seal and copy this core\'s file secrets where no row exists (the platform',
+    '                    ones, and this core\'s own; --keys may name them); the API never copies them',
+    '  --no-secrets      export: leave the secret rows out (they are exported sealed otherwise, never in clear;',
+    '                    import writes a sealed value as it is, refuses a clear one, and needs --force for one',
+    '                    this core cannot open)',
     '  --allow-orphans   set, unset, seed, import, revert: write a hostings hierarchy that leaves a core\'s',
     '                    hosting or an active administrator grant\'s scope out of it (the API, the portal',
     '                    and --force refuse it). Recorded in this core\'s platform trail',

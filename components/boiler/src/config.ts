@@ -463,7 +463,9 @@ class Config {
    */
   replaceScopeConfig (scope: string, configObject: Record<string, unknown>, opts: { atomicPaths?: string[] } = {}) {
     if (!this.store) { throw (new Error('Config not yet initialized')); }
-    this.logger.debug('Replace [' + scope + '] with: ', configObject);
+    // The names of its top-level keys only: a scope may hold credentials (the
+    // opened secrets of the platform store) that no log line ever carries.
+    this.logger.debug('Replace [' + scope + '] with the keys: ' + Object.keys(configObject ?? {}).join(', '));
     this.store.add(scope, { type: 'literal', store: configObject });
     const paths = (opts.atomicPaths ?? []).filter((p) => typeof p === 'string' && p !== '');
     if (paths.length > 0) this.atomicPaths.set(scope, [...new Set(paths)]);

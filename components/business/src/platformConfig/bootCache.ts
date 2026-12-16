@@ -10,8 +10,10 @@ import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto'
 import { getLogger, STORE_CACHE_SCOPE } from '@pryv/boiler';
 import { defOf, valueErrors, rowNotApplied, configStoreSettings, isValidKeyName, appliedRows, configPath, loadedState } from './index.ts';
 import type { ScopedConfig, Entry, Family, LocalConfig } from './index.ts';
-import { DATA_STORE_NOT_STARTED } from './schema.ts';
+import { DATA_STORE_NOT_STARTED, secretOf } from './schema.ts';
+import { isSealed, open as openSealed, openingKey, secretView, destinationOf, sameDestination } from './secrets.ts';
 import { cacheFilePath, CACHE_FILE_NAME } from './cachePath.ts';
+import { readKeyRoot, deriveFromRoot } from '../keys/keyRoot.ts';
 
 export { cacheFilePath, CACHE_FILE_NAME };
 
@@ -35,7 +37,12 @@ export { cacheFilePath, CACHE_FILE_NAME };
  *   load; started while the store does not answer, it writes the file again
  *   without what its boot checks dropped, so the processes that run no boot
  *   checks (HFS, previews) read what the master kept. Never a key marked
- *   `sensitive`. Mode 600, written to a temporary file then renamed. The
+ *   `sensitive`, but a secret (`KeyDef.secret`) as its sealed object, exactly
+ *   as the store holds it (never its opened value): each process opens it
+ *   with this core's key when it reads the file (`judgeCache`), so a core
+ *   that restarts while the store does not answer keeps its credentials; a
+ *   file of another core (another `core.secretsKey`) opens none of its own
+ *   secrets. Mode 600, written to a temporary file then renamed. The
  *   command line (`unset` on a core's shell) also rewrites it, without a
  *   lock: see `removeCachedKey`.
  * - Read by the master and the API, HFS and previews workers at their start
@@ -49,9 +56,13 @@ export { cacheFilePath, CACHE_FILE_NAME };
  *   (config-validation.js): a cached value never stops a boot. An entry
  *   whose check needs the storages (the account quotas) waits until they
  *   started (`applyWaitingEntries`); it is not counted as dropped.
- * - `mac`: an HMAC keyed from `auth.adminAccessKey` and this core's id (in
- *   the HKDF info: a file signed for another core never verifies, whatever
- *   its `coreId` field says). It detects a truncated or hand-edited file, or
+ * - `mac`: an HMAC keyed from the key root (`keys/keyRoot.ts`: `auth.keyRoot`,
+ *   else `auth.adminAccessKey`) and this core's id (in the HKDF info: a file
+ *   signed for another core never verifies, whatever its `coreId` field says),
+ *   so a rotation of the admin key keeps the file valid once `auth.keyRoot`
+ *   is set. A file an earlier release keyed from the admin key directly is
+ *   ignored once (`[platform-config-cache-invalid]`), then written again at
+ *   the next load. It detects a truncated or hand-edited file, or
  *   one copied from another core or platform. It is not a security boundary:
  *   whoever can write the data directory can read this core's configuration
  *   files and the store's credentials, and so write the rows themselves. A
@@ -68,7 +79,11 @@ export { cacheFilePath, CACHE_FILE_NAME };
 export const CACHE_VERSION = 1;
 /** A file larger than this is not read. */
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
-const MAC_INFO = 'pryv-platform-config-cache:';
+/** The purpose label of the `mac` key, derived from the key root (followed by `:` and this core's id). */
+export const BOOT_CACHE_KEY_PURPOSE = 'platform-config-cache-v1';
+/** The HKDF info of the `mac` key of earlier releases, over `auth.adminAccessKey` (recognized to say why such a file is ignored, never trusted). */
+const LEGACY_MAC_INFO = 'pryv-platform-config-cache:';
+const NO_KEY_ROOT = 'no key root (auth.keyRoot, else auth.adminAccessKey)';
 
 const logger = getLogger('platform-config-cache');
 
@@ -108,7 +123,8 @@ export type BootCacheState = {
   problem: string | null;
 };
 
-type CachedEntry = { family: Family; key: string; value: unknown };
+/** A cached value judged for this process; a secret with its opened `value`, the sealed object (`stored`) and the destination sealed with it. */
+type CachedEntry = { family: Family; key: string; value: unknown; stored?: unknown; dest?: unknown };
 
 let state: BootCacheState = emptyState(null);
 /** The entries in the `store-cache` scope (what `dropCachedKeys` rebuilds it from). */
@@ -142,11 +158,29 @@ function ownCoreId (config: Pick<LocalConfig, 'get' | 'getLocal'>): string {
   return typeof id === 'string' && id !== '' ? id : 'single';
 }
 
-/** The key of the `mac` (from `auth.adminAccessKey` and this core's id), null without an admin key. */
+/**
+ * The key of the `mac`: HKDF(key root, `BOOT_CACHE_KEY_PURPOSE:<core id>`),
+ * from this core's files (the cache is read before the store answers). Null
+ * without a usable root (none, a placeholder, or an `auth.keyRoot` that is
+ * not a string: never a fallback to the admin key then).
+ */
 function macKey (config: Pick<LocalConfig, 'get' | 'getLocal'>): Buffer | null {
+  let root;
+  try {
+    root = readKeyRoot({ get: (p: string) => readLocal(config, p) });
+  } catch {
+    return null;
+  }
+  if (root == null || root.ikm.includes('REPLACE')) return null;
+  return deriveFromRoot(root.ikm, BOOT_CACHE_KEY_PURPOSE + ':' + ownCoreId(config));
+}
+
+/** Whether `mac` is the one an earlier release computed (keyed from `auth.adminAccessKey` directly). */
+function isLegacyMac (config: Pick<LocalConfig, 'get' | 'getLocal'>, content: Omit<BootCacheContent, 'mac'>, given: Buffer): boolean {
   const adminKey = readLocal(config, 'auth:adminAccessKey');
-  if (typeof adminKey !== 'string' || adminKey === '' || adminKey.includes('REPLACE')) return null;
-  return Buffer.from(hkdfSync('sha256', adminKey, Buffer.alloc(0), MAC_INFO + ownCoreId(config), 32));
+  if (typeof adminKey !== 'string' || adminKey === '') return false;
+  const legacy = Buffer.from(macOf(Buffer.from(hkdfSync('sha256', adminKey, Buffer.alloc(0), LEGACY_MAC_INFO + ownCoreId(config), 32)), content), 'hex');
+  return given.length === legacy.length && timingSafeEqual(given, legacy);
 }
 
 /** JSON with the keys of every object sorted (the form the `mac` covers). */
@@ -253,12 +287,15 @@ export function readCacheFile (config: Pick<LocalConfig, 'get' | 'getLocal'>, fi
     return { problem: 'not a cache file of the expected shape' };
   }
   const key = macKey(config);
-  if (key == null) return { problem: 'no auth.adminAccessKey to check it with' };
+  if (key == null) return { problem: NO_KEY_ROOT + ' to check it with' };
   const { mac, ...rest } = content as BootCacheContent;
   const expected = Buffer.from(macOf(key, rest), 'hex');
   const given = /^[0-9a-f]{64}$/.test(mac) ? Buffer.from(mac, 'hex') : Buffer.alloc(0);
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
-    return { problem: 'its mac does not match (edited, truncated, written by another core or platform, or the admin key changed since)' };
+    if (isLegacyMac(config, rest, given)) {
+      return { problem: 'its mac is keyed from auth.adminAccessKey by an earlier release; this release keys it from the key root: ignored this once, written again at the next load of the platform store' };
+    }
+    return { problem: 'its mac does not match (edited, truncated, written by another core or platform, or the key root changed since: auth.keyRoot, else auth.adminAccessKey)' };
   }
   return { content: content as BootCacheContent };
 }
@@ -277,25 +314,53 @@ export function judgeCache (config: LocalConfig, content: Pick<BootCacheContent,
   const entries: CachedEntry[] = [];
   const refused: Array<{ id: string; why: string }> = [];
   const waiting: CachedEntry[] = [];
+  const coreId = ownCoreId(config);
   for (const family of ['platform', 'core'] as const) {
     for (const key of Object.keys(content[family]).sort()) {
-      const value = content[family][key];
+      const cached = content[family][key];
       const id = family + ':' + key;
       const def = isValidKeyName(key) ? defOf(family, key) : null;
       if (def == null) { refused.push({ id, why: 'not a key of this release' }); continue; }
-      if (def.sensitive) { refused.push({ id, why: 'a sensitive key is never cached' }); continue; }
+      const secret = secretOf(def) != null;
+      if (def.sensitive && !secret) { refused.push({ id, why: 'a sensitive key is never cached' }); continue; }
+      // A secret: the sealed object, opened with this core's key (synchronous).
+      let value = cached;
+      let opened: { stored: unknown; dest: unknown } | null = null;
+      if (secret) {
+        if (!settings.secrets) { refused.push({ id, why: 'this core takes no secret from the platform store (platform.configStore.secrets: false)' }); continue; }
+        const o = openSealed(family, coreId, key, cached, null, openingKey(family, config));
+        if ('refused' in o) { refused.push({ id, why: o.detail }); continue; }
+        value = o.value;
+        opened = { stored: cached, dest: o.hasDest ? o.dest : undefined };
+      }
       let why: string | null;
       try {
         why = valueErrors(key, value, family) != null ? 'value refused by the schema' : rowNotApplied(config, { key, value }, settings, family)?.detail ?? null;
       } catch (err) {
         why = 'the check failed (' + (err as Error).message + ')';
       }
-      if (why === DATA_STORE_NOT_STARTED) { waiting.push({ family, key, value }); continue; }
+      const entry: CachedEntry = opened == null ? { family, key, value } : { family, key, value, stored: opened.stored, dest: opened.dest };
+      if (why === DATA_STORE_NOT_STARTED) { waiting.push(entry); continue; }
       if (why != null) { refused.push({ id, why }); continue; }
-      entries.push({ family, key, value });
+      entries.push(entry);
     }
   }
-  return { entries, refused, waiting };
+  // A secret bound to a destination: the destination the cached values (this core's over the platform's) and the files give must be the sealed one.
+  const given = (path: string): unknown => {
+    const key = path.split(':').join('.');
+    const own = entries.find((e) => e.family === 'core' && e.key === key) ?? entries.find((e) => e.family === 'platform' && e.key === key);
+    return own != null ? own.value : readLocal(config, path);
+  };
+  const kept: CachedEntry[] = [];
+  for (const e of entries) {
+    const bound = e.stored !== undefined ? secretOf(defOf(e.family, e.key))?.boundTo ?? [] : [];
+    if (bound.length > 0 && !sameDestination(destinationOf(bound, given), e.dest)) {
+      refused.push({ id: e.family + ':' + e.key, why: `sealed for another destination than this core's (${bound.join(', ')})` });
+      continue;
+    }
+    kept.push(e);
+  }
+  return { entries: kept, refused, waiting };
 }
 
 function setPath (tree: Record<string, unknown>, key: string, value: unknown): void {
@@ -399,7 +464,7 @@ export function applyWaitingEntries (config: CacheConfig): string[] {
   state.waiting = [];
   if (waiting.length === 0 || loadedState() != null) return [];
   const content = { platform: {} as Record<string, unknown>, core: {} as Record<string, unknown> };
-  for (const e of waiting) content[e.family][e.key] = e.value;
+  for (const e of waiting) content[e.family][e.key] = e.stored !== undefined ? e.stored : e.value;
   const judged = judgeCache(config, content);
   const refused = [...judged.refused, ...judged.waiting.map((e) => ({ id: e.family + ':' + e.key, why: DATA_STORE_NOT_STARTED }))];
   if (judged.entries.length > 0) {
@@ -448,10 +513,20 @@ let staleWarned = false;
 
 export type WriteResult = 'written' | 'unchanged' | 'disabled' | 'ignored' | 'nothing-to-cache' | 'removed' | 'failed';
 
+/**
+ * The values of `entries` as the file holds them: a secret as its sealed
+ * object, exactly as the store holds it (never its opened value); no other
+ * sensitive key.
+ */
 function sortedValues (entries: Entry[], family: Family): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const e of [...entries].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)) {
-    if (defOf(family, e.key)?.sensitive === true) continue;
+    const def = defOf(family, e.key);
+    if (secretOf(def) != null) {
+      if (isSealed(e.stored)) out[e.key] = e.stored;
+      continue;
+    }
+    if (def?.sensitive === true) continue;
     out[e.key] = e.value;
   }
   return out;
@@ -519,7 +594,7 @@ export function sweepTemporaryFiles (config: Pick<LocalConfig, 'get' | 'getLocal
 
 /**
  * Writes what this process's last load applied (the master, see `master.ts`).
- * Nothing under `ignore`, without a file or an admin key; an unchanged content
+ * Nothing under `ignore`, without a file or a key root; an unchanged content
  * is not rewritten. While the store holds no row and no revision (a store
  * never written, or reset), an existing file is removed (`removed`, warned
  * once): its values have no row behind them any more. A failure is a warning
@@ -539,7 +614,7 @@ export function writeBootCache (config: Pick<LocalConfig, 'get' | 'getLocal'>): 
       return 'removed';
     }
     const key = macKey(config);
-    if (key == null) throw new Error('no auth.adminAccessKey to sign it with');
+    if (key == null) throw new Error(NO_KEY_ROOT + ' to sign it with');
     const body = { v: CACHE_VERSION, coreId: ownCoreId(config), release: releaseOf(), rev: applied.rev, platform: sortedValues(applied.platform, 'platform'), core: sortedValues(applied.core, 'core') };
     const existing = readCacheFile(config, file);
     if (existing != null && 'content' in existing) {
@@ -570,7 +645,7 @@ export function rewriteBootCache (config: Pick<LocalConfig, 'get' | 'getLocal'>)
     const read = readCacheFile(config, file);
     if (read == null || 'problem' in read) throw new Error(read == null ? 'the file is gone' : read.problem);
     const key = macKey(config);
-    if (key == null) throw new Error('no auth.adminAccessKey to sign it with');
+    if (key == null) throw new Error(NO_KEY_ROOT + ' to sign it with');
     const keep = (family: Family, values: Record<string, unknown>): Record<string, unknown> => {
       const out: Record<string, unknown> = {};
       for (const k of Object.keys(values).sort()) {
@@ -632,7 +707,7 @@ export function removeBootCache (config: Pick<LocalConfig, 'get' | 'getLocal'>, 
  * Removes `key` of `family` from the cache file (a command-line `unset` on
  * this core's shell), signed again. `removed`: the file held it; else
  * `problem` says why the file was not touched when one is there (a file of
- * another user, one that fails its checks, no admin key), null when there
+ * another user, one that fails its checks, no key root), null when there
  * is no file or it did not hold the key.
  *
  * A read-modify-write without a lock against the master's own writes: a
@@ -649,7 +724,7 @@ export function removeCachedKey (config: Pick<LocalConfig, 'get' | 'getLocal'>, 
   if ('problem' in read) return { removed: false, problem: read.problem };
   if (!Object.prototype.hasOwnProperty.call(read.content[family], key)) return { removed: false, problem: null };
   const macK = macKey(config);
-  if (macK == null) return { removed: false, problem: 'no auth.adminAccessKey to sign it with' };
+  if (macK == null) return { removed: false, problem: NO_KEY_ROOT + ' to sign it with' };
   const { mac, writtenAt, ...body } = read.content;
   const values = { ...body[family] };
   delete values[key];
@@ -667,19 +742,20 @@ export function describeCacheFile (config: Pick<LocalConfig, 'get' | 'getLocal'>
   rev?: number;
   writtenAt?: number;
   release?: string;
-  entries?: Array<{ family: Family; key: string; value?: unknown; known: boolean }>;
+  entries?: Array<{ family: Family; key: string; value?: unknown; known: boolean; secret?: { set: true; fingerprint?: string } }>;
 } {
   const file = cacheFilePath(config);
   if (file == null) return { path: null, present: false, problem: 'the cache is off (platform.configStore.cacheFile: false, or no data directory)' };
   const read = readCacheFile(config, file);
   if (read == null) return { path: file, present: false, problem: null };
   if ('problem' in read) return read.owner != null ? { path: file, present: true, problem: read.problem, owner: read.owner } : { path: file, present: true, problem: read.problem };
-  const entries: Array<{ family: Family; key: string; value?: unknown; known: boolean }> = [];
+  const entries: Array<{ family: Family; key: string; value?: unknown; known: boolean; secret?: { set: true; fingerprint?: string } }> = [];
   for (const family of ['platform', 'core'] as const) {
     for (const key of Object.keys(read.content[family]).sort()) {
       const def = isValidKeyName(key) ? defOf(family, key) : null;
-      // The value of a key this release does not know (or a sensitive one) is not shown.
-      if (def == null || def.sensitive) entries.push({ family, key, known: false });
+      // A secret by its fingerprint; the value of a key this release does not know (or a sensitive one) is not shown.
+      if (def != null && secretOf(def) != null) entries.push({ family, key, known: true, secret: secretView(read.content[family][key]) });
+      else if (def == null || def.sensitive) entries.push({ family, key, known: false });
       else entries.push({ family, key, value: read.content[family][key], known: true });
     }
   }

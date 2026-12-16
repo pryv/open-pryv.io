@@ -9,7 +9,8 @@
  * The key root: the source every purpose key without a dedicated setting is
  * derived from (HKDF-SHA256, one label per purpose): stored tokens and session
  * ids, the store-key hashes, transfer identities and links, the erasure ledger,
- * TOTP secrets, the observability credentials, the SMS destination counters.
+ * TOTP secrets, the observability credentials, the SMS destination counters,
+ * the `mac` of the platform configuration's boot cache.
  *
  * In order:
  *   1. `auth.keyRoot` when set: an opaque string whose UTF-8 bytes are the

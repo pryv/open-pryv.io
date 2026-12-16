@@ -15,7 +15,12 @@ import { cacheFileSettingProblem } from './cachePath.ts';
  *   platform.configStore.ignore     PER-CORE  true: the core loads no value from the store (false)
  *   platform.configStore.localOnly  PER-CORE  configuration keys the core always takes from its files ([])
  *   platform.configStore.cacheFile  PER-CORE  the boot cache: an absolute path, or false (cachePath.ts)
+ *   platform.configStore.secrets    PER-CORE  false: no secret row applied, written through or cached here (true)
  *
+ * - `secrets: false`: a core under a rule "no third-party credential outside
+ *   this host's files": it applies no secret row (`notApplied: secrets-off`),
+ *   refuses a secret written through it (403 `platform-config-secrets-off`) and
+ *   caches none. A release that predates the setting ignores it.
  * - `ignore: true`: the escape hatch for a harmful row. The core keeps its
  *   files' values for every key (one warning at boot); it still serves the
  *   platform configuration routes, so the row can be removed through it.
@@ -45,7 +50,8 @@ import { cacheFileSettingProblem } from './cachePath.ts';
 type ConfigReader = { get: (key: string) => unknown; getLocal?: (key: string) => unknown };
 
 export type ConfigStoreReport = { problems: Array<{ message: string; path: string[] }>; warnings: string[] };
-export type ConfigStoreSettings = { ignore: boolean; localOnly: string[] };
+/** `secrets`: false when this core applies, writes and caches no secret row (`platform.configStore.secrets: false`). */
+export type ConfigStoreSettings = { ignore: boolean; localOnly: string[]; secrets: boolean };
 
 const MAX_LOCAL_ONLY = 200;
 
@@ -103,7 +109,17 @@ function resolve (config: ConfigReader): { settings: ConfigStoreSettings; report
   if (ignore && localOnly.length > 0) {
     warnings.push("'platform.configStore.localOnly' is set but not used: 'platform.configStore.ignore' is true, this core loads no value from the platform store.");
   }
-  return { settings: { ignore, localOnly }, report: { problems, warnings } };
+  // Fails closed: anything but true / unset keeps the secrets out.
+  const rawSecrets = readLocal(config, 'platform:configStore:secrets');
+  let secrets = true;
+  if (rawSecrets != null) {
+    if (rawSecrets === false || rawSecrets === 'false') secrets = false;
+    else if (rawSecrets !== true && rawSecrets !== 'true') {
+      secrets = false;
+      problem('platform.configStore.secrets', 'must be true or false');
+    }
+  }
+  return { settings: { ignore, localOnly, secrets }, report: { problems, warnings } };
 }
 
 /** Problems (the boot refuses them) and warnings of `platform.configStore`. */

@@ -83,6 +83,24 @@ describe('[MAILFCD] mail façade', () => {
     assert.strictEqual(res.sent, true);
   });
 
+  it('[MFCDA] close() then init() again in one process: started with the new settings (a changed transport applies without a restart)', async () => {
+    const subjectFrom = async (from) => {
+      await mail.init({ getAllMailTemplates: async () => STUB_TEMPLATES, smtp: { jsonTransport: true }, from, defaultLang: 'en' });
+      const res = await mail.send({ type: 'welcome-email', lang: 'en', recipient: { email: 'alice@example.com' }, substitutions: { username: 'a' } });
+      return JSON.parse(res.result.message).from;
+    };
+    const first = await subjectFrom({ name: 'First', address: 'first@example.com' });
+    await mail.close();
+    assert.strictEqual(mail.isActive(), false);
+    const second = await subjectFrom({ name: 'Second', address: 'second@example.com' });
+    assert.strictEqual(first.address, 'first@example.com');
+    assert.strictEqual(second.address, 'second@example.com');
+    // A second init without a close is still ignored.
+    await mail.init({ getAllMailTemplates: async () => STUB_TEMPLATES, smtp: { jsonTransport: true }, from: 'third@example.com' });
+    const res = await mail.send({ type: 'welcome-email', lang: 'en', recipient: { email: 'alice@example.com' }, substitutions: { username: 'a' } });
+    assert.strictEqual(JSON.parse(res.result.message).from.address, 'second@example.com');
+  });
+
   it('[MFCD8] a type with no stored row is sent in the holder\'s shipped language; a type stored in English only is sent in English', async () => {
     await mail.init({
       getAllMailTemplates: async () => [

@@ -32,6 +32,12 @@
 # that name (on such a rollback, remove it from `refused`), and one that predates the
 # capability coreConfig refuses it (on such a rollback, remove that line).
 #
+# The credentials the platform store can hold sealed (SMTP, SMS provider) stay in the files
+# too: their keys are read-only above (the per-core ones through coreConfig: readonly). Also
+# add `platform: { configStore: { secrets: false } }` to the same file: this core then
+# applies, writes and caches no secret row whatever another core writes (a release that
+# predates the setting ignores it).
+#
 # Copy the `admin.lockdown` block into this core's configuration file (override-config.yml),
 # then restart the core. Lockdown is per core and is never edited through the API.
 # Setup, administrator roles and claim codes stay reachable whatever the profile.
@@ -236,6 +242,17 @@ admin:
         - services.mfa.attempts.backoff.maxSeconds
         - services.mfa.attempts.perAccountWindowSeconds
         - services.mfa.attempts.perSession
+        - services.mfa.defaultMethod
+        - services.mfa.methods.sms.active
+        - services.mfa.methods.sms.codeLength
+        - services.mfa.methods.sms.codeTtlSeconds
+        - services.mfa.methods.sms.contentKeys
+        - services.mfa.methods.sms.endpoints
+        - services.mfa.methods.sms.mode
+        - services.mfa.methods.sms.sendLimits.minIntervalSeconds
+        - services.mfa.methods.sms.sendLimits.perCorePerHour
+        - services.mfa.methods.sms.sendLimits.perDestinationPerDay
+        - services.mfa.methods.sms.sendLimits.perUserPerHour
         - services.mfa.methods.totp.active
         - setup.codeTtlHours
         - setup.registrationWhilePending

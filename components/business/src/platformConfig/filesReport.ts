@@ -6,8 +6,9 @@
  */
 import { isDeepStrictEqual } from 'node:util';
 import { STORE_SCOPES } from '@pryv/boiler';
-import { keyDef, coreKeyDef, isCoreKey, valueErrors, rowNotApplied, configStoreSettings, isPinnedLocal, NOT_IN_STORE, BOOT_REQUIRED_KEYS } from './index.ts';
+import { keyDef, coreKeyDef, isCoreKey, valueErrors, rowNotApplied, rowLoadable, configStoreSettings, isPinnedLocal, NOT_IN_STORE, BOOT_REQUIRED_KEYS, secretOf } from './index.ts';
 import type { Entry, NotApplied, LocalConfig } from './index.ts';
+import { isSealed, openingKey, fingerprintWith } from './secrets.ts';
 import { EXTRA_TOP_LEVEL_KEYS, findRule, matchScore } from '../effectiveConfig/classification.ts';
 import { encodePath } from '../effectiveConfig/snapshot.ts';
 import type { ConfigScope } from '../effectiveConfig/snapshot.ts';
@@ -86,8 +87,8 @@ function leaves (node: unknown, segments: string[], depth: number, out: string[]
     if (node !== undefined) out.push(segments);
     return;
   }
-  // A key whose row replaces the files' value whole (`hostings`): one line, compared whole.
-  if (keyDef(segments.join('.'))?.replaces === true) {
+  // A key whose row replaces the files' value whole (`hostings`, a credential such as `services.email.smtp.auth`): one line, compared whole.
+  if (keyDef(segments.join('.'))?.replaces === true || coreKeyDef(segments.join('.'))?.replaces === true) {
     if (node !== undefined) out.push(segments);
     return;
   }
@@ -156,9 +157,14 @@ export function filesReport ({ scopes, rows, config, notApplied: rowsNotApplied,
     if (isPinnedLocal(settings, name)) return { status: 'floor', reason: 'this core takes the key from its own files (platform.configStore.localOnly)' };
     // A row of this core first (a per-core key, or a platform key marked `perCore`), then the platform row.
     const coreRow = coreKeyDef(name) != null ? coreRows?.get(name) : undefined;
-    if (coreRow != null && valueErrors(name, coreRow.value, 'core') == null) {
+    if (coreRow != null && rowLoadable(name, coreRow.value, 'core')) {
       const notApplied = coreNotApplied != null ? coreNotApplied.get(name) ?? null : rowNotApplied(config, coreRow, settings, 'core');
       if (notApplied == null) {
+        if (isSealed(coreRow.value)) {
+          return equalSecret(config, 'core', name, coreRow.value, value)
+            ? { status: 'removable', reason: 'equal to the sealed row of this core in the platform store (compared by fingerprint), which this core applies; ' + SECRET_ROLLBACK }
+            : { status: 'movable', reason: 'the sealed row of this core in the platform store (another value) applies: this line is used only if the row is removed' };
+        }
         if (isDeepStrictEqual(coreRow.value, value)) return { status: 'removable', reason: 'equal to the row of this core in the platform store, which this core applies' };
         return { status: 'movable', reason: 'the row of this core in the platform store (another value) applies: this line is used only if the row is removed' };
       }
@@ -167,15 +173,23 @@ export function filesReport ({ scopes, rows, config, notApplied: rowsNotApplied,
     if (isCoreKey(name)) {
       // A value no row may hold (e.g. a log level that hides warnings) stays a line of the files.
       const refused = valueErrors(name, value, 'core')?.[0] as { code?: unknown; message?: unknown } | undefined;
-      if (refused?.code === 'VALUE_REFUSED') return { status: 'floor', reason: 'a row of this core may not hold this value: ' + String(refused.message) };
+      if (refused?.code === 'VALUE_REFUSED' && secretOf(coreKeyDef(name)) == null) return { status: 'floor', reason: 'a row of this core may not hold this value: ' + String(refused.message) };
+      if (secretOf(coreKeyDef(name)) != null) {
+        return { status: 'movable', reason: 'the platform store can hold it sealed for this core (the portal\'s per-core settings, or bin/platform-config.js core set --secret / seed --with-secrets on this core)' };
+      }
       return { status: 'movable', reason: 'the platform store can hold it for this core (the portal\'s per-core settings, or bin/platform-config.js core set)' };
     }
     const bootRequired = BOOT_REQUIRED_KEYS.includes(name);
     const row = rows.get(name);
     const MINIMUM = 'this line is this core\'s minimum (a platform store row laxer than it is not applied here): removing it drops this core\'s minimum';
-    if (row != null && valueErrors(name, row.value) == null) {
+    if (row != null && rowLoadable(name, row.value)) {
       const notApplied = rowsNotApplied != null ? rowsNotApplied.get(name) ?? null : rowNotApplied(config, row, settings);
       if (notApplied != null) return { status: 'floor', reason: 'the platform store row is not applied on this core (' + notApplied.detail + ')' };
+      if (isSealed(row.value)) {
+        return equalSecret(config, 'platform', name, row.value, value)
+          ? { status: 'removable', reason: 'equal to the sealed platform store row (compared by fingerprint), which this core applies; ' + SECRET_ROLLBACK }
+          : { status: 'movable', reason: 'the sealed platform store row (another value) applies: this line is used only if the row is removed' };
+      }
       if (minimum) {
         return isDeepStrictEqual(row.value, value)
           ? { status: 'floor', reason: 'equal to the platform store row; ' + MINIMUM }
@@ -195,12 +209,24 @@ export function filesReport ({ scopes, rows, config, notApplied: rowsNotApplied,
       return { status: 'movable', reason: 'the platform store row (another value) applies: this line is used only if the row is removed' };
     }
     if (minimum) return { status: 'floor', reason: MINIMUM + ' (the platform store can hold the key for the other cores: bin/platform-config.js seed, or the portal)' };
+    if (secretOf(keyDef(name)) != null) {
+      return { status: 'movable', reason: 'the platform store can hold it sealed (the portal, or bin/platform-config.js set --secret / seed --with-secrets on a core\'s shell)' };
+    }
     return {
       status: 'movable',
       reason: 'the platform store can hold it (bin/platform-config.js seed, or the portal)' +
         (bootRequired ? '; the boot checks require a value: once it is in the store, this core takes it from its boot cache or the store at boot' : '')
     };
   }
+}
+
+/** What a removable secret line says: an earlier release (a rollback) reads the line, not the sealed row. */
+const SECRET_ROLLBACK = 'a release before secrets in the platform store does not read the row: keep the line until this core cannot be rolled back to one';
+
+/** Whether the line's value of a secret equals the sealed row (by fingerprint, under this core's key of the family). */
+function equalSecret (config: LocalConfig, family: 'platform' | 'core', key: string, sealed: { fp: string }, value: unknown): boolean {
+  const material = openingKey(family, config);
+  return material != null && fingerprintWith(material, key, value) === sealed.fp;
 }
 
 /** Why a key the store does not hold stays in the files. */

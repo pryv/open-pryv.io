@@ -12,7 +12,7 @@ import {
   configPath, isValidKeyName, valueErrors, coreKeyDef, coreRowKeys, isCoreKey, getCoreEntry, getEntry, listCoreEntries, listEntries,
   currentRev, notAppliedRows, notAppliedCoreRows, configStoreSettings, isPinnedLocal, crossCheckProblems, rowNotApplied, restartPending,
   operatorLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL, CORE_SOURCE_LABEL, coreIdRowsProblem, STORE_CORE_ID_PATTERN,
-  BOOT_REQUIRED_KEYS
+  BOOT_REQUIRED_KEYS, secretOf, rowLoadable as isRowLoadable, writeSealer, SecretKeyError, secretView, readerWith
 } from 'business/src/platformConfig/index.ts';
 import type { Entry, KeyDef, KvStore, NotApplied, ScopedConfig } from 'business/src/platformConfig/index.ts';
 import { setCoreEntry, unsetCoreEntry, seedCore, listCoreHistory, coreRevertProblem } from 'business/src/platformConfig/coreRows.ts';
@@ -25,7 +25,7 @@ import { lockdownView, lockdownRefusal, lockdownKeyRefusal } from 'business/src/
 import { holdsPlatformPermission, STEP_UP_MESSAGE } from './helpers/ownerGate.ts';
 import {
   ifRevParam, validateOnlyParam, forceParam, bootRequiredRefusal, extraParams, revMoved, writeOptionsFor, updatedByOf, stepUpMissing, auditValue, recordAct,
-  valueRefusal
+  valueRefusal, secretWriteRefusal, secretKeyRefusal, secretEntryView
 } from './helpers/platformConfigShared.ts';
 import type { ConfigMethodContext as Context } from './helpers/platformConfigShared.ts';
 import { factory as errors, APIError } from 'errors';
@@ -127,13 +127,14 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
 
   /** Whether a row of a core is loadable (as the scope load judges it). */
   function loadable (key: string, entry: Entry | null): boolean {
-    return entry != null && coreKeyDef(key) != null && valueErrors(key, entry.value, 'core') == null;
+    return entry != null && coreKeyDef(key) != null && isRowLoadable(key, entry.value, 'core');
   }
 
   /** Whether the platform row of `key` gives this core a value (a row its schema takes and this core applies). */
   async function platformRowApplies (key: string): Promise<boolean> {
     const entry = await getEntry(db(), key);
-    return entry != null && valueErrors(key, entry.value) == null && rowNotApplied(config, entry) == null;
+    if (entry == null || !isRowLoadable(key, entry.value)) return false;
+    return !(await notAppliedRows(config, db())).has(key) && rowNotApplied(config, entry) == null;
   }
 
   /**
@@ -149,8 +150,27 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     const rowLoadable = loadable(key, entry);
     const notApplied = rowLoadable ? coreNotApplied.get(key) ?? null : null;
     const coreApplied = rowLoadable && notApplied == null;
-    const platformRow = !isCoreKey(key) && platformEntry != null && valueErrors(key, platformEntry.value) == null ? platformEntry : null;
+    const platformRow = !isCoreKey(key) && platformEntry != null && isRowLoadable(key, platformEntry.value) ? platformEntry : null;
     const platformApplied = platformRow != null && !platformNotApplied.has(key);
+    if (secretOf(def) != null) {
+      // A secret: never its value (secretEntryView); the platform row it hides by its fingerprint.
+      const view = secretEntryView(config, 'core', key, def, entry, entry != null ? coreNotApplied.get(key) ?? null : null, {
+        key,
+        family: isCoreKey(key) ? 'core' : 'platform',
+        source: coreApplied ? CORE_SOURCE_LABEL : platformApplied ? SOURCE_LABEL : 'local',
+        appliesAt: def.appliesAt,
+        sensitive: def.sensitive,
+        stepUp: true,
+        capability: def.capability,
+        ownerOnly: def.ownerOnly === true,
+        platformScope: def.platformScope === true,
+        early: def.early === true,
+        locked: lockedOf(key, def),
+        pinnedLocal: isPinnedLocal(settings, key)
+      }, !coreApplied && platformApplied ? { source: SOURCE_LABEL, row: platformRow } : null);
+      if (platformApplied) view.platformRow = secretView(platformRow.value);
+      return view;
+    }
     const out: Record<string, unknown> = {
       key,
       family: isCoreKey(key) ? 'core' : 'platform',
@@ -286,8 +306,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       result.rev = await currentRev(db());
       result.entries = await views(coreRowKeys());
       Object.assign(result, await restartFlags());
-      const { ignore, localOnly } = configStoreSettings(config);
-      result.configStore = { ignore, localOnly: [...localOnly] };
+      const { ignore, localOnly, secrets } = configStoreSettings(config);
+      result.configStore = { ignore, localOnly: [...localOnly], secrets };
       result.bootCache = bootCacheView();
     }));
 
@@ -343,8 +363,70 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     }));
 
   /** PUT of a key: `system.coreConfig.set`, or with `validateOnly: true` `system.coreConfig.validate` (not recorded). */
+  /**
+   * The secrets of this core bound to `key` (`KeyDef.secret.boundTo`) whose row
+   * a change of `key` to `value` (undefined: its row removed) would leave sealed
+   * for another destination: 409 `platform-config-secret-bound` unless
+   * `clearSecrets` (those rows are then removed in the same call). Answers the
+   * refusal, or the keys to clear.
+   */
+  async function boundSecrets (key: string, value: unknown, clearSecrets: boolean): Promise<{ refusal: APIError | null; clear: string[] }> {
+    const coreId = coreIdOf(config);
+    const bound = coreRowKeys().filter((k) => secretOf(coreKeyDef(k))?.boundTo.includes(key) === true);
+    if (bound.length === 0) return { refusal: null, clear: [] };
+    const withRows: string[] = [];
+    for (const k of bound) if (await getCoreEntry(db(), coreId, k) != null) withRows.push(k);
+    if (withRows.length === 0) return { refusal: null, clear: [] };
+    const path = configPath(key);
+    const now = (await readerWith(config, db())).get(path);
+    const after = (await readerWith(config, db(), new Map(), new Map([[key, value]]))).get(path);
+    if (isDeepStrictEqual(now, after)) return { refusal: null, clear: [] };
+    if (clearSecrets) return { refusal: null, clear: withRows };
+    return {
+      refusal: new APIError('platform-config-secret-bound',
+        `"${key}" says where the stored credential of ${withRows.map((k) => '"' + k + '"').join(', ')} is sent: changing it would send that credential elsewhere. ` +
+        'Repeat with `clearSecrets: true` (the stored credential is removed in the same call), then set the credential for the new destination.',
+        { httpStatus: 409, data: { key, secrets: withRows } }),
+      clear: []
+    };
+  }
+
+  /**
+   * Removes the secrets a change of their destination cleared (`clearSecrets`),
+   * each recorded beside the write. A removal that fails is answered
+   * (`notCleared`): the row stays, sealed for the former destination, so it is
+   * not applied (`secret-destination`), but the caller asked for its removal.
+   */
+  async function clearBound (keys: string[], context: Context): Promise<{ cleared: string[]; notCleared: string[]; rev: number }> {
+    const coreId = coreIdOf(config);
+    const cleared: string[] = [];
+    const notCleared: string[] = [];
+    // The revision after the last removal (0: none): a write answers the revision after the whole operation.
+    let rev = 0;
+    for (const k of keys) {
+      try {
+        const removed = await unsetCoreEntry(db(), coreId, k, updatedByOf(config, context.adminSubject), writeOptionsFor(config));
+        rev = Math.max(rev, removed.rev);
+        if (removed.before != null) cleared.push(k);
+      } catch (err) {
+        notCleared.push(k);
+        logger.error(`[platform-config] the bound secret "${k}" was not removed after a change of its destination: ${(err as Error).message}`);
+      }
+    }
+    return { cleared, notCleared, rev };
+  }
+
+  /** The fields of the audit record and of the answer for the secrets a change of their destination removed (or failed to). */
+  function clearedFields (done: { cleared: string[]; notCleared: string[]; rev: number }): { record: Record<string, unknown>; answer: Record<string, unknown>; rev: number } {
+    const record: Record<string, unknown> = {};
+    const answer: Record<string, unknown> = {};
+    if (done.cleared.length > 0) { record.clearSecrets = done.cleared; answer.clearedSecrets = done.cleared; }
+    if (done.notCleared.length > 0) { record.notClearedSecrets = done.notCleared; answer.notClearedSecrets = done.notCleared; }
+    return { record, answer, rev: done.rev };
+  }
+
   const putKey = (dryRun: boolean) => wrap(async (context: Context, params, result: ResultBag) => {
-    const extra = extraParams(params, ['coreId', 'key', 'value', 'ifRev', 'validateOnly']);
+    const extra = extraParams(params, ['coreId', 'key', 'value', 'ifRev', 'validateOnly', 'clearSecrets']);
     if (extra != null) return extra;
     const key = keyParam(params);
     const def = key == null ? null : coreKeyDef(key);
@@ -364,8 +446,13 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     if (notHeld != null) return notHeld;
     const pinned = pinnedRefusal(key);
     if (pinned != null) return pinned;
+    const clearSecrets = booleanParamOf(params.clearSecrets);
+    if (clearSecrets == null) return errors.invalidParametersFormat('`clearSecrets` must be `true` or `false`.', { key });
+    const secret = secretOf(def) != null;
+    const noSecret = secretWriteRefusal(config, 'core', key, def);
+    if (noSecret != null) return noSecret;
     const schemaErrors = valueErrors(key, params.value, 'core');
-    if (schemaErrors != null) return valueRefusal(key, schemaErrors);
+    if (schemaErrors != null) return valueRefusal(key, schemaErrors, def);
     const problems = await crossCheckProblems(config, key, params.value, 'core');
     if (problems.length > 0) {
       return new APIError('platform-config-cross-check',
@@ -376,6 +463,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     if (hosting != null) return hosting;
     const shortens = shortensLocal(key, def, params.value);
     if (shortens != null) return shortens;
+    const bound = await boundSecrets(key, params.value, clearSecrets);
+    if (bound.refusal != null) return bound.refusal;
     const needsStepUp = def.sensitive || def.stepUp === true || def.platformScope === true;
     if (dryRun) {
       if (rev.ifRev != null) {
@@ -387,6 +476,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       result.coreId = coreIdOf(config);
       result.appliesAt = def.appliesAt;
       result.stepUp = needsStepUp;
+      if (secret) result.secret = true;
+      if (bound.clear.length > 0) result.wouldClearSecrets = bound.clear;
       const notHere = rowNotApplied(config, { key, value: params.value }, undefined, 'core');
       result.wouldApplyHere = notHere == null;
       if (notHere != null) {
@@ -399,20 +490,41 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     const coreId = coreIdOf(config);
     let written;
     try {
-      written = await setCoreEntry(db(), coreId, key, params.value, updatedByOf(config, context.adminSubject), writeOptionsFor(config, rev.ifRev));
+      // A credential is sealed for the destination as the store gives it now (not as this
+      // worker last loaded it: a host written meanwhile through another core or the shell counts).
+      const reader = secret ? await readerWith(config, db()) : null;
+      const options = reader != null
+        ? { ...writeOptionsFor(config, rev.ifRev), seal: writeSealer('core', coreId, config, (p) => reader.get(p)) }
+        : writeOptionsFor(config, rev.ifRev);
+      written = await setCoreEntry(db(), coreId, key, params.value, updatedByOf(config, context.adminSubject), options);
     } catch (err) {
-      if (err instanceof InvalidValueError) return valueRefusal(key, err.errors);
+      if (err instanceof InvalidValueError) return valueRefusal(key, err.errors, def);
       if (err instanceof UnknownKeyError) return unknownKey(key);
       if (err instanceof RevisionMovedError) return revMoved(err);
+      if (err instanceof SecretKeyError) return secretKeyRefusal(err, key);
       throw err;
     }
     // The row landed: record it first, nothing after this fails the call.
-    recordAct(config, context, key, def, written.before, written.after, { target: { coreId } });
+    const cleared = clearedFields(await clearBound(bound.clear, context));
+    recordAct(config, context, key, def, written.before, written.after, { target: { coreId }, ...cleared.record });
     await reloadQuietly();
     result.entry = (await views([key]).catch(() => [null]))[0];
     result.appliesAt = def.appliesAt;
-    result.rev = written.rev;
+    // The revision after the whole operation (the cleared secrets bump it again): a next write with it is not stale.
+    result.rev = Math.max(written.rev, cleared.rev);
+    Object.assign(result, cleared.answer);
+    if (secret) {
+      Object.assign(result, {
+        key, secret: true, set: true, fingerprint: secretView(written.after.value).fingerprint ?? null, updatedAt: written.after.updatedAt, updatedBy: written.after.updatedBy
+      });
+    }
   });
+
+  function booleanParamOf (raw: unknown): boolean | null {
+    if (raw === undefined || raw === false || raw === 'false') return false;
+    if (raw === true || raw === 'true') return true;
+    return null;
+  }
 
   systemAPI.register('system.coreConfig.set', auditAs('subject'), putKey(false));
   systemAPI.register('system.coreConfig.validate', auditAs('subject'), putKey(true));
@@ -420,12 +532,14 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   systemAPI.register('system.coreConfig.delete',
     auditAs('subject'),
     wrap(async (context: Context, params, result: ResultBag) => {
-      const extra = extraParams(params, ['coreId', 'key', 'ifRev', 'force']);
+      const extra = extraParams(params, ['coreId', 'key', 'ifRev', 'force', 'clearSecrets']);
       if (extra != null) return extra;
       const key = keyParam(params);
       if (key == null) return unknownKey(params.key);
       const wrong = wrongCore(params.coreId);
       if (wrong != null) return wrong;
+      const clearSecrets = booleanParamOf(params.clearSecrets);
+      if (clearSecrets == null) return errors.invalidParametersFormat('`clearSecrets` must be `true` or `false`.', { key });
       const coreId = coreIdOf(config);
       const known = coreKeyDef(key);
       const row = await getCoreEntry(db(), coreId, key);
@@ -447,6 +561,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         ? bootRequiredRefusal(key, BOOT_REQUIRED_KEYS, force, !await platformRowApplies(key))
         : null;
       if (bootRequired != null) return bootRequired;
+      // The removal of a destination's row moves the destination to the files' value.
+      const bound = row != null && known != null ? await boundSecrets(key, undefined, clearSecrets) : { refusal: null, clear: [] };
+      if (bound.refusal != null) return bound.refusal;
       const needsStepUp = def.sensitive || def.stepUp === true || def.platformScope === true;
       if (stepUpMissing(config, needsStepUp ? { ...def, stepUp: true } : def, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
       let removed;
@@ -457,16 +574,23 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         if (err instanceof RevisionMovedError) return revMoved(err);
         throw err;
       }
+      let answeredRev = removed.rev;
       if (removed.before != null) {
+        const cleared = clearedFields(await clearBound(bound.clear, context));
+        answeredRev = Math.max(answeredRev, cleared.rev);
         // A removal asked with `force=true` says so in its record (only then).
-        recordAct(config, context, key, def, removed.before, null, force ? { target: { coreId }, force: true } : { target: { coreId } });
+        const extraRecord: Record<string, unknown> = force ? { target: { coreId }, force: true } : { target: { coreId } };
+        Object.assign(extraRecord, cleared.record);
+        Object.assign(result, cleared.answer);
+        recordAct(config, context, key, def, removed.before, null, extraRecord);
         await reloadQuietly();
       }
       result.key = key;
       result.coreId = coreId;
       result.deleted = removed.before != null;
       if (known != null) result.entry = (await views([key]).catch(() => [null]))[0];
-      result.rev = removed.rev;
+      // The revision after the whole operation (the cleared secrets included).
+      result.rev = answeredRev;
     }));
 
   systemAPI.register('system.coreConfig.seed',

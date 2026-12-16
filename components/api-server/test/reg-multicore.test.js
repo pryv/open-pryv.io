@@ -1292,6 +1292,26 @@ describe('[RGMC] register: multi-core', function () {
       assert.strictEqual(coreBInfo.release, '9.9.9');
     });
 
+    it('[MC07D] says whether each core holds a core.secretsKey, and which cores publish the same key check (never a key)', async function () {
+      await seedCore(CORE_B, { hosting: 'us-east-1', release: '9.9.9', secretsKey: true, secretsKeyCheck: '0a1b2c3d' });
+      await seedCore('core-mc07d', { secretsKey: true, secretsKeyCheck: '0a1b2c3d' });
+      try {
+        const res = await request.get('/system/admin/cores').set('Authorization', 'some_key_yo');
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        const byId = Object.fromEntries(res.body.cores.map((c) => [c.id, c]));
+        assert.strictEqual(byId[CORE_B].secretsKey, true);
+        assert.deepStrictEqual(byId[CORE_B].secretsKeySharedWith, ['core-mc07d']);
+        assert.deepStrictEqual(byId['core-mc07d'].secretsKeySharedWith, [CORE_B]);
+        assert.strictEqual(typeof byId[CORE_A].secretsKey, 'boolean');
+        assert.ok(!JSON.stringify(res.body).includes('secretsKeyCheck'), 'the check itself is not answered');
+      } finally {
+        const db = getPlatformDB();
+        if (typeof db.deleteCoreInfo === 'function') await db.deleteCoreInfo('core-mc07d');
+        else await seedCore('core-mc07d', { available: false });
+        await seedCore(CORE_B, { hosting: 'us-east-1', release: '9.9.9', secretFingerprints: { 'auth.adminAccessKey': 'abcd1234', 'cluster.peerKey': 'NOT HEX!', 'other.key': '12345678' } });
+      }
+    });
+
     it('[MC07C] the fingerprints are answered to `config:security` holders only: a viewer gets the list without them', async function () {
       const roles = require('business/src/admin/roles.ts');
       const sessions = require('business/src/admin/sessions.ts');
@@ -1305,6 +1325,8 @@ describe('[RGMC] register: multi-core', function () {
         const coreBInfo = res.body.cores.find(c => c.id === CORE_B);
         assert.ok(coreBInfo, 'listed');
         assert.deepStrictEqual(coreBInfo.secretFingerprints, {});
+        assert.deepStrictEqual(coreBInfo.secretsKeySharedWith, []);
+        assert.strictEqual(typeof coreBInfo.secretsKey, 'boolean');
         assert.strictEqual(coreBInfo.release, '9.9.9');
       } finally {
         await db.deletePlatformKv('admin-role/' + userId);

@@ -104,7 +104,7 @@ function listTree (dir) {
 // install directory, generated secrets and the date masked.
 // UPDATE_INIT_SNAPSHOTS=1 rewrites them.
 const SNAPSHOT_DIR = path.resolve(__dirname, 'fixtures/init-wizard');
-const SECRET_KEYS = new Set(['adminAccessKey', 'keyRoot', 'filesReadTokenSecret', 'stateKey', 'piiHmacKey', 'atRestKey', 'peerKey', 'password', 'hmacKey']);
+const SECRET_KEYS = new Set(['adminAccessKey', 'keyRoot', 'filesReadTokenSecret', 'stateKey', 'piiHmacKey', 'atRestKey', 'peerKey', 'password', 'hmacKey', 'secretsKey']);
 
 function snapshotOf (configDir) {
   const mask = (v, key) => {
@@ -240,7 +240,7 @@ describe('[INWZ] bin/init.js generated files', function () {
     for (const secret of [password, peerKey]) assert.ok(!others.includes(secret), 'a secret of its own');
     assert.notStrictEqual(password, peerKey);
     // --non-interactive: named in the summary, never printed
-    assert.match(res.output, /Generated secrets \([^)]*storages\.engines\.rqlite\.auth\.password, cluster\.peerKey, accountErasure\.ledger\.hmacKey\) were written to/);
+    assert.match(res.output, /Generated secrets \([^)]*storages\.engines\.rqlite\.auth\.password, cluster\.peerKey, accountErasure\.ledger\.hmacKey, core\.secretsKey\) were written to/);
     assert.ok(!res.output.includes(password) && !res.output.includes(peerKey), 'values not printed');
     // documented in the appendix (the defaults, commented out)
     const text = fs.readFileSync(path.join(configDir, 'pryv-config.yml'), 'utf8');
@@ -263,7 +263,8 @@ describe('[INWZ] bin/init.js generated files', function () {
       const c2 = readConfig(typedDir);
       assert.ok(c2.storages.engines.rqlite.auth.password.length >= 32);
       assert.ok(c2.cluster.peerKey.length >= 32);
-      assert.match(r2.output, /Generated secrets \(auth\.keyRoot, storages\.engines\.rqlite\.auth\.password, cluster\.peerKey, accountErasure\.ledger\.hmacKey\) were written to/);
+      assert.match(r2.output, /Generated secrets \(auth\.keyRoot, storages\.engines\.rqlite\.auth\.password, cluster\.peerKey, accountErasure\.ledger\.hmacKey, core\.secretsKey\) were written to/);
+      assert.ok(c2.core.secretsKey.length >= 32, 'this core\'s own secrets key too');
       assert.ok(c2.accountErasure.ledger.hmacKey.length >= 43, 'the erasure ledger key too');
       assert.ok(c2.auth.keyRoot.length >= 32 && c2.auth.keyRoot !== c2.auth.adminAccessKey, 'and a key root apart from the typed admin key');
     } finally {
@@ -485,7 +486,8 @@ describe('[INWP] bin/init.js profiles, diagnostics, cluster gating, PaaS mode an
       // The snapshot was recorded with the wizard as it was before the portal,
       // cluster and profile steps existed, from these same answers (plus the
       // cluster credentials every install gets since). The admin key scope is
-      // written since too: `full`, the value boot took without it.
+      // written since too: `full`, the value boot took without it; and the core's own
+      // secrets key (core.secretsKey), generated whatever the answers.
       const res = runWizard(configDir, [], ANSWERS + 'portal.mode: none\n');
       assert.strictEqual(res.status, 0, res.output);
       assertSnapshot('default-dnsless-before-portal', configDir, (s) => {
@@ -910,7 +912,7 @@ describe('[INWR] bin/init.js secrets output, appendix and published ports', func
   function secretValues (config) {
     return [config.auth.adminAccessKey, config.auth.keyRoot, config.auth.filesReadTokenSecret, config.platform.piiHmacKey,
       config.letsEncrypt?.atRestKey, config.storages.engines.rqlite.auth.password, config.cluster.peerKey,
-      config.accountErasure.ledger.hmacKey, config.oauth?.stateKey, config.sso?.stateKey].filter((v) => typeof v === 'string' && v.length > 0);
+      config.accountErasure.ledger.hmacKey, config.oauth?.stateKey, config.sso?.stateKey, config.core?.secretsKey].filter((v) => typeof v === 'string' && v.length > 0);
   }
 
   /** The generated config text split into the written part and the appendix. */

@@ -73,8 +73,18 @@ const CORE = Object.freeze({
   }
 });
 
-/** The `mac` as the format defines it: HMAC-SHA-256 over the canonical JSON, keyed by HKDF(admin key, "pryv-platform-config-cache:" + core id). */
-function signed (content, adminKey = ADMIN_KEY, coreId = content.coreId) {
+/**
+ * The `mac` as the format defines it: HMAC-SHA-256 over the canonical JSON, keyed by
+ * HKDF(key root, "platform-config-cache-v1:" + core id); the key root is auth.keyRoot, else the admin key.
+ */
+function signed (content, root = ADMIN_KEY, coreId = content.coreId) {
+  const key = Buffer.from(crypto.hkdfSync('sha256', root, Buffer.alloc(0), 'platform-config-cache-v1:' + coreId, 32));
+  const { mac, ...rest } = content;
+  return { ...rest, mac: crypto.createHmac('sha256', key).update(bootCache.canonical(rest)).digest('hex') };
+}
+
+/** The `mac` an earlier release wrote: keyed by HKDF(admin key, "pryv-platform-config-cache:" + core id). */
+function legacySigned (content, adminKey = ADMIN_KEY, coreId = content.coreId) {
   const key = Buffer.from(crypto.hkdfSync('sha256', adminKey, Buffer.alloc(0), 'pryv-platform-config-cache:' + coreId, 32));
   const { mac, ...rest } = content;
   return { ...rest, mac: crypto.createHmac('sha256', key).update(bootCache.canonical(rest)).digest('hex') };
@@ -193,7 +203,7 @@ describe('[PCBC] the boot cache of the platform configuration', function () {
     const tries = {
       edited: [() => fs.writeFileSync(cacheFile, JSON.stringify({ ...original, platform: { 'svc.name': 'Forged' } }), { mode: 0o600 }), /mac does not match/],
       version: [() => fs.writeFileSync(cacheFile, JSON.stringify(signed({ ...original, v: 2 })), { mode: 0o600 }), /^version 2, this release reads version 1$/],
-      otherKey: [() => fs.writeFileSync(cacheFile, JSON.stringify(signed(original, 'another-platform-admin-key-of-32-chars-at-least')), { mode: 0o600 }), /mac does not match.*admin key changed/],
+      otherKey: [() => fs.writeFileSync(cacheFile, JSON.stringify(signed(original, 'another-platform-admin-key-of-32-chars-at-least')), { mode: 0o600 }), /mac does not match.*key root changed/],
       groupWritable: [() => { fs.writeFileSync(cacheFile, JSON.stringify(original), { mode: 0o600 }); fs.chmodSync(cacheFile, 0o620); }, /^writable by other users/],
       symlink: [() => { const real = cacheFile + '.real'; fs.writeFileSync(real, JSON.stringify(original), { mode: 0o600 }); fs.rmSync(cacheFile, { force: true }); fs.symlinkSync(real, cacheFile); }, /^not a regular file \(a symbolic link\)$/],
       directory: [() => fs.mkdirSync(cacheFile), /^not a regular file$/],
@@ -215,10 +225,10 @@ describe('[PCBC] the boot cache of the platform configuration', function () {
       assert.equal(config.get('svc:name'), 'Files', name + ': the files');
     }
     fs.rmSync(cacheFile, { force: true, recursive: true });
-    // No admin key to check it with.
+    // No key root (no auth.keyRoot, no admin key) to check it with.
     fs.writeFileSync(cacheFile, JSON.stringify(original), { mode: 0o600 });
     const keyless = boilerConfig({ auth: { adminAccessKey: '' } });
-    assert.equal(bootCache.loadBootCache(keyless).problem, 'no auth.adminAccessKey to check it with');
+    assert.equal(bootCache.loadBootCache(keyless).problem, 'no key root (auth.keyRoot, else auth.adminAccessKey) to check it with');
     // Copied from another core.
     fs.rmSync(cacheFile, { force: true });
     fs.writeFileSync(cacheFile, JSON.stringify(original), { mode: 0o600 });
@@ -389,7 +399,7 @@ describe('[PCBC] the boot cache of the platform configuration', function () {
     const judged = bootCache.judgeCache(config, { platform: { 'svc.secret': 'x', 'svc.gone': 1 }, core: {} });
     assert.deepEqual(judged.refused.map((r) => r.why).sort(), ['a sensitive key is never cached', 'not a key of this release']);
     // The core id is bound in the key of the mac, not only in the signed `coreId` field.
-    const unbound = Buffer.from(crypto.hkdfSync('sha256', ADMIN_KEY, Buffer.alloc(0), 'pryv-platform-config-cache:', 32));
+    const unbound = Buffer.from(crypto.hkdfSync('sha256', ADMIN_KEY, Buffer.alloc(0), 'platform-config-cache-v1:', 32));
     const { mac, ...rest } = original;
     fs.writeFileSync(cacheFile, JSON.stringify({ ...rest, mac: crypto.createHmac('sha256', unbound).update(bootCache.canonical(rest)).digest('hex') }), { mode: 0o600 });
     assert.match(bootCache.loadBootCache(boilerConfig()).problem ?? '', /mac does not match/);
@@ -577,6 +587,48 @@ describe('[PCBC] the boot cache of the platform configuration', function () {
       assert.notEqual(config.getScopeAndValue('logs:console:level').scope, STORE_CACHE_SCOPE);
     } finally {
       pc.setCoreSchemaForTests(CORE);
+    }
+  });
+
+  it('[PCB21] the mac is keyed from the key root: auth.keyRoot when set (an admin key rotation keeps the file), else the admin key; a file of an earlier release is ignored once, then written again', async () => {
+    const ROOT = 'pcb-key-root-of-at-least-thirty-two-characters';
+    const ROTATED = 'pcb-rotated-admin-key-of-at-least-thirty-two-chars';
+    const withRoot = (adminAccessKey, keyRoot = ROOT) => ({ auth: { adminAccessKey, keyRoot } });
+    await writeCache({ platform: { 'svc.name': 'Stored' } }, withRoot(ADMIN_KEY));
+    const content = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    assert.equal(content.mac, signed(content, ROOT).mac, 'keyed from auth.keyRoot');
+    assert.notEqual(content.mac, signed(content, ADMIN_KEY).mac, 'not from the admin key');
+    // The admin key rotated, the root kept: the file still verifies, and is not rewritten.
+    let config = boilerConfig(withRoot(ROTATED));
+    let state = bootCache.loadBootCache(config);
+    assert.equal(state.usedAtBoot, true, JSON.stringify(state));
+    assert.equal(config.get('svc:name'), 'Stored');
+    await pc.loadScope(config, await storeWith({ platform: { 'svc.name': 'Stored' } }), 'pcb-a');
+    assert.equal(bootCache.writeBootCache(config), 'unchanged');
+    // Another root: refused.
+    assert.match(bootCache.loadBootCache(boilerConfig(withRoot(ROTATED, 'pcb-another-key-root-of-thirty-two-chars-at-least'))).problem ?? '', /mac does not match.*key root changed/);
+    // auth.keyRoot unset: the admin key is the root; a root equal to the admin key gives the same mac (nothing to migrate).
+    fs.writeFileSync(cacheFile, JSON.stringify(signed(content, ADMIN_KEY)), { mode: 0o600 });
+    assert.equal(bootCache.loadBootCache(boilerConfig()).usedAtBoot, true);
+    assert.equal(bootCache.loadBootCache(boilerConfig(withRoot(ROTATED, ADMIN_KEY))).usedAtBoot, true);
+    assert.match(bootCache.loadBootCache(boilerConfig({ auth: { adminAccessKey: ROTATED } })).problem ?? '', /mac does not match/, 'without a root, a rotated admin key invalidates it');
+    // An auth.keyRoot that is not a string: no key root, never the admin key instead.
+    assert.equal(bootCache.loadBootCache(boilerConfig(withRoot(ADMIN_KEY, 42))).problem, 'no key root (auth.keyRoot, else auth.adminAccessKey) to check it with');
+    // The file an earlier release wrote (keyed from the admin key directly): ignored once, with why, no throw...
+    for (const auth of [withRoot(ADMIN_KEY), { auth: { adminAccessKey: ADMIN_KEY } }]) {
+      fs.writeFileSync(cacheFile, JSON.stringify(legacySigned(content)), { mode: 0o600 });
+      config = boilerConfig(auth);
+      state = bootCache.loadBootCache(config);
+      assert.equal(state.usedAtBoot, false);
+      assert.equal(state.present, true);
+      assert.match(state.problem ?? '', /^its mac is keyed from auth\.adminAccessKey by an earlier release; .* ignored this once/);
+      assert.equal(config.get('svc:name'), 'Files', 'the files until the store answers');
+      // ...then written again by the master's next load, and used from then on.
+      await pc.loadScope(config, await storeWith({ platform: { 'svc.name': 'Stored' } }), 'pcb-a');
+      assert.equal(bootCache.writeBootCache(config), 'written');
+      const again = boilerConfig(auth);
+      assert.equal(bootCache.loadBootCache(again).usedAtBoot, true);
+      assert.equal(again.get('svc:name'), 'Stored');
     }
   });
 });
