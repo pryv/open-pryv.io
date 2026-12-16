@@ -23,39 +23,56 @@
 - **The keys of this release.**
   - Per core (`/system/admin/core-config/:coreId`): `services.email.smtp.host`, `.port`, `.secure`, `services.email.url`
     (owner only, second factor: they decide where the credential is sent), and the secrets `services.email.smtp.auth`
-    (`{ user, pass }`, one object, bound to the host and port) and `services.email.key` (bound to the url). A
-    credential is applied only on a core whose destination is the one it was entered for; changing a destination
-    under a stored credential answers 409 `platform-config-secret-bound` (`data.secrets`) unless the body (or the
-    `DELETE` query) says `clearSecrets: true`, which removes the bound credentials in the same call (`clearedSecrets`
-    in the answer, `clearSecrets` in the audit record); the dry run answers `wouldClearSecrets`.
+    (`{ user, pass }`, one object, bound to the host, the port and the TLS switch `secure`) and `services.email.key`
+    (bound to the url). A credential is applied only on a core whose destination is the one it was entered for (as
+    the store gives it when the credential is written); changing a destination under a stored credential answers 409
+    `platform-config-secret-bound` (`data.secrets`) unless the body (or the `DELETE` query) says `clearSecrets: true`,
+    which removes the bound credentials in the same call (`clearedSecrets` in the answer, `clearSecrets` in the audit
+    record; a removal that failed is answered `notClearedSecrets` and recorded the same way, its row stays unapplied);
+    the dry run answers `wouldClearSecrets`. The mail service's URL in a row is https, or http to this host only, without
+    credentials in it.
   - Platform-wide: the second factor by SMS, `services.mfa.defaultMethod`, `services.mfa.methods.sms.active`, `.mode`,
     `.contentKeys`, `.codeLength` (6 to 10, higher is stricter), `.codeTtlSeconds` (30 to 3600, lower is stricter),
     `.sendLimits.minIntervalSeconds` (higher is stricter), `.sendLimits.perUserPerHour`, `.perCorePerHour`,
     `.perDestinationPerDay` (lower is stricter, 0 stays a line of the files), all owner only with a second factor, a
     core's own stricter value staying for those with an order; and the secret `services.mfa.methods.sms.endpoints`
-    (URLs, request templates and headers, one object replacing the files' endpoints), which a core may override with a
-    row of its own (a region with its own provider). The legacy `services.mfa.sms.*` and `services.mfa.mode` stay in
-    the files.
+    (URLs, request templates and headers, one object replacing the files' endpoints; each URL https, or http to this
+    host only, without credentials in it), which a core may override with a row of its own (a region with its own
+    provider). The legacy `services.mfa.sms.*` and `services.mfa.mode` stay in the files.
+- **Entering the same credential again seals it again**: a row reported `secret-damaged` or `secret-key` is repaired
+  by setting the same value (the audit record says `changed: false`).
 - **Applied at once.** A worker starts its mail component again when the SMTP settings or the sender
-  (`services.email.from.*`, previously applied at the next restart of the workers) changed, once the sends in progress
-  ended; the SMS method is built again when its settings change. A changed credential is used by the next mail or SMS.
+  (`services.email.from.*`, previously applied at the next restart of the workers: **the sender is now live**)
+  changed, once the sends in progress on it ended (at most 30 s: a send still running then is cut and reported as a
+  failed mail; the sends that arrive meanwhile wait behind the restart). A removed SMTP host closes the mail component
+  of each worker at its next mail: nothing is sent with the former host or credential. The SMS method is built again
+  when its settings change. A changed credential is used by the next mail or SMS.
 - **The seed of the API never copies a secret out of a core's files** (skipped, with the reason); the shell can
   (`bin/platform-config.js seed --with-secrets`).
 - **`platform.configStore.secrets: false`** (per core, files only): the core applies no secret row, refuses a secret
   written through it (403 `platform-config-secrets-off`) and caches none; the list routes answer it under
-  `configStore.secrets`. The core-info row of each core says `secretsKey: true | false`.
+  `configStore.secrets`. The core-info row of each core says `secretsKey: true | false` and publishes the key's check
+  (`secretsKeyCheck`, 8 hex characters, never the key); `GET /system/admin/cores` answers `secretsKey` for each core
+  and, to `config:security` holders, `secretsKeySharedWith`: the other cores holding the same key (a copied
+  configuration file: each would open the other's secrets). A core warns at its start, and `secrets status` says so.
 - `bin/platform-config.js`: `set --secret <key>` and `core set --secret <key>` read the value from stdin (a prompt
   without echo, or a pipe) or `--value-file <file>` (refused when other users may read it), never from an argument
   (`set <secret> <value>` is refused); `secrets status`; `seed --with-secrets`; `export --no-secrets`; `import` writes a
-  sealed value as it is, refuses a clear one and needs `--force` for one this core cannot open; `get`, `list` and
-  `cache show` print fingerprints. Each secret write is recorded in the platform trail
+  sealed value as it is (printing when it was sealed: an older export puts an older credential back), refuses a clear
+  one and needs `--force` for one this core cannot open; `get`, `list` and `cache show` print fingerprints; a write
+  of a credential bound to a destination prints the destination it is sealed for. A secret whose value is a text
+  (`services.email.key`) is taken as typed, quotes included. Each secret write is recorded in the platform trail
   (`admin.cli.platformConfig.set` / `.unset`, `admin.cli.coreConfig.set` / `.unset`) by fingerprint.
 - **Operator notice: `core.secretsKey`.** New per-core secret line, generated by `bin/init.js` and at the join of a
   core (never carried by a bootstrap bundle, kept when a core joins again); an existing core runs as before without
   it, but its own secrets cannot be written until the line is added (a random value of at least 32 characters, e.g.
   `openssl rand -base64 48`, then a restart). Back it up with the other secrets of the core's files: lost, the core's
   secrets are set again. A set value shorter than 32 characters, a placeholder, or one equal to `auth.keyRoot` or
-  `auth.adminAccessKey` refuses the boot.
+  `auth.adminAccessKey` refuses the boot. Each core needs its own: never copy it with a configuration file.
+- **Operator notice: copies of a platform.** A secret of the whole platform opens on any platform with the same key
+  root: a staging platform cloned from production with its `auth.keyRoot` applies production's credentials (the SMS
+  provider's) at its first load. Clone with another key root, or export with `bin/platform-config.js export
+  --no-secrets`.
 - **Operator notice: owner-only destinations.** The mail transport's destination keys and the SMS keys are owner only
   with a second factor: an `operator` role can no longer point a stored credential at another host.
 - **Operator notice: rollback.** A release before this one ignores the secret rows (skipped as unknown or refused

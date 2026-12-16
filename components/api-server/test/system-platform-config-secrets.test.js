@@ -148,9 +148,12 @@ describe('[PSRW] secrets in the platform store through the API', function () {
       assert.equal((await putCore(AUTH_KEY, { user: 'u', pass: CANARY })).status, 200);
       const delRefused = await coreRequest.delete(corePath(HOST_KEY)).set('authorization', adminKey);
       assert.equal(delRefused.body.error?.id, 'platform-config-secret-bound');
-      // The files moved under the row (an edit of this core's files).
+      // The files moved under the row (an edit of this core's files): removing the row would move the destination too.
       await withMemoryConfig({ 'services:email:smtp:host': 'smtp-c.example.com' }, async () => {
-        await coreRequest.delete(corePath(HOST_KEY) + '?clearSecrets=false&force=false').set('authorization', adminKey);
+        const moved = await coreRequest.delete(corePath(HOST_KEY) + '?clearSecrets=false&force=false').set('authorization', adminKey);
+        assert.equal(moved.status, 409, JSON.stringify(moved.body));
+        assert.equal(moved.body.error.id, 'platform-config-secret-bound');
+        assert.notEqual(await pc.getCoreEntry(db, coreId, HOST_KEY), null, 'nothing removed');
       });
     });
     await withMemoryConfig({ ...keys, 'services:email:smtp:host': 'smtp-a.example.com' }, async () => {
@@ -163,6 +166,28 @@ describe('[PSRW] secrets in the platform store through the API', function () {
         assert.notDeepEqual(config.get('services:email:smtp:auth'), { user: 'u', pass: CANARY }, 'the stored credential is not sent to smtp-c');
         assert.ok(!JSON.stringify(view).includes(CANARY));
       });
+    });
+  });
+
+  it('[PSRWB] every destination key guards its credential: the port alone, the TLS switch, the mail service URL', async () => {
+    await withMemoryConfig({ ...keys, 'services:email:smtp:host': 'smtp-a.example.com', 'services:email:smtp:port': 587, 'services:email:smtp:secure': false, 'services:email:url': 'https://mail-a.example.com/' }, async () => {
+      assert.equal((await putCore(AUTH_KEY, { user: 'u', pass: CANARY })).status, 200);
+      assert.equal((await putCore(MAIL_KEY, 'k-' + CANARY)).status, 200);
+      for (const [key, value, secret] of [['services.email.smtp.port', 2525, AUTH_KEY], ['services.email.smtp.secure', true, AUTH_KEY], ['services.email.url', 'https://mail-b.example.com/', MAIL_KEY]]) {
+        const refused = await putCore(key, value);
+        assert.equal(refused.status, 409, key + ' ' + JSON.stringify(refused.body));
+        assert.deepEqual(refused.body.error.data.secrets, [secret], key);
+        // The same value as the files: no change of destination.
+        const files = config.getLocal(key.split('.').join(':'));
+        assert.equal((await putCore(key, files)).status, 200, key);
+      }
+      const dry = await putCore('services.email.url', 'https://mail-b.example.com/', { extra: { validateOnly: true, clearSecrets: true } });
+      assert.deepEqual(dry.body.wouldClearSecrets, [MAIL_KEY]);
+      const cleared = await putCore('services.email.url', 'https://mail-b.example.com/', { extra: { clearSecrets: true } });
+      assert.deepEqual(cleared.body.clearedSecrets, [MAIL_KEY]);
+      assert.equal(cleared.body.notClearedSecrets, undefined);
+      assert.equal(await pc.getCoreEntry(db, coreId, MAIL_KEY), null);
+      assert.notEqual(await pc.getCoreEntry(db, coreId, AUTH_KEY), null, 'the SMTP credential is bound elsewhere: kept');
     });
   });
 
@@ -224,17 +249,7 @@ describe('[PSRW] secrets in the platform store through the API', function () {
   });
 
   it('[PSRW6] the canary: a secret written through every path is never found in an answer, a record, a log, the boot cache or a store row', async () => {
-    const seen = [];
-    const { getLogger } = require('@pryv/boiler');
-    const proto = Object.getPrototypeOf(getLogger('psrw-capture'));
-    const originals = {};
-    for (const level of ['debug', 'info', 'warn', 'error']) {
-      originals[level] = proto[level];
-      proto[level] = function (...args) {
-        try { seen.push('log ' + level + ' ' + args.map((a) => typeof a === 'string' ? a : JSON.stringify(a)).join(' ')); } catch { seen.push('log (unprintable)'); }
-        return originals[level].apply(this, args);
-      };
-    }
+    const { seen, restore } = captureLogs();
     const cacheFile = require('node:path').join(require('node:os').tmpdir(), uniqueName('psrw-cache', 30) + '.json');
     const since = Date.now() / 1000 - 1;
     try {
@@ -288,13 +303,77 @@ describe('[PSRW] secrets in the platform store through the API', function () {
           for (const r of secretRecords) assert.ok(r.after == null || Object.keys(r.after).every((k) => ['set', 'fingerprint'].includes(k)), JSON.stringify(r));
           answers.push('trail ' + JSON.stringify(events));
         }
-        const hits = [...answers, ...seen].filter((text) => text.includes(CANARY) || text.includes(Buffer.from(CANARY).toString('base64').slice(0, 20)));
-        assert.deepEqual(hits.map((h) => h.slice(0, 300)), [], 'the canary leaked');
+        assert.deepEqual(leaks([...answers, ...seen], CANARY), [], 'the canary leaked');
         assert.ok(answers.length > 20);
       });
     } finally {
-      for (const level of Object.keys(originals)) proto[level] = originals[level];
+      restore();
       try { fs.unlinkSync(cacheFile); } catch { /* not written */ }
+    }
+  });
+
+  it('[PSRWA] the canary in this core\'s files: no read shows it, with no row, a row applied, pinned, switched off, under another key or sealed for another destination; nor a removal\'s answer', async () => {
+    const FILE_CANARY = 'PSRW-filecanary-5mK9-' + 'f'.repeat(16);
+    const files = {
+      ...keys,
+      'services:email:smtp:host': 'smtp-a.example.com',
+      'services:email:url': 'https://mail-a.example.com/',
+      'services:email:smtp:auth': { user: 'file-user', pass: 'fp-' + FILE_CANARY },
+      'services:email:key': 'fk-' + FILE_CANARY,
+      'services:mfa:methods:sms:endpoints': endpoints('Bearer file-' + FILE_CANARY)
+    };
+    const { seen, restore } = captureLogs();
+    const answers = [];
+    const record = (label, res) => { answers.push(label + ' ' + res.status + ' ' + JSON.stringify(res.body)); return res; };
+    const reads = async (label) => {
+      await pc.loadScope(config, db, coreId);
+      for (const p of [platformPath(), platformPath(SMS_KEY), platformPath('history'), corePath(), corePath(AUTH_KEY), corePath(MAIL_KEY), corePath(SMS_KEY),
+        corePath('history'), '/system/admin/config/effective']) {
+        record(label + ' GET ' + p, await coreRequest.get(p).set('authorization', adminKey));
+      }
+      // The dry runs answer what this core would do with a value (its files' value is the one compared).
+      record(label + ' dry core', await putCore(AUTH_KEY, { user: 'u', pass: 'other' }, { extra: { validateOnly: true } }));
+      record(label + ' dry platform', await putPlatform(SMS_KEY, endpoints('Bearer other'), { extra: { validateOnly: true } }));
+    };
+    try {
+      await withMemoryConfig(files, async () => {
+        await reads('no row');
+        assert.equal((await putCore(AUTH_KEY, { user: 'u', pass: 'row-' + CANARY })).status, 200);
+        assert.equal((await putCore(MAIL_KEY, 'row-k-' + CANARY)).status, 200);
+        assert.equal((await putPlatform(SMS_KEY, endpoints('Bearer row-' + CANARY))).status, 200);
+        await reads('applied');
+        const appliedView = (await coreRequest.get(corePath(AUTH_KEY)).set('authorization', adminKey)).body.entry;
+        // Applied (the memory layer of this test stands for the files, but is read above the store scopes: the view says it).
+        assert.equal(appliedView.notAppliedReason, undefined, JSON.stringify(appliedView).replaceAll(CANARY, '<canary>'));
+        assert.equal(appliedView.opensHere, true);
+        await withMemoryConfig({ 'platform:configStore:localOnly': [AUTH_KEY, MAIL_KEY, SMS_KEY] }, () => reads('pinned'));
+        await withMemoryConfig({ 'platform:configStore:secrets': false }, () => reads('switched off'));
+        await withMemoryConfig({ 'core:secretsKey': 'psrw-another-core-key-' + 'z'.repeat(32) }, () => reads('another key'));
+        await withMemoryConfig({ 'services:email:smtp:host': 'smtp-c.example.com', 'services:email:url': 'https://mail-c.example.com/' }, async () => {
+          await reads('another destination');
+          assert.equal((await coreRequest.get(corePath(AUTH_KEY)).set('authorization', adminKey)).body.entry.notAppliedReason, 'secret-destination');
+        });
+        await pc.loadScope(config, db, coreId);
+        // A malformed body on a secret write (a JSON parser may quote part of the text).
+        record('malformed', await coreRequest.put(corePath(AUTH_KEY)).set('authorization', adminKey).set('content-type', 'application/json').send('{"value":{"user":"u","pass":"' + CANARY));
+        record('malformed token', await coreRequest.put(corePath(AUTH_KEY)).set('authorization', adminKey).set('content-type', 'application/json').send('{"value":{"pass":"' + CANARY + '"x}}'));
+        record('malformed short', await coreRequest.put(corePath(MAIL_KEY)).set('authorization', adminKey).set('content-type', 'application/json').send('{"value":"' + CANARY + '"x}'));
+        // The answers of the removals: a destination change clearing its credential, then each secret row.
+        assert.equal((await putCore(HOST_KEY, 'smtp-a.example.com')).status, 200);
+        record('clear', await putCore(HOST_KEY, 'smtp-b.example.com', { extra: { clearSecrets: true } }));
+        assert.equal((await putCore(AUTH_KEY, { user: 'u', pass: 'row-' + CANARY })).status, 200);
+        record('delete clear', await coreRequest.delete(corePath(HOST_KEY) + '?clearSecrets=true').set('authorization', adminKey));
+        record('delete core', await coreRequest.delete(corePath(MAIL_KEY)).set('authorization', adminKey));
+        record('delete platform', await coreRequest.delete(platformPath(SMS_KEY)).set('authorization', adminKey));
+        await reads('removed');
+      });
+      assert.deepEqual(leaks(answers, FILE_CANARY), [], 'the canary of the files leaked');
+      assert.deepEqual(leaks(answers, CANARY), [], 'the canary of the rows leaked');
+      assert.deepEqual(leaks(seen, FILE_CANARY), [], 'the canary of the files leaked in a log');
+      assert.deepEqual(leaks(seen, CANARY), [], 'the canary of the rows leaked in a log');
+      assert.ok(answers.length > 60, String(answers.length));
+    } finally {
+      restore();
     }
   });
 
@@ -315,8 +394,8 @@ describe('[PSRW] secrets in the platform store through the API', function () {
         assert.equal((await putCore('services.email.smtp.port', smtp.port)).status, 200);
         assert.equal((await putCore('services.email.smtp.secure', false)).status, 200);
         const send = async () => {
-          assert.equal(await mailing.readyInProcessMail(config.get('services:email')), true);
-          await mailing.sendInProcess(() => mail.send({ type: 'welcome-email', lang: 'en', recipient: { email: 'psrw@example.com' }, substitutions: {} }));
+          const done = await mailing.withInProcessMail(config.get('services:email'), () => mail.send({ type: 'welcome-email', lang: 'en', recipient: { email: 'psrw@example.com' }, substitutions: {} }));
+          assert.equal(done.sent, true);
         };
         assert.equal((await putCore(AUTH_KEY, { user: 'first', pass: 'pass-one-' + CANARY })).status, 200);
         await send();
@@ -331,6 +410,59 @@ describe('[PSRW] secrets in the platform store through the API', function () {
       await mail.close();
       await smtp.close();
     }
+  });
+
+  /** Runs `body(smtp, settings, send)` with a fake SMTP server and the welcome templates; the mail component closed before and after. */
+  async function withFakeMail (body) {
+    const mailing = require('api-server/src/methods/helpers/mailing.ts');
+    const mail = require('mail');
+    const smtp = await fakeSmtp();
+    const platformDB = require('storages').platformDB;
+    const originalTemplates = platformDB.getAllMailTemplates;
+    platformDB.getAllMailTemplates = async () => [
+      { type: 'welcome-email', lang: 'en', part: 'subject', pug: '| Welcome' },
+      { type: 'welcome-email', lang: 'en', part: 'html', pug: 'p Welcome.' }
+    ];
+    const settings = (user) => ({ smtp: { host: '127.0.0.1', port: smtp.port, secure: false, auth: { user, pass: 'pass-' + user } }, from: 'psrw@example.com', defaultLang: 'en' });
+    const send = (emailSettings) => mailing.withInProcessMail(emailSettings, () => mail.send({ type: 'welcome-email', lang: 'en', recipient: { email: 'psrw@example.com' }, substitutions: {} }));
+    try {
+      await mail.close();
+      await body({ smtp, settings, send, mail, mailing });
+    } finally {
+      platformDB.getAllMailTemplates = originalTemplates;
+      await mail.close();
+      await smtp.close();
+    }
+  }
+
+  it('[PSRWC] a removed SMTP host closes the mail component this process started: no later mail goes out with the former host or credential', async () => {
+    await withFakeMail(async ({ smtp, settings, send, mail, mailing }) => {
+      assert.equal((await send(settings('first'))).sent, true);
+      assert.equal(smtp.auths.at(-1), '\u0000first\u0000pass-first');
+      const connections = smtp.connections();
+      // The host removed (its row deleted with clearSecrets, no host in the files).
+      const removed = { smtp: { port: smtp.port, secure: false }, from: 'psrw@example.com', defaultLang: 'en' };
+      assert.deepEqual(await send(removed), { sent: false });
+      assert.equal(mail.isActive(), false, 'closed');
+      assert.deepEqual(await send(removed), { sent: false });
+      // The callback path of every in-process send: skipped, no failure.
+      const res = await new Promise((resolve) => mailing.sendmail({ ...removed, method: 'in-process' }, 'welcome-email', { email: 'psrw@example.com' }, {}, 'en', (err, r) => resolve({ err, r })));
+      assert.deepEqual(res, { err: null, r: null });
+      assert.equal(smtp.connections(), connections, 'no new connection to the former host');
+      // A host set again: the component starts again with it.
+      assert.equal((await send(settings('second'))).sent, true);
+      assert.equal(smtp.auths.at(-1), '\u0000second\u0000pass-second');
+    });
+  });
+
+  it('[PSRWD] a send told the component is ready is never cut by a restart queued at the same moment', async () => {
+    await withFakeMail(async ({ smtp, settings, send }) => {
+      assert.equal((await send(settings('a'))).sent, true);
+      // Both started in the same step: the one on the current settings first, then a change of them.
+      const [one, two] = await Promise.all([send(settings('a')), send(settings('b'))]);
+      assert.deepEqual([one.sent, two.sent], [true, true]);
+      assert.deepEqual(smtp.auths.slice(-2), ['\u0000a\u0000pass-a', '\u0000b\u0000pass-b']);
+    });
   });
 });
 
@@ -443,7 +575,7 @@ describe('[PSCL] secrets with bin/platform-config.js', function () {
     assert.notEqual(plain.status, 0, 'a per-core key is not a platform key of the seed');
     const seeded = run(['seed', '--with-secrets', '--keys', MAIL_KEY], { extraEnv: { services__email__key: 'k-' + CANARY } });
     assert.equal(seeded.status, 0, seeded.stderr);
-    assert.match(seeded.stdout, /written {2}services\.email\.key \(row of this core\)/);
+    assert.match(seeded.stdout, /written {2}services\.email\.key \(row of this core, sealed for services\.email\.url="[^"]*"\)/);
     assert.equal(pc.isSealed((await pc.getCoreEntry(db, coreId, MAIL_KEY)).value), true);
     const unset = run(['core', 'unset', MAIL_KEY]);
     assert.equal(unset.status, 0, unset.stderr);
@@ -459,17 +591,79 @@ describe('[PSCL] secrets with bin/platform-config.js', function () {
     }
   });
 
+  it('[PSCL5] with the canary in this core\'s files (the environment): every read, the files report, the cache, the export and a removal', async () => {
+    const fileEnv = {
+      services__email__key: 'fk-' + CANARY,
+      services__email__smtp__auth__user: 'file-user',
+      services__email__smtp__auth__pass: 'fp-' + CANARY,
+      services__email__smtp__host: 'smtp-a.example.com'
+    };
+    // A row of each secret beside the files' values (another value).
+    assert.equal(run(['core', 'set', '--secret', MAIL_KEY], { input: 'row-k-other\n', extraEnv: fileEnv }).status, 0);
+    const auth = run(['core', 'set', '--secret', AUTH_KEY], { input: JSON.stringify({ user: 'u', pass: 'row-other' }), extraEnv: fileEnv });
+    assert.equal(auth.status, 0, auth.stderr);
+    assert.match(auth.stdout, /sealed for services\.email\.smtp\.host="smtp-a\.example\.com"/, 'the destination is printed');
+    for (const args of [['list'], ['get', SMS_KEY], ['core', 'list'], ['core', 'get', MAIL_KEY], ['core', 'get', AUTH_KEY], ['secrets', 'status'], ['files-report'],
+      ['cache', 'show'], ['export'], ['history'], ['core', 'history']]) {
+      run(args, { extraEnv: fileEnv });
+    }
+    assert.equal(run(['core', 'unset', MAIL_KEY], { extraEnv: fileEnv }).status, 0);
+    assert.equal(run(['core', 'unset', AUTH_KEY], { extraEnv: fileEnv }).status, 0);
+    const status = run(['secrets', 'status'], { extraEnv: fileEnv });
+    assert.match(status.stdout, /core\.secretsKey: no other core publishes the same key/);
+  });
+
   it('[PSCL4] no output of the tool holds the canary', () => {
-    const hits = outputs.filter((o) => o.includes(CANARY));
-    assert.deepEqual(hits.map((h) => h.slice(0, 300)), []);
+    assert.deepEqual(leaks(outputs, CANARY), []);
     assert.ok(outputs.length > 10);
   });
 });
 
+/**
+ * The forms a canary may take in a text: itself, URL-encoded, and its base64
+ * and base64url at each of the three alignments (inside `Bearer <canary>`,
+ * `\0user\0<canary>`, a JSON document), cut where the bytes around it change
+ * the characters.
+ */
+function needles (canary) {
+  const out = new Set([canary, encodeURIComponent(canary)]);
+  for (let shift = 0; shift < 3; shift++) {
+    const b64 = Buffer.concat([Buffer.alloc(shift, 0x20), Buffer.from(canary, 'utf8')]).toString('base64');
+    const part = b64.slice(shift === 0 ? 0 : 4, -4);
+    out.add(part);
+    out.add(part.replace(/\+/g, '-').replace(/\//g, '_'));
+  }
+  return [...out];
+}
+
+/** The texts that hold a form of `canary` (each cut to 300 characters). */
+function leaks (texts, canary) {
+  const forms = needles(canary);
+  return texts.filter((t) => forms.some((n) => t.includes(n))).map((t) => t.slice(0, 300));
+}
+
+/** Captures every log line of the process at the logger prototype (every level, before any redaction). */
+function captureLogs () {
+  const seen = [];
+  const { getLogger } = require('@pryv/boiler');
+  const proto = Object.getPrototypeOf(getLogger('psrw-capture'));
+  const originals = {};
+  for (const level of ['debug', 'info', 'warn', 'error']) {
+    originals[level] = proto[level];
+    proto[level] = function (...args) {
+      try { seen.push('log ' + level + ' ' + args.map((a) => typeof a === 'string' ? a : JSON.stringify(a)).join(' ')); } catch { seen.push('log (unprintable)'); }
+      return originals[level].apply(this, args);
+    };
+  }
+  return { seen, restore: () => { for (const level of Object.keys(originals)) proto[level] = originals[level]; } };
+}
+
 /** A plain SMTP server on a free local port that records the AUTH PLAIN credentials it is given. */
 function fakeSmtp () {
   const auths = [];
+  let connections = 0;
   const server = net.createServer((socket) => {
+    connections++;
     socket.setEncoding('utf8');
     let buf = '';
     let data = false;
@@ -496,6 +690,6 @@ function fakeSmtp () {
     socket.on('error', () => {});
   });
   return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve({ auths, port: server.address().port, close: () => new Promise((resolve) => server.close(() => resolve())) }));
+    server.listen(0, '127.0.0.1', () => resolve({ auths, connections: () => connections, port: server.address().port, close: () => new Promise((resolve) => server.close(() => resolve())) }));
   });
 }

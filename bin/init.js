@@ -932,7 +932,7 @@ function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite'
 #     # The SMTP host, port, TLS and credential (or url and key of a mail
 #     # service) can also be rows of this core in the platform store (the
 #     # portal's mail delivery section): the credential sealed under
-#     # core.secretsKey and bound to the host and port; owner only.
+#     # core.secretsKey and bound to the host, port and TLS; owner only.
 #     smtp:
 #       host: smtp.example.com
 #       port: 587

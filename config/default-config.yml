@@ -829,11 +829,12 @@ services:
     # key above) can be rows of this core in the platform store (the portal's
     # mail delivery section, `bin/platform-config.js core set --secret`): owner
     # only with a recent second factor. A credential row is sealed under this
-    # core's core.secretsKey (no other core opens it) and bound to the host and
-    # port (or the url) it was entered for: a core whose destination differs
-    # does not apply it. A row replaces these lines (a core that keeps its own
-    # pins the key: platform.configStore.localOnly). Applied at the next mail:
-    # the mail component of each worker starts again with the new settings.
+    # core's core.secretsKey (no other core opens it) and bound to the host,
+    # port and TLS switch (or the url) it was entered for: a core whose
+    # destination differs does not apply it. A row replaces these lines (a core
+    # that keeps its own pins the key: platform.configStore.localOnly). Applied
+    # at the next mail: the mail component of each worker starts again with the
+    # new settings (a removed host closes it).
     smtp:
       host: ''
       port: 587

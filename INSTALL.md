@@ -340,7 +340,12 @@ Some credentials can be held in the platform store instead of each core's files:
 - A secret of one core is sealed under that core's **`core.secretsKey`**, a random value of at least 32 characters in
   its files (used as is): no other core can open it. The wizard generates it, and so does the join of a core (it is
   never in a bootstrap bundle). An existing core runs as before without it; to set its own secrets, add a line (e.g.
-  `openssl rand -base64 48`) and restart it. It must differ from `auth.keyRoot` and `auth.adminAccessKey`.
+  `openssl rand -base64 48`) and restart it. It must differ from `auth.keyRoot` and `auth.adminAccessKey`, and from
+  every other core's: **never copy it with a configuration file** when adding or rebuilding a core (two cores with the
+  same key open each other's secrets; the core warns at its start and `secrets status` names the other core).
+- **A copy of a platform** (a staging platform cloned from production) with the same `auth.keyRoot` opens and applies
+  the platform's secrets, the SMS provider's credential among them, at its first load. Clone it with another key
+  root, or move the configuration with `bin/platform-config.js export --no-secrets`.
 - **Back up `auth.keyRoot` and each core's `core.secretsKey` with the other secrets of the files**, next to any export
   of the platform configuration (`bin/platform-config.js export` writes the secrets sealed, `--no-secrets` leaves them
   out). Restored onto a platform with the same keys, the secrets open again; otherwise each is reported
