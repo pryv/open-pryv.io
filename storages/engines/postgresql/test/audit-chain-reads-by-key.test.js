@@ -150,7 +150,14 @@ describe('[PGAK] PostgreSQL audit chain reads: by key whatever the statistics', 
       head += 5;
       const dup = imported.seen.filter((s) => /FROM audit_chain/.test(s.sql) && /^\s*SELECT/i.test(s.sql) && Array.isArray(s.values?.[1]) && s.values[1].includes(goneId));
       assert.strictEqual(dup.length, 1, `${state}: one duplicate check per batch: ${JSON.stringify(imported.seen.map((s) => s.sql))}`);
-      byKey(state + ', duplicate check', await reads(dup[0]), 'audit_chain', 'audit_chain_user_id_eventid_key', 'eventid');
+      // Driven by the ids of the batch: one probe of the unique key per id (with no statistics at
+      // all, `eventid = ANY(...)` read the account's chain by `user_id` even with the account bound).
+      assert.match(dup[0].sql, /FROM unnest\(\$2::text\[\]\)/, state + ': the duplicate check is driven by the ids');
+      const dupReads = await reads(dup[0]);
+      byKey(state + ', duplicate check', dupReads, 'audit_chain', 'audit_chain_user_id_eventid_key', 'eventid');
+      for (const r of dupReads.filter((x) => x.rel === 'audit_chain')) {
+        assert.strictEqual(r.loops, batch.length, `${state}, duplicate check: one probe per id: ${JSON.stringify(dupReads)}`);
+      }
       const end = imported.seen.filter((s) => /audit_chain_head h/.test(s.sql));
       assert.strictEqual(end.length, 1, state + ': one read of the chain\'s end per batch');
       const endReads = await reads(end[0]);
