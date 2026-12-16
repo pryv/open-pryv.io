@@ -1082,6 +1082,8 @@ ${hasHostedSites ? '# # The hostedSites: block above already holds the administr
 # # (keywords quoted, 'none' only alone; x-frame-options cannot be set in headers).
 # # hsts: auto (default) sends Strict-Transport-Security only when this core terminates
 # # TLS; set always when a proxy in front terminates TLS and the site is HTTPS-only.
+# # A platform-store row (owner only, applied at a restart of the workers) may add proxy
+# # sites for every core: rows only add sites, https to a public host; static sites stay here.
 # # hostedSites:
 # #   account:
 # #     static: /srv/pryv/sites/account
@@ -1153,6 +1155,8 @@ ${hasLockdown
 # # upstream, not a proxy in front, so http.trustedProxies does not list it.
 # # On <username>.<dns.domain> the core also sets X-Adapter-Name / X-Adapter-Base
 # # and answers 421 for an account of another core (docs/adapter-routes.md).
+# # A platform-store row (owner only, applied at a restart of the workers) may hold the
+# # route names and paths for every core; upstream and the limits stay here.
 # # adapterRoutes:
 # #   calendar:
 # #     upstream: http://172.17.0.1:7450   # Docker bridge gateway, or a container name

@@ -67,6 +67,17 @@ async function start () {
   // The access cache read `caching.*` when its module was loaded, before this
   // load: it takes the loaded values (a row of this core) once, here.
   await require('cache').default.loadConfiguration();
+  // A site of the platform store whose name an account holds is not served on
+  // this core: the username-rewriter (expressApp.ts) gives that host to the
+  // account, as the API workers do (siteSources.ts withholdUnservedSiteNames).
+  {
+    const { withholdUnservedSiteNames } = require('business/src/platformConfig/siteSources.ts');
+    const withheld: string[] = await withholdUnservedSiteNames(config, async () => ({
+      usersRepository: await require('business/src/users/index.ts').getUsersRepository(),
+      platform: await require('platform').getPlatform()
+    }), getLogger('hosted-sites'));
+    if (withheld.length > 0) logger.info('sites of the platform store not served on this core, their hosts read as accounts\': ' + withheld.join(', '));
+  }
   const initContextMiddleware = middleware.initContext(storageLayer, customAuthStepExt && customAuthStepExt.fn);
   const loadAccessMiddleware = middleware.loadAccess(storageLayer);
   const { expressApp, routesDefined } = require('./expressApp.ts').default(await middleware.commonHeaders(), require('./middleware/errors.ts').default(logger), middleware.requestTrace(null, logger));

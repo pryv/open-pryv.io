@@ -395,8 +395,10 @@ if (cluster.isPrimary) {
     {
       const { hostedSitesBySource } = require('../components/business/src/platformConfig/siteSources.ts');
       const { sites } = hostedSitesBySource(config);
+      let withheld = [];
       if (sites.size > 0) {
         const { checkStaticSiteFolders, hostedSitesToServe } = require('../components/api-server/src/hostedSitesIngress.ts');
+        const { redactUrl } = require('../components/utils/src/redactUrl.ts');
         let problems = checkStaticSiteFolders(sites);
         let served = null;
         if (problems.length === 0) {
@@ -412,17 +414,22 @@ if (cluster.isPrimary) {
           for (const p of problems) error('[hosted-sites] ' + p);
           throw new Error('hosted sites configuration is invalid (see above)');
         }
-        if (served.dropped.size > 0) {
-          const { withholdSiteNames } = require('../components/business/src/hostedSites.ts');
-          const { getPlatform } = require('../components/platform/src/index.ts');
-          withholdSiteNames(served.dropped.keys());
-          const platform = await getPlatform();
-          await platform.registerSelf();
-          await platform.refreshPlatformNames();
-        }
+        withheld = [...served.dropped.keys()];
         for (const site of served.sites.values()) {
-          log(`[hosted-sites] ${site.name}: ${site.kind === 'static' ? 'static ' + site.root : 'proxy ' + site.upstream}${served.guardedSites.has(site.name) ? ' (platform store)' : ''}`);
+          log(`[hosted-sites] ${site.name}: ${site.kind === 'static' ? 'static ' + site.root : 'proxy ' + redactUrl(site.upstream)}${served.guardedSites.has(site.name) ? ' (platform store)' : ''}`);
         }
+      }
+      // The master has judged the sites a row gives (none withheld when none
+      // dropped): it advertises what this core serves. A write of the
+      // core-info row made before this judgement (the platform's init) kept
+      // the row's names as stored: written again here.
+      const { withholdSiteNames } = require('../components/business/src/hostedSites.ts');
+      withholdSiteNames(withheld);
+      const { platform: platformSingleton, getPlatform } = require('../components/platform/src/index.ts');
+      if (platformSingleton.initialized === true) {
+        const platform = await getPlatform();
+        await platform.registerSelf();
+        await platform.refreshPlatformNames();
       }
     }
 

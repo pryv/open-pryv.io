@@ -394,9 +394,51 @@ describe('[PSR] hosted sites and adapter routes as platform rows', function () {
         assert.equal(isSiteNameWithheld('docs'), true);
       } finally {
         stop();
-        withholdSiteNames([]);
+        withholdSiteNames(null);
         config.replaceScopeConfig(PLATFORM_STORE_SCOPE, {});
       }
+    });
+  });
+
+  describe('[PSR12] the HFS and previews workers withhold what the API workers withhold', () => {
+    const { ignoredUsernameSubdomains } = require('business/src/usernameSubdomains.ts');
+    const files = { filesite: { static: '/srv/files' } };
+    const tree = { core: { id: 'psr1' }, dns: { domain: 'psr.example' }, hostedSites: { ...files, psrheld: PROXY, psrfree: PROXY } };
+    const local = { core: { id: 'psr1' }, dns: { domain: 'psr.example' }, hostedSites: files };
+    const users = { usernameExistsOnPlatform: async (name) => name === 'psrheld' };
+    const cores = { getAllCoreInfos: async () => [{ id: 'psr1' }] };
+
+    afterEach(() => withholdSiteNames(null));
+
+    it('[PSR13] a row site whose name an account holds is withheld: the username-rewriters give its host back to the account', async () => {
+      withholdSiteNames(null);
+      const config = reader(tree, local);
+      assert.ok(ignoredUsernameSubdomains(config).includes('psrheld'), 'before the judgement the host is the site\'s');
+      const withheld = await siteSources.withholdUnservedSiteNames(config, async () => ({ usersRepository: users, platform: cores }), logging.getLogger());
+      assert.deepEqual(withheld, ['psrheld']);
+      assert.equal(isSiteNameWithheld('psrheld'), true);
+      const ignored = ignoredUsernameSubdomains(config);
+      assert.ok(!ignored.includes('psrheld'), 'the account\'s host');
+      assert.ok(ignored.includes('psrfree') && ignored.includes('filesite'), 'the sites served stay apart');
+    });
+
+    it('[PSR14] fails closed toward the account: checks that cannot run withhold every site a row gives, never a files\' site', async () => {
+      withholdSiteNames(null);
+      const config = reader(tree, local);
+      const warnings = [];
+      const withheld = await siteSources.withholdUnservedSiteNames(config, async () => { throw new Error('store down'); }, { warn: (m) => warnings.push(m) });
+      assert.deepEqual(withheld.sort(), ['psrfree', 'psrheld']);
+      assert.equal(warnings.length, 1);
+      assert.deepEqual(ignoredUsernameSubdomains(config).filter((n) => n.startsWith('psr') || n === 'filesite'), ['psr1', 'filesite']);
+    });
+
+    it('[PSR15] no site of the platform store: nothing looked up, nothing withheld; this judgement never decides what the core advertises', async () => {
+      withholdSiteNames(null);
+      let called = false;
+      const withheld = await siteSources.withholdUnservedSiteNames(reader(local, local), async () => { called = true; return { usersRepository: users, platform: cores }; }, logging.getLogger());
+      assert.deepEqual(withheld, []);
+      assert.equal(called, false);
+      assert.equal(require('business/src/hostedSites.ts').advertisesSiteNames(), false);
     });
   });
 });

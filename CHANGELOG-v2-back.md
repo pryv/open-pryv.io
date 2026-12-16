@@ -99,8 +99,9 @@
 - On tables never analysed (autovacuum off, or the minute after a bulk load) the join of the chain rows of given
   records with their records was planned as a hash over every record of the account: 312 to 531 ms for 20 ids on
   trails of 1 to 1.74 M records, at every visit of the retention. The record is now looked up per chain row (a
-  `LATERAL` lookup by the unique key): 0.6 to 0.7 ms in that state, 0.7 to 1 ms after `ANALYZE`. A page of
-  `auditChainRows` is unchanged (a nested loop already).
+  `LATERAL` lookup by the unique key): 0.6 to 0.7 ms in that state, 0.7 to 1 ms after `ANALYZE`. Since merged with
+  the same lookup for `auditChainRows` (below, "a page of the chain looks its records up by key"): both reads share
+  `CHAIN_ROWS_SELECT`.
 
 ### Audit retention: the cut is chosen by seq order
 
@@ -264,6 +265,52 @@
   head took 75 ms warm and up to 6.5 s while the trail was being written (the read-back of a retention's record, on
   the platform trail too); now under 11 ms. The verifier, which pages through the chain by `afterSeq`, no longer
   reads the chain again from its start for every page.
+### PostgreSQL audit: a page of the chain looks its records up by key on a core with many small accounts
+
+- Cause: `auditChainRows` and `auditChainRowsOf` (`CHAIN_ROWS_SELECT`) joined each chain row to its record with a
+  plain `LEFT JOIN audit_events`. The account id being `ACCOUNT_ID` (a value unknown at plan time), the planner
+  counts an average account: on a core with many small accounts, a few rows. It then joined a page of 50 by reading
+  all of the account's records through any index starting with `user_id` (`idx_audit_created_by`), by a hash join
+  or a join filter, stale statistics or not. Measured on a 20 000-record trail beside 2000 accounts of 2 records:
+  20 000 records and 19 900 chain rows read for one page; a verification (`bin/audit-chain.js verify`) or the
+  platform trail's retention reads the chain page by page, so its reads grew with the square of the trail.
+- The record is now a lateral lookup by its key (`LEFT JOIN LATERAL (... LIMIT 1) a ON true`): one probe of
+  `audit_events_pkey` per chain row read, in every state measured (3 large accounts only; 200 accounts of 5 records;
+  2000 of 2; each stale and after `ANALYZE`). Same results.
+- `auditUnchainedRows` measured in the same states, not changed: a merge anti-join of `audit_events_pkey` and
+  `audit_chain_user_id_eventid_key`, both read in key order and stopped at the limit, in every one of them.
+- `[PGAK1]` now seeds 2000 small accounts before its first `ANALYZE`: without the change it failed on every run
+  (the records of a page read through `idx_audit_created_by`). Before, it failed now and then in a full
+  `storages:postgresql` run, depending on how many accounts the earlier test files left in the shared tables.
+
+### Bootstrap consumer: the already-applied path compares the applied bundle
+
+- `applyBundle.stageBundle` / `applyBundle` take `bundlePath`; `writeBootstrapConfig` writes two header lines,
+  `# Applied bundle file: <JSON-quoted resolved path>` (when a path is given) and `# Node certificate SHA-256: <AA:..>`.
+  `appliedBundle()` reads them (`appliedRecord`: header comment lines only; a recorded line that cannot be read is a
+  problem), refuses a `node.crt` whose fingerprint differs from the recorded one (a re-join of the same core id whose
+  commit stopped between the TLS files and `bootstrap-config.yml` passed the CN and issuer checks), and returns
+  `nodeCertFingerprint`, `recordedBundlePath` and `recordedFingerprint`. New export `decryptBundle`.
+- `consumer.consume`: bundle file missing and an apply in place, the recorded path must equal the resolved
+  `bundlePath` (no record: accepted, as before, with a log line). Bundle file present and an apply in place:
+  `appliedIdentityCheck` decrypts it and compares the node certificate fingerprint before the passphrase is used for
+  anything else; same: `alreadyApplied` (the spent file deleted when possible, `bundleDeleted` says); same core id,
+  another certificate: the normal path; another core id: refused before staging and ack. `deleteSpentBundle` is
+  shared with the normal path and its warning now says the file holds secrets.
+- `bin/check-config.js` adds `joinAddressesProblem` (rqlite engine, not `external`).
+- A third header line, `# Applied bundle file SHA-256: <hex>` (`bundleFileSha256`, the armored file content, not a
+  secret), recorded by every apply: `appliedBundle()` returns it as `recordedBundleSha256`, and
+  `appliedIdentityCheck` takes a bundle file whose content hashes to it (with the fingerprint line recorded and
+  matched) as the applied one without resolving the passphrase or decrypting; otherwise the decrypt comparison
+  runs as the fallback. The other-core refusal no longer says "already joined" (the files prove the accepted ack
+  only) and names the checks and the clean-up for both states.
+- A move into place that fails after the accepted ack: the staging directory gets a `COMMIT-FAILED` marker
+  (`markCommitFailed`) and is kept: `removeStaleStaging` skips marked directories (unmarked ones are removed as
+  before), so a supervisor restart of the same command no longer deletes the files the first run's error told the
+  operator to move by hand. That restart's refused ack (or any failure at the clock check or the ack) names the
+  marked directories (`commitFailedStaging`: `configDir` and the system temporary directory, this user's only).
+- Tests: `[BSRS2]` to `[BSRS4]`, `[BSRO1]` to `[BSRO5]`, `[BSKP1]` (`bootstrap-consumer.test.js`), `[CKJA2]`
+  (`check-config-cli.test.js`).
 
 ### `just clean-test-data`: the PostgreSQL drop is retried
 
@@ -282,7 +329,8 @@
   an average account and the two-column index wins in every state. Same results.
 - The statements changed: the import batch's duplicate check and its read of the head and the highest seq
   (`max(seq)`, also read before every chained write: `CHAIN_STATE_OF_TRAIL`), `auditChainRows`, `auditChainRowsOf`
-  and `auditUnchainedRows` (what `bin/audit-chain.js verify`, the platform trail's retention and a restore read).
+  and `auditUnchainedRows` (what `bin/audit-chain.js verify` and the platform trail's retention read; a restore reads
+  the first two).
 - The import: the duplicate check runs inside the batch's `auditChainImport.maxMs` (250 ms). In those states it grew
   with the account (0.25 ms per 1000 chained records): past about 400 000 records a batch stopped before its 500
   rows, and from about 720 000 to 820 000 records each batch imported ONE record. It is now `unnest($2)` with one
@@ -378,7 +426,31 @@
 - `hostedSites.ts`: `withholdSiteNames` / `isSiteNameWithheld`, the names this process's boot checks
   did not serve; `hostedSiteNames` leaves them out (not advertised on the core-info row, not reserved),
   and `platformLabels.ts` does not take them for a site (the username-rewriter gives the host to the
-  account). The master and the API workers withhold their dropped row sites, then `registerSelf`.
+  account). `withholdSiteNames` also records whether that judgement decides what the core
+  advertises (`advertisesSiteNames`: the master and the API workers; never the HFS and previews
+  workers, `advertise: false`, whose judgement may be a fail-closed one; `null` forgets it, tests).
+  The master and the API workers always record their judgement at boot (an empty one included) and
+  write the row again when its `sites` differ (`siteSources.ts` `republishSiteNames`, shared with
+  the master's follower), so a stale name leaves the row also under a `bin/server` without a master.
+- The withheld names hold for the whole core, not one process: `Platform.registerSelf` in a process
+  that has not judged the row sites (an operator tool that initialises the platform, a worker at its
+  platform init) writes its files' sites plus the names the stored row holds (`rowSiteNames`: the
+  names this core's own values do not give as is), so it never advertises a withheld name again and
+  never drops a row site it does not read; the `sites` are decided on the read of the row the
+  closure is read from. The HFS and previews workers run the judgement before their
+  username-rewriter (`siteSources.ts` `withholdUnservedSiteNames`, failing closed toward the account:
+  checks that cannot run withhold every site a row gives). `followHostedSiteNames` without a
+  `withheld` option counts as a judgement with none withheld.
+- The boot checks (`checkStaticSiteFolders`, `checkHostedSitesAtBoot`, `checkHostedSitesWithRows`,
+  `hostedSitesToServe`) live in `platformConfig/siteSources.ts`, re-exported by
+  `hostedSitesIngress.ts`. The sites' dispatcher logs each site it serves, marked `(platform store)`
+  from the `guardedSites` it was given (the server's own line is gone). The master's boot line of a
+  proxy site redacts the upstream (`redactUrl`) like the dispatcher's.
+- `bin/platform-config.js`: `revert` runs the site name check of `set` on the value it writes back
+  (refused unless `--force`); the `set` and `import` log lines carry `--force` when given.
+- `config/default-config.yml` and the `bin/init.js` template appendix: the `hostedSites` and
+  `adapterRoutes` comments say a platform row may add to them (owner only, rows only add; static
+  sites and adapter upstreams stay in the files). `production-config.yml` carries neither block.
 - `adapterRoutes.ts`: `adapterRoutesInputFromConfig` leaves out, on a reader with `getLocal`, a route
   without an upstream that this core's own values do not name (`notServedHere`, a warning each);
   `withoutUnservedRoutes`, `pathProblem` exported. `hostedSites.ts` exports `DISTRIBUTION_NAMES`.
@@ -391,8 +463,9 @@
 - API: `methods/helpers/hostedSiteNames.ts` (`heldSiteNames`: core ids, `dnsNames` / `staticNames`
   of every core-info row, DNS records, then accounts and their aliases), used by
   `system.platformConfig.set` / `validate` and by `bin/platform-config.js set` / `import`.
-- Tests `[PSR1]`..`[PSR10]` and `[PCBW7]` (business), `[PSRA1]`..`[PSRA11]` and `[HSB4]` (api-server); `[PLCS11]`
-  and `[PLCS13]` updated (the master reads both keys to check and log them, serves neither).
+- Tests `[PSR1]`..`[PSR15]` and `[PCBW7]` (business), `[PSRA1]`..`[PSRA12]` and `[HSB4]`..`[HSB6]`
+  (api-server), `[PLH12]`..`[PLH16]` (platform), `[HTP6]` and `[HFHS1]` (hfs-server), `[PVHS1]`
+  (previews-server); `[PLCS11]` and `[PLCS13]` updated (the master reads both keys to check and log them, serves neither).
   `[PSRA11]` walks the express routes: no first segment of an API route may be a dnsLess site name.
 
 ### Tests: no reset of the test configuration scope to empty; whole values in the ciphertext checks
@@ -403,6 +476,11 @@
   back the scope as it was (`injectTestConfigSnapshot`).
 - `[ADKS5]` and `[ACTR2C]` checked that a 3- or 4-character fragment of the plain text ("Ada", "1980") was absent
   from the stored ciphertext, which random ciphertext contains by chance now and then: they look for the whole values.
+
+### Portal default version 0.13.0
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.13.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
 
 ### Platform configuration: the boot cache
 

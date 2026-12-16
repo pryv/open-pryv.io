@@ -6,6 +6,7 @@
  */
 import path from 'node:path';
 import { validateHeaderValue } from 'node:http';
+import { isDeepStrictEqual } from 'node:util';
 
 /** The same rule as `res.setHeader`, which throws on any other value. */
 function isValidHeaderValue (name: string, value: string): boolean {
@@ -306,24 +307,51 @@ function parseHostedSites (config: ConfigReader): Map<string, HostedSite> {
 /**
  * The site names this process withholds (`withholdSiteNames`): sites only a
  * row of the platform store gives, which this process's boot checks did not
- * serve (an account or a core id holds the name).
+ * serve (an account or a core id holds the name). Null until this process
+ * has judged the sites a row gives.
  */
-let withheldNames: ReadonlySet<string> = new Set();
+let withheldNames: ReadonlySet<string> | null = null;
+
+/**
+ * Whether this process's judgement decides the site names this core
+ * advertises (`advertisesSiteNames`): set by the processes that serve the
+ * sites (the master, the API workers), never by the HFS and previews
+ * workers, which judge for their username-rewriters only.
+ */
+let advertises = false;
 
 /**
  * Sets the site names this process withholds (replacing the previous set):
- * `hostedSiteNames` leaves them out, so this core neither advertises them
- * (its core-info row) nor takes them for a site (the username-rewriter, the
+ * `hostedSiteNames` leaves them out, so this process neither advertises them
+ * (the core-info row) nor takes them for a site (the username-rewriters, the
  * reserved names): the account that holds such a name keeps its host.
- * Called by the master and the API workers after their boot checks.
+ * Called by every process that runs the boot checks of the sites a row of
+ * the platform store gives (an empty list: none withheld). With `advertise`
+ * (the default, the master and the API workers), the judgement also decides
+ * what `Platform.registerSelf` advertises; `advertise: false` (the HFS and
+ * previews workers, whose judgement may be a fail-closed one) leaves this
+ * process on the path of a process that has not judged. `null` forgets the
+ * judgement (tests).
  */
-function withholdSiteNames (names: Iterable<string>): void {
-  withheldNames = new Set([...names].map((n) => n.toLowerCase()));
+function withholdSiteNames (names: Iterable<string> | null, opts: { advertise?: boolean } = {}): void {
+  withheldNames = names == null ? null : new Set([...names].map((n) => n.toLowerCase()));
+  advertises = names != null && opts.advertise !== false;
+}
+
+/**
+ * Whether this process's judgement of the row sites decides what this core
+ * advertises (`withholdSiteNames` with `advertise`). Any other process (an
+ * operator tool, a worker before its own checks, the HFS and previews
+ * workers) does not: `Platform.registerSelf` then advertises no row site it
+ * does not find advertised already.
+ */
+function advertisesSiteNames (): boolean {
+  return advertises;
 }
 
 /** Whether this process withholds the site name (`withholdSiteNames`). */
 function isSiteNameWithheld (name: string): boolean {
-  return withheldNames.has(name.toLowerCase());
+  return withheldNames != null && withheldNames.has(name.toLowerCase());
 }
 
 /**
@@ -335,11 +363,28 @@ function isSiteNameWithheld (name: string): boolean {
 function hostedSiteNames (config: ConfigReader): string[] {
   const raw = config.get('hostedSites');
   if (!isPlainObject(raw)) return [];
-  return Object.keys(raw).map((n) => n.toLowerCase()).filter((n) => !withheldNames.has(n));
+  return Object.keys(raw).map((n) => n.toLowerCase()).filter((n) => !isSiteNameWithheld(n));
+}
+
+/**
+ * The configured site names (lowercased) this core's own values (files,
+ * environment: `getLocal`) do not give as they are: the sites a row of the
+ * platform store (or the boot cache) adds. Compared on the raw entries, so
+ * a superset of `hostedSitesBySource`'s `rowOnly` (never throws). A reader
+ * without `getLocal` (a partial configuration) has no row scope: none.
+ */
+function rowSiteNames (config: ConfigReader & { getLocal?: (key: string) => unknown }): Set<string> {
+  const raw = config.get('hostedSites');
+  if (!isPlainObject(raw) || typeof config.getLocal !== 'function') return new Set();
+  const local = config.getLocal('hostedSites');
+  const own = isPlainObject(local) ? local : {};
+  return new Set(Object.keys(raw)
+    .filter((name) => !Object.hasOwn(own, name) || !isDeepStrictEqual(raw[name], own[name]))
+    .map((n) => n.toLowerCase()));
 }
 
 export {
   describeHostedSites, hostedSitesInputFromConfig, parseHostedSites, hostedSiteNames, withholdSiteNames, isSiteNameWithheld,
-  DNSLESS_ROUTE_SEGMENTS, DISTRIBUTION_NAMES
+  advertisesSiteNames, rowSiteNames, DNSLESS_ROUTE_SEGMENTS, DISTRIBUTION_NAMES
 };
 export type { HostedSite, StaticSite, ProxySite, HostedSitesInput, HostedSitesReport, HstsMode };

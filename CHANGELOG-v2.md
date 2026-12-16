@@ -72,6 +72,36 @@
   never opened (run the command as that user). Exit 0: done, nothing due or stopped on its time; 1: a trail
   refused, failed or not opened; 2: not started. Measured on a laptop: about 18 000 records a second on
   PostgreSQL, 21 000 on SQLite.
+### PostgreSQL audit: verifying a large account's chain on a core with many accounts
+
+- With the PostgreSQL audit engine and the audit chain on, on a core holding many small accounts, each page read
+  while verifying a large account's chain (`bin/audit-chain.js verify`) or applying the platform trail's retention
+  could read all of that account's records to return 50 of them, so the work grew with the square of the trail.
+  Each record is now looked up by its key. The results are the same; nothing to configure.
+
+### Multi-core: a restart with `--bootstrap` is bound to the bundle that was applied
+
+- `bootstrap-config.yml` now records, in its header, the bundle file `--bootstrap` applied (its full path and the
+  SHA-256 of its content) and the SHA-256 fingerprint of the node certificate it installed. A restart with the same command (a supervisor restarting
+  the container after a failed Raft join) goes on without a second ack only when it is that bundle:
+  - **the bundle file is gone** (deleted after the accepted ack): the path given must be the recorded one, and the
+    `node.crt` in place the recorded certificate. Another path (a new bundle whose path is mistyped or whose file was
+    not copied) is refused instead of going on with the earlier identity: put the file at the path given, or, if
+    the earlier join is the one intended, start without `--bootstrap`. A `bootstrap-config.yml` written by an earlier
+    release records neither and is accepted on its files, as before;
+  - **the bundle file is still there** (it could not be deleted, a read-only mount say): its content is the
+    recorded one, so it is the applied bundle, told apart without the passphrase (its file may have been deleted
+    as the first start asks); for another file, or a `bootstrap-config.yml` that records no content hash, it is
+    decrypted (the passphrase is needed) and its node certificate compared with the one in place. The applied
+    bundle: no ack, nothing written, the start goes on (the file is deleted if it can be; otherwise a warning says
+    to remove it). Before, the ack was sent again and refused (the token was spent), and every restart stopped. A
+    bundle re-issued for the same core (`new-core --replace`) is applied as a new join, as before. A bundle for
+    **another core id** is now refused before the ack (its token stays unused): the host holds the bundle applied
+    for its first id, whose ack was accepted, and its rqlite data directory may hold that core's Raft state. Start
+    without `--bootstrap` to keep the first id; to reuse the host, the message says how to check whether that core
+    joined (`/system/admin/cores`, the leader's Raft node list), what to remove, and which files to move aside.
+- `bin/check-config.js` reports a malformed `storages.engines.rqlite.joinAddresses` (a problem, exit 1), with the
+  message the core's rqlite start refuses it with.
 
 ### PostgreSQL audit: restoring a large account no longer slows to one record at a time
 
@@ -146,8 +176,8 @@
 - **New refusal `hosted-site-name-in-use`** (409, `PUT /system/admin/platform-config/hostedSites`,
   the dry run included): a site name already held by an account (or one of its aliases), a core id, a
   name a core answers itself (static DNS entry, OAuth issuer label) or a DNS record; `data.names`
-  lists `{ name, heldBy }` (`account`, `core`, `dns-name`). `bin/platform-config.js set` and `import`
-  refuse it too (`--force` writes it anyway).
+  lists `{ name, heldBy }` (`account`, `core`, `dns-name`). `bin/platform-config.js set`, `import`
+  and `revert` refuse it too (`--force` writes it anyway, and the tool's log line says `--force`).
 - **`adapterRoutes` platform row** (owner only, recent second factor, restart of the workers): route
   names and `paths` only, at most 50; `upstream`, `maxBodyBytes`, `idleTimeoutMs` stay in each core's
   files. A route the row names without an upstream in a core's files is not served there (a boot
@@ -155,11 +185,19 @@
 - A row site or route never stops a boot: a row a core's checks refuse (a site of the same name in
   its files) is not applied there, a row site its boot checks refuse (an account or a core id holding
   the name) is not served there and its name is not advertised by that core (the account keeps its
-  host), with the reason in the list route (`notApplied`) and the boot log. The master of each core
+  host on the API, HFS and previews workers alike; no other process of the core, an operator tool
+  included, advertises it again), with the reason in the list route (`notApplied`) and the boot log. The master of each core
   lists the site names a row adds on its core-info row (`sites`) after its next load of the store, so
   the embedded DNS answers them and every core reserves them as usernames before the workers restart.
 - `bin/platform-config.js set hostedSites|adapterRoutes`, `config/lockdown-profiles/gitops.yml` lists
   both keys read-only.
+
+### Portal: platform portal 0.13.0
+
+- The default portal entry serves the published platform portal 0.13.0
+  (https://pryv.github.io/app-web-platform-portal/0.13.0/): the boot cache of each core (state, refresh) and the
+  keys read before the store answers, a confirmation before removing a row a core needs at boot (`force`), and the
+  hosted sites and adapter routes as platform rows. Contract 1, unchanged.
 
 ### Platform configuration: the boot cache, the keys read before the store answers
 

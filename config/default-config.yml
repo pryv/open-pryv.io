@@ -1538,7 +1538,11 @@ dns:
 # The NAME SET is PLATFORM-WIDE: every core lists the same names; the embedded DNS answers a
 # name with the cores that advertise it, and registration refuses it as a username on every core.
 # `static` paths are PER-CORE (each host's filesystem); `proxy` URLs, `headers` and
-# `frameAncestors` are PLATFORM-WIDE by intent (keep them identical on every core, YAML-only).
+# `frameAncestors` are PLATFORM-WIDE by intent (keep them identical on every core).
+# A platform-store row (owner only, a recent second factor, applied at a restart of the workers)
+# may add PROXY sites for every core: rows only add sites (a row naming a site of this file is not
+# applied here), https to a public host only, a short list of headers. A row site whose name an
+# account or a core id holds is left out at boot, its name not advertised. Static sites stay here.
 # --- Hosted sites (static folder or fixed proxy on a reserved name) ---
 # DNS topology (dns.domain set, dnsLess off): served on <name>.<dns.domain>, its own origin.
 # dnsLess: served under <publicUrl>/<name>/ (same origin as the API; build bundles with that base).
@@ -1660,6 +1664,9 @@ admin:
 # AUTHENTICATES NOTHING on these paths: the upstream (a resource server) must. No CORS, no audit.
 # `adapter` is a reserved username; a core with a route refuses to boot while a user is named
 # `adapter`. Operator guide: docs/adapter-routes.md.
+# A platform-store row (owner only, a recent second factor, applied at a restart of the workers)
+# may hold the route names and `paths` for every core: rows only add, `upstream`, `maxBodyBytes`
+# and `idleTimeoutMs` stay in this file, and a route without an upstream here is not served here.
 adapterRoutes: {}
 #  calendar:
 #    upstream: http://172.17.0.1:7450      # origin on this host (Docker bridge gateway, or a container
