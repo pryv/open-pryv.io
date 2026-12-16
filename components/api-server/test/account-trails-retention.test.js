@@ -81,6 +81,18 @@ describe('[ATRC] account trails retention: the setting', function () {
     assert.deepStrictEqual(warnings(reader(2190, { 'audit:onUserDelete': 'erase' })), []);
   });
 
+  // Mutation caught: the chain-off warning dropped (or read from an absent key).
+  it('[ATRC10] a retention set while audit.chain.active is false is reported (nothing removed from a chained trail); none when the key is absent or true', () => {
+    const off = /audit\.accountTrails\.retentionDays is 2190 and audit\.chain\.active is false: nothing is removed from a trail that has a chain/;
+    const w = warnings(reader(2190, { 'audit:chain:active': false }));
+    assert.strictEqual(w.filter((x) => off.test(x)).length, 1, JSON.stringify(w));
+    assert.match(w.join('\n'), /Set the retention to null while the chain is off/);
+    assert.deepStrictEqual(warnings(reader(2190, { 'audit:chain:active': true })), []);
+    assert.deepStrictEqual(warnings(reader(2190)), [], 'absent: the shipped default (on)');
+    assert.deepStrictEqual(warnings(reader(null, { 'audit:chain:active': false })), [], 'no retention: nothing to report');
+    assert.ok(!warnings(reader(2190, { 'audit:chain:active': false, 'audit:active': false })).some((x) => off.test(x)), 'audit off: the "nothing will be removed" line says it');
+  });
+
   it('[ATRC6] per core, in the files only: classified core, unknown to the platform configuration store', () => {
     const { findRule } = require('business/src/effectiveConfig/classification.ts');
     const rule = findRule(['audit', 'accountTrails', 'retentionDays']);
@@ -116,6 +128,8 @@ describe('[ATRC] account trails retention: the setting', function () {
     assert.deepStrictEqual(ours(await validate(withRetention(2190))), []);
     assert.ok(collectWarnings(withRetention(90)).some((w) => /audit\.accountTrails\.retentionDays is 90: shorter than a year/.test(w)));
     assert.ok(!collectWarnings(withRetention(2190)).some((w) => /audit\.accountTrails/.test(w)));
+    const chainOff = { get: (key) => (key === 'audit:accountTrails:retentionDays' ? 2190 : key === 'audit:chain:active' ? false : config.get(key)) };
+    assert.ok(collectWarnings(chainOff).some((w) => /audit\.accountTrails\.retentionDays is 2190 and audit\.chain\.active is false/.test(w)));
   });
 });
 

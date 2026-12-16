@@ -939,8 +939,9 @@ audit:
 
 Nothing is removed on an upgrade. The boot and `bin/check-config.js` refuse any other value (`0`
 included), and warn under 365 days, when nothing could be removed (audit off, or
-`audit.storage.filter` dropping `account.auditPruned`, the record each removal writes first), and
-when `audit.onUserDelete` is `keep` (the kept trails of erased accounts are cut too: "keep" then
+`audit.storage.filter` dropping `account.auditPruned`, the record each removal writes first), when
+`audit.chain.active` is `false` (nothing is removed from a chained trail, and each attempt writes
+one record outside the chain), and when `audit.onUserDelete` is `keep` (the kept trails of erased accounts are cut too: "keep" then
 means "kept `retentionDays` after each record"). The boot logs `Audit retention: account trails cut
 at N days`. Choose the period with your obligations, and write it in your retention policy: a long
 one serves accountability (HIPAA 164.312(b) and 164.316(b)(2), whose six years are commonly applied

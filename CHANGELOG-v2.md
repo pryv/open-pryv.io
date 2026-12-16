@@ -9,8 +9,9 @@
   whole number of days from 30 to 36500; anything else, `0` included, refuses the boot. The boot and
   `bin/check-config.js` warn under 365 days ("The records of who accessed an account's data are removed after that.
   Check what your obligations ask ..."), when nothing could be removed (audit off, or `audit.storage.filter` not
-  keeping `account.auditPruned`), and when `audit.onUserDelete` is `keep` (the kept trails of erased accounts are cut
-  too). The boot logs `Audit retention: account trails cut at N days`.
+  keeping `account.auditPruned`), when `audit.chain.active` is `false` (nothing is removed from a trail that has a
+  chain, and each attempt writes one record outside the chain), and when `audit.onUserDelete` is `keep` (the kept
+  trails of erased accounts are cut too). The boot logs `Audit retention: account trails cut at N days`.
 - What it does: after the platform trail's pass (after each account auto-deletion sweep), once a day per core,
   every account trail whose oldest record is older than the retention plus 7 days is cut down to the retention:
   the record of the cut, `account.auditPruned`, is written in the account's own trail first (no record, no removal;

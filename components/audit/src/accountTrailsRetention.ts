@@ -51,8 +51,10 @@ export function accountTrailsRetentionDays (config: ConfigReader): number | null
  *    whole number from RETENTION_MIN_DAYS to RETENTION_MAX_DAYS, 0 too: null
  *    is the only spelling of "keep");
  *  - `warnings`: a retention under a year; a retention whose record of a cut
- *    would not be kept (nothing is then removed); the kept trails of erased
- *    accounts (`audit.onUserDelete: keep`) cut too.
+ *    would not be kept (nothing is then removed); the chain off (nothing is
+ *    removed from a chained trail, each attempt writes a record outside the
+ *    chain); the kept trails of erased accounts (`audit.onUserDelete: keep`)
+ *    cut too.
  */
 export function describeAccountTrailsRetention (config: ConfigReader): { problems: Problem[]; warnings: string[] } {
   const problems: Problem[] = [];
@@ -86,6 +88,9 @@ export function describeAccountTrailsRetention (config: ConfigReader): { problem
   if (!keeps) {
     warnings.push(`audit.accountTrails.retentionDays is ${days} but nothing will be removed: audit is off, or audit.storage.filter does not keep ` +
       `${ACCOUNT_PRUNED_METHOD_ID}, the record a removal writes first in the account's trail. Keep that record, or set the retention to null.`);
+  } else if (chainOff(config)) {
+    warnings.push(`audit.accountTrails.retentionDays is ${days} and audit.chain.active is false: nothing is removed from a trail that has a chain, ` +
+      'and each daily attempt writes one record outside the chain (an unchained-row for verify). Set the retention to null while the chain is off.');
   }
   let onUserDelete: unknown;
   try {
@@ -98,6 +103,15 @@ export function describeAccountTrailsRetention (config: ConfigReader): { problem
       `each record ${days} days after it was written. To keep them longer, set a longer retention (2190 for six years).`);
   }
   return { problems, warnings };
+}
+
+/** The chain set off in the configuration (absent: the shipped default, on). */
+function chainOff (config: ConfigReader): boolean {
+  try {
+    return config.get('audit:chain:active') === false;
+  } catch {
+    return false;
+  }
 }
 
 /** The line the boot logs when a retention is set (null: none). */
@@ -551,7 +565,7 @@ export async function pruneAccountTrails (deps: AccountTrailsPruneDeps): Promise
     if (gapIds.length > 0) {
       logger.error(`${label}: ${gapIds.length} trail(s) NOT cut: chained records are missing from their audit chain (removed without a prune anchor, ` +
         `by hand or by a script); such a trail is never cut by the retention and keeps growing: ${named(gapIds)} ` +
-        '(bin/admin.js audit prune-users --user <id> --dry-run, bin/audit-chain.js verify --user <id>)');
+        '(bin/audit-chain.js verify --user <id> names the gap)');
     }
     if (waitIds.length > 0) {
       const line = `${label}: ${waitIds.length} trail(s) wait: records older than the cut are chained after a record that is not old enough` +

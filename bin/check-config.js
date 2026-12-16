@@ -775,8 +775,8 @@ try {
 }
 
 // audit.accountTrails.retentionDays: the values boot refuses, and the
-// advisories (under a year; a record of a cut that would not be kept; the kept
-// trails of erased accounts cut too).
+// advisories (under a year; a record of a cut that would not be kept; the chain
+// off; the kept trails of erased accounts cut too).
 try {
   const { describeAccountTrailsRetention } = require('../components/audit/src/accountTrailsRetention.ts');
   const report = describeAccountTrailsRetention(configReader);

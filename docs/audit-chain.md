@@ -384,7 +384,8 @@ Nothing repairs these; the operator explains each once, in writing, to whoever a
   chain is off: the record of a cut would be written outside the chain, where it vouches for nothing, so nothing is
   removed (an ERROR, counted `not recorded`), and that record stays in the trail as one more `unchained-row` at each
   attempt. Set the retentions (`audit.platformTrail.retentionDays`, `audit.accountTrails.retentionDays`) to `null`
-  while the chain is off.
+  while the chain is off (the boot and `bin/check-config.js` warn when `audit.accountTrails.retentionDays` is set
+  with the chain off).
 
 ## Retention with the chain
 

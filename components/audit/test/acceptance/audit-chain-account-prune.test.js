@@ -665,4 +665,85 @@ describe('[AAPR] audit chain: the removal of the oldest records of an account\'s
     const accesses = (await pt.getAllAccesses()).map((r) => r.term);
     assert.ok(accesses.includes(kept) && !accesses.includes(gone), JSON.stringify(accesses));
   });
+
+  // Mutation caught: the check that the record of an anchored cut is in the chain dropped (trailRetention.ts).
+  it('[AAPR23] the record of a cut written outside the audit chain: unrecorded, nothing removed, nothing signed nor stored', async () => {
+    const { userId, trail } = await newTrail();
+    await write(trail, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const { privateKey } = keyPair();
+    const out = await prune(trail, userId, 5.5, 20, {
+      checkpointer: new AuditCheckpointer({ privateKey }),
+      record: async (record) => {
+        storage.useAuditChain(false);
+        try {
+          await trail.createEvent(row(T0 + 20, ACCOUNT_PRUNED_METHOD_ID, record, ['action-' + ACCOUNT_PRUNED_METHOD_ID]));
+        } finally {
+          storage.useAuditChain(true);
+        }
+        return true;
+      }
+    });
+    assert.deepStrictEqual([out.status, out.removed], ['unrecorded', 0]);
+    assert.strictEqual(await trail.countEvents(), 11, 'the ten records and the record outside the chain');
+    const [written] = await records(trail);
+    assert.ok(written != null && (await chainRowOf(trail, written.id)) == null, 'the record is outside the chain');
+    assert.deepStrictEqual(await trail.auditCheckpoints(), [], 'no anchor stored, nothing signed');
+    assert.deepStrictEqual(await chainSeqs(trail), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  });
+
+  // An overwrite restore of the account's audit during a visit, before the anchor of the cut is stored: right
+  // before the record is written, or between the record and the anchor. Nothing of the new trail goes: on
+  // PostgreSQL the anchor does not match the new chain (refused by writeCheckpoint), on SQLite the visit's handle
+  // was closed by the restore. Mutation caught (PostgreSQL): the chain match dropped from writeCheckpoint.
+  for (const pauseAt of ['record', 'anchor']) {
+    it(`[AAPR24] the account's audit overwritten by a restore right before ${pauseAt === 'record' ? 'the record of the cut is written' : 'its anchor is stored'}: nothing of the new trail removed, it verifies`, async () => {
+      const { userId } = await newTrail();
+      const old = await storage.forUser(userId);
+      await write(old, [0, 1, 2, 3, 4, 5]);
+      await write(old, [99 * DAY]);
+      // The backup: nine chained records, all older than the cut.
+      const backup = await exportedRows([-100, -99, -98, -97, -96, -95, -94, -93, -92].map((d) => d * DAY));
+      const backupIds = backup.map((e) => String(e.eventid ?? e.id));
+      const { privateKey, keys } = keyPair();
+      const file = path.join(tmpDir, 'anchors-' + cuid() + '.jsonl');
+      let restored = false;
+      const restore = async () => {
+        restored = true;
+        await storage.deleteUser(userId);
+        await (await storage.forUser(userId)).importAllEvents(backup);
+      };
+      const paused = new Proxy(old, {
+        get (target, prop) {
+          const f = target[prop];
+          if (typeof f !== 'function') return f;
+          return async (...a) => {
+            if (pauseAt === 'anchor' && prop === 'writeCheckpoint' && !restored) await restore();
+            return await f.apply(target, a);
+          };
+        }
+      });
+      const out = await prune(paused, userId, 10 * DAY, 99.5 * DAY, {
+        batchSize: 2,
+        maxBatches: 8,
+        checkpointer: new AuditCheckpointer({ privateKey, anchor: new AuditAnchor({ file }) }),
+        // As the server's writer: through the storage, whatever trail the id names now.
+        record: async (record) => {
+          if (pauseAt === 'record' && !restored) await restore();
+          await (await storage.forUser(userId)).createEvent(row(T0 + 99.5 * DAY, ACCOUNT_PRUNED_METHOD_ID, record, ['action-' + ACCOUNT_PRUNED_METHOD_ID]));
+          return true;
+        }
+      });
+      assert.ok(restored, 'the visit reached the pause');
+      assert.strictEqual(out.removed, 0);
+      const expected = pauseAt === 'record' && isSqlite(old) ? 'unrecorded' : 'unanchored';
+      assert.strictEqual(out.status, expected);
+      const trail = await storage.forUser(userId);
+      const left = (await trail.getEvents({ query: [] })).map((e) => e.id);
+      assert.deepStrictEqual(backupIds.filter((id) => !left.includes(id)), [], 'every record of the restored trail kept');
+      assert.deepStrictEqual(await trail.auditCheckpoints(), [], 'no anchor stored on the new trail');
+      assert.deepStrictEqual(fails(await verify(trail, userId, { publicKeys: keys })), []);
+      const keyless = await verify(trail, userId);
+      assert.deepStrictEqual([fails(keyless), warns(keyless)], [[], []]);
+    });
+  }
 });

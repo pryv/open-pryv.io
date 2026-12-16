@@ -243,6 +243,9 @@ describe('[AATP] the retention pass over the account trails of a core', function
     assert.strictEqual(errors.length, 1, errors.join('\n'));
     assert.match(errors[0], /2 trail\(s\) NOT cut: chained records are missing/);
     assert.ok(errors[0].includes(g1) && errors[0].includes(g2));
+    // It points to the command that names the gap (a dry run counts by time only and does not).
+    assert.match(errors[0], /\(bin\/audit-chain\.js verify --user <id> names the gap\)/);
+    assert.doesNotMatch(errors[0], /--dry-run/);
   });
 
   it('[AATP10] the record of the pass in the platform trail: counts only, written when something was removed, not otherwise', async () => {

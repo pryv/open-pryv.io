@@ -347,6 +347,39 @@ describe('[AAPU] bin/admin.js audit prune-users', function () {
     assert.deepStrictEqual([await older(a, before), await older(b, before)], [2, 0]);
   });
 
+  // Mutations caught: the line of a trail that waits dropped; the lines of the trails the listing could not open or examine dropped.
+  it('[AAPU10] one line per trail cut, refused, failed, not opened or waiting; none for a trail with nothing due; exit 1', async function () {
+    if (!chainOn()) return this.skip();
+    const before = T + 1.5 * DAY;
+    const c = await trailOf([T, T + DAY]);
+    // An old record chained after a young one: it waits.
+    const w = await trailOf([T + 10 * DAY, T]);
+    const f = await trailOf([T]);
+    const quiet = await trailOf([T + 10 * DAY]);
+    const n = 'aapunotopened' + cuid().slice(-8);
+    const u = 'aapuunreadable' + cuid().slice(-8);
+    const listing = {
+      auditTrailsDueBefore: async () => ({ due: [c, f, quiet, w].sort(), notOpened: [{ userId: n, uid: 4242 }], failed: [u], next: null }),
+      ...(isSqlite() ? { existingPathForUser: (id) => storage.existingPathForUser(id) } : {}),
+      forUser: async (id) => {
+        if (id === f) throw new Error('the trail of this test cannot be opened');
+        return await storage.forUser(id);
+      }
+    };
+    const res = await command({ before }, { storage: listing });
+    assert.strictEqual(res.code, 1, res.out + res.err);
+    const lines = res.out.split('\n');
+    const linesOf = (id) => lines.filter((l) => l.includes(id));
+    assert.match(linesOf(c).join('\n'), new RegExp('^cut +' + c + ': 2 record\\(s\\) in 1 cut\\(s\\)$'));
+    assert.match(linesOf(w).join('\n'), new RegExp('^waits +' + w + ': 1 record\\(s\\) older than the cut wait: chained after a record not old enough yet \\(seq 1\\)$'));
+    assert.match(linesOf(f).join('\n'), new RegExp('^failed +' + f + ': the removal failed \\(see the log\\); 0 record\\(s\\) removed$'));
+    assert.match(linesOf(n).join('\n'), new RegExp('^not opened ' + n + ': the audit file .* belongs to the OS user with uid 4242'));
+    assert.match(linesOf(u).join('\n'), new RegExp('^failed +' + u + ': its audit file could not be read \\(see the log\\)$'));
+    assert.deepStrictEqual(linesOf(quiet), [], 'nothing due: no line');
+    assert.match(res.out, /Removed 2 record\(s\) .* from 1 trail\(s\) \(4 visited\); 2 failed; 1 waiting; 1 not opened \(another OS user\)/);
+    assert.deepStrictEqual([await older(c, before), await older(w, before), await older(f, before), await count(quiet)], [0, 1, 1, 1]);
+  });
+
   it('[AAPU9] the shape of a first backlog: a trail of many due records cut over several runs stopped by --max-minutes, cuts repeated within a run; it verifies after each', async () => {
     const times = Array.from({ length: 30 }, (_, i) => T + i * 60);
     const a = await trailOf(times);

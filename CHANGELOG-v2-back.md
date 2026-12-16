@@ -32,7 +32,15 @@
     accounts' trails look it up by type (above).
   - With the audit chain off, a retention does not cut a trail that has a chain: each attempt writes its record
     outside the chain (an `unchained-row` at `verify`) and removes nothing. The docs say to set the retentions to
-    `null` while the chain is off.
+    `null` while the chain is off, and `describeAccountTrailsRetention` (boot and `bin/check-config.js`) warns when
+    `audit.accountTrails.retentionDays` is set while `audit.chain.active` is `false` (`[ATRC5]`, `[ATRC9]`,
+    `[ATRC10]`).
+- The pass's ERROR line for trails with chained records missing points to `bin/audit-chain.js verify --user <id>`
+  (which names the gap) instead of `prune-users --dry-run` (which counts by time and does not).
+- Tests added: the record of a cut written outside the chain on an account's trail (`[AAPR23]`); the account's audit
+  overwritten by a restore right before the record of a cut, or between the record and the storing of its anchor
+  (`[AAPR24]`, both engines: nothing of the new trail removed, it verifies); one line per trail cut, refused, failed,
+  not opened or waiting from `prune-users` (`[AAPU10]`).
   - SQLite: an audit write waits for another connection's write lock (a `VACUUM` run beside the server) for up to
     100 attempts, about 9 s; a chained write that runs out of them is stored outside the chain after up to 100 more,
     and lost (counted) when those run out too: measured with a write lock held 6 s (chained), 12 s (outside the
