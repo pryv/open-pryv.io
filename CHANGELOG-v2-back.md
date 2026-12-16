@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Dependencies: semver 6.3.2 and 7.8.6
+
+- `package-lock.json`: the transitive `semver` copies move to 6.3.2 and 7.8.6 (GHSA-rfgr-cjwv-66j6, regular
+  expression denial of service in range parsing, moderate). Lockfile only; `npm audit` finds 0.
+
 ### Audit restore: a WARN when the backup's claimed chain head is not in the kept trail
 
 - Under `audit.onUserDelete: keep`, an account restored under its own id onto a trail that was there has the
