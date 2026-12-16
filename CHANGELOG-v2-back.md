@@ -265,24 +265,6 @@
   head took 75 ms warm and up to 6.5 s while the trail was being written (the read-back of a retention's record, on
   the platform trail too); now under 11 ms. The verifier, which pages through the chain by `afterSeq`, no longer
   reads the chain again from its start for every page.
-### PostgreSQL audit: a page of the chain looks its records up by key on a core with many small accounts
-
-- Cause: `auditChainRows` and `auditChainRowsOf` (`CHAIN_ROWS_SELECT`) joined each chain row to its record with a
-  plain `LEFT JOIN audit_events`. The account id being `ACCOUNT_ID` (a value unknown at plan time), the planner
-  counts an average account: on a core with many small accounts, a few rows. It then joined a page of 50 by reading
-  all of the account's records through any index starting with `user_id` (`idx_audit_created_by`), by a hash join
-  or a join filter, stale statistics or not. Measured on a 20 000-record trail beside 2000 accounts of 2 records:
-  20 000 records and 19 900 chain rows read for one page; a verification (`bin/audit-chain.js verify`) or the
-  platform trail's retention reads the chain page by page, so its reads grew with the square of the trail.
-- The record is now a lateral lookup by its key (`LEFT JOIN LATERAL (... LIMIT 1) a ON true`): one probe of
-  `audit_events_pkey` per chain row read, in every state measured (3 large accounts only; 200 accounts of 5 records;
-  2000 of 2; each stale and after `ANALYZE`). Same results.
-- `auditUnchainedRows` measured in the same states, not changed: a merge anti-join of `audit_events_pkey` and
-  `audit_chain_user_id_eventid_key`, both read in key order and stopped at the limit, in every one of them.
-- `[PGAK1]` now seeds 2000 small accounts before its first `ANALYZE`: without the change it failed on every run
-  (the records of a page read through `idx_audit_created_by`). Before, it failed now and then in a full
-  `storages:postgresql` run, depending on how many accounts the earlier test files left in the shared tables.
-
 ### Bootstrap consumer: the already-applied path compares the applied bundle
 
 - `applyBundle.stageBundle` / `applyBundle` take `bundlePath`; `writeBootstrapConfig` writes two header lines,
@@ -311,6 +293,70 @@
   marked directories (`commitFailedStaging`: `configDir` and the system temporary directory, this user's only).
 - Tests: `[BSRS2]` to `[BSRS4]`, `[BSRO1]` to `[BSRO5]`, `[BSKP1]` (`bootstrap-consumer.test.js`), `[CKJA2]`
   (`check-config-cli.test.js`).
+
+### Password reset and notices: auto-deletion notices, transfer claim mails
+
+- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
+  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
+- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
+
+### Account transfer: the sweep, the record, the links
+
+- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
+  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
+  completes the transfer once the claimant controls the account, cancels it on account use before a
+  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
+  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
+  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
+  schedule never loses it; a closed record is kept as the record.
+- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
+  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
+  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
+  link is the same and a database dump holds none. Rotating the source key invalidates the links in
+  flight.
+- The delegation methods register the owner's side of the handshake for the transfer
+  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
+  delegation on the core, transfers are not offered.
+- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
+  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
+  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
+  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
+  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
+- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
+- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
+  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
+- Platform configuration: `account.autoDeletion.transfer.claimWindowDays` is a data policy key
+  (`business/src/platformConfig/schema.ts`, owner only, live), so the schema holds 46 data policy keys;
+  `config/lockdown-profiles/gitops.yml` lists it. Tests `[PCD]` and `[PDX1]` list it.
+- Platform configuration: the six `sendAccountTransfer*` switches (`MAIL_SWITCH_KINDS`) and the six
+  `accountTransfer*Template` keys (`MAIL_TEMPLATE_KEYS`) are store keys, so `platformConfig/schema.ts` holds 90 keys
+  (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
+  `system-platform-config-services.test.js` samples them.
+- `TransferSendOutcome` gains `no-template` (2.0.0-rc.107 mail fallback).
+- Key root (2.0.0-rc.108): `autoDeletion/state.ts` `resolveLinkKey` takes the root, as `resolveIdentityKey`.
+- Tests (2.0.0-rc.108): `[ACTR2C]` looks for the whole values in the stored ciphertext, as `[ADKS5]`: a 3- or
+  4-character fragment of the plain text ("Ada", "1980") occurs in random ciphertext now and then.
+
+## 2.0.0-rc.108 - 2026-12-16
+
+### PostgreSQL audit: a page of the chain looks its records up by key on a core with many small accounts
+
+- Cause: `auditChainRows` and `auditChainRowsOf` (`CHAIN_ROWS_SELECT`) joined each chain row to its record with a
+  plain `LEFT JOIN audit_events`. The account id being `ACCOUNT_ID` (a value unknown at plan time), the planner
+  counts an average account: on a core with many small accounts, a few rows. It then joined a page of 50 by reading
+  all of the account's records through any index starting with `user_id` (`idx_audit_created_by`), by a hash join
+  or a join filter, stale statistics or not. Measured on a 20 000-record trail beside 2000 accounts of 2 records:
+  20 000 records and 19 900 chain rows read for one page; a verification (`bin/audit-chain.js verify`) or the
+  platform trail's retention reads the chain page by page, so its reads grew with the square of the trail.
+- The record is now a lateral lookup by its key (`LEFT JOIN LATERAL (... LIMIT 1) a ON true`): one probe of
+  `audit_events_pkey` per chain row read, in every state measured (3 large accounts only; 200 accounts of 5 records;
+  2000 of 2; each stale and after `ANALYZE`). Same results.
+- `auditUnchainedRows` measured in the same states, not changed: a merge anti-join of `audit_events_pkey` and
+  `audit_chain_user_id_eventid_key`, both read in key order and stopped at the limit, in every one of them.
+- `[PGAK1]` now seeds 2000 small accounts before its first `ANALYZE`: without the change it failed on every run
+  (the records of a page read through `idx_audit_created_by`). Before, it failed now and then in a full
+  `storages:postgresql` run, depending on how many accounts the earlier test files left in the shared tables.
 
 ### `just clean-test-data`: the PostgreSQL drop is retried
 
@@ -474,8 +520,8 @@
   configuration scope with `injectTestConfig({})`, which removed the baseline `initCore` puts there
   (`dnsLess.isActive`): every later test file of the run ran without it unless it injected its own. They now put
   back the scope as it was (`injectTestConfigSnapshot`).
-- `[ADKS5]` and `[ACTR2C]` checked that a 3- or 4-character fragment of the plain text ("Ada", "1980") was absent
-  from the stored ciphertext, which random ciphertext contains by chance now and then: they look for the whole values.
+- `[ADKS5]` checked that a short fragment of the plain text was absent from the stored ciphertext, which random
+  ciphertext contains by chance now and then: it looks for the whole values.
 
 ### Portal default version 0.13.0
 
@@ -803,7 +849,7 @@
   a non-string `auth.keyRoot` throws), `purposeKey(config, label)` (HKDF, cached), `keyRootCheck(ikm)`
   and `describeKeyRoot(config)` (boot problems and warnings, setup check). Every fallback that derived a
   key from `auth.adminAccessKey` reads the root instead: `accesses/tokenProtection.ts`,
-  `auth/storeKeyHash.ts`, `autoDeletion/state.ts` (`resolveIdentityKey` / `resolveLinkKey` take the root),
+  `auth/storeKeyHash.ts`, `autoDeletion/state.ts` (`resolveIdentityKey` takes the root),
   `erasureLedger/index.ts`, `mfa/totpKeys.ts`, `Platform` observability at-rest key. The purpose labels
   are unchanged, so a root equal to the former admin key gives the same keys, token `kid` and ledger
   `keyId`.
@@ -840,47 +886,6 @@
   hid every later test-scope injection of `core.id` in the same process (the API refusal test failed
   in CI shard 3/4 only). test-helpers `snapshotMemoryConfig` / `withMemoryConfig` restore or set the
   memory scope's own values; the refusal test sets its `core.id` there.
-
-### Password reset and notices: auto-deletion notices, transfer claim mails
-
-- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
-  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
-- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
-
-### Account transfer: the sweep, the record, the links
-
-- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
-  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
-  completes the transfer once the claimant controls the account, cancels it on account use before a
-  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
-  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
-  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
-  schedule never loses it; a closed record is kept as the record.
-- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
-  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
-  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
-  link is the same and a database dump holds none. Rotating the source key invalidates the links in
-  flight.
-- The delegation methods register the owner's side of the handshake for the transfer
-  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
-  delegation on the core, transfers are not offered.
-- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
-  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
-- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
-  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
-  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
-  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
-- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
-- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
-  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
-- Platform configuration: `account.autoDeletion.transfer.claimWindowDays` is a data policy key
-  (`business/src/platformConfig/schema.ts`, owner only, live), so the schema holds 46 data policy keys;
-  `config/lockdown-profiles/gitops.yml` lists it. Tests `[PCD]` and `[PDX1]` list it.
-- Platform configuration: the six `sendAccountTransfer*` switches (`MAIL_SWITCH_KINDS`) and the six
-  `accountTransfer*Template` keys (`MAIL_TEMPLATE_KEYS`) are store keys, so `platformConfig/schema.ts` holds 90 keys
-  (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
-  `system-platform-config-services.test.js` samples them.
-- `TransferSendOutcome` gains `no-template` (2.0.0-rc.107 mail fallback).
 
 ### Tests: no account auto-deletion sweep in the test suites' child servers
 
