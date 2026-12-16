@@ -28,14 +28,11 @@ const accountStreams = require('business/src/system-streams/index.ts');
 const SHARED_SECRETS_NS_ROOT = ':_shared-secrets:';
 /** Multiple-emails container: excluded from wildcard queries (surfaces only when named). */
 const EMAILS_NS_ROOT = ':_emails:';
-// Hidden plugin-internal namespace roots, sourced from the owning plugins so a
-// namespace rename can never silently reopen the wildcard hole. Their internal
-// subtrees hold plugin-private records (including a cross-account control
-// credential) and must never answer a wildcard "give me everything" read.
-// Excluded from `*` expansion the same way shared-secrets / emails are.
-const DELEGATION_INTERNAL_NS_ROOT = require('delegation').NS_INTERNAL;
+// Hidden stream regions (plugin-internal subtrees): one table, declared by the
+// owning plugins, consulted by every read path. Their records (a cross-account
+// control credential among them) never answer a client read.
+const hiddenRegions = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 const cmc = require('cmc');
-const CMC_INTERNAL_NS_ROOT = cmc.NS_INTERNAL;
 const integrity = require('business/src/integrity/index.ts').default;
 const { getLogger, ready } = require('@pryv/boiler');
 
@@ -79,7 +76,7 @@ const { MANAGED_STORE_ID } = require('business/src/accesses/managedStorePolicy.t
 const { validateAndNormalizeConditions } = require('storages/shared/contentQueryConditions.ts');
 
 // `mergeSortedStreams` is exported for its unit tests only.
-export { init, applyDefaultsForRetrieval, coerceStreamsParam, coerceAndValidateContentQueryParams, validateContentQueryStores, validateStreamsQueriesAndSetStore, transformArrayOfStringsToStreamsQuery, streamQueryCheckPermissionsAndReplaceStars, streamQueryAddForcedAndForbiddenStreams, streamQueryExpandStreams, streamQueryAddHiddenStreams, refuseSharedSecretContentConditions, findEventsFromStore, mergeSortedStreams };
+export { init, applyDefaultsForRetrieval, coerceStreamsParam, scrubHiddenStreamIds, coerceAndValidateContentQueryParams, validateContentQueryStores, validateStreamsQueriesAndSetStore, transformArrayOfStringsToStreamsQuery, streamQueryCheckPermissionsAndReplaceStars, streamQueryAddForcedAndForbiddenStreams, streamQueryExpandStreams, streamQueryAddHiddenStreams, refuseSharedSecretContentConditions, findEventsFromStore, mergeSortedStreams };
 
 /**
  * Reject content/clientData conditions aimed at stores whose
@@ -106,7 +103,8 @@ function validateContentQueryStores (context: MethodContext, params: GetEventsPa
  *  1. coerceStreamsParam:
  *    - transform "stringified" `streams` by parsing JSON object
  *    - a single value (id or query) is wrapped in an array
- *    then applyDefaultsForRetrieval changes a null `streams` to `[{any: ['*']}]`
+ *    then scrubHiddenStreamIds drops the ids of hidden regions the query names,
+ *    and applyDefaultsForRetrieval changes a null `streams` to `[{any: ['*']}]`
  *
  *  2. transformArrayOfStringsToStreamsQuery:
  *    For backwardCompatibility with older streams parameter ['A', 'B'], grouped per store
@@ -127,7 +125,7 @@ function validateContentQueryStores (context: MethodContext, params: GetEventsPa
  *  5. streamQueryAddForcedAndForbiddenStreams
  *    - Add to streams query `all` streams declared as "forced"
  *    - Add to streams query `not` streams that must not be exposed permissions => with level = "none",
- *      the plugin-internal roots (local store), the shared-secrets and emails roots (local `*`
+ *      the hidden region roots (local store), the shared-secrets and emails roots (local `*`
  *      queries), and for a non-personal access the account and emails roots (local store)
  *
  *  6. streamQueryExpandStreams
@@ -243,6 +241,35 @@ function coerceStreamsParam (context: MethodContext, params: GetEventsParams, re
     }
     return true;
   }
+}
+/**
+ * Drop the ids of hidden regions (see business/src/streams/hiddenRegions.ts)
+ * that `params.streams` names: a bare id, a `{ streamId }` object, or an id
+ * in the `any` / `all` / `not` lists of a logical query (scrubbed in place).
+ * The query then answers as if the id had not been named, for every access:
+ * naming a hidden stream never reads it and never tells whether it exists.
+ * `*` is left alone: what an expansion reaches is excluded later
+ * (streamQueryAddForcedAndForbiddenStreams).
+ *
+ * MUST run after `coerceStreamsParam`, which turns a single-value
+ * `streams=<id>` into an array: placed before it, a bare string would slip
+ * past the array filter.
+ */
+function scrubHiddenStreamIds (context: MethodContext, params: GetEventsParams, result: ResultBag, next: MethodNext) {
+  if (params == null || !Array.isArray(params.streams)) return next();
+  const isHidden = hiddenRegions.isHiddenStreamId;
+  const scrubList = (list: unknown): unknown => Array.isArray(list) ? list.filter((id) => !(typeof id === 'string' && isHidden(id))) : list;
+  params.streams = (params.streams as Array<string | Record<string, unknown>>).filter((s) => {
+    if (typeof s === 'string') return !isHidden(s);
+    if (s != null && typeof s === 'object') {
+      if (typeof s.streamId === 'string' && isHidden(s.streamId)) return false;
+      if (s.any !== undefined) s.any = scrubList(s.any);
+      if (s.all !== undefined) s.all = scrubList(s.all);
+      if (s.not !== undefined) s.not = scrubList(s.not);
+    }
+    return true;
+  });
+  next();
 }
 async function applyDefaultsForRetrieval (context: MethodContext, params: GetEventsParams, result: ResultBag, next: MethodNext) {
   params.streams ??= [{ any: ['*'] }];
@@ -445,21 +472,21 @@ function streamQueryAddForcedAndForbiddenStreams (context: MethodContext, params
       // sweep. Personal tokens read it by naming :_emails: directly.
       pushUnique(streamQuery.not, [EMAILS_NS_ROOT]);
     }
-    // Hidden plugin-internal subtrees never answer a client read, whatever the
-    // query names: `*`, a parent such as `:_delegation:` / `:_cmc:` (whose
-    // expansion would otherwise include the internal child), or the internal
-    // root with the do-not-expand marker. The per-plugin read guards only drop
-    // ids that are themselves internal, so the exclusion sits here, for every
-    // local-store query and every token class. As a `not` entry the root is
-    // pruned (with its subtree) from the inclusion expansion AND becomes a NOT
-    // clause on the store query. An explicit grant on a stream INSIDE the
-    // subtree (a CMC capability access reading its offer stream) keeps
-    // working: the `not` expansion leaves out the ids named by `any`. The
-    // plugins reach their own subtrees via the data-access layer, so this
-    // narrows only client-facing reads.
+    // Hidden regions never answer a client read, whatever the query names:
+    // `*`, a parent such as `:_delegation:` / `:_cmc:` (whose expansion would
+    // otherwise include the region), or a region root with the do-not-expand
+    // marker. Ids that are themselves hidden were scrubbed earlier
+    // (scrubHiddenStreamIds), so the exclusion of what an expansion reaches
+    // sits here, for every local-store query and every token class. As a
+    // `not` entry the root is pruned (with its subtree) from the inclusion
+    // expansion AND becomes a NOT clause on the store query. A stream inside a
+    // region that the star replacement kept (a CMC capability access reading
+    // its offer stream) keeps working: the `not` expansion leaves out the ids
+    // named by `any`. The plugins reach their own subtrees via the data-access
+    // layer, so this narrows only client-facing reads.
     if (streamQuery.storeId === storeDataUtils.LocalStoreId) {
       if (streamQuery.not == null) { streamQuery.not = []; }
-      pushUnique(streamQuery.not, [DELEGATION_INTERNAL_NS_ROOT, CMC_INTERNAL_NS_ROOT]);
+      pushUnique(streamQuery.not, hiddenRegions.hiddenRegionRoots());
     }
 
     // ------------- NOT ------------- //

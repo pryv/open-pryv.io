@@ -18,6 +18,7 @@ const delegation = require('delegation');
 const sharedSecrets = require('shared-secrets');
 const emailsGuards = require('business/src/emails/guards.ts');
 const { isStreamOutOfNonPersonalReach } = require('business/src/accesses/canReadEvent.ts');
+const { isHiddenStreamId } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 const { MANAGED_STORE_ID, MANAGED_STORE_ROOT, isManagedStream } = require('business/src/accesses/managedStorePolicy.ts');
 const commonFns = require('./helpers/commonFunctions.ts');
 const { buildMallForCmc, buildBackgroundMallForCmc, cmcReservedRecoveryDeps } = require('./helpers/cmcMall.ts');
@@ -163,21 +164,31 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     return tops;
   }
   // RETRIEVAL
-  // Defense-in-depth: prune `:_cmc:_internal` subtree
-  // from the response tree as a last step.
   const sharedSecretsEnsureOnRead = sharedSecrets.createEnsureStreamsOnReadHook({
     mall,
     logger: getLogger('shared-secrets:ensure-on-read')
   });
-  const cmcStreamsGetInternalGuard = cmc.createStreamsGetInternalGuardHook();
-  // Account-delegation streams.get guard mirrors the CMC one: prune the hidden
-  // `:_delegation:_internal` subtree from the response tree. Gated on
-  // `delegation:active` (default true); passthrough when inactive.
-  const delegationStreamsGetActive = config.get('delegation:active') !== false;
-  const delegationStreamsGetInternalGuard = delegationStreamsGetActive
-    ? delegation.createStreamsGetInternalGuardHook()
-    : (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) => next();
-  api.register('streams.get', commonFns.getParamsValidation(methodsSchema.get.params), sharedSecretsEnsureOnRead, checkAuthorization, applyDefaultsForRetrieval, findAccessibleStreams, includeDeletionsIfRequested, cmcStreamsGetInternalGuard, delegationStreamsGetInternalGuard);
+  api.register('streams.get', commonFns.getParamsValidation(methodsSchema.get.params), sharedSecretsEnsureOnRead, checkAuthorization, applyDefaultsForRetrieval, findAccessibleStreams, includeDeletionsIfRequested, pruneHiddenStreams);
+  /**
+   * The streams of hidden regions (business/src/streams/hiddenRegions.ts) are
+   * never listed, to any access, whether the owning plugin is active or not:
+   * every node of one is removed from the answer with its subtree, as a last
+   * step.
+   */
+  function pruneHiddenStreams (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) {
+    function prune (nodes: StreamLike[]): StreamLike[] {
+      if (!Array.isArray(nodes)) return nodes;
+      const kept: StreamLike[] = [];
+      for (const node of nodes) {
+        if (node != null && isHiddenStreamId(node.id)) continue;
+        if (Array.isArray(node?.children)) node.children = prune(node.children);
+        kept.push(node);
+      }
+      return kept;
+    }
+    if (Array.isArray(result?.streams)) result.streams = prune(result.streams);
+    next();
+  }
   function applyDefaultsForRetrieval (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) {
     params.parentId ??= null;
     params.includeDeletionsSince ??= null;

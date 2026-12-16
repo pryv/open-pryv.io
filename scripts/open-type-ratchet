@@ -44,7 +44,7 @@ cd "$(dirname "$0")/.."
 # open result type is gone.
 # 222->221: measured 221 on master; lowered to lock it in.
 # 221->214: measured 214 (open signatures removed elsewhere); lowered to lock it in.
-MAX=214
+MAX=213
 
 COUNT=$(grep -rE --include='*.ts' \
   --exclude-dir=node_modules --exclude-dir=test --exclude-dir=test-helpers \

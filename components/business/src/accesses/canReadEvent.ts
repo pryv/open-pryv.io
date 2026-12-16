@@ -6,8 +6,7 @@
  */
 import * as accountStreams from '../system-streams/index.ts';
 import { CONTAINER_STREAM_ID as EMAILS_ROOT } from '../emails/constants.ts';
-import { isCmcInternalStreamId } from 'cmc/src/constants.ts';
-import { isDelegationInternalStreamId } from 'delegation/src/constants.ts';
+import { isHiddenStreamId } from '../streams/hiddenRegions.ts';
 import { storeDataUtils } from 'mall';
 import { isManagedStream } from './managedStorePolicy.ts';
 
@@ -22,10 +21,6 @@ type EventLike = { streamIds?: string[] | null };
 
 function isEmailsStream (streamId: string): boolean {
   return streamId === ':_emails' || streamId.startsWith(EMAILS_ROOT);
-}
-
-function isPluginInternalStream (streamId: string): boolean {
-  return isCmcInternalStreamId(streamId) || isDelegationInternalStreamId(streamId);
 }
 
 /**
@@ -53,7 +48,7 @@ async function canReadEvent (access: CanReadEventAccess, event: EventLike): Prom
   if (access.isPersonal() && !streamIds.some(isManagedStream)) return true;
 
   for (const streamId of streamIds) {
-    if (isEmailsStream(streamId) || isPluginInternalStream(streamId)) return false;
+    if (isEmailsStream(streamId) || isHiddenStreamId(streamId)) return false;
   }
   if (await isEventHiddenByGrants(access, streamIds)) return false;
 
@@ -134,7 +129,7 @@ async function hasStreamForbiddenForReading (
  * stream (stream deletion records).
  */
 function isStreamOutOfNonPersonalReach (streamId: string): boolean {
-  return isEmailsStream(streamId) || isPluginInternalStream(streamId);
+  return isEmailsStream(streamId) || isHiddenStreamId(streamId);
 }
 
 export { canReadEvent, isEventHiddenByGrants, isStreamOutOfNonPersonalReach };

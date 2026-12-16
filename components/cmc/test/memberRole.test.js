@@ -852,16 +852,13 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
         assert.equal(/^c[a-z0-9]{24}$/.test(P.PSEUDONYM_KEY_EVENT_ID), false);
         const keyEvent = mall.byUser.get('group').get(P.PSEUDONYM_KEY_EVENT_ID);
         const { factory } = fakeErrors();
-        factory.unknownResource = (resource, id) => { const e = new Error('unknown ' + resource); e.kind = 'unknownResource'; e.details = { id }; return e; };
-        const getOne = hooks.createEventGetOneInternalGuardHook({ errors: factory });
+        // Its stream is in the plugin's hidden region: no API read returns it
+        // (events.getOne answers 404, events.get scrubs the id), for any access.
+        const { isHiddenStreamId, isHiddenFrom } = require('business/src/streams/hiddenRegions.ts');
+        assert.equal(keyEvent.streamIds.every((s) => isHiddenStreamId(s)), true);
         for (const access of [{ isPersonal: () => true }, { id: 'app', type: 'app' }, MEMBERSHIP_ACCESS]) {
-          const ctx = { event: { ...keyEvent }, access };
-          assert.equal((await run(getOne, ctx, { id: P.PSEUDONYM_KEY_EVENT_ID }, {}))?.kind, 'unknownResource', JSON.stringify(access));
-          assert.equal(ctx.event, undefined);
+          assert.equal(isHiddenFrom(access, keyEvent.streamIds[0]), true, JSON.stringify(access));
         }
-        const params = { streams: [C.NS_INTERNAL_MEMBERS, { any: [C.NS_INTERNAL_MEMBERS, 'diary'] }] };
-        await run(hooks.createEventsGetInternalGuardHook(), {}, params, {});
-        assert.deepEqual(params.streams, [{ any: ['diary'] }]);
         const writeGuard = hooks.createInternalWriteGuardHook({ errors: factory });
         for (const access of [{ id: 'app', type: 'app' }, MEMBERSHIP_ACCESS]) {
           const err = await run(writeGuard, { newEvent: { type: P.ET_PSEUDONYM_KEY, streamIds: [C.NS_INTERNAL_MEMBERS], content: { key: 'x' } }, access }, {}, {});

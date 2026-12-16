@@ -144,9 +144,6 @@ export const {
   createAccessUpdateForgePreventionHook,
   createAccessProvisionAppScopeHook,
   extractAppScopeLeavesToProvision,
-  createEventsGetInternalGuardHook,
-  createEventGetOneInternalGuardHook,
-  createStreamsGetInternalGuardHook,
 } = hooks;
 
 // Provisioning at top-level for users/repository.ts integration.

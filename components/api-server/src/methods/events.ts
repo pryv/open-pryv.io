@@ -31,6 +31,7 @@ const { peerFetch } = require('business/src/outbound/peerFetch.ts');
 const { getDeletionNoticesLocal } = require('business/src/auth/deletionNotices.ts');
 const emailsStatus = require('business/src/emails/status.ts');
 const { canReadEvent, isEventHiddenByGrants } = require('business/src/accesses/canReadEvent.ts');
+const { isHiddenStreamId } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 const { isDeepStrictEqual } = require('node:util');
 const commonFns = require('./helpers/commonFunctions.ts');
 const { readStreamLimits } = require('./helpers/streamLimits.ts');
@@ -270,27 +271,10 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
 
   // RETRIEVAL
 
-  // Defense-in-depth: strip `:_cmc:_internal:*` ids from
-  // query inputs / single-event lookups / streams.get tree before they
-  // reach the store. Internal CMC streams (`offer/*`, `responses/*`,
-  // `retries`) have no app-visible permissions today, but the explicit
-  // filter guards against future regressions (mis-granted perms,
-  // permission-system bugs) leaking plugin internals via read paths.
-  const cmcEventsGetInternalGuard = cmc.createEventsGetInternalGuardHook();
-  const cmcEventGetOneInternalGuard = cmc.createEventGetOneInternalGuardHook({ errors });
-  // Account-delegation read guards mirror the CMC ones: strip the plugin's
-  // hidden `:_delegation:_internal:*` subtree from direct-target reads so the
-  // A-side mirror (which carries a cross-account control credential) never
-  // reaches a client. Gated on `delegation:active` (default true); passthrough
-  // when inactive so the register chains stay structurally identical.
-  const delegationActive = config.get('delegation:active') !== false;
-  const delegationReadPassthrough = (context: MethodContext, params: unknown, result: unknown, next: MethodNext) => next();
-  const delegationEventsGetInternalGuard = delegationActive
-    ? delegation.createEventsGetInternalGuardHook()
-    : delegationReadPassthrough;
-  const delegationEventGetOneInternalGuard = delegationActive
-    ? delegation.createEventGetOneInternalGuardHook({ errors })
-    : delegationReadPassthrough;
+  // Hidden regions (business/src/streams/hiddenRegions.ts: the CMC and
+  // account-delegation internal subtrees) are kept out of every read by the
+  // shared table, whether the owning plugin is active or not: the scrub step
+  // of events.get, the expansion exclusion, and the 404 of a single read.
   // Shared by the read (events.get) and write (events.create)
   // registrations below, declared here because `events.get` registers
   // first and `api.register` captures the value eagerly.
@@ -327,11 +311,10 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     'events.get',
     sharedSecretsEnsureOnRead,
     eventsGetUtils.coerceStreamsParam,
-    // BOTH internal read-guards sit AFTER coerceStreamsParam so params.streams is
-    // always an array: a single-value `streams=<id>` arrives as a bare string
-    // and would slip past an array filter placed earlier.
-    cmcEventsGetInternalGuard,
-    delegationEventsGetInternalGuard,
+    // AFTER coerceStreamsParam so params.streams is always an array: a
+    // single-value `streams=<id>` arrives as a bare string and would slip past
+    // an array filter placed earlier.
+    eventsGetUtils.scrubHiddenStreamIds,
     eventsGetUtils.coerceAndValidateContentQueryParams,
     commonFns.getParamsValidation(methodsSchema.get.params),
     eventsGetUtils.applyDefaultsForRetrieval,
@@ -386,8 +369,6 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     'events.getOne',
     commonFns.getParamsValidation(methodsSchema.getOne.params),
     findEvent,
-    cmcEventGetOneInternalGuard,
-    delegationEventGetOneInternalGuard,
     checkIfAuthorized,
     includeHistoryIfRequested
   );
@@ -417,6 +398,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
       result.event = { id: event.id, deleted: event.deleted };
       return next();
     }
+    // An event of a hidden region is unknown to every access, the personal one
+    // included and with no read exception: never tell that it exists.
+    if (event.streamIds.some(isHiddenStreamId)) return next(errors.unknownResource('event', params.id));
 
     // same exclusions as events.get; an event this access cannot read is refused with `forbidden` (403).
     // Kept on purpose (not 404): event ids are random, and the answer is long-standing.
@@ -547,10 +531,10 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   const cmcMemberAccessServerOwnedFieldsHook = cmc.createMemberAccessServerOwnedFieldsHook();
   // The offboarding sweep (shared with the accesses and delegations wiring).
   const cmcMemberSweep = await buildMemberSweep(api);
-  // Account-delegation namespace + lifecycle guards. Gated on the same
-  // `delegationActive` flag resolved in the RETRIEVAL section above; when
-  // inactive each slot is a passthrough so the register chains stay
-  // structurally identical.
+  // Account-delegation namespace + lifecycle guards. Gated on
+  // `delegation:active` (default true); when inactive each slot is a
+  // passthrough so the register chains stay structurally identical.
+  const delegationActive = config.get('delegation:active') !== false;
   const delegationPassthrough = (context: MethodContext, params: unknown, result: unknown, next: MethodNext) => next();
   const delegationEventsWriteGuardHook = delegationActive
     ? delegation.createEventsWriteGuardHook({ errors })
@@ -1717,8 +1701,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   /**
    * The refusal for a write by id (events.update, events.delete,
    * events.deleteAttachment) on a stored event, before any permission rule:
-   * a deletion record (it keeps no streams) is unknown; an event under the
-   * account-delegation or the CMC plugin-internal subtree is unknown to every
+   * a deletion record (it keeps no streams) is unknown; an event of a hidden
+   * region (the account-delegation or the CMC plugin-internal subtree, whether
+   * the plugin is active or not) is unknown to every
    * access, personal included, as events.getOne answers it (the plugins' write guards
    * keep their own refusals for the events the caller can see: the
    * delegation namespace root, the CMC inbox, member records); and an event
@@ -1728,12 +1713,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
    */
   async function refusalForWriteById (context: MethodContext, event: { streamIds?: string[] | null }, id: string) {
     if (!Array.isArray(event.streamIds)) return errors.unknownResource('event', id);
-    if (delegationActive && event.streamIds.some((s: string) => delegation.isDelegationInternalStreamId(s))) {
-      return errors.unknownResource('event', id);
-    }
-    if (event.streamIds.some((s: string) => cmc.isCmcInternalStreamId(s))) {
-      return errors.unknownResource('event', id);
-    }
+    if (event.streamIds.some(isHiddenStreamId)) return errors.unknownResource('event', id);
     if (await isEventHiddenByGrants(context.access, event.streamIds)) return errors.forbidden();
     return null;
   }

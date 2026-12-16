@@ -54,8 +54,8 @@ type HiddenRegion = {
 };
 
 const HIDDEN_REGIONS: readonly HiddenRegion[] = Object.freeze([
-  CMC_HIDDEN_REGION,
   DELEGATION_HIDDEN_REGION,
+  CMC_HIDDEN_REGION,
 ]);
 
 const ROOTS: readonly string[] = Object.freeze(HIDDEN_REGIONS.map((r) => r.root));
