@@ -95,6 +95,13 @@
   rolled back (the files report says so); a rollback leaving `platform.configStore.secrets` in a file is not refused.
 - The `verify.success` boot problem of the SMS settings no longer quotes the value.
 
+### Portal: platform portal 0.14.0
+
+- The default portal entry serves the published platform portal 0.14.0
+  (https://pryv.github.io/app-web-platform-portal/0.14.0/): write-only secret fields (written or replaced, shown by
+  fingerprint only), the mail delivery and sender of each core (with a test mail) and the second factor by SMS, and
+  on the Overview the state of each core's own key (`core.secretsKey`). Contract 1, unchanged.
+
 ### Boot cache: keyed from the key root, ignored once after the upgrade
 
 - The `mac` of each core's boot cache (`platform-config-cache.json`) is now keyed from the key root
