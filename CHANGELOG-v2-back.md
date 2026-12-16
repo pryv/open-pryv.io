@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Audit retention: the pass over the accounts' trails
+
+- `audit.accountTrails.retentionDays` is applied: one more link in the chain of passes after each account
+  auto-deletion sweep pass (after the platform trail's), `pruneAccountTrails` in `audit/src/accountTrailsRetention.ts`,
+  wired by `api-server/src/methods/helpers/accountTrailsPrune.ts`. The due trails are listed by the time of their
+  oldest record (`auditTrailsDueBefore`, keyset-paged; a trail is listed once that record is older than the retention
+  plus 7 days, then cut down to the retention), never the platform trail; each is cut by the shared removal (visits of
+  5 x 1000 records, visited again at once while a visit ends capped, at most 4 visits a trail and a pass). A budget of
+  5 minutes a pass, checked between trails and between visits: a pass that stops on it stores a cursor
+  (`account-trails-prune-cursor/<coreId>`, 7 days) and releases its day window, the next sweep goes on after it. Windows
+  of the platform's expiring state: `account-trails-prune/<coreId>` (23 h, kept once every due trail was walked) and
+  `account-trails-prune-run/<coreId>` (60 min, with a token). The anchor lines are flushed after each trail cut.
+- What a pass logs: one INFO line (trails visited, cut, records removed, refused by class, failed, waiting, not
+  opened, stopped on its budget); the trails refused for chained records removed by other means, the trails that wait
+  and the trails whose audit file belongs to another OS user in one line each per pass, with their count and the first
+  ten ids; every other refusal one ERROR per trail. Counters (log-only, as the chain's): `accountTrailsPruneCounters()`.
+  A pass that removed something writes `admin.accountTrails.pruned` in the platform trail (counts only, no account
+  id); a report, never a gate.
+
 ### Audit: a removal by seq goes only while its cut's anchor is stored
 
 - `pruneChainedThrough(seq, ...)` removes nothing unless a checkpoint of reason `prune` is stored at exactly `seq` for

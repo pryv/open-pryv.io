@@ -118,3 +118,29 @@ describe('[ATRC] account trails retention: the setting', function () {
     assert.ok(!collectWarnings(withRetention(2190)).some((w) => /audit\.accountTrails/.test(w)));
   });
 });
+
+describe('[ATRP] account trails retention: the pass of the core', function () {
+  it('[ATRP1] the retention null: no pass, no trail listed nor opened; set: the pass lists the due trails', async () => {
+    await initTests();
+    const config = await require('@pryv/boiler').getConfig();
+    const { pruneAccountTrailsPass } = require('api-server/src/methods/helpers/accountTrailsPrune.ts');
+    const seen = [];
+    const storage = {
+      auditTrailsDueBefore: async () => { seen.push('listed'); return { due: [], notOpened: [], failed: [], next: null }; },
+      forUser: async (id) => { seen.push(id); return {}; }
+    };
+    const withKeys = (o) => ({ get: (key) => (Object.hasOwn(o, key) ? o[key] : config.get(key)) });
+    const options = { storage, state: null, record: async () => false, recordPass: async () => true };
+    assert.strictEqual(await pruneAccountTrailsPass(withKeys({ 'audit:accountTrails:retentionDays': null, 'audit:active': true }), options), null);
+    assert.deepStrictEqual(seen, []);
+    const on = await pruneAccountTrailsPass(withKeys({ 'audit:accountTrails:retentionDays': 30, 'audit:active': true }), options);
+    assert.deepStrictEqual([on?.status, seen], ['done', ['listed']]);
+    // Audit off: no pass either.
+    assert.strictEqual(await pruneAccountTrailsPass(withKeys({ 'audit:accountTrails:retentionDays': 30, 'audit:active': false }), options), null);
+  });
+
+  it('[ATRP2] the pass is a link of the chain that follows each account auto-deletion sweep pass', () => {
+    const source = require('node:fs').readFileSync(require.resolve('api-server/src/methods/helpers/autoDeletionSweep.ts'), 'utf8');
+    assert.match(source, /prunePlatformTrailPass\(config\)\)\)[\s\S]{0,400}runMaintenance\(\(\) => pruneAccountTrailsPass\(config\)\)/);
+  });
+});
