@@ -1170,9 +1170,12 @@ class Platform {
     const fingerprints = secretFingerprints(this.#config);
     if (Object.keys(fingerprints).length > 0) info.secretFingerprints = fingerprints;
     // Whether this core can seal its own secrets in the platform store (`core.secretsKey` set): the portal says it before a write.
-    const { coreSecretsKey, CORE_SECRETS_KEY_MIN_LENGTH } = require('business/src/platformConfig/secrets.ts');
-    const ownKey = coreSecretsKey(this.#config);
-    info.secretsKey = ownKey != null && ownKey.length >= CORE_SECRETS_KEY_MIN_LENGTH;
+    // With it the key check (8 hex characters, already in every row this core seals): two cores that publish
+    // the same one hold the same key, and each opens the other's secrets (a copied configuration file).
+    const { openingKey } = require('business/src/platformConfig/secrets.ts');
+    const ownKey = openingKey('core', this.#config);
+    info.secretsKey = ownKey != null;
+    if (ownKey != null) info.secretsKeyCheck = ownKey.check;
     // Availability: `core.available: false` in the files always wins
     // (`availableFile`); otherwise an administrator's closure of the core
     // (`closed`, `system.cores.setAvailability`) is carried over the restart.
@@ -1192,6 +1195,7 @@ class Platform {
     if (closed != null) info.closed = closed;
     await this.#db.setCoreInfo(this.coreId, info);
     this.#publishedHosting = info.hosting ?? '';
+    await this.#warnSharedSecretsKey(info.secretsKeyCheck);
     // Refresh the in-memory coreId→URL cache so this core's own entry is
     // visible immediately. Changes made by OTHER cores are picked up by the
     // periodic refresh (`startCoreUrlRefresh`, multi-core).
@@ -1204,6 +1208,29 @@ class Platform {
       ' — these values MUST be identical across cores in a multi-core deployment. ' +
       'Compare hashes across core logs to detect drift.');
     await this.#warnPlatformConfigOverrides();
+  }
+
+  /** Whether the shared `core.secretsKey` was reported by this process already (once). */
+  #sharedSecretsKeyWarned = false;
+
+  /**
+   * Warns (once per process) when another core publishes the same check of
+   * its `core.secretsKey` as this one: the two hold the same key, so a holder
+   * of one core's files opens the other's secrets. Names the cores, never a key.
+   */
+  async #warnSharedSecretsKey (check: string | undefined): Promise<void> {
+    if (check == null || this.#sharedSecretsKeyWarned || this.#db == null) return;
+    try {
+      const { sharedSecretsKeyCores } = require('business/src/platformConfig/secrets.ts');
+      const shared: string[] = sharedSecretsKeyCores(await this.#db.getAllCoreInfos(), this.coreId, check);
+      if (shared.length === 0) return;
+      this.#sharedSecretsKeyWarned = true;
+      logger.warn('[platform-config-secrets] core.secretsKey of core ' + this.coreId + ' is the same as on core(s) ' + shared.join(', ') +
+        ' (a copied configuration file?): each core needs its own, or a holder of one core\'s files opens the other\'s secrets. ' +
+        'Set a new random value on one of them (e.g. `openssl rand -base64 48`), restart it, then enter its secrets again (`bin/platform-config.js secrets status`).');
+    } catch (err) {
+      logger.warn('could not compare core.secretsKey with the other cores: ' + (err instanceof Error ? err.message : String(err)));
+    }
   }
 
   /**

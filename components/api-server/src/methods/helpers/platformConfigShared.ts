@@ -6,7 +6,7 @@
  */
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import {
-  RevisionMovedError, secretOf, isSealed, secretView, localSecretView, openingKey, sealingKey, sameStored, configStoreSettings
+  RevisionMovedError, secretOf, isSealed, secretView, localSecretView, openingKey, sealingKey, sameShown, configStoreSettings, secretErrorPaths
 } from 'business/src/platformConfig/index.ts';
 import type { Entry, KeyDef, UpdatedBy, WriteOptions, Family, NotApplied, SecretKeyError } from 'business/src/platformConfig/index.ts';
 import { coreIdOf } from 'business/src/platformConfig/boot.ts';
@@ -73,9 +73,10 @@ export function bootRequiredRefusal (key: string, bootRequired: readonly string[
  * the reason of the key's own value check in the message itself.
  */
 export function valueRefusal (key: string, valueErrors: unknown[], def?: KeyDef | null) {
-  // A secret: the places refused only (a validator's message may quote the value).
+  // A secret: the places refused only (a validator's message may quote the
+  // value), cut at the first name the schema does not declare (a typed one).
   if (secretOf(def) != null) {
-    const paths = [...new Set(valueErrors.map((e) => (e as { path?: unknown })?.path).filter((p): p is string => typeof p === 'string' && p.length <= 200))];
+    const paths = secretErrorPaths(def, valueErrors);
     return errors.invalidParametersFormat(`The value of "${key}" does not match its schema (a secret: the value is not quoted).`, { key, secret: true, paths });
   }
   const refused = valueErrors.length === 1 ? valueErrors[0] as { code?: unknown; message?: unknown } : null;
@@ -122,7 +123,9 @@ export function secretEntryView (config: ConfigReader & { getLocal: (key: string
   const loadable = entry != null && isSealed(entry.value);
   const applied = loadable && notApplied == null;
   const localValue = config.getLocal(path);
-  const local = localSecretView(family, config, key, localValue);
+  // The files' value by a fingerprint comparable with the row in effect: under the key of
+  // the platform family when this core reads an inherited platform row, else of `family`.
+  const local = localSecretView(!applied && inherited != null ? 'platform' : family, config, key, localValue);
   const out: Record<string, unknown> = { ...base, secret: true, set: entry != null, boundTo: [...(secretOf(def)?.boundTo ?? [])] };
   if (applied) {
     out.effective = { ...secretView(entry.value), source: base.source };
@@ -212,6 +215,6 @@ export function recordAct (config: ConfigReader, context: ConfigMethodContext, k
     before: auditValue(config, key, def, before),
     after: auditValue(config, key, def, after),
     // Two seals of one value differ by their nonce: compared by fingerprint.
-    changed: !sameStored(before?.value, after?.value)
+    changed: !sameShown(before?.value, after?.value)
   };
 }

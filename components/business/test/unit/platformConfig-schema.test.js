@@ -119,11 +119,18 @@ describe('[PLCS] platform configuration schema', function () {
         if (family === 'platform') {
           for (const [pattern, reason] of closed) assert.ok(matchScore(pattern.split('.'), segments) < 0, key + ' is under ' + pattern + ' (' + reason + ')');
         }
-        for (const pattern of Object.keys(NEVER_IN_STORE)) assert.ok(matchScore(pattern.split('.'), segments) < 0, key + ' is never in the store (' + pattern + ')');
-        // (3) a secret is sensitive and owner-only; its destination keys are keys of its family, owner-only and step-up.
+        for (const pattern of Object.keys(NEVER_IN_STORE)) {
+          assert.ok(matchScore(pattern.split('.'), segments) < 0, key + ' is never in the store (' + pattern + ')');
+          // Nor the parent of one (an object row would hold it as a leaf).
+          const p = pattern.split('.');
+          assert.ok(!(p.length > segments.length && matchScore(p.slice(0, segments.length), segments) >= 0), key + ' holds ' + pattern + ', never in the store');
+        }
+        // (3) a secret is sensitive and owner-only; its destination keys are keys of its family, owner-only and step-up;
+        // it has no floor order nor local check (their messages and the dry run quote values).
         if (secretOf(def) != null) {
           assert.ok(def.sensitive === true && def.ownerOnly === true && def.stepUp === true, key);
           for (const dest of secretOf(def).boundTo) assert.ok(schema[dest]?.ownerOnly === true && schema[dest]?.stepUp === true, key + ' -> ' + dest);
+          for (const field of ['floor', 'floorRead', 'localCheck', 'lengthenOnlyLocal']) assert.equal(def[field], undefined, key + ' is a secret: no ' + field);
         }
       }
     }
@@ -131,7 +138,6 @@ describe('[PLCS] platform configuration schema', function () {
     const NOT_YET = [
       // Later: SSO, OpenID Connect signing keys, the OAuth extension's options, telemetry headers (own rows), invitation tokens (own rows).
       'sso.providers.*.clientSecret', 'oauth.signingKeys', 'oauth.signingKeys.*.privateKeyPem', 'oauth.extensionOptions', 'observability.otlp.headers', 'invitationTokens',
-      'oauth.stateKey', 'sso.stateKey',
       // The legacy SMS endpoints stay a file-only model.
       'services.mfa.sms.endpoints'
     ];

@@ -161,7 +161,7 @@ describe('[PSEC] secrets in the platform store', function () {
     for (const p of secrets.describeCoreSecretsKey(boilerConfig({}, { coreKey: ROOT })).problems) assert.ok(!p.includes(ROOT));
   });
 
-  it('[PSEC5] a write seals; a load opens in memory only; history and audit see a fingerprint; the same value is not written twice', async () => {
+  it('[PSEC5] a write seals; a load opens in memory only; history and audit see a fingerprint; the same value is sealed again, shown unchanged', async () => {
     const db = memoryKv();
     const config = boilerConfig();
     await assert.rejects(pc.setEntry(db, 'psec.token', CANARY, BY), (err) => err instanceof pc.SecretKeyError, 'a secret write without a sealer');
@@ -170,7 +170,9 @@ describe('[PSEC] secrets in the platform store', function () {
     assert.equal(pc.isSealed(written.after.value), true);
     assert.ok(!db.dump().includes(CANARY), 'no clear value in the store');
     const again = await pc.setEntry(db, 'psec.token', CANARY, BY, opts);
-    assert.equal(again.revBumped, false, 'the same value: no write');
+    assert.equal(again.revBumped, true, 'the same value: sealed again (the row in place may not open)');
+    assert.equal(pc.sameShown(again.before.value, again.after.value), true, 'shown unchanged: same fingerprint, key and destination');
+    assert.equal(pc.sameStored(again.before.value, again.after.value), false);
     await pc.loadScope(config, db, CORE_ID);
     assert.equal(config.get('psec:token'), CANARY, 'what the readers get');
     const applied = pc.appliedRows();
@@ -181,6 +183,38 @@ describe('[PSEC] secrets in the platform store', function () {
     assert.deepEqual(history[0].changes[0].after, { set: true, fingerprint: written.after.value.fp });
     assert.ok(!JSON.stringify(history).includes(CANARY));
     assert.match(pc.revertProblem(history[0].changes[0], null), /sensitive/);
+    // An import of the same export (the very same sealed object): nothing written.
+    const same = await pc.setEntry(db, 'psec.token', again.after.value, BY, { asSealed: true });
+    assert.equal(same.revBumped, false);
+  });
+
+  it('[PSECI] a secret row that does not open is repaired by entering the same value again (both families)', async () => {
+    const db = memoryKv();
+    const config = boilerConfig({ psec: { host: 'h' } });
+    const damage = async (rowKey) => {
+      const row = JSON.parse(db.rows.get(rowKey));
+      const bytes = Buffer.from(row.value.enc, 'base64');
+      bytes[bytes.length - 1] ^= 1;
+      row.value.enc = bytes.toString('base64');
+      db.rows.set(rowKey, JSON.stringify(row));
+    };
+    const platformOpts = { seal: pc.writeSealer('platform', CORE_ID, config) };
+    const coreOpts = { seal: pc.writeSealer('core', CORE_ID, config, (p) => config.getLocal(p)) };
+    await pc.setEntry(db, 'psec.token', CANARY, BY, platformOpts);
+    await coreRows.setCoreEntry(db, CORE_ID, 'psec.cred', { user: 'u', pass: CANARY }, BY, coreOpts);
+    await damage(pc.ROW_PREFIX + 'psec.token');
+    await damage(pc.CORE_ROW_PREFIX + CORE_ID + '/psec.cred');
+    await pc.loadScope(config, db, CORE_ID);
+    assert.equal((await pc.notAppliedRows(config, db)).get('psec.token').reason, 'secret-damaged');
+    assert.equal((await pc.notAppliedCoreRows(config, db, CORE_ID)).get('psec.cred').reason, 'secret-damaged');
+    // The documented remedy: set it again, with the same credential.
+    await pc.setEntry(db, 'psec.token', CANARY, BY, platformOpts);
+    await coreRows.setCoreEntry(db, CORE_ID, 'psec.cred', { user: 'u', pass: CANARY }, BY, coreOpts);
+    await pc.loadScope(config, db, CORE_ID);
+    assert.equal(config.get('psec:token'), CANARY);
+    assert.deepEqual(config.get('psec:cred'), { user: 'u', pass: CANARY });
+    assert.equal((await pc.notAppliedRows(config, db)).get('psec.token'), undefined);
+    assert.equal((await pc.notAppliedCoreRows(config, db, CORE_ID)).get('psec.cred'), undefined);
   });
 
   it('[PSEC6] a clear value in a secret row is never applied; a sealed object in a row of another key is refused by its schema', async () => {
@@ -339,6 +373,26 @@ describe('[PSEC] secrets in the platform store', function () {
       const moved = boilerConfig({ psec: { host: 'elsewhere' } });
       assert.deepEqual(bootCache.judgeCache(moved, content).entries, []);
     });
+
+    it('[PSBK3] a cached row of the destination counts: a credential sealed for another host than the cached one is refused', async () => {
+      const file = path.join(dir, 'psbk3-cache.json');
+      const db = memoryKv();
+      const config = boilerConfig({ psec: { host: 'h' }, platform: { configStore: { cacheFile: file } } });
+      await coreRows.setCoreEntry(db, CORE_ID, 'psec.cred', { user: 'u', pass: CANARY }, BY, { seal: pc.writeSealer('core', CORE_ID, config, (p) => config.getLocal(p)) });
+      await pc.loadScope(config, db, CORE_ID);
+      bootCache.writeBootCache(config);
+      const content = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const files = boilerConfig({ psec: { host: 'h' } });
+      const keys = (judged) => judged.entries.map((e) => e.family + ':' + e.key).sort();
+      assert.deepEqual(keys(bootCache.judgeCache(files, content)), ['core:psec.cred']);
+      // A row of the host moved it (cached beside the credential): refused, the host row kept.
+      const movedRow = { ...content, core: { ...content.core, 'psec.host': 'elsewhere' } };
+      const judged = bootCache.judgeCache(files, movedRow);
+      assert.deepEqual(keys(judged), ['core:psec.host']);
+      assert.ok(judged.refused.some((r) => r.id === 'core:psec.cred' && /destination/.test(r.why)));
+      // A row of the host that says the files' host: no move.
+      assert.deepEqual(keys(bootCache.judgeCache(files, { ...content, core: { ...content.core, 'psec.host': 'h' } })), ['core:psec.cred', 'core:psec.host']);
+    });
   });
 
   describe('[PSMG] mixed releases', function () {
@@ -419,7 +473,45 @@ describe('[PSEC] the secret keys of this release', function () {
         }
       }
     }
-    assert.deepEqual([...new Set(destinations)].sort(), ['services.email.smtp.host', 'services.email.smtp.port', 'services.email.url']);
-    assert.deepEqual({ ownerOnly: CORE_SCHEMA['services.email.smtp.secure'].ownerOnly, stepUp: CORE_SCHEMA['services.email.smtp.secure'].stepUp }, { ownerOnly: true, stepUp: true });
+    assert.deepEqual([...new Set(destinations)].sort(), ['services.email.smtp.host', 'services.email.smtp.port', 'services.email.smtp.secure', 'services.email.url']);
+    // The API's guard on a destination change (409, clearSecrets) covers the rows of a core: a platform
+    // secret bound to a destination needs that guard made generic first.
+    for (const [key, def] of Object.entries(SCHEMA)) assert.deepEqual(secretOf(def)?.boundTo ?? [], [], key + ': a platform secret bound to a destination');
+  });
+
+  it('[PSECG] a destination given as text by an environment variable compares equal to the number or boolean of a row', () => {
+    const read = (values) => (p) => values[p];
+    const fromEnv = secrets.destinationOf(['a.port', 'a.secure', 'a.host'], read({ 'a:port': '587', 'a:secure': 'false', 'a:host': '10.0.0.1' }));
+    const fromRow = secrets.destinationOf(['a.port', 'a.secure', 'a.host'], read({ 'a:port': 587, 'a:secure': false, 'a:host': '10.0.0.1' }));
+    assert.equal(secrets.sameDestination(fromEnv, fromRow), true);
+    assert.deepEqual(secrets.destinationOf(['a.host'], read({})), { 'a.host': null });
+  });
+
+  it('[PSECJ] a refused secret names places only, cut at a name the caller typed; an SMS endpoint of a row is https or this host', () => {
+    const key = 'services.mfa.methods.sms.endpoints';
+    const typed = { single: { url: 'https://sms.example.com/send', headers: { ['Authorization: Bearer ' + CANARY]: 'x' } } };
+    const errors = pc.valueErrors(key, typed);
+    assert.ok(errors != null && errors.length > 0);
+    const paths = pc.secretErrorPaths(SCHEMA[key], errors);
+    assert.ok(paths.length > 0 && paths.every((p) => ['#', '#/single', '#/single/headers'].includes(p)), JSON.stringify(paths));
+    assert.deepEqual(pc.secretErrorPaths(SCHEMA[key], [{ path: '#/single/url' }, { path: '#/verify/success/jsonPath' }]), ['#/single/url', '#/verify/success/jsonPath']);
+    for (const url of ['http://sms.example.com/send', 'https://user:pw@sms.example.com/send', 'ftp://sms.example.com/']) {
+      assert.notEqual(pc.valueErrors(key, { single: { url } }), null, url);
+    }
+    assert.equal(pc.valueErrors(key, { single: { url: 'http://127.0.0.1:8080/send' } }), null);
+    assert.equal(pc.valueErrors(key, { challenge: { url: 'https://sms.example.com/c?to={{phone}}' }, verify: { url: 'https://sms.example.com/v' } }), null);
+    const refused = pc.valueErrors(key, { verify: { url: 'http://sms.example.com/v?code=' + CANARY } });
+    assert.ok(!JSON.stringify(refused).includes(CANARY), 'the message quotes no value');
+    // A code length a row takes is one the second factor's own check takes.
+    const { MIN_CODE_LENGTH, MAX_CODE_LENGTH } = require('business/src/mfa/generateCode.ts');
+    const codeLength = SCHEMA['services.mfa.methods.sms.codeLength'].schema;
+    assert.ok(codeLength.minimum >= MIN_CODE_LENGTH && codeLength.maximum <= MAX_CODE_LENGTH, JSON.stringify(codeLength));
+  });
+
+  it('[PSECH] the cores that publish the same check of core.secretsKey', () => {
+    const cores = [{ id: 'a', secretsKeyCheck: '0123abcd' }, { id: 'b', secretsKeyCheck: '0123abcd' }, { id: 'c', secretsKeyCheck: 'ffffffff' }, { id: 'd' }];
+    assert.deepEqual(secrets.sharedSecretsKeyCores(cores, 'a', '0123abcd'), ['b']);
+    assert.deepEqual(secrets.sharedSecretsKeyCores(cores, 'c', 'ffffffff'), []);
+    assert.deepEqual(secrets.sharedSecretsKeyCores(cores, 'd', undefined), []);
   });
 });

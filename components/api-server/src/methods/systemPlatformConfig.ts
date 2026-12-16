@@ -628,7 +628,11 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     if (stepUpMissing(def, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
     let written;
     try {
-      const options = secret ? { ...writeOptions(rev.ifRev), seal: writeSealer('platform', coreIdOf(config), config) } : writeOptions(rev.ifRev);
+      // A destination (`boundTo`) is read as the store gives it now, as for the rows of a core.
+      const reader = secret ? await readerWith(config, db()) : null;
+      const options = reader != null
+        ? { ...writeOptions(rev.ifRev), seal: writeSealer('platform', coreIdOf(config), config, (p) => reader.get(p)) }
+        : writeOptions(rev.ifRev);
       written = await setEntry(db(), key, params.value, updatedByOf(context.adminSubject), options);
     } catch (err) {
       if (err instanceof InvalidValueError) return valueRefusal(key, err.errors, def);

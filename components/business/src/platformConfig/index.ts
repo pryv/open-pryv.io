@@ -17,7 +17,7 @@ import { isSealed, open as openSealed, openingKey, sealingKey, seal, destination
 import type { SealedValue } from './secrets.ts';
 
 export { SCHEMA, CORE_SCHEMA, NOT_IN_STORE, NEVER_IN_STORE, APPLIES_AT, BOOT_REQUIRED_KEYS, SHIPPED_POLICY_DEFAULTS, isValidKeyName, floorRank, operatorValue, nearAnyOriginProblem, secretOf } from './schema.ts';
-export { isSealed, secretView, localSecretView, openingKey, sealingKey, coreSecretsKey, SecretKeyError } from './secrets.ts';
+export { isSealed, secretView, localSecretView, openingKey, sealingKey, coreSecretsKey, destinationOf, sharedSecretsKeyCores, SecretKeyError } from './secrets.ts';
 export type { SealedValue, KeyProblem } from './secrets.ts';
 export type { KeyDef, SchemaMap, AppliesAt, FloorOrder } from './schema.ts';
 export { configStoreSettings, isPinnedLocal } from './localSwitch.ts';
@@ -299,6 +299,34 @@ export function valueErrors (key: string, value: unknown, family: Family = 'plat
   return problem == null ? null : [{ code: 'VALUE_REFUSED', message: problem, path: '#' }];
 }
 
+/**
+ * The places of a secret's refused value (`valueErrors`), never the value:
+ * each path cut at its first segment the key's schema does not declare (a
+ * property name the caller typed, such as a header name, may be a credential
+ * typed in the wrong field). Distinct, at most 50.
+ */
+export function secretErrorPaths (def: KeyDef | null | undefined, errors: unknown[]): string[] {
+  const out = new Set<string>();
+  for (const e of errors) {
+    const raw = (e as { path?: unknown })?.path;
+    if (typeof raw !== 'string') continue;
+    const kept: string[] = [];
+    let node: unknown = def?.schema;
+    for (const seg of raw.replace(/^#/, '').split('/').filter((s) => s !== '')) {
+      const n = node as { properties?: Record<string, unknown>; items?: unknown } | null | undefined;
+      let next: unknown;
+      if (n?.properties != null && Object.prototype.hasOwnProperty.call(n.properties, seg)) next = n.properties[seg];
+      else if (n?.items != null && typeof n.items === 'object' && /^\d{1,6}$/.test(seg)) next = n.items;
+      if (next == null) break;
+      kept.push(seg);
+      node = next;
+    }
+    out.add('#' + kept.map((s) => '/' + s).join(''));
+    if (out.size >= 50) break;
+  }
+  return [...out];
+}
+
 export function checkUpdatedBy (by: UpdatedBy): UpdatedBy {
   if (by == null || !UPDATED_BY_KINDS.has(by.kind) || typeof by.coreId !== 'string' || by.coreId === '') {
     throw new Error('updatedBy must be { kind: session | admin-key | setup | cli, userId?, coreId }');
@@ -543,10 +571,22 @@ export function storedValue (family: Family, key: string, value: unknown, at: nu
 
 /**
  * Whether a row holding `current` already holds `next` (no write then): equal
- * values, or for sealed values the same fingerprint, key and destination (two
- * seals of one value differ by their nonce).
+ * values. A sealed value is always written again unless it is the very same
+ * object (an import of the same export): a row in place may not open (damaged,
+ * sealed for another row or another time), and entering the same credential
+ * again is the remedy, so a fresh seal is never skipped on its fingerprint.
  */
 export function sameStored (current: unknown, next: unknown): boolean {
+  return isDeepStrictEqual(current, next);
+}
+
+/**
+ * Whether a write of `next` over `current` changes what the row shows (the
+ * audit's `changed`): equal values, or for sealed values the same
+ * fingerprint, key and destination (two seals of one value differ by their
+ * nonce and time).
+ */
+export function sameShown (current: unknown, next: unknown): boolean {
   if (isSealed(current) && isSealed(next)) return current.fp === next.fp && current.kc === next.kc && current.dest === next.dest;
   return isDeepStrictEqual(current, next);
 }
@@ -1076,6 +1116,9 @@ export function rowNotApplied (config: LocalConfig, entry: Pick<Entry, 'key' | '
   if (settings.ignore) return { reason: 'ignored', detail: 'this core loads no value from the platform store (platform.configStore.ignore)' };
   if (isPinnedLocal(settings, entry.key)) return { reason: 'pinned', detail: 'this core takes the key from its own files (platform.configStore.localOnly)' };
   const def = defOf(family, entry.key);
+  // A secret has no floor order nor local check (their messages quote values;
+  // a unit test holds it): here the value may be a sealed object or a clear one.
+  if (secretOf(def) != null) return null;
   const floor = floorNotApplied(config, entry.key, entry.value, def);
   if (floor != null) return floor;
   const check = def?.localCheck;

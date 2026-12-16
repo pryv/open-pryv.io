@@ -289,6 +289,11 @@ export type KeyDef = {
    * where the credential is sent (a host, a port, a URL): their values are
    * sealed beside it, and a core whose own destination differs does not apply
    * it (`secret-destination`); those keys are owner-only with a second factor.
+   * Changing `boundTo` of a key in a later release changes the set of values
+   * compared: every row of that key stored before then reads
+   * `secret-destination` until its credential is entered again.
+   * A secret key has no floor order, `floorRead`, `localCheck` nor
+   * `lengthenOnlyLocal` (their messages quote values; a unit test checks it).
    */
   secret?: true | { boundTo: readonly string[] };
 };
@@ -1330,7 +1335,7 @@ const SMS_KEYS: Record<string, KeyDef> = {
   'services.mfa.methods.sms.sendLimits.perCorePerHour': POLICY(INT(1, 1000000), LOWER_ZERO_OFF, { crossCheck: mfaProblems }),
   'services.mfa.methods.sms.sendLimits.perDestinationPerDay': POLICY(INT(1, 1000), LOWER_ZERO_OFF, { crossCheck: mfaProblems }),
   'services.mfa.methods.sms.endpoints': POLICY(SMS_ENDPOINTS_VALUE, null, {
-    sensitive: true, secret: true, perCore: true, replaces: true, crossCheck: mfaProblems
+    sensitive: true, secret: true, perCore: true, replaces: true, crossCheck: mfaProblems, valueCheck: smsEndpointsProblem
   })
 };
 
@@ -1616,8 +1621,12 @@ async function mailTransportProblems (config: { get: (key: string) => unknown })
   return describeMailCapability(config).problems;
 }
 
-/** `services.email.url`: https, or http to this host only (a mail service beside the core). */
-function mailUrlProblem (value: unknown): string | null {
+/**
+ * A URL a stored credential is sent to: https, or http to this host only (a
+ * service beside the core), without credentials in it (`where`: where they
+ * go instead). No message quotes the value.
+ */
+function credentialUrlProblem (value: unknown, where: string): string | null {
   if (typeof value !== 'string') return null;
   let url: URL;
   try {
@@ -1625,10 +1634,30 @@ function mailUrlProblem (value: unknown): string | null {
   } catch {
     return 'not an absolute URL';
   }
-  if (url.username !== '' || url.password !== '') return 'a URL without credentials (the key is services.email.key)';
+  if (url.username !== '' || url.password !== '') return `a URL without credentials (${where})`;
   if (url.protocol === 'https:') return null;
   if (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return null;
   return 'https, or http to this host only (localhost)';
+}
+
+/** `services.email.url`: https, or http to this host only (a mail service beside the core). */
+function mailUrlProblem (value: unknown): string | null {
+  return credentialUrlProblem(value, 'the key is services.email.key');
+}
+
+/**
+ * `services.mfa.methods.sms.endpoints` in a row: each endpoint's URL https,
+ * or http to this host only (its headers carry the provider's credential, its
+ * URL may carry the phone number and the code). The files keep their freedom.
+ */
+function smsEndpointsProblem (value: unknown): string | null {
+  if (value == null || typeof value !== 'object' || Array.isArray(value)) return null;
+  for (const [name, endpoint] of Object.entries(value as Record<string, unknown>)) {
+    const url = (endpoint as { url?: unknown } | null)?.url;
+    const problem = credentialUrlProblem(url, 'credentials go in the headers');
+    if (problem != null) return `the URL of the ${name} endpoint: ${problem}`;
+  }
+  return null;
 }
 
 /**
@@ -1659,7 +1688,9 @@ const MAIL_KEYS_OF_CORE: Record<string, KeyDef> = {
     additionalProperties: false,
     required: ['user', 'pass'],
     properties: { user: { type: 'string', minLength: 1, maxLength: 320 }, pass: { type: 'string', minLength: 1, maxLength: 1024 } }
-  }, 'live', { ...MAIL_SECRET, secret: { boundTo: ['services.email.smtp.host', 'services.email.smtp.port'] } }),
+  // Bound to the TLS switch too: with the port left to its default, `secure`
+  // decides whether the session is encrypted from its first byte.
+  }, 'live', { ...MAIL_SECRET, secret: { boundTo: ['services.email.smtp.host', 'services.email.smtp.port', 'services.email.smtp.secure'] } }),
   'services.email.url': CORE({ type: 'string', minLength: 1, maxLength: 2048 }, 'live', { ...MAIL_DEST, valueCheck: mailUrlProblem }),
   'services.email.key': CORE({ type: 'string', minLength: 1, maxLength: 1024 }, 'live', { ...MAIL_SECRET, secret: { boundTo: ['services.email.url'] } })
 };

@@ -391,19 +391,35 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     };
   }
 
-  /** Removes the secrets a change of their destination cleared (`clearSecrets`), each recorded beside the write. */
-  async function clearBound (keys: string[], context: Context): Promise<string[]> {
+  /**
+   * Removes the secrets a change of their destination cleared (`clearSecrets`),
+   * each recorded beside the write. A removal that fails is answered
+   * (`notCleared`): the row stays, sealed for the former destination, so it is
+   * not applied (`secret-destination`), but the caller asked for its removal.
+   */
+  async function clearBound (keys: string[], context: Context): Promise<{ cleared: string[]; notCleared: string[] }> {
     const coreId = coreIdOf(config);
     const cleared: string[] = [];
+    const notCleared: string[] = [];
     for (const k of keys) {
       try {
         const removed = await unsetCoreEntry(db(), coreId, k, updatedByOf(config, context.adminSubject), writeOptionsFor(config));
         if (removed.before != null) cleared.push(k);
       } catch (err) {
+        notCleared.push(k);
         logger.error(`[platform-config] the bound secret "${k}" was not removed after a change of its destination: ${(err as Error).message}`);
       }
     }
-    return cleared;
+    return { cleared, notCleared };
+  }
+
+  /** The fields of the audit record and of the answer for the secrets a change of their destination removed (or failed to). */
+  function clearedFields (done: { cleared: string[]; notCleared: string[] }): { record: Record<string, unknown>; answer: Record<string, unknown> } {
+    const record: Record<string, unknown> = {};
+    const answer: Record<string, unknown> = {};
+    if (done.cleared.length > 0) { record.clearSecrets = done.cleared; answer.clearedSecrets = done.cleared; }
+    if (done.notCleared.length > 0) { record.notClearedSecrets = done.notCleared; answer.notClearedSecrets = done.notCleared; }
+    return { record, answer };
   }
 
   const putKey = (dryRun: boolean) => wrap(async (context: Context, params, result: ResultBag) => {
@@ -471,7 +487,12 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     const coreId = coreIdOf(config);
     let written;
     try {
-      const options = secret ? { ...writeOptionsFor(config, rev.ifRev), seal: writeSealer('core', coreId, config) } : writeOptionsFor(config, rev.ifRev);
+      // A credential is sealed for the destination as the store gives it now (not as this
+      // worker last loaded it: a host written meanwhile through another core or the shell counts).
+      const reader = secret ? await readerWith(config, db()) : null;
+      const options = reader != null
+        ? { ...writeOptionsFor(config, rev.ifRev), seal: writeSealer('core', coreId, config, (p) => reader.get(p)) }
+        : writeOptionsFor(config, rev.ifRev);
       written = await setCoreEntry(db(), coreId, key, params.value, updatedByOf(config, context.adminSubject), options);
     } catch (err) {
       if (err instanceof InvalidValueError) return valueRefusal(key, err.errors, def);
@@ -481,13 +502,13 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       throw err;
     }
     // The row landed: record it first, nothing after this fails the call.
-    const cleared = await clearBound(bound.clear, context);
-    recordAct(config, context, key, def, written.before, written.after, cleared.length > 0 ? { target: { coreId }, clearSecrets: cleared } : { target: { coreId } });
+    const cleared = clearedFields(await clearBound(bound.clear, context));
+    recordAct(config, context, key, def, written.before, written.after, { target: { coreId }, ...cleared.record });
     await reloadQuietly();
     result.entry = (await views([key]).catch(() => [null]))[0];
     result.appliesAt = def.appliesAt;
     result.rev = written.rev;
-    if (cleared.length > 0) result.clearedSecrets = cleared;
+    Object.assign(result, cleared.answer);
     if (secret) {
       Object.assign(result, {
         key, secret: true, set: true, fingerprint: secretView(written.after.value).fingerprint ?? null, updatedAt: written.after.updatedAt, updatedBy: written.after.updatedBy
@@ -550,10 +571,11 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         throw err;
       }
       if (removed.before != null) {
-        const cleared = await clearBound(bound.clear, context);
+        const cleared = clearedFields(await clearBound(bound.clear, context));
         // A removal asked with `force=true` says so in its record (only then).
         const extraRecord: Record<string, unknown> = force ? { target: { coreId }, force: true } : { target: { coreId } };
-        if (cleared.length > 0) { extraRecord.clearSecrets = cleared; result.clearedSecrets = cleared; }
+        Object.assign(extraRecord, cleared.record);
+        Object.assign(result, cleared.answer);
         recordAct(config, context, key, def, removed.before, null, extraRecord);
         await reloadQuietly();
       }

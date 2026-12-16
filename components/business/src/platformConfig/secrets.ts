@@ -23,8 +23,10 @@ import { weakSecretReason } from '../secretValues.ts';
  *   `core-config:<coreId>:<key>:<at>`. An envelope moved to another key,
  *   another core, the other family or another time does not open.
  * - `at`: the row's `updatedAt` when it was sealed (a row whose `updatedAt`
- *   differs is refused: the metadata of a row cannot be swapped under a value);
- *   it lets the boot cache, which keeps no row metadata, open the value too.
+ *   differs is refused: the time of a row cannot be swapped under a value;
+ *   its `updatedBy` is not authenticated, a writer of the store can change
+ *   it, like it can put a whole earlier row back); it lets the boot cache,
+ *   which keeps no row metadata, open the value too.
  * - `kc`: 8 hex characters identifying the key that sealed it, so "sealed
  *   under another key" is told apart from a damaged envelope.
  * - `fp`: the fingerprint shown to administrators (8 hex characters of an HMAC
@@ -130,8 +132,9 @@ export function describeCoreSecretsKey (config: Reader, options: { production?: 
  */
 export function openingKey (family: Family, config: Reader): SecretKeyMaterial | null {
   if (family === 'core') {
+    // The minimum a write asks: a shorter key opens nothing (the boot refuses it, the tools too).
     const k = coreSecretsKey(config);
-    return k == null ? null : materialOf(k, CORE_SECRET_PURPOSE);
+    return k == null || k.length < CORE_SECRETS_KEY_MIN_LENGTH ? null : materialOf(k, CORE_SECRET_PURPOSE);
   }
   let root;
   try {
@@ -260,14 +263,36 @@ export function localSecretView (family: Family, config: Reader, key: string, va
   return material == null ? { set: true } : { set: true, fingerprint: fingerprintWith(material, key, value) };
 }
 
-/** The destination values of `boundTo`, as `read` gives them (a configuration path reader). */
+/**
+ * The other cores whose core-info row publishes `check` (the key check of
+ * `core.secretsKey`, `secretsKeyCheck`): they hold the same key as `coreId`.
+ */
+export function sharedSecretsKeyCores (cores: ReadonlyArray<{ id?: unknown; secretsKeyCheck?: unknown }>, coreId: string, check: string | null | undefined): string[] {
+  if (check == null || !HEX8.test(check)) return [];
+  return cores.filter((c) => c != null && typeof c.id === 'string' && c.id !== coreId && c.secretsKeyCheck === check).map((c) => c.id as string).sort();
+}
+
+/**
+ * The destination values of `boundTo`, as `read` gives them (a configuration
+ * path reader). A number or a boolean written as text (an environment
+ * variable: `"587"`, `"false"`) reads as the number or the boolean a row
+ * holds, so the same destination compares equal whichever layer gives it.
+ */
 export function destinationOf (boundTo: readonly string[], read: (path: string) => unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const k of boundTo) {
     const v = read(k.split('.').join(':'));
-    out[k] = v === undefined ? null : v;
+    out[k] = v === undefined ? null : normalDestinationValue(v);
   }
   return out;
+}
+
+function normalDestinationValue (v: unknown): unknown {
+  if (typeof v !== 'string') return v;
+  if (/^(0|[1-9][0-9]{0,14})$/.test(v)) return Number(v);
+  if (v === 'true') return true;
+  if (v === 'false') return false;
+  return v;
 }
 
 /** Whether two destinations are the same (canonical JSON). */

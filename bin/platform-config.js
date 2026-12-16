@@ -492,7 +492,7 @@ async function unsetCommand ({ config, db, pc }, key, shorten, allowOrphans, for
   }
   if (shorten) await recordShortening(config, pc, key, before, undefined);
   await recordOrphans(config, orphans.change);
-  if (pc.isSealed(before.value)) await recordPlatformSecretAct(config, 'admin.cli.platformConfig.unset', key, pc.secretView(before.value), null);
+  if (pc.isSealed(before.value) || isSecretKey(pc, 'platform', key)) await recordPlatformSecretAct(config, 'admin.cli.platformConfig.unset', key, secretShown(pc, before.value), null);
   log(config, 'unset ' + key + (shorten ? ' --shorten-ledger-retention' : '') + (orphans.change != null ? ' --allow-orphans' : '') + (force ? ' --force' : ''));
   console.log(key + ' removed from the platform store (revision ' + rev + '): each core reads its configuration files again.');
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
@@ -537,7 +537,7 @@ async function seedCommand ({ config, db, pc }, keys, allowOrphans, withSecrets)
       const reader = await pc.readerWith(config, db);
       const own = await coreRows().seedCore(config, db, coreId, by(config), ownKeys,
         { ...writeOptions(config), seal: pc.writeSealer('core', coreId, config, (p) => reader.get(p)) });
-      for (const key of own.written) console.log('written  ' + key + ' (row of this core)');
+      for (const key of own.written) console.log('written  ' + key + ' (row of this core' + sealedForText(pc, 'core', key, reader) + ')');
       for (const s of own.skipped) console.log('skipped  ' + s.key + ' (row of this core: ' + s.reason + ')');
       for (const e of own.entries) await recordCoreAct(config, 'admin.cli.coreConfig.set', { coreId, key: e.key }, null, pc.secretView(e.value), { secret: true });
       if (own.written.length > 0) log(config, 'seed --with-secrets (rows of this core) ' + own.written.join(','));
@@ -668,7 +668,11 @@ async function importCommand ({ config, db, pc }, file, force, allowOrphans, wit
       rev = done.rev;
       written.push(key);
       if (key === 'hostings') await recordOrphans(config, orphans.change);
-      if (secret) await recordPlatformSecretAct(config, 'admin.cli.platformConfig.set', key, done.before == null ? null : pc.secretView(done.before.value), pc.secretView(done.after.value));
+      if (secret) {
+        await recordPlatformSecretAct(config, 'admin.cli.platformConfig.set', key, done.before == null ? null : pc.secretView(done.before.value), pc.secretView(done.after.value));
+        // An older export puts an older credential back: its sealing time says so.
+        console.log(key + ': ' + sealedText(pc, done.after.value) + ' sealed at ' + iso(done.after.value.at));
+      }
     }
   } catch (err) {
     if (written.length > 0) log(config, 'import (partial) ' + written.join(',') + (force ? ' --force' : ''));
@@ -684,7 +688,7 @@ async function importCommand ({ config, db, pc }, file, force, allowOrphans, wit
     const { before, rev: coreRev } = await coreRows().setCoreEntry(db, thisCore, key, value, by(config), secret ? { ...writeOptions(config), asSealed: true } : writeOptions(config));
     if (secret) {
       await recordCoreAct(config, 'admin.cli.coreConfig.set', { coreId: thisCore, key }, before == null ? null : pc.secretView(before.value), pc.secretView(value), { secret: true });
-      console.log('row of this core: ' + key + ' ' + sealedText(pc, value) + ' (revision ' + coreRev + ')');
+      console.log('row of this core: ' + key + ' ' + sealedText(pc, value) + ' sealed at ' + iso(value.at) + ' (revision ' + coreRev + ')');
     } else {
       await recordCoreAct(config, 'admin.cli.coreConfig.set', { coreId: thisCore, key }, before?.value ?? null, value);
       console.log('row of this core: ' + key + ' = ' + JSON.stringify(value) + ' (revision ' + coreRev + ')');
@@ -990,10 +994,11 @@ async function coreUnsetCommand ({ config, db, pc }, key, force) {
     return 0;
   }
   // A removal asked with --force says so in its record and its log line (only then).
-  // A secret: recorded by its fingerprint, never the sealed value.
-  const sealed = pc.isSealed(before.value);
-  await recordCoreAct(config, 'admin.cli.coreConfig.unset', { coreId, key }, sealed ? pc.secretView(before.value) : before.value, null,
-    { ...(force ? { force: true } : {}), ...(sealed ? { secret: true } : {}) });
+  // A secret: recorded by its fingerprint, never the sealed value; a secret
+  // key whose row holds something else (planted in the store) by its presence only.
+  const secret = pc.isSealed(before.value) || isSecretKey(pc, 'core', key);
+  await recordCoreAct(config, 'admin.cli.coreConfig.unset', { coreId, key }, secret ? secretShown(pc, before.value) : before.value, null,
+    { ...(force ? { force: true } : {}), ...(secret ? { secret: true } : {}) });
   log(config, 'core unset ' + key + (force ? ' --force' : ''));
   console.log(key + ' removed from the rows of core ' + coreId + ' (revision ' + rev + '): this core reads the platform row, else its files, again.');
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
@@ -1060,6 +1065,21 @@ function isSecretWrite ({ pc }, family, args) {
   return args.secret || isSecretKey(pc, family, args.key);
 }
 
+/** What a record shows of the row of a secret key: the fingerprint of a sealed value, the presence of anything else. */
+function secretShown (pc, value) {
+  return pc.isSealed(value) ? pc.secretView(value) : { set: true };
+}
+
+/** The destination a secret of `key` is sealed for, as this core reads it (not secret): '' when the key is bound to none. */
+function sealedForText (pc, family, key, reader) {
+  const bound = pc.secretOf(defIn(pc, family, key))?.boundTo ?? [];
+  if (bound.length === 0) return '';
+  const dest = pc.destinationOf(bound, (p) => reader.get(p));
+  // A URL of the files may hold credentials: never printed.
+  const shown = (v) => JSON.stringify(typeof v === 'string' ? v.replace(/\/\/[^/@?#]*@/, '//<credentials>@') : v);
+  return ', sealed for ' + bound.map((k) => k + '=' + shown(dest[k])).join(' ');
+}
+
 /** How a sealed value prints (never a value). */
 function sealedText (pc, value) {
   const v = pc.secretView(value);
@@ -1083,9 +1103,10 @@ function localSecretText ({ config, pc }, family, key) {
 /**
  * The value of a secret, from `--value-file` (a file only its owner may read)
  * or stdin (a prompt without echo on a terminal, else the piped text), never
- * an argument. JSON when it parses and the key's schema takes it (an object
- * such as `{ "user": ..., "pass": ... }`), else the text; one trailing line
- * break dropped.
+ * an argument. For a key whose value is a text (`services.email.key`) the
+ * text as it is, quotes included; for another key JSON when it parses and the
+ * key's schema takes it (an object such as `{ "user": ..., "pass": ... }`),
+ * else the text. One trailing line break dropped.
  */
 async function readSecretValue (pc, family, key, valueFile) {
   let raw;
@@ -1099,6 +1120,7 @@ async function readSecretValue (pc, family, key, valueFile) {
   }
   raw = raw.replace(/\r?\n$/, '');
   if (raw === '') throw new Error('no value given for ' + key);
+  if (defIn(pc, family, key)?.schema?.type === 'string') return raw;
   let parsed;
   try { parsed = JSON.parse(raw); } catch (_e) { parsed = undefined; }
   if (parsed !== undefined && pc.valueErrors(key, parsed, family) == null) return parsed;
@@ -1188,7 +1210,7 @@ async function setSecretCommand (ctx, family, args) {
   const value = await readSecretValue(pc, family, key, args.valueFile);
   const errors = pc.valueErrors(key, value, family);
   if (errors != null) {
-    const paths = [...new Set(errors.map((e) => e.path || '#'))].join(', ');
+    const paths = pc.secretErrorPaths(def, errors).join(', ');
     console.error('platform-config: refused: the value of ' + key + ' does not match its schema (at ' + paths + '; a secret: the value is not quoted)');
     return 1;
   }
@@ -1205,7 +1227,7 @@ async function setSecretCommand (ctx, family, args) {
   else await recordPlatformSecretAct(config, 'admin.cli.platformConfig.set', key, view(done.before), view(done.after));
   log(config, set + ' --secret ' + key + (args.force ? ' --force' : ''));
   const where = family === 'core' ? 'the row of core ' + coreId : 'the platform store';
-  console.log(key + ': set, sealed in ' + where + ' ' + sealedText(pc, done.after.value) + ' (revision ' + done.rev + '). ' +
+  console.log(key + ': set, sealed in ' + where + ' ' + sealedText(pc, done.after.value) + sealedForText(pc, family, key, reader) + ' (revision ' + done.rev + '). ' +
     (family === 'core' ? 'This core reads it' : 'Running cores read it') + ' within platform.configPollSeconds' +
     (family === 'core' ? whenAppliedCore(pc, key) : whenApplied(pc, key)));
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
@@ -1227,8 +1249,16 @@ async function secretsStatusCommand (ctx) {
   const coreNotApplied = ownRows ? await pc.notAppliedCoreRows(config, db, coreId) : new Map();
   const settings = pc.configStoreSettings(config);
   console.log('core ' + coreId + ': platform secrets ' + (pc.openingKey('platform', config) != null ? 'can be opened' : 'cannot be opened (no key root)') +
-    ', its own secrets ' + (pc.coreSecretsKey(config) != null ? 'can be opened (core.secretsKey set)' : 'cannot be sealed nor opened (core.secretsKey not set)') +
+    ', its own secrets ' + (pc.openingKey('core', config) != null ? 'can be opened (core.secretsKey set)' : 'cannot be sealed nor opened (core.secretsKey not set, or shorter than 32 characters)') +
     (settings.secrets ? '' : '; platform.configStore.secrets: false (no secret row applied here)'));
+  // Another core holding the same core.secretsKey (a copied configuration file) opens this core's secrets.
+  const ownCheck = pc.openingKey('core', config)?.check;
+  if (ownCheck != null) {
+    const shared = pc.sharedSecretsKeyCores(await db.getAllCoreInfos(), coreId, ownCheck);
+    console.log(shared.length === 0
+      ? 'core.secretsKey: no other core publishes the same key'
+      : 'WARNING core.secretsKey: core(s) ' + shared.join(', ') + ' hold the same key (each opens the other\'s secrets): set a new random value on one of them, restart it, then enter its secrets again');
+  }
   const line = (family, key, row, notApplied) => {
     let text = '  ' + key + ': ';
     if (row == null) text += 'no row';

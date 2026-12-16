@@ -44,7 +44,9 @@
  * The records of the API writes of a secret key (`system.platformConfig.set`
  * / `.delete`, `system.coreConfig.set` / `.delete`) carry `secret: true`,
  * `before` / `after` as `{ set, fingerprint }`, `changed`, and
- * `clearSecrets` (the bound secrets a change of their destination removed).
+ * `clearSecrets` (the bound secrets a change of their destination removed),
+ * `notClearedSecrets` (those whose removal failed: their rows stay, not
+ * applied).
  */
 export const CLI_ACTS: readonly string[] = Object.freeze([
   'admin.cli.platformConfig.ledgerRetentionShortened',
