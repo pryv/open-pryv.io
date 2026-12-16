@@ -77,4 +77,41 @@ describe('[SQPS] SQLite audit removal: one call is bounded', function () {
     const plan = db.db.prepare('EXPLAIN QUERY PLAN ' + statements[0].sql).all(...statements[0].args).map((r) => r.detail);
     assert.ok(plan.some((d) => /^SEARCH c USING INTEGER PRIMARY KEY \(rowid>\?\)/.test(d)) && !plan.includes('SCAN c'), JSON.stringify(plan));
   });
+
+  it('[SQPS3] a read bounded by a window (`through`) ranges the time index on the window only: the cutoff is a filter', async () => {
+    for (let i = 0; i < 20; i++) {
+      await db.createEvent({
+        id: 'sqps3-' + String(i).padStart(4, '0'),
+        streamIds: ['access-sqps3', 'action-events.get'],
+        type: 'audit-log/pryv-api',
+        time: 1766000000 + i,
+        created: 1766000000 + i,
+        createdBy: 'system',
+        modified: 1766000000 + i,
+        modifiedBy: 'system'
+      });
+    }
+    const statements = [];
+    const prepare = db.db.prepare;
+    db.db.prepare = function (sql) {
+      const statement = prepare.call(this, sql);
+      const get = statement.get;
+      statement.get = function (...args) { statements.push({ sql, args }); return get.apply(this, args); };
+      return statement;
+    };
+    let read;
+    try {
+      read = await db.pruneRange(1766000015, 100, null, { time: 1766000004, id: 'sqps3-0004' });
+    } finally {
+      db.db.prepare = prepare;
+    }
+    assert.deepStrictEqual([read.count, read.first.id, read.last.id], [5, 'sqps3-0000', 'sqps3-0004']);
+    assert.strictEqual(statements.length, 3);
+    for (const { sql, args } of statements) {
+      // One upper bound on `time` usable by the index: the window's; the cutoff carries the unary plus.
+      assert.ok(/\+time < @before/.test(sql) && !/(^|[^+])\btime < @before/.test(sql), sql);
+      const plan = db.db.prepare('EXPLAIN QUERY PLAN ' + sql).all(...args).map((r) => r.detail);
+      assert.ok(plan.some((d) => /^SEARCH events USING (COVERING )?INDEX events_time \(time<\?\)/.test(d)), JSON.stringify(plan));
+    }
+  });
 });

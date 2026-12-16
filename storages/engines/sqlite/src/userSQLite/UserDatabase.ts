@@ -1074,8 +1074,16 @@ UserDatabase.prototype.deleteEvents = async function (this: UserDatabaseInstance
 const ABOVE_CEILING_KEPT = ' AND NOT EXISTS (SELECT 1 FROM audit_chain c WHERE c.eventid = events.eventid AND c.seq > @ceiling)';
 /** The window's bound (`through`): records after `(@throughTime, @throughId)` in the order `time, eventid` are left out. */
 const THROUGH_BOUND = ' AND time <= @throughTime AND (time < @throughTime OR eventid <= @throughId)';
+/**
+ * With `through` the cutoff is a filter (the unary `+` takes it out of the
+ * index choice): the `time` index is then ranged on the window's bound only.
+ * With both upper bounds usable SQLite ranged it on the cutoff and filtered
+ * the window, so a read that the ceiling kept under its limit walked every
+ * index entry older than the cutoff (about 22 ms per million due records and
+ * per statement, whatever the window). Same rows.
+ */
 const prunePrefix = (ceiling: number | null, through: boolean): string =>
-  'SELECT rowid, time, eventid FROM events WHERE time < @before' + (through ? THROUGH_BOUND : '') + (ceiling == null ? '' : ABOVE_CEILING_KEPT) +
+  'SELECT rowid, time, eventid FROM events WHERE ' + (through ? '+time < @before' + THROUGH_BOUND : 'time < @before') + (ceiling == null ? '' : ABOVE_CEILING_KEPT) +
   ' ORDER BY time ASC, eventid ASC LIMIT @limit';
 
 /**
