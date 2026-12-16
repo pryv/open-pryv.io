@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Platform configuration boot cache: the `mac` keyed from the key root
+
+- `platformConfig/bootCache.ts` `macKey`: HKDF(key root, `platform-config-cache-v1:<coreId>`) through
+  `keys/keyRoot.ts` `readKeyRoot` + `deriveFromRoot`, read from the core's files (`getLocal`); was
+  HKDF(`auth.adminAccessKey`, `pryv-platform-config-cache:<coreId>`). An `auth.keyRoot` that is not a string gives no
+  key (the file is not used), never the admin key instead. A file whose `mac` matches the former derivation is
+  recognized only to say why it is ignored (problem "its mac is keyed from auth.adminAccessKey by an earlier
+  release"), never trusted; the master's next `writeBootCache` replaces it. The problem and error texts name the key
+  root (`no key root (auth.keyRoot, else auth.adminAccessKey) to check it with` / `to sign it with`).
+- Tests: `[PCB21]` (keyed from `auth.keyRoot`, stable across an admin key rotation, refused under another root,
+  the admin key as the root while `auth.keyRoot` is unset or equal to it, a non-string root, a file of the earlier
+  derivation ignored once then rewritten); `[PCBC4]`, `[PCB12]`, `[PCK21]` and the `signed` helpers sign with the new
+  derivation; `[KRT2]` lists the new label.
+
 ### Dependencies: semver 6.3.2 and 7.8.6
 
 - `package-lock.json`: the transitive `semver` copies move to 6.3.2 and 7.8.6 (GHSA-rfgr-cjwv-66j6, regular
