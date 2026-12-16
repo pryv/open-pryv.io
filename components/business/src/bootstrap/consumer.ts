@@ -30,9 +30,14 @@ const require = createRequire(import.meta.url);
  *   6. Delete the original bundle file on success: once acked, the bundle
  *      is spent (the join token has been burned on the issuing core). A
  *      passphrase file is never removed; the operator is told to delete it.
- *   A bundle file that is gone while an earlier run's files are in place
- *   (`applyBundle.appliedBundle`) is a restart of the same command: nothing
- *   is done, and the start goes on (it retries the Raft join).
+ *   A restart of the same command finds an earlier run's files in place
+ *   (`applyBundle.appliedBundle`; `bootstrap-config.yml` records the bundle
+ *   file and its node certificate fingerprint): with the bundle file gone and
+ *   the same file recorded, or with the bundle file still there (it could not
+ *   be deleted) carrying the node certificate in place, nothing is done and
+ *   the start goes on (it retries the Raft join). Another path, or a bundle of
+ *   another core id, is refused; a re-issued bundle of the same core id is a
+ *   new join (see `appliedIdentityCheck`).
  *
  * Pure-ish: no boiler, no PlatformDB, no rqlited. The httpClient dep is
  * injectable so unit tests can stand in a fake POST that returns canned
@@ -40,6 +45,7 @@ const require = createRequire(import.meta.url);
  */
 
 const fs = require('node:fs');
+const path = require('node:path');
 const https = require('node:https');
 const http = require('node:http');
 const { URL } = require('node:url');
@@ -120,6 +126,7 @@ async function consume (opts: ConsumeOpts): Promise<ConsumeResult> {
   if (!bundlePath) throw new Error('consume: bundlePath is required');
   if (!configDir) throw new Error('consume: configDir is required');
   if (!tlsDir) throw new Error('consume: tlsDir is required');
+  const resolvedBundlePath = path.resolve(bundlePath);
   if (!fs.existsSync(bundlePath)) {
     // A restart of a core whose first start applied the bundle (and deleted
     // it after the accepted ack), its Raft join having failed say: the
@@ -130,21 +137,33 @@ async function consume (opts: ConsumeOpts): Promise<ConsumeResult> {
       throw new Error(`consume: bundle file not found at ${bundlePath}, and no bundle applied by an earlier --bootstrap ` +
         `is in place on this core (${done.problem})`);
     }
-    log(`The bundle file ${bundlePath} is gone and this core already holds the bundle an earlier --bootstrap applied ` +
-      `(core ${done.coreId}: ${done.configPath}, TLS files in ${tlsDir}); nothing is applied again (the join token ` +
-      'was spent), the start goes on and joins the cluster if it has not yet.');
-    return {
-      coreId: done.coreId,
-      ackResponse: null,
-      configPath: done.configPath,
-      previousGeneratedOverrideBackup: null,
-      tlsPaths: done.tlsPaths,
-      bundleDeleted: false,
-      alreadyApplied: true
-    };
+    // The apply in place must be of this bundle file: a re-join with a new
+    // bundle whose path is mistyped (or not copied) must not go on with the
+    // earlier identity. An apply written before the bundle file was recorded
+    // is accepted on its files alone, as it was then.
+    if (done.recordedBundlePath != null && done.recordedBundlePath !== resolvedBundlePath) {
+      throw new Error(`consume: bundle file not found at ${bundlePath}. This core holds the bundle an earlier --bootstrap ` +
+        `applied from ${done.recordedBundlePath} (core ${done.coreId}), not one from this path: to apply a new bundle, ` +
+        'put its file at the path given; if the earlier join is the one intended, start without --bootstrap.');
+    }
+    if (done.recordedFingerprint == null) {
+      log(`${done.configPath} records no bundle (written by an earlier release): its files are accepted as they are.`);
+    }
+    return alreadyAppliedResult(done, false, `The bundle file ${bundlePath} is gone and this core already holds the ` +
+      `bundle an earlier --bootstrap applied (core ${done.coreId}: ${done.configPath}, TLS files in ${tlsDir})`, log);
   }
 
   const armoredBundle = fs.readFileSync(bundlePath, 'utf8');
+  const inPlace = applyBundleMod.appliedBundle({ configDir, tlsDir });
+  if (!('problem' in inPlace)) {
+    // The bundle file is still there (it could not be deleted after the
+    // accepted ack: a read-only mount, say) and an apply is in place: compare
+    // identities before anything else, so a restart never acks a spent token.
+    const recheck = await appliedIdentityCheck({
+      armoredBundle, bundlePath, passphrase, passphraseFile, inPlace, log
+    });
+    if (recheck != null) return recheck;
+  }
   const resolvedPassphrase = resolvePassphrase({ passphrase, passphraseFile });
 
   log(`Applying bundle ${bundlePath} ...`);
@@ -166,7 +185,7 @@ async function consume (opts: ConsumeOpts): Promise<ConsumeResult> {
     // Secrets and the node key stay in a staging directory until the issuing
     // core accepts the ack; any failure before that removes them.
     applied = await applyBundleMod.stageBundle({
-      armoredBundle, passphrase: resolvedPassphrase, configDir, tlsDir, asNonVoter, force
+      armoredBundle, passphrase: resolvedPassphrase, configDir, tlsDir, asNonVoter, force, bundlePath: resolvedBundlePath
     });
     log(`Staged the bundle files in ${applied.stagingDir}`);
     try {
@@ -197,15 +216,7 @@ async function consume (opts: ConsumeOpts): Promise<ConsumeResult> {
   log(`Wrote ${applied.configPath}`);
   log(`Wrote TLS files in ${tlsDir}`);
 
-  let bundleDeleted = false;
-  try {
-    fs.unlinkSync(bundlePath);
-    bundleDeleted = true;
-    log(`Deleted bundle file ${bundlePath} (token has been burned).`);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    log(`Warning: could not delete bundle file ${bundlePath}: ${message}`);
-  }
+  const bundleDeleted = deleteSpentBundle(bundlePath, log);
   if (usesPassphraseFile) {
     log(`The passphrase file ${passphraseFile} is no longer needed and was not removed: delete it.`);
   }
@@ -218,6 +229,91 @@ async function consume (opts: ConsumeOpts): Promise<ConsumeResult> {
     tlsPaths: applied.tlsPaths,
     bundleDeleted
   };
+}
+
+/** What `applyBundle.appliedBundle` finds in place (its non-problem answer). */
+interface AppliedInPlace {
+  coreId: string;
+  configPath: string;
+  tlsPaths: Record<string, string>;
+  nodeCertFingerprint: string;
+  recordedBundlePath: string | null;
+  recordedFingerprint: string | null;
+}
+
+/**
+ * A bundle file given while an earlier `--bootstrap` apply is in place:
+ * decrypted and its node certificate compared with the one in place.
+ * - The same certificate: the bundle that was applied (its file could not be
+ *   deleted after the accepted ack, a read-only mount say). No ack, nothing
+ *   written; the spent file is deleted if it can be. Returns the result.
+ * - Another certificate for the same core id (a bundle re-issued with
+ *   `new-core --replace`): returns null, the caller applies it as a new join;
+ *   nothing is replaced unless the issuing core accepts its ack.
+ * - Another core id: refused before the ack (the token stays unused). This
+ *   core's Raft data and platform row belong to the id it joined with: a
+ *   joined core does not change its id by applying another core's bundle.
+ * Without the passphrase (its file deleted after the join, say) the two cannot
+ * be compared: refused, naming the way out.
+ */
+function appliedIdentityCheck ({ armoredBundle, bundlePath, passphrase, passphraseFile, inPlace, log }: {
+  armoredBundle: string; bundlePath: string; passphrase?: string; passphraseFile?: string; inPlace: AppliedInPlace; log: (msg: string) => void
+}): ConsumeResult | null {
+  let resolved: string;
+  try {
+    resolved = resolvePassphrase({ passphrase, passphraseFile });
+  } catch (err) {
+    throw new Error(`${(err as Error).message}. The bundle file ${bundlePath} is still there and this core already holds ` +
+      `a bundle an earlier --bootstrap applied (core ${inPlace.coreId}): telling whether it is the same one needs its ` +
+      'passphrase. If the earlier join is the one intended, start without --bootstrap (and delete the bundle file).');
+  }
+  const bundle = applyBundleMod.decryptBundle(armoredBundle, resolved);
+  const fingerprint = applyBundleMod.sha256Fingerprint(bundle.node.certPem);
+  if (fingerprint === inPlace.nodeCertFingerprint) {
+    const bundleDeleted = deleteSpentBundle(bundlePath, log);
+    return alreadyAppliedResult(inPlace, bundleDeleted, `The bundle ${bundlePath} is the one an earlier --bootstrap ` +
+      `applied: this core already holds it (core ${inPlace.coreId}, the same node certificate)`, log);
+  }
+  if (bundle.node.id !== inPlace.coreId) {
+    throw new Error(`consume: ${bundlePath} is a bundle for core ${bundle.node.id}, and this core already joined the ` +
+      `cluster as ${inPlace.coreId} (${inPlace.configPath}): its Raft data and platform row are those of ${inPlace.coreId}. ` +
+      `Nothing done, the join token is unused. To keep ${inPlace.coreId}, start without --bootstrap; to make this host ` +
+      `core ${bundle.node.id}, first remove ${inPlace.coreId} from the cluster and move its bootstrap-config.yml, TLS ` +
+      'files and rqlite data directory aside.');
+  }
+  log(`The bundle ${bundlePath} carries another node certificate for core ${inPlace.coreId} than the one in place ` +
+    '(a re-issued bundle): it is applied as a new join, and replaces the files in place only once the issuing core ' +
+    'accepts its ack.');
+  return null;
+}
+
+/** The answer of a start that finds the bundle already applied: nothing written, no ack. */
+function alreadyAppliedResult (done: AppliedInPlace, bundleDeleted: boolean, what: string, log: (msg: string) => void): ConsumeResult {
+  log(what + '; nothing is applied again (the join token was spent), the start goes on and joins the cluster if it ' +
+    'has not yet.');
+  return {
+    coreId: done.coreId,
+    ackResponse: null,
+    configPath: done.configPath,
+    previousGeneratedOverrideBackup: null,
+    tlsPaths: done.tlsPaths,
+    bundleDeleted,
+    alreadyApplied: true
+  };
+}
+
+/** Delete a bundle whose token was spent; a failure is a warning (the file holds secrets). */
+function deleteSpentBundle (bundlePath: string, log: (msg: string) => void): boolean {
+  try {
+    fs.unlinkSync(bundlePath);
+    log(`Deleted bundle file ${bundlePath} (token has been burned).`);
+    return true;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    log(`Warning: could not delete bundle file ${bundlePath}: ${message}. It holds the platform secrets and a node ` +
+      'identity: remove it from this host (or from the mount it comes from).');
+    return false;
+  }
 }
 
 type StagedLike = { bundle: { cluster: { ca: { certPem: string } } }; ackUrl: string; coreId: string; joinToken: string; tlsFingerprint: string };

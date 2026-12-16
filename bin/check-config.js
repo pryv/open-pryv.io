@@ -1003,6 +1003,13 @@ try {
     platformEngine: get('storages.platform.engine')
   });
   if (joinProblem != null) problems.push(joinProblem);
+  // A malformed storages.engines.rqlite.joinAddresses: the start of the core's
+  // own rqlited refuses it, with this message.
+  const { joinAddressesProblem } = require('../storages/engines/rqlite/src/rqliteProcess.ts');
+  if ((get('storages.platform.engine') || 'rqlite') === 'rqlite' && get('storages.engines.rqlite.external') !== true) {
+    const malformed = joinAddressesProblem(get('storages.engines.rqlite.joinAddresses'));
+    if (malformed != null) problems.push(malformed);
+  }
 }
 
 // service.api / register / access neither set nor derivable from a public URL:

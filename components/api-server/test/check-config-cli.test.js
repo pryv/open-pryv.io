@@ -593,6 +593,18 @@ describe('[CKJA] bin/check-config.js rqlite join addresses', function () {
     res = runCheck(withRqlite(BASE, JOIN + '      external: true\n'));
     assert.doesNotMatch(res.stdout + res.stderr, REFUSAL);
   });
+
+  it('[CKJA2] a malformed list is a problem with the words of rqlite\'s start; with an external rqlite it is not checked', () => {
+    const CORE_IP = BASE + 'core:\n  ip: 203.0.113.7\n';
+    let res = runCheck(withRqlite(CORE_IP, TLS + '      joinAddresses:\n        - http://10.0.0.5:4002\n'));
+    assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+    assert.match(res.stderr, /storages\.engines\.rqlite\.joinAddresses: "http:\/\/10\.0\.0\.5:4002" is not a Raft address \(host:port, an IPv6 host in brackets\)/);
+    res = runCheck(withRqlite(CORE_IP, TLS + '      joinAddresses:\n        a: 1\n'));
+    assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+    assert.match(res.stderr, /storages\.engines\.rqlite\.joinAddresses must be a list of Raft addresses \(host:port\), or null/);
+    res = runCheck(withRqlite(CORE_IP, TLS + '      joinAddresses:\n        - 10.0.0.5:99999\n      external: true\n'));
+    assert.doesNotMatch(res.stdout + res.stderr, /is not a Raft address/);
+  });
 });
 
 describe('[RQAUC] bin/check-config.js rqlite HTTP API credentials', function () {

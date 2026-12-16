@@ -73,6 +73,9 @@ interface ApplyBundleOpts {
   asNonVoter?: boolean;
   // Go on although override-config.yml sets keys the bundle provides (they keep winning).
   force?: boolean;
+  // The bundle file's path, recorded (resolved) in the bootstrap-config.yml header so a later
+  // start can tell whether the bundle it is given is the one applied (see `appliedBundle`).
+  bundlePath?: string;
 }
 
 const TLS_FILE_NAMES = {
@@ -111,7 +114,7 @@ interface StagedBundle {
  *
  * Returned paths (`configPath`, `tlsPaths`) are the final locations.
  */
-async function stageBundle ({ armoredBundle, passphrase, configDir, tlsDir, asNonVoter = true, force = false }: ApplyBundleOpts): Promise<StagedBundle> {
+async function stageBundle ({ armoredBundle, passphrase, configDir, tlsDir, asNonVoter = true, force = false, bundlePath }: ApplyBundleOpts): Promise<StagedBundle> {
   if (typeof armoredBundle !== 'string' || armoredBundle.length === 0) {
     throw new Error('applyBundle: armoredBundle is required');
   }
@@ -121,7 +124,7 @@ async function stageBundle ({ armoredBundle, passphrase, configDir, tlsDir, asNo
   if (!configDir) throw new Error('applyBundle: configDir is required');
   if (!tlsDir) throw new Error('applyBundle: tlsDir is required');
 
-  const bundle = Bundle.validate(BundleEncryption.decrypt(armoredBundle, passphrase));
+  const bundle = decryptBundle(armoredBundle, passphrase);
 
   const tlsPaths = tlsPathsIn(tlsDir);
   const configPath = path.join(configDir, BOOTSTRAP_FILE_NAME);
@@ -168,7 +171,7 @@ async function stageBundle ({ armoredBundle, passphrase, configDir, tlsDir, asNo
   };
   try {
     writeTlsFiles(stagingDir, bundle);
-    writeBootstrapConfig(stagingDir, bundle, tlsPaths, asNonVoter);
+    writeBootstrapConfig(stagingDir, bundle, tlsPaths, asNonVoter, bundlePath);
   } catch (err) {
     discard();
     throw err;
@@ -219,6 +222,11 @@ async function applyBundle (opts: ApplyBundleOpts) {
   staged.commit();
   const { commit, discard, stagingDir, ...applied } = staged;
   return applied;
+}
+
+/** The decrypted, schema-validated bundle (throws on a wrong passphrase or a malformed bundle). */
+function decryptBundle (armoredBundle: string, passphrase: string): BundleShape {
+  return Bundle.validate(BundleEncryption.decrypt(armoredBundle, passphrase));
 }
 
 function tlsPathsIn (tlsDir: string): TlsPaths {
@@ -480,19 +488,39 @@ function raftJoinPathProblem (bundle: BundleShape, operatorOverride: unknown): s
 
 /** First line of the `bootstrap-config.yml` that `writeBootstrapConfig` writes. */
 const BOOTSTRAP_HEADER = '# Written by `bin/master.js --bootstrap`';
+// Header lines naming the applied bundle: its file (resolved path, JSON-quoted)
+// and the SHA-256 fingerprint of the node certificate it carried.
+const APPLIED_BUNDLE_LINE = '# Applied bundle file: ';
+const APPLIED_FINGERPRINT_LINE = '# Node certificate SHA-256: ';
+const FINGERPRINT_RE = /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/;
+
+interface AppliedBundle {
+  coreId: string;
+  configPath: string;
+  tlsPaths: TlsPaths;
+  /** SHA-256 fingerprint of the node certificate in place (`AA:BB:...`). */
+  nodeCertFingerprint: string;
+  /** The bundle file recorded by the apply (resolved path), null when none was recorded. */
+  recordedBundlePath: string | null;
+  /** The node certificate fingerprint recorded by the apply, null when none was recorded. */
+  recordedFingerprint: string | null;
+}
 
 /**
  * Whether an earlier `--bootstrap` already applied a bundle on this core:
  * `bootstrap-config.yml` in `configDir` written by it (its header), naming a
  * core id and the TLS files of `tlsDir`, and those files in place, the node
- * certificate issued to that core id by the CA beside it. A container
- * restarted after its first start (its Raft join failed, say) re-runs
- * `--bootstrap`; the bundle was deleted after the accepted ack, and the
- * start must go on (the join is retried there). Returns the core id and
- * paths, or `{ problem }` saying what is missing. Reads only.
+ * certificate issued to that core id by the CA beside it and, when the header
+ * records one, the very certificate that apply installed (its fingerprint). A
+ * container restarted after its first start (its Raft join failed, say)
+ * re-runs `--bootstrap`; the start must go on (the join is retried there).
+ * Returns the core id, the paths and what the header records about the
+ * applied bundle, or `{ problem }` saying what is missing. Reads only.
+ *
+ * A file written before the header recorded the bundle has no fingerprint and
+ * no bundle path: it is accepted on the other checks alone, as it was then.
  */
-function appliedBundle ({ configDir, tlsDir }: { configDir: string; tlsDir: string }):
-  { coreId: string; configPath: string; tlsPaths: TlsPaths } | { problem: string } {
+function appliedBundle ({ configDir, tlsDir }: { configDir: string; tlsDir: string }): AppliedBundle | { problem: string } {
   const configPath = path.join(configDir, BOOTSTRAP_FILE_NAME);
   const tlsPaths = tlsPathsIn(tlsDir);
   let text: string;
@@ -514,6 +542,9 @@ function appliedBundle ({ configDir, tlsDir }: { configDir: string; tlsDir: stri
   if (at(tls, ['caFile']) !== tlsPaths.caFile || at(tls, ['certFile']) !== tlsPaths.certFile || at(tls, ['keyFile']) !== tlsPaths.keyFile) {
     return { problem: `${configPath} does not name the TLS files of ${tlsDir}` };
   }
+  const record = appliedRecord(text);
+  if ('problem' in record) return { problem: `${configPath}: ${record.problem}` };
+  let nodeCertFingerprint: string;
   try {
     for (const file of [tlsPaths.caFile, tlsPaths.certFile, tlsPaths.keyFile]) fs.accessSync(file, fs.constants.R_OK);
     const caCert = new crypto.X509Certificate(fs.readFileSync(tlsPaths.caFile));
@@ -521,10 +552,52 @@ function appliedBundle ({ configDir, tlsDir }: { configDir: string; tlsDir: stri
     if (nodeCert.subject !== `CN=${coreId}` || !nodeCert.checkIssued(caCert) || !nodeCert.verify(caCert.publicKey)) {
       return { problem: `${tlsPaths.certFile} is not the node certificate of core ${coreId} issued by ${tlsPaths.caFile}` };
     }
+    nodeCertFingerprint = nodeCert.fingerprint256;
   } catch (err) {
     return { problem: `the TLS files of ${tlsDir} are not in place (${(err as Error).message})` };
   }
-  return { coreId, configPath, tlsPaths };
+  // A re-join of the same core id whose commit stopped between the TLS files
+  // and this file (an earlier apply's file, the new certificate) passes the
+  // checks above: the recorded fingerprint tells them apart.
+  if (record.fingerprint != null && record.fingerprint !== nodeCertFingerprint) {
+    return {
+      problem: `${tlsPaths.certFile} is not the node certificate the --bootstrap that wrote ${configPath} installed ` +
+        `(SHA-256 recorded ${record.fingerprint}, in place ${nodeCertFingerprint})`
+    };
+  }
+  return {
+    coreId,
+    configPath,
+    tlsPaths,
+    nodeCertFingerprint,
+    recordedBundlePath: record.bundlePath,
+    recordedFingerprint: record.fingerprint
+  };
+}
+
+/**
+ * What the header of a `bootstrap-config.yml` records about the applied
+ * bundle (the comment lines before the YAML); each null when not recorded
+ * (a file written by an earlier release). A recorded line that cannot be
+ * read is a problem, not a missing record.
+ */
+function appliedRecord (text: string): { bundlePath: string | null; fingerprint: string | null } | { problem: string } {
+  let bundlePath: string | null = null;
+  let fingerprint: string | null = null;
+  for (const line of text.split('\n')) {
+    if (!line.startsWith('#')) break;
+    if (line.startsWith(APPLIED_BUNDLE_LINE)) {
+      let value: unknown;
+      try { value = JSON.parse(line.slice(APPLIED_BUNDLE_LINE.length)); } catch { value = null; }
+      if (typeof value !== 'string' || value === '') return { problem: 'the recorded bundle file cannot be read' };
+      bundlePath = value;
+    } else if (line.startsWith(APPLIED_FINGERPRINT_LINE)) {
+      const value = line.slice(APPLIED_FINGERPRINT_LINE.length).trim();
+      if (!FINGERPRINT_RE.test(value)) return { problem: 'the recorded node certificate fingerprint cannot be read' };
+      fingerprint = value;
+    }
+  }
+  return { bundlePath, fingerprint };
 }
 
 /** The value at `keys` in nested plain objects, or undefined. */
@@ -537,10 +610,15 @@ function at (obj: unknown, keys: string[]): unknown {
   return current;
 }
 
-function writeBootstrapConfig (dir: string, bundle: BundleShape, tlsPaths: TlsPaths, asNonVoter: boolean = true): string {
+function writeBootstrapConfig (dir: string, bundle: BundleShape, tlsPaths: TlsPaths, asNonVoter: boolean = true, bundlePath?: string): string {
   const configPath = path.join(dir, BOOTSTRAP_FILE_NAME);
+  // What a later start with --bootstrap compares with (see `appliedBundle`).
+  const record =
+    (bundlePath ? APPLIED_BUNDLE_LINE + JSON.stringify(path.resolve(bundlePath)) + '\n' : '') +
+    APPLIED_FINGERPRINT_LINE + sha256Fingerprint(bundle.node.certPem) + '\n';
   const header =
     BOOTSTRAP_HEADER + ' on ' + new Date().toISOString() + '.\n' +
+    record +
     '# Do not edit by hand: re-running --bootstrap replaces this file.\n' +
     '# It holds platform secrets: keep it readable by the service user only.\n' +
     '# Precedence: below override-config.yml (your settings, never written by\n' +
@@ -588,4 +666,4 @@ function pemToDer (pem: string): Buffer {
   return Buffer.from(b64, 'base64');
 }
 
-export { TLS_FILE_NAMES, STAGING_PREFIX, applyBundle, stageBundle, sha256Fingerprint, raftJoinPathProblem, appliedBundle };
+export { TLS_FILE_NAMES, STAGING_PREFIX, applyBundle, stageBundle, decryptBundle, sha256Fingerprint, raftJoinPathProblem, appliedBundle };

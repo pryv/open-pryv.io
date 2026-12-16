@@ -20,6 +20,24 @@
   (the records of a page read through `idx_audit_created_by`). Before, it failed now and then in a full
   `storages:postgresql` run, depending on how many accounts the earlier test files left in the shared tables.
 
+### Bootstrap consumer: the already-applied path compares the applied bundle
+
+- `applyBundle.stageBundle` / `applyBundle` take `bundlePath`; `writeBootstrapConfig` writes two header lines,
+  `# Applied bundle file: <JSON-quoted resolved path>` (when a path is given) and `# Node certificate SHA-256: <AA:..>`.
+  `appliedBundle()` reads them (`appliedRecord`: header comment lines only; a recorded line that cannot be read is a
+  problem), refuses a `node.crt` whose fingerprint differs from the recorded one (a re-join of the same core id whose
+  commit stopped between the TLS files and `bootstrap-config.yml` passed the CN and issuer checks), and returns
+  `nodeCertFingerprint`, `recordedBundlePath` and `recordedFingerprint`. New export `decryptBundle`.
+- `consumer.consume`: bundle file missing and an apply in place, the recorded path must equal the resolved
+  `bundlePath` (no record: accepted, as before, with a log line). Bundle file present and an apply in place:
+  `appliedIdentityCheck` decrypts it and compares the node certificate fingerprint before the passphrase is used for
+  anything else; same: `alreadyApplied` (the spent file deleted when possible, `bundleDeleted` says); same core id,
+  another certificate: the normal path; another core id: refused before staging and ack. `deleteSpentBundle` is
+  shared with the normal path and its warning now says the file holds secrets.
+- `bin/check-config.js` adds `joinAddressesProblem` (rqlite engine, not `external`).
+- Tests: `[BSRS2]` to `[BSRS4]`, `[BSRO1]` to `[BSRO4]` (`bootstrap-consumer.test.js`), `[CKJA2]`
+  (`check-config-cli.test.js`).
+
 ### `just clean-test-data`: the PostgreSQL drop is retried
 
 - Right after a large load, `dropdb --force` of the test database can be refused while autovacuum works on it (the

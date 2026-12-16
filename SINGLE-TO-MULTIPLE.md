@@ -183,9 +183,16 @@ The master process:
 - stages `bootstrap-config.yml` and `{ca,node}.{crt,key}` in a private directory (`.bootstrap-staging-*`, mode 0700) inside its config directory,
 - checks its clock against the existing core's and refuses the join on more than 30 s of skew (see above),
 - POSTs an ack to the URL embedded in the bundle, with TLS pinned to the bundled CA (or, with `--bootstrap-ack-trust-system-ca`, verified against the system CA store), carrying the node certificate fingerprint the issuing core recorded with the token,
-- on success, moves `bootstrap-config.yml` into its config directory and the TLS files into `/etc/pryv/tls/` (mode 0600 for the key and that file), then deletes the bundle file (the token is single-use; replay attempts get a 401 from the ack endpoint),
+- on success, moves `bootstrap-config.yml` into its config directory and the TLS files into `/etc/pryv/tls/` (mode 0600 for the key and that file), then deletes the bundle file (the token is single-use; replay attempts get a 401 from the ack endpoint); `bootstrap-config.yml` records the bundle file's path and the fingerprint of the node certificate it installed,
 - on any failure before that (refused ack, network error, clock skew), removes the staged files and exits 1: no platform secret and no node key stay on disk,
 - continues into normal startup — `rqlited` joins the cluster over mTLS.
+
+**Restarting with the same command.** A supervisor that restarts the core (its Raft join failed, say) runs `--bootstrap` again. The start finds the bundle it applied and goes on without a second ack, only when it is that bundle:
+
+- the bundle file is gone: the path given must be the one `bootstrap-config.yml` records, and `node.crt` the certificate it installed. Another path is refused (a new bundle whose path is mistyped is not mistaken for the earlier join): put the file at that path, or start without `--bootstrap` if the earlier join is the one intended;
+- the bundle file is still there (it could not be deleted, e.g. a read-only mount): it is decrypted, so the passphrase file must still be readable, and its node certificate compared with the one in place. The same: nothing is applied again and the file is deleted if it can be (otherwise remove it yourself, it holds the platform secrets). A bundle re-issued for the same core (`new-core --replace`) is applied as a new join; a bundle for another core id is refused before the ack.
+
+Once the core has joined, start it without `--bootstrap`.
 
 Every refused ack gets the same `401 ack-refused` answer; the issuing core logs the reason (unknown, expired or used token, token issued for another core id, core not pre-registered, certificate fingerprint mismatch). A refused ack does not use up the token.
 
@@ -450,8 +457,8 @@ Each core's service URLs are path-style on its own `core.url`: `service.api` is 
 - a first start whose join fails (issuing core down, Raft port closed, certificate refused) leaves a marker
   (`join-pending`) in the rqlite data dir: the next start removes what that attempt left and joins again, so fix
   the cause and restart (a supervisor restarting the container does the same: re-run with the same `--bootstrap`
-  arguments, the start finds the bundle it already applied in place, its file deleted after the accepted ack, and
-  goes on without a second ack; with the bundle gone and nothing applied it still refuses). A core with `joinAddresses` and
+  arguments, the start finds the bundle it already applied in place and goes on without a second ack, see
+  "Restarting with the same command" above; with the bundle gone and nothing applied it still refuses). A core with `joinAddresses` and
   no `core.ip` refuses to start.
 
 Known limits:
