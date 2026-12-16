@@ -397,29 +397,32 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
    * (`notCleared`): the row stays, sealed for the former destination, so it is
    * not applied (`secret-destination`), but the caller asked for its removal.
    */
-  async function clearBound (keys: string[], context: Context): Promise<{ cleared: string[]; notCleared: string[] }> {
+  async function clearBound (keys: string[], context: Context): Promise<{ cleared: string[]; notCleared: string[]; rev: number }> {
     const coreId = coreIdOf(config);
     const cleared: string[] = [];
     const notCleared: string[] = [];
+    // The revision after the last removal (0: none): a write answers the revision after the whole operation.
+    let rev = 0;
     for (const k of keys) {
       try {
         const removed = await unsetCoreEntry(db(), coreId, k, updatedByOf(config, context.adminSubject), writeOptionsFor(config));
+        rev = Math.max(rev, removed.rev);
         if (removed.before != null) cleared.push(k);
       } catch (err) {
         notCleared.push(k);
         logger.error(`[platform-config] the bound secret "${k}" was not removed after a change of its destination: ${(err as Error).message}`);
       }
     }
-    return { cleared, notCleared };
+    return { cleared, notCleared, rev };
   }
 
   /** The fields of the audit record and of the answer for the secrets a change of their destination removed (or failed to). */
-  function clearedFields (done: { cleared: string[]; notCleared: string[] }): { record: Record<string, unknown>; answer: Record<string, unknown> } {
+  function clearedFields (done: { cleared: string[]; notCleared: string[]; rev: number }): { record: Record<string, unknown>; answer: Record<string, unknown>; rev: number } {
     const record: Record<string, unknown> = {};
     const answer: Record<string, unknown> = {};
     if (done.cleared.length > 0) { record.clearSecrets = done.cleared; answer.clearedSecrets = done.cleared; }
     if (done.notCleared.length > 0) { record.notClearedSecrets = done.notCleared; answer.notClearedSecrets = done.notCleared; }
-    return { record, answer };
+    return { record, answer, rev: done.rev };
   }
 
   const putKey = (dryRun: boolean) => wrap(async (context: Context, params, result: ResultBag) => {
@@ -507,7 +510,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     await reloadQuietly();
     result.entry = (await views([key]).catch(() => [null]))[0];
     result.appliesAt = def.appliesAt;
-    result.rev = written.rev;
+    // The revision after the whole operation (the cleared secrets bump it again): a next write with it is not stale.
+    result.rev = Math.max(written.rev, cleared.rev);
     Object.assign(result, cleared.answer);
     if (secret) {
       Object.assign(result, {
@@ -570,8 +574,10 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         if (err instanceof RevisionMovedError) return revMoved(err);
         throw err;
       }
+      let answeredRev = removed.rev;
       if (removed.before != null) {
         const cleared = clearedFields(await clearBound(bound.clear, context));
+        answeredRev = Math.max(answeredRev, cleared.rev);
         // A removal asked with `force=true` says so in its record (only then).
         const extraRecord: Record<string, unknown> = force ? { target: { coreId }, force: true } : { target: { coreId } };
         Object.assign(extraRecord, cleared.record);
@@ -583,7 +589,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       result.coreId = coreId;
       result.deleted = removed.before != null;
       if (known != null) result.entry = (await views([key]).catch(() => [null]))[0];
-      result.rev = removed.rev;
+      // The revision after the whole operation (the cleared secrets included).
+      result.rev = answeredRev;
     }));
 
   systemAPI.register('system.coreConfig.seed',

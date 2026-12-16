@@ -188,6 +188,17 @@ describe('[PSRW] secrets in the platform store through the API', function () {
       assert.equal(cleared.body.notClearedSecrets, undefined);
       assert.equal(await pc.getCoreEntry(db, coreId, MAIL_KEY), null);
       assert.notEqual(await pc.getCoreEntry(db, coreId, AUTH_KEY), null, 'the SMTP credential is bound elsewhere: kept');
+      // The revision answered is the one after the whole operation (the cleared credential included): a next write with it is not stale.
+      assert.equal(cleared.body.rev, await pc.currentRev(db));
+      const next = await putCore('services.email.url', 'https://mail-b.example.com/', { extra: { ifRev: cleared.body.rev } });
+      assert.equal(next.status, 200, JSON.stringify(next.body));
+      assert.equal((await putCore(MAIL_KEY, 'k2-' + CANARY)).status, 200);
+      const removed = await coreRequest.delete(corePath('services.email.url') + '?clearSecrets=true').set('authorization', adminKey);
+      assert.equal(removed.status, 200, JSON.stringify(removed.body));
+      assert.deepEqual(removed.body.clearedSecrets, [MAIL_KEY]);
+      assert.equal(removed.body.rev, await pc.currentRev(db));
+      const after = await putCore('services.email.url', 'https://mail-a.example.com/', { extra: { ifRev: removed.body.rev } });
+      assert.equal(after.status, 200, JSON.stringify(after.body));
     });
   });
 
