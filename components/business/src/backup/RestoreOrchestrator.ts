@@ -508,7 +508,9 @@ class RestoreOrchestrator {
    * restored (by the id restored under), in its trail: once the account is
    * kept, after the records the backup held. A rolled-back account is not
    * passed. Never throws: a record that cannot be written is logged and
-   * counted as lost by the audit. Each account's record is written once.
+   * counted as lost by the audit. Each account's record is written once; one
+   * written outside the audit chain is logged as an ERROR (the `restore`
+   * checkpoint does not cover it).
    */
   async recordRestored (accounts: Array<{ userId: string }>): Promise<void> {
     if (this.ledgerConfig == null || this.restoreFacts == null) return;
@@ -523,10 +525,16 @@ class RestoreOrchestrator {
       const facts = this.restoreFacts.get(userId);
       if (facts == null) continue;
       this.restoreFacts.delete(userId);
+      let outcome: Awaited<ReturnType<typeof recordAccountRestored>> | null = null;
       try {
-        await recordAccountRestored(userId, facts, this.ledgerConfig);
+        outcome = await recordAccountRestored(userId, facts, this.ledgerConfig);
       } catch (err: unknown) {
         this.logger.error(`The audit record of the restore of user ${userId} was not written (${errorMessage(err)})`);
+      }
+      // Written once, outside the chain: said here, never rate limited.
+      if (outcome?.chained === false && outcome.checkpointSeq != null) {
+        this.logger.error(`The audit record of the restore of user ${userId} was written outside the audit chain: the restore checkpoint (seq ${outcome.checkpointSeq}) ` +
+          `does not cover it; bin/audit-chain.js verify --user ${userId} reports it (unchained-row)`);
       }
     }
   }

@@ -112,22 +112,23 @@ export type RestoredAuditChain = {
 
 let uninitialisedLogged = false;
 
-/** Writes `content` in `userId`'s trail, waiting at most `waitMs` for the storage when set; never throws. Resolves whether it was written. */
-async function write (userId: string, action: string, accessId: string | null, content: Record<string, unknown>, config: ConfigReader, waitMs: number | null = null): Promise<boolean> {
+/** Writes `content` in `userId`'s trail, waiting at most `waitMs` for the storage when set; never throws. Resolves the id of the record written, null when it was not written. */
+async function write (userId: string, action: string, accessId: string | null, content: Record<string, unknown>, config: ConfigReader, waitMs: number | null = null): Promise<string | null> {
   try {
-    if (config.get('audit:active') !== true) return false;
+    if (config.get('audit:active') !== true) return null;
     // Loaded on demand: the audit singleton must not be pulled in before the
     // storages have initialised it.
     const audit = (await import('audit')).default;
     if (audit.filter == null) {
       if (!uninitialisedLogged) logger.warn('The audit is not initialised in this process: the accounts it erases or restores leave no audit record of it');
       uninitialisedLogged = true;
-      return false;
+      return null;
     }
     const C = audit.CONSTANTS;
     const now = timestamp.now();
+    const id = cuid();
     await audit.eventForUser(userId, {
-      id: cuid(),
+      id,
       createdBy: 'system',
       modifiedBy: 'system',
       streamIds: (accessId != null ? [C.ACCESS_STREAM_ID_PREFIX + accessId] : [])
@@ -140,28 +141,37 @@ async function write (userId: string, action: string, accessId: string | null, c
       type: ACCOUNT_EVENT_TYPE,
       content: { action, ...content }
     }, action, 'event', waitMs);
-    return true;
+    return id;
   } catch (err) {
     logger.error(`Audit record "${action}" not written for ${userId}`, err);
-    return false;
+    return null;
   }
 }
 
 /**
  * The `restore` checkpoint of the trail's head, through the checkpointer the
- * audit started with (signed when this process has the key, else unsigned).
- * Never throws: the restore stands whatever happens here.
+ * audit started with (signed when this process has the key, else unsigned),
+ * then whether the record `recordId` is in the trail's chain (asked by its
+ * id: a record that fell back outside the chain is not under the
+ * checkpoint). Resolves `chained` (null when the engine cannot tell or the
+ * read failed) and the checkpoint's seq (null when none was taken). Never
+ * throws: the restore stands whatever happens here.
  */
-async function checkpointRestored (userId: string): Promise<void> {
+async function checkpointRestored (userId: string, recordId: string): Promise<{ chained: boolean | null, checkpointSeq: number | null }> {
+  let checkpointSeq: number | null = null;
   try {
     const audit = (await import('audit')).default;
     const { getAuditCheckpointer } = await import('audit/src/auditCheckpoints.ts');
     const checkpointer = getAuditCheckpointer();
-    if (audit.storage == null || checkpointer == null) return;
+    if (audit.storage == null || checkpointer == null) return { chained: null, checkpointSeq };
     const trail = await audit.storage.forUser(userId);
-    await checkpointer.checkpointHead(trail as Parameters<typeof checkpointer.checkpointHead>[0], userId, 'restore');
+    checkpointSeq = (await checkpointer.checkpointHead(trail as Parameters<typeof checkpointer.checkpointHead>[0], userId, 'restore'))?.seq ?? null;
+    const rowsOf = (trail as { auditChainRowsOf?: (eventIds: string[]) => Promise<unknown[]> }).auditChainRowsOf;
+    if (typeof rowsOf !== 'function') return { chained: null, checkpointSeq };
+    return { chained: (await rowsOf.call(trail, [recordId])).length > 0, checkpointSeq };
   } catch (err) {
-    logger.error(`The restore checkpoint of the audit trail of ${userId} was not written`, err);
+    logger.error(`The restore checkpoint of the audit trail of ${userId} was not written, or its record's place in the chain could not be read`, err);
+    return { chained: null, checkpointSeq };
   }
 }
 
@@ -198,12 +208,16 @@ export function backupDateOf (snapshotMs: unknown, now: number = Date.now()): st
 
 /**
  * The record of an account's restore from a backup, in the restored
- * account's trail, once the restore keeps it. Never throws.
+ * account's trail, once the restore keeps it. Resolves whether it was
+ * written, whether it is in the audit chain (`chained`: null when no
+ * checkpoint was asked for or the engine cannot tell) and the seq of the
+ * `restore` checkpoint (null when none was taken). Written once: a record
+ * outside the chain cannot be linked afterwards. Never throws.
  */
-export async function recordAccountRestored (userId: string, restore: AccountRestore, config: ConfigReader = getConfigSync()): Promise<void> {
+export async function recordAccountRestored (userId: string, restore: AccountRestore, config: ConfigReader = getConfigSync()): Promise<{ written: boolean, chained: boolean | null, checkpointSeq: number | null }> {
   const backupDate = backupDateOf(restore.snapshotMs);
   const chain = restore.auditChain != null ? auditChainWordsOf(restore.auditChain) : null;
-  const written = await write(userId, ACCOUNT_RESTORED_ACTION, null, {
+  const recordId = await write(userId, ACCOUNT_RESTORED_ACTION, null, {
     source: { name: 'backup' },
     record: {
       ...(backupDate != null ? { backupDate } : {}),
@@ -212,8 +226,10 @@ export async function recordAccountRestored (userId: string, restore: AccountRes
       ...(chain != null ? { auditChain: chain } : {})
     }
   }, config);
-  // After the record, so that it is under the checkpoint.
-  if (written && chain != null) await checkpointRestored(userId);
+  if (recordId == null) return { written: false, chained: null, checkpointSeq: null };
+  if (chain == null) return { written: true, chained: null, checkpointSeq: null };
+  // After the record, so that it is under the checkpoint (when it is chained).
+  return { written: true, ...await checkpointRestored(userId, recordId) };
 }
 
 const seqOrNull = (v: unknown): number | null => Number.isSafeInteger(v) && (v as number) >= 1 ? v as number : null;

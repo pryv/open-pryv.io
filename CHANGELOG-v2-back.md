@@ -10,6 +10,13 @@
   cannot tell); `differs` logs one WARN naming the account. Never blocks; the `account.restored` record is unchanged
   (`[ACRSB]`, `[AAPR25]`, both engines).
 
+### Audit restore: an ERROR when the restore's own record is outside the audit chain
+
+- An `account.restored` record written outside the audit chain (its chain step fell back) is now said: the record's
+  place in the chain is asked by its id after the `restore` checkpoint (`recordAccountRestored` resolves `written`,
+  `chained`, `checkpointSeq`), and the restore logs one ERROR naming the account and the checkpoint's seq. Written
+  once, no retry, the checkpoint unchanged; never throws (`[ACRSA]`, both engines).
+
 ### Audit retention of the accounts' trails: the hand command, the docs, the known limits
 
 - `bin/admin.js audit prune-users`: `auditPruneUsersCommand` (argument parsing, help, the audit initialised in the

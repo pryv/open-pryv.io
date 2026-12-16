@@ -469,10 +469,11 @@ describe('[ACRS] audit chain: backup and restore', function () {
     assert.deepStrictEqual(record.content.record.auditChain, { firstSeq: null, lastSeq: null, source: entry.auditChain });
   });
 
-  /** A logger that keeps its WARN lines. */
+  /** A logger that keeps its WARN and ERROR lines. */
   function capturingLogger () {
     const warns = [];
-    return { warns, logger: { debug () {}, info () {}, warn (m) { warns.push(String(m)); }, error () {} } };
+    const errors = [];
+    return { warns, errors, logger: { debug () {}, info () {}, warn (m) { warns.push(String(m)); }, error (m) { errors.push(String(m)); } } };
   }
   const claimWarns = (warns, id) => warns.filter((m) => m.startsWith(`Restore of user ${id}: the backup says the account's audit chain ended at seq `));
   /** The manifest with `claim` merged into the account's chain summary. */
@@ -534,5 +535,49 @@ describe('[ACRS] audit chain: backup and restore', function () {
     await orchestratorRestore(d, { overwrite: true }, withClaim(d, dClaim), c.logger);
     assert.deepStrictEqual(claimWarns(c.warns, d.id), [], JSON.stringify(c.warns));
     assert.deepStrictEqual((await restoreRecord(d.id)).content.record.auditChain.source, { ...dEntry.auditChain, ...dClaim });
+  });
+
+  const outsideChainErrors = (errors, id) => errors.filter((m) => m.startsWith(`The audit record of the restore of user ${id} was written outside the audit chain`));
+
+  // Mutations caught: the record's place in the chain not asked (read as
+  // chained); a retry that writes a second record.
+  it('[ACRSA] an `account.restored` record written outside the audit chain: the restore stands, one record, one ERROR naming the account and the checkpoint, and verify reports the record', async function () {
+    const u = await account(2);
+    await backup(u);
+    await erase(u);
+    // Control: a restore as is logs no such line.
+    const control = capturingLogger();
+    await orchestratorRestore(u, { restoreErased: true }, null, control.logger);
+    assert.deepStrictEqual(outsideChainErrors(control.errors, u.id), [], JSON.stringify(control.errors));
+    // The record of the restore written outside the chain (the engine's
+    // unchained insert), as a chain step that fell back does.
+    const original = auditStorage.forUser;
+    auditStorage.forUser = async function (id) {
+      const t = await original.call(auditStorage, id);
+      if (id !== u.id) return t;
+      const createEvent = async (e) => {
+        if (e?.content?.action !== 'account.restored') return await t.createEvent(e);
+        await t.createEventSync(e);
+      };
+      return new Proxy(t, { get: (target, prop) => prop === 'createEvent' ? createEvent : (typeof target[prop] === 'function' ? target[prop].bind(target) : target[prop]) });
+    };
+    const c = capturingLogger();
+    try {
+      await orchestratorRestore(u, { overwrite: true }, null, c.logger);
+    } finally {
+      auditStorage.forUser = original;
+    }
+    assert.ok(await exists(u), 'restored');
+    const record = await restoreRecord(u.id);
+    const chain = await chainOf(u.id);
+    assert.strictEqual(chain.find((r) => r.eventId === record.id), undefined, 'the record is outside the chain');
+    const cps = (await (await trail(u.id)).auditCheckpoints()).filter((cp) => cp.reason === 'restore');
+    assert.strictEqual(cps.length, 1, JSON.stringify(cps));
+    assert.strictEqual(cps[0].seq, record.content.record.auditChain.lastSeq, 'the checkpoint at the last imported seq');
+    const errors = outsideChainErrors(c.errors, u.id);
+    assert.strictEqual(errors.length, 1, JSON.stringify(c.errors));
+    assert.ok(errors[0].includes(`the restore checkpoint (seq ${cps[0].seq}) does not cover it`), errors[0]);
+    assert.ok(errors[0].includes(`verify --user ${u.id}`), errors[0]);
+    assert.ok(fails(await verify(u.id)).some((f) => f.startsWith('unchained-row')), 'verify reports the record');
   });
 });

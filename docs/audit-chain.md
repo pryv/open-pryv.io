@@ -647,7 +647,8 @@ SQLite as one). Restoring such a backup is not this case.
 - **An import whose chain step failed** writes its batch outside the chain (never lost): on a trail that already
   had a chain these records are `unchained-row` (FAIL); on a fresh trail whose first batches fell back, the later
   genesis counts them as records before the chain (information only). `linked < imported` in the record tells
-  which happened, and the restore warns.
+  which happened, and the restore warns. The same holds for the `account.restored` record itself: the `restore`
+  checkpoint then does not cover it, the restore logs an ERROR naming the account, and `verify` reports the record.
 - **An import that failed part way** states `failed: true` with the counts of what was done before; an unknown
   count is absent, never 0. The account's data is restored all the same.
 - **Backups and the accounts' retention.** A backup holds the records present when it was taken: one taken before a
