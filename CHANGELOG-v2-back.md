@@ -2,6 +2,58 @@
 
 ## Unreleased
 
+### PostgreSQL audit: the reads of an account's chain compare `user_id` to `(SELECT $1::text)`
+
+- Cause: given the account id as a bare parameter, the planner looks it up in the most common values of `user_id`
+  of the shared `audit_events` / `audit_chain`. An account loaded since their last `ANALYZE` is not there and, when
+  the known accounts fill that list, is estimated at one row: every index starting with `user_id` then costs the
+  same, and a lookup "by the unique key" read the account's whole chain by `user_id` alone and filtered the rest.
+  Written `user_id = (SELECT $1::text)` (`ACCOUNT_ID`), the id is a value unknown at plan time: the planner counts
+  an average account and the two-column index wins in every state. Same results.
+- The statements changed: the import batch's duplicate check and its read of the head and the highest seq
+  (`max(seq)`, also read before every chained write: `CHAIN_STATE_OF_TRAIL`), `auditChainRows`, `auditChainRowsOf`
+  and `auditUnchainedRows` (what `bin/audit-chain.js verify`, the platform trail's retention and a restore read).
+- The import: the duplicate check runs inside the batch's `auditChainImport.maxMs` (250 ms). In those states it grew
+  with the account (0.25 ms per 1000 chained records): past about 400 000 records a batch stopped before its 500
+  rows, and from about 720 000 to 820 000 records each batch imported ONE record. It is now `unnest($2)` with one
+  scalar lookup of the unique key per id, the account bound as above: with no statistics at all, `eventid = ANY($2)`
+  with the bound account still read the account's chain (137 ms at 500 000 records, one record per batch from
+  about 550 000). The `max(seq)` read was an aggregate over the account's chain (279 ms at 900 000 records), before
+  the batch's clock but under the trail's lock, and the same before each live chained write of that account.
+- Measured on a laptop, an import of 1 M records into one account (`importAllEvents`, calls of 10 000), before /
+  after: never analysed (autovacuum off): 889 544 records in 25 min / 154 s; autovacuum at its defaults on a fresh
+  table: 154 s / 151 s; 5 M records of other accounts analysed first, autovacuum at its defaults: 293 s (autoanalyze
+  ran at about 550 000) / 167 s; the same with the autoanalyze threshold of a 20 M-record table
+  (`autovacuum_analyze_scale_factor` 0.4 on those 5 M): 912 729 records in 25 min / 154 s. After: the duplicate
+  check 1.2 to 1.7 ms per batch from the first batch to the last, the state read 0.2 ms, 500 rows per batch. In the
+  last state, a `verify` of the 1 M trail 10.2 s, 10.7 s after `ANALYZE`; a page of `auditChainRows` 6 / 7 ms.
+  `[PGAK1]` asserts the plans in the stale state and after `ANALYZE` (both columns of the key in the index
+  condition), and that none of these statements gives the account id as a constant.
+- Not changed, measured: never analysed, `auditChainRowsOf` (20 ids) joins the account's records by a hash (246 ms
+  at 1 M records, 0.5 ms after `ANALYZE`), and `auditUnchainedRows` takes 3.3 s per call against 0.6 s.
+
+### Audit: an unknown action is reported as such
+
+- `Audit.eventForUser` with an action id the audit filter does not know (absent from `ApiMethods.ts`) rejects with
+  `unknown audit action "<id>": not written`, counted as a lost record (`invalid-record`), instead of a `TypeError`
+  on destructuring the filter's answer. A known id the filter drops goes on as before (`[AUNA1]`).
+
+### SQLite: an audit removal updates the access / action terms of the rows it removed only
+
+- `pruneThrough` (SQLite audit engine) no longer refills the whole access / action terms table after each statement
+  that removed a row (`rebuildTerms`): in its delete transaction it reads the in-range ids of the rows it is about to
+  remove, removes them, then drops each such id that no remaining row holds (`termHeld`: the full-text index read
+  newest first, the id lower-cased, rows read until one holds it in its stored case, at most 1000 rows; past that the
+  term stays). The work is bounded by the batch, not by the trail. `deleteEvents` still refills the table.
+- One `pruneThrough` call removes at most 500 records whatever its `limit` (`PRUNE_STATEMENT_MAX_ROWS`; the callers
+  already call again until the prefix is removed): the interface now says an engine may remove fewer per call.
+- Measured on a laptop, 60 statements per case: on a trail of 1.74 M records and 308 ids, the old refill cost 48 to
+  58 ms of every statement (the full-text vocabulary read 40 to 45 ms), whatever the batch; the delete itself 6 ms at
+  p50 for 1000 records. After the change, one statement blocks at most 21 ms (500 records) on that trail, 27 ms on a
+  trail of 5 000 access ids, 41 ms on a trail just after a removal of 775 000 records, 24 ms with 400 to 600 ids per
+  batch; at 1000 records the trail after the mass removal reached 63 ms, hence the bound of 500. The platform trail's
+  retention on SQLite removes the same records and lists the same terms (`[ACH31]`, `[SQPS1]`).
+
 ### Audit chain: on by default; restore ranges, anchors read as a stream, refused prunes counted
 
 - `audit.chain.active` defaults to `true` (`config/default-config.yml`, the `bin/init.js` appendix and the tests

@@ -554,6 +554,37 @@ export default function auditChainConformance (getStorage, getUserId, cleanupFn,
       assert.deepStrictEqual((await db.auditChainRows(null, 10)).map((r) => r.seq), [4]);
     });
 
+    it('[ACH31] after a removal the access and action listings hold exactly the ids of the records left: an id whose every record went drops out; one with records left, or left only above the ceiling, stays', async () => {
+      const userId = trail();
+      const db = await storage.forUser(userId);
+      const write = async (time, streamIds) => {
+        const id = uid('acc31');
+        await db.createEvent({ ...auditRow(id, time), streamIds });
+        return id;
+      };
+      await write(1765000100, ['access-gone', 'action-gone.a']); // seq 1: removed, both ids dead
+      await write(1765000101, ['access-live', 'action-above.b']); // seq 2: removed
+      await write(1765000102, ['access-gone-2', 'action-kept.k']); // seq 3: removed, a dead id beside a kept one
+      await write(1765000500, ['access-live', 'action-kept.k']); // seq 4: not old enough, stops the cut
+      const above = await write(1765000103, ['access-above', 'action-above.b']); // seq 5: old enough, chained above the cut
+      const range = await db.pruneRange(1765000400, 100);
+      assert.deepStrictEqual([range.count, range.last.id], [4, above]);
+      const cut = await db.chainCutThrough(range.last, range.count);
+      assert.strictEqual(cut.seq, 3);
+      assert.strictEqual((await db.pruneThrough(range.last, 100, cut.seq)).removed, 3);
+      const left = await db.getEvents({ query: [] });
+      const listed = new Set(left.flatMap((e) => e.streamIds));
+      const expected = (prefix) => [...listed].filter((s) => s.startsWith(prefix)).sort();
+      const accesses = (await db.getAllAccesses()).map((r) => r.term).sort();
+      const actions = (await db.getAllActions()).map((r) => r.term).sort();
+      assert.deepStrictEqual(accesses, ['access-above', 'access-live']);
+      assert.deepStrictEqual(actions, ['action-above.b', 'action-kept.k']);
+      assert.deepStrictEqual([accesses, actions], [expected('access-'), expected('action-')], 'as a listing made from the records left');
+      // The last records removed: nothing is listed any more.
+      assert.strictEqual((await db.pruneThrough({ time: 1765000501, id: '' }, 100)).removed, 2);
+      assert.deepStrictEqual([await db.getAllAccesses(), await db.getAllActions()], [[], []]);
+    });
+
     it('[ACH19] the chain rows of given records, in seq order; a record outside the chain is absent', async () => {
       const userId = trail();
       const db = await storage.forUser(userId);

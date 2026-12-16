@@ -134,7 +134,7 @@ describe('[PGCL] PostgreSQL audit chain: locks and the pool', function () {
     const other = trail();
     _setAuditChainLockTimeoutTestOnly(3000);
     const release = await holdWith('SELECT pg_advisory_lock($1, hashtext($2))', [AUDIT_CHAIN_LOCK_CLASS, busy], 'SELECT pg_advisory_unlock_all()');
-    let waiting;
+    let waiting = [];
     try {
       const busyDb = await storage.forUser(busy);
       waiting = Array.from({ length: 10 }, () => busyDb.createEvent(auditRow(cuid(), 1765000000)));
@@ -147,6 +147,9 @@ describe('[PGCL] PostgreSQL audit chain: locks and the pool', function () {
       assert.ok(elapsed < 1000, 'the other trail waited ' + elapsed + ' ms');
     } finally {
       await release();
+      // A queued write computes its wait budget from the value current at its
+      // turn: the budget goes back once every queued write is done.
+      await Promise.allSettled(waiting);
       _setAuditChainLockTimeoutTestOnly(300);
     }
     const positions = await Promise.all(waiting);

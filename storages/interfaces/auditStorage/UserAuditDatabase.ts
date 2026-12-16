@@ -238,9 +238,11 @@ export interface UserAuditDatabase {
   /**
    * Removes the oldest records up to and including `boundary` in the order
    * `(time ASC, id ASC)`, at most `limit` of them (the oldest first), in one
-   * statement. The indexes kept beside the records (access and action ids)
-   * no longer list a removed record. With `ceiling`, a record whose chain seq
-   * is above it is never removed (as `pruneRange`). Returns how many went.
+   * statement. An engine may remove fewer per call, a bound of its own (one
+   * call is one block of a synchronous engine): the caller calls again. The
+   * indexes kept beside the records (access and action ids) no longer list a
+   * removed record. With `ceiling`, a record whose chain seq is above it is
+   * never removed (as `pruneRange`). Returns how many went.
    */
   pruneThrough? (boundary: PruneBoundary, limit: number, ceiling?: number | null): Promise<{ removed: number }>;
 
