@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### PostgreSQL audit: restoring a large account no longer slows to one record at a time
+
+- With the PostgreSQL audit engine and the audit chain on, restoring an account's audit records (a backup restore)
+  could slow down as the account grew, then import one record per step, when the database's statistics did not yet
+  know that account: a new database, or a large core whose statistics were last refreshed before the restore. On a
+  laptop, an import of 1 M records reached about 900 000 in 25 minutes. Two reads of each step (which records are
+  already chained, and where the chain ends) now look up by key: the same import completes in about 2.5 minutes in
+  every case measured. The same applies to every audit write of such an account, which waited on the end-of-chain
+  read (up to 0.3 s per write at 900 000 records). The records and their chain are the same; nothing to configure.
+
 ### SQLite audit: the platform trail's retention no longer stalls the server
 
 - With the SQLite audit engine, each statement of a removal by the platform trail's retention (the daily pass of
