@@ -17,7 +17,7 @@ import type { Logger } from '@pryv/boiler';
 import type { HostedSite, ProxySite, StaticSite } from 'business/src/hostedSites.ts';
 import { redactUrl } from 'utils/src/redactUrl.ts';
 import { guardedLookup } from 'business/src/types.ts';
-import { hostedSitesBySource } from 'business/src/platformConfig/siteSources.ts';
+import { checkStaticSiteFolders, checkHostedSitesAtBoot, checkHostedSitesWithRows, hostedSitesToServe } from 'business/src/platformConfig/siteSources.ts';
 import { failIngress, hasEncodedSeparatorOrDotSegment } from './ingressGuard.ts';
 
 /**
@@ -184,6 +184,11 @@ function buildHostedSitesIngress (opts: {
       }
     }
     if (domain != null) byHost.set(site.name + '.' + domain, site);
+  }
+  // One line per site as this dispatcher serves it: the mark tells the
+  // upstreams it fetches through the guarded lookup.
+  for (const site of sites.values()) {
+    logger.info(`hosted site ${site.name}: ${site.kind === 'static' ? 'static ' + site.root : 'proxy ' + redactUrl(site.upstream)}${guardedSites.has(site.name) ? ' (platform store)' : ''}`);
   }
   const responseHeaders = new Map<string, OutgoingHttpHeaders>();
   for (const site of sites.values()) responseHeaders.set(site.name, responseHeadersOf(site));
@@ -469,92 +474,6 @@ function buildHostedSitesIngress (opts: {
   };
 }
 
-/**
- * Boot check for static sites: the folder must exist and hold `index.html`.
- * Returns one message per failing site (empty when all are servable).
- */
-function checkStaticSiteFolders (sites: Map<string, HostedSite>): string[] {
-  const problems: string[] = [];
-  for (const site of sites.values()) {
-    if (site.kind !== 'static') continue;
-    let ok = false;
-    try { ok = fs.statSync(path.join(site.root, 'index.html')).isFile(); } catch { ok = false; }
-    if (!ok) problems.push(`hostedSites.${site.name}.static: ${site.root} does not exist or holds no index.html`);
-  }
-  return problems;
-}
-
-/**
- * Every boot check a hosted site needs: servable folders, no core of the
- * platform whose id is a site name (the site would take over
- * `<coreId>.<domain>`), and no existing user holding a site name (it would
- * take over that user's subdomain). Returns one message per problem (empty
- * when the core may start).
- */
-async function checkHostedSitesAtBoot (
-  sites: Map<string, HostedSite>,
-  usersRepository: { usernameExistsOnPlatform: (username: string) => Promise<boolean> },
-  platform: { getAllCoreInfos: () => Promise<Array<{ id?: string }>> }
-): Promise<string[]> {
-  const problems = checkStaticSiteFolders(sites);
-  const coreIds = new Set((await platform.getAllCoreInfos()).map((core) => String(core.id ?? '').toLowerCase()));
-  for (const name of sites.keys()) {
-    if (coreIds.has(name)) {
-      problems.push(`hostedSites.${name}: "${name}" is the id of a core of this platform; pick another site name`);
-    }
-  }
-  for (const name of sites.keys()) {
-    if (await usersRepository.usernameExistsOnPlatform(name)) {
-      problems.push(`hostedSites.${name}: a user named "${name}" already exists; rename that user or pick another site name`);
-    }
-  }
-  return problems;
-}
-
-/**
- * The boot checks of `checkHostedSitesAtBoot` with the sites only a row of
- * the platform store gives (`storeOnly`) judged one by one: such a site that
- * fails them is left out on this core (`dropped`, with its problems), never
- * stops the boot; the problems of the files' sites do (`problems`).
- */
-async function checkHostedSitesWithRows (
-  sites: Map<string, HostedSite>,
-  storeOnly: ReadonlySet<string>,
-  usersRepository: { usernameExistsOnPlatform: (username: string) => Promise<boolean> },
-  platform: { getAllCoreInfos: () => Promise<Array<{ id?: string }>> }
-): Promise<{ problems: string[]; dropped: Map<string, string[]> }> {
-  const own = new Map([...sites].filter(([name]) => !storeOnly.has(name)));
-  const problems = own.size > 0 ? await checkHostedSitesAtBoot(own, usersRepository, platform) : [];
-  const dropped = new Map<string, string[]>();
-  for (const [name, site] of sites) {
-    if (!storeOnly.has(name)) continue;
-    const siteProblems = await checkHostedSitesAtBoot(new Map([[name, site]]), usersRepository, platform);
-    if (siteProblems.length > 0) dropped.set(name, siteProblems);
-  }
-  return { problems, dropped };
-}
-
-/**
- * The hosted sites this core serves, from one read of the configuration
- * (`hostedSitesBySource`: which site a row of the platform store gives is
- * decided by value, in the same read as the sites): the boot checks run on
- * each (`checkHostedSitesWithRows`). `problems`: those of the files' sites
- * (the caller stops the boot); `dropped`: the sites only a row gives that
- * fail them, left out of `sites` (the caller withholds their names);
- * `guardedSites`: the row sites served, fetched through the guarded lookup.
- * Used by the master and the API workers, and by the master after each load.
- */
-async function hostedSitesToServe (
-  config: { get: (key: string) => unknown; getLocal?: (key: string) => unknown },
-  usersRepository: { usernameExistsOnPlatform: (username: string) => Promise<boolean> },
-  platform: { getAllCoreInfos: () => Promise<Array<{ id?: string }>> }
-): Promise<{ sites: Map<string, HostedSite>; guardedSites: Set<string>; problems: string[]; dropped: Map<string, string[]> }> {
-  const { sites, rowOnly } = hostedSitesBySource(config);
-  if (sites.size === 0) return { sites, guardedSites: new Set(), problems: [], dropped: new Map() };
-  const { problems, dropped } = await checkHostedSitesWithRows(sites, rowOnly, usersRepository, platform);
-  for (const name of dropped.keys()) sites.delete(name);
-  const guardedSites = new Set([...rowOnly].filter((name) => sites.has(name)));
-  return { sites, guardedSites, problems, dropped };
-}
-
+// The boot checks live with the sources of the sites (business), shared by
+// every process that judges them: the master, the API, HFS and previews workers.
 export { buildHostedSitesIngress, checkStaticSiteFolders, checkHostedSitesAtBoot, checkHostedSitesWithRows, hostedSitesToServe };

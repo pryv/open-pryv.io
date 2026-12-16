@@ -20,6 +20,7 @@ const path = require('node:path');
 require('./test-helpers');
 const helpers = require('./helpers');
 const { DynamicInstanceManager } = require('test-helpers');
+const { injectTestConfigSnapshot } = require('test-helpers/src/withInjectedConfig.ts');
 const testData = helpers.dynData({ prefix: 'hsbt' });
 
 /**
@@ -67,6 +68,14 @@ describe('[HSBT] hosted sites served by the real api-server', function () {
   after(async function () {
     if (manager != null) await manager.stopAsync();
     fs.rmSync(tmp, { recursive: true, force: true });
+    // The servers of these tests wrote this core's core-info row with their
+    // sites: back to this process's own names.
+    if (require('storages').platformDB != null) {
+      const { withholdSiteNames } = require('business/src/hostedSites.ts');
+      withholdSiteNames([]);
+      await (await require('platform').getPlatform()).registerSelf();
+      withholdSiteNames(null);
+    }
     await testData.cleanup();
   });
 
@@ -109,8 +118,12 @@ describe('[HSBT] hosted sites served by the real api-server', function () {
     const by = { kind: 'cli', coreId: 'hsbt' };
     // The row reaches the store without the API's name check (the account created after the write, or a forced write).
     await pc.setEntry(db, 'hostedSites', { [username]: { proxy: 'https://hsbt-row.example.net/' }, hsbtrow: { proxy: 'https://hsbt-row.example.net/' } }, by);
+    // The server's log (synchronous file): what its sites' dispatcher was given.
+    const logFile = path.join(tmp, 'hsb4.log');
+    const settings = settingsWith(undefined);
+    settings.logs = Object.assign({}, settings.logs, { fileSync: { active: true, path: logFile, level: 'info' } });
     try {
-      await manager.ensureStartedAsync(settingsWith(undefined));
+      await manager.ensureStartedAsync(settings);
       // The account's host: the username-rewriter takes it for the account (a token is asked), not for a site.
       const account = await get(manager.url, '/events', username + '.' + DOMAIN);
       assert.ok(account.headers['api-version'], 'answered by the API: ' + account.status + ' ' + account.body);
@@ -124,8 +137,64 @@ describe('[HSBT] hosted sites served by the real api-server', function () {
       const advertised = infos.flatMap((i) => (Array.isArray(i?.sites) ? i.sites : []));
       assert.ok(advertised.includes('hsbtrow'), JSON.stringify(infos));
       assert.ok(!advertised.includes(username), JSON.stringify(infos));
+      // The row site is fetched through the guarded lookup: the dispatcher got it as such.
+      const log = fs.readFileSync(logFile, 'utf8');
+      assert.match(log, /hosted site hsbtrow: proxy https:\/\/hsbt-row\.example\.net\/ \(platform store\)/, 'the dispatcher marks the row site guarded');
+      assert.doesNotMatch(log, new RegExp(`hosted site ${username}:`), 'the withheld site is not served');
     } finally {
       await pc.unsetEntry(db, 'hostedSites', by);
+      await manager.stopAsync();
+    }
+  });
+
+  it('[HSB5] another process of the core that has not run the sites\' checks (an operator tool, a worker at its start) does not advertise the withheld name again', async function () {
+    const storages = require('storages');
+    const boiler = require('@pryv/boiler');
+    const config = await boiler.getConfig();
+    if (storages.platformDB == null) await storages.init(config);
+    const db = storages.platformDB;
+    const pc = require('business/src/platformConfig/index.ts');
+    const { withholdSiteNames } = require('business/src/hostedSites.ts');
+    const { getPlatform } = require('platform');
+    const username = testData.users[0].username;
+    const by = { kind: 'cli', coreId: 'hsbt' };
+    await pc.setEntry(db, 'hostedSites', { [username]: { proxy: 'https://hsbt-row.example.net/' }, hsbtrow: { proxy: 'https://hsbt-row.example.net/' } }, by);
+    // This test process plays the other process: the same core, the row loaded, no judgement of the row sites.
+    const platform = await getPlatform();
+    // A topology the row's sites can answer on here (their cross-check refuses a row without one).
+    const restoreTopology = injectTestConfigSnapshot({ dnsLess: { isActive: true } });
+    try {
+      await manager.ensureStartedAsync(settingsWith(undefined));
+      const served = await db.getCoreInfo(platform.coreId);
+      assert.ok(served?.sites?.includes('hsbtrow') && !served.sites.includes(username), 'the server (same core) withheld the name: ' + JSON.stringify(served));
+      await pc.loadScope(config, db, platform.coreId);
+      assert.ok(Object.keys(config.get('hostedSites') ?? {}).includes(username), 'the row is loaded here');
+      withholdSiteNames(null);
+      await platform.registerSelf();
+      const after = await db.getCoreInfo(platform.coreId);
+      assert.deepEqual(after.sites, served.sites, 'the names the server advertised, as they were');
+    } finally {
+      await pc.unsetEntry(db, 'hostedSites', by);
+      config.replaceScopeConfig('platform-store', {});
+      restoreTopology();
+      await manager.stopAsync();
+    }
+  });
+
+  it('[HSB6] a server without a master clears a stale site name of this core\'s core-info row', async function () {
+    const storages = require('storages');
+    const config = await require('@pryv/boiler').getConfig();
+    if (storages.platformDB == null) await storages.init(config);
+    const db = storages.platformDB;
+    const coreId = (await require('platform').getPlatform()).coreId;
+    // A name left by a site since removed from the files (or by a deleted row).
+    const row = await db.getCoreInfo(coreId);
+    await db.setCoreInfo(coreId, { ...row, sites: ['hsbtstale'] });
+    try {
+      await manager.ensureStartedAsync(settingsWith(undefined));
+      const after = await db.getCoreInfo(coreId);
+      assert.ok(!(after.sites ?? []).includes('hsbtstale'), JSON.stringify(after));
+    } finally {
       await manager.stopAsync();
     }
   });

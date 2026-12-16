@@ -208,6 +208,66 @@ describe('[PLHS] hosted-site names are reserved usernames', () => {
     assert.equal('domainMismatch' in none.db.rows.get('core-a'), false, 'no dns.domain: nothing to compare');
   });
 
+  describe('[PLH12] the site names written by a process that judged the sites of the platform store or not', () => {
+    const { withholdSiteNames } = require('business/src/hostedSites.ts');
+    const FILES = { filesite: { static: '/srv/f' } };
+    const ROW = { rowfree: { proxy: 'https://free.example.org/' }, rowheld: { proxy: 'https://held.example.org/' }, rownew: { proxy: 'https://new.example.org/' } };
+
+    // A boiler-like reader: `get` merges the platform store's row over the files, `getLocal` reads the files.
+    function withRow (row, files = FILES) {
+      const values = { 'core:id': 'core-a', hostedSites: { ...files, ...row } };
+      return { get: (key) => values[key], getLocal: (key) => (key === 'hostedSites' ? files : values[key]) };
+    }
+
+    // The master judged the row: `rowheld` (an account holds it) withheld, `rownew` not judged yet.
+    function platformWith (config) {
+      const platform = new Platform();
+      const db = makeFakeDb({ coreInfos: [{ id: 'core-a', ip: '10.0.0.1', sites: ['filesite', 'rowfree'] }] });
+      platform._setDependenciesForTests(db, null, config);
+      return { platform, db };
+    }
+
+    afterEach(() => withholdSiteNames(null));
+
+    it('[PLH13] not judged (an operator tool, a worker before its checks), with the row loaded: no name advertised that the row does not hold already', async () => {
+      withholdSiteNames(null);
+      const { platform, db } = platformWith(withRow(ROW));
+      await platform.registerSelf();
+      assert.deepEqual(db.rows.get('core-a').sites, ['filesite', 'rowfree'], 'rowheld (withheld by the master) and rownew (not judged) not advertised');
+    });
+
+    it('[PLH14] not judged, without the platform store\'s scope: the row\'s names stay advertised, the files\' are written', async () => {
+      withholdSiteNames(null);
+      const { platform, db } = platformWith(withRow({}, { ...FILES, other: { static: '/srv/o' } }));
+      await platform.registerSelf();
+      assert.deepEqual(db.rows.get('core-a').sites, ['filesite', 'other', 'rowfree']);
+    });
+
+    it('[PLH15] judged (the master, an API worker): its names as they are, the withheld one left out', async () => {
+      withholdSiteNames(['rowheld']);
+      const { platform, db } = platformWith(withRow(ROW));
+      await platform.registerSelf();
+      assert.deepEqual(db.rows.get('core-a').sites, ['filesite', 'rowfree', 'rownew']);
+      withholdSiteNames([]);
+      await platform.registerSelf();
+      assert.deepEqual(db.rows.get('core-a').sites, ['filesite', 'rowfree', 'rowheld', 'rownew'], 'none withheld');
+    });
+
+    it('[PLH16] an HFS or previews worker\'s judgement, a fail-closed one included, never decides what the core advertises', async () => {
+      const { withholdUnservedSiteNames } = require('business/src/platformConfig/siteSources.ts');
+      const { advertisesSiteNames, isSiteNameWithheld } = require('business/src/hostedSites.ts');
+      withholdSiteNames(null);
+      const config = withRow(ROW);
+      const withheld = await withholdUnservedSiteNames(config, async () => { throw new Error('store down'); }, { warn: () => {} });
+      assert.deepEqual(withheld.sort(), ['rowfree', 'rowheld', 'rownew'], 'fail-closed: every row site withheld for the rewriter');
+      assert.equal(isSiteNameWithheld('rowfree'), true);
+      assert.equal(advertisesSiteNames(), false);
+      const { platform, db } = platformWith(config);
+      await platform.registerSelf();
+      assert.deepEqual(db.rows.get('core-a').sites, ['filesite', 'rowfree'], 'the row\'s names kept: rowfree still advertised');
+    });
+  });
+
   it('[OPUR2] a core without static entries and with a derived issuer advertises no dnsNames (snapshot hash unchanged)', async () => {
     const { platform, db } = makePlatform({ config: { 'dns:domain': 'example.org' } });
     const before = platform.getPlatformConfigSnapshot().hash;

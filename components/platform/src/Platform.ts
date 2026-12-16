@@ -73,7 +73,7 @@ const { ALIAS_SHAPE_RE } = require('business/src/users/aliasShape.ts');
 // DNS labels with `--` in the 3rd and 4th positions are reserved by IDNA
 // (RFC 5891 §4.2.3.1); `xn--` labels are punycode for a Unicode name.
 const IDNA_RESERVED_LABEL_RE = /^..--/;
-const { hostedSiteNames } = require('business/src/hostedSites.ts');
+const { hostedSiteNames, advertisesSiteNames, rowSiteNames } = require('business/src/hostedSites.ts');
 const { coreIdProblem, isValidCoreId, peerUrlProblem, insecurePeerUrlAllowed } = require('./coreIdentity.ts');
 const { usableOtherCoreUrl } = require('utils/src/coreUrls.ts') as typeof import('../../utils/src/coreUrls.ts');
 const { validateDnsRecord } = require('dns-server/src/recordValidation.ts');
@@ -1090,6 +1090,32 @@ class Platform {
   }
 
   /**
+   * The site names `registerSelf` writes in this core's core-info row.
+   * A process whose judgement of the sites a row of the platform store gives
+   * decides it (the master, the API workers: `advertisesSiteNames`) writes
+   * its names, the withheld ones left out. Any other process of the core (an
+   * operator tool that initialises the platform, a worker before its own
+   * checks, the HFS and previews workers, whose judgement serves their
+   * username-rewriters only and may be a fail-closed one) cannot tell
+   * whether an account holds a row site's name: it writes its files'
+   * sites and keeps the names the row holds already, so it never advertises
+   * again a name the master withheld (the account keeps its host), nor drops
+   * a row site it does not read. The master's checks correct the row at its
+   * boot and after each load. A partial configuration (no `getLocal`, no
+   * row scope) writes its names as they are.
+   */
+  #advertisedSiteNames (stored: CoreInfo | null): string[] {
+    const names = this.#localHostedSiteNames();
+    if (advertisesSiteNames() || this.#config == null || typeof (this.#config as { getLocal?: unknown }).getLocal !== 'function') return names.sort();
+    const rows: Set<string> = rowSiteNames(this.#config);
+    const kept = new Set(names.filter((name) => !rows.has(name)));
+    if (stored != null && Array.isArray(stored.sites)) {
+      for (const name of stored.sites) if (typeof name === 'string') kept.add(name.toLowerCase());
+    }
+    return [...kept].sort();
+  }
+
+  /**
    * Register this core in PlatformDB on startup.
    * Other cores will discover it via getAllCoreInfos().
    * Includes `url` so DNSless multi-core deployments can advertise an
@@ -1120,11 +1146,7 @@ class Platform {
       available: availableFile
     };
     if (!availableFile) info.availableFile = false;
-    // Advertise this core's hosted sites: the embedded DNS answers a site name
-    // with the cores that list it, and every core reserves it as a username.
-    const sites = this.#localHostedSiteNames().sort();
-    if (sites.length > 0) info.sites = sites;
-    // And the names this core alone answers (static entries, issuer label):
+    // The names this core alone answers (static entries, issuer label):
     // every core refuses them as usernames and never reads them as an account.
     const dnsNames = this.#localDnsNames();
     if (dnsNames.length > 0) info.dnsNames = dnsNames;
@@ -1154,7 +1176,14 @@ class Platform {
     // reopen a closed core silently). Core-info rows have no compare-and-set:
     // a closure written by another core between this read and the write below
     // (one round trip) is still lost; the cores list then shows the core open.
-    const closed = closedOf(await this.#db.getCoreInfo(this.coreId));
+    const stored = await this.#db.getCoreInfo(this.coreId);
+    const closed = closedOf(stored);
+    // Advertise this core's hosted sites: the embedded DNS answers a site name
+    // with the cores that list it, and every core reserves it as a username.
+    // Decided on the same read (the names a process that has not judged the
+    // row sites keeps: #advertisedSiteNames).
+    const sites = this.#advertisedSiteNames(stored);
+    if (sites.length > 0) info.sites = sites;
     info.available = availableFile && closed == null;
     if (closed != null) info.closed = closed;
     await this.#db.setCoreInfo(this.coreId, info);
