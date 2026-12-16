@@ -1,6 +1,55 @@
 # Changelog - API Changes
 
-## Unreleased
+## 2.0.0-rc.108 - 2026-12-16
+
+### Operator notices for this release
+
+Each point is detailed in its section below (or in CHANGELOG-v2-back).
+
+- **The audit chain is on by default** (`audit.chain.active: true`): every stored audit record, of the accounts'
+  trails and of the platform trail, is linked to the one before it by a hash, on both audit engines. Nothing is
+  backfilled: the records written before the upgrade are counted as before the chain, not protected. Upgrade every
+  process of a core together (records written by an earlier release after the upgrade are reported by
+  `bin/audit-chain.js verify` as outside the chain, a failure). Without `audit.chain.checkpoint.privateKeyFile` the
+  chain runs hash-only and whoever can write the store can recompute it: see
+  [docs/audit-chain.md](docs/audit-chain.md) for the checkpoint key and the anchor copy. To keep the chain off, set
+  `audit.chain.active: false` in every process. Before a rollback to 2.0.0-rc.107 with
+  `audit.platformTrail.retentionDays` set, set it to `null`.
+- **Key root, check before upgrading:** a core now refuses to start when its key root is not the one the platform's
+  data was written under. Without `auth.keyRoot` the root is `auth.adminAccessKey`: make it the same on every core
+  before upgrading (the first core started records the root's check value in the platform store). Until
+  `auth.keyRoot` is set the core warns at every start and the setup check `key-root` says `warn`; it becomes
+  mandatory in a later release. To separate them, set `auth.keyRoot` to the current value of `auth.adminAccessKey`
+  on every core and restart, then set a new admin key on every core ("Rotating the admin key" in
+  `SINGLE-TO-MULTIPLE.md`); to roll back after that, put the former admin key value back in `auth.adminAccessKey`
+  first. Join bundles are version 6: upgrade a joining core first. During a rolling upgrade an MFA SMS destination
+  can receive up to twice its daily budget, for one day.
+- **Boot cache:** the master of each core writes `platform-config-cache.json` beside the user data root (the parent
+  folder of `storages.engines.sqlite.path`; `platform.configStore.cacheFile` sets another absolute path, `false`
+  turns it off). Keep it with the data volume and never copy it to another core; `node bin/platform-config.js cache
+  show` (as the service's user) describes it. A core restarted while the platform store does not answer runs on the
+  values it last applied. Nothing is written at upgrade. 2.0.0-rc.107 ignores the file: keep the boot-required lines
+  (`service.name`, `home`, `support`, `terms`, `eventTypes`, `auth.trustedApps`, the password-reset and verification
+  pages) in the files of a core you may roll back.
+- **New platform rows:** `hostedSites` and `adapterRoutes` (owner only; a row only adds sites), `integrity.isActive.*`
+  (`true` only), the account limits, and the per-core `logs.console.level` / `logs.file.level` (never `error`).
+  Nothing changes until one is written. Removing the row of a value the boot requires answers 409
+  `core-config-boot-required` unless `?force=true`. The `gitops` lockdown profile of this release lists the new
+  keys: copy it again; a core of an earlier release does not start with a lockdown naming them, so put the earlier
+  profile back before a rollback.
+- **Platforms without DNS** (`core.url`, no `dns.domain`): a joining core now joins the Raft cluster; issue and
+  consume join bundles with this release on both sides, and run `bin/bootstrap.js new-core` on the core that holds
+  the cluster CA. A core with no service URL and nothing to derive one from refuses to boot: run
+  `bin/check-config.js` before upgrading. Platforms with `dns.domain` are not concerned.
+- **`access-info`:** `id`, `createdBy` and `modifiedBy` now have the form `accesses.get` uses (`<base>:<serial>` once
+  the access was updated in place): a client comparing them with base ids it stored compares the part before `:`.
+- **Audit storage:** a large account's chain is verified, pruned and restored much faster on PostgreSQL, and the
+  platform trail's retention no longer holds the server on SQLite (same records). A script calling the SQLite audit
+  storage's `pruneThrough` itself gets at most 500 records removed per call: loop until a call removes nothing.
+- **Portal:** the default portal entry serves the published platform portal 0.13.0 (editors of the hosted sites and
+  adapter routes rows, the boot cache state of each core).
+- No migration, no dependency change. Pull the new image, or check out the tag and run `npm install` on a native
+  install.
 
 ### PostgreSQL audit: verifying a large account's chain on a core with many accounts
 

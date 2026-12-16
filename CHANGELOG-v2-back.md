@@ -1,6 +1,6 @@
 # Changelog - Internal (no API impact)
 
-## Unreleased
+## 2.0.0-rc.108 - 2026-12-16
 
 ### PostgreSQL audit: a page of the chain looks its records up by key on a core with many small accounts
 
