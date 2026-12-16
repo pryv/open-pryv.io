@@ -35,7 +35,13 @@
   another certificate: the normal path; another core id: refused before staging and ack. `deleteSpentBundle` is
   shared with the normal path and its warning now says the file holds secrets.
 - `bin/check-config.js` adds `joinAddressesProblem` (rqlite engine, not `external`).
-- Tests: `[BSRS2]` to `[BSRS4]`, `[BSRO1]` to `[BSRO4]` (`bootstrap-consumer.test.js`), `[CKJA2]`
+- A third header line, `# Applied bundle file SHA-256: <hex>` (`bundleFileSha256`, the armored file content, not a
+  secret), recorded by every apply: `appliedBundle()` returns it as `recordedBundleSha256`, and
+  `appliedIdentityCheck` takes a bundle file whose content hashes to it (with the fingerprint line recorded and
+  matched) as the applied one without resolving the passphrase or decrypting; otherwise the decrypt comparison
+  runs as the fallback. The other-core refusal no longer says "already joined" (the files prove the accepted ack
+  only) and names the checks and the clean-up for both states.
+- Tests: `[BSRS2]` to `[BSRS4]`, `[BSRO1]` to `[BSRO5]` (`bootstrap-consumer.test.js`), `[CKJA2]`
   (`check-config-cli.test.js`).
 
 ### `just clean-test-data`: the PostgreSQL drop is retried

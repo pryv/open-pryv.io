@@ -159,7 +159,7 @@ async function consume (opts: ConsumeOpts): Promise<ConsumeResult> {
     // The bundle file is still there (it could not be deleted after the
     // accepted ack: a read-only mount, say) and an apply is in place: compare
     // identities before anything else, so a restart never acks a spent token.
-    const recheck = await appliedIdentityCheck({
+    const recheck = appliedIdentityCheck({
       armoredBundle, bundlePath, passphrase, passphraseFile, inPlace, log
     });
     if (recheck != null) return recheck;
@@ -239,26 +239,41 @@ interface AppliedInPlace {
   nodeCertFingerprint: string;
   recordedBundlePath: string | null;
   recordedFingerprint: string | null;
+  recordedBundleSha256: string | null;
 }
 
 /**
- * A bundle file given while an earlier `--bootstrap` apply is in place:
- * decrypted and its node certificate compared with the one in place.
- * - The same certificate: the bundle that was applied (its file could not be
- *   deleted after the accepted ack, a read-only mount say). No ack, nothing
- *   written; the spent file is deleted if it can be. Returns the result.
+ * A bundle file given while an earlier `--bootstrap` apply is in place.
+ * - Its content hashes to the SHA-256 the apply recorded (and the node
+ *   certificate in place is the recorded one, checked by `appliedBundle`):
+ *   the bundle that was applied (its file could not be deleted after the
+ *   accepted ack, a read-only mount say), told apart without the passphrase.
+ * Otherwise (no hash recorded, or another file) it is decrypted and its node
+ *   certificate compared with the one in place:
+ * - The same certificate: the bundle that was applied.
+ *   In both cases: no ack, nothing written; the spent file is deleted if it
+ *   can be. Returns the result.
  * - Another certificate for the same core id (a bundle re-issued with
  *   `new-core --replace`): returns null, the caller applies it as a new join;
  *   nothing is replaced unless the issuing core accepts its ack.
- * - Another core id: refused before the ack (the token stays unused). This
- *   core's Raft data and platform row belong to the id it joined with: a
- *   joined core does not change its id by applying another core's bundle.
- * Without the passphrase (its file deleted after the join, say) the two cannot
- * be compared: refused, naming the way out.
+ * - Another core id: refused before the ack (the token stays unused). The
+ *   files in place show the ack of that core id was accepted, so the issuing
+ *   core counts it and this host's Raft data dir may hold its state; applying
+ *   another core's bundle over them is not a join.
+ * Without the passphrase (its file deleted after the join, say) the decrypt
+ * comparison cannot be made: refused, naming the way out.
  */
 function appliedIdentityCheck ({ armoredBundle, bundlePath, passphrase, passphraseFile, inPlace, log }: {
   armoredBundle: string; bundlePath: string; passphrase?: string; passphraseFile?: string; inPlace: AppliedInPlace; log: (msg: string) => void
 }): ConsumeResult | null {
+  // The record is written with the fingerprint line, which `appliedBundle`
+  // has matched against the node certificate in place.
+  if (inPlace.recordedBundleSha256 != null && inPlace.recordedFingerprint != null &&
+      applyBundleMod.bundleFileSha256(armoredBundle) === inPlace.recordedBundleSha256) {
+    const bundleDeleted = deleteSpentBundle(bundlePath, log);
+    return alreadyAppliedResult(inPlace, bundleDeleted, `The bundle ${bundlePath} is the one an earlier --bootstrap ` +
+      `applied: this core already holds it (core ${inPlace.coreId}, the same bundle file)`, log);
+  }
   let resolved: string;
   try {
     resolved = resolvePassphrase({ passphrase, passphraseFile });
@@ -275,11 +290,15 @@ function appliedIdentityCheck ({ armoredBundle, bundlePath, passphrase, passphra
       `applied: this core already holds it (core ${inPlace.coreId}, the same node certificate)`, log);
   }
   if (bundle.node.id !== inPlace.coreId) {
-    throw new Error(`consume: ${bundlePath} is a bundle for core ${bundle.node.id}, and this core already joined the ` +
-      `cluster as ${inPlace.coreId} (${inPlace.configPath}): its Raft data and platform row are those of ${inPlace.coreId}. ` +
-      `Nothing done, the join token is unused. To keep ${inPlace.coreId}, start without --bootstrap; to make this host ` +
-      `core ${bundle.node.id}, first remove ${inPlace.coreId} from the cluster and move its bootstrap-config.yml, TLS ` +
-      'files and rqlite data directory aside.');
+    const was = inPlace.coreId;
+    throw new Error(`consume: ${bundlePath} is a bundle for core ${bundle.node.id}, and this host already holds the ` +
+      `bundle applied for core ${was} (${inPlace.configPath}): the issuing core accepted that ack, and this host's ` +
+      `rqlite data directory may hold the Raft state of ${was}. Nothing done, the join token of ${bundle.node.id} is ` +
+      `unused. To keep ${was}, start without --bootstrap. To make this host core ${bundle.node.id}, first check whether ` +
+      `${was} joined (GET /system/admin/cores on a running core, and the leader's Raft node list, GET /nodes?nonvoters): ` +
+      'if it is in the Raft node list, remove it from Raft (see SINGLE-TO-MULTIPLE.md); in either case run ' +
+      `\`bin/bootstrap.js revoke-token ${was} --ip <its ip>\` on the issuing core; then move this host's ` +
+      'bootstrap-config.yml, TLS files and rqlite data directory aside and run this command again.');
   }
   log(`The bundle ${bundlePath} carries another node certificate for core ${inPlace.coreId} than the one in place ` +
     '(a re-issued bundle): it is applied as a new join, and replaces the files in place only once the issuing core ' +

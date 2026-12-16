@@ -171,7 +171,7 @@ async function stageBundle ({ armoredBundle, passphrase, configDir, tlsDir, asNo
   };
   try {
     writeTlsFiles(stagingDir, bundle);
-    writeBootstrapConfig(stagingDir, bundle, tlsPaths, asNonVoter, bundlePath);
+    writeBootstrapConfig(stagingDir, bundle, tlsPaths, asNonVoter, bundlePath, armoredBundle);
   } catch (err) {
     discard();
     throw err;
@@ -488,11 +488,19 @@ function raftJoinPathProblem (bundle: BundleShape, operatorOverride: unknown): s
 
 /** First line of the `bootstrap-config.yml` that `writeBootstrapConfig` writes. */
 const BOOTSTRAP_HEADER = '# Written by `bin/master.js --bootstrap`';
-// Header lines naming the applied bundle: its file (resolved path, JSON-quoted)
-// and the SHA-256 fingerprint of the node certificate it carried.
+// Header lines naming the applied bundle: its file (resolved path, JSON-quoted),
+// the SHA-256 of that file's content (the armored ciphertext: not a secret) and
+// the SHA-256 fingerprint of the node certificate it carried.
 const APPLIED_BUNDLE_LINE = '# Applied bundle file: ';
+const APPLIED_BUNDLE_SHA256_LINE = '# Applied bundle file SHA-256: ';
 const APPLIED_FINGERPRINT_LINE = '# Node certificate SHA-256: ';
 const FINGERPRINT_RE = /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+/** SHA-256 (hex) of an armored bundle, as read from its file: what the header records. */
+function bundleFileSha256 (armoredBundle: string): string {
+  return crypto.createHash('sha256').update(armoredBundle, 'utf8').digest('hex');
+}
 
 interface AppliedBundle {
   coreId: string;
@@ -504,6 +512,8 @@ interface AppliedBundle {
   recordedBundlePath: string | null;
   /** The node certificate fingerprint recorded by the apply, null when none was recorded. */
   recordedFingerprint: string | null;
+  /** The SHA-256 of the applied bundle file recorded by the apply, null when none was recorded. */
+  recordedBundleSha256: string | null;
 }
 
 /**
@@ -517,8 +527,9 @@ interface AppliedBundle {
  * Returns the core id, the paths and what the header records about the
  * applied bundle, or `{ problem }` saying what is missing. Reads only.
  *
- * A file written before the header recorded the bundle has no fingerprint and
- * no bundle path: it is accepted on the other checks alone, as it was then.
+ * A file written before the header recorded the bundle has no fingerprint, no
+ * bundle file hash and no bundle path: it is accepted on the other checks
+ * alone, as it was then.
  */
 function appliedBundle ({ configDir, tlsDir }: { configDir: string; tlsDir: string }): AppliedBundle | { problem: string } {
   const configPath = path.join(configDir, BOOTSTRAP_FILE_NAME);
@@ -571,7 +582,8 @@ function appliedBundle ({ configDir, tlsDir }: { configDir: string; tlsDir: stri
     tlsPaths,
     nodeCertFingerprint,
     recordedBundlePath: record.bundlePath,
-    recordedFingerprint: record.fingerprint
+    recordedFingerprint: record.fingerprint,
+    recordedBundleSha256: record.bundleSha256
   };
 }
 
@@ -581,12 +593,17 @@ function appliedBundle ({ configDir, tlsDir }: { configDir: string; tlsDir: stri
  * (a file written by an earlier release). A recorded line that cannot be
  * read is a problem, not a missing record.
  */
-function appliedRecord (text: string): { bundlePath: string | null; fingerprint: string | null } | { problem: string } {
+function appliedRecord (text: string): { bundlePath: string | null; fingerprint: string | null; bundleSha256: string | null } | { problem: string } {
   let bundlePath: string | null = null;
   let fingerprint: string | null = null;
+  let bundleSha256: string | null = null;
   for (const line of text.split('\n')) {
     if (!line.startsWith('#')) break;
-    if (line.startsWith(APPLIED_BUNDLE_LINE)) {
+    if (line.startsWith(APPLIED_BUNDLE_SHA256_LINE)) {
+      const value = line.slice(APPLIED_BUNDLE_SHA256_LINE.length).trim();
+      if (!SHA256_HEX_RE.test(value)) return { problem: 'the recorded bundle file SHA-256 cannot be read' };
+      bundleSha256 = value;
+    } else if (line.startsWith(APPLIED_BUNDLE_LINE)) {
       let value: unknown;
       try { value = JSON.parse(line.slice(APPLIED_BUNDLE_LINE.length)); } catch { value = null; }
       if (typeof value !== 'string' || value === '') return { problem: 'the recorded bundle file cannot be read' };
@@ -597,7 +614,7 @@ function appliedRecord (text: string): { bundlePath: string | null; fingerprint:
       fingerprint = value;
     }
   }
-  return { bundlePath, fingerprint };
+  return { bundlePath, fingerprint, bundleSha256 };
 }
 
 /** The value at `keys` in nested plain objects, or undefined. */
@@ -610,11 +627,12 @@ function at (obj: unknown, keys: string[]): unknown {
   return current;
 }
 
-function writeBootstrapConfig (dir: string, bundle: BundleShape, tlsPaths: TlsPaths, asNonVoter: boolean = true, bundlePath?: string): string {
+function writeBootstrapConfig (dir: string, bundle: BundleShape, tlsPaths: TlsPaths, asNonVoter: boolean, bundlePath: string | undefined, armoredBundle: string): string {
   const configPath = path.join(dir, BOOTSTRAP_FILE_NAME);
   // What a later start with --bootstrap compares with (see `appliedBundle`).
   const record =
     (bundlePath ? APPLIED_BUNDLE_LINE + JSON.stringify(path.resolve(bundlePath)) + '\n' : '') +
+    APPLIED_BUNDLE_SHA256_LINE + bundleFileSha256(armoredBundle) + '\n' +
     APPLIED_FINGERPRINT_LINE + sha256Fingerprint(bundle.node.certPem) + '\n';
   const header =
     BOOTSTRAP_HEADER + ' on ' + new Date().toISOString() + '.\n' +
@@ -666,4 +684,4 @@ function pemToDer (pem: string): Buffer {
   return Buffer.from(b64, 'base64');
 }
 
-export { TLS_FILE_NAMES, STAGING_PREFIX, applyBundle, stageBundle, decryptBundle, sha256Fingerprint, raftJoinPathProblem, appliedBundle };
+export { TLS_FILE_NAMES, STAGING_PREFIX, applyBundle, stageBundle, decryptBundle, bundleFileSha256, sha256Fingerprint, raftJoinPathProblem, appliedBundle };

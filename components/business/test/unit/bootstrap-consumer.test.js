@@ -259,6 +259,8 @@ describe('[BOOTSTRAPCONSUMER] consumer.consume', function () {
     // The first start: the bundle applied, its file deleted.
     async function firstJoin (bundleOpts = {}) {
       const written = writeBundle(tmp, undefined, bundleOpts);
+      // The bundle file's bytes, kept: the first start deletes it.
+      fs.copyFileSync(written.bundlePath, path.join(tmp, 'bundle.copy'));
       const first = await consume({ bundlePath: written.bundlePath, passphrase: PASSPHRASE, configDir, tlsDir, httpClient: ack, log: () => {} });
       return { ...written, first, configText: fs.readFileSync(first.configPath, 'utf8'), nodeCert: fs.readFileSync(first.tlsPaths.certFile, 'utf8') };
     }
@@ -273,6 +275,8 @@ describe('[BOOTSTRAPCONSUMER] consumer.consume', function () {
       const fingerprint = new crypto.X509Certificate(fs.readFileSync(first.tlsPaths.certFile)).fingerprint256;
       assert.ok(configText.includes('\n# Applied bundle file: ' + JSON.stringify(path.resolve(bundlePath)) + '\n'), configText);
       assert.ok(configText.includes('\n# Node certificate SHA-256: ' + fingerprint + '\n'), configText);
+      const fileHash = crypto.createHash('sha256').update(fs.readFileSync(path.join(tmp, 'bundle.copy'))).digest('hex');
+      assert.ok(configText.includes('\n# Applied bundle file SHA-256: ' + fileHash + '\n'), configText);
       const other = path.join(tmp, 'new-bundle.age');
       await assert.rejects(consume({ bundlePath: other, passphrase: PASSPHRASE, configDir, tlsDir, httpClient: ack, log: () => {} }),
         (err) => err.message.includes(`bundle file not found at ${other}`) &&
@@ -298,7 +302,7 @@ describe('[BOOTSTRAPCONSUMER] consumer.consume', function () {
 
     it('[BSRS4] a file written before the bundle was recorded is accepted on its files alone, whatever the path', async () => {
       const { first, configText } = await firstJoin();
-      fs.writeFileSync(first.configPath, configText.replace(/^# (Applied bundle file|Node certificate SHA-256): [^\n]*\n/gm, ''));
+      fs.writeFileSync(first.configPath, configText.replace(/^# (Applied bundle file|Applied bundle file SHA-256|Node certificate SHA-256): [^\n]*\n/gm, ''));
       const logs = [];
       const again = await consume({ bundlePath: path.join(tmp, 'any.age'), passphrase: PASSPHRASE, configDir, tlsDir, httpClient: ack, log: (m) => logs.push(m) });
       assert.equal(again.alreadyApplied, true);
@@ -308,6 +312,9 @@ describe('[BOOTSTRAPCONSUMER] consumer.consume', function () {
       fs.writeFileSync(first.configPath, configText.replace(/^# Node certificate SHA-256: [^\n]*$/m, '# Node certificate SHA-256: nope'));
       await assert.rejects(consume({ bundlePath: path.join(tmp, 'any.age'), passphrase: PASSPHRASE, configDir, tlsDir, httpClient: ack, log: () => {} }),
         /the recorded node certificate fingerprint cannot be read/);
+      fs.writeFileSync(first.configPath, configText.replace(/^# Applied bundle file SHA-256: [^\n]*$/m, '# Applied bundle file SHA-256: nope'));
+      await assert.rejects(consume({ bundlePath: path.join(tmp, 'any.age'), passphrase: PASSPHRASE, configDir, tlsDir, httpClient: ack, log: () => {} }),
+        /the recorded bundle file SHA-256 cannot be read/);
     });
 
     it('[BSRO1] the applied bundle still on disk (it could not be deleted) goes on without a second ack and is deleted if it can be', async () => {
@@ -323,25 +330,31 @@ describe('[BOOTSTRAPCONSUMER] consumer.consume', function () {
       assert.equal(fs.existsSync(bundlePath), false);
       assert.equal(calls.length, 1, 'no second ack');
       assert.equal(fs.readFileSync(first.configPath, 'utf8'), configText, 'nothing rewritten');
-      assert.match(logs.join('\n'), /is the one an earlier --bootstrap applied: this core already holds it \(core core-b, the same node certificate\)/);
+      assert.match(logs.join('\n'), /is the one an earlier --bootstrap applied: this core already holds it \(core core-b, the same bundle file\)/);
+    });
 
-      // On a read-only directory: the same, with a warning.
-      if (typeof process.getuid === 'function' && process.getuid() === 0) return; // root writes anyway
-      const roDir = path.join(tmp, 'ro');
-      fs.mkdirSync(roDir);
-      const roBundle = path.join(roDir, 'bundle.age');
-      fs.writeFileSync(roBundle, armored);
-      fs.chmodSync(roDir, 0o555);
+    it('[BSRO5] the applied bundle on a read-only mount, its passphrase file gone: told apart by its recorded hash, the start goes on with a warning, no ack', async () => {
+      const { bundlePath, armored, first, configText } = await firstJoin();
+      fs.writeFileSync(bundlePath, armored);
+      // A read-only mount, whoever runs the test (root included).
+      const unlinkSync = fs.unlinkSync;
+      fs.unlinkSync = (p) => {
+        if (p === bundlePath) throw Object.assign(new Error(`EROFS: read-only file system, unlink '${p}'`), { code: 'EROFS' });
+        return unlinkSync(p);
+      };
+      const logs = [];
       try {
-        logs.length = 0;
-        const ro = await consume({ bundlePath: roBundle, passphrase: PASSPHRASE, configDir, tlsDir, httpClient: ack, log: (m) => logs.push(m) });
-        assert.equal(ro.alreadyApplied, true);
-        assert.equal(ro.bundleDeleted, false);
-        assert.match(logs.join('\n'), /could not delete bundle file .*remove it from this host/);
-        assert.equal(calls.length, 1);
+        const again = await consume({ bundlePath, passphraseFile: path.join(tmp, 'deleted-pass.txt'), configDir, tlsDir, httpClient: ack, log: (m) => logs.push(m) });
+        assert.equal(again.alreadyApplied, true);
+        assert.equal(again.bundleDeleted, false);
       } finally {
-        fs.chmodSync(roDir, 0o755);
+        fs.unlinkSync = unlinkSync;
       }
+      assert.equal(fs.existsSync(bundlePath), true);
+      assert.equal(calls.length, 1, 'no second ack');
+      assert.equal(fs.readFileSync(first.configPath, 'utf8'), configText, 'nothing rewritten');
+      assert.match(logs.join('\n'), /the same bundle file/);
+      assert.match(logs.join('\n'), /could not delete bundle file .*EROFS.*remove it from this host \(or from the mount it comes from\)/);
     });
 
     it('[BSRO2] a bundle re-issued for the same core is a new join: acked, then it replaces the files in place', async () => {
@@ -365,22 +378,38 @@ describe('[BOOTSTRAPCONSUMER] consumer.consume', function () {
       const { first, configText, nodeCert } = await firstJoin();
       const { bundlePath } = writeBundle(tmp, undefined, { coreId: 'core-c', file: 'core-c.age' });
       await assert.rejects(consume({ bundlePath, passphrase: PASSPHRASE, configDir, tlsDir, httpClient: ack, log: () => {} }),
-        /is a bundle for core core-c, and this core already joined the cluster as core-b .*Nothing done, the join token is unused/);
+        (err) => /is a bundle for core core-c, and this host already holds the bundle applied for core core-b /.test(err.message) &&
+          /Nothing done, the join token of core-c is unused/.test(err.message) &&
+          /GET \/system\/admin\/cores .*GET \/nodes\?nonvoters/.test(err.message) &&
+          err.message.includes('revoke-token core-b --ip') && !/already joined/.test(err.message));
       assert.equal(calls.length, 1, 'no ack');
       assert.equal(fs.existsSync(bundlePath), true);
       assert.equal(fs.readFileSync(first.configPath, 'utf8'), configText);
       assert.equal(fs.readFileSync(first.tlsPaths.certFile, 'utf8'), nodeCert);
     });
 
-    it('[BSRO4] the bundle still there without its passphrase is refused with the way out; a wrong passphrase too, no ack', async () => {
-      const { bundlePath, armored } = await firstJoin();
+    it('[BSRO4] without a matching recorded hash the bundle is decrypted: no passphrase is refused with the way out, a wrong one too; the right one tells the same certificate; no ack', async () => {
+      const { bundlePath, armored, first, configText } = await firstJoin();
       fs.writeFileSync(bundlePath, armored);
+      // A file written before the hash was recorded (fingerprint kept).
+      fs.writeFileSync(first.configPath, configText.replace(/^# Applied bundle file SHA-256: [^\n]*\n/m, ''));
       await assert.rejects(consume({ bundlePath, passphraseFile: path.join(tmp, 'deleted-pass.txt'), configDir, tlsDir, httpClient: ack, log: () => {} }),
         /passphrase file not found at .*telling whether it is the same one needs its passphrase\. If the earlier join is the one intended, start without --bootstrap/);
       await assert.rejects(consume({ bundlePath, passphrase: 'wrong-pass', configDir, tlsDir, httpClient: ack, log: () => {} }),
         /authentication failed/);
       assert.equal(calls.length, 1);
       assert.equal(fs.existsSync(bundlePath), true);
+      const logs = [];
+      const again = await consume({ bundlePath, passphrase: PASSPHRASE, configDir, tlsDir, httpClient: ack, log: (m) => logs.push(m) });
+      assert.equal(again.alreadyApplied, true);
+      assert.match(logs.join('\n'), /\(core core-b, the same node certificate\)/);
+      assert.equal(calls.length, 1);
+      // The same with the hash of another file recorded: the decrypt comparison decides.
+      fs.writeFileSync(bundlePath, armored);
+      fs.writeFileSync(first.configPath, configText.replace(/^(# Applied bundle file SHA-256: )[^\n]*$/m, '$1' + '0'.repeat(64)));
+      await assert.rejects(consume({ bundlePath, passphraseFile: path.join(tmp, 'deleted-pass.txt'), configDir, tlsDir, httpClient: ack, log: () => {} }),
+        /needs its passphrase/);
+      assert.equal(calls.length, 1);
     });
   });
 

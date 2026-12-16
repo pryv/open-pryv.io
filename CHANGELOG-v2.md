@@ -11,21 +11,25 @@
 
 ### Multi-core: a restart with `--bootstrap` is bound to the bundle that was applied
 
-- `bootstrap-config.yml` now records, in its header, the bundle file `--bootstrap` applied (its full path) and the
-  SHA-256 fingerprint of the node certificate it installed. A restart with the same command (a supervisor restarting
+- `bootstrap-config.yml` now records, in its header, the bundle file `--bootstrap` applied (its full path and the
+  SHA-256 of its content) and the SHA-256 fingerprint of the node certificate it installed. A restart with the same command (a supervisor restarting
   the container after a failed Raft join) goes on without a second ack only when it is that bundle:
   - **the bundle file is gone** (deleted after the accepted ack): the path given must be the recorded one, and the
     `node.crt` in place the recorded certificate. Another path (a new bundle whose path is mistyped or whose file was
     not copied) is refused instead of going on with the earlier identity: put the file at the path given, or, if
     the earlier join is the one intended, start without `--bootstrap`. A `bootstrap-config.yml` written by an earlier
     release records neither and is accepted on its files, as before;
-  - **the bundle file is still there** (it could not be deleted, a read-only mount say): it is decrypted (the
-    passphrase is needed) and its node certificate compared with the one in place. The same certificate: no ack,
-    nothing written, the start goes on (the file is deleted if it can be; otherwise a warning says to remove it).
-    Before, the ack was sent again and refused (the token was spent), and every restart stopped. A bundle re-issued
-    for the same core (`new-core --replace`) is applied as a new join, as before. A bundle for **another core id**
-    is now refused before the ack (the token stays unused): a joined core keeps its id, its Raft data and its
-    platform row; start without `--bootstrap`, or remove that core and move its files aside first.
+  - **the bundle file is still there** (it could not be deleted, a read-only mount say): its content is the
+    recorded one, so it is the applied bundle, told apart without the passphrase (its file may have been deleted
+    as the first start asks); for another file, or a `bootstrap-config.yml` that records no content hash, it is
+    decrypted (the passphrase is needed) and its node certificate compared with the one in place. The applied
+    bundle: no ack, nothing written, the start goes on (the file is deleted if it can be; otherwise a warning says
+    to remove it). Before, the ack was sent again and refused (the token was spent), and every restart stopped. A
+    bundle re-issued for the same core (`new-core --replace`) is applied as a new join, as before. A bundle for
+    **another core id** is now refused before the ack (its token stays unused): the host holds the bundle applied
+    for its first id, whose ack was accepted, and its rqlite data directory may hold that core's Raft state. Start
+    without `--bootstrap` to keep the first id; to reuse the host, the message says how to check whether that core
+    joined (`/system/admin/cores`, the leader's Raft node list), what to remove, and which files to move aside.
 - `bin/check-config.js` reports a malformed `storages.engines.rqlite.joinAddresses` (a problem, exit 1), with the
   message the core's rqlite start refuses it with.
 
