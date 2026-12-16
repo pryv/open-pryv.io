@@ -1274,7 +1274,10 @@ async function runBootstrap (args) {
     clockSkewSeconds: args.clockSkewSeconds,
     log: (m) => console.log('[bootstrap] ' + m)
   });
-  console.log('[bootstrap] joined cluster as ' + result.coreId);
+  console.log(result.alreadyApplied === true
+    // The bundle was applied by an earlier start: the other --bootstrap-* options are not used again.
+    ? '[bootstrap] bundle already applied by an earlier start: starting as ' + result.coreId
+    : '[bootstrap] joined cluster as ' + result.coreId);
   console.log('[bootstrap] bootstrap-config: ' + result.configPath);
   if (result.previousGeneratedOverrideBackup != null) {
     console.log('[bootstrap] the override-config.yml written by an earlier --bootstrap was moved to ' + result.previousGeneratedOverrideBackup +
