@@ -44,6 +44,12 @@ const DelegationErrorIds = {
   // user code may neither create, delete, nor write events into it.
   RESERVED_STREAM: 'delegation-reserved-stream',
 
+  // accesses.create / accesses.update named a permission inside the
+  // plugin-internal subtree (`:_delegation:_internal`), whatever the caller
+  // (a personal access included): only the plugin holds those streams, and no
+  // permission ever shows them. Answered 403 `forbidden` with this `data.id`.
+  PROTECTED_STREAM_GRANT: 'delegation-protected-stream-grant',
+
   // --- Handshake / lifecycle ---
 
   // The delegate username supplied for a delegation request (or the username
