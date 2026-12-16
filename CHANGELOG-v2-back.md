@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### PostgreSQL audit: `auditChainRowsOf` looks each record up by its key
+
+- On tables never analysed (autovacuum off, or the minute after a bulk load) the join of the chain rows of given
+  records with their records was planned as a hash over every record of the account: 312 to 531 ms for 20 ids on
+  trails of 1 to 1.74 M records, at every visit of the retention. The record is now looked up per chain row (a
+  `LATERAL` lookup by the unique key): 0.6 to 0.7 ms in that state, 0.7 to 1 ms after `ANALYZE`. A page of
+  `auditChainRows` is unchanged (a nested loop already).
+
 ### Audit retention: the cut is chosen by seq order
 
 - `pruneChainedThrough(seq, beforeTime, limit)`: an optional audit storage method (both engines) removing the chained
