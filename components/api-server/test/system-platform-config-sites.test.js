@@ -26,7 +26,7 @@ const platformConfig = require('business/src/platformConfig/index.ts');
 const { followHostedSiteNames } = require('business/src/platformConfig/siteSources.ts');
 const { heldSiteNames } = require('../src/methods/helpers/hostedSiteNames.ts');
 const { buildHostedSitesIngress, checkHostedSitesWithRows, hostedSitesToServe } = require('../src/hostedSitesIngress.ts');
-const { describeHostedSites, DNSLESS_ROUTE_SEGMENTS, DISTRIBUTION_NAMES } = require('business/src/hostedSites.ts');
+const { describeHostedSites, hostedSiteNames, withholdSiteNames, DNSLESS_ROUTE_SEGMENTS, DISTRIBUTION_NAMES } = require('business/src/hostedSites.ts');
 const types = require('business/src/types.ts');
 
 /* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
@@ -73,7 +73,10 @@ describe('[PSRA] hosted sites and adapter routes in the platform store', functio
     await reset();
     config.replaceScopeConfig('platform-store', {});
     restoreTopology?.();
+    // This core's row back to this process's own names (judged: nothing kept from the tests' rows).
+    withholdSiteNames([]);
     await platform.registerSelf();
+    withholdSiteNames(null);
     await fixtures.clean();
   });
 
@@ -283,6 +286,7 @@ describe('[PSRA] hosted sites and adapter routes in the platform store', functio
   });
 
   it('[PSRA8] the site names of a row reach this core\'s core-info row after the load (the embedded DNS and the reserved names follow)', async () => {
+    // A follower given no judgement of the row sites writes this process's names as they are.
     const stop = followHostedSiteNames(platform, config);
     const settle = async (want) => {
       for (let i = 0; i < 50; i++) {
@@ -293,7 +297,7 @@ describe('[PSRA] hosted sites and adapter routes in the platform store', functio
       return await db.getCoreInfo(coreId);
     };
     try {
-      const before = (await db.getCoreInfo(coreId))?.sites ?? [];
+      const before = hostedSiteNames(config).sort();
       const res = await put('hostedSites', { psrasite: PROXY });
       assert.equal(res.status, 200, JSON.stringify(res.body));
       const want = [...new Set([...before, 'psrasite'])].sort();
@@ -302,6 +306,7 @@ describe('[PSRA] hosted sites and adapter routes in the platform store', functio
       assert.deepEqual((await settle(before))?.sites ?? [], before);
     } finally {
       stop();
+      withholdSiteNames(null);
     }
   });
 
@@ -342,6 +347,60 @@ describe('[PSRA] hosted sites and adapter routes in the platform store', functio
     assert.ok([0, 3].includes(forced.status), forced.stdout + forced.stderr);
     assert.match(forced.stdout, /Written although a site name is held already/);
     assert.deepEqual((await platformConfig.getEntry(db, 'hostedSites')).value, JSON.parse(value));
+  });
+
+  it('[PSRA12] bin/platform-config.js revert: the site name check of set (refused without --force); a forced set, import and revert say --force in the tool\'s log', async function () {
+    this.timeout(240000);
+    const path = require('node:path');
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const { spawnSync } = require('node:child_process');
+    const { childStorageEngineEnv } = require('test-helpers');
+    const root = path.resolve(require.resolve('api-server/package.json'), '../../../');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'psra12-'));
+    const run = (...args) => {
+      const res = spawnSync('node', [path.join(root, 'bin', 'platform-config.js'), ...args], {
+        cwd: root,
+        // The tool's log lines (info) on its stderr.
+        env: { ...process.env, ...childStorageEngineEnv(), dns__domain: 'psra-cli.example', logs__console__active: 'true', logs__console__level: 'info' },
+        encoding: 'utf8',
+        timeout: 60000
+      });
+      return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };
+    };
+    try {
+      const username = 'psra' + cuid().slice(-8).toLowerCase();
+      // A value naming a free site, replaced; the account of that name created afterwards.
+      const by = { kind: 'cli', coreId };
+      await platformConfig.setEntry(db, 'hostedSites', { [username]: PROXY }, by);
+      const { rev } = await platformConfig.setEntry(db, 'hostedSites', { psrarevfree: PROXY }, by);
+      await fixtures.user(username);
+      const refused = run('revert', String(rev));
+      assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+      assert.match(refused.stderr, /hosted-site-name-in-use[\s\S]*nothing reverted/);
+      assert.match(refused.stderr, new RegExp(`"${username}" \\(an account\\)`));
+      assert.deepEqual((await platformConfig.getEntry(db, 'hostedSites')).value, { psrarevfree: PROXY }, 'nothing reverted');
+      const forced = run('revert', String(rev), '--force');
+      assert.ok([0, 3].includes(forced.status), forced.stdout + forced.stderr);
+      assert.match(forced.stdout, /Written although a site name is held already/);
+      assert.deepEqual((await platformConfig.getEntry(db, 'hostedSites')).value, { [username]: PROXY });
+      assert.match(forced.stderr, new RegExp(`platform-config-cli revert ${rev} hostedSites --force`));
+      // set and import with --force: the log line says so; without it, it does not.
+      const value = JSON.stringify({ [username]: PROXY, psraclifree: PROXY });
+      const set = run('set', 'hostedSites', value, '--force');
+      assert.ok([0, 3].includes(set.status), set.stdout + set.stderr);
+      assert.match(set.stderr, /platform-config-cli set hostedSites --force/);
+      const file = path.join(dir, 'rows.json');
+      fs.writeFileSync(file, JSON.stringify({ entries: { hostedSites: JSON.parse(value) } }));
+      const imported = run('import', file, '--force');
+      assert.ok([0, 3].includes(imported.status), imported.stdout + imported.stderr);
+      assert.match(imported.stderr, /platform-config-cli import hostedSites --force/);
+      const plain = run('set', 'hostedSites', JSON.stringify({ psraclifree: PROXY }));
+      assert.ok([0, 3].includes(plain.status), plain.stdout + plain.stderr);
+      assert.match(plain.stderr, /platform-config-cli set hostedSites osUser:/, 'no --force without it');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('[PSRA10] an alias is held like the account: the 409 names it, a core\'s boot leaves out a row site of its name', async () => {

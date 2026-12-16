@@ -6,6 +6,7 @@
  */
 import path from 'node:path';
 import { validateHeaderValue } from 'node:http';
+import { isDeepStrictEqual } from 'node:util';
 
 /** The same rule as `res.setHeader`, which throws on any other value. */
 function isValidHeaderValue (name: string, value: string): boolean {
@@ -306,24 +307,39 @@ function parseHostedSites (config: ConfigReader): Map<string, HostedSite> {
 /**
  * The site names this process withholds (`withholdSiteNames`): sites only a
  * row of the platform store gives, which this process's boot checks did not
- * serve (an account or a core id holds the name).
+ * serve (an account or a core id holds the name). Null until this process
+ * has judged the sites a row gives (`siteNamesJudged`).
  */
-let withheldNames: ReadonlySet<string> = new Set();
+let withheldNames: ReadonlySet<string> | null = null;
 
 /**
- * Sets the site names this process withholds (replacing the previous set):
- * `hostedSiteNames` leaves them out, so this core neither advertises them
- * (its core-info row) nor takes them for a site (the username-rewriter, the
- * reserved names): the account that holds such a name keeps its host.
- * Called by the master and the API workers after their boot checks.
+ * Sets the site names this process withholds (replacing the previous set),
+ * and marks that this process has judged the sites a row of the platform
+ * store gives (an empty list: none withheld). `hostedSiteNames` leaves them
+ * out, so this core neither advertises them (its core-info row) nor takes
+ * them for a site (the username-rewriters, the reserved names): the account
+ * that holds such a name keeps its host. Called by every process that runs
+ * the boot checks of those sites (the master, the API, HFS and previews
+ * workers). `null` forgets the judgement (tests).
  */
-function withholdSiteNames (names: Iterable<string>): void {
-  withheldNames = new Set([...names].map((n) => n.toLowerCase()));
+function withholdSiteNames (names: Iterable<string> | null): void {
+  withheldNames = names == null ? null : new Set([...names].map((n) => n.toLowerCase()));
+}
+
+/**
+ * Whether this process has judged the sites a row of the platform store
+ * gives (`withholdSiteNames`). A process that has not (an operator tool, a
+ * worker before its own checks) does not know which of them an account
+ * holds: `Platform.registerSelf` then advertises none it does not find
+ * advertised already.
+ */
+function siteNamesJudged (): boolean {
+  return withheldNames != null;
 }
 
 /** Whether this process withholds the site name (`withholdSiteNames`). */
 function isSiteNameWithheld (name: string): boolean {
-  return withheldNames.has(name.toLowerCase());
+  return withheldNames != null && withheldNames.has(name.toLowerCase());
 }
 
 /**
@@ -335,11 +351,28 @@ function isSiteNameWithheld (name: string): boolean {
 function hostedSiteNames (config: ConfigReader): string[] {
   const raw = config.get('hostedSites');
   if (!isPlainObject(raw)) return [];
-  return Object.keys(raw).map((n) => n.toLowerCase()).filter((n) => !withheldNames.has(n));
+  return Object.keys(raw).map((n) => n.toLowerCase()).filter((n) => !isSiteNameWithheld(n));
+}
+
+/**
+ * The configured site names (lowercased) this core's own values (files,
+ * environment: `getLocal`) do not give as they are: the sites a row of the
+ * platform store (or the boot cache) adds. Compared on the raw entries, so
+ * a superset of `hostedSitesBySource`'s `rowOnly` (never throws). A reader
+ * without `getLocal` (a partial configuration) has no row scope: none.
+ */
+function rowSiteNames (config: ConfigReader & { getLocal?: (key: string) => unknown }): Set<string> {
+  const raw = config.get('hostedSites');
+  if (!isPlainObject(raw) || typeof config.getLocal !== 'function') return new Set();
+  const local = config.getLocal('hostedSites');
+  const own = isPlainObject(local) ? local : {};
+  return new Set(Object.keys(raw)
+    .filter((name) => !Object.hasOwn(own, name) || !isDeepStrictEqual(raw[name], own[name]))
+    .map((n) => n.toLowerCase()));
 }
 
 export {
   describeHostedSites, hostedSitesInputFromConfig, parseHostedSites, hostedSiteNames, withholdSiteNames, isSiteNameWithheld,
-  DNSLESS_ROUTE_SEGMENTS, DISTRIBUTION_NAMES
+  siteNamesJudged, rowSiteNames, DNSLESS_ROUTE_SEGMENTS, DISTRIBUTION_NAMES
 };
 export type { HostedSite, StaticSite, ProxySite, HostedSitesInput, HostedSitesReport, HstsMode };

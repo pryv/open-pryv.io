@@ -59,6 +59,20 @@ class NoopTracer {
   inject () {}
 }
 
+/**
+ * The judgement of the sites a row of the platform store gives, as the API
+ * workers make it (siteSources.ts `withholdUnservedSiteNames`), before the
+ * username-rewriter reads the site names.
+ */
+async function withholdSiteNamesHere (config: ConfigLike): Promise<void> {
+  const { withholdUnservedSiteNames } = require('business/src/platformConfig/siteSources.ts');
+  const withheld: string[] = await withholdUnservedSiteNames(config, async () => ({
+    usersRepository: await require('business/src/users/index.ts').getUsersRepository(),
+    platform: await require('platform').getPlatform()
+  }), getLogger('hosted-sites'));
+  if (withheld.length > 0) getLogger('hosted-sites').info('sites of the platform store not served on this core, their hosts read as accounts\': ' + withheld.join(', '));
+}
+
 async function createContext (config: ConfigLike) {
   const storages = require('storages');
   await storages.init(config);
@@ -70,6 +84,9 @@ async function createContext (config: ConfigLike) {
   // The access cache read `caching.*` when its module was loaded, before this
   // load: it takes the loaded values (a row of this core) once, here.
   await require('cache').default.loadConfiguration();
+  // A site of the platform store whose name an account holds is not served on
+  // this core: the username-rewriter (hostToPath) gives that host to the account.
+  await withholdSiteNamesHere(config);
   const influx = storages.seriesConnection;
   if (!influx) {
     throw new Error('Series storage not available.');

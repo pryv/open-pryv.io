@@ -123,14 +123,15 @@ class Server {
     for (const [name, problems] of served.dropped) {
       this.logger.error(`hosted site ${name} (platform store) not served on this core, its name not advertised: ${problems.join('; ')}`);
     }
-    if (served.dropped.size > 0) {
-      withholdSiteNames(served.dropped.keys());
+    // This process has judged the sites a row gives (none withheld when none
+    // dropped): from here on it advertises what it serves. Its first write of
+    // the core-info row (the platform's init) kept the row's names as stored.
+    withholdSiteNames(served.dropped.keys());
+    if (served.dropped.size > 0 || served.guardedSites.size > 0) {
       await platform.registerSelf();
       await platform.refreshPlatformNames();
     }
-    for (const site of served.sites.values()) {
-      this.logger.info(`hosted site ${site.name}: ${site.kind === 'static' ? 'static ' + site.root : 'proxy ' + site.upstream}${served.guardedSites.has(site.name) ? ' (platform store)' : ''}`);
-    }
+    // The dispatcher logs each site it serves, with the guarded ones marked.
     const sitesDispatch = buildHostedSitesIngress({
       sites: served.sites,
       domain: (config.get('dns:domain') as string) || null,
