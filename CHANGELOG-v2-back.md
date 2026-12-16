@@ -37,7 +37,8 @@
   an average account and the two-column index wins in every state. Same results.
 - The statements changed: the import batch's duplicate check and its read of the head and the highest seq
   (`max(seq)`, also read before every chained write: `CHAIN_STATE_OF_TRAIL`), `auditChainRows`, `auditChainRowsOf`
-  and `auditUnchainedRows` (what `bin/audit-chain.js verify`, the platform trail's retention and a restore read).
+  and `auditUnchainedRows` (what `bin/audit-chain.js verify` and the platform trail's retention read; a restore reads
+  the first two).
 - The import: the duplicate check runs inside the batch's `auditChainImport.maxMs` (250 ms). In those states it grew
   with the account (0.25 ms per 1000 chained records): past about 400 000 records a batch stopped before its 500
   rows, and from about 720 000 to 820 000 records each batch imported ONE record. It is now `unnest($2)` with one
