@@ -50,4 +50,24 @@ describe('[HTP1] HFS host-to-path rewriting', function () {
     const cfg = config({ 'dnsLess:isActive': false });
     assert.strictEqual(rewrite(cfg, 'alice.pryv.me', '/system/status'), '/system/status');
   });
+
+  it('[HTP6] a site of the platform store whose name an account holds: once judged, its host is the account\'s', async function () {
+    const { withholdSiteNames } = require('business/src/hostedSites.ts');
+    const { withholdUnservedSiteNames } = require('business/src/platformConfig/siteSources.ts');
+    const proxy = { proxy: 'https://pages.example.com/' };
+    const values = { 'dnsLess:isActive': false, 'dns:domain': 'pryv.me', 'core:id': 'core-a', hostedSites: { alice: proxy, docs: proxy } };
+    const cfg = { get: (key) => values[key], getLocal: (key) => (key === 'hostedSites' ? undefined : values[key]) };
+    try {
+      withholdSiteNames(null);
+      assert.strictEqual(rewrite(cfg, 'alice.pryv.me', '/events/ev1/series'), '/events/ev1/series', 'before: read as the site');
+      await withholdUnservedSiteNames(cfg, async () => ({
+        usersRepository: { usernameExistsOnPlatform: async (name) => name === 'alice' },
+        platform: { getAllCoreInfos: async () => [{ id: 'core-a' }] }
+      }), { warn: () => {} });
+      assert.strictEqual(rewrite(cfg, 'alice.pryv.me', '/events/ev1/series'), '/alice/events/ev1/series');
+      assert.strictEqual(rewrite(cfg, 'docs.pryv.me', '/events/ev1/series'), '/events/ev1/series', 'a site served stays a site');
+    } finally {
+      withholdSiteNames(null);
+    }
+  });
 });

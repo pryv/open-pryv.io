@@ -469,7 +469,7 @@ class UserAuditDatabasePG {
   /** The chain rows of these records (each with its record as read back), in seq order. */
   async auditChainRowsOf (eventIds: string[]): Promise<AuditChainRow[]> {
     if (eventIds.length === 0) return [];
-    const res = await this.readDb.query(CHAIN_ROWS_OF_SELECT + `WHERE c.user_id = ${ACCOUNT_ID} AND c.eventid = ANY($2::text[]) ORDER BY c.seq ASC`, [this.userId, eventIds]);
+    const res = await this.readDb.query(CHAIN_ROWS_SELECT + `WHERE c.user_id = ${ACCOUNT_ID} AND c.eventid = ANY($2::text[]) ORDER BY c.seq ASC`, [this.userId, eventIds]);
     return res.rows.map(chainRowOf);
   }
 
@@ -987,18 +987,18 @@ function fromDB (row: AuditRow): AuditEvent {
   return event;
 }
 
-/** A chain row joined with its record (null when the record is gone): the select list, then `WHERE ...`. */
-const CHAIN_ROWS_SELECT = 'SELECT c.seq AS c_seq, c.eventid AS c_eventid, c.origin AS c_origin, c.prev_hash AS c_prev_hash, c.row_hash AS c_row_hash, ' +
-  'c.chain_version AS c_chain_version, a.* FROM audit_chain c LEFT JOIN audit_events a ON a.user_id = c.user_id AND a.eventid = c.eventid ';
 /**
- * The same for given records (`auditChainRowsOf`): the record looked up per
- * chain row by the unique key (`OFFSET 0` keeps the lookup a lookup). On
- * tables never analysed the join above was planned as a hash over every
- * record of the account (0.3 to 0.5 s for 20 ids on a trail of 1 to 1.7 M
- * records); a page of `auditChainRows` is a nested loop already.
+ * A chain row joined with its record (null when the record is gone): the
+ * select list, then `WHERE ...`. The record is a lateral lookup by its key, one
+ * per chain row read. With a plain join, on a core holding many small accounts
+ * the planner counts the average account (ACCOUNT_ID) at a few rows and joins
+ * the page by reading all of the account's records through any index starting
+ * with `user_id`: each page read by a verification or a retention cut then
+ * reads the whole account.
  */
-const CHAIN_ROWS_OF_SELECT = 'SELECT c.seq AS c_seq, c.eventid AS c_eventid, c.origin AS c_origin, c.prev_hash AS c_prev_hash, c.row_hash AS c_row_hash, ' +
-  'c.chain_version AS c_chain_version, a.* FROM audit_chain c LEFT JOIN LATERAL (SELECT * FROM audit_events a WHERE a.user_id = c.user_id AND a.eventid = c.eventid OFFSET 0) a ON true ';
+const CHAIN_ROWS_SELECT = 'SELECT c.seq AS c_seq, c.eventid AS c_eventid, c.origin AS c_origin, c.prev_hash AS c_prev_hash, c.row_hash AS c_row_hash, ' +
+  'c.chain_version AS c_chain_version, a.* FROM audit_chain c ' +
+  'LEFT JOIN LATERAL (SELECT * FROM audit_events x WHERE x.user_id = c.user_id AND x.eventid = c.eventid LIMIT 1) a ON true ';
 
 function chainRowOf (r: Record<string, unknown>): AuditChainRow {
   return {

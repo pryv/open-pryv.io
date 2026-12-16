@@ -23,13 +23,19 @@ const { AuditStoragePG } = require('../src/AuditStoragePG.ts');
  * common values of `user_id`) at one row, and reads its whole chain by
  * `user_id` alone: an import then slows until each batch imports one record.
  * The plans' shapes are asserted in that stale state and after `ANALYZE`, not
- * timings.
+ * timings, with many small accounts beside the large ones, as on a core in
+ * use: the planner then counts the average account at a few rows, and a page
+ * of the chain joined to its records by a plain join read all of the
+ * account's records.
  */
 describe('[PGAK] PostgreSQL audit chain reads: by key whatever the statistics', function () {
   this.timeout(120_000);
   let db, storage;
   const trails = [];
   const trail = (tag) => { const id = 'pg-' + tag + '-' + cuid(); trails.push(id); return id; };
+  // Enough small accounts that the planner counts the average account at a few rows.
+  const SMALL_ACCOUNTS = 2000;
+  const SMALL_PREFIX = 'pg-pgaksmall-' + cuid() + '-';
 
   before(async function () {
     if (process.env.STORAGE_ENGINE !== 'postgresql') return this.skip();
@@ -48,6 +54,7 @@ describe('[PGAK] PostgreSQL audit chain reads: by key whatever the statistics', 
     for (const id of trails) {
       for (const table of ['audit_events', 'audit_chain', 'audit_chain_head', 'audit_checkpoints']) await db.query(`DELETE FROM ${table} WHERE user_id = $1`, [id]);
     }
+    for (const table of ['audit_events', 'audit_chain']) await db.query(`DELETE FROM ${table} WHERE user_id LIKE $1`, [SMALL_PREFIX + '%']);
     for (const t of ['audit_events', 'audit_chain']) await db.query(`ALTER TABLE ${t} ALTER COLUMN user_id SET STATISTICS -1`);
     await db.query('ANALYZE audit_events');
     await db.query('ANALYZE audit_chain');
@@ -62,6 +69,12 @@ describe('[PGAK] PostgreSQL audit chain reads: by key whatever the statistics', 
     await db.query("INSERT INTO audit_events (user_id, eventid, stream_ids, time, end_time, type, content, trashed, created, created_by, modified, modified_by) SELECT $1, $2 || '-' || g, 'access-pgak action-events.get', 1765000000 + g, 1765000000 + g, 'audit-log/pryv-api', '{\"action\":\"events.get\"}'::jsonb, false, 1, 'system', 1, 'system' FROM generate_series(1, $3::int) g", [userId, tag, n]);
     await db.query("INSERT INTO audit_chain (user_id, seq, eventid, origin, prev_hash, row_hash, chain_version) SELECT $1, g, $2 || '-' || g, 'live', " + HASH('g - 1') + ', ' + HASH('g') + ', 1 FROM generate_series(1, $3::int) g', [userId, tag, n]);
     await db.query('INSERT INTO audit_chain_head (user_id, seq, row_hash, pre_chain_count, started_ms, updated_ms) VALUES ($1, $2::bigint, ' + HASH('$2::bigint') + ', 0, 1, 1)', [userId, n]);
+  }
+
+  /** `accounts` small accounts of `n` chained records each, records and chain rows, written by SQL (removed after the tests). */
+  async function smallAccountsBySql (accounts, n) {
+    await db.query("INSERT INTO audit_events (user_id, eventid, stream_ids, time, end_time, type, content, trashed, created, created_by, modified, modified_by) SELECT $1 || u, 'pgaks-' || g, 'access-pgak action-events.get', 1765000000 + g, 1765000000 + g, 'audit-log/pryv-api', '{\"action\":\"events.get\"}'::jsonb, false, 1, 'system', 1, 'system' FROM generate_series(1, $2::int) u, generate_series(1, $3::int) g", [SMALL_PREFIX, accounts, n]);
+    await db.query("INSERT INTO audit_chain (user_id, seq, eventid, origin, prev_hash, row_hash, chain_version) SELECT $1 || u, g, 'pgaks-' || g, 'live', " + HASH('g - 1') + ', ' + HASH('g') + ', 1 FROM generate_series(1, $2::int) u, generate_series(1, $3::int) g', [SMALL_PREFIX, accounts, n]);
   }
 
   /** `n` raw rows, as an export gives them, with fresh ids. */
@@ -130,6 +143,8 @@ describe('[PGAK] PostgreSQL audit chain reads: by key whatever the statistics', 
     // Every account in the most common values of `user_id`: an account written after the ANALYZE is estimated at one row.
     for (const t of ['audit_events', 'audit_chain']) await db.query(`ALTER TABLE ${t} ALTER COLUMN user_id SET STATISTICS 10000`);
     for (let i = 0; i < 3; i++) await chainBySql(trail('pgakother'), 'pgako', 3000);
+    // And many small accounts, as on a core in use: the average account is then counted at a few rows.
+    await smallAccountsBySql(SMALL_ACCOUNTS, 2);
     await db.query('ANALYZE audit_events');
     await db.query('ANALYZE audit_chain');
     const userId = trail('pgak');

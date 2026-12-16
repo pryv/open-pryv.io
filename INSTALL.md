@@ -1388,15 +1388,17 @@ of a core's files (static or proxy), which is changed in those files. A row is n
   `always` (never `never`); at most 20 sites. A `content-security-policy` may carry `report-uri` / `report-to`: the
   browsers of the site's visitors then send their violation reports where the row says.
 - A site name already held by an account, a core id, a static DNS entry or OAuth issuer label of a core, or a DNS
-  record is refused at write (409 `hosted-site-name-in-use`, through the API and `bin/platform-config.js`, whose
-  `--force` writes it anyway).
+  record is refused at write (409 `hosted-site-name-in-use`, through the API and `bin/platform-config.js` `set`,
+  `import` and `revert`, whose `--force` writes it anyway and says so in the tool's log line).
 - **The whole row** is not applied on a core whose files hold a site under one of its names (static or proxy), or
   where its sites cannot be served (no `dns.domain` nor dnsLess, a name of that core, an API route in dnsLess): one
   name in conflict keeps all the row's sites off that core. The list route says why (`notApplied`); the write through
   that core is refused (400 `platform-config-cross-check`).
 - **One site** of an applied row is left out on a core whose boot checks refuse it (an account or a core id holding
   its name, for instance an account created between the write and the restart): the other sites are served, the boot
-  goes on, the boot logs name the site, and that core does not advertise the name (the account keeps its host).
+  goes on, the boot logs name the site, and that core does not advertise the name (the account keeps its host: the
+  API, HFS and previews workers all read `<name>.<domain>` as the account's). An operator tool run on the core that
+  initialises the platform does not advertise the name again either.
 
 Removing the row gives each core its files' sites back (after a restart of the workers). A core that must keep its own
 sites pins the key (`platform.configStore.localOnly: [hostedSites]`).

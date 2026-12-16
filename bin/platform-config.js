@@ -48,7 +48,10 @@
 // `--force` in the tool's log line of each). A write of the `hostings` hierarchy (set, unset, seed, import, revert) that would
 // leave a core's hosting or an active administrator grant's scope out of it
 // is refused, as the API does, unless `--allow-orphans` (recorded in this
-// core's platform trail).
+// core's platform trail). A `hostedSites` value (set, import, revert) naming a
+// site whose name an account, a core or a DNS name holds already is refused,
+// as the API does (409 `hosted-site-name-in-use`), unless `--force`. Every
+// write made with `--force` carries it in the tool's log line.
 
 const path = require('path');
 const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
@@ -406,7 +409,7 @@ async function setCommand ({ config, db, pc }, key, raw, force, shorten, allowOr
     const { before, rev } = await pc.setEntry(db, key, value, by(config), { ...writeOptions(config), allowShortening: shorten === true });
     if (shorten) await recordShortening(config, pc, key, before, value);
     await recordOrphans(config, orphans.change);
-    log(config, 'set ' + key + (shorten ? ' --shorten-ledger-retention' : '') + (orphans.change != null ? ' --allow-orphans' : ''));
+    log(config, 'set ' + key + (shorten ? ' --shorten-ledger-retention' : '') + (orphans.change != null ? ' --allow-orphans' : '') + (force ? ' --force' : ''));
     console.log(key + ' = ' + JSON.stringify(value) + ' in the platform store (revision ' + rev + '). Running cores read it within platform.configPollSeconds' +
       whenApplied(pc, key));
     return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
@@ -563,20 +566,20 @@ async function importCommand ({ config, db, pc }, file, force, allowOrphans, wit
       if (key === 'hostings') await recordOrphans(config, orphans.change);
     }
   } catch (err) {
-    if (written.length > 0) log(config, 'import (partial) ' + written.join(','));
+    if (written.length > 0) log(config, 'import (partial) ' + written.join(',') + (force ? ' --force' : ''));
     console.error('platform-config: the import stopped: ' + err.message);
     console.error('  written:     ' + (written.length > 0 ? written.join(', ') : 'none'));
     console.error('  not written: ' + keys.filter((k) => !written.includes(k)).join(', '));
     return 1;
   }
-  log(config, 'import ' + keys.join(',') + (orphans.change != null ? ' --allow-orphans' : ''));
+  log(config, 'import ' + keys.join(',') + (orphans.change != null ? ' --allow-orphans' : '') + (force ? ' --force' : ''));
   console.log(keys.length + ' key(s) imported (revision ' + rev + ').');
   for (const [key, value] of Object.entries(ownRows)) {
     const { before, rev: coreRev } = await coreRows().setCoreEntry(db, thisCore, key, value, by(config), writeOptions(config));
     await recordCoreAct(config, 'admin.cli.coreConfig.set', { coreId: thisCore, key }, before?.value ?? null, value);
     console.log('row of this core: ' + key + ' = ' + JSON.stringify(value) + ' (revision ' + coreRev + ')');
   }
-  if (Object.keys(ownRows).length > 0) log(config, 'import --with-core-rows ' + Object.keys(ownRows).join(','));
+  if (Object.keys(ownRows).length > 0) log(config, 'import --with-core-rows ' + Object.keys(ownRows).join(',') + (force ? ' --force' : ''));
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
 }
 
@@ -634,6 +637,12 @@ async function revertCommand ({ config, db, pc }, rawRev, force, allowOrphans) {
     return 1;
   }
   if (crossCheckRefused(checks, force)) {
+    console.error('platform-config: nothing reverted.');
+    return 1;
+  }
+  // The value a revert writes back is a `set`: the site names it holds are checked as `set` checks them.
+  const sitesChange = entry.changes.find((c) => c.key === 'hostedSites' && c.before != null);
+  if (sitesChange != null && siteNamesRefused(await siteNameProblems({ db, pc }, 'hostedSites', sitesChange.before.value), force)) {
     console.error('platform-config: nothing reverted.');
     return 1;
   }

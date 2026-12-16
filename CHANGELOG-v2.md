@@ -72,6 +72,12 @@
   never opened (run the command as that user). Exit 0: done, nothing due or stopped on its time; 1: a trail
   refused, failed or not opened; 2: not started. Measured on a laptop: about 18 000 records a second on
   PostgreSQL, 21 000 on SQLite.
+### PostgreSQL audit: verifying a large account's chain on a core with many accounts
+
+- With the PostgreSQL audit engine and the audit chain on, on a core holding many small accounts, each page read
+  while verifying a large account's chain (`bin/audit-chain.js verify`) or applying the platform trail's retention
+  could read all of that account's records to return 50 of them, so the work grew with the square of the trail.
+  Each record is now looked up by its key. The results are the same; nothing to configure.
 
 ### PostgreSQL audit: restoring a large account no longer slows to one record at a time
 
@@ -146,8 +152,8 @@
 - **New refusal `hosted-site-name-in-use`** (409, `PUT /system/admin/platform-config/hostedSites`,
   the dry run included): a site name already held by an account (or one of its aliases), a core id, a
   name a core answers itself (static DNS entry, OAuth issuer label) or a DNS record; `data.names`
-  lists `{ name, heldBy }` (`account`, `core`, `dns-name`). `bin/platform-config.js set` and `import`
-  refuse it too (`--force` writes it anyway).
+  lists `{ name, heldBy }` (`account`, `core`, `dns-name`). `bin/platform-config.js set`, `import`
+  and `revert` refuse it too (`--force` writes it anyway, and the tool's log line says `--force`).
 - **`adapterRoutes` platform row** (owner only, recent second factor, restart of the workers): route
   names and `paths` only, at most 50; `upstream`, `maxBodyBytes`, `idleTimeoutMs` stay in each core's
   files. A route the row names without an upstream in a core's files is not served there (a boot
@@ -155,11 +161,19 @@
 - A row site or route never stops a boot: a row a core's checks refuse (a site of the same name in
   its files) is not applied there, a row site its boot checks refuse (an account or a core id holding
   the name) is not served there and its name is not advertised by that core (the account keeps its
-  host), with the reason in the list route (`notApplied`) and the boot log. The master of each core
+  host on the API, HFS and previews workers alike; no other process of the core, an operator tool
+  included, advertises it again), with the reason in the list route (`notApplied`) and the boot log. The master of each core
   lists the site names a row adds on its core-info row (`sites`) after its next load of the store, so
   the embedded DNS answers them and every core reserves them as usernames before the workers restart.
 - `bin/platform-config.js set hostedSites|adapterRoutes`, `config/lockdown-profiles/gitops.yml` lists
   both keys read-only.
+
+### Portal: platform portal 0.13.0
+
+- The default portal entry serves the published platform portal 0.13.0
+  (https://pryv.github.io/app-web-platform-portal/0.13.0/): the boot cache of each core (state, refresh) and the
+  keys read before the store answers, a confirmation before removing a row a core needs at boot (`force`), and the
+  hosted sites and adapter routes as platform rows. Contract 1, unchanged.
 
 ### Platform configuration: the boot cache, the keys read before the store answers
 
