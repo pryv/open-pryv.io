@@ -186,7 +186,8 @@ describe('[HDNR] hidden stream regions', function () {
         { name: 'bare ' + hidden, streams: hidden },
         { name: 'any alone ' + hidden, streams: JSON.stringify([{ any: [hidden] }]) },
         { name: 'any mixed ' + hidden, streams: JSON.stringify([{ any: [PLAIN, hidden] }]), plain: true },
-        { name: 'all ' + hidden, streams: JSON.stringify([{ any: [PLAIN], all: [hidden] }]) },
+        // an `all` entry that cannot hold makes the query match nothing (never widens it)
+        { name: 'all ' + hidden, streams: JSON.stringify([{ any: [PLAIN], all: [hidden] }]), none: true },
         { name: 'not ' + hidden, streams: JSON.stringify([{ any: [PLAIN], not: [hidden] }]), plain: true }
       );
     }
@@ -198,6 +199,7 @@ describe('[HDNR] hidden stream regions', function () {
         assert.strictEqual(res.status, 200, label + ': ' + JSON.stringify(res.body));
         assert.deepStrictEqual(hiddenEvents(res.body.events), [], label);
         if (shape.plain) assert.ok(res.body.events.some((e) => e.id === ids.plain), label + ': the plain event is missing');
+        if (shape.none) assert.deepStrictEqual(res.body.events.map((e) => e.id), [], label + ': matches nothing');
       }
     }
   });
@@ -266,7 +268,7 @@ describe('[HDNR] hidden stream regions', function () {
     }
   });
 
-  it('[HDNA] an attachment of a hidden event is refused to the personal access', async function () {
+  it('[HDNA] an attachment of a hidden event answers as a missing event (404), to the personal access too', async function () {
     const tmp = nodePath.join(os.tmpdir(), 'hdna-' + process.pid + '.txt');
     fs.writeFileSync(tmp, 'hidden file');
     let file;
@@ -279,11 +281,21 @@ describe('[HDNR] hidden stream regions', function () {
     }
     for (const reader of ['personal', 'appStar']) {
       const res = await coreRequest.get(eventPath(file.eventId) + '/' + file.fileId).set('Authorization', tokens[reader]);
-      assert.strictEqual(res.status, 403, reader + ': ' + res.status + ' ' + JSON.stringify(res.body));
+      assert.strictEqual(res.status, 404, reader + ': ' + res.status + ' ' + JSON.stringify(res.body));
+      assert.strictEqual(res.body.error?.id, 'unknown-resource', reader + ': ' + JSON.stringify(res.body));
+      const missing = await coreRequest.get(eventPath(cuid()) + '/' + file.fileId).set('Authorization', tokens[reader]);
+      assert.strictEqual(missing.status, 404, 'control, missing event: ' + JSON.stringify(missing.body));
+      assert.strictEqual(missing.body.error?.id, res.body.error?.id, 'same answer as a missing event');
     }
   });
 
   it('[HDNB] streams.get lists no hidden stream to any access (root, state all, the namespace roots)', async function () {
+    // premise: the hidden streams exist, and the namespace roots list their visible children
+    for (const id of [CMC_INTERNAL, C.NS_INTERNAL_RETRIES, DELEGATION_INTERNAL, CONTROLLED, C.offerStreamIdFor(capA)]) {
+      assert.ok(await mall.streams.getOneWithNoChildren(userId, id, 'local') != null, 'premise: ' + id + ' exists');
+    }
+    const underCmc = await coreRequest.get('/' + username + '/streams').set('Authorization', personal).query({ parentId: C.NS });
+    assert.ok(flatStreamIds(underCmc.body.streams).includes(C.NS_APPS), 'control: :_cmc:apps listed: ' + JSON.stringify(underCmc.body));
     const queries = [{}, { state: 'all' }, { parentId: C.NS }, { parentId: D.NS }];
     for (const reader of [...READERS, 'appManage']) {
       for (const query of queries) {
@@ -339,6 +351,49 @@ describe('[HDNR] hidden stream regions', function () {
     for (const id of hiddenStreamIds) assert.ok(!streamRecordIds.includes(id), 'hidden stream record: ' + JSON.stringify(streamRecordIds));
   });
 
+  it('[HDNL] streams.get with delegation turned off: still no hidden stream, parentId unknown, no hidden deletion record', async function () {
+    const goneId = DELEGATION_INTERNAL + ':' + cuid();
+    await fixturesUser.stream({ id: goneId, name: goneId, deleted: timestamp.now() });
+    const registerStreams = async () => { await require('api-server/src/methods/streams.ts').default(global.app.api); };
+    try {
+      await withInjectedConfig({ delegation: { active: false } }, async () => {
+        await registerStreams();
+        for (const reader of ['personal', 'appStar']) {
+          for (const query of [{}, { state: 'all' }, { parentId: D.NS }]) {
+            const res = await coreRequest.get('/' + username + '/streams').set('Authorization', tokens[reader]).query(query);
+            assert.strictEqual(res.status, 200, reader + ' ' + JSON.stringify(query) + ': ' + JSON.stringify(res.body));
+            assert.deepStrictEqual(flatStreamIds(res.body.streams).filter(isHidden), [], reader + ' ' + JSON.stringify(query));
+          }
+          const parent = await coreRequest.get('/' + username + '/streams').set('Authorization', tokens[reader]).query({ parentId: CONTROLLED });
+          assert.strictEqual(parent.body.error?.id, 'unknown-referenced-resource', reader + ': ' + JSON.stringify(parent.body));
+        }
+        const records = await coreRequest.get('/' + username + '/streams').set('Authorization', personal)
+          .query({ includeDeletionsSince: timestamp.now('-1h') });
+        assert.strictEqual(records.status, 200, JSON.stringify(records.body));
+        assert.ok(!records.body.streamDeletions.some((d) => d.id === goneId), JSON.stringify(records.body.streamDeletions));
+      });
+    } finally {
+      await registerStreams();
+    }
+  });
+
+  it('[HDNM] default deletion mode: a hidden event\'s deletion record keeps no streams, so it is listed (id and time only)', async function () {
+    const { injectTestConfigSnapshot } = require('test-helpers');
+    const restore = injectTestConfigSnapshot({ versioning: { deletionMode: 'keep-nothing' } });
+    try {
+      const ev = await mall.events.create(userId, { streamIds: [CONTROLLED], type: 'note/txt', content: 'hdnm' });
+      await mall.events.delete(userId, ev);
+      const res = await eventsGet(personal, { state: 'all', modifiedSince: timestamp.now('-1h'), includeDeletions: true });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      const record = res.body.eventDeletions.find((d) => d.id === ev.id);
+      assert.ok(record != null, 'the record (no streams kept) is listed: ' + JSON.stringify(res.body.eventDeletions));
+      assert.strictEqual(record.streamIds, undefined, 'it carries no streams: ' + JSON.stringify(record));
+      assert.strictEqual(record.content, undefined, 'nor content: ' + JSON.stringify(record));
+    } finally {
+      restore();
+    }
+  });
+
   it('[HDNE] accesses.create and accesses.update naming a stream of either region answer 403 with the region\'s id, personal caller included', async function () {
     const cases = [
       [C.NS_INTERNAL_RETRIES, 'cmc-protected-stream-grant'],
@@ -364,6 +419,23 @@ describe('[HDNR] hidden stream regions', function () {
       assert.strictEqual(upd.status, 403, 'personal update / ' + streamId + ': ' + JSON.stringify(upd.body));
       assert.strictEqual(upd.body.error?.data?.id, errorId, 'personal update / ' + streamId + ': ' + JSON.stringify(upd.body));
     }
+    // an app caller updating an access it created
+    const child = await coreRequest.post('/' + username + '/accesses').set('Authorization', tokens.appManage)
+      .send({ type: 'shared', name: 'hdne-child-' + cuid().slice(-6), permissions: [{ streamId: PLAIN, level: 'read' }] });
+    assert.strictEqual(child.status, 201, JSON.stringify(child.body));
+    for (const [streamId, errorId] of cases) {
+      const upd = await coreRequest.put('/' + username + '/accesses/' + child.body.access.id).set('Authorization', tokens.appManage)
+        .send({ permissions: [{ streamId: PLAIN, level: 'read' }, { streamId, level: 'read' }] });
+      assert.strictEqual(upd.status, 403, 'app update / ' + streamId + ': ' + JSON.stringify(upd.body));
+      assert.strictEqual(upd.body.error?.data?.id, errorId, 'app update / ' + streamId + ': ' + JSON.stringify(upd.body));
+    }
+    // accesses.checkApp answers the same for an existing and a missing hidden stream (no name, no existence)
+    for (const [streamId, errorId] of [...cases, [C.NS_INTERNAL + ':hdne-missing', 'cmc-protected-stream-grant'], [DELEGATION_INTERNAL + ':hdne-missing', 'delegation-protected-stream-grant']]) {
+      const res = await coreRequest.post('/' + username + '/accesses/check-app').set('Authorization', personal)
+        .send({ requestingAppId: 'hdne-app', requestedPermissions: [{ streamId, level: 'read', defaultName: 'x' }] });
+      assert.strictEqual(res.status, 403, 'checkApp / ' + streamId + ': ' + JSON.stringify(res.body));
+      assert.strictEqual(res.body.error?.data?.id, errorId, 'checkApp / ' + streamId + ': ' + JSON.stringify(res.body));
+    }
     const list = await coreRequest.get('/' + username + '/accesses').set('Authorization', personal);
     assert.strictEqual(list.status, 200, JSON.stringify(list.body));
     const created = (list.body.accesses || []).filter((a) => String(a.name).startsWith('hdne-'));
@@ -381,6 +453,12 @@ describe('[HDNR] hidden stream regions', function () {
       assert.strictEqual(streams.status, 200, JSON.stringify(streams.body));
       assert.ok(!flatStreamIds(streams.body.streams).includes(HIDDEN_FIELD), reader + ': hidden field listed');
     }
+    // Listed under the account stream too (the account store's listing).
+    const underAccount = await coreRequest.get('/' + username + '/streams').query({ parentId: ':_system:account' }).set('Authorization', personal);
+    assert.strictEqual(underAccount.status, 200, JSON.stringify(underAccount.body));
+    const accountIds = flatStreamIds(underAccount.body.streams);
+    assert.ok(accountIds.length > 0, 'shown account fields listed');
+    assert.ok(!accountIds.includes(HIDDEN_FIELD), 'hidden field listed under the account stream');
     const named = await eventsGet(personal, { streams: [HIDDEN_FIELD] });
     assert.strictEqual(named.status, 200, JSON.stringify(named.body));
     assert.deepStrictEqual(named.body.events, []);
@@ -388,5 +466,181 @@ describe('[HDNR] hidden stream regions', function () {
       .send({ type: 'app', name: 'hdng-' + cuid().slice(-6), permissions: [{ streamId: HIDDEN_FIELD, level: 'read' }] });
     assert.strictEqual(grant.status, 400, JSON.stringify(grant.body));
     assert.strictEqual(grant.body.error?.id, 'invalid-operation', JSON.stringify(grant.body));
+  });
+});
+
+/**
+ * Writes follow the reads: no API method creates, changes, moves or deletes a
+ * stream of a hidden region (nor a stream holding one), nor writes an event
+ * into one, for any access, whether delegation is active or not; the answer
+ * never tells whether the hidden stream exists.
+ */
+describe('[HDNW] hidden stream regions: writes', function () {
+  this.timeout(120_000);
+
+  const C = require('cmc');
+  const D = require('delegation');
+  const CMC_INTERNAL = C.NS_INTERNAL;
+  const DELEGATION_INTERNAL = D.NS_INTERNAL;
+  const CONTROLLED = D.controlledStreamId();
+  const PLAIN = 'hdnw-plain';
+  const USER_STREAM = 'hdnw-user';
+
+  let fixtures, mall, username, userId;
+  const tokens = {};
+  const ids = {};
+
+  function isHidden (streamId) {
+    const id = String(streamId).replace(/^(:local:)+/, '');
+    return id === CMC_INTERNAL || id.startsWith(CMC_INTERNAL + ':') ||
+      id === DELEGATION_INTERNAL || id.startsWith(DELEGATION_INTERNAL + ':');
+  }
+  function shape (res) {
+    return [res.status, res.body?.error?.id, res.body?.error?.data?.id];
+  }
+  function streamsPath (id) { return '/' + username + '/streams' + (id == null ? '' : '/' + encodeURIComponent(id)); }
+  async function stored (id) { return await mall.streams.getOneWithNoChildren(userId, id, 'local'); }
+
+  before(async function () {
+    await initTests();
+    await initCore();
+    fixtures = getNewFixture();
+    mall = await getMall();
+    username = 'hdnw' + cuid().toLowerCase().slice(-10);
+    tokens.personal = cuid();
+    tokens.appManage = cuid();
+    const user = await fixtures.user(username);
+    await user.access({ token: tokens.personal, type: 'personal' });
+    await user.session(tokens.personal);
+    await user.access({ token: tokens.appManage, type: 'app', permissions: [{ streamId: '*', level: 'manage' }] });
+    await user.stream({ id: PLAIN, name: 'plain' });
+    await user.stream({ id: USER_STREAM, name: 'user stream' });
+    userId = await (await getUsersRepository()).getUserIdForUsername(username);
+    await C.provisionUserStreams({ mall, userId, logger: { info () {}, warn () {}, debug () {}, error () {} } });
+    await D.store.ensureParents(mall, userId);
+    ids.controlled = (await mall.events.create(userId, { streamIds: [CONTROLLED], type: 'note/txt', content: 'controlled' })).id;
+    ids.retry = (await mall.events.create(userId, { streamIds: [C.NS_INTERNAL_RETRIES], type: 'note/txt', content: 'retry' })).id;
+  });
+
+  after(async function () {
+    if (fixtures != null) {
+      try { await fixtures.clean(); } catch (_e) { /* best-effort */ }
+    }
+  });
+
+  /** Run `check(label)` with delegation off (the streams and events methods registered again). */
+  async function delegationOff (check) {
+    const register = async () => {
+      await require('api-server/src/methods/streams.ts').default(global.app.api);
+      await require('api-server/src/methods/events.ts').default(global.app.api);
+    };
+    try {
+      await withInjectedConfig({ delegation: { active: false } }, async () => {
+        await register();
+        await check('delegation off');
+      });
+    } finally {
+      await register();
+    }
+  }
+
+  async function assertRegionsUntouched (label) {
+    for (const [id, parentId] of [[CMC_INTERNAL, C.NS], [C.NS_INTERNAL_RETRIES, CMC_INTERNAL], [DELEGATION_INTERNAL, D.NS], [CONTROLLED, DELEGATION_INTERNAL], [D.NS, null], [USER_STREAM, null]]) {
+      const s = await stored(id);
+      assert.ok(s != null, label + ': ' + id + ' still exists');
+      assert.ok(!s.trashed, label + ': ' + id + ' not trashed');
+      assert.strictEqual(s.parentId ?? null, parentId, label + ': ' + id + ' not moved');
+      assert.ok(!String(s.name).startsWith('hdnw-renamed'), label + ': ' + id + ' not renamed');
+    }
+    const controlled = await mall.events.getOne(userId, ids.controlled);
+    assert.deepStrictEqual(controlled.streamIds, [CONTROLLED], label + ': the hidden event stays in its stream');
+    const forged = await mall.events.get(userId, { streams: [{ any: [CONTROLLED, C.NS_INTERNAL_RETRIES] }], limit: 100 });
+    assert.deepStrictEqual(forged.map((e) => e.id).sort(), [ids.controlled, ids.retry].sort(), label + ': no event written into the regions');
+    for (const missing of [CMC_INTERNAL + ':hdnw-new', DELEGATION_INTERNAL + ':hdnw-new', DELEGATION_INTERNAL + ':hdnw-forged']) {
+      assert.strictEqual(await stored(missing), null, label + ': ' + missing + ' not created');
+    }
+  }
+
+  async function checkStreamWrites (label) {
+    for (const reader of ['personal', 'appManage']) {
+      const token = tokens[reader];
+      const at = (what) => label + ' / ' + reader + ' / ' + what;
+      for (const [existing, missing] of [[C.NS_INTERNAL_RETRIES, CMC_INTERNAL + ':hdnw-missing'], [CONTROLLED, DELEGATION_INTERNAL + ':hdnw-missing'], [DELEGATION_INTERNAL, DELEGATION_INTERNAL + ':hdnw-missing2']]) {
+        // rename
+        const upd = await coreRequest.put(streamsPath(existing)).set('Authorization', token).send({ name: 'hdnw-renamed-' + cuid().slice(-4) });
+        const updMissing = await coreRequest.put(streamsPath(missing)).set('Authorization', token).send({ name: 'hdnw-renamed-' + cuid().slice(-4) });
+        assert.notStrictEqual(upd.status, 200, at('update ' + existing) + ': ' + JSON.stringify(upd.body));
+        assert.strictEqual(upd.body.stream, undefined, at('update ' + existing) + ': no stream in the answer');
+        assert.deepStrictEqual(shape(upd), shape(updMissing), at('update ' + existing + ' answers as a missing stream'));
+        // trash, then delete with the events merged into the parent
+        for (const query of [{}, { mergeEventsWithParent: true }]) {
+          const del = await coreRequest.delete(streamsPath(existing)).set('Authorization', token).query(query);
+          const delMissing = await coreRequest.delete(streamsPath(missing)).set('Authorization', token).query(query);
+          assert.notStrictEqual(del.status, 200, at('delete ' + existing) + ': ' + JSON.stringify(del.body));
+          assert.deepStrictEqual(shape(del), shape(delMissing), at('delete ' + existing + ' answers as a missing stream'));
+        }
+        // create under the hidden stream
+        const sub = await coreRequest.post(streamsPath()).set('Authorization', token).send({ id: existing + ':hdnw-new', parentId: existing, name: 'hdnw-new-' + cuid().slice(-4) });
+        const subMissing = await coreRequest.post(streamsPath()).set('Authorization', token).send({ id: missing + ':hdnw-new', parentId: missing, name: 'hdnw-new-' + cuid().slice(-4) });
+        assert.notStrictEqual(sub.status, 201, at('create under ' + existing) + ': ' + JSON.stringify(sub.body));
+        assert.deepStrictEqual(shape(sub), shape(subMissing), at('create under ' + existing + ' answers as under a missing stream'));
+        // move a user stream into the hidden stream
+        const move = await coreRequest.put(streamsPath(USER_STREAM)).set('Authorization', token).send({ parentId: existing });
+        const moveMissing = await coreRequest.put(streamsPath(USER_STREAM)).set('Authorization', token).send({ parentId: missing });
+        assert.notStrictEqual(move.status, 200, at('move into ' + existing) + ': ' + JSON.stringify(move.body));
+        assert.deepStrictEqual(shape(move), shape(moveMissing), at('move into ' + existing + ' answers as into a missing stream'));
+      }
+      // a hidden id created under a visible parent
+      const forged = await coreRequest.post(streamsPath()).set('Authorization', token).send({ id: DELEGATION_INTERNAL + ':hdnw-forged', parentId: D.NS, name: 'hdnw-forged' });
+      assert.notStrictEqual(forged.status, 201, at('create a hidden id') + ': ' + JSON.stringify(forged.body));
+      // the stream holding a region is neither moved, trashed nor deleted
+      for (const query of [{}, { mergeEventsWithParent: true }]) {
+        const del = await coreRequest.delete(streamsPath(D.NS)).set('Authorization', token).query(query);
+        assert.notStrictEqual(del.status, 200, at('delete the namespace root') + ': ' + JSON.stringify(del.body));
+      }
+      const moveRoot = await coreRequest.put(streamsPath(D.NS)).set('Authorization', token).send({ parentId: PLAIN });
+      assert.notStrictEqual(moveRoot.status, 200, at('move the namespace root') + ': ' + JSON.stringify(moveRoot.body));
+      await assertRegionsUntouched(at('after the stream writes'));
+      const read = await coreRequest.get('/' + username + '/events').set('Authorization', tokens.personal).query({ streams: JSON.stringify([D.NS]), state: 'all', limit: 100 });
+      assert.strictEqual(read.status, 200, JSON.stringify(read.body));
+      assert.deepStrictEqual(read.body.events.filter((e) => (e.streamIds || []).some(isHidden) || e.id === ids.controlled), [], at('nothing read'));
+    }
+  }
+
+  async function checkEventWrites (label) {
+    for (const reader of ['personal', 'appManage']) {
+      const token = tokens[reader];
+      const at = (what) => label + ' / ' + reader + ' / ' + what;
+      for (const [existing, missing] of [[CONTROLLED, DELEGATION_INTERNAL + ':hdnw-missing'], [C.NS_INTERNAL_RETRIES, CMC_INTERNAL + ':hdnw-missing'], [':local:' + CONTROLLED, ':local:' + DELEGATION_INTERNAL + ':hdnw-missing']]) {
+        const created = await coreRequest.post('/' + username + '/events').set('Authorization', token).send({ streamIds: [existing], type: 'note/txt', content: 'forged' });
+        const createdMissing = await coreRequest.post('/' + username + '/events').set('Authorization', token).send({ streamIds: [missing], type: 'note/txt', content: 'forged' });
+        assert.notStrictEqual(created.status, 201, at('create in ' + existing) + ': ' + JSON.stringify(created.body));
+        assert.deepStrictEqual(shape(created), shape(createdMissing), at('create in ' + existing + ' answers as in a missing stream'));
+        const plain = await coreRequest.post('/' + username + '/events').set('Authorization', token).send({ streamIds: [PLAIN], type: 'note/txt', content: 'plain' });
+        assert.strictEqual(plain.status, 201, JSON.stringify(plain.body));
+        const moved = await coreRequest.put('/' + username + '/events/' + plain.body.event.id).set('Authorization', token).send({ streamIds: [PLAIN, existing] });
+        const movedMissing = await coreRequest.put('/' + username + '/events/' + plain.body.event.id).set('Authorization', token).send({ streamIds: [PLAIN, missing] });
+        assert.notStrictEqual(moved.status, 200, at('move into ' + existing) + ': ' + JSON.stringify(moved.body));
+        assert.deepStrictEqual(shape(moved), shape(movedMissing), at('move into ' + existing + ' answers as into a missing stream'));
+        assert.deepStrictEqual((await mall.events.getOne(userId, plain.body.event.id)).streamIds, [PLAIN], at('the event was not moved'));
+      }
+      await assertRegionsUntouched(at('after the event writes'));
+    }
+  }
+
+  it('[HDNJ] streams.update, streams.delete and streams.create never reach a hidden stream, and answer as for a missing one', async function () {
+    await checkStreamWrites('delegation on');
+  });
+
+  it('[HDNO] the same with delegation turned off', async function () {
+    await delegationOff(checkStreamWrites);
+  });
+
+  it('[HDNK] events.create and events.update never write into a hidden stream, and answer as for a missing one', async function () {
+    await checkEventWrites('delegation on');
+  });
+
+  it('[HDNP] the same with delegation turned off', async function () {
+    await delegationOff(checkEventWrites);
   });
 });

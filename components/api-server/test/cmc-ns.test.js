@@ -24,6 +24,9 @@ const require = createRequire(import.meta.url);
 
 const C = require('cmc');
 const { getMall } = require('mall');
+// A stream of a hidden region (the plugin-internal subtrees): writes there are
+// answered as for a missing stream, not with the plugin's reserved-stream id.
+const { isHiddenStreamId: isHiddenRegionId } = require('business/src/streams/hiddenRegions.ts');
 const { getErasuresLocal } = require('business/src/auth/erasures.ts');
 
 describe('[CMCNS] cmc namespace + write-hook integration', function () {
@@ -346,6 +349,11 @@ describe('[CMCNS] cmc namespace + write-hook integration', function () {
         const res = await coreRequest.put(basePath + '/' + encodeURIComponent(plainStreamId)).set('Authorization', token)
           .send({ parentId });
         assert.strictEqual(res.status, 400, parentId + ': ' + JSON.stringify(res.body));
+        if (isHiddenRegionId(parentId)) {
+          // a hidden region: answered as a missing parent
+          assert.strictEqual(res.body?.error?.id, 'unknown-referenced-resource', parentId);
+          continue;
+        }
         assert.strictEqual(res.body?.error?.data?.id, 'cmc-reserved-stream', parentId);
         assert.strictEqual(res.body?.error?.data?.parentId, parentId);
       }
@@ -362,6 +370,12 @@ describe('[CMCNS] cmc namespace + write-hook integration', function () {
         for (const parentId of [null, plainStreamId]) {
           const res = await coreRequest.put(basePath + '/' + encodeURIComponent(id)).set('Authorization', token)
             .send({ parentId });
+          if (isHiddenRegionId(id)) {
+            // a hidden region: answered as a missing stream
+            assert.strictEqual(res.status, 404, id + ' -> ' + parentId + ': ' + JSON.stringify(res.body));
+            assert.strictEqual(res.body?.error?.id, 'unknown-resource', id);
+            continue;
+          }
           assert.strictEqual(res.status, 400, id + ' -> ' + parentId + ': ' + JSON.stringify(res.body));
           assert.strictEqual(res.body?.error?.data?.id, 'cmc-reserved-stream', id);
           assert.strictEqual(res.body?.error?.data?.streamId, id);
@@ -415,6 +429,11 @@ describe('[CMCNS] cmc namespace + write-hook integration', function () {
         const moved = await coreRequest.put(basePath + '/' + encodeURIComponent(plainStreamId)).set('Authorization', token)
           .send({ parentId });
         assert.strictEqual(moved.status, 400, parentId + ': ' + JSON.stringify(moved.body));
+        if (isHiddenRegionId(parentId)) {
+          // a hidden region: answered as a missing parent
+          assert.strictEqual(moved.body?.error?.id, 'unknown-referenced-resource', parentId);
+          continue;
+        }
         assert.strictEqual(moved.body?.error?.data?.id, 'delegation-reserved-stream', parentId);
       }
       // (A move OF a :_delegation:* stream is not set up here: delegation
@@ -448,6 +467,11 @@ describe('[CMCNS] cmc namespace + write-hook integration', function () {
         const moved = await coreRequest.put(basePath + '/' + encodeURIComponent(plainStreamId)).set('Authorization', token)
           .send({ parentId });
         assert.strictEqual(moved.status, 400, parentId + ' move: ' + JSON.stringify(moved.body));
+        if (isHiddenRegionId(parentId)) {
+          // a hidden region: answered as a missing parent
+          assert.strictEqual(moved.body?.error?.id, 'unknown-referenced-resource', parentId + ' move');
+          continue;
+        }
         assert.strictEqual(moved.body?.error?.data?.id, reservedId, parentId + ' move');
       }
       // Creating a plugin-managed stream itself through the alias is refused too.

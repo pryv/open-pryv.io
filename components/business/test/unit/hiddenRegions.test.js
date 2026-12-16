@@ -95,6 +95,20 @@ describe('[HDNU] hidden stream regions', () => {
     assert.equal(isHiddenFrom(capability, 'diary'), false);
   });
 
+  it('[HDNT] the write exception: a capability writes into its own responses stream only', () => {
+    const { mayWriteHidden } = require('../../src/streams/hiddenRegions.ts');
+    const capability = { clientData: { cmc: { kind: 'capability', capabilityId: 'capA' } } };
+    assert.equal(mayWriteHidden(capability, ':_cmc:_internal:responses:capA'), true);
+    assert.equal(mayWriteHidden(capability, ':local::_cmc:_internal:responses:capA'), true);
+    for (const id of [':_cmc:_internal:responses:capB', ':_cmc:_internal:offer:capA', ':_cmc:_internal:retries',
+      ':_cmc:_internal', ':_delegation:_internal:controlled', 'diary']) {
+      assert.equal(mayWriteHidden(capability, id), false, id);
+    }
+    for (const access of [{ clientData: { cmc: { capabilityId: 'capA' } } }, { clientData: { cmc: { kind: 'counterparty', capabilityId: 'capA' } } }, {}, null]) {
+      assert.equal(mayWriteHidden(access, ':_cmc:_internal:responses:capA'), false, JSON.stringify(access));
+    }
+  });
+
   it('[HDNI] single-event reads (attachments, previews, series, deletion records): a hidden event is refused to every access, the personal one included, but the capability\'s own offer', async () => {
     const { canReadEvent } = require('../../src/accesses/canReadEvent.ts');
     function stub ({ personal = false, clientData } = {}) {

@@ -29,8 +29,9 @@ describe('[HFSQ] Querying data from a HF series', function () {
   // Set up a few ids that we'll use for testing. NOTE that these ids will
   // change on every test run.
   let userId, streamId, streamId2, eventId, accessToken, createOnlyToken, secondStreamToken;
-  let deniedChildId, emailsEventId, mixedEventId, starReadToken, starNoneToken;
+  let deniedChildId, emailsEventId, mixedEventId, hiddenEventId, starReadToken, starNoneToken;
   before(() => {
+    hiddenEventId = cuid();
     deniedChildId = cuid();
     emailsEventId = cuid();
     mixedEventId = cuid();
@@ -57,6 +58,7 @@ describe('[HFSQ] Querying data from a HF series', function () {
     });
     await user.event({ id: emailsEventId, type: 'series:mass/kg', streamIds: [':_emails:'] });
     await user.event({ id: mixedEventId, type: 'series:mass/kg', streamIds: [streamId, deniedChildId] });
+    await user.event({ id: hiddenEventId, type: 'series:mass/kg', streamIds: [':_delegation:_internal:controlled'] });
     await user.access({ token: starReadToken, type: 'app', permissions: [{ streamId: '*', level: 'read' }] });
     await user.access({
       token: starNoneToken,
@@ -223,6 +225,19 @@ describe('[HFSQ] Querying data from a HF series', function () {
     assert.strictEqual(denied.status, 403);
     const own = await server.request().get(`/${userId}/events/${emailsEventId}/series`).set('authorization', accessToken);
     assert.strictEqual(own.status, 200);
+  });
+  it('[HFX3] the series of an event in a hidden region answers as a missing event (404), to the personal token too, for reads and writes', async function () {
+    for (const token of [accessToken, starReadToken]) {
+      const hidden = await server.request().get(`/${userId}/events/${hiddenEventId}/series`).set('authorization', token);
+      const missing = await server.request().get(`/${userId}/events/hfx3-missing/series`).set('authorization', token);
+      assert.strictEqual(hidden.status, 404, JSON.stringify(hidden.body));
+      assert.strictEqual(hidden.body.error?.id, ErrorIds.UnknownResource);
+      assert.strictEqual(hidden.body.error?.id, missing.body.error?.id);
+    }
+    const write = await server.request().post(`/${userId}/events/${hiddenEventId}/series`).set('authorization', accessToken)
+      .send({ format: 'flatJSON', fields: ['deltaTime', 'value'], points: [[0, 1]] });
+    assert.strictEqual(write.status, 404, JSON.stringify(write.body));
+    assert.strictEqual(write.body.error?.id, ErrorIds.UnknownResource);
   });
   it('[HFX2] should refuse the series of an event that has a stream the token is denied', async function () {
     const denied = await server.request().get(`/${userId}/events/${mixedEventId}/series`).set('authorization', starNoneToken);

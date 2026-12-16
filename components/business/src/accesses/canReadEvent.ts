@@ -134,9 +134,9 @@ async function hasStreamForbiddenForReading (
  * reach too: `isHiddenStreamId`). For records that name only the stream
  * (stream deletion records).
  */
-function isStreamOutOfNonPersonalReach (streamId: string): boolean {
+function isEmailsOrHiddenStream (streamId: string): boolean {
   return isEmailsStream(streamId) || isHiddenStreamId(streamId);
 }
 
-export { canReadEvent, isEventHiddenByGrants, isStreamOutOfNonPersonalReach };
+export { canReadEvent, isEventHiddenByGrants, isEmailsOrHiddenStream };
 export default canReadEvent;

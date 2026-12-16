@@ -44,7 +44,7 @@ type RawScopeQuery = {
 // Whether a scope names a stream of a hidden region (the CMC or the
 // account-delegation internal subtree), its do-not-expand marker (a trailing
 // `!`: the stream alone, not its children) left out first.
-const { namesHiddenStream: isPluginInternalStreamId } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
+const { namesHiddenStream } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 
 /**
  * The hidden-region scrub of events.get, as a refusal: a scope naming a
@@ -53,7 +53,7 @@ const { namesHiddenStream: isPluginInternalStreamId } = require('business/src/st
  * records events.get never returns. A `not` on one excludes nothing that could
  * match anyway and is accepted.
  */
-function refusePluginInternalStreams (_context: MethodContext, params: { streams?: unknown }, _result: unknown, next: (err?: unknown) => void) {
+function refuseHiddenStreams (_context: MethodContext, params: { streams?: unknown }, _result: unknown, next: (err?: unknown) => void) {
   const named: unknown[] = [];
   for (const s of Array.isArray(params.streams) ? params.streams : [params.streams]) {
     if (s != null && typeof s === 'object') {
@@ -63,7 +63,7 @@ function refusePluginInternalStreams (_context: MethodContext, params: { streams
       named.push(s);
     }
   }
-  if (named.some(isPluginInternalStreamId)) {
+  if (named.some(namesHiddenStream)) {
     return next(errors.invalidParametersFormat('A notification scope cannot name a plugin-internal stream.', 'streams'));
   }
   next();
@@ -71,7 +71,7 @@ function refusePluginInternalStreams (_context: MethodContext, params: { streams
 
 const STREAM_PREP_STEPS = [
   eventsGetUtils.coerceStreamsParam,
-  refusePluginInternalStreams,
+  refuseHiddenStreams,
   eventsGetUtils.applyDefaultsForRetrieval,
   eventsGetUtils.transformArrayOfStringsToStreamsQuery,
   eventsGetUtils.validateStreamsQueriesAndSetStore,

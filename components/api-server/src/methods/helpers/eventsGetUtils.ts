@@ -266,6 +266,9 @@ function scrubHiddenStreamIds (context: MethodContext, params: GetEventsParams, 
     if (typeof s === 'string') return !isHidden(s);
     if (s != null && typeof s === 'object') {
       if (typeof s.streamId === 'string' && isHidden(s.streamId)) return false;
+      // An `all` entry naming a hidden stream cannot hold: the query matches
+      // nothing (dropped), as an `all` entry that resolves to no stream does.
+      if (Array.isArray(s.all) && s.all.some((id) => typeof id === 'string' && isHidden(id))) return false;
       const namedAny = Array.isArray(s.any) && s.any.length > 0;
       if (s.any !== undefined) s.any = scrubList(s.any);
       if (s.all !== undefined) s.all = scrubList(s.all);
@@ -499,6 +502,18 @@ function streamQueryAddForcedAndForbiddenStreams (context: MethodContext, params
     if (streamQuery.storeId === storeDataUtils.LocalStoreId) {
       if (streamQuery.not == null) { streamQuery.not = []; }
       pushUnique(streamQuery.not, hiddenRegions.hiddenRegionRoots());
+      // Fail closed: the expansion leaves out of the `not` exclusion every id
+      // named in `any`, so an id of a region that reached `any` by any path
+      // (scrubHiddenStreamIds drops the named ones, the star replacement skips
+      // the granted ones) would be read. Dropped here again, unless the
+      // region's read exception admits this access (a capability's offer);
+      // an `all` entry naming one makes the query match nothing.
+      const hiddenFromAccess = (id: unknown) => hiddenRegions.namesStreamHiddenFrom(context.access, id);
+      if (Array.isArray(streamQuery.all) && streamQuery.all.some(hiddenFromAccess)) {
+        streamQuery.any = [];
+      } else if (Array.isArray(streamQuery.any) && streamQuery.any.some(hiddenFromAccess)) {
+        streamQuery.any = streamQuery.any.filter((id) => !hiddenFromAccess(id));
+      }
     }
 
     // ------------- NOT ------------- //

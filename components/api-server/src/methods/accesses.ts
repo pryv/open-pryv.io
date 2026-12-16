@@ -693,10 +693,16 @@ export default async function produceAccessesApiMethods (api: { register (...arg
    * grant would show nothing (the read paths ignore it), and a capability's
    * offer is valid only because nothing but the requester's core writes or
    * exposes its stream. The plugins mint their own accesses through the mall.
+   * accesses.checkApp (`requestedPermissions`) answers the same, whether the
+   * stream exists or not: it would otherwise name the stream.
    */
-  function refuseHiddenStreamPermissions (context: MethodContext, params: AccessesCreateParams | AccessesUpdateParams, result: unknown, next: MethodNext) {
-    const p = params as { permissions?: unknown; update?: { permissions?: unknown } | null } | null | undefined;
-    const permissions = Array.isArray(p?.permissions) ? p.permissions : (Array.isArray(p?.update?.permissions) ? p.update.permissions : []);
+  function refuseHiddenStreamPermissions (context: MethodContext, params: AccessesCreateParams | AccessesUpdateParams | AccessesCheckAppParams, result: unknown, next: MethodNext) {
+    const p = params as { permissions?: unknown; requestedPermissions?: unknown; update?: { permissions?: unknown } | null } | null | undefined;
+    const permissions = Array.isArray(p?.permissions)
+      ? p.permissions
+      : Array.isArray(p?.update?.permissions)
+        ? p.update.permissions
+        : Array.isArray(p?.requestedPermissions) ? p.requestedPermissions : [];
     for (const permission of permissions as Array<{ streamId?: unknown } | null>) {
       const region = hiddenRegionOf(permission?.streamId);
       if (region == null) continue;
@@ -1719,6 +1725,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     commonFns.getParamsValidation(methodsSchema.checkApp.params),
     checkAccessSizesForCheckApp,
     canonicalizePermissionStreamIdsForCheckApp,
+    refuseHiddenStreamPermissions,
     checkApp
   );
 

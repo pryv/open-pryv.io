@@ -104,12 +104,15 @@ function isDelegationInternalStreamId (id: string): boolean {
  * business/src/streams/hiddenRegions.ts): no API read returns it, to any
  * access, whether the plugin is active or not (its records stay once it is
  * turned off), and a permission inside it is never granted through the API
- * (403 `delegation-protected-stream-grant`). No read exception.
+ * (403 `delegation-protected-stream-grant`). No API write reaches it either:
+ * an event write answers 400 `delegation-reserved-stream`, active or not. No
+ * read nor write exception.
  */
 const HIDDEN_REGION = Object.freeze({
   owner: 'delegation',
   root: NS_INTERNAL,
   grantErrorId: DelegationErrorIds.PROTECTED_STREAM_GRANT,
+  eventWriteRefusal: Object.freeze({ id: DelegationErrorIds.RESERVED_STREAM, kind: 'invalidOperation' as const }),
 });
 
 // --- Event-type constants ---

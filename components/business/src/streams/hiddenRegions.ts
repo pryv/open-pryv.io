@@ -30,8 +30,15 @@
  * single-event side reads, never to `events.getOne`, `streams.get` nor the
  * change notifications.
  *
- * These are read rules. Writes into a region are refused by the owning
- * plugin's own guards, with their own error ids.
+ * Writes follow: no API method creates, changes, moves or deletes a stream of
+ * a region (nor an ancestor holding one), nor writes an event into one, for
+ * any access, whether the owning plugin is active or not (the plugins write
+ * through the data-access layer). The owning plugin may declare a write
+ * exception (`writeException`, server-owned access properties only, for
+ * `events.create`): the CMC capability posting its answer into its own
+ * responses stream. The plugins' own guards refuse first where they apply,
+ * with their own error ids (decided on the id, never on existence); what
+ * passes them is answered as a missing stream would be.
  *
  * Account fields hidden by configuration (`isShown: false`) are a different
  * mechanism (account store, exact ids), see `system-streams`.
@@ -51,6 +58,14 @@ type HiddenRegion = {
   readonly grantErrorId: string;
   /** Whether `access` may still read `streamId` (canonical, inside the region). */
   readonly readException?: (access: HiddenRegionAccessLike, streamId: string) => boolean;
+  /**
+   * The refusal of an event write into the region (`data.id` and its kind:
+   * `forbidden` 403 or `invalid-operation` 400), the owning plugin's own, decided
+   * on the id alone so it tells nothing of existence.
+   */
+  readonly eventWriteRefusal: { readonly id: string; readonly kind: 'forbidden' | 'invalidOperation' };
+  /** Whether `access` may create an event in `streamId` (canonical, inside the region) through the API. */
+  readonly writeException?: (access: HiddenRegionAccessLike, streamId: string) => boolean;
 };
 
 const HIDDEN_REGIONS: readonly HiddenRegion[] = Object.freeze([
@@ -118,9 +133,23 @@ function isHiddenFrom (access: HiddenRegionAccessLike, id: unknown): boolean {
   return isHiddenStreamId(id) && !mayReadHidden(access, id);
 }
 
-/** The `data.id` of the refusal of a permission on `id`, or null when `id` is in no region. */
-function grantErrorIdFor (id: unknown): string | null {
-  return regionOf(id)?.grantErrorId ?? null;
+/**
+ * Whether `access` may write an event into `id` although it is hidden: the
+ * region's declared write exception admits it (events.create only).
+ */
+function mayWriteHidden (access: HiddenRegionAccessLike, id: unknown): boolean {
+  const region = regionOf(id);
+  if (region?.writeException == null) return false;
+  return region.writeException(access, canonicalId(id)!);
+}
+
+/**
+ * Whether `id`, as a stream query names it, is a stream hidden from `access`
+ * (the do-not-expand marker left out first).
+ */
+function namesStreamHiddenFrom (access: HiddenRegionAccessLike, id: unknown): boolean {
+  if (typeof id !== 'string') return false;
+  return isHiddenFrom(access, id.endsWith('!') ? id.slice(0, -1) : id);
 }
 
 export {
@@ -131,6 +160,7 @@ export {
   hiddenRegionRoots,
   mayReadHidden,
   isHiddenFrom,
-  grantErrorIdFor,
+  namesStreamHiddenFrom,
+  mayWriteHidden,
 };
 export type { HiddenRegion, HiddenRegionAccessLike };

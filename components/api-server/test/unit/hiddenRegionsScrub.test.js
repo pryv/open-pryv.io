@@ -15,7 +15,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 require('./test-helper');
 const assert = require('node:assert');
-const { scrubHiddenStreamIds } = require('../../src/methods/helpers/eventsGetUtils.ts');
+const { scrubHiddenStreamIds, streamQueryAddForcedAndForbiddenStreams } = require('../../src/methods/helpers/eventsGetUtils.ts');
 
 function scrub (params) {
   let error;
@@ -51,12 +51,15 @@ describe('[HDNS] events.get scrubs the ids of hidden regions', function () {
     assert.deepStrictEqual(params.streams.map((s) => s.streamId), ['fertility', ':_cmc:apps:foo']);
   });
 
-  it('[HDS4] hidden ids are scrubbed out of the any / all / not lists', function () {
+  it('[HDS4] hidden ids are scrubbed out of the any / not lists; a query whose `all` names one matches nothing (dropped)', function () {
     const params = scrub({
       streams: [{
         any: ['fertility', ':_cmc:_internal:offer:abc', ':_delegation:_internal:controlled'],
-        all: [':_cmc:_internal', 'diary'],
+        all: ['diary'],
         not: ['health', ':_cmc:_internal:retries', ':_delegation:_internal']
+      }, {
+        any: ['fertility'],
+        all: [':_cmc:_internal', 'diary']
       }]
     });
     assert.deepStrictEqual(params.streams, [{ any: ['fertility'], all: ['diary'], not: ['health'] }]);
@@ -68,5 +71,42 @@ describe('[HDNS] events.get scrubs the ids of hidden regions', function () {
         { any: ['diary!', ':_cmc:_internal!'] }, { any: [] }]
     });
     assert.deepStrictEqual(params.streams, [{ any: ['diary!'] }, { any: [] }]);
+  });
+});
+
+describe('[HDNQ] events.get drops hidden ids again before the expansion (fail closed)', function () {
+  function context (clientData) {
+    return {
+      access: {
+        getForcedStreamsGetEventsStreamIds: () => [],
+        getForbiddenGetEventsStreamIds: () => [],
+        isPersonal: () => true,
+        clientData
+      }
+    };
+  }
+  function run (queries, clientData) {
+    const params = { arrayOfStreamQueriesWithStoreId: queries };
+    let error;
+    streamQueryAddForcedAndForbiddenStreams(context(clientData), params, {}, (err) => { error = err; });
+    assert.strictEqual(error, undefined);
+    return params.arrayOfStreamQueriesWithStoreId;
+  }
+
+  it('[HDS6] a hidden id that reached `any` is dropped; one in `all` makes the query match nothing; other stores untouched', function () {
+    const [a, b, c] = run([
+      { storeId: 'local', any: ['diary', ':_cmc:_internal:retries', ':local::_delegation:_internal!'] },
+      { storeId: 'local', any: ['diary'], all: [':_delegation:_internal:controlled'] },
+      { storeId: 'dummy', any: [':_cmc:_internal:retries'] }
+    ]);
+    assert.deepStrictEqual(a.any, ['diary']);
+    assert.deepStrictEqual(b.any, [], 'matches nothing');
+    assert.deepStrictEqual(c.any, [':_cmc:_internal:retries'], 'another store holds no hidden region');
+  });
+
+  it('[HDS7] the read exception survives: a capability keeps its own offer in `any`', function () {
+    const [q] = run([{ storeId: 'local', any: [':_cmc:_internal:offer:capA', ':_cmc:_internal:offer:capB'] }],
+      { cmc: { kind: 'capability', capabilityId: 'capA' } });
+    assert.deepStrictEqual(q.any, [':_cmc:_internal:offer:capA']);
   });
 });

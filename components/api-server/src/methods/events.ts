@@ -31,7 +31,7 @@ const { peerFetch } = require('business/src/outbound/peerFetch.ts');
 const { getDeletionNoticesLocal } = require('business/src/auth/deletionNotices.ts');
 const emailsStatus = require('business/src/emails/status.ts');
 const { canReadEvent, isEventHiddenByGrants } = require('business/src/accesses/canReadEvent.ts');
-const { isHiddenStreamId } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
+const { isHiddenStreamId, hiddenRegionOf, mayWriteHidden } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 const { isDeepStrictEqual } = require('node:util');
 const commonFns = require('./helpers/commonFunctions.ts');
 const { readStreamLimits } = require('./helpers/streamLimits.ts');
@@ -747,6 +747,30 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     }
     next();
   }
+  /**
+   * events.create / events.update: an event is never written into a hidden
+   * region (business/src/streams/hiddenRegions.ts), for any access, whether
+   * the owning plugin is active or not: refused with the region's own error,
+   * decided on the id before any existence or permission check, so the answer
+   * is the same for an existing and a missing hidden stream. The one exception
+   * is a region's declared write exception on create (a CMC capability posting
+   * into its own responses stream). Events already in a region are refused by
+   * id (refusalForWriteById).
+   */
+  function refuseHiddenEventWrites (context: MethodContext, params: EventsCreateOrUpdateParams, result: EventsCreateOrUpdateResult, next: MethodNext) {
+    const isUpdate = params?.update != null;
+    const event = (isUpdate ? params.update : params) as { streamIds?: unknown; streamId?: unknown } | null | undefined;
+    const named: unknown[] = [...(Array.isArray(event?.streamIds) ? event.streamIds : []), event?.streamId];
+    for (const id of named) {
+      const region = hiddenRegionOf(id);
+      if (region == null) continue;
+      if (!isUpdate && mayWriteHidden(context.access, id)) continue;
+      const data = { id: region.eventWriteRefusal.id, streamId: storeDataUtils.canonicalStreamId(id as string) };
+      const message = 'Events cannot be written in ' + region.root + ' and its streams with this access';
+      return next(region.eventWriteRefusal.kind === 'forbidden' ? errors.forbidden(message, data) : errors.invalidOperation(message, data));
+    }
+    next();
+  }
   // Size limits of the fields and of the attachments list (limits.fields,
   // limits.events), on what the call sends: before any hook stamps it.
   function checkEventSizesForCreate (context: MethodContext, params: EventsCreateParams, result: EventsCreateResult, next: MethodNext) {
@@ -811,6 +835,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     },
     checkEventSizesForCreate,
     canonicalizeEventStreamIds,
+    refuseHiddenEventWrites,
     sharedSecretsCreateGuard,
     emailsCreateGuard,
     // Personal-token accept / refuse triggers: create the app scope they
@@ -1280,6 +1305,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     commonFns.catchForbiddenUpdate(eventSchema('update'),
       () => getUpdates().ignoreProtectedFields, logger),
     canonicalizeEventStreamIds,
+    refuseHiddenEventWrites,
     normalizeStreamIdAndStreamIds,
     applyPrerequisitesForUpdate,
     // after the prerequisites, which is what loads the event being updated

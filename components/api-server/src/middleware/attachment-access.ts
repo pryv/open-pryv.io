@@ -15,6 +15,7 @@ const logger = getLogger('attachment-access');
 const getHTTPDigestHeaderForAttachment = require('business').integrity.attachments.getHTTPDigestHeaderForAttachment;
 const { getMall } = require('mall');
 const { canReadEvent } = require('business/src/accesses/canReadEvent.ts');
+const { isHiddenFrom } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 
 type AccessLike = CanReadEventAccess;
 type ContextLike = { user: { id: string }; access: AccessLike; originalQuery?: unknown };
@@ -132,7 +133,8 @@ async function attachmentsAccessMiddleware (req: PryvRequest, res: Response, nex
   // 404.
   try {
     const event = await mall!.events.getOne(req.context.user.id, req.params.id);
-    if (!event) {
+    // An event of a hidden region answers as a missing one (no existence oracle).
+    if (!event || (Array.isArray(event.streamIds) && event.streamIds.some((id: string) => isHiddenFrom(req.context.access, id)))) {
       return next(errors.unknownResource('event', req.params.id));
     }
     // same exclusions as events.get

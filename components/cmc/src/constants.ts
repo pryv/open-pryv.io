@@ -221,12 +221,24 @@ const HIDDEN_REGION = Object.freeze({
   owner: 'cmc',
   root: NS_INTERNAL,
   grantErrorId: CmcErrorIds.PROTECTED_STREAM_GRANT,
+  eventWriteRefusal: Object.freeze({ id: CmcErrorIds.PROTECTED_EVENT_WRITE, kind: 'forbidden' as const }),
   readException (access: { clientData?: unknown } | null | undefined, streamId: string): boolean {
     const own = (access?.clientData as { cmc?: { kind?: unknown; capabilityId?: unknown } } | null | undefined)?.cmc;
     if (own?.kind !== 'capability') return false;
     const capabilityId = own.capabilityId;
     if (typeof capabilityId !== 'string' || capabilityId.length === 0 || capabilityId.includes(':')) return false;
     return streamId === offerStreamIdFor(capabilityId);
+  },
+  // Write exception (events.create): the same capability access posts its
+  // accept or refusal into its own responses stream (the invite link's
+  // answer, from the accepter's core). Nothing else of the region is written
+  // through the API.
+  writeException (access: { clientData?: unknown } | null | undefined, streamId: string): boolean {
+    const own = (access?.clientData as { cmc?: { kind?: unknown; capabilityId?: unknown } } | null | undefined)?.cmc;
+    if (own?.kind !== 'capability') return false;
+    const capabilityId = own.capabilityId;
+    if (typeof capabilityId !== 'string' || capabilityId.length === 0 || capabilityId.includes(':')) return false;
+    return streamId === responsesStreamIdFor(capabilityId);
   },
 });
 

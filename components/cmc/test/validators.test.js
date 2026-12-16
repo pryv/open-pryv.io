@@ -327,6 +327,23 @@ describe('[CMCVAL] cmc/validators', () => {
       assert.equal(V.validate('consent/request-cmc', withPerms([{ streamId: 'sleep', level: 'read' }, { streamId: 'diary', level: 'read' }])).valid, true);
     });
 
+    it('[VC11] no offer, scope request nor scope update may name a stream of a hidden region (the delegation one included)', () => {
+      const withPerms = (permissions) => ({ ...VALID_REQUEST, request: { ...VALID_REQUEST.request, permissions } });
+      for (const hidden of [':_delegation:_internal', ':_delegation:_internal:controlled', ':local::_delegation:_internal:delegates', ':_cmc:_internal:offer:x']) {
+        const offer = V.validate('consent/request-cmc', withPerms([{ streamId: 'fertility', level: 'read' }, { streamId: hidden, level: 'contribute' }]));
+        assert.equal(offer.valid, false, 'offer ' + hidden);
+        assert.ok(offer.errors.some((e) => e.includes(hidden)), offer.errors.join('; '));
+        assert.ok(V.offerPermissionViolations([{ streamId: hidden, level: 'read' }]).length > 0, 'offerPermissionViolations ' + hidden);
+        for (const type of ['consent/scope-request-cmc', 'consent/scope-update-cmc']) {
+          const r = V.validate(type, { newPermissions: [{ streamId: 'sleep', level: 'read' }, { streamId: hidden, level: 'read' }] });
+          assert.equal(r.valid, false, type + ' ' + hidden);
+          assert.ok(r.errors.some((e) => e.includes(hidden)), r.errors.join('; '));
+        }
+      }
+      // the namespace root of delegation is not a hidden region
+      assert.equal(V.validate('consent/scope-update-cmc', { newPermissions: [{ streamId: 'sleep', level: 'read' }] }).valid, true);
+    });
+
     it('[VC08] rejects scope-update with neither request-ref nor newPermissions', () => {
       expectInvalid('consent/scope-update-cmc', { accept: true }, 'scopeRequestEventId');
     });
