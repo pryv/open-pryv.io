@@ -9,8 +9,11 @@
   (SQLite: at most 500 a statement, as `pruneThrough`), with their chain rows, in one statement or transaction; the
   access / action terms follow on SQLite as in `pruneThrough`. A record not older than `beforeTime`, a chain row
   whose record is gone, a record outside the chain, the head and the checkpoints are never touched. PostgreSQL reads
-  each record's time by a scalar lookup on the unique key `(user_id, eventid)`, so that its plan does not depend on
-  the tables' statistics (`[ACH34]`, `[ACH35]`, both engines).
+  each record's time by a scalar lookup on the unique key `(user_id, eventid)` and removes the records by that key
+  and their chain rows by their seqs (`= ANY` of the picked ones), so that its plan does not depend on the tables'
+  statistics: a join of the chain with the removed records was planned, without statistics, as a hash over every
+  chain row of the account (868 ms for 1000 records of a 1.74 M trail, 18 ms with statistics) (`[ACH34]`,
+  `[ACH35]`, both engines).
 - `pruneTrail` (the platform trail's retention and the accounts') chooses the cut by seq order, one code for every
   kind: from the previous prune anchor the chain rows are walked page by page (a turn of the event loop after each)
   while their records are older than the cutoff, up to the visit's cap less the records left at or below the

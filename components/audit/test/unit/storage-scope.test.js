@@ -48,11 +48,12 @@ describe('[AUSC] audit storage scope', function () {
     // `audit_event_streams`: the index of records by access (kept by triggers
     // on audit_events); `terms`: the recursive query listing its access ids;
     // `audit_chain*`, `audit_checkpoints`: the audit chain of the records;
-    // CTEs: `gone` (the records a prune removes); `ok`, `prior`, `ins` (a
-    // checkpoint stored); `trail_ids` (the walk over the trails due for a
-    // retention); `unnest`: the chain rows of an import batch, read from bound arrays.
+    // CTEs: `gone` (the records a prune removes); `pick` (the chained records
+    // a removal by seq takes); `ok`, `prior`, `ins` (a checkpoint stored);
+    // `trail_ids` (the walk over the trails due for a retention); `unnest`:
+    // the chain rows of an import batch, read from bound arrays.
     assert.deepStrictEqual([...tables].sort(), ['audit_chain', 'audit_chain_head', 'audit_checkpoints', 'audit_event_streams', 'audit_events', 'gone', 'ins', 'ok',
-      'prior', 'terms', 'trail_ids', 'unnest', 'users_index']);
+      'pick', 'prior', 'terms', 'trail_ids', 'unnest', 'users_index']);
     const indexReads = read('storages/engines/postgresql/src/UserAuditDatabasePG.ts').match(/users_index/g);
     assert.strictEqual(indexReads.length, 1, 'the guarded insert only');
   });
