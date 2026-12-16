@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### PostgreSQL audit: verifying a large account's chain on a core with many accounts
+
+- With the PostgreSQL audit engine and the audit chain on, on a core holding many small accounts, each page read
+  while verifying a large account's chain (`bin/audit-chain.js verify`) or applying the platform trail's retention
+  could read all of that account's records to return 50 of them, so the work grew with the square of the trail.
+  Each record is now looked up by its key. The results are the same; nothing to configure.
+
 ### PostgreSQL audit: restoring a large account no longer slows to one record at a time
 
 - With the PostgreSQL audit engine and the audit chain on, restoring an account's audit records (a backup restore)

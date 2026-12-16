@@ -964,9 +964,18 @@ function fromDB (row: AuditRow): AuditEvent {
   return event;
 }
 
-/** A chain row joined with its record (null when the record is gone): the select list, then `WHERE ...`. */
+/**
+ * A chain row joined with its record (null when the record is gone): the
+ * select list, then `WHERE ...`. The record is a lateral lookup by its key, one
+ * per chain row read. With a plain join, on a core holding many small accounts
+ * the planner counts the average account (ACCOUNT_ID) at a few rows and joins
+ * the page by reading all of the account's records through any index starting
+ * with `user_id`: each page read by a verification or a retention cut then
+ * reads the whole account.
+ */
 const CHAIN_ROWS_SELECT = 'SELECT c.seq AS c_seq, c.eventid AS c_eventid, c.origin AS c_origin, c.prev_hash AS c_prev_hash, c.row_hash AS c_row_hash, ' +
-  'c.chain_version AS c_chain_version, a.* FROM audit_chain c LEFT JOIN audit_events a ON a.user_id = c.user_id AND a.eventid = c.eventid ';
+  'c.chain_version AS c_chain_version, a.* FROM audit_chain c ' +
+  'LEFT JOIN LATERAL (SELECT * FROM audit_events x WHERE x.user_id = c.user_id AND x.eventid = c.eventid LIMIT 1) a ON true ';
 
 function chainRowOf (r: Record<string, unknown>): AuditChainRow {
   return {
