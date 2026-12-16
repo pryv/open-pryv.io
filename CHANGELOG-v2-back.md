@@ -108,7 +108,24 @@
 - `hostedSites.ts`: `withholdSiteNames` / `isSiteNameWithheld`, the names this process's boot checks
   did not serve; `hostedSiteNames` leaves them out (not advertised on the core-info row, not reserved),
   and `platformLabels.ts` does not take them for a site (the username-rewriter gives the host to the
-  account). The master and the API workers withhold their dropped row sites, then `registerSelf`.
+  account). `withholdSiteNames` also records that the process judged the row sites
+  (`siteNamesJudged`; `null` forgets it, tests). The master and the API workers always record their
+  judgement at boot (an empty one included) and write the row again.
+- The withheld names hold for the whole core, not one process: `Platform.registerSelf` in a process
+  that has not judged the row sites (an operator tool that initialises the platform, a worker at its
+  platform init) writes its files' sites plus the names the stored row holds (`rowSiteNames`: the
+  names this core's own values do not give as is), so it never advertises a withheld name again and
+  never drops a row site it does not read; the `sites` are decided on the read of the row the
+  closure is read from. The HFS and previews workers run the judgement before their
+  username-rewriter (`siteSources.ts` `withholdUnservedSiteNames`, failing closed toward the account:
+  checks that cannot run withhold every site a row gives). `followHostedSiteNames` without a
+  `withheld` option counts as a judgement with none withheld.
+- The boot checks (`checkStaticSiteFolders`, `checkHostedSitesAtBoot`, `checkHostedSitesWithRows`,
+  `hostedSitesToServe`) live in `platformConfig/siteSources.ts`, re-exported by
+  `hostedSitesIngress.ts`. The sites' dispatcher logs each site it serves, marked `(platform store)`
+  from the `guardedSites` it was given (the server's own line is gone).
+- `bin/platform-config.js`: `revert` runs the site name check of `set` on the value it writes back
+  (refused unless `--force`); the `set` and `import` log lines carry `--force` when given.
 - `adapterRoutes.ts`: `adapterRoutesInputFromConfig` leaves out, on a reader with `getLocal`, a route
   without an upstream that this core's own values do not name (`notServedHere`, a warning each);
   `withoutUnservedRoutes`, `pathProblem` exported. `hostedSites.ts` exports `DISTRIBUTION_NAMES`.
@@ -121,7 +138,9 @@
 - API: `methods/helpers/hostedSiteNames.ts` (`heldSiteNames`: core ids, `dnsNames` / `staticNames`
   of every core-info row, DNS records, then accounts and their aliases), used by
   `system.platformConfig.set` / `validate` and by `bin/platform-config.js set` / `import`.
-- Tests `[PSR1]`..`[PSR10]` and `[PCBW7]` (business), `[PSRA1]`..`[PSRA11]` and `[HSB4]` (api-server); `[PLCS11]`
+- Tests `[PSR1]`..`[PSR15]` and `[PCBW7]` (business), `[PSRA1]`..`[PSRA12]`, `[HSB4]` and `[HSB5]`
+  (api-server), `[PLH12]`..`[PLH15]` (platform), `[HTP6]` and `[HFHS1]` (hfs-server), `[PVHS1]`
+  (previews-server); `[PLCS11]`
   and `[PLCS13]` updated (the master reads both keys to check and log them, serves neither).
   `[PSRA11]` walks the express routes: no first segment of an API route may be a dnsLess site name.
 
