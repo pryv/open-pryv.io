@@ -18,6 +18,7 @@ const require = createRequire(import.meta.url);
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { buildArgs, bootWarnings, raftTlsProblem, joinWithoutCoreIpProblem, raftStartMode, joinAddressesFrom, joinAddressesProblem, configuredJoinTargets, hasRaftState, start, stop, JOIN_PENDING_FILE, clearIncompleteJoin } = require('../src/rqliteProcess.ts');
@@ -537,6 +538,23 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
       assert(!plain.includes('-raft-non-voter'), 'a voter');
     });
 
+    /**
+     * A port free on 127.0.0.1 right now, chosen by the system. A random pick
+     * (formerly in 47000-48999) can fall in the ephemeral range and collide
+     * with a connection of another process: the fake then cannot listen and
+     * exits before becoming ready.
+     */
+    function freePort () {
+      return new Promise((resolve, reject) => {
+        const server = net.createServer();
+        server.on('error', reject);
+        server.listen(0, '127.0.0.1', () => {
+          const { port } = server.address();
+          server.close(() => resolve(port));
+        });
+      });
+    }
+
     /** start() with a fake rqlited that records its argv and exits; resolves with that argv. */
     async function argvOfStart (opts) {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dljn-'));
@@ -547,7 +565,7 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
       try {
         let error = null;
         try {
-          await start({ ...baseOpts, binPath: bin, dataDir, httpPort: 47_000 + Math.floor(Math.random() * 1000), log () {}, warn () {}, ...opts(dataDir) });
+          await start({ ...baseOpts, binPath: bin, dataDir, httpPort: await freePort(), log () {}, warn () {}, ...opts(dataDir) });
         } catch (err) { error = err; }
         return { argv: fs.existsSync(argvFile) ? JSON.parse(fs.readFileSync(argvFile, 'utf8')) : null, error };
       } finally {
@@ -561,7 +579,7 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
      * or answers /readyz and /status on its -http-addr port until SIGTERM
      * (mode `ready`). Every argv is appended to `argvs()`.
      */
-    function fakeRqlited () {
+    async function fakeRqlited () {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dljn-fake-'));
       const argvFile = path.join(dir, 'argv.jsonl');
       const modeFile = path.join(dir, 'mode');
@@ -582,8 +600,8 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
       const dataDir = path.join(dir, 'data');
       // Not the default ports: a start that finds the marker checks that no
       // process listens on them (a real rqlited may run on this machine).
-      const httpPort = 47_000 + Math.floor(Math.random() * 1000);
-      const raftPort = 48_000 + Math.floor(Math.random() * 1000);
+      const httpPort = await freePort();
+      const raftPort = await freePort();
       const warns = [];
       return {
         dataDir,
@@ -606,7 +624,7 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
 
     it('[DLJN4] a failed first join (raft.db left behind) does not count as Raft state: the next start joins again; ready removes the marker', async function () {
       this.timeout(20000);
-      const f = fakeRqlited();
+      const f = await fakeRqlited();
       const member = { coreIp: '10.0.0.6', nonVoter: true, tls, bootstrapCluster: false, configuredJoinAddresses: ['10.0.0.5:4002'] };
       try {
         const err = await f.start('fail', member);
@@ -639,7 +657,7 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
 
     it('[DLJNB] a voter whose first join failed joins again on restart, never bootstraps a cluster of its own', async function () {
       this.timeout(20000);
-      const f = fakeRqlited();
+      const f = await fakeRqlited();
       try {
         await f.start('fail', { coreIp: '10.0.0.6', tls, bootstrapCluster: false, configuredJoinAddresses: ['10.0.0.5:4002'] });
         await f.start('fail', { coreIp: '10.0.0.6', tls, bootstrapCluster: false, configuredJoinAddresses: ['10.0.0.5:4002'] });
@@ -654,7 +672,7 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
 
     it('[DLJNC] the DNS join mode too: a voter whose join failed joins again, without -bootstrap-expect', async function () {
       this.timeout(20000);
-      const f = fakeRqlited();
+      const f = await fakeRqlited();
       const opts = {
         coreIp: '10.0.0.6',
         tls,
@@ -696,7 +714,7 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
       this.timeout(20000);
       const net = require('node:net');
       const http = require('node:http');
-      const f = fakeRqlited();
+      const f = await fakeRqlited();
       const member = { coreIp: '10.0.0.6', nonVoter: true, tls, bootstrapCluster: false, configuredJoinAddresses: ['10.0.0.5:4002'] };
       const listen = (server, port) => new Promise((resolve, reject) => {
         server.once('error', reject);
@@ -764,7 +782,7 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
     });
 
     it('[DLJND] join addresses without core.ip are refused before rqlited is spawned', async () => {
-      const f = fakeRqlited();
+      const f = await fakeRqlited();
       try {
         const err = await f.start('fail', { tls: null, bootstrapCluster: false, configuredJoinAddresses: ['10.0.0.5:4002'] });
         assert.match(err.message, /joinAddresses is set but core\.ip is not/);
