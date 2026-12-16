@@ -40,6 +40,21 @@
   refuses gaps checks the bottom of the range at every visit, and the walk refuses a hole it meets inside the range
   (`[APSQ1]` to `[APSQ10]`, both kinds and both engines; the platform trail's tests unchanged). The record's `first` /
   `last` span everything the removal states, the records left at or below the previous anchor included.
+- The record of an account trail's previous cut is looked up among the account's server records: the lookup (and the
+  read-back of a record written outside the chain) adds the type of that record, `audit-log/account`, to its read by
+  action (`TrailKind.prunedRecordType`, set by the account kind only). On PostgreSQL the action stream of a record has
+  no index, so the read by action alone went over every record of the account at every visit with a previous anchor
+  (124 to 830 ms on trails of 1 to 1.74 M records); with the type it goes by `idx_audit_type (user_id, type)`, under
+  1 ms with fresh statistics and with none. With statistics that do not know the account yet (stale) the read, an
+  ordinary one of the audit API, still goes by `user_id` alone until the next `ANALYZE` (213 to 381 ms measured). The
+  type narrows what is read, not what is believed: the record still counts only when it matches the stored checkpoint
+  and its chain row verifies. The platform trail's lookups are unchanged (`[AAPR22]`).
+- SQLite: each step of a retention visit is sized to hold the process for a few tens of milliseconds at most with the
+  trail's pages in memory (measured on trails of 1 to 1.7 million records: every step under 40 ms). Known limit: on a
+  trail whose records are stored in an order far from their time order (a restore from a backup that was not written
+  in storage order), a visit reads one disk page per record, up to 5 000 in one step, and waits for the disk when they
+  are not in memory (measured from 0.03 to 0.6 s per step on a laptop). The hand command runs in a process of its own
+  and holds no server.
 - An account trail's visit is at most 5 000 records (`PRUNE_ACCOUNT_MAX_BATCHES = 5`, was 20 000: every read of a
   visit costs about its cap); `PRUNE_ACCOUNT_VISITS = 4` visits per trail and per pass for the pass to come. The
   record's `unchained` is the count of the window's records outside the chain (read with the ceiling 0), no longer an
