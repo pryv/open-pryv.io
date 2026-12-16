@@ -28,6 +28,7 @@ const { buildHostedSitesIngress, hostedSitesToServe } = require('./hostedSitesIn
 const { guardIngress } = require('./ingressGuard.ts');
 const { applyResponseIdleTimeout, readResponseIdleTimeoutMs } = require('./callLimits.ts');
 const { withholdSiteNames } = require('business/src/hostedSites.ts');
+const { republishSiteNames } = require('business/src/platformConfig/siteSources.ts');
 const { parseAdapterRoutes, checkAdapterRoutesAtBoot, adapterRoutesInputFromConfig } = require('business/src/adapterRoutes.ts');
 const { buildAdapterIngress, attachAdapterContinueCheck, adapterAddressingFor } = require('./adapterIngress.ts');
 const { getPlatform } = require('platform');
@@ -125,12 +126,11 @@ class Server {
     }
     // This process has judged the sites a row gives (none withheld when none
     // dropped): from here on it advertises what it serves. Its first write of
-    // the core-info row (the platform's init) kept the row's names as stored.
+    // the core-info row (the platform's init) kept the row's names as stored:
+    // written again when they differ (a withheld name, a new row site, a
+    // stale name, also without a master).
     withholdSiteNames(served.dropped.keys());
-    if (served.dropped.size > 0 || served.guardedSites.size > 0) {
-      await platform.registerSelf();
-      await platform.refreshPlatformNames();
-    }
+    await republishSiteNames(platform, config);
     // The dispatcher logs each site it serves, with the guarded ones marked.
     const sitesDispatch = buildHostedSitesIngress({
       sites: served.sites,

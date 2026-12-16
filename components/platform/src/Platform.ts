@@ -73,7 +73,7 @@ const { ALIAS_SHAPE_RE } = require('business/src/users/aliasShape.ts');
 // DNS labels with `--` in the 3rd and 4th positions are reserved by IDNA
 // (RFC 5891 §4.2.3.1); `xn--` labels are punycode for a Unicode name.
 const IDNA_RESERVED_LABEL_RE = /^..--/;
-const { hostedSiteNames, siteNamesJudged, rowSiteNames } = require('business/src/hostedSites.ts');
+const { hostedSiteNames, advertisesSiteNames, rowSiteNames } = require('business/src/hostedSites.ts');
 const { coreIdProblem, isValidCoreId, peerUrlProblem, insecurePeerUrlAllowed } = require('./coreIdentity.ts');
 const { usableOtherCoreUrl } = require('utils/src/coreUrls.ts') as typeof import('../../utils/src/coreUrls.ts');
 const { validateDnsRecord } = require('dns-server/src/recordValidation.ts');
@@ -1091,11 +1091,13 @@ class Platform {
 
   /**
    * The site names `registerSelf` writes in this core's core-info row.
-   * A process that judged the sites a row of the platform store gives (the
-   * master, the API workers: `withholdSiteNames`) writes its names, the
-   * withheld ones left out. Any other process of the core (an operator tool
-   * that initialises the platform, a worker before its own checks) cannot
-   * tell whether an account holds a row site's name: it writes its files'
+   * A process whose judgement of the sites a row of the platform store gives
+   * decides it (the master, the API workers: `advertisesSiteNames`) writes
+   * its names, the withheld ones left out. Any other process of the core (an
+   * operator tool that initialises the platform, a worker before its own
+   * checks, the HFS and previews workers, whose judgement serves their
+   * username-rewriters only and may be a fail-closed one) cannot tell
+   * whether an account holds a row site's name: it writes its files'
    * sites and keeps the names the row holds already, so it never advertises
    * again a name the master withheld (the account keeps its host), nor drops
    * a row site it does not read. The master's checks correct the row at its
@@ -1104,7 +1106,7 @@ class Platform {
    */
   #advertisedSiteNames (stored: CoreInfo | null): string[] {
     const names = this.#localHostedSiteNames();
-    if (siteNamesJudged() || this.#config == null || typeof (this.#config as { getLocal?: unknown }).getLocal !== 'function') return names.sort();
+    if (advertisesSiteNames() || this.#config == null || typeof (this.#config as { getLocal?: unknown }).getLocal !== 'function') return names.sort();
     const rows: Set<string> = rowSiteNames(this.#config);
     const kept = new Set(names.filter((name) => !rows.has(name)));
     if (stored != null && Array.isArray(stored.sites)) {

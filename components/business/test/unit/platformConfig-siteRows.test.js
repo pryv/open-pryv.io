@@ -432,13 +432,13 @@ describe('[PSR] hosted sites and adapter routes as platform rows', function () {
       assert.deepEqual(ignoredUsernameSubdomains(config).filter((n) => n.startsWith('psr') || n === 'filesite'), ['psr1', 'filesite']);
     });
 
-    it('[PSR15] no site of the platform store: nothing looked up, nothing withheld, the process counts as judged', async () => {
+    it('[PSR15] no site of the platform store: nothing looked up, nothing withheld; this judgement never decides what the core advertises', async () => {
       withholdSiteNames(null);
       let called = false;
       const withheld = await siteSources.withholdUnservedSiteNames(reader(local, local), async () => { called = true; return { usersRepository: users, platform: cores }; }, logging.getLogger());
       assert.deepEqual(withheld, []);
       assert.equal(called, false);
-      assert.equal(require('business/src/hostedSites.ts').siteNamesJudged(), true);
+      assert.equal(require('business/src/hostedSites.ts').advertisesSiteNames(), false);
     });
   });
 });

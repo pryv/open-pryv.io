@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { getLogger } from '@pryv/boiler';
-import { describeHostedSites, hostedSitesInputFromConfig, hostedSiteNames, rowSiteNames, siteNamesJudged, withholdSiteNames } from '../hostedSites.ts';
+import { describeHostedSites, hostedSitesInputFromConfig, hostedSiteNames, rowSiteNames, advertisesSiteNames, withholdSiteNames } from '../hostedSites.ts';
 import type { HostedSite } from '../hostedSites.ts';
 import { onScopeLoaded } from './index.ts';
 
@@ -155,7 +155,8 @@ export async function withholdUnservedSiteNames (
       logger.warn('[hosted-sites] the sites of the platform store were not checked here, their names are read as accounts\' hosts: ' + (err as Error).message);
     }
   }
-  withholdSiteNames(withheld);
+  // For the username-rewriters only: never what this core advertises (a fail-closed judgement would drop every row site).
+  withholdSiteNames(withheld, { advertise: false });
   return withheld;
 }
 
@@ -166,6 +167,27 @@ type Republisher = {
   /** Reads the names of every core again (this process's own included). */
   refreshPlatformNames?: () => Promise<void>;
 };
+
+/**
+ * Reads this core's core-info row as stored and writes it again
+ * (`registerSelf`, then the names of every core read again) when its `sites`
+ * differ from the names this process reads (`hostedSiteNames`: the withheld
+ * ones left out). For a process whose judgement decides what the core
+ * advertises (the master's follower, an API worker after its checks): a
+ * stale name (a site removed from the files, a deleted row) leaves the row
+ * even without a master. No row (the core removed from the platform
+ * meanwhile): nothing written. Answers what was written, or null.
+ */
+export async function republishSiteNames (platform: Republisher, config: { get: (key: string) => unknown }): Promise<{ names: string[]; stored: string[] } | null> {
+  const names = hostedSiteNames(config).sort();
+  const info = await platform.getCoreInfo(platform.coreId);
+  if (info == null) return null;
+  const stored = Array.isArray(info.sites) ? info.sites.map(String).sort() : [];
+  if (JSON.stringify(stored) === JSON.stringify(names)) return null;
+  await platform.registerSelf();
+  if (typeof platform.refreshPlatformNames === 'function') await platform.refreshPlatformNames();
+  return { names, stored };
+}
 
 type FollowOptions = {
   /**
@@ -199,16 +221,9 @@ export function followHostedSiteNames (platform: Republisher, config: { get: (ke
 
   async function check (): Promise<void> {
     if (opts.withheld != null) withholdSiteNames(await opts.withheld());
-    else if (!siteNamesJudged()) withholdSiteNames([]);
-    const names = hostedSiteNames(config).sort();
-    const info = await platform.getCoreInfo(platform.coreId);
-    // No row: the core was removed from the platform meanwhile, not this listener's to undo.
-    if (info == null) return;
-    const stored = Array.isArray(info.sites) ? info.sites.map(String).sort() : [];
-    if (JSON.stringify(stored) === JSON.stringify(names)) return;
-    await platform.registerSelf();
-    if (typeof platform.refreshPlatformNames === 'function') await platform.refreshPlatformNames();
-    logger.info(`[hosted-sites] the site names of this core are now ${JSON.stringify(names)} (its core-info row held ${JSON.stringify(stored)}): the row is written again`);
+    else if (!advertisesSiteNames()) withholdSiteNames([]);
+    const out = await republishSiteNames(platform, config);
+    if (out != null) logger.info(`[hosted-sites] the site names of this core are now ${JSON.stringify(out.names)} (its core-info row held ${JSON.stringify(out.stored)}): the row is written again`);
   }
 
   return onScopeLoaded(() => {

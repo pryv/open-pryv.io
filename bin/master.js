@@ -398,6 +398,7 @@ if (cluster.isPrimary) {
       let withheld = [];
       if (sites.size > 0) {
         const { checkStaticSiteFolders, hostedSitesToServe } = require('../components/api-server/src/hostedSitesIngress.ts');
+        const { redactUrl } = require('../components/utils/src/redactUrl.ts');
         let problems = checkStaticSiteFolders(sites);
         let served = null;
         if (problems.length === 0) {
@@ -415,7 +416,7 @@ if (cluster.isPrimary) {
         }
         withheld = [...served.dropped.keys()];
         for (const site of served.sites.values()) {
-          log(`[hosted-sites] ${site.name}: ${site.kind === 'static' ? 'static ' + site.root : 'proxy ' + site.upstream}${served.guardedSites.has(site.name) ? ' (platform store)' : ''}`);
+          log(`[hosted-sites] ${site.name}: ${site.kind === 'static' ? 'static ' + site.root : 'proxy ' + redactUrl(site.upstream)}${served.guardedSites.has(site.name) ? ' (platform store)' : ''}`);
         }
       }
       // The master has judged the sites a row gives (none withheld when none

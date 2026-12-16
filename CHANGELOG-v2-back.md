@@ -115,9 +115,12 @@
 - `hostedSites.ts`: `withholdSiteNames` / `isSiteNameWithheld`, the names this process's boot checks
   did not serve; `hostedSiteNames` leaves them out (not advertised on the core-info row, not reserved),
   and `platformLabels.ts` does not take them for a site (the username-rewriter gives the host to the
-  account). `withholdSiteNames` also records that the process judged the row sites
-  (`siteNamesJudged`; `null` forgets it, tests). The master and the API workers always record their
-  judgement at boot (an empty one included) and write the row again.
+  account). `withholdSiteNames` also records whether that judgement decides what the core
+  advertises (`advertisesSiteNames`: the master and the API workers; never the HFS and previews
+  workers, `advertise: false`, whose judgement may be a fail-closed one; `null` forgets it, tests).
+  The master and the API workers always record their judgement at boot (an empty one included) and
+  write the row again when its `sites` differ (`siteSources.ts` `republishSiteNames`, shared with
+  the master's follower), so a stale name leaves the row also under a `bin/server` without a master.
 - The withheld names hold for the whole core, not one process: `Platform.registerSelf` in a process
   that has not judged the row sites (an operator tool that initialises the platform, a worker at its
   platform init) writes its files' sites plus the names the stored row holds (`rowSiteNames`: the
@@ -130,7 +133,8 @@
 - The boot checks (`checkStaticSiteFolders`, `checkHostedSitesAtBoot`, `checkHostedSitesWithRows`,
   `hostedSitesToServe`) live in `platformConfig/siteSources.ts`, re-exported by
   `hostedSitesIngress.ts`. The sites' dispatcher logs each site it serves, marked `(platform store)`
-  from the `guardedSites` it was given (the server's own line is gone).
+  from the `guardedSites` it was given (the server's own line is gone). The master's boot line of a
+  proxy site redacts the upstream (`redactUrl`) like the dispatcher's.
 - `bin/platform-config.js`: `revert` runs the site name check of `set` on the value it writes back
   (refused unless `--force`); the `set` and `import` log lines carry `--force` when given.
 - `config/default-config.yml` and the `bin/init.js` template appendix: the `hostedSites` and
@@ -148,10 +152,9 @@
 - API: `methods/helpers/hostedSiteNames.ts` (`heldSiteNames`: core ids, `dnsNames` / `staticNames`
   of every core-info row, DNS records, then accounts and their aliases), used by
   `system.platformConfig.set` / `validate` and by `bin/platform-config.js set` / `import`.
-- Tests `[PSR1]`..`[PSR15]` and `[PCBW7]` (business), `[PSRA1]`..`[PSRA12]`, `[HSB4]` and `[HSB5]`
-  (api-server), `[PLH12]`..`[PLH15]` (platform), `[HTP6]` and `[HFHS1]` (hfs-server), `[PVHS1]`
-  (previews-server); `[PLCS11]`
-  and `[PLCS13]` updated (the master reads both keys to check and log them, serves neither).
+- Tests `[PSR1]`..`[PSR15]` and `[PCBW7]` (business), `[PSRA1]`..`[PSRA12]` and `[HSB4]`..`[HSB6]`
+  (api-server), `[PLH12]`..`[PLH16]` (platform), `[HTP6]` and `[HFHS1]` (hfs-server), `[PVHS1]`
+  (previews-server); `[PLCS11]` and `[PLCS13]` updated (the master reads both keys to check and log them, serves neither).
   `[PSRA11]` walks the express routes: no first segment of an API route may be a dnsLess site name.
 
 ### Tests: no reset of the test configuration scope to empty; whole values in the ciphertext checks

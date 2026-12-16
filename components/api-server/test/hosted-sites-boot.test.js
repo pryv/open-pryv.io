@@ -181,6 +181,24 @@ describe('[HSBT] hosted sites served by the real api-server', function () {
     }
   });
 
+  it('[HSB6] a server without a master clears a stale site name of this core\'s core-info row', async function () {
+    const storages = require('storages');
+    const config = await require('@pryv/boiler').getConfig();
+    if (storages.platformDB == null) await storages.init(config);
+    const db = storages.platformDB;
+    const coreId = (await require('platform').getPlatform()).coreId;
+    // A name left by a site since removed from the files (or by a deleted row).
+    const row = await db.getCoreInfo(coreId);
+    await db.setCoreInfo(coreId, { ...row, sites: ['hsbtstale'] });
+    try {
+      await manager.ensureStartedAsync(settingsWith(undefined));
+      const after = await db.getCoreInfo(coreId);
+      assert.ok(!(after.sites ?? []).includes('hsbtstale'), JSON.stringify(after));
+    } finally {
+      await manager.stopAsync();
+    }
+  });
+
   it('[HSB3] refuses to start when a static folder is missing or has no index.html', async function () {
     await assert.rejects(
       () => manager.ensureStartedAsync(settingsWith({ sitehome: { static: path.join(tmp, 'missing') } })),

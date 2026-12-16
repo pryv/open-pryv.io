@@ -308,33 +308,45 @@ function parseHostedSites (config: ConfigReader): Map<string, HostedSite> {
  * The site names this process withholds (`withholdSiteNames`): sites only a
  * row of the platform store gives, which this process's boot checks did not
  * serve (an account or a core id holds the name). Null until this process
- * has judged the sites a row gives (`siteNamesJudged`).
+ * has judged the sites a row gives.
  */
 let withheldNames: ReadonlySet<string> | null = null;
 
 /**
- * Sets the site names this process withholds (replacing the previous set),
- * and marks that this process has judged the sites a row of the platform
- * store gives (an empty list: none withheld). `hostedSiteNames` leaves them
- * out, so this core neither advertises them (its core-info row) nor takes
- * them for a site (the username-rewriters, the reserved names): the account
- * that holds such a name keeps its host. Called by every process that runs
- * the boot checks of those sites (the master, the API, HFS and previews
- * workers). `null` forgets the judgement (tests).
+ * Whether this process's judgement decides the site names this core
+ * advertises (`advertisesSiteNames`): set by the processes that serve the
+ * sites (the master, the API workers), never by the HFS and previews
+ * workers, which judge for their username-rewriters only.
  */
-function withholdSiteNames (names: Iterable<string> | null): void {
+let advertises = false;
+
+/**
+ * Sets the site names this process withholds (replacing the previous set):
+ * `hostedSiteNames` leaves them out, so this process neither advertises them
+ * (the core-info row) nor takes them for a site (the username-rewriters, the
+ * reserved names): the account that holds such a name keeps its host.
+ * Called by every process that runs the boot checks of the sites a row of
+ * the platform store gives (an empty list: none withheld). With `advertise`
+ * (the default, the master and the API workers), the judgement also decides
+ * what `Platform.registerSelf` advertises; `advertise: false` (the HFS and
+ * previews workers, whose judgement may be a fail-closed one) leaves this
+ * process on the path of a process that has not judged. `null` forgets the
+ * judgement (tests).
+ */
+function withholdSiteNames (names: Iterable<string> | null, opts: { advertise?: boolean } = {}): void {
   withheldNames = names == null ? null : new Set([...names].map((n) => n.toLowerCase()));
+  advertises = names != null && opts.advertise !== false;
 }
 
 /**
- * Whether this process has judged the sites a row of the platform store
- * gives (`withholdSiteNames`). A process that has not (an operator tool, a
- * worker before its own checks) does not know which of them an account
- * holds: `Platform.registerSelf` then advertises none it does not find
- * advertised already.
+ * Whether this process's judgement of the row sites decides what this core
+ * advertises (`withholdSiteNames` with `advertise`). Any other process (an
+ * operator tool, a worker before its own checks, the HFS and previews
+ * workers) does not: `Platform.registerSelf` then advertises no row site it
+ * does not find advertised already.
  */
-function siteNamesJudged (): boolean {
-  return withheldNames != null;
+function advertisesSiteNames (): boolean {
+  return advertises;
 }
 
 /** Whether this process withholds the site name (`withholdSiteNames`). */
@@ -373,6 +385,6 @@ function rowSiteNames (config: ConfigReader & { getLocal?: (key: string) => unkn
 
 export {
   describeHostedSites, hostedSitesInputFromConfig, parseHostedSites, hostedSiteNames, withholdSiteNames, isSiteNameWithheld,
-  siteNamesJudged, rowSiteNames, DNSLESS_ROUTE_SEGMENTS, DISTRIBUTION_NAMES
+  advertisesSiteNames, rowSiteNames, DNSLESS_ROUTE_SEGMENTS, DISTRIBUTION_NAMES
 };
 export type { HostedSite, StaticSite, ProxySite, HostedSitesInput, HostedSitesReport, HstsMode };

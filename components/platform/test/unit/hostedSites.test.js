@@ -252,6 +252,20 @@ describe('[PLHS] hosted-site names are reserved usernames', () => {
       await platform.registerSelf();
       assert.deepEqual(db.rows.get('core-a').sites, ['filesite', 'rowfree', 'rowheld', 'rownew'], 'none withheld');
     });
+
+    it('[PLH16] an HFS or previews worker\'s judgement, a fail-closed one included, never decides what the core advertises', async () => {
+      const { withholdUnservedSiteNames } = require('business/src/platformConfig/siteSources.ts');
+      const { advertisesSiteNames, isSiteNameWithheld } = require('business/src/hostedSites.ts');
+      withholdSiteNames(null);
+      const config = withRow(ROW);
+      const withheld = await withholdUnservedSiteNames(config, async () => { throw new Error('store down'); }, { warn: () => {} });
+      assert.deepEqual(withheld.sort(), ['rowfree', 'rowheld', 'rownew'], 'fail-closed: every row site withheld for the rewriter');
+      assert.equal(isSiteNameWithheld('rowfree'), true);
+      assert.equal(advertisesSiteNames(), false);
+      const { platform, db } = platformWith(config);
+      await platform.registerSelf();
+      assert.deepEqual(db.rows.get('core-a').sites, ['filesite', 'rowfree'], 'the row\'s names kept: rowfree still advertised');
+    });
   });
 
   it('[OPUR2] a core without static entries and with a derived issuer advertises no dnsNames (snapshot hash unchanged)', async () => {
