@@ -133,6 +133,9 @@
   from the `guardedSites` it was given (the server's own line is gone).
 - `bin/platform-config.js`: `revert` runs the site name check of `set` on the value it writes back
   (refused unless `--force`); the `set` and `import` log lines carry `--force` when given.
+- `config/default-config.yml` and the `bin/init.js` template appendix: the `hostedSites` and
+  `adapterRoutes` comments say a platform row may add to them (owner only, rows only add; static
+  sites and adapter upstreams stay in the files). `production-config.yml` carries neither block.
 - `adapterRoutes.ts`: `adapterRoutesInputFromConfig` leaves out, on a reader with `getLocal`, a route
   without an upstream that this core's own values do not name (`notServedHere`, a warning each);
   `withoutUnservedRoutes`, `pathProblem` exported. `hostedSites.ts` exports `DISTRIBUTION_NAMES`.
