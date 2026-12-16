@@ -257,6 +257,8 @@ function guardedCallback (callback: MailCallback): MailCallback {
  */
 /** The settings the in-process mail component of this process was started with (a digest, kept in memory), null: not started here. */
 let mailDigest: string | null = null;
+/** The state of the mail component that `mailDigest` describes (another one: started elsewhere in this process). */
+let mailStarted: unknown = null;
 /** Starts and restarts of the mail component, one at a time. */
 let mailChain: Promise<unknown> = Promise.resolve();
 /** Sends in progress on the mail component (a restart waits for them, at most MAIL_DRAIN_MS). */
@@ -279,6 +281,15 @@ function mailSettingsDigest (emailSettings: { smtp?: unknown; from?: unknown; de
 export async function readyInProcessMail (emailSettings: { smtp?: Record<string, unknown>; from?: unknown; defaultLang?: unknown }): Promise<boolean> {
   const mail = require('mail');
   const digest = mailSettingsDigest(emailSettings);
+  // Closed elsewhere: forgotten. Started elsewhere in this process (not by this helper): used as it is, its settings followed from now on.
+  const current = mail._internal?.state ?? null;
+  if (!mail.isActive() || current == null) {
+    mailDigest = null;
+    mailStarted = null;
+  } else if (current !== mailStarted) {
+    mailStarted = current;
+    mailDigest = digest;
+  }
   if (mail.isActive() && mailDigest === digest) return true;
   const run = mailChain.then(async () => {
     if (mail.isActive() && mailDigest === digest) return true;
@@ -290,7 +301,6 @@ export async function readyInProcessMail (emailSettings: { smtp?: Record<string,
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
       await mail.close();
-      mailDigest = null;
       logger.info('the mail transport settings changed: the mail component starts again with them');
     }
     // No SMTP host: mail is not configured (the boot warns once).
@@ -307,6 +317,7 @@ export async function readyInProcessMail (emailSettings: { smtp?: Record<string,
       rules: () => mailTemplateRules(getConfigSync())
     });
     mailDigest = digest;
+    mailStarted = mail._internal?.state ?? null;
     return true;
   });
   mailChain = run.catch(() => {});
@@ -328,11 +339,15 @@ function _sendmailInProcess (emailSettings: EmailSettings, template: string, rec
     const mail = require('mail');
     // No SMTP host: mail is not configured (the boot warns once). The send
     // is skipped like a switched-off mail class, not reported as a failure.
+    // (A component started elsewhere in this process without a host is used as it is.)
     if (isInProcessSmtpMissing(emailSettings)) {
-      logger.debug('Mail not configured (services.email.smtp.host is not set): ' + template + ' mail not sent');
+      if (!mail.isActive()) {
+        logger.debug('Mail not configured (services.email.smtp.host is not set): ' + template + ' mail not sent');
+        return null;
+      }
+    } else if (!await readyInProcessMail(emailSettings)) {
       return null;
     }
-    if (!await readyInProcessMail(emailSettings)) return null;
     const result: MailResponse = await sendInProcess(() => mail.send({
       type: template,
       lang,

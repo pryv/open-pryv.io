@@ -2950,6 +2950,13 @@ async function main () {
         'Never change it on a running platform: accounts are mapped to their core by this id.'],
       { dns: config.dns, dnsLess: config.dnsLess, core: config.core });
   }
+  if (dnsLess) {
+    // (With a domain, core.secretsKey is in the core block above.)
+    yamlBody += section(yaml, 'This core\'s secrets key',
+      ['core.secretsKey seals this core\'s own secrets in the platform store (its SMTP credential, a',
+        'region\'s SMS provider); no other core holds it. Back it up with this file.'],
+      { core: config.core });
+  }
 
   const httpDoc = ['Workers bind on `port`.',
     'trustedProxies: proxies whose X-Forwarded-For is believed for the audit client address',

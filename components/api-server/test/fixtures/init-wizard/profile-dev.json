@@ -22,6 +22,9 @@
       "isActive": true,
       "publicUrl": "http://127.0.0.1:3000"
     },
+    "core": {
+      "secretsKey": "<secret>"
+    },
     "http": {
       "ip": "0.0.0.0",
       "port": 3000,

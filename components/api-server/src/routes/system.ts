@@ -471,7 +471,8 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       // host check is the shared one (missing or a placeholder). The mail
       // component follows the transport settings in force (started again
       // when they changed: a credential set in the platform store is tested).
-      if (isInProcessSmtpMissing({ ...emailCfg, method: 'in-process' }) || !await readyInProcessMail(emailCfg)) {
+      const missing = isInProcessSmtpMissing({ ...emailCfg, method: 'in-process' });
+      if ((missing && !mail.isActive()) || (!missing && !await readyInProcessMail(emailCfg))) {
         return next(errors.apiUnavailable('Mail is not configured: services.email.smtp.host is required for send-test'));
       }
       const result: { sent?: boolean } = await sendInProcess(() => mail.send({ type, lang, recipient: recipientObj, substitutions: mail.sendTestSubstitutions(recipientObj.email) }));
