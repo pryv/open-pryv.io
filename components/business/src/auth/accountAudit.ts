@@ -168,7 +168,11 @@ async function checkpointRestored (userId: string, recordId: string): Promise<{ 
     checkpointSeq = (await checkpointer.checkpointHead(trail as Parameters<typeof checkpointer.checkpointHead>[0], userId, 'restore'))?.seq ?? null;
     const rowsOf = (trail as { auditChainRowsOf?: (eventIds: string[]) => Promise<unknown[]> }).auditChainRowsOf;
     if (typeof rowsOf !== 'function') return { chained: null, checkpointSeq };
-    return { chained: (await rowsOf.call(trail, [recordId])).length > 0, checkpointSeq };
+    if ((await rowsOf.call(trail, [recordId])).length > 0) return { chained: true, checkpointSeq };
+    // No chain row: outside the chain only when the record was stored at all
+    // (`audit.storage.filter` may not keep it, or no storage took it).
+    const stored = await (trail as { getOneEvent: (eventId: string) => unknown }).getOneEvent(recordId);
+    return { chained: stored != null ? false : null, checkpointSeq };
   } catch (err) {
     logger.error(`The restore checkpoint of the audit trail of ${userId} was not written, or its record's place in the chain could not be read`, err);
     return { chained: null, checkpointSeq };

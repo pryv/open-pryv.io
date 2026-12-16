@@ -580,4 +580,31 @@ describe('[ACRS] audit chain: backup and restore', function () {
     assert.ok(errors[0].includes(`verify --user ${u.id}`), errors[0]);
     assert.ok(fails(await verify(u.id)).some((f) => f.startsWith('unchained-row')), 'verify reports the record');
   });
+
+  // Mutation caught: a record with no chain row read as written outside the
+  // chain without checking that it was stored at all.
+  it('[ACRSC] an `account.restored` record the audit storage did not keep (filtered out, no storage): no ERROR about the chain', async function () {
+    const u = await account(2);
+    await backup(u);
+    // The record of the restore not stored, as when `audit.storage.filter`
+    // does not keep it.
+    const original = auditStorage.forUser;
+    auditStorage.forUser = async function (id) {
+      const t = await original.call(auditStorage, id);
+      if (id !== u.id) return t;
+      const createEvent = async (e) => {
+        if (e?.content?.action !== 'account.restored') return await t.createEvent(e);
+      };
+      return new Proxy(t, { get: (target, prop) => prop === 'createEvent' ? createEvent : (typeof target[prop] === 'function' ? target[prop].bind(target) : target[prop]) });
+    };
+    const c = capturingLogger();
+    try {
+      await orchestratorRestore(u, { overwrite: true }, null, c.logger);
+    } finally {
+      auditStorage.forUser = original;
+    }
+    assert.ok(await exists(u), 'restored');
+    assert.deepStrictEqual((await records(u.id)).filter((e) => e.content?.action === 'account.restored'), [], 'no record stored');
+    assert.deepStrictEqual(outsideChainErrors(c.errors, u.id), [], JSON.stringify(c.errors));
+  });
 });
