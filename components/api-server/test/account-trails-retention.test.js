@@ -133,8 +133,8 @@ describe('[ATRC] account trails retention: the setting', function () {
   });
 });
 
-describe('[ATRP] account trails retention: the pass of the core', function () {
-  it('[ATRP1] the retention null: no pass, no trail listed nor opened; set: the pass lists the due trails', async () => {
+describe('[ATRS] account trails retention: the pass of the core', function () {
+  it('[ATRS1] the retention null: no pass, no trail listed nor opened; set: the pass lists the due trails', async () => {
     await initTests();
     const config = await require('@pryv/boiler').getConfig();
     const { pruneAccountTrailsPass } = require('api-server/src/methods/helpers/accountTrailsPrune.ts');
@@ -153,7 +153,7 @@ describe('[ATRP] account trails retention: the pass of the core', function () {
     assert.strictEqual(await pruneAccountTrailsPass(withKeys({ 'audit:accountTrails:retentionDays': 30, 'audit:active': false }), options), null);
   });
 
-  it('[ATRP2] the pass is a link of the chain that follows each account auto-deletion sweep pass', () => {
+  it('[ATRS2] the pass is a link of the chain that follows each account auto-deletion sweep pass', () => {
     const source = require('node:fs').readFileSync(require.resolve('api-server/src/methods/helpers/autoDeletionSweep.ts'), 'utf8');
     assert.match(source, /prunePlatformTrailPass\(config\)\)\)[\s\S]{0,400}runMaintenance\(\(\) => pruneAccountTrailsPass\(config\)\)/);
   });
