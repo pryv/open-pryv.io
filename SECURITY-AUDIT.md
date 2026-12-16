@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 44 (2026-12-13), covering releases 2.0.0-rc.40 to 2.0.0-rc.107.
+**Report revision:** 45 (2026-12-16), covering releases 2.0.0-rc.40 to 2.0.0-rc.108.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -185,6 +185,7 @@ its applicability is stated with it.
 | 2.0.0-rc.105 | 2026-12-11 | 1 High (a stream query whose `any` part resolved to no stream kept its unchecked `all` entries: `events.get`, socket.io and webhook scopes); security hotfix of 2.0.0-rc.104 (stored webhook scopes resolved again at start); operator action: review the `events.get` audit records and the start log lines its release notes name; pull the new image, or check out the tag on a native install (no migration, no dependency change) | yes (2026-12-11) |
 | 2.0.0-rc.106 | 2026-12-11 | no counted finding; includes the 2.0.0-rc.105 fix; new surface reviewed before release (account suspension before erasure, opt-in; the hostings hierarchy in the platform store and a core's availability to new accounts); opt-in hardening of access requests (poll proof, decide proof, check of the posted `apiEndpoint`); `bin/bootstrap.js revoke-token` no longer undoes a core that joined; scoped notification fixes (functional); dependency update (`css-what` 8.1.0); operator action: where mail templates are in the platform store, `bin/mail.js templates set` for the suspension templates; write `hostings` only once every core runs this release, and copy the `gitops` lockdown profile of this release again where it is used; pull the new image, or check out the tag and run `npm install` on a native install (no migration, one dependency changed) | yes (2026-12-11) |
 | 2.0.0-rc.107 | 2026-12-13 | no counted finding; a delegation relationship is bound to the delegate account (completion of the 2.0.0-rc.47 teardown: the delegate checked through the relationship's own credential, its credentials removed when it is gone, the cross-core teardown retried); new administration surface reviewed before release (values of one core in the platform store); mail types missing from the platform store sent from the shipped templates (stalled automatic deletions resume); functional fixes (storage figures notified, paged event reads with a stream filter on PostgreSQL); operator action: once every core runs this release, `bin/admin.js delegation audit-delegates` on each core, then with `--apply`; copy the `gitops` lockdown profile of this release again where it is used; pull the new image, or check out the tag (no migration, no dependency change) | yes (2026-12-13) |
+| 2.0.0-rc.108 | 2026-12-16 | no counted finding; the audit chain on by default (each stored audit record linked to the one before it by a hash, `bin/audit-chain.js verify`, optional signed checkpoints and an anchor copy); the root of the keys kept at rest separated from the admin key (`auth.keyRoot`, hardening; a core whose key root differs from the platform's refuses to start); new administration surface reviewed before release (hosted sites and adapter routes as platform rows, the platform configuration boot cache, keys read before the store answers, account limits in the platform store); functional fixes (joining a core on a platform without DNS, audit chain reads on PostgreSQL, platform trail retention on SQLite, `access-info` ids); operator action: upgrade every process of a core together; make `auth.adminAccessKey` the same on every core before upgrading, then set `auth.keyRoot` to its value and rotate the admin key; copy the `gitops` lockdown profile of this release again where it is used; before a rollback to an earlier release set `audit.platformTrail.retentionDays` to null; pull the new image, or check out the tag (no migration, no dependency change) | yes (2026-12-16) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -4475,6 +4476,57 @@ held back the automatic deletion of accounts on such platforms.
   PostgreSQL** (functional fixes, not audit findings): the storage figures tell scoped listeners when they change;
   a paged `events.get` filtered by streams no longer reads and sorts every event of the streams to return one page.
 
+### Fixed in 2.0.0-rc.108 (deployed)
+
+2.0.0-rc.108 adds no counted finding. It turns the audit chain on by default (tamper evidence over the stored audit
+records), separates the root of the keys kept at rest from the admin key, ships new administration surface reviewed
+before release (hosted sites and adapter routes as platform rows, the platform configuration boot cache), and fixes
+the joining of a core on a platform without DNS.
+
+#### Lower-severity fixes and hardening in this release (not counted)
+
+- **Audit chain on by default** (new protection, reviewed before release): every stored audit record, of the
+  accounts' trails and of each core's platform trail, is linked to the one before it by a hash, in the same
+  transaction, on both audit engines. `bin/audit-chain.js verify` opens the store read-only and reports records
+  edited, removed, reordered, inserted or written outside the chain. No secret enters a hash: whoever can write the
+  store can recompute the chain, cut its tail or drop its tables (reported as not chained). Signed checkpoints (an
+  Ed25519 key per core, `audit.chain.checkpoint.privateKeyFile`) make a rewrite below the last checkpoint fail for
+  whoever lacks the key, and only a copy of the checkpoints kept outside the store (`anchorFile`, `anchorCommand`)
+  finds a rewrite that also replaced the checkpoints, or a removed tail. Records written before the upgrade are
+  counted, not protected. The platform trail's retention leaves an anchor at each cut and verifies the range it
+  removes first. **Operator action:** upgrade every process of a core together; set a checkpoint key and an anchor
+  copy out of reach of the store's writers where the trail is evidence; before a rollback to an earlier release,
+  set `audit.platformTrail.retentionDays` to null.
+- **Key root apart from the admin key** (hardening): the keys that protect stored access tokens and session ids, TOTP
+  secrets, the erasure ledger, the telemetry credentials and the hashed budget and challenge keys were derived from
+  `auth.adminAccessKey`, which is also sent as a credential and lives in deployment tooling. They are now derived from
+  `auth.keyRoot` when it is set (the core warns at every start while it is not), and a root set to the current admin
+  key keeps every stored key as it was, so the admin key can be rotated without touching stored data. A core whose
+  root is not the one the platform's data was written under (a changed admin key without `auth.keyRoot`, or a root
+  that differs between cores) now refuses to start: before, TOTP codes and the telemetry credentials failed silently.
+  The per-destination counters of MFA SMS codes were keyed with the admin key string itself; they use a key derived
+  for that purpose. **Operator action:** set `auth.keyRoot` to the current value of `auth.adminAccessKey` on every
+  core, restart, then set a new `auth.adminAccessKey` on every core.
+- **Hosted sites and adapter routes as platform rows** (new administration surface, reviewed before release): written
+  by owners only with a recent second factor, applied at a restart of the workers. A row only adds sites to those of
+  each core's files; its proxied sites take `https://` upstreams to public host names only, fetched through the guard
+  of the platform's other outbound fetches (a name resolving to a private, loopback or link-local address is refused
+  at connection); headers and frame ancestors come from fixed allow-lists. A site name held by an account (or one of
+  its aliases), a core or a DNS record is refused (`409 hosted-site-name-in-use`); a row site a core's boot checks
+  refuse is not served there, and no process of that core advertises its name, so the account keeps its host.
+- **Platform configuration boot cache and keys read before the store answers** (new administration surface, reviewed
+  before release): each core keeps a copy of the store values it applied (never a secret nor a key marked sensitive)
+  in a file of mode 600, bound to the core by an HMAC, read without following links and within a size bound; a cached
+  value never stops a boot and is judged again as a row is. The rows read before the store answers may only turn an
+  integrity check on, and a log level row never hides warnings. Removing a row whose value the boot requires is
+  refused unless forced, and a forced removal is recorded as such.
+- **Joining a core on a platform without DNS** and **audit storage performance** (functional fixes, not audit
+  findings): a joining core without DNS discovery now joins the Raft cluster; for 30 seconds after a join, a
+  registration could be created for good on another core than the one asked for; `bin/bootstrap.js new-core` run on
+  a core without the cluster CA created a second CA; on a core with many accounts, verifying or pruning the audit
+  chain on PostgreSQL read whole trails per page, and the platform trail's retention on SQLite held the server per
+  statement. `GET /access-info` returns access ids in the form the other access methods use.
+
 ---
 
 ## 5. Known residual risks and planned work
@@ -4522,7 +4574,17 @@ on a per-peer stream created before that release, the first identity that relate
 
 **Platform trail retention.** Anyone with shell access to a core can shorten the retention in its files or remove
 trail records, `bin/admin.js audit prune` included; each removal made by the server or by that command is recorded
-in the trail first. Keep an export outside the core where the trail must be kept.
+in the trail first. Keep an export outside the core where the trail must be kept. Since 2.0.0-rc.108 the audit
+chain (on by default) lets `bin/audit-chain.js verify` find records edited, removed or inserted through the
+records alone; whoever can write the store can still recompute the chain, cut its tail or drop its tables, unless
+signed checkpoints are on and a copy of them is kept out of that writer's reach. Records written before the
+upgrade, or by a process of an earlier release, are not protected (the latter are reported).
+
+**Key root.** Until `auth.keyRoot` is set (2.0.0-rc.108), the keys that protect stored tokens, TOTP secrets, the
+erasure ledger and the telemetry credentials are derived from `auth.adminAccessKey`, which is also sent as a
+credential; the core warns at every start. `auth.keyRoot` cannot be changed in that release: when its value is
+believed exposed, give each purpose kept at rest its own dedicated key (`SINGLE-TO-MULTIPLE.md`, "Taking the
+stored data off an exposed root").
 
 **OAuth2 token exchange on a core that is not the leader.** Since 2.0.0-rc.104 the exchange reads the client
 records from the answering core's copy of the platform data. A change of a resource server's role or allowed
@@ -4674,3 +4736,4 @@ This report is updated with every release that carries a security fix:
 | 42 | 2026-12-11 | 2.0.0-rc.40 to 2.0.0-rc.105 | Adds 2.0.0-rc.105, a security hotfix of 2.0.0-rc.104: one counted finding (High: a stream query whose `any` part resolved to no stream kept its unchecked `all` entries), counts 105 (31 High). Deployed on the maintainers' platforms (2026-12-11). |
 | 43 | 2026-12-11 | 2.0.0-rc.40 to 2.0.0-rc.106 | Adds 2.0.0-rc.106: no counted finding, counts unchanged (105); new surface reviewed before release (account suspension before erasure, the hostings hierarchy in the platform store and a core's availability to new accounts), opt-in access request proofs, an operator tool hardening, scoped notification fixes, a dependency update (`css-what`); section 5 updates the access request item. Deployed on the maintainers' platforms (2026-12-11). |
 | 44 | 2026-12-13 | 2.0.0-rc.40 to 2.0.0-rc.107 | Adds 2.0.0-rc.107: no counted finding, counts unchanged (105); the delegation relationship bound to the delegate account (completion of a 2.0.0-rc.47 hardening), new administration surface reviewed before release (values of one core in the platform store), the mail template fallback and functional fixes; section 5 updates the delegation item. Deployed on the maintainers' platforms (2026-12-13). |
+| 45 | 2026-12-16 | 2.0.0-rc.40 to 2.0.0-rc.108 | Adds 2.0.0-rc.108: no counted finding, counts unchanged (105); the audit chain on by default, the key root apart from the admin key (hardening), new administration surface reviewed before release (hosted sites and adapter routes as platform rows, the platform configuration boot cache) and functional fixes; section 5 updates the platform trail item and adds the key root. Deployed on the maintainers' platforms (2026-12-16). |
