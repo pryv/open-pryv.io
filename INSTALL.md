@@ -338,7 +338,9 @@ limits and call timeout, `accessTracking.isActive`, `user-account.delete`,
 `updates.ignoreProtectedFields`, `auth.usernameChangeLimit`, the account policy `account.*` one key per setting,
 `managedStorage.onUserDelete` and `retentionDays`, `accountErasure.ledger.retentionDays`) and the services (the mail
 switches, template names and sender, Let's Encrypt, the OAuth lifetimes, developer space and client metadata documents,
-the cross-account messaging peers and budgets, the delegation limits, shared secrets, the setup) can be set once for
+the cross-account messaging peers and budgets, the delegation limits, shared secrets, the setup), the proxied hosted
+sites and the adapter routes' names and paths (`hostedSites`, `adapterRoutes`: see
+[Hosted sites](#proxied-sites-for-the-whole-platform-platform-store) and [Adapter routes](#adapter-routes-a-sidecar-under-adaptername)) can be set once for
 the whole platform, through the API (`/system/admin/platform-config`, the portal) or from a core's shell:
 
 ```
@@ -1274,6 +1276,39 @@ yourself.
 Known limitation: `/socket.io/` on a site host is still answered by the API's Socket.IO
 endpoint, which takes that path before any other handler.
 
+### Proxied sites for the whole platform (platform store)
+
+The platform store can hold proxied sites for every core: `node bin/platform-config.js set hostedSites
+'{"portal":{"proxy":"https://pryv.github.io/app-web-platform-portal/"}}'`, or the API / portal (owner, with a recent
+second factor). The row adds sites to each core's own `hostedSites` (a core keeps the sites of its files) and is served
+after a restart of the workers (`POST /system/admin/core/restart-workers`); the master of each core lists the new names
+on its core-info row at its next load of the store (within `platform.configPollSeconds`), so they are reserved as
+usernames and answered by the embedded DNS before the workers restart. A row only adds sites: it never changes a site
+of a core's files (static or proxy), which is changed in those files. A row is narrower than the files:
+
+- no `static` (a folder is one core's disk): proxied sites only, `https://` to a public host name (no IP address, no
+  one-label name, no `localhost`, `.local`, `.internal`, `.lan`, `home.arpa` or other private or reserved domain). The
+  core connects to it through the same guard as a platform-store event types source: a name that resolves to a
+  private, loopback or link-local address is refused at connection (502).
+- `headers` limited to `cache-control`, `content-security-policy`, `cross-origin-embedder-policy`,
+  `cross-origin-opener-policy`, `cross-origin-resource-policy`, `permissions-policy` and `x-robots-tag`;
+  `frameAncestors` limited to `'self'`, `'none'` (alone) and `https://` origins without wildcard; `hsts` `auto` or
+  `always` (never `never`); at most 20 sites. A `content-security-policy` may carry `report-uri` / `report-to`: the
+  browsers of the site's visitors then send their violation reports where the row says.
+- A site name already held by an account, a core id, a static DNS entry or OAuth issuer label of a core, or a DNS
+  record is refused at write (409 `hosted-site-name-in-use`, through the API and `bin/platform-config.js`, whose
+  `--force` writes it anyway).
+- **The whole row** is not applied on a core whose files hold a site under one of its names (static or proxy), or
+  where its sites cannot be served (no `dns.domain` nor dnsLess, a name of that core, an API route in dnsLess): one
+  name in conflict keeps all the row's sites off that core. The list route says why (`notApplied`); the write through
+  that core is refused (400 `platform-config-cross-check`).
+- **One site** of an applied row is left out on a core whose boot checks refuse it (an account or a core id holding
+  its name, for instance an account created between the write and the restart): the other sites are served, the boot
+  goes on, the boot logs name the site, and that core does not advertise the name (the account keeps its host).
+
+Removing the row gives each core its files' sites back (after a restart of the workers). A core that must keep its own
+sites pins the key (`platform.configStore.localOnly: [hostedSites]`).
+
 
 ## Adapter routes (a sidecar under `/adapter/<name>/`)
 
@@ -1293,6 +1328,13 @@ adapterRoutes:
 
 Keys, forwarded and stripped headers, the 400 / 413 / 502 / 504 answers, a Docker example and
 troubleshooting: [docs/adapter-routes.md](docs/adapter-routes.md).
+
+The platform store can hold the route names and their `paths` for every core (`bin/platform-config.js set
+adapterRoutes '{"calendar":{"paths":["/adapter/calendar/"]}}'`, or the API / portal: owner, with a recent second
+factor; at most 50 routes). `upstream`, `maxBodyBytes` and `idleTimeoutMs` stay in each core's files (the sidecar is
+an address of the core's own network): the row merges by name with the files' routes, a route it names that a core's
+files give no upstream is not served on that core (a warning at boot), and a row none of whose routes has an upstream
+there is not applied there (`notApplied`). Applied at a restart of the workers.
 
 ## Data directories
 

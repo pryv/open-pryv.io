@@ -204,7 +204,9 @@ describe('[PLCS] platform configuration schema', function () {
     const checked = (key) => key === 'oauth.clientRegistration.mode' || /^oauth\.clientRegistration\.levels\.[A-Za-z]+\.scopeTemplate$/.test(key) ||
       key === 'accountErasure.ledger.retentionDays' || key === 'letsEncrypt.enabled' ||
       // The keys read before the store answers, where a boot cache is ([PCK22]); the account quotas where the data store counts them ([PCK20]).
-      SCHEMA[key].early === true || /^limits\.(account|fields|accesses|events)\./.test(key);
+      SCHEMA[key].early === true || /^limits\.(account|fields|accesses|events)\./.test(key) ||
+      // The adapter routes, where this core's files give one of the row's routes an upstream ([PSR6]).
+      key === 'adapterRoutes';
     for (const [key, d] of Object.entries(SCHEMA)) if (!checked(key)) assert.equal(d.localCheck, undefined, key);
     // The scope templates: checked by the installed OAuth grammar; with none installed (here), never refused.
     for (const [key, d] of Object.entries(SCHEMA)) {
@@ -312,8 +314,13 @@ describe('[PLCS] platform configuration schema', function () {
       if (modulesBefore.has(file)) continue;
       for (const p of readsOf(fs.readFileSync(file, 'utf8'), MODULE_READ)) afterReads.push([path.relative(root, file), p]);
     }
+    // Read by the master after the load to check them and log them (a row that
+    // fails the checks is not served, never stops the boot) and to republish the
+    // site names (`followHostedSiteNames`): it serves neither, the workers do.
+    const MASTER_CHECKS_ONLY = ['hostedSites', 'adapterRoutes'];
     for (const [where, p] of afterReads) {
       for (const [key, def] of Object.entries(SCHEMA)) {
+        if (MASTER_CHECKS_ONLY.includes(key)) continue;
         if (overlaps(key, p) && def.appliesAt === 'restart' && def.early !== true) hits.push(where + ' reads ' + p + ' (' + key + ', appliesAt restart: the master is not restarted with the workers)');
       }
     }

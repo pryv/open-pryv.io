@@ -85,6 +85,46 @@
   every statement (300-byte and 50 KB records) and 0.26 s with 50 KB records without added latency; SQLite with 50 KB
   records 0.36 s; live writes fired on the same trail during each import were all chained.
 
+### Platform configuration: hosted sites and adapter routes as platform rows
+
+- `platformConfig/siteRows.ts`: the row schemas (`HOSTED_SITES_VALUE`, `ADAPTER_ROUTES_VALUE`),
+  `publicHostProblem`, the value checks (`hostedSitesRowProblem`, `adapterRoutesRowProblem`), the
+  local check of the routes (`adapterRoutesLocalCheck`: no route of the row has an upstream in this
+  core's files) and the cross-checks (the areas' `describe*` on the merged value; for `hostedSites`,
+  also a site the row names that this core's files define: a row only adds sites).
+  `rowNamedFilesSites` / `rowNamedFilesSitesProblems`: the same refusal for a row of the boot cache,
+  run by `config-validation.js` (path `hostedSites.<name>`, so the drop rule leaves the cached row out).
+- `platformConfig/index.ts` `withCandidate`: an object candidate of a key without `replaces` merges
+  with this core's own value of the key (`getLocal` when the reader has one: at a write the files,
+  not the row in force; at a load what the rows applied before give), objects key by key, anything
+  else replaced, as the configuration merges its scopes; before, it replaced it, so a cross-check of
+  an object row did not see the files' entries. `crossCheckProblems` hands the key's `crossCheck` the
+  candidate (`CrossCheckCandidate`: the value and a reader of this core's own values).
+- `platformConfig/siteSources.ts`: `hostedSitesBySource` (the sites and those a row gives, decided by
+  value in one read of the configuration: a site is the files' only when the files give the very
+  same site, anything else is guarded), `followHostedSiteNames` (the master's listener after each
+  load: judges the withheld names again, then `registerSelf` when the stored `sites` differ; a load
+  landing during a check runs one more). `bin/master.js` registers it beside `followHostingRow`.
+- `hostedSites.ts`: `withholdSiteNames` / `isSiteNameWithheld`, the names this process's boot checks
+  did not serve; `hostedSiteNames` leaves them out (not advertised on the core-info row, not reserved),
+  and `platformLabels.ts` does not take them for a site (the username-rewriter gives the host to the
+  account). The master and the API workers withhold their dropped row sites, then `registerSelf`.
+- `adapterRoutes.ts`: `adapterRoutesInputFromConfig` leaves out, on a reader with `getLocal`, a route
+  without an upstream that this core's own values do not name (`notServedHere`, a warning each);
+  `withoutUnservedRoutes`, `pathProblem` exported. `hostedSites.ts` exports `DISTRIBUTION_NAMES`.
+- `hostedSitesIngress.ts`: `guardedSites` (required of a typed caller; an `https.Agent` of their own
+  with `types.ts` `guardedLookup` behind a typed wrapper; an http or IP-address upstream among them
+  answers 502), `checkHostedSitesWithRows` (a site only a row gives judged on its own and dropped on a
+  problem), `hostedSitesToServe` (both from one read: the sites served, the guarded ones, the
+  problems of the files' sites, the dropped row sites). `server.ts` and `bin/master.js` use it. The
+  adapter routes served all have their upstream in the files: their boot problems stop the boot.
+- API: `methods/helpers/hostedSiteNames.ts` (`heldSiteNames`: core ids, `dnsNames` / `staticNames`
+  of every core-info row, DNS records, then accounts and their aliases), used by
+  `system.platformConfig.set` / `validate` and by `bin/platform-config.js set` / `import`.
+- Tests `[PSR1]`..`[PSR10]` and `[PCBW7]` (business), `[PSRA1]`..`[PSRA11]` and `[HSB4]` (api-server); `[PLCS11]`
+  and `[PLCS13]` updated (the master reads both keys to check and log them, serves neither).
+  `[PSRA11]` walks the express routes: no first segment of an API route may be a dnsLess site name.
+
 ### Tests: no reset of the test configuration scope to empty; whole values in the ciphertext checks
 
 - `reg-multicore.test.js`, `reg-multicore-dnsless-false.test.js` and the cache acceptance test reset the test

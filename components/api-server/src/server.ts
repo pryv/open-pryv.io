@@ -7,6 +7,7 @@
 import { createRequire } from 'node:module';
 import type { ConfigLike as BoilerConfig, Logger } from '@pryv/boiler';
 import type { ValidityVerdict } from 'business/src/acme/certUtils.ts';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 const require = createRequire(import.meta.url);
 // Always require application first to be sure boiler is initialized
 const { getApplication } = require('api-server/src/application.ts');
@@ -23,11 +24,11 @@ const { WebhooksService } = require('webhooks/src/service.ts');
 const { buildHfsIngress } = require('./hfsIngress.ts');
 const { buildPreviewsIngress, previewsWorkerRuns } = require('./previewsIngress.ts');
 const { usernameInHost } = require('business/src/usernameSubdomains.ts');
-const { buildHostedSitesIngress, checkHostedSitesAtBoot } = require('./hostedSitesIngress.ts');
+const { buildHostedSitesIngress, hostedSitesToServe } = require('./hostedSitesIngress.ts') as typeof import('./hostedSitesIngress.ts');
 const { guardIngress } = require('./ingressGuard.ts');
 const { applyResponseIdleTimeout, readResponseIdleTimeoutMs } = require('./callLimits.ts');
-const { parseHostedSites } = require('business/src/hostedSites.ts');
-const { parseAdapterRoutes, checkAdapterRoutesAtBoot } = require('business/src/adapterRoutes.ts');
+const { withholdSiteNames } = require('business/src/hostedSites.ts');
+const { parseAdapterRoutes, checkAdapterRoutesAtBoot, adapterRoutesInputFromConfig } = require('business/src/adapterRoutes.ts');
 const { buildAdapterIngress, attachAdapterContinueCheck, adapterAddressingFor } = require('./adapterIngress.ts');
 const { getPlatform } = require('platform');
 const { checkValidityWindow, clockSkewSecondsFromConfig } = require('business/src/acme/certUtils.ts');
@@ -104,27 +105,38 @@ class Server {
       logger: this.logger
     });
     // Hosted sites answer next (after adapter routes, below): their traffic never reaches HFS or the API
-    // middleware. A site that cannot be served (no folder, or its name is a
-    // core id or a user's) stops the boot, so this core never advertises it half-way.
-    const sites = parseHostedSites(config);
+    // middleware. A site of the files that cannot be served (no folder, or its
+    // name is a core id or a user's) stops the boot, so this core never
+    // advertises it half-way; a site only a row of the platform store gives is
+    // left out on this core instead, its name withheld (neither advertised nor
+    // taken for a site here: the account that holds it keeps its host).
     const platform = await getPlatform();
     if (platformEarly) await platform.registerSelf();
     // The username-rewriter (expressApp.ts) skips the platform's names: keep
     // them current, so a DNS record written on another core is learnt within
     // the interval (unref'd timer, a failed read keeps the previous names).
     if (usernameInHost(config)) platform.startPlatformNamesRefresh();
-    const siteProblems = await checkHostedSitesAtBoot(sites, await getUsersRepository(), platform);
-    if (siteProblems.length > 0) {
-      throw new Error('Hosted sites cannot be served: ' + siteProblems.join('; '));
+    const served = await hostedSitesToServe(config, await getUsersRepository(), platform);
+    if (served.problems.length > 0) {
+      throw new Error('Hosted sites cannot be served: ' + served.problems.join('; '));
     }
-    for (const site of sites.values()) {
-      this.logger.info(`hosted site ${site.name}: ${site.kind === 'static' ? 'static ' + site.root : 'proxy ' + site.upstream}`);
+    for (const [name, problems] of served.dropped) {
+      this.logger.error(`hosted site ${name} (platform store) not served on this core, its name not advertised: ${problems.join('; ')}`);
+    }
+    if (served.dropped.size > 0) {
+      withholdSiteNames(served.dropped.keys());
+      await platform.registerSelf();
+      await platform.refreshPlatformNames();
+    }
+    for (const site of served.sites.values()) {
+      this.logger.info(`hosted site ${site.name}: ${site.kind === 'static' ? 'static ' + site.root : 'proxy ' + site.upstream}${served.guardedSites.has(site.name) ? ' (platform store)' : ''}`);
     }
     const sitesDispatch = buildHostedSitesIngress({
-      sites,
+      sites: served.sites,
       domain: (config.get('dns:domain') as string) || null,
       dnsLess: config.get('dnsLess:isActive') === true,
-      logger: this.logger
+      logger: this.logger,
+      guardedSites: served.guardedSites
     });
     // Image previews, the same way: `/{user}/previews/events/{id}` (or
     // `/previews/events/{id}` with the username in the host) goes to the previews
@@ -145,14 +157,20 @@ class Server {
       ? toExpress
       : (req: unknown, res: unknown) => previewsDispatch(req, res, toExpress);
     const toHfs = (req: unknown, res: unknown) => hfsDispatch(req, res, toPreviews);
-    const toSites = (req: unknown, res: unknown) => sitesDispatch(req, res, toHfs);
+    const toSites = (req: unknown, res: unknown) => sitesDispatch(req as IncomingMessage, res as ServerResponse, toHfs);
     // Adapter routes answer before everything else (Socket.IO's own path
     // aside): `/adapter/<name>/...` on every host goes to the route's sidecar.
     // No core route starts like that, so nothing of the API is shadowed.
+    // A route a row of the platform store names without an upstream in this
+    // core's files is not served here (left out by parseAdapterRoutes).
     const adapterRoutes = parseAdapterRoutes(config);
+    for (const name of adapterRoutesInputFromConfig(config).notServedHere ?? []) {
+      this.logger.warn(`adapter route ${name} (platform store) not served on this core: no upstream in this core's files`);
+    }
     let toAdapters = toSites;
     let adaptersDispatch: { refuseBeforeContinue: unknown } | null = null;
     if (adapterRoutes.size > 0) {
+      // Every route served has its upstream in this core's files: a problem stops the boot.
       const adapterProblems = await checkAdapterRoutesAtBoot(adapterRoutes, await getUsersRepository());
       if (adapterProblems.length > 0) {
         throw new Error('Adapter routes cannot be served: ' + adapterProblems.join('; '));

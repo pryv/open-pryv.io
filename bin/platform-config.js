@@ -363,9 +363,40 @@ function crossCheckRefused (problems, force) {
   return true;
 }
 
+/**
+ * The site names of a `hostedSites` value that something of the platform
+ * holds already (an account, a core id, a name a core answers itself, a DNS
+ * record): what the API refuses with 409 `hosted-site-name-in-use`. One
+ * message, or none (another key, a value the schema refuses).
+ */
+async function siteNameProblems ({ db, pc }, key, value) {
+  if (key !== 'hostedSites' || value == null || pc.valueErrors(key, value) != null) return [];
+  const { heldSiteNames, heldSiteNamesMessage } = require('../components/api-server/src/methods/helpers/hostedSiteNames.ts');
+  const usersLocalIndex = require('storages').usersLocalIndex;
+  const held = await heldSiteNames(Object.keys(value), {
+    // An account or an alias of this core, or a name a core holds (the name -> core row).
+    usernameExistsOnPlatform: async (name) => (await usersLocalIndex.usernameExists(name)) || (await db.getUserCore(name)) != null,
+    getAllCoreInfos: () => db.getAllCoreInfos(),
+    getAllDnsRecords: () => db.getAllDnsRecords()
+  });
+  return held.length === 0 ? [] : [key + ': ' + heldSiteNamesMessage(held)];
+}
+
+/** Refuses (1) when a site name is held already, unless --force; prints it either way. */
+function siteNamesRefused (problems, force) {
+  if (problems.length === 0) return false;
+  if (force) {
+    console.log('Written although a site name is held already (--force; a core\'s boot leaves such a site out):\n  ' + problems.join('\n  '));
+    return false;
+  }
+  console.error('platform-config: refused, as the API refuses it (hosted-site-name-in-use):\n  ' + problems.join('\n  ') + '\n(--force writes it anyway)');
+  return true;
+}
+
 async function setCommand ({ config, db, pc }, key, raw, force, shorten, allowOrphans) {
   const value = parseValue(raw);
   if (crossCheckRefused((await crossCheck(config, pc, key, value)).map((p) => key + ': ' + p), force)) return 1;
+  if (siteNamesRefused(await siteNameProblems({ db, pc }, key, value), force)) return 1;
   if (shorten) refuseUnrecordedShortening(config);
   const orphans = key === 'hostings' && pc.valueErrors(key, value) == null
     ? await orphansGate({ config, db, pc }, new Map([[key, value]]), allowOrphans)
@@ -510,6 +541,10 @@ async function importCommand ({ config, db, pc }, file, force, allowOrphans, wit
     for (const p of await coreProblems({ config, db, pc }, key, value, new Map(Object.entries(entries)))) checks.push('row of this core ' + key + ': ' + p);
   }
   if (crossCheckRefused(checks, force)) {
+    console.error('platform-config: nothing imported.');
+    return 1;
+  }
+  if (siteNamesRefused(await siteNameProblems({ db, pc }, 'hostedSites', entries.hostedSites), force)) {
     console.error('platform-config: nothing imported.');
     return 1;
   }

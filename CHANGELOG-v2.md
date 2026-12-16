@@ -58,6 +58,38 @@
   chain, instead of "No record older than ...". Records of removals dated in the future no longer stop the
   retention: the record a removal writes is found by its place in the audit chain, not among the newest by time.
 
+### Platform configuration: hosted sites and adapter routes as platform rows
+
+- **`hostedSites` platform row** (owner only, recent second factor, applies at a restart of the
+  workers): proxied sites added to each core's own `hostedSites`. A row only adds sites: a core whose
+  files define one of its names (static or proxy) does not apply the row, and a write through that
+  core is refused (400 `platform-config-cross-check`); such a site is changed in the files. Narrower
+  than the files: no `static`; `proxy` `https://` to a public host
+  name (no IP address, one-label name or private / reserved domain), fetched through the guard of a
+  platform-store event types source (a name resolving to a private, loopback or link-local address is
+  refused at connection, answered 502); `headers` limited to `cache-control`,
+  `content-security-policy`, `cross-origin-embedder-policy`, `cross-origin-opener-policy`,
+  `cross-origin-resource-policy`, `permissions-policy`, `x-robots-tag`; `frameAncestors` limited to
+  `'self'`, `'none'` (alone) and `https://` origins without wildcard; `hsts` `auto` or `always`; at
+  most 20 sites.
+- **New refusal `hosted-site-name-in-use`** (409, `PUT /system/admin/platform-config/hostedSites`,
+  the dry run included): a site name already held by an account (or one of its aliases), a core id, a
+  name a core answers itself (static DNS entry, OAuth issuer label) or a DNS record; `data.names`
+  lists `{ name, heldBy }` (`account`, `core`, `dns-name`). `bin/platform-config.js set` and `import`
+  refuse it too (`--force` writes it anyway).
+- **`adapterRoutes` platform row** (owner only, recent second factor, restart of the workers): route
+  names and `paths` only, at most 50; `upstream`, `maxBodyBytes`, `idleTimeoutMs` stay in each core's
+  files. A route the row names without an upstream in a core's files is not served there (a boot
+  warning); a row none of whose routes has one is listed as not applied on that core.
+- A row site or route never stops a boot: a row a core's checks refuse (a site of the same name in
+  its files) is not applied there, a row site its boot checks refuse (an account or a core id holding
+  the name) is not served there and its name is not advertised by that core (the account keeps its
+  host), with the reason in the list route (`notApplied`) and the boot log. The master of each core
+  lists the site names a row adds on its core-info row (`sites`) after its next load of the store, so
+  the embedded DNS answers them and every core reserves them as usernames before the workers restart.
+- `bin/platform-config.js set hostedSites|adapterRoutes`, `config/lockdown-profiles/gitops.yml` lists
+  both keys read-only.
+
 ### Platform configuration: the boot cache, the keys read before the store answers
 
 - **Boot cache.** The master of each core keeps a copy of the platform store values the core applied

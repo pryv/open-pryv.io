@@ -624,12 +624,18 @@ function checkMfaConfig (config, problems) {
 }
 
 // hostedSites shape (names, exactly one of static/proxy, upstream loop, header
-// allow-list, topology). The folder and username checks need the filesystem and
-// the users database: the api-server runs them before it listens.
+// allow-list, topology), and a row of the boot cache that names a site of this
+// core's files (a row only adds sites: the row is dropped, as its load would
+// leave it out). The folder and username checks need the filesystem and the
+// users database: the api-server runs them before it listens.
 function checkHostedSites (config, problems) {
   const { describeHostedSites, hostedSitesInputFromConfig } = require('../../components/business/src/hostedSites.ts');
+  const { rowNamedFilesSitesProblems } = require('../../components/business/src/platformConfig/siteRows.ts');
   for (const message of describeHostedSites(hostedSitesInputFromConfig(config)).problems) {
     problems.push({ message, path: ['hostedSites'], payload: {} });
+  }
+  for (const { name, message } of rowNamedFilesSitesProblems(config)) {
+    problems.push({ message, path: ['hostedSites', name], payload: {} });
   }
 }
 
