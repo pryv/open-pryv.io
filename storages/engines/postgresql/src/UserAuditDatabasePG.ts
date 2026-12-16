@@ -107,6 +107,19 @@ type StreamIndexView = { isComplete: () => boolean };
 const NO_STREAM_INDEX: StreamIndexView = { isComplete: () => false };
 
 /**
+ * The account's id as the reads of the chain compare `user_id` to it: an
+ * uncorrelated scalar subquery, planned as a value unknown at plan time. Given
+ * the bare parameter, the planner looks the account up in the most common
+ * values of `user_id`; an account loaded since the last `ANALYZE` of these
+ * shared tables is not there and, when the known accounts fill that list, is
+ * estimated at one row: every index starting with `user_id` then costs the
+ * same, and a lookup "by the unique key" reads the account's whole chain by
+ * `user_id` alone and filters the rest. With this form the planner counts an
+ * average account and the two-column index wins in every state.
+ */
+const ACCOUNT_ID = '(SELECT $1::text)';
+
+/**
  * The insert of one record. The second form writes nothing for a user id the
  * users index does not hold, and keeps the index entry it found until the
  * insert commits: an account erasure, which removes the entry, waits for it
@@ -664,7 +677,7 @@ class UserAuditDatabasePG {
    * statement returns at once). With `ceiling`, `unchained` counts the
    * selected records that have no chain row (same selection). With
    * `through` (the last record of a window read before), none after it in
-   * the order `time, eventid`.
+   * the order `time, eventid`. The account's id is bound as `ACCOUNT_ID`.
    */
   async pruneRange (beforeTime: number, maxCount: number, ceiling: number | null = null, through: PruneBoundary | null = null): Promise<PruneRange> {
     const extra: unknown[] = ceiling == null ? [] : [ceiling];
@@ -674,12 +687,12 @@ class UserAuditDatabasePG {
       bound = ` AND (time, eventid) <= ($${4 + extra.length}::float8, $${5 + extra.length}::text)`;
       extra.push(through.time, through.id);
     }
-    const prefix = 'SELECT time, eventid FROM audit_events WHERE user_id = $1 AND time < $2' + bound + (ceiling == null ? '' : ABOVE_CEILING_KEPT(ceilingParam)) +
+    const prefix = `SELECT time, eventid FROM audit_events WHERE user_id = ${ACCOUNT_ID} AND time < $2` + bound + (ceiling == null ? '' : ABOVE_CEILING_KEPT(ceilingParam)) +
       ' ORDER BY time ASC, eventid ASC LIMIT $3';
     const values = [this.userId, beforeTime, maxCount, ...extra];
     const counted = ceiling == null
       ? `SELECT count(*)::int AS count FROM (${prefix}) p`
-      : `SELECT count(*)::int AS count, (count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM audit_chain c WHERE c.user_id = $1 AND c.eventid = p.eventid)))::int AS unchained FROM (${prefix}) p`;
+      : `SELECT count(*)::int AS count, (count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM audit_chain c WHERE c.user_id = ${ACCOUNT_ID} AND c.eventid = p.eventid)))::int AS unchained FROM (${prefix}) p`;
     const row = (await this.db.query(counted, values)).rows[0];
     const count = Number(row.count);
     const unchained = ceiling == null ? {} : { unchained: Number(row.unchained) };
@@ -693,14 +706,15 @@ class UserAuditDatabasePG {
    * Removes the oldest rows through `boundary` (order `time, eventid`), at
    * most `limit`, and their audit chain rows, in one statement on the write
    * pool; with `ceiling`, never a row chained above it. The trigger on
-   * `audit_events` removes their rows of `audit_event_streams`.
+   * `audit_events` removes their rows of `audit_event_streams`. The account's
+   * id is bound as `ACCOUNT_ID`.
    */
   async pruneThrough (boundary: PruneBoundary, limit: number, ceiling: number | null = null): Promise<{ removed: number }> {
     const res = await this.db.query(
-      'WITH gone AS (DELETE FROM audit_events WHERE user_id = $1 AND eventid IN (' +
-      'SELECT eventid FROM audit_events WHERE user_id = $1 AND (time, eventid) <= ($2::float8, $3::text)' + (ceiling == null ? '' : ABOVE_CEILING_KEPT('$5')) +
+      `WITH gone AS (DELETE FROM audit_events WHERE user_id = ${ACCOUNT_ID} AND eventid IN (` +
+      `SELECT eventid FROM audit_events WHERE user_id = ${ACCOUNT_ID} AND (time, eventid) <= ($2::float8, $3::text)` + (ceiling == null ? '' : ABOVE_CEILING_KEPT('$5')) +
       ' ORDER BY time ASC, eventid ASC LIMIT $4) ' +
-      'RETURNING eventid), unlinked AS (DELETE FROM audit_chain c USING gone WHERE c.user_id = $1 AND c.eventid = gone.eventid) ' +
+      `RETURNING eventid), unlinked AS (DELETE FROM audit_chain c USING gone WHERE c.user_id = ${ACCOUNT_ID} AND c.eventid = gone.eventid) ` +
       'SELECT count(*)::int AS removed FROM gone',
       [this.userId, boundary.time, boundary.id, limit, ...(ceiling == null ? [] : [ceiling])]
     );
@@ -710,22 +724,26 @@ class UserAuditDatabasePG {
   /**
    * Removes the chained records whose chain row is at most `seq` and whose
    * `time` is under `beforeTime`, lowest seq first, at most `limit`, with
-   * their chain rows, in one statement on the write pool. Every step goes by
-   * a key, whatever the tables' statistics: the chain is read in seq order
-   * by its primary key, each record's time by a scalar lookup on the unique
-   * key `(user_id, eventid)`; the records go by that key and their chain rows
-   * by their seqs (`= ANY` of the picked ones: index probes, where a join
-   * with the removed records could be planned as a hash over every chain row
-   * of the account). A chain row whose record is gone (its time reads null),
-   * a record not older than `beforeTime`, a record outside the chain, the
-   * head and the checkpoints stay.
+   * their chain rows, in one statement on the write pool. The chain is read
+   * in seq order by its primary key, each record's time by a scalar lookup
+   * on the unique key `(user_id, eventid)`; the records go by that key and
+   * their chain rows by their seqs (`= ANY` of the picked ones: index probes,
+   * where a join with the removed records was planned, with no statistics,
+   * as a hash over every chain row of the account). The account's id is
+   * bound as `ACCOUNT_ID`: compared to the bare parameter, an account the
+   * tables' statistics do not know yet was estimated at one row and each
+   * lookup read its whole chain. A chain row whose record is gone (its time
+   * reads null), a record not older than `beforeTime`, a record outside the
+   * chain, the head and the checkpoints stay. Each call reads again the rows
+   * at or below `seq` that do not go (a record gone, or not old enough):
+   * bounded by what is left below a cut.
    */
   async pruneChainedThrough (seq: number, beforeTime: number, limit: number): Promise<{ removed: number }> {
     const res = await this.db.query(
-      'WITH pick AS (SELECT c.seq, c.eventid FROM audit_chain c WHERE c.user_id = $1 AND c.seq <= $2::bigint ' +
-      'AND (SELECT a.time FROM audit_events a WHERE a.user_id = $1 AND a.eventid = c.eventid) < $3::float8 ORDER BY c.seq ASC LIMIT $4), ' +
-      'gone AS (DELETE FROM audit_events a WHERE a.user_id = $1 AND a.eventid = ANY (ARRAY(SELECT eventid FROM pick)) RETURNING a.eventid), ' +
-      'unlinked AS (DELETE FROM audit_chain c WHERE c.user_id = $1 AND c.seq = ANY (ARRAY(SELECT p.seq FROM pick p WHERE p.eventid IN (SELECT eventid FROM gone)))) ' +
+      `WITH pick AS (SELECT c.seq, c.eventid FROM audit_chain c WHERE c.user_id = ${ACCOUNT_ID} AND c.seq <= $2::bigint ` +
+      `AND (SELECT a.time FROM audit_events a WHERE a.user_id = ${ACCOUNT_ID} AND a.eventid = c.eventid) < $3::float8 ORDER BY c.seq ASC LIMIT $4), ` +
+      `gone AS (DELETE FROM audit_events a WHERE a.user_id = ${ACCOUNT_ID} AND a.eventid = ANY (ARRAY(SELECT eventid FROM pick)) RETURNING a.eventid), ` +
+      `unlinked AS (DELETE FROM audit_chain c WHERE c.user_id = ${ACCOUNT_ID} AND c.seq = ANY (ARRAY(SELECT p.seq FROM pick p WHERE p.eventid IN (SELECT eventid FROM gone)))) ` +
       'SELECT count(*)::int AS removed FROM gone',
       [this.userId, seq, beforeTime, limit]
     );
@@ -979,12 +997,12 @@ function chainRowOf (r: Record<string, unknown>): AuditChainRow {
  * above it stays (`param`: the ceiling's placeholder). A scalar lookup of the
  * record's chain row by the unique key `(user_id, eventid)` (a record outside
  * the chain reads 0 and goes; a ceiling of 0 keeps every chained record): its
- * plan is one index probe per candidate whatever the table's statistics,
- * where a `NOT EXISTS (... seq > ceiling)` could be planned as an anti-join
- * over every chain row above the ceiling.
+ * plan is one index probe per candidate (the account's id bound as
+ * `ACCOUNT_ID`, see there), where a `NOT EXISTS (... seq > ceiling)` could
+ * be planned as an anti-join over every chain row above the ceiling.
  */
 const ABOVE_CEILING_KEPT = (param: string): string =>
-  ` AND COALESCE((SELECT c.seq FROM audit_chain c WHERE c.user_id = $1 AND c.eventid = audit_events.eventid), 0) <= ${param}::bigint`;
+  ` AND COALESCE((SELECT c.seq FROM audit_chain c WHERE c.user_id = ${ACCOUNT_ID} AND c.eventid = audit_events.eventid), 0) <= ${param}::bigint`;
 
 function boundaryOf (row: Record<string, unknown>): PruneBoundary {
   return { time: Number(row.time), id: String(row.eventid) };

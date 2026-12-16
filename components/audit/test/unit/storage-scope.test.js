@@ -58,6 +58,24 @@ describe('[AUSC] audit storage scope', function () {
     assert.strictEqual(indexReads.length, 1, 'the guarded insert only');
   });
 
+  it('[AUSC4] on PostgreSQL the removal statements compare `user_id` to the account id bound as a scalar subquery, never to the bare parameter', function () {
+    const text = read('storages/engines/postgresql/src/UserAuditDatabasePG.ts');
+    assert.ok(text.includes("const ACCOUNT_ID = '(SELECT $1::text)';"), 'the bound form');
+    const methods = ['pruneRange', 'pruneThrough', 'pruneChainedThrough'];
+    const parts = methods.map((name) => {
+      const start = text.indexOf(`\n  async ${name} (`);
+      assert.ok(start > 0, name);
+      return [name, text.slice(start, text.indexOf('\n  }\n', start))];
+    });
+    const kept = text.indexOf('\nconst ABOVE_CEILING_KEPT = ');
+    assert.ok(kept > 0, 'ABOVE_CEILING_KEPT');
+    parts.push(['ABOVE_CEILING_KEPT', text.slice(kept, text.indexOf(';\n', kept))]);
+    for (const [name, body] of parts) {
+      assert.ok(!/user_id\s*=\s*\$1\b/.test(body), name + ' compares user_id to the bare parameter');
+      assert.ok(body.includes('user_id = $' + '{ACCOUNT_ID}'), name + ' binds the account id');
+    }
+  });
+
   it('[AUSC3] on SQLite the audit handle lists actions and accesses, the handle of the user events does not', async function () {
     const { SqliteStorage } = require('storages/engines/sqlite/src/userSQLite/Storage.ts');
     const { getStorage } = require('storages/engines/sqlite/src/userSQLite/index.ts');

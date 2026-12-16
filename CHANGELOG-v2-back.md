@@ -10,10 +10,18 @@
   access / action terms follow on SQLite as in `pruneThrough`. A record not older than `beforeTime`, a chain row
   whose record is gone, a record outside the chain, the head and the checkpoints are never touched. PostgreSQL reads
   each record's time by a scalar lookup on the unique key `(user_id, eventid)` and removes the records by that key
-  and their chain rows by their seqs (`= ANY` of the picked ones), so that its plan does not depend on the tables'
-  statistics: a join of the chain with the removed records was planned, without statistics, as a hash over every
-  chain row of the account (868 ms for 1000 records of a 1.74 M trail, 18 ms with statistics) (`[ACH34]`,
-  `[ACH35]`, both engines).
+  and their chain rows by their seqs (`= ANY` of the picked ones): a join of the chain with the removed records was
+  planned, without statistics, as a hash over every chain row of the account (868 ms for 1000 records of a 1.74 M
+  trail, 18 ms with statistics). That shape alone does not hold when the statistics are stale (next item)
+  (`[ACH34]`, `[ACH35]`, both engines).
+- PostgreSQL: the removal statements of the audit retention (`pruneRange`, `pruneThrough`, `pruneChainedThrough` and
+  the seq ceiling's condition) compare `user_id` to the account's id bound as an uncorrelated scalar subquery,
+  `(SELECT $1::text)`, never to the bare parameter. Given the bare parameter the planner looks the account up in
+  the most common values of the shared tables' statistics; an account loaded since the last `ANALYZE` is not there
+  and, when the known accounts fill that list, is estimated at one row: the statements then read the account by
+  `user_id` alone and filtered the `eventid` or the seq, so each lookup "by the unique key" walked the whole trail
+  (measured on a 1.74 M trail: 30 s and more per statement of a visit). With the bound form the planner counts an
+  average account and reads by the two-column index in every state (`[AUSC4]`).
 - `pruneTrail` (the platform trail's retention and the accounts') chooses the cut by seq order, one code for every
   kind: from the previous prune anchor the chain rows are walked page by page (a turn of the event loop after each)
   while their records are older than the cutoff, up to the visit's cap less the records left at or below the
