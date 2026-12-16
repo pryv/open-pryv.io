@@ -2023,7 +2023,10 @@ audit:
     # go nowhere: a backup keeps what it held. Per core, in the configuration
     # files only (never through /system/admin/platform-config). Choose it with
     # your obligations: 2190 (six years) for HIPAA or when unsure; under 365
-    # the boot warns.
+    # the boot warns. The daily pass removes at most 20000 records per trail:
+    # remove a first backlog by hand with `bin/admin.js audit prune-users`.
+    # On SQLite the files keep their size (see docs/audit-chain.md for the
+    # VACUUM procedure, core stopped).
     retentionDays: null
 
   syslog:

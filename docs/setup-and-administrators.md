@@ -276,6 +276,7 @@ node bin/admin.js accesses revoke <username> <accessId> [--unused-since <when>] 
 node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>]
 node bin/admin.js audit export --out <file> [--since <when>] [--until <when>]
 node bin/admin.js audit prune --before <when> --dry-run | --yes
+node bin/admin.js audit prune-users (--before <when> | --days <n>) [--user <id>]... [--max-minutes <n>] [--json] --dry-run | --yes
 ```
 
 `--config <file>` layers a host-config file as for `bin/master.js`. A username is looked up on the core the tool
@@ -356,8 +357,9 @@ revoked) writes one line, never a code, to the tool's log and,
 when `audit.syslog.active`, to the audit syslog channel (notice level): the act, the role and scope, the target
 account id, the operating-system user and the core id; and one record in the core's platform trail
 (`admin.cli.*`, subject `cli` with the operating-system user; a removal by `audit prune` is recorded as
-`admin.platformTrail.pruned` with `trigger: 'cli'`). An act whose record this process cannot write there is refused
-before it is done.
+`admin.platformTrail.pruned` with `trigger: 'cli'`, a run of `audit prune-users` as `admin.accountTrails.pruned`,
+each cut also in the account's own trail as `account.auditPruned`). An act whose record this process cannot write
+there is refused before it is done.
 
 The platform trail of a core is kept until the operator sets `audit.platformTrail.retentionDays` (per core, in the
 configuration files only; null by default, else 30 to 36500 days). With a retention, the pass that follows the
@@ -370,6 +372,14 @@ removal goes past what the recorded exports cover, and with no export nothing is
 --before <when>` removes by hand under the same rules (never past the retention, or 30 days ago when there is none;
 the record first; never while the daily pass runs); `--dry-run` shows what would go (INSTALL.md, "Platform trail:
 retention and export").
+
+The accounts' own trails are kept too until the operator sets `audit.accountTrails.retentionDays` (per core, in the
+configuration files only; null by default, else 30 to 36500 days; the kept trails of erased accounts included). With
+a retention, the pass that follows the platform trail's cuts, once a day, each account trail down to the retention,
+after writing the record of the cut in that trail (`account.auditPruned`, read by the account holder like the rest
+of the trail); a cut whose record cannot be written is not done, and a trail whose chained records were removed by
+other means is never cut. `bin/admin.js audit prune-users` removes by hand under the same rules (a first backlog, or
+some accounts with `--user`); `--dry-run` shows what would go at most (INSTALL.md, "Account trails: retention").
 
 Every stored audit record, of the accounts' trails and of the platform trail, is linked to the one before it by a
 hash (`audit.chain.active`, on by default), with optional signed checkpoints and an optional copy of them kept

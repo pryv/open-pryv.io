@@ -15,7 +15,8 @@ This page is for the operator who runs a core and for the auditor who checks its
 - [Findings](#findings)
 - [Findings that are permanent and explained once](#findings-that-are-permanent-and-explained-once)
 - [Upgrading, rolling back, turning the chain off](#upgrading-rolling-back-turning-the-chain-off)
-- [Platform-trail retention with the chain](#platform-trail-retention-with-the-chain)
+- [Retention with the chain](#retention-with-the-chain): what every cut does, the platform trail, the accounts'
+  trails, verifying a cut account trail, SQLite disk space
 - [Backup and restore](#backup-and-restore)
 
 ## How it works
@@ -78,6 +79,9 @@ and lists the records outside the chain.
   protected: the genesis records how many there were, so one more than counted is found (`unchained-row`), but
   one fewer is not (the report only shows a lower count of rows before the chain), nor one removed and one
   inserted.
+- **What a retention removed** is gone: a prune anchor proves that the range verified when it was cut and how many
+  records went, not what they said. Without the public keys (`--pubkey`), a deletion of an account's oldest records
+  dressed as a cut reads as a warning only. See [Retention with the chain](#retention-with-the-chain).
 - **Records suppressed before they are written** (a patched server, a process that does not chain) are outside
   what the chain can show, except as records outside the chain when they do get stored.
 - **Clocks are not checked.** A record's `time` is data like any other field; the chain's order is carried by the
@@ -153,10 +157,10 @@ standard output and its key id on standard error.
 - **Rotation:** write a new key, point `privateKeyFile` (and `keyId`) at it, restart. Checkpoints already stored
   keep the old key's signature.
 - **Give the auditor every public key the core ever signed with**, the old ones included. A verifier given only
-  the new key does not count the old checkpoints as signed (`unknown-key`), and on the platform trail a prune
-  anchor signed by a key not given is not a starting point: the report says `a prune anchor at seq N is not signed
-  by a key given: give every public key the core signed with` before a `seq-gap` it would otherwise read as a
-  deletion.
+  the new key does not count the old checkpoints as signed (`unknown-key`), and on a trail cut by a retention (the
+  platform trail's or the accounts') a prune anchor signed by a key not given is not a starting point: the report
+  says `a prune anchor at seq N is not signed by a key given: give every public key the core signed with` before a
+  `seq-gap` it would otherwise read as a deletion.
 - **The auditor needs the public keys only, never a private key.** `verify --pubkey` accepts a private key file
   too, but uses its public half only.
 
@@ -275,6 +279,10 @@ node bin/audit-chain.js verify --config verify.yml \
      a later time, or with no time, is then a failure, also in a trail that has no chain at all. **Its limit:** it
      reads the record's own `time`, which whoever can write the store chooses; it finds the records of a process
      that did not chain, not a record inserted with an earlier time into a trail that has no chain.
+   - `--no-account-cuts`: for a platform whose policy is to keep the accounts' trails (no
+     `audit.accountTrails.retentionDays` on any core, ever): a prune anchor stored on an account's trail is a
+     failure (`unexpected-cut`, one per trail) and that trail is verified from seq 1. The platform trail is not
+     concerned. See [Verifying a cut account trail](#verifying-a-cut-account-trail).
    - `--json`: the report as JSON on standard output (text otherwise).
 4. **Read the result.**
    - Exit 0: nothing failed; 1: a failure was found (even if another trail could not be read); 2: nothing failed
@@ -287,7 +295,10 @@ node bin/audit-chain.js verify --config verify.yml \
      (`restore rows: N in K range(s) (seqs a-b, ...)`; the json `restoreRanges` lists each run of consecutive
      `restore` seqs with the id and time of its first and last record, at most 1000 runs, then
      `restoreRangesTruncated`), the checkpoints stored and how many signatures were verified, the anchor lines
-     checked, and on the platform trail the prune anchor the walk started from. Information changes no result.
+     checked, and on a trail cut by a retention the prune anchor the walk started from (`verified from the prune
+     anchor at seq N (the records before it were removed by the retention)`). The summary adds `trails verified from
+     a prune anchor: K (signed by a key given: a, unsigned or unknown key: b)` when there is one (json `cutTrails`).
+     Information changes no result.
    - Output is bounded: lists of ids are capped at 1000 per finding (the counts stay exact), and findings of one
      class in one trail at 1000 (then one line `... and K more of this class`).
 
@@ -300,7 +311,7 @@ node bin/audit-chain.js verify --config verify.yml \
 | `row-mismatch` | the stored record no longer hashes to its chain row: an edit | treat as an incident: the record at that seq was changed |
 | `row-missing` | a chain row whose record is gone: a deletion | incident |
 | `link-broken` | a row does not link to the one before it, or a seq repeated, out of order, below 1; with two rows at one seq, the one named is the one read second, not necessarily the one inserted | incident (rows inserted or reordered) |
-| `seq-gap` | positions missing from the chain: records and chain rows deleted | incident; on the platform trail, see [retention](#platform-trail-retention-with-the-chain) |
+| `seq-gap` | positions missing from the chain: records and chain rows deleted | incident; a removal made without a prune anchor (by hand, SQL, a script) is one too, see [retention](#retention-with-the-chain) |
 | `genesis-mismatch` | the first row does not start from this trail's genesis: a rebuilt or grafted trail | incident |
 | `genesis-unverifiable` | the chain's start values were lost with its head | permanent, see below |
 | `head-mismatch` | the head does not match the last row, or a head without chain rows | incident (a tail cut, the head moved) |
@@ -309,6 +320,7 @@ node bin/audit-chain.js verify --config verify.yml \
 | `checkpoint-mismatch` | a stored checkpoint does not name the chain's row at its seq: the chain was rewritten after it was signed | incident |
 | `checkpoint-bad-signature` | a checkpoint's signature does not verify with the key it names | incident |
 | `anchor-mismatch` | an anchor line has no matching chain row or stored checkpoint | incident, unless explained (an overwrite restore, see below) |
+| `unexpected-cut` | (with `--no-account-cuts` only) a prune anchor stored on an account's trail, on a platform whose policy is to keep them | incident, or a retention set on a core against the stated policy |
 
 **WARN** (exit 0):
 
@@ -316,12 +328,12 @@ node bin/audit-chain.js verify --config verify.yml \
 |---|---|
 | `no-chain` | the trail has no chain (tables absent or empty): written before the upgrade or with the chain off; also what dropping the tables gives |
 | `row-hidden` | a chained record carries `deleted`, `headId` or `trashed`: hidden from the read API (no product path sets them) |
-| `unsigned-cut` | a prune anchor written without a key (hash-only) |
+| `unsigned-cut` | a prune anchor written without a key (hash-only). On an account's trail: a cut nobody signed; every cut of a core without a checkpoint key reads so, and so does a deletion made to look like a cut; it proves neither (see [Verifying a cut account trail](#verifying-a-cut-account-trail)) |
 | `unsigned-checkpoint` | an unsigned checkpoint (a `restore` checkpoint of a hash-only core) |
 | `unknown-key` | signed checkpoints whose key was not given |
 | `no-checkpoint` | (with `--pubkey`) no checkpoint of the trail signed by a key given |
 | `tail-unsigned` | (with `--pubkey`) records after the last signed checkpoint |
-| `below-cut` | chain rows left at or below the platform trail's prune anchor: the rest of an interrupted removal |
+| `below-cut` | chain rows left at or below a trail's prune anchor: the rest of an interrupted removal |
 | `anchored-trail-absent` | anchor lines of a trail the store no longer holds (only when the whole store is verified): an erased account; match it with the erasure ledger |
 
 **ERROR:** `store-unreadable`, a trail that could not be opened read-only or read to its end (exit 2 unless a
@@ -335,9 +347,11 @@ Nothing repairs these; the operator explains each once, in writing, to whoever a
   is `unchained-row`: none can be shown to predate the chain), or its next position was taken. A signed checkpoint
   taken before the restart still proves the records up to its seq.
 - **`genesis-unverifiable`**: as above; the chain's start values went with the head.
-- **A platform trail whose oldest chained records were removed without a prune anchor** (by hand, or by a build
-  that predates prune anchors; no release does this): `seq-gap` at its start for good, since nothing vouches for
-  the cut. Records removed before the trail was chained are not this case: they predate the chain.
+- **A trail whose chained records were removed without a prune anchor** (by hand, by SQL, by a script calling the
+  audit storage's removal methods, or on the platform trail by a build that predates prune anchors; no release
+  does this): `seq-gap` for good, since nothing vouches for the cut. Records removed before the trail was chained
+  are not this case: they predate the chain. On an account's trail the retention never cuts such a trail again
+  (see [The accounts' trails](#the-accounts-trails)).
 - **A prune anchor no key vouches for** (`seq-gap` with keys given, "rests on a prune anchor no key given vouches
   for"): signing was turned on after hash-only prunes, or an old key is lost. Without keys it reads as the
   `unsigned-cut` / `unknown-key` warning.
@@ -356,54 +370,244 @@ Nothing repairs these; the operator explains each once, in writing, to whoever a
   retention set** (`audit.platformTrail.retentionDays`), such a release's retention pass removes records and leaves
   their chain rows (it does not know the chain's tables): after upgrading again, each is `row-missing` (FAIL) for
   good, and no later cut passes the first of them, so the retention stops there (the WARN of
-  [Platform-trail retention with the chain](#platform-trail-retention-with-the-chain)). Set `retentionDays` to
+  [Retention with the chain](#retention-with-the-chain)). Set `retentionDays` to
   `null` before rolling back, and set it again after the upgrade; if that was not done, explain the `row-missing`
   findings once, as a permanent finding.
+- **Rollback to a release without the accounts' retention** (`audit.accountTrails.retentionDays`): such a
+  release does not cut the accounts' trails, and its `verify` reads an account's trail cut by a later release as a
+  `seq-gap` (it starts only the platform trail from a prune anchor). **Verify a store with the release that wrote
+  it, or a newer one.**
 - **Turning the chain off** (`audit.chain.active: false` in every process, then a restart): records are written
   without chain rows. In a trail that was chained, each record written while it was off is `unchained-row`; a
   trail never chained stays `no-chain` (a warning). Turned on again, the chain continues from its head; the
-  records of the off period stay findings, to be explained.
+  records of the off period stay findings, to be explained. A retention does not cut a chained trail while the
+  chain is off: the record of a cut would be written outside the chain, where it vouches for nothing, so nothing is
+  removed (an ERROR, counted `not recorded`), and that record stays in the trail as one more `unchained-row` at each
+  attempt. Set the retentions (`audit.platformTrail.retentionDays`, `audit.accountTrails.retentionDays`) to `null`
+  while the chain is off.
 
-## Platform-trail retention with the chain
+## Retention with the chain
 
-With `audit.platformTrail.retentionDays` set (INSTALL.md, "Platform trail: retention and export"), the platform
-trail's oldest records are removed. With the chain, each removal leaves a prune anchor at its cut, from which
-`verify` starts the platform trail's chain. Signed, the anchor vouches for the cut to whoever holds the core's
-public key; unsigned (hash-only) it does not (`unsigned-cut`). In both cases, a rewrite of the removed range that
-also removed its stored checkpoints is found only against the anchor copy (`anchor-mismatch` on the anchor lines
-below the cut whose stored checkpoint is gone): the pass checks the range as the verifier would, no more, so it signs
-over such a rewrite and removes the evidence of it from the store.
+Two retentions remove the oldest records of audit trails, each per core and in the configuration files only (never
+through `/system/admin/platform-config`, so that an administration session cannot shorten the record of its own
+acts), both `null` (kept) by default:
 
-- **The cut is a seq ceiling.** The pass picks the records old enough (oldest first, by time), then removes only
-  those chained up to the highest seq below which every chained record is old enough, plus old records outside the
-  chain. No chained record is ever kept below a cut. A record with an old time chained above newer ones simply
-  waits until the cut reaches it.
+- `audit.platformTrail.retentionDays`, the platform trail (INSTALL.md, "Platform trail: retention and export");
+- `audit.accountTrails.retentionDays`, the accounts' own trails (INSTALL.md, "Account trails: retention").
+
+Both remove through the same code. With the chain, each removal leaves a prune anchor at its cut, from which
+`verify` starts that trail's chain. There is no selective deletion of audit records: only an oldest prefix, behind
+its anchor.
+
+### What every cut does
+
+Signed, the anchor vouches for the cut to whoever holds the core's public key; unsigned (hash-only) it does not
+(`unsigned-cut`). In both cases, a rewrite of the removed range that also removed its stored checkpoints is found
+only against the anchor copy (`anchor-mismatch` on the anchor lines below the cut whose stored checkpoint is gone):
+the removal checks the range as the verifier would without `--anchors`, no more, so it signs over such a rewrite and
+removes the evidence of it from the store.
+
+- **The cut is a seq ceiling.** The records older than the retention are the candidates. From the previous anchor
+  the chain is read in seq order as long as every chained record is old enough; the chained records up to there go,
+  with the old records outside the chain. No chained record is ever kept below a cut. **A chained record leaves once
+  every record chained before it, back to the previous cut, is older than the retention**: a record with an old time
+  chained after a younger one waits until the cut reaches it.
 - **What goes is checked before anything is signed.** Every record from the previous anchor up to the cut is
   checked against its hash and its link, and every stored checkpoint of the range. A record left at or below the
   previous anchor (the rest of a removal stopped before its end, or whatever someone who planted an anchor put
   there) goes too: it is checked against its own hash only, since nothing links it to what was removed before (the
   verifier reports such rows as `below-cut`, and with keys an anchor no key vouches for as a `seq-gap`). Then the
-  pass writes a `prune`
-  checkpoint at the cut (signed with the core's key, unsigned in hash-only mode: `unsigned-cut`), puts it in the
-  record of the removal (`admin.platformTrail.pruned`, `result.anchor`), stores it, signs the head at once when it
-  has a key, and only then removes. The verifier starts the platform trail's chain from the latest prune anchor
-  (with keys given, the latest one they signed).
-- **A failure of that check removes nothing.** The pass writes no record and no anchor; it logs an ERROR naming
-  the seq and the class of the first failure, with `prune refused: <class>; N refused since start`, at every sweep
-  until the finding is dealt with. `bin/admin.js audit prune` prints the class and the seq on standard error and
-  exits 1. Run `verify --user platform-trail` to read it. What the check does not cover, the links below the
-  previous anchor and the anchor itself, stays the verifier's to report.
-- **A record dated in the future**, or **a chain row whose record is gone**, holds the retention back from that seq:
-  the log says `... wait: chained above the cut (seq S), after the record at seq N dated <time>, not old enough
-  yet` (INFO), or `... the chain row at seq N has no record (gone): no cut passes it; verify the trail` (WARN);
-  `bin/admin.js audit prune` says how many records wait and why. A future date passes with time; a missing record
-  is a `row-missing` finding to deal with as an incident.
+  removal writes a `prune` checkpoint at the cut (signed with the core's key, unsigned in hash-only mode:
+  `unsigned-cut`), puts it in the record of the removal (`admin.platformTrail.pruned` in the platform trail,
+  `account.auditPruned` in an account's trail, `result.anchor`), stores it, signs the head at once when it has a
+  key, and only then removes. The verifier starts the trail's chain from the latest prune anchor (with keys given,
+  the latest one they signed), and takes as the record of that anchor only a record of the trail's own kind.
+- **A failure of that check removes nothing**: no record, no anchor, an ERROR naming the trail, the seq and the
+  class of the first failure (for the accounts' trails refused for missing records, one line per pass, below). What
+  the check does not cover, the links below the previous anchor and the anchor itself, stays the verifier's to
+  report.
+- **A record dated in the future**, or **a chain row whose record is gone**, holds the retention back from that seq
+  (a future date passes with time; a missing record is a `row-missing` finding to deal with as an incident).
 - The record's `anchor.from` says what the anchor vouches for below it: `genesis` or `prune-anchor` when the chain
-  was whole, `gap` when it was not (missing seqs, a `restart` inside the range, a genesis whose start values were
-  lost, or a record of the previous anchor that could not be found among the records of removals). Anchors the
-  pruning process could not verify with its own key are listed in `anchor.unverified` (see the permanent findings).
-- `bin/admin.js audit prune --dry-run` counts by time only and says "at most": the run itself may remove fewer.
-- Accounts' own trails are never pruned; there is no selective deletion of audit records.
+  was whole, `gap` when it was not (on the platform trail: missing seqs, a `restart` inside the range, a genesis
+  whose start values were lost, or a record of the previous anchor that could not be found among the records of
+  removals). Anchors the removing process could not verify with its own key are listed in `anchor.unverified` (see
+  the permanent findings).
+- The records outside the chain older than the retention (the history before the upgrade, records of chain
+  trouble) go with the cut; the record of an account trail's cut counts them (`unchained`). Stored checkpoints are
+  never removed: they outlive the records (below).
+- `--dry-run` of the hand commands counts by time only and says "at most": the run itself may remove fewer.
+
+### The platform trail
+
+- The pass and `bin/admin.js audit prune` log a refusal as an ERROR with `prune refused: <class>; N refused since
+  start`, at every sweep until the finding is dealt with; the command prints the class and the seq on standard
+  error and exits 1. Run `verify --user platform-trail` to read it.
+- A wait is logged as `... wait: chained above the cut (seq S), after the record at seq N dated <time>, not old
+  enough yet` (INFO), or `... the chain row at seq N has no record (gone): no cut passes it; verify the trail`
+  (WARN); `bin/admin.js audit prune` says how many records wait and why.
+- A range with chained records missing is still cut, its anchor `from: gap`: a `seq-gap` for good, explained once
+  (it is one trail, and its ERROR says so).
+
+### The accounts' trails
+
+With `audit.accountTrails.retentionDays` set (INSTALL.md, "Account trails: retention"), every account trail the
+store of the core holds is cut, the kept trails of erased accounts (`audit.onUserDelete: keep`) included; never the
+platform trail. The pass runs after the platform trail's, after each account auto-deletion sweep
+(`account.autoDeletion.sweepIntervalMs`, 6 hours by default), in one API process of the core, at most one full walk
+a day per core:
+
+- **When a record leaves.** A trail is cut once its oldest record is older than the retention plus 7 days, and the
+  cut then takes everything older than the retention: a record leaves between `retentionDays` and `retentionDays +
+  7` days after it was written, later when it waits (above). The hand command has no such delay.
+- **How much per pass.** At most 5 minutes of work per sweep (the walk resumes where it stopped at the next sweep),
+  and at most 20 000 records per trail and per pass, in cuts of at most 5 000 (one record and one anchor each),
+  then the next trail. That is sized for the records of a day, not for a first backlog: remove the backlog by hand
+  first with `bin/admin.js audit prune-users` (INSTALL.md), a process of its own (measured on a laptop: about
+  18 000 records a second on PostgreSQL, 21 000 on SQLite).
+- **The record of each cut** is `account.auditPruned`, written in the account's own trail by the server (type
+  `audit-log/account`, `createdBy: system`) before anything goes, and read back: no record, no removal. It holds
+  `record.diff.retentionDays` (and `before` for a run by hand) and `record.result`: `cutoffTime`, `removed`,
+  `unchained`, `first` and `last`, `capped`, `trigger` (`pass` or `cli`) and `anchor`. The account holder reads it
+  with the rest of the trail (audit read API): that part of the trail was removed, when, and under which
+  retention. A pass that removed something also writes `admin.accountTrails.pruned` in the platform trail, with
+  counts only (trails cut, records removed, refused, failed, waiting), no account id.
+- **A trail whose chained records were removed by other means is never cut.** When chained records are missing
+  between the previous anchor (or seq 1) and the cut, with or without a checkpoint key, the trail is refused:
+  nothing written, nothing signed, nothing removed (its records outside the chain included), and the pass logs
+  one ERROR per pass with the count of such trails and the first ten ids. Such a trail keeps its `seq-gap` for
+  good and keeps growing; `verify --user <id>` reads it, and `bin/admin.js audit prune-users --user <id> --yes`
+  refuses it with the first missing position. A gap above the cut does not stop the cuts below it until they reach
+  it. Nothing in this release cuts such a trail; an overwrite restore under `audit.onUserDelete: erase` replaces it
+  (a new chain from seq 1).
+- **A script that removes records itself.** The audit storage's removal methods (`pruneRange`, `pruneThrough`)
+  called on an account's trail without the seq ceiling remove chained records with no anchor: that trail then
+  FAILs `verify` for good (`seq-gap`, plus `checkpoint-mismatch` and, with `--anchors`, `anchor-mismatch` for each
+  stored checkpoint whose record went), at once for a restored account (its imported records are chained with their old times),
+  and the retention never cuts it again. Such a script must pass the ceiling `0` as third argument to **both**
+  calls (`pruneRange(before, max, 0)`, `pruneThrough(boundary, limit, 0)`): only records outside the chain then go,
+  and a loop that counts without it never ends. Better: set the key and stop the script the same day.
+- **Restored records.** A restore chains the imported records after the trail's own, with their old times
+  ([Backup and restore](#backup-and-restore)), so they wait for the records chained before them: a restored record
+  is kept until the youngest record chained before it is older than the retention, at the latest `retentionDays +
+  7` days after the restore, plus one pass per 20 000 records once due (or one run of the hand command). A record
+  restored from a backup can thus stay up to one retention period longer than its own age says, and old records
+  outside the chain may wait with them for as long.
+- **An idle trail ends as one record.** When everything else is gone, the last `account.auditPruned` record ages
+  and is cut in turn, which writes a new one: one cut every `retentionDays + 7` days, for good. It is not activity
+  on the account.
+- **Checkpoints outlive the records.** Stored checkpoints are never removed by a cut (the anchor copy is checked
+  against them, and they are what shows a rewrite made before the cut). They hold a position, a hash, a time and a
+  signature, up to one an hour while an account is written to: an activity trace that outlives `retentionDays`.
+- **What the retention gives up**, for the operator and the auditor:
+  - The removed records are gone from the core. Nothing in the trail proves what they said, only that the range
+    verified when it was cut and how many went. Backups keep what they held: a retention on the core does not
+    reach them, and an operator who must keep the records longer keeps backups longer.
+  - A rewrite of the range that also removed its stored checkpoints, made before the cut, is signed over by the cut
+    and found only against the anchor copy.
+  - On a core without a checkpoint key every cut is `unsigned-cut`: it vouches for nothing against someone who can
+    write the store, which is what hash-only means.
+  - Whoever can edit the configuration files of a core can shorten the retention and let time remove evidence.
+    The trace is the `account.auditPruned` record of each cut (it states `retentionDays`), the pass's record in
+    the platform trail, the boot log line `Audit retention: account trails cut at N days`, and the floor of 30
+    days. This is why the key is in the files only.
+  - During the first `retentionDays` after a trail's chain started, removing records written before the chain
+    lowers their number below what the genesis counted, so that as many backdated records could be inserted
+    outside the chain unseen until the cutoff passes the chain's start. Such records were counted, not protected,
+    already, and the next cut removes them.
+- **Choosing the period.** A long retention serves accountability (HIPAA 164.312(b) and 164.316(b)(2), whose six
+  years are commonly applied to audit records; the accounting of disclosures of 164.528, which reaches back six
+  years; ISO 27001 A.8.15); a short one serves storage limitation (GDPR Art.5(1)(e)). The choice is the
+  controller's, to be written in its retention policy. A core that serves an accounting of disclosures from the
+  audit trail cannot answer for a period it has removed. The boot warns under 365 days.
+
+### Verifying a cut account trail
+
+`verify` reads an account's trail from its latest prune anchor, as the platform trail's (with keys given, the latest
+one they signed; an anchor they did not sign is skipped and named). A verifier of a release without the accounts'
+retention reads such a trail as `seq-gap`: verify a store with the release that wrote it, or a newer one.
+
+On a platform that never set `audit.accountTrails.retentionDays`, a `prune` checkpoint on an account's trail can
+only have been planted:
+
+- **With the keys given (`--pubkey`), a planted anchor never gives a pass.** An anchor the keys did not sign is
+  skipped and named, the walk starts at seq 1 (or at the latest anchor they did sign), and the deleted records are a
+  FAIL: `seq-gap`, plus `checkpoint-mismatch` and, with `--anchors`, `anchor-mismatch` for the stored checkpoints
+  and anchor lines whose rows went.
+- **A verification without `--pubkey` does not protect an account's trail against a planted cut: give the keys.**
+  Whoever can write the store can delete the oldest records and plant an unsigned `prune` checkpoint and a record
+  `account.auditPruned` that carries it: without keys `verify` reads the trail from that anchor and reports
+  `unsigned-cut`, a WARN, and the anchor lines below the planted cut are counted, not checked. Releases before this
+  one read the same deletion as `seq-gap` (a FAIL) with or without keys.
+- **A core that keeps its accounts' trails is verified with `--no-account-cuts` and `--anchors`**: any cut is then a
+  FAIL (`unexpected-cut`, and the `seq-gap`, `checkpoint-mismatch` and `anchor-mismatch` of the rows that went), with
+  or without keys.
+- **A WARN leaves the exit code of a pass** (0). An auditor of a keep-policy core who cannot give
+  `--no-account-cuts` treats any `unsigned-cut` on an account's trail as a finding.
+- On a hash-only core with a retention every true cut is `unsigned-cut` too: there `verify` cannot tell a cut from a
+  deletion dressed as one.
+
+### SQLite: disk space, and trails stored out of time order
+
+**The files do not shrink.** On SQLite each account's trail is one file, `audit-1.0.0.sqlite` in the account's
+directory under `storages.engines.sqlite.path` (`<path>/<c1>/<c2>/<c3>/<accountId>/`, the last three characters of
+the id, last first). A removal frees pages inside the file, which later records reuse: the growth stops, the file
+keeps its size. `bin/admin.js audit prune-users` ends its summary with `the audit files keep their size: see the
+documentation to reclaim the disk`. To give the space back to the disk, rewrite the file with SQLite's `VACUUM`,
+**with the core stopped** (every process of the core that writes audit records): this is required for a file of
+1 GB or more, and recommended for any file.
+
+Why: during a `VACUUM` reads go on, but every audit write to that account waits for the whole of it. The server
+waits about 9 s for a write and then stores the record outside the chain (an `unchained-row` finding at `verify`,
+for good), then about 9 s more before it gives the record up (lost, counted in `GET /system/audit-status`):
+measured by holding a file's write lock for 6, 12 and 22 s. A `VACUUM` takes about 6 s per GB on a laptop with a
+fast disk (a 1.1 GB file with 43 % of its pages free went to 611 MB in 6.5 s), so a file above about 1.5 GB
+outlasts the first wait there, and an 8.4 GB file would hold its account's writes for about 50 s (extrapolated,
+not run). The threshold of 1 GB stays under that because the rate is the machine's.
+
+The procedure, per file:
+
+1. Stop the core.
+2. Check the free disk: the rewrite needs room for a second copy of the file's content (measured: the size of the
+   compacted file, at most the file's size; the SQLite documentation states up to twice the file's size in all).
+3. As the OS user that owns the file (the server's user, `node` in the Docker image), from the install directory
+   (it uses the server's own SQLite module):
+
+   ```
+   node -e "const D = require('better-sqlite3'); const db = new D(process.argv[1]); db.exec('VACUUM'); db.pragma('wal_checkpoint(TRUNCATE)'); db.close()" <path>/audit-1.0.0.sqlite
+   ```
+
+   or, with the `sqlite3` command-line tool:
+
+   ```
+   sqlite3 <path>/audit-1.0.0.sqlite 'VACUUM;' 'PRAGMA wal_checkpoint(TRUNCATE);'
+   ```
+
+   (it prints `0|0|0`, the checkpoint's answer). In a Docker install, run the same `node` command in a one-off
+   container of the same image, as user `node`, with the core's data volume mounted, while the core's container is
+   stopped.
+4. Start the core.
+
+Run on a generated file (a trail of 300 000 records, 199.6 MB, after a cut that left 89 % of its pages free): both
+commands took 0.2 s and left a 22 MB file, `PRAGMA integrity_check` `ok`, every remaining record there. Run them as
+the file's owner: a `-wal` or `-shm` file left beside it by another OS user may stop the server from writing that
+trail.
+
+On PostgreSQL the space of removed records is reused by the tables once autovacuum has visited them; the files do
+not shrink either (`VACUUM FULL` would rewrite the audit tables of every account under an exclusive lock: not on a
+running core).
+
+**Trails stored out of time order.** On SQLite the daily removal runs inside the API process, in steps sized to
+hold it for a few tens of milliseconds. One case goes over: an account restored from a backup whose records were
+not written in the order they were stored (a backup reordered by another tool). Each record of such a trail sits on
+a disk page of its own, a step reads up to 5 000 of them, and when they are not in memory the process waits for the
+disk (measured from 0.03 to 0.6 s per step on a laptop, more on a slow disk). Cut such a trail with
+`bin/admin.js audit prune-users --user <id>`, which runs in a process of its own. A backup made by this software
+(`bin/backup.js`) lists an account's records in the order they are stored, and a restore imports them in that
+order: on SQLite the order they were written, which is their time order; on PostgreSQL the same, or a few runs of
+it once the space of removed records was reused (measured: a trail written in time order, cut twice and written
+again after each cut, exported on PostgreSQL, the table vacuumed after each cut, as two runs in time order; on
+SQLite as one). Restoring such a backup is not this case.
 
 ## Backup and restore
 
@@ -437,3 +641,11 @@ over such a rewrite and removes the evidence of it from the store.
   which happened, and the restore warns.
 - **An import that failed part way** states `failed: true` with the counts of what was done before; an unknown
   count is absent, never 0. The account's data is restored all the same.
+- **Backups and the accounts' retention.** A backup holds the records present when it was taken: one taken before a
+  cut still holds what the cut removed. The retention of backups is the operator's; a retention on the core does not
+  reach them.
+- **A backup older than a cut, restored into a trail that was kept**: the records the cut removed are imported again
+  as `restore` records and leave again by the retention, at the latest `retentionDays + 7` days after the restore,
+  plus one pass per 20 000 records (see [The accounts' trails](#the-accounts-trails)). The prune anchors and the
+  records of the cuts stay in the trail; the chain stays whole. An overwrite restore under `erase` replaces the
+  trail with its prune anchors, as above.

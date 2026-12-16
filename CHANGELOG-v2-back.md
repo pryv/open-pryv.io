@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+### Audit retention of the accounts' trails: the hand command, the docs, the known limits
+
+- `bin/admin.js audit prune-users`: `auditPruneUsersCommand` (argument parsing, help, the audit initialised in the
+  CLI process for `--yes`, so that each account's record goes through the audit as the server writes it), logic in
+  `api-server/src/methods/helpers/accountTrailsPruneCommand.ts` (`pruneUsersCommand`): `pruneAccountTrails` with
+  `trigger: 'cli'`, no cadence, no cursor, no day window, visits of `maxBatches: 100` (100 000 records) repeated
+  while capped, the budget from `--max-minutes`; the run window `account-trails-prune-run/<coreId>` of the pass
+  (exit 2 while held). A cut later than the retention allows is a usage error (exit 2). `--yes` refuses to start
+  when this process could not write the run's record in the platform trail or when `audit.storage.filter` drops
+  `account.auditPruned`. The run's record `admin.accountTrails.pruned` is a shell record (subject `cli` with the OS
+  user), as `audit prune` writes its own. `--dry-run` counts each due trail by time with no cap, takes no window,
+  and lists the trails not opened (another OS user: a `stat` before any open, `--user` included). `--user` checks
+  that the store holds the trail without opening it (SQLite: the file exists; PostgreSQL: `auditChainTrails()`).
+  `pruneAccountTrails` passes a `clock` to the run and reports the listing's not-opened and unreadable trails to
+  `onTrail` (the pass ignores them there: unchanged) (`[AAPU1]` to `[AAPU9]`, both engines).
+- The "never pruned" rule of the accounts' trails is reworded where it was written (the interface comment of
+  `UserAuditDatabase`, `AGENTS.md`, `docs/audit-chain.md`, `INSTALL.md`, `docs/setup-and-administrators.md`, the
+  configuration comments): `docs/audit-chain.md` has a section "Retention with the chain" for both kinds of trail
+  (what a cut does, the accounts' trails, verifying a cut account trail, the SQLite `VACUUM` procedure); INSTALL.md a
+  section "Account trails: retention".
+- Known limits, stated, not changed:
+  - PostgreSQL, tables never analysed (autovacuum off, or the minute after a bulk load): the read of a trail's
+    oldest records without a seq ceiling (the plan of a visit) sorts every due record of the trail (302 to 816 ms
+    at 5 000 on trails of 1 to 1.74 M records, 3 to 6 ms once analysed, the same with stale statistics). INSTALL.md
+    says to keep autovacuum on and to run `ANALYZE` after a bulk load made with it off.
+  - PostgreSQL: the platform trail's pass looks the record of its previous cut up by its action, a read of the
+    whole platform trail at each pass (0.1 to 0.8 s per million records, off the event loop), as before; the
+    accounts' trails look it up by type (above).
+  - With the audit chain off, a retention does not cut a trail that has a chain: each attempt writes its record
+    outside the chain (an `unchained-row` at `verify`) and removes nothing. The docs say to set the retentions to
+    `null` while the chain is off.
+  - SQLite: an audit write waits for another connection's write lock (a `VACUUM` run beside the server) for up to
+    100 attempts, about 9 s; a chained write that runs out of them is stored outside the chain after up to 100 more,
+    and lost (counted) when those run out too: measured with a write lock held 6 s (chained), 12 s (outside the
+    chain) and 22 s (lost after 18.5 s). The `VACUUM` procedure of the docs requires the core stopped for a file of
+    1 GB or more.
+  - Stored checkpoints are never removed by a cut: their times outlive the records they followed.
+
 ### Audit retention: the pass over the accounts' trails
 
 - `audit.accountTrails.retentionDays` is applied: one more link in the chain of passes after each account
@@ -110,8 +148,8 @@
   to 36500, `0` included (the bounds of the platform trail's retention), and warn when it is under 365 days, when the
   record of a cut (`account.auditPruned`) would not be kept (audit off, or `audit.storage.filter` dropping it: nothing
   would be removed), and when `audit.onUserDelete` is `keep` (the kept trails of erased accounts are cut too). The
-  master logs `Audit retention: account trails cut at N days` when it is set (`[ATRC1]` to `[ATRC9]`). Nothing reads
-  it yet beyond these checks: the pass that applies it is not in this release's code.
+  master logs `Audit retention: account trails cut at N days` when it is set (`[ATRC1]` to `[ATRC9]`). The pass that
+  applies it: "the pass over the accounts' trails", above.
 
 ### Audit retention: a visit reads inside its window and gives the event loop back
 
@@ -147,9 +185,6 @@
   lookup alone is not enough: see the account id's binding under "the cut is chosen by seq order".
 
 ### Retention of the accounts' audit trails, groundwork: one removal code, the verifier on any trail
-
-Nothing calls the account trails' removal yet (no configuration key, no pass): what changes in a running core is
-none of it.
 
 - `prunePlatformTrail` is a wrapper over `pruneTrail(kind, deps)` (`components/audit/src/trailRetention.ts`), the
   body moved, not rewritten: the trail's id (bound into every signature and range check), the method id of the

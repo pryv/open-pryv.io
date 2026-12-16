@@ -839,11 +839,12 @@ fewer calls kept). Before removing anything it writes the record of the removal 
 (`admin.platformTrail.pruned`: the cut-off, how many, the first and last record removed, and in
 `exportRef` the latest recorded export whose range covers them, or `null`), reads it back, and
 sends it through syslog when `audit.syslog.active` is on; when that record cannot be written or
-read back, nothing is removed and the log says why. Accounts' own audit trails are not affected.
+read back, nothing is removed and the log says why. The accounts' own audit trails have a
+retention of their own ([Account trails: retention](#account-trails-retention)).
 With the audit chain on, the cut stops below the first record not old enough yet in chain order,
 an anchor (a checkpoint at the cut) goes in the record of the removal, and a trail that fails its
 own verification is not pruned (an ERROR at each sweep): see
-[docs/audit-chain.md](docs/audit-chain.md#platform-trail-retention-with-the-chain).
+[docs/audit-chain.md](docs/audit-chain.md#retention-with-the-chain).
 
 The removed records go nowhere. Export what must be kept before the retention reaches it:
 
@@ -867,8 +868,9 @@ SQLite audit storage, a trail file of another OS user is refused. To make the ar
 sign the manifest with your own tool (minisign, gpg, cosign) and keep both on write-once storage.
 The archive is personal data too (account ids, keyed name hashes, IP addresses of opted-in public
 calls): keep it under the same retention policy as the trail. With SQLite audit storage the trail's
-file does not shrink after a removal (its free pages are reused); run `VACUUM` on it with the core
-stopped if the space matters.
+file does not shrink after a removal (its free pages are reused); if the space matters, run `VACUUM`
+on it with the core stopped, as described in
+[docs/audit-chain.md](docs/audit-chain.md#sqlite-disk-space-and-trails-stored-out-of-time-order).
 
 To remove nothing that is not in an export ("archive six years, keep one year online"), turn on
 the export watermark:
@@ -921,6 +923,95 @@ What holds whatever the files say: never a record younger than 30 days, only an 
 never without the record of the removal written first (holding the `retentionDays` and
 `pruneOnlyExported` the run used). Restrict shell access accordingly, and forward the audit syslog
 channel off the host if the record of a removal must survive a later removal.
+
+### Account trails: retention
+
+Each account has its own audit trail: the record of who did what to its data (accesses, calls,
+administrators' acts on it). It is kept, as in earlier releases, until you set a retention, per
+core, in the configuration files only (never through `/system/admin/platform-config`, so that an
+administration session cannot shorten the record of its own acts):
+
+```yaml
+audit:
+  accountTrails:
+    retentionDays: null   # default: kept. Else a whole number of days from 30 to 36500
+```
+
+Nothing is removed on an upgrade. The boot and `bin/check-config.js` refuse any other value (`0`
+included), and warn under 365 days, when nothing could be removed (audit off, or
+`audit.storage.filter` dropping `account.auditPruned`, the record each removal writes first), and
+when `audit.onUserDelete` is `keep` (the kept trails of erased accounts are cut too: "keep" then
+means "kept `retentionDays` after each record"). The boot logs `Audit retention: account trails cut
+at N days`. Choose the period with your obligations, and write it in your retention policy: a long
+one serves accountability (HIPAA 164.312(b) and 164.316(b)(2), whose six years are commonly applied
+to audit records; the accounting of disclosures of 164.528, which reaches back six years; ISO 27001
+A.8.15), a short one storage limitation (GDPR Art.5(1)(e)): **2190** (six years) for a
+HIPAA-regulated core or when unsure. A core that serves an accounting of disclosures from the audit
+trail cannot answer for a period it has removed, and the retention does not reach your backups:
+keep them as long as your policy says.
+
+With a retention, the pass that follows the platform trail's (after each account auto-deletion
+sweep) visits, once a day per core, every account trail whose oldest record is older than the
+retention plus 7 days, and cuts it down to the retention: a record leaves 0 to 7 days after it
+reached the retention. In each trail it first writes the record of the removal
+(`account.auditPruned`, readable by the account holder with the rest of the trail: when, how many,
+under which retention) and, with the audit chain on, a prune anchor at the cut, then removes the
+oldest records. At most 20,000 records per trail and per pass and 5 minutes of work per sweep (the
+walk goes on at the next sweep): enough for the records of a day, not for a backlog. A pass that
+removed something writes `admin.accountTrails.pruned` in the platform trail (counts only). What a
+cut proves and what it gives up, the auditor's side (`verify`, `--no-account-cuts`) and the details:
+[docs/audit-chain.md](docs/audit-chain.md#the-accounts-trails).
+
+**The first backlog, by hand.** When you set the key on a core that has kept years of records,
+remove what is due first with the command, in a process of its own, as the server's user:
+
+```
+node bin/admin.js audit prune-users --days 2190 --dry-run
+node bin/admin.js audit prune-users --days 2190 --yes
+```
+
+(in a container: `docker exec --user node <container> node bin/admin.js audit prune-users ...`).
+`--days n` cuts at n days ago, `--before <when>` at a date (as for `audit prune`); never later than
+the retention allows (with `retentionDays: null`, never later than 30 days ago). `--user <id>`
+(repeatable) takes those accounts only; without it, every due trail in id order. `--dry-run`
+writes nothing and prints, counted by time, "at most N records in K trails" with the largest ones.
+`--yes` cuts each trail in cuts of at most 100,000 records until nothing more is due, each recorded
+in the account's trail first (`trigger: 'cli'`), and stops between cuts after `--max-minutes`
+(default and at most 50): it then says so, exit 0, run it again. It never runs at the same time as
+the daily pass (they share a window in the platform store: exit 2 while the other holds it). With
+SQLite audit storage it never opens an audit file of another OS user (it names it: run it as that
+user, exit 1, or exit 2 when it is the case of every file it meets first), and its summary ends with
+`the audit files keep their size`. `--json` prints one object. Exit 0: done, nothing due, or
+stopped on its time; 1: a trail refused, failed or not opened (the others were handled); 2: not
+started. Measured on a laptop: about 18,000 records a second on PostgreSQL, 21,000 on SQLite.
+
+**A trail whose records were removed by other means is never cut.** If records of an account's
+chained trail were removed without a prune anchor (by hand, by SQL, or by a script calling the
+audit storage's `pruneRange` / `pruneThrough` without the seq ceiling), that trail fails `verify`
+for good (`seq-gap`), and the retention refuses it, on every core, with or without a checkpoint
+key: nothing is removed from it and it keeps growing. The pass logs one ERROR per pass with the
+count and the first ten ids; `verify --user <id>` reads it, and `prune-users --user <id> --yes`
+refuses it with the first missing position.
+A script of your own that removes old audit records must pass the ceiling `0` as third argument
+to **both** calls (`pruneRange(before, max, 0)`, `pruneThrough(boundary, limit, 0)`): only records
+outside the chain then go. Once the key is set, stop such a script.
+
+**Disk space.** With SQLite audit storage the files keep their size after a removal (the freed
+pages are reused, so they stop growing): to give the space back, see the `VACUUM` procedure in
+[docs/audit-chain.md](docs/audit-chain.md#sqlite-disk-space-and-trails-stored-out-of-time-order)
+(core stopped: required for a file of 1 GB or more). On SQLite the daily removal runs inside the API
+process, in steps sized to hold it for a few tens of milliseconds. One case goes over: an account
+restored from a backup whose records were not written in the order they were stored (a backup
+reordered by another tool). Each record of such a trail sits on a disk page of its own, a step
+reads up to 5,000 of them, and when they are not in memory the process waits for the disk
+(measured from 0.03 to 0.6 s per step on a laptop, more on a slow disk). Cut such a trail with
+`bin/admin.js audit prune-users --user <id>`, which runs in a process of its own. A backup made by
+`bin/backup.js` is not this case: it lists the records in the order they are stored.
+
+With PostgreSQL audit storage, keep autovacuum on for the audit tables (`audit_events`,
+`audit_chain`); after a bulk load made with it off, run `ANALYZE audit_events, audit_chain;`: on
+tables never analysed, the read of the oldest records of a trail sorts every due record of it
+(hundreds of milliseconds per read on a trail of a million records, measured on a laptop).
 
 
 ## Running — standalone with HTTPS

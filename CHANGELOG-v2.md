@@ -2,6 +2,76 @@
 
 ## Unreleased
 
+### New, opt-in: retention of the accounts' audit trails
+
+- **`audit.accountTrails.retentionDays`**, per core, in the configuration files only (never through
+  `/system/admin/platform-config`), **default `null`: kept, as before; nothing is removed on an upgrade.** Else a
+  whole number of days from 30 to 36500; anything else, `0` included, refuses the boot. The boot and
+  `bin/check-config.js` warn under 365 days ("The records of who accessed an account's data are removed after that.
+  Check what your obligations ask ..."), when nothing could be removed (audit off, or `audit.storage.filter` not
+  keeping `account.auditPruned`), and when `audit.onUserDelete` is `keep` (the kept trails of erased accounts are cut
+  too). The boot logs `Audit retention: account trails cut at N days`.
+- What it does: after the platform trail's pass (after each account auto-deletion sweep), once a day per core,
+  every account trail whose oldest record is older than the retention plus 7 days is cut down to the retention:
+  the record of the cut, `account.auditPruned`, is written in the account's own trail first (no record, no removal;
+  the account holder reads it with the rest of the trail), with the audit chain a prune anchor at the cut, then the
+  oldest records go. At most 20 000 records per trail and per pass and 5 minutes of work per sweep: remove a first
+  backlog by hand with `bin/admin.js audit prune-users` (below). A pass that removed something writes
+  `admin.accountTrails.pruned` in the platform trail (counts only).
+- What it gives up, stated: the removed records are gone from the core (backups keep what they held, and a
+  retention on the core does not reach them); on a core without a checkpoint key every cut reads `unsigned-cut`
+  and vouches for nothing against someone who can write the store; whoever can edit a core's configuration files
+  can shorten the retention (the trace: the record of each cut states `retentionDays`, the boot log, the floor of
+  30 days); stored checkpoints are kept, so their times outlive the records; a record restored from a backup waits
+  for the records chained before it and may stay up to one retention period longer than its own age says.
+- **A trail whose chained records were removed by other means is never cut** (by hand, by SQL, by a script):
+  nothing is removed from it, with or without a checkpoint key, and it keeps growing; the pass logs one ERROR per
+  pass with the count and the first ten ids.
+- **Operator notice: a script calling the audit storage's prune methods directly on accounts' trails**
+  (`pruneRange`, `pruneThrough`) breaks their chain for good (`seq-gap` at `verify`, and the retention then refuses
+  that trail) as soon as it removes one chained record: at once for an account restored from a backup. Pass the
+  seq ceiling `0` as third argument to both calls (`pruneRange(before, max, 0)`, `pruneThrough(boundary, limit,
+  0)`): only records outside the chain then go. Use the key, and stop such a script the day it is set.
+- With SQLite audit storage the files keep their size after a removal (the freed space is reused): the `VACUUM`
+  procedure to give it back, **with the core stopped**, is in [docs/audit-chain.md](docs/audit-chain.md) (a write
+  to an account that waits for a `VACUUM` more than about 9 s is stored outside the audit chain, more than about
+  18 s is lost and counted). A trail restored from a backup reordered by another tool (records stored far from
+  their time order) makes a removal step wait for the disk inside the API process: cut it with `prune-users
+  --user <id>`.
+- Details, for the operator and the auditor: [docs/audit-chain.md](docs/audit-chain.md#retention-with-the-chain)
+  and INSTALL.md, "Account trails: retention".
+
+### `bin/audit-chain.js verify`: accounts' trails read from their prune anchor, `--no-account-cuts`
+
+- `verify` reads an account's trail from its latest prune anchor, as the platform trail's (with keys given, the
+  latest one they signed), and takes as the record of that anchor an `account.auditPruned` record of that trail
+  only. Per trail, `verified from the prune anchor at seq N (the records before it were removed by the retention)`;
+  in the summary `trails verified from a prune anchor: K (signed by a key given: a, unsigned or unknown key: b)`,
+  json `cutTrails`.
+- **`--no-account-cuts`**, for a platform whose policy is to keep the accounts' trails: a prune anchor stored on an
+  account's trail is a FAIL, the new class `unexpected-cut` (one per trail), and that trail is verified from seq 1.
+  Verify such a core with `--no-account-cuts`, `--pubkey` and `--anchors`.
+- **Upgrade notice:** from this release a verification **without `--pubkey`** reads a deletion of an account's
+  oldest records behind a planted unsigned prune anchor and its record as `unsigned-cut` (a WARN, exit 0), where
+  earlier releases read `seq-gap` (a FAIL). Give the public keys; on a keep-policy core, add `--no-account-cuts`.
+  With the keys an anchor they did not sign is skipped and the deletion still FAILs.
+- A verifier of an earlier release reports an account's trail cut by this release as `seq-gap`: verify a store with
+  the release that wrote it, or a newer one.
+
+### New command: `bin/admin.js audit prune-users`
+
+- `node bin/admin.js audit prune-users (--before <when> | --days <n>) [--user <id>]... [--max-minutes <n>] [--json]
+  --dry-run | --yes`: the accounts' retention run by hand, for a first backlog or some accounts. Never later than the
+  retention allows (none set: 30 days ago at the latest), never while the daily pass runs (exit 2), each cut
+  recorded in the account's trail first (`trigger: 'cli'`) and the run in the platform trail
+  (`admin.accountTrails.pruned`). Every due trail in id order, or the `--user` ones (an id the store does not hold,
+  or `platform-trail`, is refused); cuts of at most 100 000 records, repeated until nothing more is due; stops
+  between cuts after `--max-minutes` (default and at most 50): run it again. `--dry-run` counts by time ("at most":
+  a record chained after a younger one waits) and writes nothing. With SQLite an audit file of another OS user is
+  never opened (run the command as that user). Exit 0: done, nothing due or stopped on its time; 1: a trail
+  refused, failed or not opened; 2: not started. Measured on a laptop: about 18 000 records a second on
+  PostgreSQL, 21 000 on SQLite.
+
 ### PostgreSQL audit: restoring a large account no longer slows to one record at a time
 
 - With the PostgreSQL audit engine and the audit chain on, restoring an account's audit records (a backup restore)

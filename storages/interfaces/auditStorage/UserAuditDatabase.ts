@@ -231,8 +231,10 @@ export interface UserAuditDatabase {
   // stays verifiable after such a cut from the anchor stored at it beforehand
   // (a checkpoint, reason `prune`, over the ceiling, signed only after the
   // range below it was verified); a selective delete would break it. Never add a selective delete for a
-  // retention. Only the platform trail is pruned: the trail of an account is
-  // never pruned (it goes whole, with its account). A record written between the two calls with a time older than
+  // retention. Two retentions call these methods, through the same removal
+  // code: the platform trail's and the accounts' trails' (each opt-in, per
+  // core); a removal by any other caller without the ceiling leaves a gap no
+  // anchor vouches for. A record written between the two calls with a time older than
   // the prefix's first (no writer of a trail backdates: every record takes the
   // time of its write) would be part of the prefix removed.
 

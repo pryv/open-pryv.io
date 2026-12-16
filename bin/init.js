@@ -1524,7 +1524,8 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # older than that, oldest first, after recording the removal in each
 # # account's trail (account.auditPruned), the kept trails of erased accounts
 # # included. Per core, in this file only. 2190 (six years) for HIPAA or when
-# # unsure; under 365 the boot warns.
+# # unsure; under 365 the boot warns. node bin/admin.js audit prune-users
+# # removes a first backlog by hand, under the same rules.
 # # audit.chain.active: true (the default) links each stored audit record to
 # # the one before it by a SHA-256 hash (tamper evidence, verified offline:
 # # docs/audit-chain.md). Platform-wide: the same on every core. Upgrade every
