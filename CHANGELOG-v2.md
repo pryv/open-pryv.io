@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Plugin-internal streams: one rule on every read path
+
+- The internal streams of cross-account messaging and account delegation (`:_cmc:_internal…`,
+  `:_delegation:_internal…`) are now kept out of every read by one rule instead of one filter per plugin. What
+  clients receive is unchanged: these streams and their events are never listed nor returned.
+- Stricter: a permission naming one of these streams is refused (`403`) on `accesses.create` and
+  `accesses.update` for every access, the personal one included; it was refused for app and shared accesses on
+  the messaging streams only. An access that already holds such a permission no longer reads through it. The
+  one-time link of a consent request keeps working as before.
+- Stricter: an attachment, a preview or a series of an event in these streams is refused to the personal access
+  too, as `events.get` and `events.getOne` already did; deletion records of these events and streams are no
+  longer listed to it; `streams.get` with a `parentId` in these streams answers `unknown-referenced-resource`.
+- Change notifications: a scoped subscription is never told of a change in these streams.
+
 ### New, opt-in: retention of the accounts' audit trails
 
 - **`audit.accountTrails.retentionDays`**, per core, in the configuration files only (never through

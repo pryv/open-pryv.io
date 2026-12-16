@@ -43,6 +43,7 @@ type AccessLike = {
   getForbiddenGetEventsStreamIds: (storeId: string | undefined) => string[];
   isPersonal: () => boolean;
   isManagedStreamWithheld: (streamId: string) => Promise<boolean>;
+  clientData?: unknown;
   id?: string;
   token?: string;
   _streamByStorePermissionsMap?: Record<string, Array<{ streamId: string }>>;
@@ -118,7 +119,8 @@ function validateContentQueryStores (context: MethodContext, params: GetEventsPa
  *    For `stream.any`ONLY ! (we don't have to check NOT and ALL query as they only reduce scope)
  *    - check if stream exists and if has "read" access
  *    - If "stream.any" contains "*": kept when the access can read "*" (a personal access also gets
- *      an account store `*` query), else replaced by the permission streams the access can read (on
+ *      an account store `*` query), else replaced by the permission streams the access can read, those
+ *      of hidden regions left out unless the region's read exception admits the access (on
  *      the local store, plus a query per other store it holds read permissions on, audit and
  *      managed stores excepted)
  *
@@ -257,15 +259,20 @@ function coerceStreamsParam (context: MethodContext, params: GetEventsParams, re
  */
 function scrubHiddenStreamIds (context: MethodContext, params: GetEventsParams, result: ResultBag, next: MethodNext) {
   if (params == null || !Array.isArray(params.streams)) return next();
-  const isHidden = hiddenRegions.isHiddenStreamId;
+  // An id with the do-not-expand marker (`<id>!`) names the stream too.
+  const isHidden = hiddenRegions.namesHiddenStream;
   const scrubList = (list: unknown): unknown => Array.isArray(list) ? list.filter((id) => !(typeof id === 'string' && isHidden(id))) : list;
   params.streams = (params.streams as Array<string | Record<string, unknown>>).filter((s) => {
     if (typeof s === 'string') return !isHidden(s);
     if (s != null && typeof s === 'object') {
       if (typeof s.streamId === 'string' && isHidden(s.streamId)) return false;
+      const namedAny = Array.isArray(s.any) && s.any.length > 0;
       if (s.any !== undefined) s.any = scrubList(s.any);
       if (s.all !== undefined) s.all = scrubList(s.all);
       if (s.not !== undefined) s.not = scrubList(s.not);
+      // A query whose `any` named hidden ids only matches nothing: dropped, as
+      // a bare hidden id is (an empty `any` would be refused as malformed).
+      if (namedAny && Array.isArray(s.any) && s.any.length === 0) return false;
     }
     return true;
   });
@@ -375,6 +382,11 @@ async function streamQueryCheckPermissionsAndReplaceStars (context: MethodContex
       // replace any by allowed streams for reading
       const canReadStreamIds: string[] = [];
       for (const streamPermission of context.access.getStoresPermissions(streamQuery.storeId)) {
+        // A permission never shows a hidden stream (hidden regions are local-store
+        // subtrees): skipped unless the region's read exception admits this
+        // access for it (a CMC capability reading its own offer).
+        if (streamQuery.storeId === storeDataUtils.LocalStoreId &&
+            hiddenRegions.isHiddenFrom(context.access, streamPermission.streamId)) continue;
         if (await context.access.canGetEventsOnStream(streamPermission.streamId, streamQuery.storeId)) {
           canReadStreamIds.push(streamPermission.streamId);
         }

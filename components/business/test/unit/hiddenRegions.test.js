@@ -94,4 +94,60 @@ describe('[HDNU] hidden stream regions', () => {
     assert.equal(mayReadHidden(capability, 'diary'), false);
     assert.equal(isHiddenFrom(capability, 'diary'), false);
   });
+
+  it('[HDNI] single-event reads (attachments, previews, series, deletion records): a hidden event is refused to every access, the personal one included, but the capability\'s own offer', async () => {
+    const { canReadEvent } = require('../../src/accesses/canReadEvent.ts');
+    function stub ({ personal = false, clientData } = {}) {
+      return {
+        isPersonal: () => personal,
+        canGetEventsOnStream: async () => true,
+        isStreamForbiddenForReading: async () => false,
+        getForcedStreamsGetEventsStreamIds: () => null,
+        isStreamWithin: async () => false,
+        clientData
+      };
+    }
+    for (const streamIds of [[':_cmc:_internal:retries'], [':_delegation:_internal:controlled'], ['diary', ':_cmc:_internal'], [':local::_delegation:_internal']]) {
+      assert.equal(await canReadEvent(stub({ personal: true }), { streamIds }), false, 'personal ' + streamIds);
+      assert.equal(await canReadEvent(stub(), { streamIds }), false, 'app ' + streamIds);
+    }
+    assert.equal(await canReadEvent(stub({ personal: true }), { streamIds: ['diary'] }), true);
+    const capability = stub({ clientData: { cmc: { kind: 'capability', capabilityId: 'capA' } } });
+    assert.equal(await canReadEvent(capability, { streamIds: [':_cmc:_internal:offer:capA'] }), true);
+    assert.equal(await canReadEvent(capability, { streamIds: [':_cmc:_internal:offer:capB'] }), false);
+  });
+});
+
+describe('[HDNN] change notifications never name a hidden stream', () => {
+  it('[HDNF] a scoped signal for an event or a stream of a hidden region is not delivered, whatever the prepared scope', () => {
+    const { NotificationEngine } = require('../../src/notifications/NotificationEngine.ts');
+    const engine = new NotificationEngine();
+    const deliveries = [];
+    // A scope prepared for an access that held a grant inside a region: its
+    // stream set names the hidden stream.
+    const hidden = ':_delegation:_internal:controlled';
+    const subscriber = {
+      id: 's1',
+      scopes: [
+        { key: 'ev', kind: 'events', query: { streams: [{ any: ['diary', hidden, ':_cmc:_internal:offer:capA'] }] } },
+        { key: 'st', kind: 'streams', query: { streams: [{ any: ['diary', hidden, ':_cmc:_internal'] }] } }
+      ],
+      deliver: (keys) => deliveries.push(keys)
+    };
+    engine.register('hdnf', subscriber);
+    try {
+      engine.onSignal('hdnf', { kind: 'events', changeType: 'change', event: { id: 'e1', streamIds: [hidden], type: 'note/txt' } });
+      engine.onSignal('hdnf', { kind: 'events', changeType: 'change', event: { id: 'e2', streamIds: ['diary'], type: 'note/txt' }, previous: { id: 'e2', streamIds: [hidden] } });
+      engine.onSignal('hdnf', { kind: 'events', changeType: 'change', bulk: true, event: { streamIds: [':_cmc:_internal:offer:capA'] } });
+      engine.onSignal('hdnf', { kind: 'streams', changeType: 'create', stream: { id: ':_cmc:_internal:offer:capB', parentId: ':_cmc:_internal' } });
+      engine.onSignal('hdnf', { kind: 'streams', changeType: 'update', stream: { id: hidden, parentId: ':_delegation:_internal' } });
+      assert.deepEqual(deliveries, []);
+      // control: the same scopes are told of a plain change
+      engine.onSignal('hdnf', { kind: 'events', changeType: 'change', event: { id: 'e3', streamIds: ['diary'], type: 'note/txt' } });
+      engine.onSignal('hdnf', { kind: 'streams', changeType: 'create', stream: { id: 'diary-2', parentId: 'diary' } });
+      assert.deepEqual(deliveries, [['ev'], ['st']]);
+    } finally {
+      engine.unregister('hdnf', subscriber);
+    }
+  });
 });

@@ -125,6 +125,7 @@ function grantErrorIdFor (id: unknown): string | null {
 
 export {
   HIDDEN_REGIONS,
+  regionOf as hiddenRegionOf,
   isHiddenStreamId,
   namesHiddenStream,
   hiddenRegionRoots,

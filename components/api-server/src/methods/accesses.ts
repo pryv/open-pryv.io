@@ -60,6 +60,7 @@ const { deleteAccessChain, notifyScopedAccessChange } = require('./helpers/acces
 const { reconcileSessionsOfGrant } = require('./helpers/oauthSessionReconcile.ts');
 const cmc = require('cmc');
 const delegation = require('delegation');
+const { hiddenRegionOf } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 const { getLogger, ready } = require('@pryv/boiler');
 const { buildMallForCmc, buildBackgroundMallForCmc, guardCmcBackgroundWrites } = require('./helpers/cmcMall.ts');
 const { buildMemberSweep } = require('./helpers/cmcMemberSweep.ts');
@@ -427,11 +428,9 @@ export default async function produceAccessesApiMethods (api: { register (...arg
   // CREATION
 
   const cmcAccessCreateForgePreventionHook = cmc.createAccessCreateForgePreventionHook({ errors });
-  // An app or shared access never grants the plugin-internal streams.
   // A counterparty whose platform is not exchanged with creates no access and
   // changes none of those it made.
   const cmcPeerHostAccessGateHook = cmc.createPeerHostAccessGateHook({ errors, peerPolicy: cmcPeerPolicy(), mall: mallForCmc, logger: getLogger('cmc:peer-policy') });
-  const cmcAccessInternalPermissionsGuardHook = cmc.createAccessInternalPermissionsGuardHook({ errors });
   const cmcAccessUpdateForgePreventionHook = cmc.createAccessUpdateForgePreventionHook({ errors });
   // After the target is loaded: an access carrying `clientData.cmc` keeps it.
   const cmcAccessUpdateStampGuardHook = cmc.createAccessUpdateStampGuardHook({ errors });
@@ -476,7 +475,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     canonicalizePermissionStreamIds,
     cmcPeerHostAccessGateHook,
     cmcAccessCreateForgePreventionHook,
-    cmcAccessInternalPermissionsGuardHook,
+    refuseHiddenStreamPermissions,
     delegationAccessCreateForgePreventionHook,
     delegationAccessCreateLineageHook,
     platformAccessCreateHook,
@@ -683,6 +682,28 @@ export default async function produceAccessesApiMethods (api: { register (...arg
   function canonicalizePermissionStreamIdsForUpdate (context: MethodContext, params: AccessesUpdateParams, result: AccessesUpdateResult, next: MethodNext) {
     canonicalizeStreamPermissions(params.update?.permissions);
     next(duplicateStreamPermissionError(params.update?.permissions));
+  }
+
+  /**
+   * accesses.create / accesses.update: a permission inside a hidden region
+   * (business/src/streams/hiddenRegions.ts: the CMC and account-delegation
+   * internal subtrees) is never granted, whatever the caller, the personal
+   * access included: 403 `forbidden` with the region's own `data.id`
+   * (`cmc-protected-stream-grant`, `delegation-protected-stream-grant`). A
+   * grant would show nothing (the read paths ignore it), and a capability's
+   * offer is valid only because nothing but the requester's core writes or
+   * exposes its stream. The plugins mint their own accesses through the mall.
+   */
+  function refuseHiddenStreamPermissions (context: MethodContext, params: AccessesCreateParams | AccessesUpdateParams, result: unknown, next: MethodNext) {
+    const p = params as { permissions?: unknown; update?: { permissions?: unknown } | null } | null | undefined;
+    const permissions = Array.isArray(p?.permissions) ? p.permissions : (Array.isArray(p?.update?.permissions) ? p.update.permissions : []);
+    for (const permission of permissions as Array<{ streamId?: unknown } | null>) {
+      const region = hiddenRegionOf(permission?.streamId);
+      if (region == null) continue;
+      return next(errors.forbidden('Permissions on ' + region.root + ' and its streams cannot be granted.',
+        { id: region.grantErrorId, streamId: storeDataUtils.canonicalStreamId(permission!.streamId as string) }));
+    }
+    next();
   }
 
   /**
@@ -1048,7 +1069,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     canonicalizePermissionStreamIdsForUpdate,
     cmcPeerHostAccessGateHook,
     cmcAccessUpdateForgePreventionHook,
-    cmcAccessInternalPermissionsGuardHook,
+    refuseHiddenStreamPermissions,
     delegationAccessUpdateForgePreventionHook,
     platformAccessUpdateForgeHook,
     loadAccessForUpdate,

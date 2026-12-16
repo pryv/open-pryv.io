@@ -199,6 +199,11 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   async function checkAuthorization (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) {
     const streamId = params.parentId || null;
     if (!streamId) { return next(); } // "*" is authorized for everyone
+    // A stream of a hidden region is unknown to every access, whether it
+    // exists or not (no existence oracle), before any permission check.
+    if (isHiddenStreamId(streamId)) {
+      return next(errors.unknownReferencedResource('unknown Stream:', 'parentId', storeDataUtils.canonicalStreamId(streamId), null));
+    }
     if (await managedParentHidden(context, streamId)) {
       return next(errors.unknownReferencedResource('unknown Stream:', 'parentId', storeDataUtils.canonicalStreamId(streamId), null));
     }
@@ -299,8 +304,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     }
     const [storeId] = storeDataUtils.parseStoreIdAndStoreItemId(params.parentId || '*');
     // Stream deletion records keep no parent: only an access reading the
-    // whole store may see them (an empty list otherwise), and only the
-    // personal access sees the records of emails or plugin-internal streams.
+    // whole store may see them (an empty list otherwise); the records of
+    // hidden regions are listed to no access, and only the personal access
+    // sees the records of emails streams.
     if (!(await context.access.canReadWholeStore(storeId))) {
       result.streamDeletions = [];
       return next();
@@ -308,7 +314,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     try {
       const deletedStreams = await mall.streams.getDeletions(context.user.id, params.includeDeletionsSince, [storeId]);
       result.streamDeletions = context.access.isPersonal()
-        ? deletedStreams
+        ? deletedStreams.filter((s: { id: string }) => !isHiddenStreamId(s.id))
         : sharedSecrets.filterVisibleStreams(deletedStreams, context.access)
           .filter((s: { id: string }) => !isStreamOutOfNonPersonalReach(s.id));
     } catch (err) {

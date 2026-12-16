@@ -61,4 +61,12 @@ describe('[HDNS] events.get scrubs the ids of hidden regions', function () {
     });
     assert.deepStrictEqual(params.streams, [{ any: ['fertility'], all: ['diary'], not: ['health'] }]);
   });
+
+  it('[HDS5] the do-not-expand marker names the stream too; a query whose `any` named hidden ids only is dropped', function () {
+    const params = scrub({
+      streams: [':_cmc:_internal!', { any: [':_delegation:_internal!'] }, { any: [':_cmc:_internal:retries'], all: ['diary'] },
+        { any: ['diary!', ':_cmc:_internal!'] }, { any: [] }]
+    });
+    assert.deepStrictEqual(params.streams, [{ any: ['diary!'] }, { any: [] }]);
+  });
 });

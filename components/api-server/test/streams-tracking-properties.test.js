@@ -70,7 +70,7 @@ describe('[STRK] stream tracking properties', function () {
     assert.strictEqual(res.status, 200, JSON.stringify(res.body));
     validation.checkSchema(res.body, methodsSchema.get.result);
     // Hidden subtrees (store roots) and the provisioned parents are read through parentId too.
-    const toOpen = [':_cmc:', ':_cmc:_internal', ':_emails:'];
+    const toOpen = [':_cmc:', ':_emails:'];
     const collect = (streams) => {
       for (const s of streams || []) {
         if (s.childrenHidden === true) toOpen.push(s.id);
@@ -94,9 +94,10 @@ describe('[STRK] stream tracking properties', function () {
     assert.deepStrictEqual(notOk, []);
     assert.ok(findInTree(opened.get(':_cmc:').body.streams, ':_cmc:apps') != null, 'premise: :_cmc: subtree read');
     assert.ok(opened.has(':_audit:'), 'premise: a store root was opened: ' + [...opened.keys()]);
-    // `:_cmc:_internal` answers with its subtree pruned (never listed), by design.
-    const internal = opened.get(':_cmc:_internal').body.streams;
-    assert.deepStrictEqual(internal.map((s) => s.id).filter((id) => id.startsWith(':_cmc:_internal')), []);
+    // `:_cmc:_internal` is a hidden region: never listed, and unknown as a parentId, by design.
+    const internal = await get({ parentId: ':_cmc:_internal' });
+    assert.strictEqual(internal.status, 400, JSON.stringify(internal.body));
+    assert.strictEqual(internal.body.error?.id, 'unknown-referenced-resource', JSON.stringify(internal.body));
     for (const id of [':_cmc:', ':_cmc:apps', ':_cmc:inbox', ':_emails:']) {
       const stream = findInTree(res.body.streams, id);
       assert.ok(stream != null, 'premise: ' + id + ' is listed');

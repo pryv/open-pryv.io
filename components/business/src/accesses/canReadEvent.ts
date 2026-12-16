@@ -6,7 +6,7 @@
  */
 import * as accountStreams from '../system-streams/index.ts';
 import { CONTAINER_STREAM_ID as EMAILS_ROOT } from '../emails/constants.ts';
-import { isHiddenStreamId } from '../streams/hiddenRegions.ts';
+import { isHiddenStreamId, isHiddenFrom } from '../streams/hiddenRegions.ts';
 import { storeDataUtils } from 'mall';
 import { isManagedStream } from './managedStorePolicy.ts';
 
@@ -16,6 +16,8 @@ export type CanReadEventAccess = {
   isStreamForbiddenForReading: (fullStreamId: string) => Promise<boolean>;
   isStreamWithin: (storeId: string, streamId: string, ancestorId: string) => Promise<boolean>;
   getForcedStreamsGetEventsStreamIds: (storeId: string) => string[] | null | undefined;
+  // Server-owned access properties a hidden region's read exception may look at.
+  clientData?: unknown;
 };
 type EventLike = { streamIds?: string[] | null };
 
@@ -28,27 +30,30 @@ function isEmailsStream (streamId: string): boolean {
  *
  * Single-event reads (events.getOne and its history, deletion records,
  * attachments, previews, HF series) must not reach an event that events.get
- * would hide from the same access. For a non-personal access the event is
- * refused when any of its streams:
+ * would hide from the same access. For every access, the personal one
+ * included, the event is refused when any of its streams:
  *   - is a hidden account stream,
+ *   - is in a hidden region (business/src/streams/hiddenRegions.ts), unless
+ *     the region's read exception admits this access for that stream.
+ * For a non-personal access it is also refused when any of its streams:
  *   - is in the emails container,
- *   - is in a plugin-internal subtree,
  *   - is governed by a `none` / `create-only` grant (own or inherited);
  * and, when the access carries forced streams, unless the event sits in each
  * of them. Otherwise at least one stream must be readable.
- * A personal access reads everything but hidden account streams, except in
- * the managed store, where it is judged like any other access (its level
- * there is the one the user policy gives).
+ * A personal access reads everything else, except in the managed store,
+ * where it is judged like any other access (its level there is the one the
+ * user policy gives).
  */
 async function canReadEvent (access: CanReadEventAccess, event: EventLike): Promise<boolean> {
   const streamIds = event?.streamIds;
   if (!Array.isArray(streamIds) || streamIds.length === 0) return false;
   const hidden: string[] = accountStreams.hiddenStreamIds ?? [];
   if (streamIds.some((id) => hidden.includes(id))) return false;
+  if (streamIds.some((id) => isHiddenFrom(access, id))) return false;
   if (access.isPersonal() && !streamIds.some(isManagedStream)) return true;
 
   for (const streamId of streamIds) {
-    if (isEmailsStream(streamId) || isHiddenStreamId(streamId)) return false;
+    if (isEmailsStream(streamId)) return false;
   }
   if (await isEventHiddenByGrants(access, streamIds)) return false;
 
@@ -124,9 +129,10 @@ async function hasStreamForbiddenForReading (
 }
 
 /**
- * Whether a stream sits where only the personal access reads: the emails
- * container or a plugin-internal subtree. For records that name only the
- * stream (stream deletion records).
+ * Whether a stream sits out of a non-personal access's reach: the emails
+ * container or a hidden region (the latter is out of the personal access's
+ * reach too: `isHiddenStreamId`). For records that name only the stream
+ * (stream deletion records).
  */
 function isStreamOutOfNonPersonalReach (streamId: string): boolean {
   return isEmailsStream(streamId) || isHiddenStreamId(streamId);
