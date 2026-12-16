@@ -631,6 +631,14 @@ describe('[PCBC] the boot cache of the platform configuration', function () {
       assert.equal(again.get('svc:name'), 'Stored');
     }
   });
+
+  it('[PCB22] the file names the release that wrote it as the API does (its apiVersion), not the version of the package manifest', async () => {
+    const { getAPIVersion } = require('middleware/src/project_version.ts');
+    const apiVersion = await getAPIVersion();
+    await writeCache({ platform: { 'svc.name': 'Stored' } });
+    assert.equal(JSON.parse(fs.readFileSync(cacheFile, 'utf8')).release, apiVersion);
+    assert.equal(bootCache.describeCacheFile(boilerConfig()).release, apiVersion);
+  });
 });
 
 describe('[CVBC] the boot cache on the container\'s own filesystem (published image)', function () {

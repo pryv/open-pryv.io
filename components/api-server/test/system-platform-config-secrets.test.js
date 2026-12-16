@@ -423,6 +423,49 @@ describe('[PSRW] secrets in the platform store through the API', function () {
     }
   });
 
+  it('[PSRWE] a changed sender address is used by the next mail, and no restart is listed for it', async () => {
+    const mailing = require('api-server/src/methods/helpers/mailing.ts');
+    const mail = require('mail');
+    const smtp = await fakeSmtp();
+    const platformDB = require('storages').platformDB;
+    const originalTemplates = platformDB.getAllMailTemplates;
+    platformDB.getAllMailTemplates = async () => [
+      { type: 'welcome-email', lang: 'en', part: 'subject', pug: '| Welcome' },
+      { type: 'welcome-email', lang: 'en', part: 'html', pug: 'p Welcome.' }
+    ];
+    try {
+      await mail.close();
+      for (const key of ['services.email.from.name', 'services.email.from.address']) {
+        assert.equal(pc.keyDef(key).appliesAt, 'live', key);
+        assert.equal(pc.coreKeyDef(key).appliesAt, 'live', key);
+      }
+      await withMemoryConfig({ ...keys, 'services:email:method': 'in-process' }, async () => {
+        assert.equal((await putCore(HOST_KEY, '127.0.0.1')).status, 200);
+        assert.equal((await putCore('services.email.smtp.port', smtp.port)).status, 200);
+        assert.equal((await putCore('services.email.smtp.secure', false)).status, 200);
+        const send = async () => {
+          const done = await mailing.withInProcessMail(config.get('services:email'), () => mail.send({ type: 'welcome-email', lang: 'en', recipient: { email: 'psrw@example.com' }, substitutions: {} }));
+          assert.equal(done.sent, true);
+        };
+        assert.equal((await putCore(AUTH_KEY, { user: 'psrwe', pass: 'psrwe-pass' })).status, 200);
+        const pendingBefore = await pc.restartPending(db, [coreId]);
+        assert.equal((await putPlatform('services.email.from.address', 'first-psrwe@example.com')).status, 200);
+        await send();
+        assert.match(smtp.froms.at(-1), /first-psrwe@example\.com/);
+        assert.equal((await putCore('services.email.from.address', 'second-psrwe@example.com')).status, 200);
+        await send();
+        assert.match(smtp.froms.at(-1), /second-psrwe@example\.com/);
+        assert.deepEqual(await pc.restartPending(db, [coreId]), pendingBefore, 'a live key: no restart listed');
+        const listed = await coreRequest.get(platformPath()).set('authorization', adminKey);
+        assert.ok(!listed.body.restartPending.includes(coreId) || pendingBefore.workers.includes(coreId), JSON.stringify(listed.body.restartPending));
+      });
+    } finally {
+      platformDB.getAllMailTemplates = originalTemplates;
+      await mail.close();
+      await smtp.close();
+    }
+  });
+
   /** Runs `body(smtp, settings, send)` with a fake SMTP server and the welcome templates; the mail component closed before and after. */
   async function withFakeMail (body) {
     const mailing = require('api-server/src/methods/helpers/mailing.ts');
@@ -624,6 +667,38 @@ describe('[PSCL] secrets with bin/platform-config.js', function () {
     assert.match(status.stdout, /core\.secretsKey: no other core publishes the same key/);
   });
 
+  it('[PSCL6] import of an export with the SMS second factor on: the checks read the sealed endpoints opened, no --force needed; without endpoints still refused', async () => {
+    const input = JSON.stringify({ single: { url: 'https://sms.example.com/send', method: 'POST', headers: { authorization: 'Bearer ' + CANARY } } });
+    assert.equal(run(['set', '--secret', SMS_KEY], { input }).status, 0);
+    const doc = JSON.parse(run(['export']).stdout);
+    assert.equal(pc.isSealed(doc.entries[SMS_KEY]), true);
+    const smsOn = { 'services.mfa.methods.sms.active': true, 'services.mfa.methods.sms.mode': 'single' };
+    const file = nodePath.join(os.tmpdir(), uniqueName('pscl-sms', 30) + '.json');
+    try {
+      await clean();
+      // Without the endpoints: the boot checks refuse it, as before.
+      fs.writeFileSync(file, JSON.stringify({ ...doc, entries: { ...doc.entries, ...smsOn, [SMS_KEY]: undefined } }));
+      const missing = run(['import', file]);
+      assert.equal(missing.status, 1, missing.stdout);
+      assert.match(missing.stderr, /needs an endpoint url for single/);
+      assert.equal(await pc.getEntry(db, 'services.mfa.methods.sms.active'), null, 'nothing imported');
+      // With the sealed endpoints of the export: imported, no --force.
+      fs.writeFileSync(file, JSON.stringify({ ...doc, entries: { ...doc.entries, ...smsOn } }));
+      const imported = run(['import', file]);
+      assert.equal(imported.status, 0, imported.stderr);
+      assert.doesNotMatch(imported.stdout + imported.stderr, /--force|boot checks/);
+      assert.equal((await pc.getEntry(db, 'services.mfa.methods.sms.active')).value, true);
+      assert.equal(pc.isSealed((await pc.getEntry(db, SMS_KEY)).value), true);
+      // The endpoints in the store, SMS turned on with `set`: the check reads the stored row opened too.
+      assert.equal(run(['unset', 'services.mfa.methods.sms.active']).status, 0);
+      const set = run(['set', 'services.mfa.methods.sms.active', 'true']);
+      assert.equal(set.status, 0, set.stderr);
+    } finally {
+      fs.unlinkSync(file);
+      await clean();
+    }
+  });
+
   it('[PSCL4] no output of the tool holds the canary', () => {
     assert.deepEqual(leaks(outputs, CANARY), []);
     assert.ok(outputs.length > 10);
@@ -672,6 +747,7 @@ function captureLogs () {
 /** A plain SMTP server on a free local port that records the AUTH PLAIN credentials it is given. */
 function fakeSmtp () {
   const auths = [];
+  const froms = [];
   let connections = 0;
   const server = net.createServer((socket) => {
     connections++;
@@ -690,6 +766,7 @@ function fakeSmtp () {
           continue;
         }
         const cmd = line.toUpperCase();
+        if (cmd.startsWith('MAIL FROM:')) froms.push(line.slice('MAIL FROM:'.length).trim());
         if (plain) { plain = false; auths.push(Buffer.from(line, 'base64').toString('utf8')); socket.write('235 ok\r\n'); } else if (cmd.startsWith('EHLO')) socket.write('250-psrw\r\n250-AUTH PLAIN\r\n250 OK\r\n');
         else if (cmd.startsWith('AUTH PLAIN')) {
           const given = line.split(' ')[2];
@@ -701,6 +778,6 @@ function fakeSmtp () {
     socket.on('error', () => {});
   });
   return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve({ auths, connections: () => connections, port: server.address().port, close: () => new Promise((resolve) => server.close(() => resolve())) }));
+    server.listen(0, '127.0.0.1', () => resolve({ auths, froms, connections: () => connections, port: server.address().port, close: () => new Promise((resolve) => server.close(() => resolve())) }));
   });
 }

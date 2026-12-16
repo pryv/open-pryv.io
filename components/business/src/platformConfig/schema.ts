@@ -842,8 +842,9 @@ const MAIL_KEYS: Record<string, KeyDef> = {
     items: { type: 'string', maxLength: 255, pattern: '^[^\\s' + CONTROL + '/@:]+$' }
   }, { ...GUARDED, crossCheck: templateLinkHostsCheck }),
   // A row of a core may hold them too (a region that sends from its own address sets it on its cores).
-  'services.email.from.name': MAIL({ type: 'string', maxLength: 200, pattern: '^[^' + CONTROL + '<>"]*$' }, { ...GUARDED, appliesAt: 'restart', perCore: true }),
-  'services.email.from.address': MAIL({ type: 'string', maxLength: 254, pattern: '^[^\\s' + CONTROL + '<>"@]+@[^\\s' + CONTROL + '<>"@]+$' }, { ...GUARDED, appliesAt: 'restart', perCore: true })
+  // Live: read at each send (the in-process mail component is started again when the sender changes, api-server mailing.ts).
+  'services.email.from.name': MAIL({ type: 'string', maxLength: 200, pattern: '^[^' + CONTROL + '<>"]*$' }, { ...GUARDED, perCore: true }),
+  'services.email.from.address': MAIL({ type: 'string', maxLength: 254, pattern: '^[^\\s' + CONTROL + '<>"@]+@[^\\s' + CONTROL + '<>"@]+$' }, { ...GUARDED, perCore: true })
 };
 
 /**
@@ -1288,6 +1289,8 @@ const SIGN_IN_POLICY_KEYS: Record<string, KeyDef> = {
  * The legacy `services.mfa.sms.*` and `services.mfa.mode` stay in the files.
  */
 const SMS_HEADER_NAME = '^[A-Za-z0-9!#$%&\'*+.^_`|~-]{1,100}$';
+// A header value: no control character but the tab (a CR or LF would end the header line).
+const SMS_HEADER_VALUE = '^[^\\u0000-\\u0008\\u000a-\\u001f\\u007f]*$';
 const SMS_ENDPOINT = (withSuccess: boolean): Record<string, unknown> => ({
   type: 'object',
   additionalProperties: false,
@@ -1296,7 +1299,7 @@ const SMS_ENDPOINT = (withSuccess: boolean): Record<string, unknown> => ({
     url: { type: 'string', minLength: 1, maxLength: 2048, pattern: '^https?://[^\\s]+$' },
     method: { enum: ['POST', 'GET'] },
     body: { type: 'string', maxLength: 16384 },
-    headers: { type: 'object', maxProperties: 30, additionalProperties: false, patternProperties: { [SMS_HEADER_NAME]: { type: 'string', maxLength: 4096 } } },
+    headers: { type: 'object', maxProperties: 30, additionalProperties: false, patternProperties: { [SMS_HEADER_NAME]: { type: 'string', maxLength: 4096, pattern: SMS_HEADER_VALUE } } },
     ...(withSuccess
       ? {
           success: {

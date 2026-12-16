@@ -508,6 +508,19 @@ describe('[PSEC] the secret keys of this release', function () {
     assert.ok(codeLength.minimum >= MIN_CODE_LENGTH && codeLength.maximum <= MAX_CODE_LENGTH, JSON.stringify(codeLength));
   });
 
+  it('[PSECK] an SMS header value holding a line break or another control character is refused (it would end the header line); a tab is taken', () => {
+    const key = 'services.mfa.methods.sms.endpoints';
+    const withHeader = (value) => ({ single: { url: 'https://sms.example.com/send', headers: { authorization: value } } });
+    for (const value of ['Bearer ' + CANARY + '\n', 'Bearer ' + CANARY + '\r\n', 'Bearer x\r\nX-Injected: 1', 'Bearer x\nX-Injected: 1', 'Bearer \u0000x', 'Bearer \u007fx']) {
+      const errors = pc.valueErrors(key, withHeader(value));
+      assert.ok(errors != null && errors.length > 0, JSON.stringify(value));
+      assert.ok(!JSON.stringify(errors).includes(CANARY), 'the message quotes no value');
+      assert.ok(pc.secretErrorPaths(SCHEMA[key], errors).every((p) => p.startsWith('#/single')), JSON.stringify(errors));
+    }
+    assert.equal(pc.valueErrors(key, withHeader('Bearer\tx')), null);
+    assert.equal(pc.valueErrors(key, withHeader('Bearer ' + CANARY)), null);
+  });
+
   it('[PSECH] the cores that publish the same check of core.secretsKey', () => {
     const cores = [{ id: 'a', secretsKeyCheck: '0123abcd' }, { id: 'b', secretsKeyCheck: '0123abcd' }, { id: 'c', secretsKeyCheck: 'ffffffff' }, { id: 'd' }];
     assert.deepEqual(secrets.sharedSecretsKeyCores(cores, 'a', '0123abcd'), ['b']);
