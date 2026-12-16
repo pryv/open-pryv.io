@@ -5,15 +5,29 @@
 ### Plugin-internal streams: one rule on every read path
 
 - The internal streams of cross-account messaging and account delegation (`:_cmc:_internal…`,
-  `:_delegation:_internal…`) are now kept out of every read by one rule instead of one filter per plugin. What
-  clients receive is unchanged: these streams and their events are never listed nor returned.
+  `:_delegation:_internal…`) are now kept out of every read and every write by one rule instead of one filter per
+  plugin, whether account delegation is turned on or off. What `events.get`, `events.getOne` and `streams.get`
+  return is unchanged but for the cases below: these streams and their events are never listed nor returned.
 - Stricter: a permission naming one of these streams is refused (`403`) on `accesses.create` and
-  `accesses.update` for every access, the personal one included; it was refused for app and shared accesses on
-  the messaging streams only. An access that already holds such a permission no longer reads through it. The
-  one-time link of a consent request keeps working as before.
-- Stricter: an attachment, a preview or a series of an event in these streams is refused to the personal access
-  too, as `events.get` and `events.getOne` already did; deletion records of these events and streams are no
-  longer listed to it; `streams.get` with a `parentId` in these streams answers `unknown-referenced-resource`.
+  `accesses.update` for every access, the personal one included, and `accesses.checkApp` answers the same; it was
+  refused for app and shared accesses on the messaging streams only. An access that already holds such a
+  permission no longer reads through it. A cross-account consent offer, scope request or scope update naming a
+  stream of account delegation's is refused like one naming the messaging plugin's own streams. The one-time link
+  of a consent request keeps working as before.
+- Stricter: an attachment, a preview or a series of an event in these streams answers `404 unknown-resource`, as
+  for a missing event, to every access, the personal one included (an app or shared access got `403`).
+- Stricter: no write reaches these streams, for any access: `streams.update` and `streams.delete` of one answer
+  `unknown-resource`, `streams.create` under one answers `unknown-referenced-resource` (as under a missing parent),
+  a move into one likewise, and the namespace root holding them cannot be moved nor deleted (`403`); writing an
+  event into one is refused with the plugin's error (`cmc-protected-event-write`, `delegation-reserved-stream`),
+  also when account delegation is turned off. A personal token could rename these streams, and with account
+  delegation turned off delete them or write events there.
+- Stricter: deletion records of these streams, and of these events where the record keeps its streams
+  (`versioning.deletionMode: keep-everything`), are no longer listed to the personal access. In the other modes a
+  record keeps no streams, so it is still listed (id and deletion time only), as for any deleted event.
+- Changed: `events.get` with a stream query whose `any` names only such streams answers an empty list (it answered
+  `400 invalid-request-structure`), as a bare id of one did; one whose `all` names such a stream matches nothing.
+  `streams.get` with a `parentId` in these streams answers `unknown-referenced-resource`.
 - Change notifications: a scoped subscription is never told of a change in these streams.
 
 ### New, opt-in: retention of the accounts' audit trails

@@ -15,7 +15,14 @@
   `events.getOne` and the writes by id (404), `canReadEvent` (side reads, the personal access included),
   `streams.get` (one prune step, the `parentId` check, deletion records), notification scopes and the
   `NotificationEngine` (a scoped signal naming a hidden stream is dropped), and one grant guard on
-  `accesses.create` / `update` for every caller. Read protection no longer follows `delegation:active`.
+  `accesses.create` / `update` / `checkApp` for every caller (the CMC offer and scope validators use the table
+  too). A fail-closed drop of hidden ids in `streamQueryAddForcedAndForbiddenStreams` backs the scrub. Read
+  protection no longer follows `delegation:active`.
+- Writes: `streams.create` / `update` / `delete` (`refuseHiddenStreamWrites`, after the plugins' own guards,
+  unconditional; an ancestor of a region is neither moved nor deleted) and `events.create` / `update`
+  (`refuseHiddenEventWrites`, before the existence check; region-declared `eventWriteRefusal`, the CMC
+  capability's `writeException` for its own responses stream). Attachments, previews and HF answer
+  `unknown-resource` for a hidden event.
 - Removed: the plugins' read hooks (`createEventsGetInternalGuardHook`, `createEventGetOneInternalGuardHook`,
   `createStreamsGetInternalGuardHook` in both plugins) and `cmc.createAccessInternalPermissionsGuardHook`; their
   unit tests moved to `[HDNS]` (scrub) and the hidden-regions suites (`[HDN1]` to `[HDNI]`, both engines).
