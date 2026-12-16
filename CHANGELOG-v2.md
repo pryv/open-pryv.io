@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Boot cache: keyed from the key root, ignored once after the upgrade
+
+- The `mac` of each core's boot cache (`platform-config-cache.json`) is now keyed from the key root
+  (`auth.keyRoot`, else `auth.adminAccessKey`) instead of the admin key: with `auth.keyRoot` set, a rotation of
+  `auth.adminAccessKey` keeps the file valid.
+- **Operator notice:** at the first start after the upgrade, the file written by the earlier release is ignored once,
+  with one warning (`[platform-config-cache-invalid]` "its mac is keyed from auth.adminAccessKey by an earlier
+  release"), and written again at the first load of the platform store. A core restarted while the store does not
+  answer before that load runs on its files, as after a change of the admin key: keep the boot-required lines in the
+  files until the cores have loaded the store once. A rollback to 2.0.0-rc.108 ignores the new file the same way,
+  once.
+
 ### New, opt-in: retention of the accounts' audit trails
 
 - **`audit.accountTrails.retentionDays`**, per core, in the configuration files only (never through

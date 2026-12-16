@@ -35,7 +35,8 @@ const OTHER_ROOT = 'another-key-root-0123456789abcdef01234';
 const LABELS = [
   'access-token-hash-v1', 'access-token-enc-v1', 'session-id-hash-v1', 'session-id-enc-v1', 'access-integrity-enc-v1',
   'outbound-credential-enc-v1', 'store-key-hash-v1', 'account-auto-deletion-identity-v1', 'account-transfer-link-v1',
-  'erasure-ledger-v1', 'mfa-totp-secrets-v1', 'observability-otlp-headers', 'mfa-sms-destination-v1'
+  'erasure-ledger-v1', 'mfa-totp-secrets-v1', 'observability-otlp-headers', 'mfa-sms-destination-v1',
+  'platform-config-cache-v1:core-a'
 ];
 
 /** The platform store rows the key-root check uses, in memory. */

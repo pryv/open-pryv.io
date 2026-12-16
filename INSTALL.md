@@ -275,8 +275,8 @@ configuration decides: `null` (the default) lets anyone register, `[]` closes re
 
 `auth.keyRoot` is the root of the keys this platform derives (HKDF, one label per purpose): those of stored access
 tokens and session ids, TOTP secrets, the erasure ledger and the account names of the administration trail,
-account-transfer identities and links, the hashed budget and challenge keys, the SMS destination counters and the
-telemetry credentials. A purpose with its own key set (`auth.accessTokensKey`,
+account-transfer identities and links, the hashed budget and challenge keys, the SMS destination counters, the
+telemetry credentials and the `mac` of the platform configuration's boot cache. A purpose with its own key set (`auth.accessTokensKey`,
 `services.mfa.methods.totp.secretsKey`, `accountErasure.ledger.hmacKey`,
 `account.autoDeletion.transfer.identitySecretsKey`) uses that key instead.
 
@@ -525,10 +525,12 @@ node bin/platform-config.js seed
   tightened since wins); a value a boot check refuses is dropped (`[platform-config-cache-dropped]`), never stops a
   boot, and the master then writes the file again without it before it starts its workers; a file edited,
   truncated, written for another core or platform, or writable by other users is ignored
-  (`[platform-config-cache-invalid]`). The file is written by the core with mode 600; its `mac` (keyed from
-  `auth.adminAccessKey`) detects accidents, it is not a security boundary. After a change of `auth.adminAccessKey`
-  the file is ignored until the next load rewrites it: a core started then while the store does not answer runs on
-  its files, so it needs the lines the boot requires (below). The account quotas `limits.account.maxEvents` and
+  (`[platform-config-cache-invalid]`). The file is written by the core with mode 600; its `mac` (keyed from the key
+  root: `auth.keyRoot`, else `auth.adminAccessKey`) detects accidents, it is not a security boundary. With
+  `auth.keyRoot` set, a rotation of `auth.adminAccessKey` keeps the file valid. Without it, after a change of
+  `auth.adminAccessKey`, and once after an upgrade from 2.0.0-rc.108 or earlier (whose files were keyed from the
+  admin key), the file is ignored until the next load rewrites it: a core started then while the store does not
+  answer runs on its files, so it needs the lines the boot requires (below). The account quotas `limits.account.maxEvents` and
   `maxAttachmentBytes` apply from the cache once the core's data store is started; while the store does not answer
   they hold the cached value. Keep the file with the data volume (it is recreated at the next load otherwise; in the
   Docker image a boot warning says when its folder is not on a mounted volume), and never copy it to another core

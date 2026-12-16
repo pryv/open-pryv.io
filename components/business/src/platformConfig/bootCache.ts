@@ -12,6 +12,7 @@ import { defOf, valueErrors, rowNotApplied, configStoreSettings, isValidKeyName,
 import type { ScopedConfig, Entry, Family, LocalConfig } from './index.ts';
 import { DATA_STORE_NOT_STARTED } from './schema.ts';
 import { cacheFilePath, CACHE_FILE_NAME } from './cachePath.ts';
+import { readKeyRoot, deriveFromRoot } from '../keys/keyRoot.ts';
 
 export { cacheFilePath, CACHE_FILE_NAME };
 
@@ -49,9 +50,13 @@ export { cacheFilePath, CACHE_FILE_NAME };
  *   (config-validation.js): a cached value never stops a boot. An entry
  *   whose check needs the storages (the account quotas) waits until they
  *   started (`applyWaitingEntries`); it is not counted as dropped.
- * - `mac`: an HMAC keyed from `auth.adminAccessKey` and this core's id (in
- *   the HKDF info: a file signed for another core never verifies, whatever
- *   its `coreId` field says). It detects a truncated or hand-edited file, or
+ * - `mac`: an HMAC keyed from the key root (`keys/keyRoot.ts`: `auth.keyRoot`,
+ *   else `auth.adminAccessKey`) and this core's id (in the HKDF info: a file
+ *   signed for another core never verifies, whatever its `coreId` field says),
+ *   so a rotation of the admin key keeps the file valid once `auth.keyRoot`
+ *   is set. A file an earlier release keyed from the admin key directly is
+ *   ignored once (`[platform-config-cache-invalid]`), then written again at
+ *   the next load. It detects a truncated or hand-edited file, or
  *   one copied from another core or platform. It is not a security boundary:
  *   whoever can write the data directory can read this core's configuration
  *   files and the store's credentials, and so write the rows themselves. A
@@ -68,7 +73,11 @@ export { cacheFilePath, CACHE_FILE_NAME };
 export const CACHE_VERSION = 1;
 /** A file larger than this is not read. */
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
-const MAC_INFO = 'pryv-platform-config-cache:';
+/** The purpose label of the `mac` key, derived from the key root (followed by `:` and this core's id). */
+export const BOOT_CACHE_KEY_PURPOSE = 'platform-config-cache-v1';
+/** The HKDF info of the `mac` key of earlier releases, over `auth.adminAccessKey` (recognized to say why such a file is ignored, never trusted). */
+const LEGACY_MAC_INFO = 'pryv-platform-config-cache:';
+const NO_KEY_ROOT = 'no key root (auth.keyRoot, else auth.adminAccessKey)';
 
 const logger = getLogger('platform-config-cache');
 
@@ -142,11 +151,29 @@ function ownCoreId (config: Pick<LocalConfig, 'get' | 'getLocal'>): string {
   return typeof id === 'string' && id !== '' ? id : 'single';
 }
 
-/** The key of the `mac` (from `auth.adminAccessKey` and this core's id), null without an admin key. */
+/**
+ * The key of the `mac`: HKDF(key root, `BOOT_CACHE_KEY_PURPOSE:<core id>`),
+ * from this core's files (the cache is read before the store answers). Null
+ * without a usable root (none, a placeholder, or an `auth.keyRoot` that is
+ * not a string: never a fallback to the admin key then).
+ */
 function macKey (config: Pick<LocalConfig, 'get' | 'getLocal'>): Buffer | null {
+  let root;
+  try {
+    root = readKeyRoot({ get: (p: string) => readLocal(config, p) });
+  } catch {
+    return null;
+  }
+  if (root == null || root.ikm.includes('REPLACE')) return null;
+  return deriveFromRoot(root.ikm, BOOT_CACHE_KEY_PURPOSE + ':' + ownCoreId(config));
+}
+
+/** Whether `mac` is the one an earlier release computed (keyed from `auth.adminAccessKey` directly). */
+function isLegacyMac (config: Pick<LocalConfig, 'get' | 'getLocal'>, content: Omit<BootCacheContent, 'mac'>, given: Buffer): boolean {
   const adminKey = readLocal(config, 'auth:adminAccessKey');
-  if (typeof adminKey !== 'string' || adminKey === '' || adminKey.includes('REPLACE')) return null;
-  return Buffer.from(hkdfSync('sha256', adminKey, Buffer.alloc(0), MAC_INFO + ownCoreId(config), 32));
+  if (typeof adminKey !== 'string' || adminKey === '') return false;
+  const legacy = Buffer.from(macOf(Buffer.from(hkdfSync('sha256', adminKey, Buffer.alloc(0), LEGACY_MAC_INFO + ownCoreId(config), 32)), content), 'hex');
+  return given.length === legacy.length && timingSafeEqual(given, legacy);
 }
 
 /** JSON with the keys of every object sorted (the form the `mac` covers). */
@@ -253,12 +280,15 @@ export function readCacheFile (config: Pick<LocalConfig, 'get' | 'getLocal'>, fi
     return { problem: 'not a cache file of the expected shape' };
   }
   const key = macKey(config);
-  if (key == null) return { problem: 'no auth.adminAccessKey to check it with' };
+  if (key == null) return { problem: NO_KEY_ROOT + ' to check it with' };
   const { mac, ...rest } = content as BootCacheContent;
   const expected = Buffer.from(macOf(key, rest), 'hex');
   const given = /^[0-9a-f]{64}$/.test(mac) ? Buffer.from(mac, 'hex') : Buffer.alloc(0);
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
-    return { problem: 'its mac does not match (edited, truncated, written by another core or platform, or the admin key changed since)' };
+    if (isLegacyMac(config, rest, given)) {
+      return { problem: 'its mac is keyed from auth.adminAccessKey by an earlier release; this release keys it from the key root: ignored this once, written again at the next load of the platform store' };
+    }
+    return { problem: 'its mac does not match (edited, truncated, written by another core or platform, or the key root changed since: auth.keyRoot, else auth.adminAccessKey)' };
   }
   return { content: content as BootCacheContent };
 }
@@ -519,7 +549,7 @@ export function sweepTemporaryFiles (config: Pick<LocalConfig, 'get' | 'getLocal
 
 /**
  * Writes what this process's last load applied (the master, see `master.ts`).
- * Nothing under `ignore`, without a file or an admin key; an unchanged content
+ * Nothing under `ignore`, without a file or a key root; an unchanged content
  * is not rewritten. While the store holds no row and no revision (a store
  * never written, or reset), an existing file is removed (`removed`, warned
  * once): its values have no row behind them any more. A failure is a warning
@@ -539,7 +569,7 @@ export function writeBootCache (config: Pick<LocalConfig, 'get' | 'getLocal'>): 
       return 'removed';
     }
     const key = macKey(config);
-    if (key == null) throw new Error('no auth.adminAccessKey to sign it with');
+    if (key == null) throw new Error(NO_KEY_ROOT + ' to sign it with');
     const body = { v: CACHE_VERSION, coreId: ownCoreId(config), release: releaseOf(), rev: applied.rev, platform: sortedValues(applied.platform, 'platform'), core: sortedValues(applied.core, 'core') };
     const existing = readCacheFile(config, file);
     if (existing != null && 'content' in existing) {
@@ -570,7 +600,7 @@ export function rewriteBootCache (config: Pick<LocalConfig, 'get' | 'getLocal'>)
     const read = readCacheFile(config, file);
     if (read == null || 'problem' in read) throw new Error(read == null ? 'the file is gone' : read.problem);
     const key = macKey(config);
-    if (key == null) throw new Error('no auth.adminAccessKey to sign it with');
+    if (key == null) throw new Error(NO_KEY_ROOT + ' to sign it with');
     const keep = (family: Family, values: Record<string, unknown>): Record<string, unknown> => {
       const out: Record<string, unknown> = {};
       for (const k of Object.keys(values).sort()) {
@@ -632,7 +662,7 @@ export function removeBootCache (config: Pick<LocalConfig, 'get' | 'getLocal'>, 
  * Removes `key` of `family` from the cache file (a command-line `unset` on
  * this core's shell), signed again. `removed`: the file held it; else
  * `problem` says why the file was not touched when one is there (a file of
- * another user, one that fails its checks, no admin key), null when there
+ * another user, one that fails its checks, no key root), null when there
  * is no file or it did not hold the key.
  *
  * A read-modify-write without a lock against the master's own writes: a
@@ -649,7 +679,7 @@ export function removeCachedKey (config: Pick<LocalConfig, 'get' | 'getLocal'>, 
   if ('problem' in read) return { removed: false, problem: read.problem };
   if (!Object.prototype.hasOwnProperty.call(read.content[family], key)) return { removed: false, problem: null };
   const macK = macKey(config);
-  if (macK == null) return { removed: false, problem: 'no auth.adminAccessKey to sign it with' };
+  if (macK == null) return { removed: false, problem: NO_KEY_ROOT + ' to sign it with' };
   const { mac, writtenAt, ...body } = read.content;
   const values = { ...body[family] };
   delete values[key];

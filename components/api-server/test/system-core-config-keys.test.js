@@ -465,8 +465,8 @@ describe('[PCK] the per-core keys through the API', function () {
         get: (k) => k === 'platform:configStore:cacheFile' ? file : config.get(k),
         getLocal: (k) => k === 'platform:configStore:cacheFile' ? file : config.getLocal(k)
       };
-      const write = (content, adminKey = config.get('auth:adminAccessKey')) => {
-        const key = Buffer.from(crypto.hkdfSync('sha256', adminKey, Buffer.alloc(0), 'pryv-platform-config-cache:' + coreId, 32));
+      const write = (content, root = config.get('auth:keyRoot') || config.get('auth:adminAccessKey')) => {
+        const key = Buffer.from(crypto.hkdfSync('sha256', root, Buffer.alloc(0), 'platform-config-cache-v1:' + coreId, 32));
         const mac = crypto.createHmac('sha256', key).update(bootCache.canonical(content)).digest('hex');
         fs.writeFileSync(file, JSON.stringify({ ...content, mac }), { mode: 0o600 });
       };
