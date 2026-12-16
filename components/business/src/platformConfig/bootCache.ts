@@ -14,6 +14,7 @@ import { DATA_STORE_NOT_STARTED, secretOf } from './schema.ts';
 import { isSealed, open as openSealed, openingKey, secretView, destinationOf, sameDestination } from './secrets.ts';
 import { cacheFilePath, CACHE_FILE_NAME } from './cachePath.ts';
 import { readKeyRoot, deriveFromRoot } from '../keys/keyRoot.ts';
+import { ProjectVersion } from 'middleware/src/project_version.ts';
 
 export { cacheFilePath, CACHE_FILE_NAME };
 
@@ -198,11 +199,11 @@ function macOf (key: Buffer, content: Omit<BootCacheContent, 'mac'>): string {
 }
 
 let release: string | null = null;
+/** The release that writes the file, as the API names it (`.api-version`, as `apiVersion` and the API-Version header). */
 function releaseOf (): string {
   if (release == null) {
     try {
-      const pkg = JSON.parse(fs.readFileSync(new URL('../../../../package.json', import.meta.url), 'utf8'));
-      release = typeof pkg.version === 'string' ? pkg.version : 'unknown';
+      release = new ProjectVersion().version() || 'unknown';
     } catch {
       release = 'unknown';
     }

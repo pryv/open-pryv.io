@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Platform configuration secrets: follow-ups
+
+- `schema.ts`: `SMS_HEADER_VALUE`, the pattern of an SMS endpoint header value (no control character but the tab).
+- `bin/platform-config.js` `crossCheck(ctx, key, value, changes)`: judged over `readerWith(config, db, changes)` (the
+  store's rows applied, secrets opened, the command's other keys applied, the key itself left out), with `getLocal`
+  kept to the files; `import` runs it once every key of the file passed the schema, with the file's keys as
+  `changes`; `revert` with the revision's other changes. `index.ts` `candidates()`: a sealed value given as a change
+  is a row of its own time (`updatedAt` = its `at`, as an import writes it), so `readerWith` opens it.
+- `bootCache.ts` `releaseOf()`: `ProjectVersion().version()` (middleware `project_version.ts`, the API's source),
+  not the root `package.json` version.
+- `schema.ts`: `services.email.from.name` / `services.email.from.address` are `appliesAt: 'live'` (the mail sender
+  reads them at each send and starts the in-process mail component again when they change), so a change no longer
+  lists the cores in `restartPending`.
+- Tests: `[PSECK]` (header values), `[PCB22]` (release of the boot cache), `[PSCL6]` (import with SMS on, set over a
+  stored endpoints row), `[PSRWE]` (a changed sender used by the next mail, no restart listed).
+
 ### Platform configuration: secrets sealed in the store
 
 - New `platformConfig/secrets.ts`: `seal` / `open` (the only two places where a clear secret and a row meet), the

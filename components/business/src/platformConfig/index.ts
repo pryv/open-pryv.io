@@ -1290,7 +1290,8 @@ export async function appliedNow (config: LocalConfig, db: KvStore, coreId: stri
 function candidates (entries: Entry[], changes: ReadonlyMap<string, unknown>): Entry[] {
   const out = entries.filter((e) => !changes.has(e.key));
   for (const [key, value] of changes) {
-    if (value !== undefined) out.push({ key, value, updatedAt: 0, updatedBy: { ...UNKNOWN_WRITER } });
+    // A sealed value (an import writes it as it is) is a row of its own time: it opens as that row.
+    if (value !== undefined) out.push({ key, value, updatedAt: isSealed(value) ? value.at : 0, updatedBy: { ...UNKNOWN_WRITER } });
   }
   return out.sort(byKey);
 }
