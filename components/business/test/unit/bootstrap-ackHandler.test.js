@@ -61,7 +61,7 @@ describe('[ACKHANDLER] ackHandler', function () {
   });
 
   describe('happy path', () => {
-    it('flips available:true and returns the cluster snapshot', async () => {
+    it('[ACKAV] consumes the token and returns the cluster snapshot; the core stays unavailable until it starts (its join may still fail)', async () => {
       const db = makeFakeDB({
         cores: {
           'core-a': { id: 'core-a', url: 'https://a.ex.com', available: true, hosting: 'eu' },
@@ -79,10 +79,10 @@ describe('[ACKHANDLER] ackHandler', function () {
       assert.equal(res.body.coreId, 'core-b');
       assert.equal(res.body.cluster.cores.length, 2);
       const coreB = res.body.cluster.cores.find(c => c.id === 'core-b');
-      assert.equal(coreB.available, true);
+      assert.equal(coreB.available, false);
       assert.deepEqual(res.body.cluster.lscIps, ['1.1.1.1', '2.2.2.2']);
-      // PlatformDB really updated
-      assert.equal(db._cores.get('core-b').available, true);
+      // The row is left as pre-registered: the core's own start opens it.
+      assert.deepEqual(db._cores.get('core-b'), { id: 'core-b', url: 'https://b.ex.com', available: false, hosting: 'us' });
       // Token burned: second call rejects
       const replay = await handle({ body: { coreId: 'core-b', token } });
       assert.equal(replay.statusCode, 401);
@@ -106,7 +106,7 @@ describe('[ACKHANDLER] ackHandler', function () {
       assert.ok(entries[0].consumedAt > 0);
     });
 
-    it('[ACKCL] does not open a core an administrator closed, nor one its files close; the fields are kept', async () => {
+    it('[ACKCL] leaves the row of a core an administrator or its files closed as it is (closure and files\' floor kept)', async () => {
       const closed = { at: 1, by: 'admin-key' };
       const db = makeFakeDB({
         cores: {
@@ -191,7 +191,8 @@ describe('[ACKHANDLER] ackHandler', function () {
 
       const ok = await handle({ body: { coreId: 'core-b', token, tlsFingerprint: FPR.toLowerCase() } });
       assert.equal(ok.statusCode, 200);
-      assert.equal(db._cores.get('core-b').available, true);
+      assert.equal(tokenStore.verify(token).ok, false, 'consumed');
+      assert.equal(db._cores.get('core-b').available, false, 'opened by the core\'s own start, not by the ack');
     });
 
     it('401 when token is expired', async () => {

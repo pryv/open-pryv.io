@@ -818,8 +818,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
    * earlier release rewrites its row without it, and `bootstrap.js new-core
    * --replace` writes a fresh row); `core.available: false` in the core's
    * files is the floor: such a core is not opened (409 `core-closed-in-files`),
-   * nor a core that did not join yet (409 `core-not-joined`: its join
-   * acknowledgement opens it). The row is written whole (no compare-and-set
+   * nor a core that did not join yet (409 `core-not-joined`: it becomes
+   * available when it starts and has joined the cluster, not at its join
+   * acknowledgement). The row is written whole (no compare-and-set
    * on core-info rows): the answer is the row read back. `warnings` says when
    * the closure does not keep new accounts out (`closureWarnings`).
    */
@@ -844,7 +845,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (available) {
         if (!joined(row)) {
           return new APIError('core-not-joined',
-            `Core "${coreId}" did not join yet: its join acknowledgement opens it.`,
+            `Core "${coreId}" did not join yet: it becomes available when it starts and has joined the platform's cluster, not at its join acknowledgement.`,
             { httpStatus: 409, data: { coreId } });
         }
         // The files' floor; a row of an earlier release (no `availableFile`) closed without `closed` is closed by its files too.

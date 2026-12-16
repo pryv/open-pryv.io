@@ -87,6 +87,12 @@ interface NewCoreOpts {
   replace?: boolean;
   /** Whether an account holds a name: a new core id under it is refused. */
   isNameHeldByAccount?: (name: string) => Promise<boolean>;
+  /**
+   * The CA certificate this core's rqlited trusts
+   * (`storages.engines.rqlite.tls.caFile`): the cluster CA of `caDir` must be
+   * that one. Null: not compared (this core has no Raft TLS).
+   */
+  trustedCaFile?: string | null;
 }
 
 interface InitCaHolderOpts {
@@ -114,18 +120,20 @@ const OVERRIDE_HEADER_SUFFIX =
  * signed by the cluster CA, encrypts everything with a generated passphrase
  * and writes the armored payload to `outPath`.
  *
- * Refuses an invalid core id or url, a core id that already has a core-info
- * row unless `replace` is set, and a new core id that an account holds as
- * its name. `replace` revokes the earlier unconsumed tokens for that id
- * (not given back on a rollback). The node cert fingerprint is recorded
- * with the token, so the ack must present it.
+ * Refuses an invalid core id or url, a core that does not hold the cluster CA
+ * (`issuingCaProblem`: no CA in `caDir`, or not the CA this core's rqlited
+ * trusts; the CA is created by `init-ca-holder` only), a core id that
+ * already has a core-info row unless `replace` is set, and a new core id
+ * that an account holds as its name. `replace` revokes the earlier
+ * unconsumed tokens for that id (not given back on a rollback). The node
+ * cert fingerprint is recorded with the token, so the ack must present it.
  *
  * On any failure once the token is minted, rolls back: revokes the token it
  * minted and restores the previous rows (or unregisters a new core). A
  * rollback failure is swallowed; the original error is thrown.
  *
- * Returns the bundle path, the generated passphrase, the token expiry, the
- * ack URL and whether the cluster CA was created by this call.
+ * Returns the bundle path, the generated passphrase, the token expiry and the
+ * ack URL.
  *
  * @param opts.platformDB
  * @param opts.caDir
@@ -154,13 +162,14 @@ const OVERRIDE_HEADER_SUFFIX =
  * @param [opts.allowInsecurePeerUrl=false] - see `NewCoreOpts`
  * @param [opts.replace=false] - see `NewCoreOpts`
  * @param [opts.isNameHeldByAccount] - see `NewCoreOpts`
+ * @param [opts.trustedCaFile=null] - see `NewCoreOpts`
  */
 async function newCore (opts: NewCoreOpts) {
   requireOpts(opts, ['platformDB', 'caDir', 'tokensPath', 'ackUrlBase', 'secrets', 'rqlite', 'coreId', 'ip', 'outPath']);
   const {
     platformDB, caDir, tokensPath, dnsDomain = null, ackUrlBase,
     secrets, rqlite, coreId, ip, url = null, hosting = null, outPath, ttlMs,
-    allowInsecurePeerUrl = false, replace = false, isNameHeldByAccount
+    allowInsecurePeerUrl = false, replace = false, isNameHeldByAccount, trustedCaFile = null
   } = opts;
   const rows = platformDB as PlatformRows;
 
@@ -180,6 +189,12 @@ async function newCore (opts: NewCoreOpts) {
       'Raft address to join the platform\'s cluster through. Set core.ip on this core (the address the other cores reach ' +
       'its Raft port on, see SINGLE-TO-MULTIPLE.md), restart it, and issue the bundle again.');
   }
+  // The node certificate must be signed by the platform's cluster CA: the
+  // other cores' Raft TLS refuses any other, after the ack spent the token.
+  // new-core never creates a CA (`init-ca-holder` does, on the CA holder).
+  const ca = new ClusterCA({ dir: caDir });
+  const caProblem = issuingCaProblem(ca, trustedCaFile);
+  if (caProblem != null) throw new Error('new-core: ' + caProblem);
 
   // An existing row is a live or already issued core: overwriting it would
   // repoint its records, and a rollback would delete them.
@@ -197,15 +212,11 @@ async function newCore (opts: NewCoreOpts) {
     ? null
     : { info: previousInfo, record: await rows.getDnsRecord(coreId), lsc: await rows.getDnsRecord(LSC_SUBDOMAIN) };
 
-  // 1. Cluster CA: generate on first call, reuse afterwards.
-  const ca = new ClusterCA({ dir: caDir });
-  const ensured = ca.ensure();
-
-  // 2. Node cert signed by the cluster CA.
+  // 1. Node cert signed by the cluster CA (checked above).
   const hostname = dnsDomain ? `${coreId}.${dnsDomain}` : coreId;
   const { certPem, keyPem } = ca.issueNodeCert({ coreId, ip, hostname });
 
-  // 3. One-time join token, bound to the node cert's fingerprint. Its hash is
+  // 2. One-time join token, bound to the node cert's fingerprint. Its hash is
   //    persisted to tokensPath; the raw token goes into the bundle only,
   //    never logged.
   const tokenStore = new TokenStore({ path: tokensPath });
@@ -213,7 +224,7 @@ async function newCore (opts: NewCoreOpts) {
   const certFingerprint = sha256Fingerprint(certPem);
   const minted = tokenStore.mint(ttlMs != null ? { coreId, ttlMs, certFingerprint } : { coreId, certFingerprint });
 
-  // 4. Pre-register in PlatformDB + DNS. Past this point we own rollback.
+  // 3. Pre-register in PlatformDB + DNS. Past this point we own rollback.
   let registered = false;
   try {
     registered = true;
@@ -270,8 +281,7 @@ async function newCore (opts: NewCoreOpts) {
       outPath,
       passphrase,
       expiresAt: minted.expiresAt,
-      ackUrl,
-      caCreated: ensured.created
+      ackUrl
     };
   } catch (err) {
     if (registered) {
@@ -286,6 +296,54 @@ async function newCore (opts: NewCoreOpts) {
     try { tokenStore.revoke(minted.token); } catch (_) { /* same */ }
     throw err;
   }
+}
+
+/**
+ * Why this core cannot issue a node certificate for the platform, or null:
+ * its `caDir` holds no cluster CA (key and certificate), the CA files cannot
+ * be read by this user (said as such, not as "not the holder"), or the CA is
+ * none of the certificates its rqlited trusts (`trustedCaFile`, one or more
+ * PEM certificates compared by SHA-256 fingerprint; not compared when null).
+ * Reads only.
+ */
+function issuingCaProblem (ca: InstanceType<typeof ClusterCA>, trustedCaFile: string | null): string | null {
+  const missing: string[] = [];
+  for (const file of [ca.caKeyPath, ca.caCertPath]) {
+    try {
+      fs.accessSync(file, fs.constants.R_OK);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        // On the CA holder, run by another user than the one owning the CA dir (0700): not "not the holder".
+        return `cannot read the cluster CA in ${ca.dir} (${file}: ${code ?? (err as Error).message}): run new-core as the user ` +
+          'that owns the CA directory (the one that ran `bin/bootstrap.js init-ca-holder`).';
+      }
+      missing.push(file);
+    }
+  }
+  if (missing.length > 0) {
+    return `this core does not hold the cluster CA (${missing.join(' and ')} not found). Run new-core on the CA holder, ` +
+      'the core where `bin/bootstrap.js init-ca-holder` created the cluster CA (see SINGLE-TO-MULTIPLE.md), or pass ' +
+      '--ca-dir with its directory. new-core never creates a CA: a node certificate signed by another CA is refused ' +
+      'by the platform\'s cores when the new core joins.';
+  }
+  if (trustedCaFile == null) return null;
+  let trusted: string;
+  try {
+    trusted = fs.readFileSync(trustedCaFile, 'utf8');
+  } catch (err) {
+    return `cannot read the CA certificate this core's rqlited trusts (storages.engines.rqlite.tls.caFile ${trustedCaFile}; ` +
+      `a relative path is read from this command's working directory): ${(err as Error).message}`;
+  }
+  // The trusted file may hold several CA certificates (a CA rotation trusts the old and the new): any one matches.
+  const held = sha256Fingerprint(ca.getCACertPem());
+  const blocks = trusted.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [];
+  if (!blocks.some((pem) => sha256Fingerprint(pem) === held)) {
+    return `the CA in ${ca.dir} is not the cluster CA this core's rqlited trusts (storages.engines.rqlite.tls.caFile ` +
+      `${trustedCaFile}): a node certificate it signs would be refused by the platform's cores. Use the cluster CA's ` +
+      'directory (--ca-dir), on the CA holder (the core where `bin/bootstrap.js init-ca-holder` created it).';
+  }
+  return null;
 }
 
 async function restoreRows (rows: PlatformRows, coreId: string, snapshot: { info: Row; record: Row | null; lsc: Row | null }) {

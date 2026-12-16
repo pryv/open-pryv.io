@@ -30,6 +30,9 @@ const require = createRequire(import.meta.url);
  *   6. Delete the original bundle file on success: once acked, the bundle
  *      is spent (the join token has been burned on the issuing core). A
  *      passphrase file is never removed; the operator is told to delete it.
+ *   A bundle file that is gone while an earlier run's files are in place
+ *   (`applyBundle.appliedBundle`) is a restart of the same command: nothing
+ *   is done, and the start goes on (it retries the Raft join).
  *
  * Pure-ish: no boiler, no PlatformDB, no rqlited. The httpClient dep is
  * injectable so unit tests can stand in a fake POST that returns canned
@@ -73,6 +76,8 @@ interface ConsumeResult {
   previousGeneratedOverrideBackup: string | null;
   tlsPaths: Record<string, string>;
   bundleDeleted: boolean;
+  /** The bundle file was gone and an earlier --bootstrap had applied it: nothing was done. */
+  alreadyApplied?: boolean;
 }
 
 /**
@@ -116,7 +121,27 @@ async function consume (opts: ConsumeOpts): Promise<ConsumeResult> {
   if (!configDir) throw new Error('consume: configDir is required');
   if (!tlsDir) throw new Error('consume: tlsDir is required');
   if (!fs.existsSync(bundlePath)) {
-    throw new Error(`consume: bundle file not found at ${bundlePath}`);
+    // A restart of a core whose first start applied the bundle (and deleted
+    // it after the accepted ack), its Raft join having failed say: the
+    // supervisor re-runs the same command. The files are in place: go on
+    // into the normal start, which retries the join.
+    const done = applyBundleMod.appliedBundle({ configDir, tlsDir });
+    if ('problem' in done) {
+      throw new Error(`consume: bundle file not found at ${bundlePath}, and no bundle applied by an earlier --bootstrap ` +
+        `is in place on this core (${done.problem})`);
+    }
+    log(`The bundle file ${bundlePath} is gone and this core already holds the bundle an earlier --bootstrap applied ` +
+      `(core ${done.coreId}: ${done.configPath}, TLS files in ${tlsDir}); nothing is applied again (the join token ` +
+      'was spent), the start goes on and joins the cluster if it has not yet.');
+    return {
+      coreId: done.coreId,
+      ackResponse: null,
+      configPath: done.configPath,
+      previousGeneratedOverrideBackup: null,
+      tlsPaths: done.tlsPaths,
+      bundleDeleted: false,
+      alreadyApplied: true
+    };
   }
 
   const armoredBundle = fs.readFileSync(bundlePath, 'utf8');
@@ -212,7 +237,8 @@ async function checkClockAndAck ({ applied, trustSystemCa, clockSkewSeconds, clo
   }
 
   // Check this core's clock against the issuing core's BEFORE the ack: once
-  // acked, the token is burned and the cluster considers this core up.
+  // acked, the token is burned (the core is opened to new accounts by its own
+  // start, once its rqlited joined the cluster).
   await checkClockSkew({
     origin: new URL(applied.ackUrl).origin, caCertPem: ackCa, clockSkewSeconds, clockProbe, log
   });

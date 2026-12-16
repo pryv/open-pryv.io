@@ -46,8 +46,17 @@ describe('[BRCX] bootstrap resolveContext', () => {
         rqliteAuth: null,
         ledgerHmacKey: null
       },
-      rqlite: { raftPort: 4002, httpPort: 4001, joinAddresses: null }
+      rqlite: { raftPort: 4002, httpPort: 4001, joinAddresses: null },
+      trustedCaFile: null
     });
+  });
+
+  it('[BRCXA] the CA this core\'s rqlited trusts: storages.engines.rqlite.tls.caFile, null without Raft TLS', () => {
+    const tls = { caFile: '/etc/pryv/tls/ca.crt', certFile: '/etc/pryv/tls/node.crt', keyFile: '/etc/pryv/tls/node.key' };
+    assert.equal(resolveContext(configOf({ 'storages:engines:rqlite:tls': tls }), {}).trustedCaFile, '/etc/pryv/tls/ca.crt');
+    for (const value of [undefined, null, {}, { caFile: '' }]) {
+      assert.equal(resolveContext(configOf({ 'storages:engines:rqlite:tls': value }), {}).trustedCaFile, null, JSON.stringify(value));
+    }
   });
 
   it('[DLJN9] without dns.domain, sends this core\'s Raft address (core.ip:raftPort) to join through; with one, none', () => {

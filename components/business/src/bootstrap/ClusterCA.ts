@@ -9,10 +9,11 @@ const require = createRequire(import.meta.url);
 /**
  * Cluster CA and node-cert issuance.
  *
- * The first time the bootstrap CLI is invoked on a core, it generates a
- * self-signed cluster CA whose private key lives only on that core's
- * filesystem (never in PlatformDB). Every subsequent invocation signs a
- * node cert for the new core being provisioned.
+ * `bin/bootstrap.js init-ca-holder` generates, once, a self-signed cluster
+ * CA (`ensure()`) whose private key lives only on that core's filesystem
+ * (never in PlatformDB): that core is the CA holder. `new-core`, run there,
+ * signs a node cert for each new core (`issueNodeCert`, which never creates
+ * a CA).
  *
  * We shell out to openssl for the actual X.509 work (keygen + CSR + sign)
  * because Node's built-in `crypto` module can generate keys and parse
@@ -107,7 +108,8 @@ class ClusterCA {
   }
 
   /**
-   * Issue a node cert signed by the cluster CA (created first if missing).
+   * Issue a node cert signed by the cluster CA. Throws when the CA (ca.key
+   * and ca.crt) is missing: only `ensure()` creates it.
    * The cert's SAN covers the core id, its hostname (for hostname-based
    * peer verification) and its IP when given (for direct-IP deployments and
    * loopback dev setups). Throws on a core id, hostname or IP that is not
@@ -128,7 +130,12 @@ class ClusterCA {
     if (!HOST_LABELS.test(coreId)) throw new Error(`issueNodeCert: invalid coreId ${JSON.stringify(coreId)}`);
     if (hostname != null && !HOST_LABELS.test(hostname)) throw new Error(`issueNodeCert: invalid hostname ${JSON.stringify(hostname)}`);
     if (ip != null && net.isIP(ip) === 0) throw new Error(`issueNodeCert: invalid ip ${JSON.stringify(ip)}`);
-    this.ensure();
+    // Never creates the CA: a CA made here would sign a certificate the
+    // platform's cores refuse (only `ensure()`, i.e. init-ca-holder, creates it).
+    if (!fs.existsSync(this.caKeyPath) || !fs.existsSync(this.caCertPath)) {
+      throw new Error(`issueNodeCert: no cluster CA in ${this.dir} (${this.caKeyPath} and ${this.caCertPath} are needed); ` +
+        'it is created by ensure() (`bin/bootstrap.js init-ca-holder`), never by issueNodeCert');
+    }
 
     // All cert work happens in a temp dir so the CA directory only holds
     // the CA key + cert (and openssl's serial file).

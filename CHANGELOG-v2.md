@@ -290,6 +290,32 @@
   could not find is not read again for 3 s. Platforms with `dns.domain` derive `https://<id>.<domain>` and are not affected.
 - In the Docker image, a core whose configuration folder it cannot write (`/app/config`, no `--config`) logs that
   `setup-code.txt` was not written at info level, not as a warning: the code is in the printed block only.
+- `bin/check-config.js` reports both new refusals (no service URLs and no public URL to derive them from;
+  `storages.engines.rqlite.joinAddresses` without `core.ip`) as problems, with the boot's wording. A start that
+  finds `join-pending` while a process still listens on the core's rqlite HTTP or Raft port refuses and removes
+  nothing (an rqlited of the previous start still running): stop it, then start again.
+- **`bin/bootstrap.js new-core` no longer creates a cluster CA.** Run on a core that does not hold one, it created a
+  second CA and signed the new core's certificate with it: the new core's Raft join was refused (`certificate
+  signed by unknown authority`) after its ack had spent the token. It now refuses, before anything is written, when
+  the CA directory (`--ca-dir`, `cluster.ca.path`, default `/etc/pryv/ca`) holds no `ca.key` and `ca.crt`, or a CA
+  other than the one this core's rqlited trusts (`storages.engines.rqlite.tls.caFile`): run it on the CA holder.
+  `init-ca-holder` still creates the CA.
+- **A joining core is opened to new accounts by its own start, not by its ack.** The ack is sent before the new
+  core's rqlited joins the Raft cluster; the issuing core used to mark the core `available: true` on the ack, so a
+  core whose join then failed was listed available and could be picked for registrations. The ack now spends the
+  token only; the core stays `available: false` until it starts and writes its own row (after its join), with
+  `available` from its files and an administrator's closure. `revoke-token <id> --ip <ip>` removes the row of such
+  a core that acked and never started; its rqlited may still be a Raft member (check `GET /nodes?nonvoters` on the
+  leader and remove the node, see SINGLE-TO-MULTIPLE.md). `PUT /system/admin/cores/:coreId/availability` on such a
+  core answers 409 `core-not-joined` as before, with a message saying the core becomes available when it starts
+  and has joined. `new-core` accepts a `storages.engines.rqlite.tls.caFile` holding several CA certificates (any
+  one matching), and says when the CA files cannot be read by the user running it.
+- **A core restarted with its `--bootstrap` arguments after its first start goes on.** The first start deletes the
+  bundle after the accepted ack; a restart of the same command (a container whose Raft join failed, restarted by
+  its supervisor) stopped at "bundle file not found", so the join was never retried. When the bundle file is gone
+  and this core's `bootstrap-config.yml` written by an earlier `--bootstrap` is in place (its core id, the TLS
+  files it names, the node certificate issued to that core by the CA beside it), the start logs that and goes on
+  without a second ack; otherwise it still refuses.
 
 ### Operator notice: the key root `auth.keyRoot`, apart from the admin key
 

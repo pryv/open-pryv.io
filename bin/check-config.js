@@ -991,6 +991,28 @@ try {
     platformEngine: get('storages.platform.engine')
   });
   if (raftProblem != null) problems.push(raftProblem);
+  // storages.engines.rqlite.joinAddresses without core.ip (no DNS discovery):
+  // the core's rqlited refuses to start (same rule as rqlite's start).
+  const { joinWithoutCoreIpProblem } = require('../storages/engines/rqlite/src/rqliteProcess.ts');
+  const joinProblem = joinWithoutCoreIpProblem({
+    joinAddresses: get('storages.engines.rqlite.joinAddresses'),
+    coreIp: get('core.ip'),
+    dnsDomain: get('dns.domain') || null,
+    discoveryEnabled: get('cluster.discoveryEnabled') === true,
+    external: get('storages.engines.rqlite.external'),
+    platformEngine: get('storages.platform.engine')
+  });
+  if (joinProblem != null) problems.push(joinProblem);
+}
+
+// service.api / register / access neither set nor derivable from a public URL:
+// the boot refuses it (checkDerivedServiceUrls in
+// config/plugins/config-validation.js, given core.url as the core-identity
+// plugin leaves it). Not judged with serviceInfoUrl: the boot fetches them there.
+if (isMissingOrSentinel(get('serviceInfoUrl'))) {
+  const found = [];
+  bootValidation.checkDerivedServiceUrls({ get: (key) => key === 'core:url' ? coreIdentity.coreUrl : configReader.get(key) }, found);
+  for (const p of found) problems.push(p.message);
 }
 
 // integrity.algorithm: the checksums of events and accesses (attachments: always sha256);

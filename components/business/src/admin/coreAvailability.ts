@@ -18,7 +18,9 @@
  *   (`system.cores.setAvailability`), carried over the core's restarts.
  *
  * `available = availableFile !== false && closed == null`, once the core
- * joined (a pre-registered core is opened by its join acknowledgement only).
+ * joined (a pre-registered core stays closed until its own start writes its
+ * row, after its rqlited joined the cluster: the join acknowledgement does
+ * not open it).
  */
 
 export type CoreClosure = { at: number; by: string };

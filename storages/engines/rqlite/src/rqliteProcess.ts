@@ -529,6 +529,58 @@ function raftTlsProblem (opts: RaftTlsInput): string | null {
     'single-core node sets dns.publicIp instead, which its A record falls back to).';
 }
 
+interface JoinCoreIpInput {
+  /** `storages.engines.rqlite.joinAddresses` */
+  joinAddresses?: unknown;
+  /** `core.ip` */
+  coreIp?: string | null;
+  /** `dns.domain` */
+  dnsDomain?: string | null;
+  /** `cluster.discoveryEnabled` */
+  discoveryEnabled?: boolean | null;
+  /** `storages.engines.rqlite.external`: this node spawns no rqlited of its own. */
+  external?: boolean | null;
+  /** `storages.platform.engine` (absent means rqlite). */
+  platformEngine?: string | null;
+}
+
+/**
+ * Why this node must not start, or null: join addresses on a core without
+ * DNS discovery and without `core.ip`. Without core.ip the Raft port is bound
+ * and advertised on loopback, and no Raft TLS is required (see
+ * `raftTlsProblem`): a join from there would be plaintext and unreachable for
+ * the other cores. Pure; shared by `start()` and `bin/check-config.js`. A
+ * malformed list is `joinAddressesProblem`'s.
+ */
+function joinWithoutCoreIpProblem (opts: JoinCoreIpInput): string | null {
+  const { joinAddresses = null, coreIp = null, dnsDomain = null, discoveryEnabled = null, external = null, platformEngine = null } = opts;
+  if ((platformEngine ?? 'rqlite') !== 'rqlite') return null;
+  if (external === true) return null;
+  if ((joinAddressList(joinAddresses) ?? []).length === 0) return null;
+  if (dnsDomain != null && discoveryEnabled === true) return null;
+  if (coreIp) return null;
+  return 'rqlite: storages.engines.rqlite.joinAddresses is set but core.ip is not: a core that joins the platform\'s ' +
+    'cluster needs core.ip (the address the other cores reach its Raft port on) and storages.engines.rqlite.tls ' +
+    '(see SINGLE-TO-MULTIPLE.md); remove joinAddresses on a single core.';
+}
+
+/**
+ * Whether a process accepts TCP connections on `host:port` (refused, failed or
+ * no answer within `timeoutMs`: false).
+ */
+function acceptsConnections (host: string, port: number, timeoutMs: number = 1000): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = require('node:net').connect({ host: host.replace(/^\[|\]$/g, ''), port });
+    const done = (result: boolean) => {
+      socket.destroy();
+      resolve(result);
+    };
+    socket.setTimeout(timeoutMs, () => done(false));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  });
+}
+
 /**
  * Resolve the readiness budget from config. Accepts a number or a numeric
  * string (environment overrides arrive as strings); null / undefined fall
@@ -564,10 +616,29 @@ async function start (opts: RqliteOpts): Promise<void> {
   fs.mkdirSync(absDataDir, { recursive: true });
 
   const authFile = authFilePath(absDataDir);
+  const httpPort = opts.httpPort || 4001;
+  const raftPort = opts.raftPort ?? 4002;
+  const httpUrl = `http://${probeHost(opts.httpBindAddr ?? null)}:${httpPort}`;
+  const authHeader: string | null = auth != null ? basicAuthHeader(auth) : null;
   const joinPendingFile = path.join(absDataDir, JOIN_PENDING_FILE);
   if (fs.existsSync(joinPendingFile)) {
     // The previous start joined and never became ready: what it left is not
     // Raft state of this platform's cluster. Cleared, so this start joins again.
+    // Not while a process listens on this core's rqlited ports: most likely the
+    // rqlited of that start, still running on these files (its master killed
+    // during the join, outside a container); deleting them under it would
+    // help nothing. Raft binds loopback or all interfaces: loopback reaches it.
+    const held: number[] = [];
+    if (await acceptsConnections(probeHost(opts.httpBindAddr ?? null), httpPort)) held.push(httpPort);
+    if (await acceptsConnections('127.0.0.1', raftPort)) held.push(raftPort);
+    if (held.length > 0) {
+      const pid = held.includes(httpPort) ? await fetchStatusPid(httpUrl, authHeader) : null;
+      throw new Error(`rqlite: the previous start of this core never completed its join to the platform's cluster (${JOIN_PENDING_FILE} ` +
+        `was left in ${absDataDir}) and a process still listens on port ${held.join(' and ')}` +
+        (pid != null ? ` (an rqlited, pid ${pid})` : '') +
+        ': most likely the rqlited of that start, still running on the data dir ' +
+        `${absDataDir}. Nothing was removed. Stop it before starting the master.`);
+    }
     // Named before the removal, so a removal that fails half-way still left a line.
     const left = fs.readdirSync(absDataDir).filter(isRqlitedEntry);
     warn(`rqlited: the previous start of this core never completed its join to the platform's cluster (${JOIN_PENDING_FILE} ` +
@@ -583,25 +654,21 @@ async function start (opts: RqliteOpts): Promise<void> {
   } else {
     removeAuthFile(authFile);
   }
-  const authHeader: string | null = auth != null ? basicAuthHeader(auth) : null;
 
   // A voting core with an empty data dir joins the platform's cluster unless
   // it may bootstrap it (see `raftStartMode`).
   const bootstrapCluster = opts.bootstrapCluster ?? await bootstrapClusterFromConfig();
   const configuredJoin = opts.configuredJoinAddresses !== undefined ? opts.configuredJoinAddresses : await joinAddressesFromConfig();
-  const raftPort = opts.raftPort ?? 4002;
   // Validated before the mode is chosen: a malformed list is a refusal, not "nothing to join".
   const configuredTargets = configuredJoinTargets(configuredJoin, opts.coreIp ?? null, raftPort);
   const configuredJoinListed = (joinAddressList(configuredJoin) ?? []).length > 0;
-  const dnsDiscovery = opts.dnsDomain != null && opts.discoveryEnabled === true;
-  if (configuredJoinListed && !dnsDiscovery && !opts.coreIp) {
-    // Without core.ip the Raft port is bound and advertised on loopback, and
-    // no Raft TLS is required (see raftTlsProblem): a join from there would be
-    // plaintext and unreachable for the other cores.
-    throw new Error('rqlite: storages.engines.rqlite.joinAddresses is set but core.ip is not: a core that joins the platform\'s ' +
-      'cluster needs core.ip (the address the other cores reach its Raft port on) and storages.engines.rqlite.tls ' +
-      '(see SINGLE-TO-MULTIPLE.md); remove joinAddresses on a single core.');
-  }
+  const joinRefusal = joinWithoutCoreIpProblem({
+    joinAddresses: configuredJoin,
+    coreIp: opts.coreIp,
+    dnsDomain: opts.dnsDomain,
+    discoveryEnabled: opts.discoveryEnabled
+  });
+  if (joinRefusal != null) throw new Error(joinRefusal);
   const raftState = hasRaftState(absDataDir);
   const mode = raftStartMode({ ...opts, hasRaftState: raftState, bootstrapCluster, hasJoinAddresses: configuredJoinListed });
   let joinAddresses: string[] | null = null;
@@ -646,7 +713,6 @@ async function start (opts: RqliteOpts): Promise<void> {
       : 'rqlited HTTP API credentials: sent, not required (auth.enforce: false)');
   }
 
-  const httpPort = opts.httpPort || 4001;
   // Resolved before spawn so a bad config value never orphans a child process.
   const readyTimeoutMs = resolveReadyTimeoutMs(opts.readyTimeoutMs);
 
@@ -699,7 +765,7 @@ async function start (opts: RqliteOpts): Promise<void> {
       // requires them, and rqlited exits.
       if (auth == null) causes.push('the cluster requires credentials and this core has none (storages.engines.rqlite.auth)');
     }
-    causes.push(`another process already holds port ${httpPort} or ${opts.raftPort ?? 4002}, or the data dir ${absDataDir}`);
+    causes.push(`another process already holds port ${httpPort} or ${raftPort}, or the data dir ${absDataDir}`);
     rejectEarlyExit(new Error(`rqlited exited before becoming ready (code=${code} signal=${signal}); ${output} gives the cause. ` +
       `Likely: ${causes.join('; or ')}`));
   };
@@ -725,7 +791,6 @@ async function start (opts: RqliteOpts): Promise<void> {
   });
 
   // Wait for HTTP API to become ready
-  const httpUrl = `http://${probeHost(opts.httpBindAddr ?? null)}:${httpPort}`;
   let elapsedMs: number;
   try {
     elapsedMs = await Promise.race([waitForReady(httpUrl, readyTimeoutMs, warn, undefined, authHeader), earlyExit]);
@@ -786,13 +851,16 @@ function isRunning (): boolean {
   return rqliteChild != null && rqliteChild.exitCode == null;
 }
 
+/** How long `fetchStatusPid` waits for `/status`: a listener that accepts and never answers must not hold a start. */
+const STATUS_PID_TIMEOUT_MS = 2000;
+
 /**
  * The pid of the rqlited answering at `httpUrl` (`/status` -> `os.pid`), or
- * null when it cannot be read.
+ * null when it cannot be read (also when no answer comes within `timeoutMs`).
  */
-async function fetchStatusPid (httpUrl: string, authHeader: string | null = null): Promise<number | null> {
+async function fetchStatusPid (httpUrl: string, authHeader: string | null = null, timeoutMs: number = STATUS_PID_TIMEOUT_MS): Promise<number | null> {
   try {
-    const res = await fetch(httpUrl + '/status', { headers: authHeaders(authHeader) });
+    const res = await fetch(httpUrl + '/status', { headers: authHeaders(authHeader), signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return null;
     const status = await res.json() as { os?: { pid?: unknown } };
     return typeof status?.os?.pid === 'number' ? status.os.pid : null;
@@ -871,4 +939,4 @@ async function waitForExternal (url: string, timeoutMs: number | undefined, log:
   log(`External rqlited HTTP API ready in ${formatSeconds(elapsedMs)}`);
 }
 
-export { start, stop, isRunning, waitForExternal, waitForReady, resolveReadyTimeoutMs, buildArgs, bootWarnings, raftTlsProblem, raftStartMode, joinAddressesFrom, joinAddressesProblem, configuredJoinTargets, hasRaftState, clearIncompleteJoin, JOIN_PENDING_FILE, DEFAULT_READY_TIMEOUT_MS, STOP_KILL_TIMEOUT_MS };
+export { start, stop, isRunning, waitForExternal, waitForReady, resolveReadyTimeoutMs, buildArgs, bootWarnings, raftTlsProblem, joinWithoutCoreIpProblem, raftStartMode, joinAddressesFrom, joinAddressesProblem, configuredJoinTargets, hasRaftState, clearIncompleteJoin, JOIN_PENDING_FILE, DEFAULT_READY_TIMEOUT_MS, STOP_KILL_TIMEOUT_MS };

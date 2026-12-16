@@ -495,7 +495,8 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   // POST /system/admin/cores/ack: called by a freshly bootstrapped core.
   // Auth is the one-time join token in the request body, NOT the admin key
   // (the gate lets it through, see system-permissions.ts). The handler verifies the token via
-  // TokenStore, flips PlatformDB's `available:true`, returns a cluster snapshot.
+  // TokenStore, consumes it and returns a cluster snapshot; the core's row is
+  // left unavailable (the core opens itself at its start, once joined).
   // Refusals share one 401 body; their reason is logged here.
   // Anyone can call it (the token is checked here): a refusal is logged, not stored.
   expressApp.post(Paths.System + '/admin/cores/ack', contentType.json, setMethodId('system.cores.ack'), adminRoute({ recordRefusals: false }), async (req: PryvRequest, res: Response, next: NextFunction) => {

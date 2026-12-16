@@ -24,6 +24,7 @@ const { execFileSync } = require('node:child_process');
 const cliOps = require('../../src/bootstrap/cliOps.ts');
 const Bundle = require('../../src/bootstrap/Bundle.ts');
 const BundleEncryption = require('../../src/bootstrap/BundleEncryption.ts');
+const ClusterCA = require('../../src/bootstrap/ClusterCA.ts').default;
 
 function makeFakeDB () {
   const coreInfos = new Map();
@@ -75,6 +76,8 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
 
   beforeEach(() => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pryv-bootstrap-cli-'));
+    // This core holds the cluster CA (`init-ca-holder`): new-core never creates one.
+    new ClusterCA({ dir: path.join(tmp, 'ca') }).ensure();
   });
 
   afterEach(() => {
@@ -82,6 +85,8 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
   });
 
   describe('newCore()', () => {
+    const nothingSigned = () => !fs.existsSync(path.join(tmp, 'ca', 'ca.srl'));
+
     function optsIn (dir, db, extra) {
       return Object.assign(baseOpts({
         caDir: path.join(dir, 'ca'),
@@ -96,7 +101,7 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
         const db = makeFakeDB();
         await assert.rejects(cliOps.newCore(optsIn(tmp, db, { coreId })), /core id .* is invalid/, coreId);
         assert.equal(db._coreInfos.size, 0, coreId);
-        assert.equal(fs.existsSync(path.join(tmp, 'ca')), false, 'no CA generated for ' + coreId);
+        assert(nothingSigned(), 'no certificate signed for ' + coreId);
       }
     });
 
@@ -116,7 +121,7 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       for (const rqlite of [{ raftPort: 4002, httpPort: 4001 }, { raftPort: 4002, httpPort: 4001, joinAddresses: [] }]) {
         await assert.rejects(cliOps.newCore(optsIn(tmp, db, { dnsDomain: null, rqlite })), /no dns\.domain \(DNSless multi-core\) and no core\.ip/);
         assert.equal(db._coreInfos.size, 0);
-        assert.equal(fs.existsSync(path.join(tmp, 'ca')), false, 'no CA generated');
+        assert(nothingSigned(), 'no certificate signed');
         assert.equal(fs.existsSync(path.join(tmp, 'bundle.age')), false);
       }
       const result = await cliOps.newCore(optsIn(tmp, db, {
@@ -139,7 +144,6 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
 
       // Returned summary
       assert.equal(result.outPath, out);
-      assert.equal(result.caCreated, true);
       assert.match(result.passphrase, /^[A-Za-z0-9_-]{4}(-[A-Za-z0-9_-]{1,4})+$/);
       assert.ok(result.expiresAt > Date.now());
       assert.equal(result.ackUrl, 'https://core-a.mc.example.com/system/admin/cores/ack');
@@ -190,7 +194,7 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.equal(decoded.platformSecrets.auth.keyRoot, keyRoot, 'the key root too');
 
       const dir2 = path.join(tmp, 'second');
-      const opts2 = optsIn(dir2, makeFakeDB(), {});
+      const opts2 = optsIn(dir2, makeFakeDB(), { caDir: opts.caDir });
       opts2.secrets = Object.assign({}, opts2.secrets, { peer: null, rqliteAuth: null });
       const result2 = await cliOps.newCore(opts2);
       const decoded2 = Bundle.validate(BundleEncryption.decrypt(fs.readFileSync(opts2.outPath, 'utf8'), result2.passphrase));
@@ -200,23 +204,69 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.equal(decoded2.platformSecrets.auth.keyRoot, undefined);
     });
 
-    it('reuses an existing CA on the second call and reports caCreated:false', async () => {
-      const out1 = path.join(tmp, 'b.age');
-      const out2 = path.join(tmp, 'c.age');
-      const caDir = path.join(tmp, 'ca');
-      const tokensPath = path.join(tmp, 'tokens.json');
+    it('[BNCA1] a core that does not hold the cluster CA is refused before anything is written; no CA is created', async () => {
+      const db = makeFakeDB();
+      const caDir = path.join(tmp, 'not-the-ca-holder');
+      await assert.rejects(cliOps.newCore(optsIn(tmp, db, { caDir })),
+        /new-core: this core does not hold the cluster CA \(.*ca\.key and .*ca\.crt not found\)\. Run new-core on the CA holder.*init-ca-holder/);
+      assert.equal(fs.existsSync(caDir), false, 'no CA created');
+      // Only the certificate without the key: still not the holder.
+      fs.mkdirSync(caDir);
+      fs.copyFileSync(path.join(tmp, 'ca', 'ca.crt'), path.join(caDir, 'ca.crt'));
+      await assert.rejects(cliOps.newCore(optsIn(tmp, db, { caDir })), /does not hold the cluster CA \(.*ca\.key not found\)/);
+      assert.deepEqual(fs.readdirSync(caDir), ['ca.crt']);
+      assert.equal(db._coreInfos.size, 0);
+      assert.equal(db._dns.size, 0);
+      assert.equal(cliOps.listTokens({ tokensPath: path.join(tmp, 'tokens.json') }).length, 0);
+      assert.equal(fs.existsSync(path.join(tmp, 'bundle.age')), false);
+      // --replace refused for the CA keeps the earlier tokens of that id (refused before they are revoked).
+      await cliOps.newCore(optsIn(tmp, db));
+      await assert.rejects(cliOps.newCore(optsIn(tmp, db, { caDir, replace: true, outPath: path.join(tmp, 'b2.age') })), /does not hold the cluster CA/);
+      assert.equal(cliOps.listTokens({ tokensPath: path.join(tmp, 'tokens.json') }).length, 1);
+    });
 
-      const r1 = await cliOps.newCore(baseOpts({
-        caDir, tokensPath, outPath: out1, platformDB: makeFakeDB()
-      }));
-      assert.equal(r1.caCreated, true);
+    it('[BNCA3] CA files this user cannot read are reported as such, not as "not the CA holder"', async function () {
+      if (typeof process.getuid === 'function' && process.getuid() === 0) this.skip();
+      const db = makeFakeDB();
+      fs.chmodSync(path.join(tmp, 'ca'), 0o000);
+      try {
+        await assert.rejects(cliOps.newCore(optsIn(tmp, db)),
+          /new-core: cannot read the cluster CA in .* \(.*ca\.key: EACCES\): run new-core as the user that owns the CA directory/);
+      } finally {
+        fs.chmodSync(path.join(tmp, 'ca'), 0o700);
+      }
+      assert.equal(db._coreInfos.size, 0);
+      assert(nothingSigned());
+    });
 
-      const r2 = await cliOps.newCore({
-        ...baseOpts({ caDir, tokensPath, outPath: out2, platformDB: makeFakeDB() }),
-        coreId: 'core-c',
-        ip: '203.0.113.8'
-      });
-      assert.equal(r2.caCreated, false);
+    it('[BNCA2] the CA must be the one this core\'s rqlited trusts (storages.engines.rqlite.tls.caFile): another one, or an unreadable file, is refused before anything is written', async () => {
+      const db = makeFakeDB();
+      const otherCa = new ClusterCA({ dir: path.join(tmp, 'other-ca') });
+      otherCa.ensure();
+      const trusted = path.join(tmp, 'tls-ca.crt');
+      fs.copyFileSync(otherCa.caCertPath, trusted);
+      await assert.rejects(cliOps.newCore(optsIn(tmp, db, { trustedCaFile: trusted })),
+        /new-core: the CA in .* is not the cluster CA this core's rqlited trusts \(storages\.engines\.rqlite\.tls\.caFile .*tls-ca\.crt\)/);
+      await assert.rejects(cliOps.newCore(optsIn(tmp, db, { trustedCaFile: path.join(tmp, 'missing.crt') })),
+        /cannot read the CA certificate this core's rqlited trusts/);
+      assert(nothingSigned());
+      assert.equal(db._coreInfos.size, 0);
+      assert.equal(cliOps.listTokens({ tokensPath: path.join(tmp, 'tokens.json') }).length, 0);
+      // The same CA (another copy of its certificate): issued, signed by it.
+      fs.copyFileSync(path.join(tmp, 'ca', 'ca.crt'), trusted);
+      const result = await cliOps.newCore(optsIn(tmp, db, { trustedCaFile: trusted }));
+      const decoded = BundleEncryption.decrypt(fs.readFileSync(result.outPath, 'utf8'), result.passphrase);
+      assert.equal(decoded.cluster.ca.certPem, fs.readFileSync(trusted, 'utf8'));
+      // Another core id with the same CA reuses it.
+      await cliOps.newCore(optsIn(tmp, db, { trustedCaFile: trusted, coreId: 'core-c', ip: '203.0.113.8', outPath: path.join(tmp, 'c.age') }));
+      assert.equal(fs.readFileSync(path.join(tmp, 'ca', 'ca.crt'), 'utf8'), fs.readFileSync(trusted, 'utf8'));
+      // A trusted file holding several CA certificates (a CA rotation), text around them: any one matches.
+      const bundle = path.join(tmp, 'tls-ca-bundle.crt');
+      fs.writeFileSync(bundle, '# old and new CA\n' + fs.readFileSync(otherCa.caCertPath, 'utf8') + '\n' + fs.readFileSync(path.join(tmp, 'ca', 'ca.crt'), 'utf8'));
+      await cliOps.newCore(optsIn(tmp, db, { trustedCaFile: bundle, coreId: 'core-d', ip: '203.0.113.9', outPath: path.join(tmp, 'd.age') }));
+      fs.writeFileSync(bundle, fs.readFileSync(otherCa.caCertPath, 'utf8') + fs.readFileSync(otherCa.caCertPath, 'utf8'));
+      await assert.rejects(cliOps.newCore(optsIn(tmp, db, { trustedCaFile: bundle, coreId: 'core-e', ip: '203.0.113.10', outPath: path.join(tmp, 'e.age') })),
+        /is not the cluster CA this core's rqlited trusts/);
     });
 
     it('rolls back DNS + PlatformDB + token when bundle write fails', async () => {
@@ -267,7 +317,7 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       await assert.rejects(cliOps.newCore(optsIn(tmp, db, { isNameHeldByAccount })), /an account holds the name "core-b"/);
       assert.equal(db._coreInfos.size, 0);
       assert.equal(db._dns.size, 0);
-      assert.equal(fs.existsSync(path.join(tmp, 'ca')), false);
+      assert(nothingSigned());
       // another id goes through
       await cliOps.newCore(optsIn(tmp, db, { isNameHeldByAccount, coreId: 'core-c' }));
       assert.ok(db._coreInfos.get('core-c'));
