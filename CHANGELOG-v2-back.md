@@ -41,7 +41,12 @@
   matched) as the applied one without resolving the passphrase or decrypting; otherwise the decrypt comparison
   runs as the fallback. The other-core refusal no longer says "already joined" (the files prove the accepted ack
   only) and names the checks and the clean-up for both states.
-- Tests: `[BSRS2]` to `[BSRS4]`, `[BSRO1]` to `[BSRO5]` (`bootstrap-consumer.test.js`), `[CKJA2]`
+- A move into place that fails after the accepted ack: the staging directory gets a `COMMIT-FAILED` marker
+  (`markCommitFailed`) and is kept: `removeStaleStaging` skips marked directories (unmarked ones are removed as
+  before), so a supervisor restart of the same command no longer deletes the files the first run's error told the
+  operator to move by hand. That restart's refused ack (or any failure at the clock check or the ack) names the
+  marked directories (`commitFailedStaging`: `configDir` and the system temporary directory, this user's only).
+- Tests: `[BSRS2]` to `[BSRS4]`, `[BSRO1]` to `[BSRO5]`, `[BSKP1]` (`bootstrap-consumer.test.js`), `[CKJA2]`
   (`check-config-cli.test.js`).
 
 ### `just clean-test-data`: the PostgreSQL drop is retried

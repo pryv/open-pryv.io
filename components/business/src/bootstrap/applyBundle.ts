@@ -336,17 +336,71 @@ function assertWritableTargets ({ configDir, configDirWritable, configPath, tlsD
   if (!isWritableDir(tlsTarget)) refuse(`cannot write the TLS files into ${tlsDir}: ${tlsTarget} is not writable by this user`);
 }
 
-/** Remove the staging directories of an interrupted run in `dir` (only this user's). */
+/**
+ * Written in a staging directory whose files could not all be moved into
+ * place after the issuing core accepted the ack: the operator is told to
+ * finish the move by hand, so that directory outlives later runs.
+ */
+const COMMIT_FAILED_MARKER = 'COMMIT-FAILED';
+
+/**
+ * Mark `stagingDir` as the files of an accepted ack whose move into place
+ * failed (see `COMMIT_FAILED_MARKER`). Returns false when the marker could not
+ * be written (the directory is then removed by the next run, as any other).
+ */
+function markCommitFailed (stagingDir: string, detail: string): boolean {
+  try {
+    fs.writeFileSync(path.join(stagingDir, COMMIT_FAILED_MARKER),
+      `The ack was accepted on ${new Date().toISOString()} and moving these files into place failed: ${detail}\n` +
+      'Move them into place by hand, then delete this directory.\n', { mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether `full` is a staging directory of this user (any, when the uid is unknown). */
+function ownStaging (full: string, uid: number | null): boolean {
+  return uid == null || fs.lstatSync(full).uid === uid;
+}
+
+/**
+ * Remove the staging directories of an interrupted run in `dir` (only this
+ * user's); those marked with `COMMIT_FAILED_MARKER` are kept.
+ */
 function removeStaleStaging (dir: string): void {
   const uid = typeof process.getuid === 'function' ? process.getuid() : null;
   for (const name of fs.readdirSync(dir)) {
     if (!name.startsWith(STAGING_PREFIX)) continue;
     const full = path.join(dir, name);
     try {
-      if (uid != null && fs.lstatSync(full).uid !== uid) continue;
+      if (!ownStaging(full, uid)) continue;
+      if (fs.existsSync(path.join(full, COMMIT_FAILED_MARKER))) continue;
       fs.rmSync(full, { recursive: true, force: true });
     } catch { /* another user's, or gone: left */ }
   }
+}
+
+/**
+ * The staging directories (this user's) marked by `markCommitFailed`, in
+ * `configDir` and in the system temporary directory (where staging goes when
+ * `configDir` is not writable). Reads only.
+ */
+function commitFailedStaging (configDir: string): string[] {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const out: string[] = [];
+  for (const dir of [...new Set([path.resolve(configDir), path.resolve(os.tmpdir())])]) {
+    let names: string[];
+    try { names = fs.readdirSync(dir); } catch { continue; }
+    for (const name of names) {
+      if (!name.startsWith(STAGING_PREFIX)) continue;
+      const full = path.join(dir, name);
+      try {
+        if (ownStaging(full, uid) && fs.existsSync(path.join(full, COMMIT_FAILED_MARKER))) out.push(full);
+      } catch { /* gone */ }
+    }
+  }
+  return out.sort();
 }
 
 /** Remove `dir` and its parents up to `top` (the first directory created), while empty. */
@@ -684,4 +738,4 @@ function pemToDer (pem: string): Buffer {
   return Buffer.from(b64, 'base64');
 }
 
-export { TLS_FILE_NAMES, STAGING_PREFIX, applyBundle, stageBundle, decryptBundle, bundleFileSha256, sha256Fingerprint, raftJoinPathProblem, appliedBundle };
+export { TLS_FILE_NAMES, STAGING_PREFIX, COMMIT_FAILED_MARKER, markCommitFailed, commitFailedStaging, applyBundle, stageBundle, decryptBundle, bundleFileSha256, sha256Fingerprint, raftJoinPathProblem, appliedBundle };

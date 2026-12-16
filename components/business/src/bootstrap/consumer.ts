@@ -197,14 +197,28 @@ async function consume (opts: ConsumeOpts): Promise<ConsumeResult> {
       } catch (cleanupErr) {
         log(`Warning: could not remove the staging directory ${applied.stagingDir}: ${(cleanupErr as Error).message}; delete it by hand, it holds platform secrets`);
       }
+      // A run whose ack was accepted and whose move failed (a restart of the
+      // same command lands here: its token is spent, the ack refused) left its
+      // files for the operator: name them, they are what finishes the join.
+      const kept = applyBundleMod.commitFailedStaging(configDir);
+      if (kept.length > 0) {
+        throw new Error(`${(err as Error).message}. An earlier --bootstrap had its ack accepted and could not move its ` +
+          `files into place: they are kept in ${kept.join(', ')} (see the ${applyBundleMod.COMMIT_FAILED_MARKER} file ` +
+          `there). Move them to ${tlsDir} and ${applied.configPath} by hand, delete that directory, then start the core ` +
+          'without --bootstrap.');
+      }
       throw err;
     }
 
     try {
       applied.commit();
     } catch (err) {
-      throw new Error(`ack accepted (the join token is spent) but moving the staged files into place failed: ${(err as Error).message}. ` +
-        `The files are in ${applied.stagingDir}: move them to ${tlsDir} and ${applied.configPath} by hand, then start the core without --bootstrap.`);
+      const message = (err as Error).message;
+      // Kept by the next runs (the supervisor restarting the same command) until the operator finishes the move.
+      const kept = applyBundleMod.markCommitFailed(applied.stagingDir, message);
+      throw new Error(`ack accepted (the join token is spent) but moving the staged files into place failed: ${message}. ` +
+        `The files are in ${applied.stagingDir}${kept ? ' (kept by later runs)' : ''}: move them to ${tlsDir} and ` +
+        `${applied.configPath} by hand, delete that directory, then start the core without --bootstrap.`);
     }
   } catch (err) {
     if (usesPassphraseFile) {

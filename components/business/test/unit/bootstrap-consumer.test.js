@@ -357,6 +357,52 @@ describe('[BOOTSTRAPCONSUMER] consumer.consume', function () {
       assert.match(logs.join('\n'), /could not delete bundle file .*EROFS.*remove it from this host \(or from the mount it comes from\)/);
     });
 
+    it('[BSKP1] a move that fails after the accepted ack keeps its staging directory, marked; a restart keeps it, names it in its refusal, and still removes an unmarked one', async () => {
+      const { bundlePath } = writeBundle(tmp);
+      const configPath = path.join(configDir, 'bootstrap-config.yml');
+      const isStaging = (n) => n.startsWith('.bootstrap-staging-');
+      // The last move of the commit fails (the TLS files are already in place).
+      const renameSync = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        if (to === configPath) throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });
+        return renameSync(from, to);
+      };
+      let firstError;
+      try {
+        await assert.rejects(consume({ bundlePath, passphrase: PASSPHRASE, configDir, tlsDir, httpClient: ack, log: () => {} }), (err) => {
+          firstError = err;
+          return /ack accepted \(the join token is spent\) but moving the staged files into place failed: EIO/.test(err.message);
+        });
+      } finally {
+        fs.renameSync = renameSync;
+      }
+      const names = fs.readdirSync(configDir).filter(isStaging);
+      assert.equal(names.length, 1);
+      const kept = path.join(configDir, names[0]);
+      assert.ok(firstError.message.includes(kept + ' (kept by later runs)'), firstError.message);
+      assert.match(fs.readFileSync(path.join(kept, 'COMMIT-FAILED'), 'utf8'), /moving these files into place failed: EIO/);
+      assert.ok(fs.existsSync(path.join(kept, 'bootstrap-config.yml')));
+      assert.equal(fs.existsSync(configPath), false);
+      assert.equal(fs.existsSync(bundlePath), true, 'not deleted: the move did not complete');
+
+      // An unmarked leftover of an interrupted run beside it.
+      const stale = path.join(configDir, '.bootstrap-staging-stale');
+      fs.mkdirSync(stale);
+      fs.writeFileSync(path.join(stale, 'node.key'), 'stale');
+      // The supervisor restarts the same command: the token is spent, the ack refused.
+      const refuse = async (url) => {
+        calls.push(url);
+        return { statusCode: 401, body: { error: { id: 'ack-refused' } } };
+      };
+      await assert.rejects(consume({ bundlePath, passphrase: PASSPHRASE, configDir, tlsDir, httpClient: refuse, log: () => {} }),
+        (err) => /ack failed: HTTP 401/.test(err.message) && err.message.includes(`they are kept in ${kept} (see the COMMIT-FAILED file`) &&
+          /delete that directory, then start the core without --bootstrap/.test(err.message));
+      assert.equal(calls.length, 2);
+      assert.ok(fs.existsSync(path.join(kept, 'bootstrap-config.yml')), 'the marked directory is kept');
+      assert.equal(fs.existsSync(stale), false, 'the unmarked one is removed');
+      assert.deepEqual(fs.readdirSync(configDir).filter(isStaging), [names[0]]);
+    });
+
     it('[BSRO2] a bundle re-issued for the same core is a new join: acked, then it replaces the files in place', async () => {
       const { first, nodeCert } = await firstJoin();
       const { bundlePath } = writeBundle(tmp, undefined, { file: 'reissued.age' });
