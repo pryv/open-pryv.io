@@ -37,7 +37,10 @@
     says to keep autovacuum on and to run `ANALYZE` after a bulk load made with it off.
   - PostgreSQL: the platform trail's pass looks the record of its previous cut up by its action, a read of the
     whole platform trail at each pass (0.1 to 0.8 s per million records, off the event loop), as before; the
-    accounts' trails look it up by type (above).
+    accounts' trails look it up by type (above). A pass that removes records reads it again to find the recorded
+    exports (and a third time with `audit.platformTrail.pruneOnlyExported`): accepted and stated in
+    `docs/audit-chain.md` ("The platform trail"); a trail on the shipped filter is far smaller. SQLite is not
+    concerned.
   - With the audit chain off, a retention does not cut a trail that has a chain: each attempt writes its record
     outside the chain (an `unchained-row` at `verify`) and removes nothing. The docs say to set the retentions to
     `null` while the chain is off, and `describeAccountTrailsRetention` (boot and `bin/check-config.js`) warns when

@@ -254,7 +254,8 @@ export type PrunedRecord = {
 // No `prunedRecordType` here: the record of a removal carries the trail's common
 // type (`audit-log/pryv-api`), so a typed lookup would read nearly the whole
 // trail anyway, and a new type would hide the records already written from the
-// lowest-seq choice of the previous anchor's record.
+// lowest-seq choice of the previous anchor's record. The lookup's whole read on
+// PostgreSQL (and the exports' read) is a known, stated cost (docs/audit-chain.md).
 export const PLATFORM_TRAIL_KIND: TrailKind<PrunedRecord> = Object.freeze({
   trailId: PLATFORM_TRAIL,
   prunedMethodId: PRUNED_METHOD_ID,

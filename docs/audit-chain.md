@@ -449,6 +449,11 @@ removes the evidence of it from the store.
   (WARN); `bin/admin.js audit prune` says how many records wait and why.
 - A range with chained records missing is still cut, its anchor `from: gap`: a `seq-gap` for good, explained once
   (it is one trail, and its ERROR says so).
+- **Cost on PostgreSQL (known, accepted).** A pass that has records due reads the platform trail's records to find
+  the record of the previous cut, and a pass that removes records reads them again to find the recorded exports (a
+  third time with `audit.platformTrail.pruneOnlyExported`): about 0.1 to 0.8 s per million records each, on the
+  read pool, never in the way of a write. A platform trail on the shipped filter (administration acts only) is far
+  smaller than that. SQLite is not concerned.
 
 ### The accounts' trails
 
