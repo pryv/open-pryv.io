@@ -1243,7 +1243,9 @@ describe('[MFAA] MFA acceptance (seq)', function () {
 
     it('[MSMS12] re-sent challenges do not extend a login session past its lifetime', async function () {
       await setUp();
-      const TTL_MS = 3000;
+      // Long enough for a slow run (a CI runner under load took over 2 s for
+      // the login alone), short enough to wait past it.
+      const TTL_MS = 6000;
       const restoreTtl = injectTestConfigSnapshot({ services: { mfa: { sessions: { ttlSeconds: TTL_MS / 1000 } } } });
       try {
         await _resetMFASingletons();
@@ -1256,8 +1258,10 @@ describe('[MFAA] MFA acceptance (seq)', function () {
         // lifetime could have ended: on a slow run a later one may find the
         // session over, which is not what this test is about.
         let accepted = 0;
+        // The first challenge right after the login, the others spread over
+        // the lifetime.
         for (let i = 0; i < 3; i++) {
-          await sleep(700);
+          if (i > 0) await sleep(1500);
           const again = await challenge(loginRes.body.mfaToken);
           if (Date.now() - loginSent < TTL_MS) {
             assert.strictEqual(again.status, 200, JSON.stringify(again.body));
