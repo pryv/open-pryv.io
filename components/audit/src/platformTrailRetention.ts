@@ -251,6 +251,10 @@ export type PrunedRecord = {
  * removed records), the windows of the core, and a range with chained
  * records missing cut with its anchor `from: gap` (a finding for good).
  */
+// No `prunedRecordType` here: the record of a removal carries the trail's common
+// type (`audit-log/pryv-api`), so a typed lookup would read nearly the whole
+// trail anyway, and a new type would hide the records already written from the
+// lowest-seq choice of the previous anchor's record.
 export const PLATFORM_TRAIL_KIND: TrailKind<PrunedRecord> = Object.freeze({
   trailId: PLATFORM_TRAIL,
   prunedMethodId: PRUNED_METHOD_ID,
