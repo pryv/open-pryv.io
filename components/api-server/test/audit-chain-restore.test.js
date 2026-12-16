@@ -136,10 +136,10 @@ describe('[ACRS] audit chain: backup and restore', function () {
     }
   }
 
-  /** Restores `u` in this process; resolves the orchestrator (its `restoreFacts` hold what a deferred record will say). */
-  async function orchestratorRestore (u, options, change = null) {
+  /** Restores `u` in this process; resolves the orchestrator (its `restoreFacts` hold what a deferred record will say). `logger`: silent when not given. */
+  async function orchestratorRestore (u, options, change = null, logger = null) {
     const o = await new RestoreOrchestrator().init();
-    o.logger = { debug () {}, info () {}, warn () {}, error () {} };
+    o.logger = logger ?? { debug () {}, info () {}, warn () {}, error () {} };
     const base = createFilesystemBackupReader(u.dir);
     const reader = change == null
       ? base
@@ -467,5 +467,72 @@ describe('[ACRS] audit chain: backup and restore', function () {
     }
     record = await restoreRecord(u.id);
     assert.deepStrictEqual(record.content.record.auditChain, { firstSeq: null, lastSeq: null, source: entry.auditChain });
+  });
+
+  /** A logger that keeps its WARN lines. */
+  function capturingLogger () {
+    const warns = [];
+    return { warns, logger: { debug () {}, info () {}, warn (m) { warns.push(String(m)); }, error () {} } };
+  }
+  const claimWarns = (warns, id) => warns.filter((m) => m.startsWith(`Restore of user ${id}: the backup says the account's audit chain ended at seq `));
+  /** The manifest with `claim` merged into the account's chain summary. */
+  const withClaim = (u, claim) => (m) => ({ ...m, users: m.users.map((e) => e.userId === u.id ? { ...e, auditChain: { ...e.auditChain, ...claim } } : e) });
+  const anotherHash = (h) => crypto.createHash('sha256').update('another head ' + h).digest('hex');
+
+  // Mutations caught: the claim always read as found ((b), (c)); the hash not
+  // compared ((b)); the `keep` condition dropped ((d)).
+  it('[ACRSB] under `keep`, a restore under the account\'s own id onto its kept trail WARNs when the backup\'s claimed chain head is not in that trail; the restore and the record unchanged', async function () {
+    // (a) The backup as written: no WARN.
+    const a = await account(2);
+    await backup(a);
+    await withKeep(async () => {
+      await erase(a);
+      const c = capturingLogger();
+      await orchestratorRestore(a, { restoreErased: true }, null, c.logger);
+      assert.deepStrictEqual(claimWarns(c.warns, a.id), [], JSON.stringify(c.warns));
+      assert.ok(await exists(a), 'restored');
+    });
+    // (b) Another hash at the claimed seq: one WARN, the account restored, the
+    // record's `source` is the claim as changed.
+    const b = await account(2);
+    await backup(b);
+    const bEntry = await manifestEntry(b);
+    const bClaim = { headHash: anotherHash(bEntry.auditChain.headHash) };
+    await withKeep(async () => {
+      await erase(b);
+      const c = capturingLogger();
+      await orchestratorRestore(b, { restoreErased: true }, withClaim(b, bClaim), c.logger);
+      const w = claimWarns(c.warns, b.id);
+      assert.strictEqual(w.length, 1, JSON.stringify(c.warns));
+      assert.match(w[0], /another record at that seq/);
+      assert.ok(w[0].includes(`verify --user ${b.id}`), w[0]);
+      assert.ok(await exists(b), 'restored');
+      assert.deepStrictEqual((await restoreRecord(b.id)).content.record.auditChain.source, { ...bEntry.auditChain, ...bClaim });
+    });
+    // (c) A claimed head above the kept one: one WARN.
+    const cu = await account(2);
+    await backup(cu);
+    const cEntry = await manifestEntry(cu);
+    const cClaim = { headSeq: cEntry.auditChain.headSeq + 1000 };
+    await withKeep(async () => {
+      await erase(cu);
+      const c = capturingLogger();
+      await orchestratorRestore(cu, { restoreErased: true }, withClaim(cu, cClaim), c.logger);
+      const w = claimWarns(c.warns, cu.id);
+      assert.strictEqual(w.length, 1, JSON.stringify(c.warns));
+      assert.match(w[0], /the kept chain ends at seq [0-9]+/);
+      assert.ok(await exists(cu), 'restored');
+      assert.deepStrictEqual((await restoreRecord(cu.id)).content.record.auditChain.source, { ...cEntry.auditChain, ...cClaim });
+    });
+    // (d) The changed manifest of (b) under `erase`, with overwrite: the trail
+    // is removed and started again, nothing to compare with, no WARN.
+    const d = await account(2);
+    await backup(d);
+    const dEntry = await manifestEntry(d);
+    const dClaim = { headHash: anotherHash(dEntry.auditChain.headHash) };
+    const c = capturingLogger();
+    await orchestratorRestore(d, { overwrite: true }, withClaim(d, dClaim), c.logger);
+    assert.deepStrictEqual(claimWarns(c.warns, d.id), [], JSON.stringify(c.warns));
+    assert.deepStrictEqual((await restoreRecord(d.id)).content.record.auditChain.source, { ...dEntry.auditChain, ...dClaim });
   });
 });

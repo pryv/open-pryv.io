@@ -11,7 +11,7 @@ import type { ExternalIdsService, ExternalIdRestoreSummary } from '../external-i
 import type { ErasuresLocalDB, AccountErasureRow } from '../../../../storages/interfaces/baseStorage/ErasuresLocalDB.ts';
 import type { RetentionRecord } from '../../../../storages/interfaces/managedStorage/ManagedStorage.ts';
 import type { LedgerKv, LedgerKey } from '../erasureLedger/index.ts';
-import type { AuditImportResult } from '../../../../storages/interfaces/auditStorage/auditChain.ts';
+import type { AuditImportResult, AuditChainHead, AuditChainRow } from '../../../../storages/interfaces/auditStorage/auditChain.ts';
 import type { RestoredAuditChain } from '../auth/accountAudit.ts';
 import { erasureLedgerConfig } from '../erasureLedger/config.ts';
 import { ledgerKey, readErasureRecord, writeErasureRecord, erasedAfter, markRestored, mergeErasureLedgerRows, isErasureLedgerEntry, otherKeyRecordCount, otherKeyWarning } from '../erasureLedger/index.ts';
@@ -40,7 +40,7 @@ const SAFE_SEGMENT_RE = /^[A-Za-z0-9_-]{3,64}$/;
 // The audit storage's id of this core's platform trail is never an account:
 // restored under it, an account would read and own that trail.
 const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts') as { PLATFORM_TRAIL_USER_ID: string };
-const { auditChainSummaryOf } = require('storages/interfaces/auditStorage/auditChain.ts') as typeof import('../../../../storages/interfaces/auditStorage/auditChain.ts');
+const { auditChainSummaryOf, claimedHeadState } = require('storages/interfaces/auditStorage/auditChain.ts') as typeof import('../../../../storages/interfaces/auditStorage/auditChain.ts');
 
 function isRestorableUser (entry: { userId?: unknown; username?: unknown } | null | undefined): boolean {
   return entry != null &&
@@ -479,6 +479,12 @@ class RestoreOrchestrator {
     const auditImport = this.auditImports?.get(targetUserId) ?? null;
     this.auditImports?.delete(targetUserId);
     const source = auditChainSummaryOf(backup.auditChain);
+    // Under `keep`, restored under its own id onto a trail that was there:
+    // the backup's claimed head is compared with the kept chain (a WARN when
+    // it differs; the record copies the claim either way).
+    if (source != null && this.auditStorage != null && this._keepsAuditTrails() && targetUserId === userId && this.auditTrailsCreated?.has(targetUserId) !== true) {
+      await this._warnClaimedHeadDiffers(targetUserId, source);
+    }
     const r = auditImport?.result ?? null;
     const failed = auditImport?.failed === true;
     const auditChain: RestoredAuditChain | null = r?.chained === true || failed || source != null
@@ -1478,6 +1484,29 @@ class RestoreOrchestrator {
     return 'removed';
   }
 
+  /**
+   * Log a WARN when the audit trail kept for `userId` does not have the chain
+   * head the backup claims (another record at that seq, or a chain ending
+   * below it). Read after the import, which only appends above the kept
+   * head. Never blocks the restore: a read that fails says nothing.
+   */
+  async _warnClaimedHeadDiffers (userId: string, claim: { headSeq: number, headHash: string }): Promise<void> {
+    const storage = this.auditStorage;
+    if (storage == null) return;
+    try {
+      const trail = await storage.forUser(userId);
+      if (await claimedHeadState(trail, claim) !== 'differs') return;
+      const head = typeof trail.auditChainHead === 'function' ? await trail.auditChainHead() : null;
+      const what = head != null && head.seq < claim.headSeq ? `the kept chain ends at seq ${head.seq}` : 'another record at that seq';
+      this.logger.warn(`Restore of user ${userId}: the backup says the account's audit chain ended at seq ${claim.headSeq} (hash ${claim.headHash.slice(0, 12)}), ` +
+        `which the audit trail kept on this core does not have (${what}). The backup was not taken from this trail as it is now (another core, ` +
+        'a trail removed and started again since, or the manifest or the trail changed). ' +
+        `The restore goes on; verify the trail (bin/audit-chain.js verify --user ${userId})`);
+    } catch {
+      // Unknown: nothing said.
+    }
+  }
+
   /** `audit.onUserDelete: keep`, read now (as the erasure reads it at each erasure). */
   _keepsAuditTrails (): boolean {
     return this.ledgerConfig?.get('audit:onUserDelete') === 'keep';
@@ -2191,7 +2220,12 @@ type EventFilesLike = {
   removeAllForUser (userId: string): Promise<unknown>;
 };
 type AuditStorageLike = {
-  forUser (userId: string): Promise<{ importAllEvents (events: unknown[]): Promise<unknown>; countEvents (): number | Promise<number> }>;
+  forUser (userId: string): Promise<{
+    importAllEvents (events: unknown[]): Promise<unknown>;
+    countEvents (): number | Promise<number>;
+    auditChainHead? (): Promise<AuditChainHead | null>;
+    auditChainRows? (afterSeq: number | null, limit: number): Promise<AuditChainRow[]>;
+  }>;
   deleteUser (userId: string): Promise<unknown>;
   /** A file-backed audit: the path of the account's audit file, nothing created. */
   existingPathForUser? (userId: string): string;

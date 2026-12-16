@@ -625,7 +625,10 @@ SQLite as one). Restoring such a backup is not this case.
   `verify` lists where they are (`restoreRanges`): the read API shows neither seq nor origin.
 - **`record.auditChain.source` is the backup's claim** (the summary of the backup run), copied after a shape check,
   verified by nobody. Under another account id, its `lastCheckpoint` can only be checked by whoever knows the
-  source account's id (the signature is bound to it).
+  source account's id (the signature is bound to it). Under `keep`, when an account is restored under its own id
+  onto a trail that was there, the restore compares that claim with the kept chain and logs a WARN when the chain
+  has another record at that seq or ends below it. The record is the same either way, and the restore is never
+  stopped.
 - **Under `audit.onUserDelete: erase` (the default), an overwrite restore**, or a restore after an erasure, removes
   the trail, its chain and its checkpoints, and starts a new chain at seq 1, signed when the restoring process has
   the key. (Under `keep`, an overwrite restore keeps the trail: its chain continues and the imported records are

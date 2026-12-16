@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Audit restore: a WARN when the backup's claimed chain head is not in the kept trail
+
+- Under `audit.onUserDelete: keep`, an account restored under its own id onto a trail that was there has the
+  backup's claimed head (`auditChain.headSeq` / `headHash` of the manifest) compared with the kept chain after the
+  import (`claimedHeadState` in `auditChain.ts`: `found`, `differs`, or `unknown` when the row was cut or the engine
+  cannot tell); `differs` logs one WARN naming the account. Never blocks; the `account.restored` record is unchanged
+  (`[ACRSB]`, `[AAPR25]`, both engines).
+
 ### Audit retention of the accounts' trails: the hand command, the docs, the known limits
 
 - `bin/admin.js audit prune-users`: `auditPruneUsersCommand` (argument parsing, help, the audit initialised in the

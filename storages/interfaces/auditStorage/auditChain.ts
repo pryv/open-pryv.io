@@ -492,6 +492,27 @@ async function readAuditChainSummary (trail: SummaryTrail): Promise<AuditChainSu
   return { headSeq: head.seq, headHash: head.rowHash, lastCheckpoint: last };
 }
 
+type ClaimedHeadState = 'found' | 'differs' | 'unknown';
+type ClaimTrail = { auditChainHead?: () => Promise<AuditChainHead | null>, auditChainRows?: (afterSeq: number | null, limit: number) => Promise<AuditChainRow[]> };
+
+/**
+ * Whether a trail holds the head a backup claims for it (a pure read):
+ * `found` when its chain row at `headSeq` has `headHash`; `differs` when that
+ * row has another hash, or when `headSeq` is above the trail's head (a kept
+ * chain's seqs never go down); `unknown` when there is no row at that seq
+ * below the head (cut by the retention, or missing: `verify` reports a hole),
+ * when the trail has no chain, or when its engine cannot tell.
+ */
+async function claimedHeadState (trail: ClaimTrail, claim: Pick<AuditChainSummary, 'headSeq' | 'headHash'>): Promise<ClaimedHeadState> {
+  if (typeof trail.auditChainHead !== 'function' || typeof trail.auditChainRows !== 'function') return 'unknown';
+  const head = await trail.auditChainHead();
+  if (head == null) return 'unknown';
+  if (claim.headSeq > head.seq) return 'differs';
+  const [row] = await trail.auditChainRows(claim.headSeq - 1, 1);
+  if (row == null || row.seq !== claim.headSeq) return 'unknown';
+  return row.rowHash === claim.headHash ? 'found' : 'differs';
+}
+
 /** Tests only: forget the rate limit of the trouble log. */
 function resetAuditChainTroubleLogTestOnly (): void {
   lastTroubleLog.restart = 0;
@@ -533,6 +554,7 @@ export {
   auditChainImport,
   withImportResult,
   auditChainSummaryOf,
-  readAuditChainSummary
+  readAuditChainSummary,
+  claimedHeadState
 };
-export type { ChainOrigin, CheckpointReason, UnchainedReason, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainSwitch, AuditAnchorLine, AuditImportResult, AuditChainSummary };
+export type { ChainOrigin, CheckpointReason, UnchainedReason, AuditChainPosition, AuditChainHead, AuditChainRow, AuditCheckpoint, AuditChainSwitch, AuditAnchorLine, AuditImportResult, AuditChainSummary, ClaimedHeadState };

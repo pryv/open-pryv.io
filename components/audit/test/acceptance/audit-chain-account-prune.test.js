@@ -29,7 +29,7 @@ const { prunePlatformTrail, PRUNED_METHOD_ID: PLATFORM_PRUNED_METHOD_ID } = requ
 const { recordAccountAuditPruned } = require('audit/src/accountTrailRecords.ts');
 const { AuditCheckpointer, AuditAnchor } = require('audit/src/auditCheckpoints.ts');
 const { verifyAuditTrail } = require('storages/interfaces/auditStorage/auditChainVerify.ts');
-const { auditChainKeyId, checkpointSignatureValid, parseAnchorLine, auditChainPruneRefused } = require('storages/interfaces/auditStorage/auditChain.ts');
+const { auditChainKeyId, checkpointSignatureValid, parseAnchorLine, auditChainPruneRefused, claimedHeadState } = require('storages/interfaces/auditStorage/auditChain.ts');
 
 describe('[AAPR] audit chain: the removal of the oldest records of an account\'s trail', function () {
   this.timeout(60_000);
@@ -689,6 +689,31 @@ describe('[AAPR] audit chain: the removal of the oldest records of an account\'s
     assert.ok(written != null && (await chainRowOf(trail, written.id)) == null, 'the record is outside the chain');
     assert.deepStrictEqual(await trail.auditCheckpoints(), [], 'no anchor stored, nothing signed');
     assert.deepStrictEqual(await chainSeqs(trail), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  });
+
+  // A restore compares a backup's claimed chain head with the trail kept on the core. Mutation caught: a row
+  // missing at the claimed seq (cut by the retention) read as `differs`.
+  it('[AAPR25] a backup\'s claimed head on a cut trail: at or below the cut, unknown; at a kept row, found with its hash, differs with another; above the head, differs', async () => {
+    const { userId, trail } = await newTrail();
+    await write(trail, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const before = await trail.auditChainRows(null, 1000);
+    const hashAt = (seq) => before.find((r) => r.seq === seq).rowHash;
+    const other = crypto.createHash('sha256').update('another head').digest('hex');
+    const out = await prune(trail, userId, 5.5, 20);
+    assert.deepStrictEqual([out.status, out.removed], ['pruned', 6]);
+    assert.strictEqual((await chainSeqs(trail))[0], 7, 'cut at seq 6');
+    const state = (headSeq, headHash) => claimedHeadState(trail, { headSeq, headHash });
+    assert.strictEqual(await state(3, hashAt(3)), 'unknown', 'below the cut');
+    assert.strictEqual(await state(6, hashAt(6)), 'unknown', 'at the cut');
+    assert.strictEqual(await state(6, other), 'unknown', 'at the cut, another hash: nothing to compare with');
+    assert.strictEqual(await state(8, hashAt(8)), 'found', 'a kept row');
+    assert.strictEqual(await state(8, other), 'differs', 'a kept row, another hash');
+    const head = await trail.auditChainHead();
+    assert.strictEqual(await state(head.seq + 1, other), 'differs', 'above the head');
+    // No chain, or an engine that cannot tell.
+    const { trail: empty } = await newTrail();
+    assert.strictEqual(await claimedHeadState(empty, { headSeq: 1, headHash: other }), 'unknown', 'no chain');
+    assert.strictEqual(await claimedHeadState({}, { headSeq: 1, headHash: other }), 'unknown', 'no chain reads');
   });
 
   // An overwrite restore of the account's audit during a visit, before the anchor of the cut is stored: right
