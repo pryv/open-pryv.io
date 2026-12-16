@@ -739,11 +739,13 @@ class UserAuditDatabasePG {
    * reads null), a record not older than `beforeTime`, a record outside the
    * chain, the head and the checkpoints stay. Each call reads again the rows
    * at or below `seq` that do not go (a record gone, or not old enough):
-   * bounded by what is left below a cut.
+   * bounded by what is left below a cut. Nothing goes unless a checkpoint of
+   * reason `prune` is stored at exactly `seq` (tested in the statement).
    */
   async pruneChainedThrough (seq: number, beforeTime: number, limit: number): Promise<{ removed: number }> {
     const res = await this.db.query(
       `WITH pick AS (SELECT c.seq, c.eventid FROM audit_chain c WHERE c.user_id = ${ACCOUNT_ID} AND c.seq <= $2::bigint ` +
+      `AND EXISTS (SELECT 1 FROM audit_checkpoints k WHERE k.user_id = ${ACCOUNT_ID} AND k.seq = $2::bigint AND k.reason = 'prune') ` +
       `AND (SELECT a.time FROM audit_events a WHERE a.user_id = ${ACCOUNT_ID} AND a.eventid = c.eventid) < $3::float8 ORDER BY c.seq ASC LIMIT $4), ` +
       `gone AS (DELETE FROM audit_events a WHERE a.user_id = ${ACCOUNT_ID} AND a.eventid = ANY (ARRAY(SELECT eventid FROM pick)) RETURNING a.eventid), ` +
       `unlinked AS (DELETE FROM audit_chain c WHERE c.user_id = ${ACCOUNT_ID} AND c.seq = ANY (ARRAY(SELECT p.seq FROM pick p WHERE p.eventid IN (SELECT eventid FROM gone)))) ` +

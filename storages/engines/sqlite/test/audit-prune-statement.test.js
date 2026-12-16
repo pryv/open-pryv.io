@@ -120,8 +120,9 @@ describe('[SQPS] SQLite audit removal: one call is bounded', function () {
     const chained = await storage.forUser(chainedId);
     storage.useAuditChain(true);
     try {
+      let p;
       for (let i = 0; i < 130; i++) {
-        const p = await chained.createEvent({
+        p = await chained.createEvent({
           id: 'sqps4-' + String(i).padStart(4, '0'),
           streamIds: ['access-sqps4', 'action-events.get'],
           type: 'audit-log/pryv-api',
@@ -133,10 +134,12 @@ describe('[SQPS] SQLite audit removal: one call is bounded', function () {
         });
         assert.strictEqual(p?.seq, i + 1, 'chained');
       }
-      assert.deepStrictEqual(await chained.pruneChainedThrough(1000, 1768000000, 1000), { removed: 100 });
+      // The cut's anchor: a removal by seq goes only while it is stored.
+      await chained.writeCheckpoint({ seq: 130, rowHash: p.rowHash, timeMs: 1768000000000, reason: 'prune', keyId: null, signature: null });
+      assert.deepStrictEqual(await chained.pruneChainedThrough(130, 1768000000, 1000), { removed: 100 });
       assert.deepStrictEqual((await chained.auditChainRows(null, 1))[0].seq, 101, 'lowest seq first');
-      assert.deepStrictEqual(await chained.pruneChainedThrough(1000, 1768000000, 1000), { removed: 30 });
-      assert.deepStrictEqual(await chained.pruneChainedThrough(1000, 1768000000, 1000), { removed: 0 });
+      assert.deepStrictEqual(await chained.pruneChainedThrough(130, 1768000000, 1000), { removed: 30 });
+      assert.deepStrictEqual(await chained.pruneChainedThrough(130, 1768000000, 1000), { removed: 0 });
       assert.strictEqual(await chained.countEvents(), 0);
     } finally {
       storage.useAuditChain(false);

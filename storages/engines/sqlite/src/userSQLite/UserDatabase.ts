@@ -1196,14 +1196,17 @@ AuditUserDatabase.prototype.pruneThrough = async function (this: UserDatabaseIns
  * chain is read first, in seq order, each record looked up by its unique id
  * (`CROSS JOIN` keeps that order). A chain row whose record is gone, a record
  * not older than `beforeTime`, a record outside the chain, the head and the
- * checkpoints stay.
+ * checkpoints stay. Nothing goes unless a checkpoint of reason `prune` is
+ * stored at exactly `seq` (tested in the transaction).
  */
 AuditUserDatabase.prototype.pruneChainedThrough = async function (this: UserDatabaseInstance, seq: number, beforeTime: number, limit: number): Promise<{ removed: number }> {
   let removed = 0;
   const binds = { seq, before: beforeTime, limit: Math.min(limit, PRUNE_CHAINED_STATEMENT_MAX_ROWS) };
+  const cut = this.db.prepare<{ one: number }>("SELECT 1 AS one FROM audit_checkpoints WHERE seq = ? AND reason = 'prune'");
   const pick = this.db.prepare<{ seq: number, rid: number, streamIds: string | null }>('SELECT c.seq AS seq, e.rowid AS rid, e.streamIds AS streamIds ' +
     'FROM audit_chain c CROSS JOIN events e ON e.eventid = c.eventid WHERE c.seq <= @seq AND e.time < @before ORDER BY c.seq ASC LIMIT @limit');
   const run = this.db.transaction(() => {
+    if (cut.get(seq) == null) return 0;
     const rows = pick.all(binds);
     if (rows.length === 0) return 0;
     const candidates = new Set<string>();

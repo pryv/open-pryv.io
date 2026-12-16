@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Audit: a removal by seq goes only while its cut's anchor is stored
+
+- `pruneChainedThrough(seq, ...)` removes nothing unless a checkpoint of reason `prune` is stored at exactly `seq` for
+  the trail, tested in the same statement (PostgreSQL) or transaction (SQLite). Seen on PostgreSQL: an overwrite
+  restore of an account (its audit deleted, a backup imported under the same id, chained from seq 1) made while a
+  retention visit was between two removal statements lost the restored records to the statements that followed (the
+  new trail then failed `verify`). A restore removes the trail's checkpoints with it, so the removal now stops there.
+  On SQLite the visit's handle is closed by the restore: the visit fails and removes nothing (unchanged).
+
 ### PostgreSQL audit: `auditChainRowsOf` looks each record up by its key
 
 - On tables never analysed (autovacuum off, or the minute after a bulk load) the join of the chain rows of given

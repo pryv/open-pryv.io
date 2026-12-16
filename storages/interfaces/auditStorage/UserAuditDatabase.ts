@@ -269,8 +269,13 @@ export interface UserAuditDatabase {
    * at or below `seq` that is not older than `beforeTime` stays. A chain row
    * whose record is gone, a record outside the chain, the head and the
    * checkpoints are never touched; the indexes kept beside the records follow
-   * as in `pruneThrough`. Optional (feature-detected): an engine that chains
-   * and prunes has it. Returns how many went.
+   * as in `pruneThrough`. Nothing goes unless a checkpoint of reason `prune`
+   * is stored at exactly `seq` for the trail, tested in the same statement or
+   * transaction: the removal stored it just before (a new cut) or it is the
+   * previous cut (records left below it), and a restore that replaced the
+   * trail meanwhile (its checkpoints go with it) loses nothing to a removal
+   * still running. Optional (feature-detected): an engine that chains and
+   * prunes has it. Returns how many went.
    */
   pruneChainedThrough? (seq: number, beforeTime: number, limit: number): Promise<{ removed: number }>;
 
