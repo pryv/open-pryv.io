@@ -69,6 +69,11 @@
   `[PSCL1]`-`[PSCL5]` (CLI), `[MFCDA]` (mail component closed and started again); `[PLCS5]` rewritten,
   `[PLCS7]`, `[PLCS14]`, `[PLCS17]`, `[PCK1]`, `[PCF2]`, `[CFC2]` updated.
 
+### Portal default version 0.14.0
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.14.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
+
 ### Platform configuration boot cache: the `mac` keyed from the key root
 
 - `platformConfig/bootCache.ts` `macKey`: HKDF(key root, `platform-config-cache-v1:<coreId>`) through
