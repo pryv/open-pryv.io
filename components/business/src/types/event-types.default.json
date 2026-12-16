@@ -1,5 +1,5 @@
 {
-  "version": "1.6.0",
+  "version": "1.6.1",
   "types": {
     "absorbed-dose/gy": {
       "description": "Gray",
@@ -4233,10 +4233,10 @@
     },
     "energy/kcal": {
       "name": {
-        "en": "Kilogram-calories",
+        "en": "Kilocalories",
         "fr": "Kilocalories"
       },
-      "symbol": "kg·cal"
+      "symbol": "kcal"
     },
     "energy/ws": {
       "name": {
