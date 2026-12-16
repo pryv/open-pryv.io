@@ -387,19 +387,32 @@ clean-test-data:
     # the suite then runs against unreset state and its failures get blamed
     # on whatever code is under test. So an UNREACHABLE engine is a hard
     # error — only a deliberately non-PG setup may skip, via SKIP_PG=1.
+    # Drop and recreate one database, a few attempts apart: `dropdb --force`
+    # cannot end an autovacuum worker (the test role may not terminate it), so
+    # right after a large load the drop is refused until the worker yields.
+    reset_pg_db () {
+      local attempt
+      for attempt in 1 2 3 4 5 6; do
+        if $TIMEOUT "$DROPDB" -h "$PG_HOST" -p "$PG_PORT" -U pryv --if-exists --force "$1" 2>/dev/null && \
+            $TIMEOUT "$CREATEDB" -h "$PG_HOST" -p "$PG_PORT" -U pryv "$1" 2>/dev/null; then
+          return 0
+        fi
+        [ "$attempt" -lt 6 ] && sleep 5
+      done
+      return 1
+    }
     if [ -n "$DROPDB" ] && [ -n "$CREATEDB" ]; then
       if [ "${SKIP_PG:-}" = "1" ]; then
         echo "SKIP_PG=1 — skipping pg test + dev reset on request"
       else
-        ($TIMEOUT "$DROPDB" -h "$PG_HOST" -p "$PG_PORT" -U pryv --if-exists --force pryv-node-test 2>/dev/null && \
-            $TIMEOUT "$CREATEDB" -h "$PG_HOST" -p "$PG_PORT" -U pryv pryv-node-test 2>/dev/null) || \
-          { echo "ERROR: PostgreSQL unreachable at $PG_HOST:$PG_PORT — pryv-node-test NOT reset."; \
+        reset_pg_db pryv-node-test || \
+          { echo "ERROR: could not drop and recreate pryv-node-test at $PG_HOST:$PG_PORT (unreachable, or the"; \
+            echo "       database stayed in use, e.g. by autovacuum after a large load) — NOT reset."; \
             echo "       Test data is STALE; a suite run now would report misleading failures."; \
             echo "       Start it (storages/engines/postgresql/scripts/start), or pass SKIP_PG=1 if this setup has no PostgreSQL."; \
             exit 1; }
-        ($TIMEOUT "$DROPDB" -h "$PG_HOST" -p "$PG_PORT" -U pryv --if-exists --force pryv-node 2>/dev/null && \
-            $TIMEOUT "$CREATEDB" -h "$PG_HOST" -p "$PG_PORT" -U pryv pryv-node 2>/dev/null) || \
-          { echo "ERROR: PostgreSQL unreachable at $PG_HOST:$PG_PORT — pryv-node (dev DB) NOT reset."; \
+        reset_pg_db pryv-node || \
+          { echo "ERROR: could not drop and recreate pryv-node (dev DB) at $PG_HOST:$PG_PORT — NOT reset."; \
             echo "       The platform DB and the user index can diverge across cleans."; \
             exit 1; }
         # The two-core suite's per-core databases: it creates and drops them

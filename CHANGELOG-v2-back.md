@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### `just clean-test-data`: the PostgreSQL drop is retried
+
+- Right after a large load, `dropdb --force` of the test database can be refused while autovacuum works on it (the
+  test role may not terminate that worker); the reset then failed with a message about PostgreSQL being unreachable.
+  Each database is now dropped and recreated in up to six attempts, five seconds apart, and the error names both
+  causes. The recipe still exits 1 when the reset does not happen, so a suite never starts on stale data.
+
 ### PostgreSQL audit: the reads of an account's chain compare `user_id` to `(SELECT $1::text)`
 
 - Cause: given the account id as a bare parameter, the planner looks it up in the most common values of `user_id`
