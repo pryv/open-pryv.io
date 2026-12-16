@@ -97,15 +97,54 @@ describe('[PLCS] platform configuration schema', function () {
     }
   });
 
-  it('[PLCS5] no schema key is a secret, an opaque or redacted value, or under a YAML-only or secret line', () => {
+  it('[PLCS5] a schema key is public, or a sealed secret classified secret or opaque; none is under a YAML-only or secret line, nor never in the store; every secret or opaque value outside the schemas is accounted for', () => {
+    const { CORE_SCHEMA, NEVER_IN_STORE, secretOf } = require('business/src/platformConfig/schema.ts');
     const closed = Object.entries(NOT_IN_STORE).filter(([, reason]) => reason.startsWith('secret') || reason.startsWith('YAML-only'));
-    for (const key of Object.keys(SCHEMA)) {
-      const segments = key.split('.');
-      assert.equal(findRule(segments)?.class, 'public', key + ' is shown in clear by the effective configuration');
-      for (const [pattern, reason] of closed) {
-        assert.ok(matchScore(pattern.split('.'), segments) < 0, key + ' is under ' + pattern + ' (' + reason + ')');
+    // Classified secret or opaque, or held by leaves that all are (the SMTP user and password).
+    const isHidden = (cls) => cls === 'secret' || cls === 'opaque';
+    const hidden = (segments) => {
+      if (isHidden(findRule(segments)?.class)) return true;
+      const under = RULES.filter((r) => r.pattern.length > segments.length && r.pattern.slice(0, segments.length).join('.') === segments.join('.'));
+      return under.length > 0 && under.every((r) => isHidden(r.class));
+    };
+    for (const [family, schema] of [['platform', SCHEMA], ['core', CORE_SCHEMA]]) {
+      for (const [key, def] of Object.entries(schema)) {
+        const segments = key.split('.');
+        // (1) shown in clear by the effective configuration, or a secret (sealed, never answered) whose value is redacted there.
+        if (secretOf(def) != null) assert.ok(hidden(segments), family + ' ' + key + ' is a secret: classified secret or opaque');
+        // (A mail service's URL is shown by its origin there: a row of it refuses credentials in it.)
+        else if (family === 'core' && key === 'services.email.url') assert.equal(findRule(segments)?.class, 'url-origin', key);
+        else assert.equal(findRule(segments)?.class, 'public', family + ' ' + key + ' is shown in clear by the effective configuration');
+        // (2) never under a closed line.
+        if (family === 'platform') {
+          for (const [pattern, reason] of closed) assert.ok(matchScore(pattern.split('.'), segments) < 0, key + ' is under ' + pattern + ' (' + reason + ')');
+        }
+        for (const pattern of Object.keys(NEVER_IN_STORE)) assert.ok(matchScore(pattern.split('.'), segments) < 0, key + ' is never in the store (' + pattern + ')');
+        // (3) a secret is sensitive and owner-only; its destination keys are keys of its family, owner-only and step-up.
+        if (secretOf(def) != null) {
+          assert.ok(def.sensitive === true && def.ownerOnly === true && def.stepUp === true, key);
+          for (const dest of secretOf(def).boundTo) assert.ok(schema[dest]?.ownerOnly === true && schema[dest]?.stepUp === true, key + ' -> ' + dest);
+        }
       }
     }
+    // (4) a rule classified secret or opaque is in a schema (sealed), never in the store, or listed here as not yet.
+    const NOT_YET = [
+      // Later: SSO, OpenID Connect signing keys, the OAuth extension's options, telemetry headers (own rows), invitation tokens (own rows).
+      'sso.providers.*.clientSecret', 'oauth.signingKeys', 'oauth.signingKeys.*.privateKeyPem', 'oauth.extensionOptions', 'observability.otlp.headers', 'invitationTokens',
+      'oauth.stateKey', 'sso.stateKey',
+      // The legacy SMS endpoints stay a file-only model.
+      'services.mfa.sms.endpoints'
+    ];
+    // A key of a schema, or a leaf of one (the SMTP user and password, sealed as one object).
+    const inSchema = (pattern) => [SCHEMA, CORE_SCHEMA].some((s) => Object.keys(s).some((k) => k === pattern || pattern.startsWith(k + '.')));
+    const missing = [];
+    for (const rule of RULES.filter((r) => r.class === 'secret' || r.class === 'opaque')) {
+      const pattern = rule.pattern.join('.');
+      if (inSchema(pattern) || NOT_YET.includes(pattern)) continue;
+      if (Object.keys(NEVER_IN_STORE).some((p) => matchScore(p.split('.'), rule.pattern) >= 0)) continue;
+      missing.push(pattern);
+    }
+    assert.deepEqual(missing, [], 'secret or opaque keys neither in a schema, nor never in the store, nor listed as not yet');
   });
 
   it('[PLCS7] an administration, authentication or second-factor setting (admin.*, auth.*, services.mfa.*) in the schema is owner-only and step-up, and either has a floor order or is listed here as a replace-and-pin key', () => {
@@ -113,13 +152,20 @@ describe('[PLCS] platform configuration schema', function () {
     // own pins the key. Those that decide who may sign in have a guard: the
     // trusted applications (the lockout guard of the calling portal). A key
     // with a floor order: a core's own stricter value stays (`floor`).
-    const REPLACE_AND_PIN = ['auth.emailVerificationPageURL', 'auth.passwordResetPageURL', 'auth.trustedApps', 'auth.usernameChangeLimit'];
+    // The second factor by SMS: its switch, mode, default method, enrolment keys and endpoints have no order.
+    const REPLACE_AND_PIN = ['auth.emailVerificationPageURL', 'auth.passwordResetPageURL', 'auth.trustedApps', 'auth.usernameChangeLimit',
+      'services.mfa.defaultMethod', 'services.mfa.methods.sms.active', 'services.mfa.methods.sms.contentKeys', 'services.mfa.methods.sms.endpoints',
+      'services.mfa.methods.sms.mode'];
     const keys = Object.keys(SCHEMA).filter((key) => /^(admin\.|auth\.|services\.mfa\.)/.test(key));
-    assert.deepEqual(keys.filter((key) => SCHEMA[key].floor == null).sort(), REPLACE_AND_PIN);
+    assert.deepEqual(keys.filter((key) => SCHEMA[key].floor == null).sort(), REPLACE_AND_PIN.sort());
     for (const key of keys) {
       assert.equal(SCHEMA[key].ownerOnly, true, key + ' is owner-only');
       assert.equal(SCHEMA[key].stepUp, true, key + ' needs a recent second factor');
-      if (key.startsWith('services.mfa.')) assert.ok(SCHEMA[key].floor != null, key + ' has a floor order');
+      if (key.startsWith('services.mfa.') && !REPLACE_AND_PIN.includes(key)) assert.ok(SCHEMA[key].floor != null, key + ' has a floor order');
+    }
+    // The SMS limits: a row never turns one off (0 stays a file line).
+    for (const key of Object.keys(SCHEMA).filter((k) => k.startsWith('services.mfa.methods.sms.sendLimits.'))) {
+      assert.ok(SCHEMA[key].schema.minimum >= 1, key);
     }
     assert.ok(keys.filter((key) => SCHEMA[key].floor != null).length >= 20, 'the sign-in policy keys');
   });
@@ -331,7 +377,7 @@ describe('[PLCS] platform configuration schema', function () {
     const { describeConfigStore, configStoreSettings, isPinnedLocal } = require('business/src/platformConfig/localSwitch.ts');
     const reader = (cs) => ({ get: () => { throw new Error('reads the local value only'); }, getLocal: (p) => p === 'platform:configStore:ignore' ? cs.ignore : p === 'platform:configStore:localOnly' ? cs.localOnly : undefined });
     assert.deepEqual(describeConfigStore(reader({})), { problems: [], warnings: [] });
-    assert.deepEqual(configStoreSettings(reader({})), { ignore: false, localOnly: [] });
+    assert.deepEqual(configStoreSettings(reader({})), { ignore: false, localOnly: [], secrets: true });
     const ok = reader({ ignore: false, localOnly: ['oauth.clientRegistration', 'portal.spaces', 'portal.spaces'] });
     assert.deepEqual(describeConfigStore(ok).problems, []);
     const settings = configStoreSettings(ok);
@@ -426,7 +472,8 @@ describe('[PLCS] platform configuration schema', function () {
     const def = SCHEMA.hostings;
     assert.deepEqual({ appliesAt: def.appliesAt, sensitive: def.sensitive, stepUp: def.stepUp, ownerOnly: def.ownerOnly, capability: def.capability, replaces: def.replaces },
       { appliesAt: 'live', sensitive: false, stepUp: true, ownerOnly: true, capability: 'config', replaces: true });
-    assert.equal(Object.values(SCHEMA).filter((d) => d.replaces === true).length, 1, 'the only key that replaces the files\' value whole');
+    assert.deepEqual(Object.keys(SCHEMA).filter((k) => SCHEMA[k].replaces === true).sort(), ['hostings', 'services.mfa.methods.sms.endpoints'],
+      'the keys that replace the files\' value whole');
     assert.equal(NOT_IN_STORE['hostings.**'].startsWith('held by the object key in the schema (hostings)'), true);
     const region = (zones) => ({ name: 'Europe', localizedName: { fr: 'Europe', 'de-CH': 'Europa' }, zones });
     const zone = (hostings) => ({ name: 'Zone', hostings });

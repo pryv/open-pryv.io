@@ -292,7 +292,7 @@ describe('[PCC] per-core rows and the store scopes', function () {
 
 describe('[PCK] the keys a row of a core may hold in this release', function () {
   const yaml = require('js-yaml');
-  const { findRule } = require('business/src/effectiveConfig/classification.ts');
+  const { findRule, RULES } = require('business/src/effectiveConfig/classification.ts');
   const defaults = yaml.load(fs.readFileSync(new URL('../../../../config/default-config.yml', import.meta.url), 'utf8'));
   const at = (tree, key) => key.split('.').reduce((n, s) => (n == null ? undefined : n[s]), tree);
 
@@ -306,16 +306,25 @@ describe('[PCK] the keys a row of a core may hold in this release', function () 
       assert.equal(def.capability, 'coreConfig', key);
       assert.equal(def.perCore, undefined, key);
       assert.equal(def.floor, undefined, key + ': no floor in this release');
-      assert.equal(findRule(key.split('.'))?.scope, 'core', key + ' is classified per core');
+      // (A credential held by leaves, the SMTP user and password: each of them.)
+      const leaves = RULES.filter((r) => r.pattern.length > key.split('.').length && r.pattern.join('.').startsWith(key + '.'));
+      const scopes = findRule(key.split('.')) != null ? [findRule(key.split('.')).scope] : leaves.map((r) => r.scope);
+      assert.ok(scopes.length > 0 && scopes.every((s) => s === 'core'), key + ' is classified per core');
       const shipped = at(defaults, key);
       if (key === 'core.hosting') { assert.equal(shipped, null); continue; }
       assert.notEqual(shipped, undefined, key + ' is in default-config.yml');
       // A key whose row holds the strict value only: the shipped default may be the other one.
       if (Array.isArray(def.schema.enum) && def.schema.enum.length === 1) continue;
+      // The mail transport's host and credentials ship empty ("not configured"): a row holds a configured value.
+      if (['services.email.smtp.host', 'services.email.smtp.auth', 'services.email.key'].includes(key)) {
+        assert.ok(shipped === '' || (shipped.user === '' && shipped.pass === ''), key + ' ships empty');
+        continue;
+      }
       assert.equal(pc.valueErrors(key, shipped, 'core'), null, key + ': the shipped default ' + JSON.stringify(shipped) + ' is valid');
     }
     const perCore = Object.entries(pc.SCHEMA).filter(([, def]) => def.perCore === true).map(([key]) => key).sort();
-    assert.deepEqual(perCore, ['services.email.from.address', 'services.email.from.name'], 'the list is frozen: a new one is a decision');
+    // The SMS endpoints: a region with its own provider sets a row of its cores.
+    assert.deepEqual(perCore, ['services.email.from.address', 'services.email.from.name', 'services.mfa.methods.sms.endpoints'], 'the list is frozen: a new one is a decision');
     for (const key of perCore) {
       assert.equal(pc.SCHEMA[key].floor, undefined, key + ': a per-core value of a policy is a pin');
       assert.equal(findRule(key.split('.'))?.scope, 'platform', key);
@@ -332,7 +341,10 @@ describe('[PCK] the keys a row of a core may hold in this release', function () 
     assert.equal(pc.CORE_SCHEMA['core.hosting'].platformScope, true);
     for (const key of ['http.trustedProxies', 'oauth.audienceBoundSessions', 'accesses.deletionRecords.retentionDays']) assert.equal(pc.CORE_SCHEMA[key].ownerOnly, true, key);
     const ownerOnly = Object.entries(pc.CORE_SCHEMA).filter(([, def]) => def.ownerOnly === true).map(([key]) => key).sort();
-    assert.deepEqual(ownerOnly, ['accesses.deletionRecords.retentionDays', 'http.trustedProxies', 'oauth.audienceBoundSessions'], 'the list is frozen: a change is a decision');
+    // The mail transport: the credentials (secrets) and where they are sent ([PSEC8]).
+    assert.deepEqual(ownerOnly, ['accesses.deletionRecords.retentionDays', 'http.trustedProxies', 'oauth.audienceBoundSessions',
+      'services.email.key', 'services.email.smtp.auth', 'services.email.smtp.host', 'services.email.smtp.port', 'services.email.smtp.secure',
+      'services.email.url'], 'the list is frozen: a change is a decision');
     // Every owner-only or placement key asks a second factor too.
     for (const [key, def] of Object.entries(pc.CORE_SCHEMA)) {
       if (def.ownerOnly === true || def.platformScope === true) assert.equal(def.stepUp, true, key);

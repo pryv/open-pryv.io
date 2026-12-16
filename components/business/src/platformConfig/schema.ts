@@ -281,7 +281,23 @@ export type KeyDef = {
    * was down asks one more restart of the service (`[platform-config-early]`).
    */
   early?: boolean;
+  /**
+   * A credential: the row holds it sealed (`platformConfig/secrets.ts`), no
+   * route answers it (a fingerprint instead), written by the owner with a
+   * recent second factor (so with `sensitive`, `ownerOnly` and `stepUp`: a
+   * unit test checks it). `boundTo`: the keys of the same family that say
+   * where the credential is sent (a host, a port, a URL): their values are
+   * sealed beside it, and a core whose own destination differs does not apply
+   * it (`secret-destination`); those keys are owner-only with a second factor.
+   */
+  secret?: true | { boundTo: readonly string[] };
 };
+
+/** The destination keys of a secret key (`KeyDef.secret`), or null when the key is not a secret. */
+export function secretOf (def: KeyDef | null | undefined): { boundTo: readonly string[] } | null {
+  if (def?.secret == null) return null;
+  return def.secret === true ? { boundTo: [] } : { boundTo: def.secret.boundTo };
+}
 
 /** The problems of the administration configuration (portal keys), its module loaded at use (no import cycle). */
 async function adminConfigProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
@@ -750,8 +766,9 @@ const DATA_POLICY_KEYS: Record<string, KeyDef> = {
  * in-process mail component when a worker sends its first mail: it applies
  * after a restart of the workers.
  *
- * Left in the files (see `NOT_IN_STORE`): the transport and its settings
- * (`method`, `url`, `key`, `smtp.*`, `mergeLanguage`), per core or secret;
+ * Left in the files (see `NOT_IN_STORE`): the transport's method and merge
+ * language (the transport's address and credentials are rows of each core,
+ * `CORE_SCHEMA`, the credentials sealed);
  * `templatesRootDir` (a local folder); `defaultLang` (also captured by the
  * mail component and read by the master's boot check).
  *
@@ -1247,6 +1264,77 @@ const SIGN_IN_POLICY_KEYS: Record<string, KeyDef> = {
 };
 
 /**
+ * The second factor by SMS: the method's switch and settings, its send
+ * limits and the provider's endpoints. Read at each use (the SMS method of a
+ * process is built again when its settings change, mfa/index.ts): a change
+ * applies at once. Owner-only with a recent second factor, the boot check of
+ * `services.mfa` at write and at load.
+ *
+ * Floor orders (`KeyDef.floor`): a send limit lower is stricter, but the
+ * interval between two sends (higher); 0 (off) stays a line of the files,
+ * never a row. A code longer, and a shorter code lifetime, are stricter. The
+ * switch, the mode, the default method and the enrolment keys have no order:
+ * the row replaces the files' value, a core that keeps its own pins the key.
+ *
+ * `services.mfa.methods.sms.endpoints` (URLs, request templates and headers,
+ * which carry the provider's credentials) is a secret: sealed under the key
+ * root, a region with its own provider writes a row of its cores (sealed
+ * under each one's `core.secretsKey`). It replaces the files' endpoints whole.
+ * The legacy `services.mfa.sms.*` and `services.mfa.mode` stay in the files.
+ */
+const SMS_HEADER_NAME = '^[A-Za-z0-9!#$%&\'*+.^_`|~-]{1,100}$';
+const SMS_ENDPOINT = (withSuccess: boolean): Record<string, unknown> => ({
+  type: 'object',
+  additionalProperties: false,
+  required: ['url'],
+  properties: {
+    url: { type: 'string', minLength: 1, maxLength: 2048, pattern: '^https?://[^\\s]+$' },
+    method: { enum: ['POST', 'GET'] },
+    body: { type: 'string', maxLength: 16384 },
+    headers: { type: 'object', maxProperties: 30, additionalProperties: false, patternProperties: { [SMS_HEADER_NAME]: { type: 'string', maxLength: 4096 } } },
+    ...(withSuccess
+      ? {
+          success: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['jsonPath', 'equals'],
+            properties: { jsonPath: { type: 'string', minLength: 1, maxLength: 200 }, equals: { type: ['string', 'number', 'boolean'], maxLength: 1000 } }
+          }
+        }
+      : {})
+  }
+});
+const SMS_ENDPOINTS_VALUE = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  minProperties: 1,
+  properties: { challenge: SMS_ENDPOINT(false), verify: SMS_ENDPOINT(true), single: SMS_ENDPOINT(false) }
+});
+const SMS_CONTENT_KEYS_VALUE = Object.freeze({
+  type: 'array',
+  maxItems: 20,
+  uniqueItems: true,
+  items: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[A-Za-z][A-Za-z0-9_-]*$', not: { enum: ['phone', 'method', 'password', 'code'] } }
+});
+
+const SMS_KEYS: Record<string, KeyDef> = {
+  'services.mfa.defaultMethod': POLICY({ enum: ['totp', 'sms'] }, null, { crossCheck: mfaProblems }),
+  'services.mfa.methods.sms.active': POLICY(BOOL, null, { crossCheck: mfaProblems }),
+  'services.mfa.methods.sms.mode': POLICY({ enum: ['single', 'challenge-verify'] }, null, { crossCheck: mfaProblems }),
+  'services.mfa.methods.sms.contentKeys': POLICY(SMS_CONTENT_KEYS_VALUE, null, { crossCheck: mfaProblems }),
+  // From the shipped 6 digits up; from the shipped 300 s down.
+  'services.mfa.methods.sms.codeLength': POLICY(INT(6, 10), HIGHER, { crossCheck: mfaProblems }),
+  'services.mfa.methods.sms.codeTtlSeconds': POLICY(INT(30, 3600), LOWER, { crossCheck: mfaProblems }),
+  'services.mfa.methods.sms.sendLimits.minIntervalSeconds': POLICY(INT(1, 3600), HIGHER, { crossCheck: mfaProblems }),
+  'services.mfa.methods.sms.sendLimits.perUserPerHour': POLICY(INT(1, 1000), LOWER_ZERO_OFF, { crossCheck: mfaProblems }),
+  'services.mfa.methods.sms.sendLimits.perCorePerHour': POLICY(INT(1, 1000000), LOWER_ZERO_OFF, { crossCheck: mfaProblems }),
+  'services.mfa.methods.sms.sendLimits.perDestinationPerDay': POLICY(INT(1, 1000), LOWER_ZERO_OFF, { crossCheck: mfaProblems }),
+  'services.mfa.methods.sms.endpoints': POLICY(SMS_ENDPOINTS_VALUE, null, {
+    sensitive: true, secret: true, perCore: true, replaces: true, crossCheck: mfaProblems
+  })
+};
+
+/**
  * The hostings hierarchy (regions > zones > hostings): what `/reg/hostings`
  * lists and what the `region:`, `zone:` and `hosting:` scopes of the
  * administrator grants and an OAuth client's regions are matched against.
@@ -1454,6 +1542,7 @@ export const SCHEMA: SchemaMap = Object.freeze({
   ...SHARED_SECRETS_KEYS,
   ...SETUP_KEYS,
   ...SIGN_IN_POLICY_KEYS,
+  ...SMS_KEYS,
   ...HOSTINGS_KEYS
 });
 
@@ -1473,8 +1562,8 @@ export const SCHEMA: SchemaMap = Object.freeze({
  * the hostings hierarchy (which `hosting:`, `zone:` and `region:` grants
  * cover it): `platformScope`, and a hosting of the hierarchy only (the API's
  * guard). Left in the files (with their reason): the audit filters, the
- * PostgreSQL pool and timeouts, `sso.*` and `services.email.smtp.*` (with
- * their secrets), the other `logs.*` keys (where to write, first
+ * PostgreSQL pool and timeouts, `sso.*` (with its secrets), the other
+ * `services.email.*` transport keys, the other `logs.*` keys (where to write, first
  * diagnostics), `eventFiles.previewsCacheMaxAge` (read by a clean-up process
  * that never loads the store), `oauth.audienceBoundSessions: false`. The two
  * log levels are read when the logger is set up, before any row: `early`,
@@ -1521,7 +1610,62 @@ function logLevelFloorProblem (value: unknown): string | null {
   return `a row may not hide warnings (it holds one of ${ROW_LOG_LEVELS.join(', ')}); set ${JSON.stringify(value)} in the configuration files`;
 }
 
+/** The problems of the mail transport (the boot check), its module loaded at use. */
+async function mailTransportProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  const { describeMailCapability } = await import('../emails/mailCapability.ts');
+  return describeMailCapability(config).problems;
+}
+
+/** `services.email.url`: https, or http to this host only (a mail service beside the core). */
+function mailUrlProblem (value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return 'not an absolute URL';
+  }
+  if (url.username !== '' || url.password !== '') return 'a URL without credentials (the key is services.email.key)';
+  if (url.protocol === 'https:') return null;
+  if (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return null;
+  return 'https, or http to this host only (localhost)';
+}
+
+/**
+ * The mail transport of this core: where its mails go and the credential of
+ * that destination. Read at each send (the in-process mail component is
+ * started again when its SMTP settings change, api-server mailing.ts): live.
+ * The destination keys (host, port, TLS, the mail service's URL) decide where
+ * the stored credential is sent: owner-only with a recent second factor, even
+ * with no credential row. The credentials are secrets bound to them
+ * (`KeyDef.secret`): the SMTP user and password are written as one object.
+ * Left in the files: the method, the merge language, the default language,
+ * the templates' folder.
+ */
+const MAIL_DEST = { stepUp: true, ownerOnly: true, crossCheck: mailTransportProblems };
+const MAIL_SECRET = { sensitive: true, stepUp: true, ownerOnly: true, replaces: true, crossCheck: mailTransportProblems };
+const SMTP_HOST_VALUE = Object.freeze({
+  type: 'string',
+  minLength: 1,
+  maxLength: 255,
+  pattern: '^([A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\\[[0-9A-Fa-f:.]{2,45}\\])$'
+});
+const MAIL_KEYS_OF_CORE: Record<string, KeyDef> = {
+  'services.email.smtp.host': CORE(SMTP_HOST_VALUE, 'live', MAIL_DEST),
+  'services.email.smtp.port': CORE(INT(1, 65535), 'live', MAIL_DEST),
+  'services.email.smtp.secure': CORE(BOOL, 'live', MAIL_DEST),
+  'services.email.smtp.auth': CORE({
+    type: 'object',
+    additionalProperties: false,
+    required: ['user', 'pass'],
+    properties: { user: { type: 'string', minLength: 1, maxLength: 320 }, pass: { type: 'string', minLength: 1, maxLength: 1024 } }
+  }, 'live', { ...MAIL_SECRET, secret: { boundTo: ['services.email.smtp.host', 'services.email.smtp.port'] } }),
+  'services.email.url': CORE({ type: 'string', minLength: 1, maxLength: 2048 }, 'live', { ...MAIL_DEST, valueCheck: mailUrlProblem }),
+  'services.email.key': CORE({ type: 'string', minLength: 1, maxLength: 1024 }, 'live', { ...MAIL_SECRET, secret: { boundTo: ['services.email.url'] } })
+};
+
 export const CORE_SCHEMA: SchemaMap = Object.freeze({
+  ...MAIL_KEYS_OF_CORE,
   // Placement: which scoped administrator grants cover the core.
   'core.hosting': CORE({ type: 'string', pattern: HOSTING_KEY }, 'live', { stepUp: true, platformScope: true }),
   // The access cache: read again by each process right after its load of the store (api-server
@@ -1628,17 +1772,16 @@ export function isValidKeyName (key: unknown): key is string {
 
 // --- keys classified `platform` that stay in the configuration files ---- //
 
-const SECRET = 'secret: stays in the configuration files (no credential in the platform store)';
+const SECRET = 'secret: opens the store, a database or other secrets, or is not sealed in the store yet: stays in the configuration files';
 const SERVICE_OTHERS = 'not scheduled: the other service.* values (derived at boot, per core, or not editable yet)';
 const YAML_MFA_MODE = 'YAML-only by decision: the legacy SMS-only selector; removing it is a per-core migration';
 const MFA_ENROLMENTS = 'not in the store: a change breaks every enrolled authenticator';
 const MFA_CAPTURED = 'not in the store yet: captured by the cached second-factor service of each worker';
-const MFA_SMS = 'not in the store yet: with the SMS provider settings';
 const LEAF_KEYS = 'held by its leaf keys in the schema (an object row would merge with the local value); its other leaves stay in the files';
 const DNS_SETTINGS = 'not in the store yet: the DNS settings are decided with the DNS records';
 const SYSTEM_STREAMS = 'not in the store yet: custom system streams need their own decision';
 const NOT_DECIDED = 'not in the store yet: not decided';
-const YAML_MAIL_TRANSPORT = 'YAML-only by decision: selects or tunes the mail transport, whose address and credentials are set per core';
+const YAML_MAIL_TRANSPORT = 'YAML-only by decision: selects or tunes the mail transport, whose address and credentials are rows of each core (the credentials sealed)';
 const MAIL_LANGUAGE = 'not in the store: captured by the mail component at the first send of each worker and read by the master\'s boot check (not yet)';
 const YAML_ISSUER = 'YAML-only by decision: the OAuth issuer; a change ends refresh chains and the discovery document keeps the value read when the routes mount';
 const REVOCATION_HORIZON = 'not in the store: also how long client and key revocations are kept (lowering it could make a revoked client work again); needs a lengthen-only rule first';
@@ -1682,14 +1825,10 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [YAML_MFA_MODE, ['services.mfa.mode']],
   [MFA_ENROLMENTS, ['services.mfa.methods.totp.digits', 'services.mfa.methods.totp.periodSeconds']],
   [MFA_CAPTURED, ['services.mfa.methods.totp.issuer', 'services.mfa.methods.totp.driftSteps', 'services.mfa.sessions.**']],
-  [MFA_SMS, [
-    'services.mfa.defaultMethod', 'services.mfa.methods.sms.active', 'services.mfa.methods.sms.mode', 'services.mfa.methods.sms.contentKeys',
-    'services.mfa.methods.sms.codeLength', 'services.mfa.methods.sms.codeTtlSeconds', 'services.mfa.methods.sms.sendLimits.**'
-  ]],
   [LEAF_KEYS, [
     'oauth.clientRegistration.**', 'versioning.**', 'uploads.**', 'webhooks.**', 'accessTracking.**', 'user-account.**',
     'updates.**', 'account.**', 'services.email.*', 'services.email.from.**', 'cmc.**', 'delegation.**', 'sharedSecrets.**',
-    'auth.passwordAttempts.**', 'services.mfa.attempts.**', 'integrity.**',
+    'auth.passwordAttempts.**', 'services.mfa.attempts.**', 'services.mfa.methods.sms.sendLimits.**', 'integrity.**',
     'limits.account.**', 'limits.fields.**', 'limits.accesses.**'
   ]],
   [YAML_EVIDENCE, ['audit.active', 'audit.onUserDelete', 'audit.chain.active', 'audit.chain.checkpoint.everyRows', 'audit.chain.checkpoint.everySeconds',
@@ -1741,3 +1880,43 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
 export const NOT_IN_STORE: Readonly<Record<string, string>> = Object.freeze(Object.fromEntries(
   GROUPS.flatMap(([reason, patterns]) => patterns.map((p) => [p, reason]))
 ));
+
+/**
+ * The keys that never enter the platform store, whatever a later release
+ * seals there (classification patterns, both scopes): what opens or reaches
+ * the store, the database and object-store credentials, the key roots (they
+ * open the secret rows themselves), the at-rest and ledger keys, the
+ * core-to-core and file tokens, the per-core state keys, and what runs code
+ * or names a file. No key of either schema may match one (a unit test).
+ */
+export const NEVER_IN_STORE: Readonly<Record<string, string>> = Object.freeze({
+  'storages.engines.rqlite.auth.username': 'opens the platform store',
+  'storages.engines.rqlite.auth.password': 'opens the platform store',
+  'storages.engines.rqlite.tls.**': 'reaches the platform store',
+  'platform.piiHmacKey': 'keys the platform store\'s identifiers',
+  'storages.engines.postgresql.user': 'a database credential',
+  'storages.engines.postgresql.password': 'a database credential',
+  'storages.managed.postgresql.user': 'a database credential',
+  'storages.managed.postgresql.password': 'a database credential',
+  'storages.engines.s3.accessKeyId': 'an object-store credential',
+  'storages.engines.s3.secretAccessKey': 'an object-store credential',
+  'storages.engines.influxdb.**': 'a database and its credentials',
+  'auth.keyRoot': 'a key root: opens the secret rows',
+  'auth.adminAccessKey': 'a key root (legacy derivation) and the administrator key',
+  'core.secretsKey': 'a key root: opens the secret rows of this core',
+  'letsEncrypt.atRestKey': 'an at-rest key',
+  'auth.accessTokensKey': 'an at-rest key',
+  'services.mfa.methods.totp.secretsKey': 'an at-rest key',
+  'account.autoDeletion.transfer.identitySecretsKey': 'an at-rest key',
+  'accountErasure.ledger.hmacKey': 'a ledger key',
+  'cluster.peerKey': 'a core-to-core key',
+  'auth.filesReadTokenSecret': 'a file token key',
+  'oauth.stateKey': 'a per-core state key',
+  'sso.stateKey': 'a per-core state key',
+  'setup.codeHash': 'a per-core state key',
+  'custom.dataStores.*.settings': 'runs code',
+  'logs.custom.settings': 'runs code',
+  'audit.chain.checkpoint.anchorCommand': 'runs a command',
+  'audit.chain.checkpoint.privateKeyFile': 'names a file',
+  'oauth.signingKeys.*.privateKeyFile': 'names a file'
+});

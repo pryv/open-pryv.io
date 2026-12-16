@@ -245,7 +245,8 @@ function checkSmsTuning (raw: Raw, sms: Raw, problems: Problem[], warnings: stri
     if (success == null) {
       warnings.push(`${endpointsPath.join('.')}.verify.success is not set: a provider answer to a verify is taken as a success only when it is empty (e.g. 204), and a 2xx with a body is refused. Set success: { jsonPath, equals } to the field and value by which this provider confirms a code.`);
     } else if (!isValidSuccessPredicate(success)) {
-      problems.push({ message: `verify.success must be { jsonPath: "<dotted.path>", equals: <string, number or boolean> }, got ${JSON.stringify(success)}; every SMS verify would be refused.`, path: [...endpointsPath, 'verify', 'success'] });
+      // Not quoted: the endpoints may be a secret of the platform store.
+      problems.push({ message: 'verify.success must be { jsonPath: "<dotted.path>", equals: <string, number or boolean> }; every SMS verify would be refused.', path: [...endpointsPath, 'verify', 'success'] });
     }
   }
 }

@@ -668,7 +668,7 @@ function _inspectAndHide (o: unknown): unknown {
 const SENSITIVE_KEYS = new Set(['password', 'passwordhash', 'newpassword', 'oldpassword', 'resettoken',
   'recoverycode', 'token', 'emailproof', 'invitationtoken', 'secret', 'handoff', 'refreshtoken',
   'accesstoken', 'authorization', 'mfatoken', 'key', 'readtoken', 'passphrase', 'adminaccesskey', 'accesstokenskey',
-  'filesreadtokensecret', 'atrestkey', 'piihmackey', 'access_token', 'refresh_token', 'id_token',
+  'filesreadtokensecret', 'atrestkey', 'piihmackey', 'secretskey', 'keyroot', 'pass', 'access_token', 'refresh_token', 'id_token',
   'client_secret', 'clientsecret', 'code_verifier', 'cookie', 'set-cookie']);
 
 // `"<key>":"<value>"` (or `=`) inside a string, for the same keys as above in

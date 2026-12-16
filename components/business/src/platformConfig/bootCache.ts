@@ -10,7 +10,8 @@ import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto'
 import { getLogger, STORE_CACHE_SCOPE } from '@pryv/boiler';
 import { defOf, valueErrors, rowNotApplied, configStoreSettings, isValidKeyName, appliedRows, configPath, loadedState } from './index.ts';
 import type { ScopedConfig, Entry, Family, LocalConfig } from './index.ts';
-import { DATA_STORE_NOT_STARTED } from './schema.ts';
+import { DATA_STORE_NOT_STARTED, secretOf } from './schema.ts';
+import { isSealed, open as openSealed, openingKey, secretView, destinationOf, sameDestination } from './secrets.ts';
 import { cacheFilePath, CACHE_FILE_NAME } from './cachePath.ts';
 import { readKeyRoot, deriveFromRoot } from '../keys/keyRoot.ts';
 
@@ -36,7 +37,12 @@ export { cacheFilePath, CACHE_FILE_NAME };
  *   load; started while the store does not answer, it writes the file again
  *   without what its boot checks dropped, so the processes that run no boot
  *   checks (HFS, previews) read what the master kept. Never a key marked
- *   `sensitive`. Mode 600, written to a temporary file then renamed. The
+ *   `sensitive`, but a secret (`KeyDef.secret`) as its sealed object, exactly
+ *   as the store holds it (never its opened value): each process opens it
+ *   with this core's key when it reads the file (`judgeCache`), so a core
+ *   that restarts while the store does not answer keeps its credentials; a
+ *   file of another core (another `core.secretsKey`) opens none of its own
+ *   secrets. Mode 600, written to a temporary file then renamed. The
  *   command line (`unset` on a core's shell) also rewrites it, without a
  *   lock: see `removeCachedKey`.
  * - Read by the master and the API, HFS and previews workers at their start
@@ -117,7 +123,8 @@ export type BootCacheState = {
   problem: string | null;
 };
 
-type CachedEntry = { family: Family; key: string; value: unknown };
+/** A cached value judged for this process; a secret with its opened `value`, the sealed object (`stored`) and the destination sealed with it. */
+type CachedEntry = { family: Family; key: string; value: unknown; stored?: unknown; dest?: unknown };
 
 let state: BootCacheState = emptyState(null);
 /** The entries in the `store-cache` scope (what `dropCachedKeys` rebuilds it from). */
@@ -307,25 +314,53 @@ export function judgeCache (config: LocalConfig, content: Pick<BootCacheContent,
   const entries: CachedEntry[] = [];
   const refused: Array<{ id: string; why: string }> = [];
   const waiting: CachedEntry[] = [];
+  const coreId = ownCoreId(config);
   for (const family of ['platform', 'core'] as const) {
     for (const key of Object.keys(content[family]).sort()) {
-      const value = content[family][key];
+      const cached = content[family][key];
       const id = family + ':' + key;
       const def = isValidKeyName(key) ? defOf(family, key) : null;
       if (def == null) { refused.push({ id, why: 'not a key of this release' }); continue; }
-      if (def.sensitive) { refused.push({ id, why: 'a sensitive key is never cached' }); continue; }
+      const secret = secretOf(def) != null;
+      if (def.sensitive && !secret) { refused.push({ id, why: 'a sensitive key is never cached' }); continue; }
+      // A secret: the sealed object, opened with this core's key (synchronous).
+      let value = cached;
+      let opened: { stored: unknown; dest: unknown } | null = null;
+      if (secret) {
+        if (!settings.secrets) { refused.push({ id, why: 'this core takes no secret from the platform store (platform.configStore.secrets: false)' }); continue; }
+        const o = openSealed(family, coreId, key, cached, null, openingKey(family, config));
+        if ('refused' in o) { refused.push({ id, why: o.detail }); continue; }
+        value = o.value;
+        opened = { stored: cached, dest: o.hasDest ? o.dest : undefined };
+      }
       let why: string | null;
       try {
         why = valueErrors(key, value, family) != null ? 'value refused by the schema' : rowNotApplied(config, { key, value }, settings, family)?.detail ?? null;
       } catch (err) {
         why = 'the check failed (' + (err as Error).message + ')';
       }
-      if (why === DATA_STORE_NOT_STARTED) { waiting.push({ family, key, value }); continue; }
+      const entry: CachedEntry = opened == null ? { family, key, value } : { family, key, value, stored: opened.stored, dest: opened.dest };
+      if (why === DATA_STORE_NOT_STARTED) { waiting.push(entry); continue; }
       if (why != null) { refused.push({ id, why }); continue; }
-      entries.push({ family, key, value });
+      entries.push(entry);
     }
   }
-  return { entries, refused, waiting };
+  // A secret bound to a destination: the destination the cached values (this core's over the platform's) and the files give must be the sealed one.
+  const given = (path: string): unknown => {
+    const key = path.split(':').join('.');
+    const own = entries.find((e) => e.family === 'core' && e.key === key) ?? entries.find((e) => e.family === 'platform' && e.key === key);
+    return own != null ? own.value : readLocal(config, path);
+  };
+  const kept: CachedEntry[] = [];
+  for (const e of entries) {
+    const bound = e.stored !== undefined ? secretOf(defOf(e.family, e.key))?.boundTo ?? [] : [];
+    if (bound.length > 0 && !sameDestination(destinationOf(bound, given), e.dest)) {
+      refused.push({ id: e.family + ':' + e.key, why: `sealed for another destination than this core's (${bound.join(', ')})` });
+      continue;
+    }
+    kept.push(e);
+  }
+  return { entries: kept, refused, waiting };
 }
 
 function setPath (tree: Record<string, unknown>, key: string, value: unknown): void {
@@ -429,7 +464,7 @@ export function applyWaitingEntries (config: CacheConfig): string[] {
   state.waiting = [];
   if (waiting.length === 0 || loadedState() != null) return [];
   const content = { platform: {} as Record<string, unknown>, core: {} as Record<string, unknown> };
-  for (const e of waiting) content[e.family][e.key] = e.value;
+  for (const e of waiting) content[e.family][e.key] = e.stored !== undefined ? e.stored : e.value;
   const judged = judgeCache(config, content);
   const refused = [...judged.refused, ...judged.waiting.map((e) => ({ id: e.family + ':' + e.key, why: DATA_STORE_NOT_STARTED }))];
   if (judged.entries.length > 0) {
@@ -478,10 +513,20 @@ let staleWarned = false;
 
 export type WriteResult = 'written' | 'unchanged' | 'disabled' | 'ignored' | 'nothing-to-cache' | 'removed' | 'failed';
 
+/**
+ * The values of `entries` as the file holds them: a secret as its sealed
+ * object, exactly as the store holds it (never its opened value); no other
+ * sensitive key.
+ */
 function sortedValues (entries: Entry[], family: Family): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const e of [...entries].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)) {
-    if (defOf(family, e.key)?.sensitive === true) continue;
+    const def = defOf(family, e.key);
+    if (secretOf(def) != null) {
+      if (isSealed(e.stored)) out[e.key] = e.stored;
+      continue;
+    }
+    if (def?.sensitive === true) continue;
     out[e.key] = e.value;
   }
   return out;
@@ -697,19 +742,20 @@ export function describeCacheFile (config: Pick<LocalConfig, 'get' | 'getLocal'>
   rev?: number;
   writtenAt?: number;
   release?: string;
-  entries?: Array<{ family: Family; key: string; value?: unknown; known: boolean }>;
+  entries?: Array<{ family: Family; key: string; value?: unknown; known: boolean; secret?: { set: true; fingerprint?: string } }>;
 } {
   const file = cacheFilePath(config);
   if (file == null) return { path: null, present: false, problem: 'the cache is off (platform.configStore.cacheFile: false, or no data directory)' };
   const read = readCacheFile(config, file);
   if (read == null) return { path: file, present: false, problem: null };
   if ('problem' in read) return read.owner != null ? { path: file, present: true, problem: read.problem, owner: read.owner } : { path: file, present: true, problem: read.problem };
-  const entries: Array<{ family: Family; key: string; value?: unknown; known: boolean }> = [];
+  const entries: Array<{ family: Family; key: string; value?: unknown; known: boolean; secret?: { set: true; fingerprint?: string } }> = [];
   for (const family of ['platform', 'core'] as const) {
     for (const key of Object.keys(read.content[family]).sort()) {
       const def = isValidKeyName(key) ? defOf(family, key) : null;
-      // The value of a key this release does not know (or a sensitive one) is not shown.
-      if (def == null || def.sensitive) entries.push({ family, key, known: false });
+      // A secret by its fingerprint; the value of a key this release does not know (or a sensitive one) is not shown.
+      if (def != null && secretOf(def) != null) entries.push({ family, key, known: true, secret: secretView(read.content[family][key]) });
+      else if (def == null || def.sensitive) entries.push({ family, key, known: false });
       else entries.push({ family, key, value: read.content[family][key], known: true });
     }
   }
