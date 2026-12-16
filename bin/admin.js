@@ -25,6 +25,7 @@
 //   node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since 1h] [--limit 50]
 //   node bin/admin.js audit export --out <file> [--since <when>] [--until <when>]
 //   node bin/admin.js audit prune --before <when> --dry-run | --yes
+//   node bin/admin.js audit prune-users (--before <when> | --days <n>) [--user <id>]... [--max-minutes <n>] [--json] --dry-run | --yes
 //   node bin/admin.js cmc audit-peers [--username <name>] [--offline] [--json] [--max-hosts <n>]
 //   node bin/admin.js delegation audit-delegates [--username <name>] [--apply] [--offline] [--json]
 //   node bin/admin.js managed-storage status <username>
@@ -39,7 +40,9 @@
 // leaves one line (never a code) in the tool's log and, when it is on, the
 // audit syslog channel; and, when the audit filters keep it, one record in
 // this core's platform trail (ids `admin.cli.*`; `audit prune` writes
-// `admin.platformTrail.pruned`, as the daily pass does). An act whose record
+// `admin.platformTrail.pruned`, as the daily pass does; `audit prune-users`
+// `admin.accountTrails.pruned`, and each account's trail the record of its
+// own cut). An act whose record
 // this process cannot write there is refused before it is done.
 
 const path = require('path');
@@ -123,7 +126,9 @@ require('@pryv/boiler').init({
       case 'roles': status = await rolesCommand(ctx, args); break;
       case 'sessions': status = await sessionsCommand(ctx, args); break;
       case 'accesses': status = await accessesRevokeCommand(ctx, args); break;
-      case 'audit': status = args.sub === 'export' ? await auditExportCommand(ctx, args) : args.sub === 'prune' ? await auditPruneCommand(ctx, args) : await auditTailCommand(ctx, args); break;
+      case 'audit': status = args.sub === 'export'
+        ? await auditExportCommand(ctx, args)
+        : args.sub === 'prune' ? await auditPruneCommand(ctx, args) : args.sub === 'prune-users' ? await auditPruneUsersCommand(ctx, args) : await auditTailCommand(ctx, args); break;
       case 'cmc': status = await auditPeersCommand(ctx, args); break;
       case 'delegation': status = await auditDelegatesCommand(ctx, args); break;
       case 'managed-storage': status = await managedStorageCommand(ctx, args); break;
@@ -660,6 +665,48 @@ async function auditPruneCommand ({ config, storages }, a) {
         : 'admin: the removal failed before anything was recorded (see above): nothing was removed nor recorded.');
       return 1;
   }
+}
+
+/**
+ * `audit prune-users (--before <when> | --days <n>) [--user <id>]... [--max-minutes <n>] [--json] --dry-run | --yes`:
+ * the retention of the accounts' audit trails run by hand (a first backlog,
+ * one account), under the rules of the daily pass of
+ * audit.accountTrails.retentionDays (logic:
+ * api-server/src/methods/helpers/accountTrailsPruneCommand.ts). Exit 0: done,
+ * nothing due, or stopped on its time; 1: a trail refused, failed or not
+ * opened (the others were handled); 2: the run could not start.
+ */
+async function auditPruneUsersCommand ({ config }, a) {
+  const now = Date.now();
+  let before;
+  try {
+    before = (a.days != null ? now - a.days * 86400000 : parseSince(a.before, now, '--before')) / 1000;
+  } catch (err) {
+    console.error('admin: ' + err.message);
+    return 2;
+  }
+  if (a.yes) {
+    // Each cut is recorded in the account's own trail, through the audit of this process.
+    try {
+      await require('audit').default.init();
+    } catch (err) {
+      console.error('admin: refused, nothing done: the audit cannot be opened: ' + ((err && err.message) || String(err)));
+      return 2;
+    }
+  }
+  const { pruneUsersCommand, PRUNE_USERS_MAX_MINUTES } = require('../components/api-server/src/methods/helpers/accountTrailsPruneCommand.ts');
+  return await pruneUsersCommand(config, {
+    before,
+    users: a.users,
+    maxMinutes: a.maxMinutes ?? PRUNE_USERS_MAX_MINUTES,
+    json: a.json,
+    dryRun: a.dryRun,
+    now
+  }, {
+    out: (line) => console.log(line),
+    err: (line) => console.error(line),
+    announce: (result) => announceAct(config, 'trail.accounts-pruned', {}, result)
+  });
 }
 
 /**
@@ -1240,7 +1287,8 @@ const ACT_METHOD_IDS = Object.freeze({
   'delegation.delegates-audited': 'admin.cli.delegation.delegatesAudited',
   'access.revoked': 'admin.cli.access.revoked',
   // The same id as the daily pass's removals (`trigger: 'cli'` in its result).
-  'trail.pruned': 'admin.platformTrail.pruned'
+  'trail.pruned': 'admin.platformTrail.pruned',
+  'trail.accounts-pruned': 'admin.accountTrails.pruned'
 });
 
 /**
@@ -1352,7 +1400,7 @@ async function storeAct (config, act, fields, result) {
 }
 
 function parseArgs (list) {
-  const out = { command: null, sub: null, action: null, target: null, accessId: null, unusedSince: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, until: null, before: null, dryRun: false, yes: false, out: null, limit: null, username: null, account: null, offline: false, json: false, maxHosts: null, config: null, assume: [], apply: false };
+  const out = { command: null, sub: null, action: null, target: null, accessId: null, unusedSince: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, until: null, before: null, dryRun: false, yes: false, out: null, limit: null, username: null, account: null, offline: false, json: false, maxHosts: null, config: null, assume: [], apply: false, users: [], days: null, maxMinutes: null };
   const rest = [];
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
@@ -1385,6 +1433,9 @@ function parseArgs (list) {
     else if (a === '--config') out.config = value();
     else if (a === '--assume') out.assume.push(value());
     else if (a === '--unused-since') out.unusedSince = value();
+    else if (a === '--user') out.users.push(value());
+    else if (a === '--days') out.days = daysOf(value());
+    else if (a === '--max-minutes') out.maxMinutes = maxMinutesOf(value());
     else if (a.startsWith('--')) throw new Error('unknown option ' + a);
     else rest.push(a);
   }
@@ -1393,7 +1444,8 @@ function parseArgs (list) {
   if (out.command !== 'cmc' && out.maxHosts != null) throw new Error('--max-hosts is an option of cmc audit-peers');
   if (out.command !== 'cmc' && out.command !== 'delegation' && out.offline) throw new Error('--offline is an option of cmc audit-peers and delegation audit-delegates');
   if (out.command !== 'delegation' && out.apply) throw new Error('--apply is an option of delegation audit-delegates');
-  if (out.json && out.command !== 'limits' && out.command !== 'cmc' && out.command !== 'delegation') throw new Error('--json is an option of limits report, cmc audit-peers and delegation audit-delegates');
+  if (out.json && out.command !== 'limits' && out.command !== 'cmc' && out.command !== 'delegation' && out.command !== 'audit') throw new Error('--json is an option of limits report, cmc audit-peers, delegation audit-delegates and audit prune-users');
+  if (out.command !== 'audit' && (out.users.length > 0 || out.days != null || out.maxMinutes != null)) throw new Error('--user, --days and --max-minutes are options of audit prune-users');
   if (out.command !== 'accesses' && out.unusedSince != null) throw new Error('--unused-since is an option of accesses revoke');
   switch (out.command) {
     case 'accesses': {
@@ -1432,6 +1484,17 @@ function parseArgs (list) {
       throw new Error('sessions revoke <userId | username>');
     case 'audit':
       out.sub = rest.shift() ?? null;
+      if (out.sub !== 'prune-users' && (out.users.length > 0 || out.days != null || out.maxMinutes != null || out.json)) {
+        throw new Error('--user, --days, --max-minutes and --json are options of audit prune-users');
+      }
+      if (out.sub === 'prune-users') {
+        if (rest.length > 0 || out.out != null || out.since != null || out.until != null || out.method != null || out.limit != null || out.username != null || out.account != null) {
+          throw new Error('audit prune-users (--before <when> | --days <n>) [--user <id>]... [--max-minutes <n>] [--json] --dry-run | --yes');
+        }
+        if ((out.before != null) === (out.days != null)) throw new Error('audit prune-users needs the cut: --before <when> or --days <n>, one of the two');
+        if (out.dryRun === out.yes) throw new Error('audit prune-users removes records for good: give --dry-run (see what would go) or --yes (remove them), one of the two');
+        break;
+      }
       if (rest.length === 0 && (out.sub === 'tail' || out.sub === 'export') && (out.before != null || out.dryRun || out.yes)) {
         throw new Error('--before, --dry-run and --yes are options of audit prune');
       }
@@ -1440,7 +1503,8 @@ function parseArgs (list) {
       if (out.sub === 'prune' && rest.length === 0 && out.before != null && out.dryRun !== out.yes && out.out == null && out.since == null && out.until == null &&
         out.method == null && out.limit == null && out.username == null && out.account == null) break;
       if (out.sub === 'prune' && out.dryRun === out.yes) throw new Error('audit prune removes records for good: give --dry-run (see what would go) or --yes (remove them), one of the two');
-      throw new Error('audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>] | audit export --out <file> [--since <when>] [--until <when>] | audit prune --before <when> --dry-run | --yes');
+      throw new Error('audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>] | audit export --out <file> [--since <when>] [--until <when>] | audit prune --before <when> --dry-run | --yes | ' +
+        'audit prune-users (--before <when> | --days <n>) [--user <id>]... [--max-minutes <n>] [--json] --dry-run | --yes');
     case 'cmc':
       out.sub = rest.shift() ?? null;
       if (out.sub === 'audit-peers' && rest.length === 0) break;
@@ -1461,6 +1525,19 @@ function parseArgs (list) {
       throw new Error('unknown command ' + JSON.stringify(out.command));
   }
   return out;
+}
+
+/** `--days`: a whole number of days, 1 to 36500 (the cut `n` days ago). */
+function daysOf (raw) {
+  if (!/^[1-9][0-9]{0,4}$/.test(raw) || Number(raw) > 36500) throw new Error('--days is a whole number of days from 1 to 36500');
+  return Number(raw);
+}
+
+/** `--max-minutes`: more than 0 and at most 50 (under the run window of the core, 60 minutes); decimals allowed. */
+function maxMinutesOf (raw) {
+  const n = /^[0-9]+(\.[0-9]+)?$/.test(raw) ? Number(raw) : NaN;
+  if (!(n > 0) || n > 50) throw new Error('--max-minutes is a number of minutes, more than 0 and at most 50');
+  return n;
 }
 
 function maxHostsOf (raw) {
@@ -1510,8 +1587,8 @@ function printUsage (stream) {
     '                                                recorded, nothing written',
     '  node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>]',
     '                                                the last records of this core\'s platform trail (default',
-    '                                                20, at most 1000); <when> (here, for audit export and',
-    '                                                audit prune): 90m, 12h, 30d ago, a date (2025-01-01,',
+    '                                                20, at most 1000); <when> (here, for audit export, audit',
+    '                                                prune and prune-users): 90m, 12h, 30d ago, a date (2025-01-01,',
     '                                                read as 00:00 UTC) or an ISO 8601 date-time with its zone',
     '                                                (2025-01-01T08:00:00Z, ...+01:00); anything else refused;',
     '                                                --account: the acts on that account, by its id;',
@@ -1536,6 +1613,23 @@ function printUsage (stream) {
     '                                                ago at the latest), nor, with audit.platformTrail.',
     '                                                pruneOnlyExported, past what recorded exports cover;',
     '                                                --dry-run shows what would go, --yes removes it',
+    '  node bin/admin.js audit prune-users (--before <when> | --days <n>) [--user <id>]... [--max-minutes <n>] [--json] --dry-run | --yes',
+    '                                                remove the records of the accounts\' audit trails older',
+    '                                                than <when> (--days n: n days ago), as the daily pass of',
+    '                                                audit.accountTrails.retentionDays does, for a first',
+    '                                                backlog or one account: each cut recorded in the',
+    '                                                account\'s trail first, never past the retention (none',
+    '                                                set: 30 days ago at the latest), never while the daily',
+    '                                                pass runs; every due trail in id order, or the --user',
+    '                                                ones (account ids, repeatable); cuts of at most 100000',
+    '                                                records, repeated until nothing more is due; stops',
+    '                                                between cuts after --max-minutes (default and at most',
+    '                                                50): run it again to go on; an audit file of another OS',
+    '                                                user is never opened (run it as the server\'s user);',
+    '                                                --dry-run counts what would go by time (at most: a record',
+    '                                                chained after a younger one waits), writes nothing;',
+    '                                                --json: one object. Exit 0: done or nothing due, 1: a',
+    '                                                trail refused, failed or not opened, 2: not started',
     '  node bin/admin.js cmc audit-peers [--username <name>] [--offline] [--json] [--max-hosts <n>]',
     '                                                the consent relationships of this core\'s accounts whose',
     '                                                counterparty does not verify against the host it names',

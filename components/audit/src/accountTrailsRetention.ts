@@ -342,8 +342,13 @@ export async function pruneAccountTrails (deps: AccountTrailsPruneDeps): Promise
       if (byHand) return after == null ? { ids: deps.users!, next: null } : null;
       if (typeof deps.storage.auditTrailsDueBefore === 'function') {
         const listed = await deps.storage.auditTrailsDueBefore(listBefore, after, LISTING_PAGE);
-        foreign.push(...listed.notOpened.filter((t) => !isPlatformTrail(t.userId)));
-        unreadable.push(...(listed.failed ?? []).filter((id) => !isPlatformTrail(id)));
+        const notOpened = listed.notOpened.filter((t) => !isPlatformTrail(t.userId));
+        const failedIds = (listed.failed ?? []).filter((id) => !isPlatformTrail(id));
+        foreign.push(...notOpened);
+        unreadable.push(...failedIds);
+        // A run by hand prints a line for these too (never opened, or not examined).
+        for (const t of notOpened) deps.onTrail?.({ userId: t.userId, status: 'not-opened', removed: 0, visits: 0, capped: false, uid: t.uid });
+        for (const id of failedIds) deps.onTrail?.({ userId: id, status: 'unreadable', removed: 0, visits: 0, capped: false });
         return { ids: listed.due, next: listed.next };
       }
       // A storage without the listing: every trail it holds, opened in turn (a trail not due is found so by its visit).

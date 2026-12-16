@@ -50,6 +50,8 @@ export type AccountTrailsRunOptions = {
   maxBatches?: number;
   visits?: number;
   budgetMs?: number;
+  /** The clock of the budget (default `Date.now`). */
+  clock?: () => number;
   trigger?: PruneTrigger;
   before?: number;
   users?: string[];
@@ -112,6 +114,7 @@ export async function pruneAccountTrailsPass (config: ConfigLike, options: Accou
     maxBatches: options.maxBatches,
     visits: options.visits,
     budgetMs: options.budgetMs,
+    ...(options.clock != null ? { clock: options.clock } : {}),
     users: options.users,
     cadence: options.cadence,
     onTrail: options.onTrail,
