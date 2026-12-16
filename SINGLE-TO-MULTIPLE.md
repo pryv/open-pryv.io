@@ -385,11 +385,9 @@ otherwise:
    `node bin/access-tokens.js rekey --previous-key-file <file>` where the file holds the key root value; start it.
 2. **TOTP secrets**: set `services.mfa.methods.totp.secretsKey`. The enrolled secrets no longer open: those users sign
    in with their recovery codes and enrol again.
-3. **Account-transfer identities and links**: set `account.autoDeletion.transfer.identitySecretsKey`. Stored names and
-   dates of birth read as absent; claim and decline links already mailed stop working until the next re-send.
-4. **Erasure ledger**: set `accountErasure.ledger.hmacKey`. Rows written before stay listed but are no longer matched
+3. **Erasure ledger**: set `accountErasure.ledger.hmacKey`. Rows written before stay listed but are no longer matched
    by an id or a name (see "The erasure ledger key" in [INSTALL.md](INSTALL.md)).
-5. **Telemetry credential**: rotate it at the telemetry backend, then store the new one again
+4. **Telemetry credential**: rotate it at the telemetry backend, then store the new one again
    (`bin/observability.js set-header`).
 
 What stays on the root: the hashed keys of the per-address budgets, email challenges and verification codes, and the
