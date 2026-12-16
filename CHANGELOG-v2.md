@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### Plugin-internal streams: one rule on every read path
+### Plugin-internal streams: one rule on every read and write path
 
 - The internal streams of cross-account messaging and account delegation (`:_cmc:_internal…`,
   `:_delegation:_internal…`) are now kept out of every read and every write by one rule instead of one filter per
@@ -16,12 +16,14 @@
   of a consent request keeps working as before.
 - Stricter: an attachment, a preview or a series of an event in these streams answers `404 unknown-resource`, as
   for a missing event, to every access, the personal one included (an app or shared access got `403`).
-- Stricter: no write reaches these streams, for any access: `streams.update` and `streams.delete` of one answer
-  `unknown-resource`, `streams.create` under one answers `unknown-referenced-resource` (as under a missing parent),
-  a move into one likewise, and the namespace root holding them cannot be moved nor deleted (`403`); writing an
-  event into one is refused with the plugin's error (`cmc-protected-event-write`, `delegation-reserved-stream`),
-  also when account delegation is turned off. A personal token could rename these streams, and with account
-  delegation turned off delete them or write events there.
+- Stricter: no write reaches these streams, for any access, also when account delegation is turned off. Where the
+  plugin's own refusal already applied it is unchanged (`cmc-reserved-stream`, `cmc-reserved-stream-undeletable`,
+  `delegation-reserved-stream`); any other `streams.update` or `streams.delete` of one answers `unknown-resource`, a
+  `streams.create` under one or a move into one `unknown-referenced-resource`, as for a missing stream, and creating
+  one of their ids elsewhere `invalid-item-id`. The namespace root holding them cannot be moved, trashed nor deleted
+  (`403`). Writing an event into one is refused with the plugin's error (`cmc-protected-event-write`,
+  `delegation-reserved-stream`). A personal token could rename these streams, and with account delegation turned
+  off delete them or write events there.
 - Stricter: deletion records of these streams, and of these events where the record keeps its streams
   (`versioning.deletionMode: keep-everything`), are no longer listed to the personal access. In the other modes a
   record keeps no streams, so it is still listed (id and deletion time only), as for any deleted event.
@@ -29,6 +31,7 @@
   `400 invalid-request-structure`), as a bare id of one did; one whose `all` names such a stream matches nothing.
   `streams.get` with a `parentId` in these streams answers `unknown-referenced-resource`.
 - Change notifications: a scoped subscription is never told of a change in these streams.
+
 ### Secrets in the platform store: mail transport per core, second factor by SMS
 
 - **New: a key of the platform store may be a secret** (the list routes say `secret: true`). Its row holds the value

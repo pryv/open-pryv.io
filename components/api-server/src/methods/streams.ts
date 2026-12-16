@@ -385,7 +385,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
    *   `unknown-referenced-resource`, the missing-parent answer;
    * - a hidden `id` to create (under a visible parent): `invalid-item-id`.
    * A stream holding a region (an ancestor of a region's root) is neither
-   * moved nor deleted (403): the region would move or go with it.
+   * moved, trashed nor deleted (403): the region would move or go with it.
    */
   function refuseHiddenStreamWrites (method: 'create' | 'update' | 'delete') {
     return async function hiddenStreamWriteGuard (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) {
@@ -404,8 +404,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
       if (method === 'update' && isHiddenStreamId(newParentId)) {
         return next(errors.unknownReferencedResource('parent stream', 'parentId', newParentId));
       }
-      if ((method === 'delete' || newParentId !== undefined) && await holdsHiddenRegion(context, id)) {
-        return next(errors.forbidden('Stream "' + id + '" holds streams managed by the platform: it cannot be moved or deleted.'));
+      const trashes = method === 'update' && params.update?.trashed === true;
+      if ((method === 'delete' || newParentId !== undefined || trashes) && await holdsHiddenRegion(context, id)) {
+        return next(errors.forbidden('Stream "' + id + '" holds streams managed by the platform: it cannot be moved, trashed or deleted.'));
       }
       next();
     };

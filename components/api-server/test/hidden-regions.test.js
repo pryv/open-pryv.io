@@ -436,6 +436,16 @@ describe('[HDNR] hidden stream regions', function () {
       assert.strictEqual(res.status, 403, 'checkApp / ' + streamId + ': ' + JSON.stringify(res.body));
       assert.strictEqual(res.body.error?.data?.id, errorId, 'checkApp / ' + streamId + ': ' + JSON.stringify(res.body));
     }
+    // a batch call passes its params as sent: an extra top-level `permissions` beside `update` is judged too,
+    // the same answer for an existing and a missing hidden stream
+    for (const [streamId, errorId] of [[C.NS_INTERNAL_RETRIES, 'cmc-protected-stream-grant'], [CONTROLLED, 'delegation-protected-stream-grant'], [DELEGATION_INTERNAL + ':hdne-missing', 'delegation-protected-stream-grant']]) {
+      const batch = await coreRequest.post('/' + username).set('Authorization', personal)
+        .send([{ method: 'accesses.update', params: { id: plain.body.access.id, permissions: [], update: { permissions: [{ streamId, level: 'read', defaultName: 'x' }] } } }]);
+      assert.strictEqual(batch.status, 200, 'batch update / ' + streamId + ': ' + JSON.stringify(batch.body));
+      const [answer] = batch.body.results;
+      assert.strictEqual(answer?.error?.id, 'forbidden', 'batch update / ' + streamId + ': ' + JSON.stringify(answer));
+      assert.strictEqual(answer?.error?.data?.id, errorId, 'batch update / ' + streamId + ': ' + JSON.stringify(answer));
+    }
     const list = await coreRequest.get('/' + username + '/accesses').set('Authorization', personal);
     assert.strictEqual(list.status, 200, JSON.stringify(list.body));
     const created = (list.body.accesses || []).filter((a) => String(a.name).startsWith('hdne-'));
@@ -600,6 +610,8 @@ describe('[HDNW] hidden stream regions: writes', function () {
       }
       const moveRoot = await coreRequest.put(streamsPath(D.NS)).set('Authorization', token).send({ parentId: PLAIN });
       assert.notStrictEqual(moveRoot.status, 200, at('move the namespace root') + ': ' + JSON.stringify(moveRoot.body));
+      const trashRoot = await coreRequest.put(streamsPath(D.NS)).set('Authorization', token).send({ trashed: true });
+      assert.notStrictEqual(trashRoot.status, 200, at('trash the namespace root') + ': ' + JSON.stringify(trashRoot.body));
       await assertRegionsUntouched(at('after the stream writes'));
       const read = await coreRequest.get('/' + username + '/events').set('Authorization', tokens.personal).query({ streams: JSON.stringify([D.NS]), state: 'all', limit: 100 });
       assert.strictEqual(read.status, 200, JSON.stringify(read.body));

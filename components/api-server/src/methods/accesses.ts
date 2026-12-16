@@ -698,11 +698,11 @@ export default async function produceAccessesApiMethods (api: { register (...arg
    */
   function refuseHiddenStreamPermissions (context: MethodContext, params: AccessesCreateParams | AccessesUpdateParams | AccessesCheckAppParams, result: unknown, next: MethodNext) {
     const p = params as { permissions?: unknown; requestedPermissions?: unknown; update?: { permissions?: unknown } | null } | null | undefined;
-    const permissions = Array.isArray(p?.permissions)
-      ? p.permissions
-      : Array.isArray(p?.update?.permissions)
-        ? p.update.permissions
-        : Array.isArray(p?.requestedPermissions) ? p.requestedPermissions : [];
+    // Every list a caller can send is judged: a batch or socket.io call passes
+    // its params as sent, so an update may carry a top-level `permissions` too.
+    const permissions = [p?.permissions, p?.update?.permissions, p?.requestedPermissions]
+      .filter(Array.isArray)
+      .flat();
     for (const permission of permissions as Array<{ streamId?: unknown } | null>) {
       const region = hiddenRegionOf(permission?.streamId);
       if (region == null) continue;

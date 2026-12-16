@@ -26,6 +26,7 @@
 - Removed: the plugins' read hooks (`createEventsGetInternalGuardHook`, `createEventGetOneInternalGuardHook`,
   `createStreamsGetInternalGuardHook` in both plugins) and `cmc.createAccessInternalPermissionsGuardHook`; their
   unit tests moved to `[HDNS]` (scrub) and the hidden-regions suites (`[HDN1]` to `[HDNI]`, both engines).
+
 ### Platform configuration: secrets sealed in the store
 
 - New `platformConfig/secrets.ts`: `seal` / `open` (the only two places where a clear secret and a row meet), the
