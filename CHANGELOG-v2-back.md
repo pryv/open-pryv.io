@@ -1,6 +1,6 @@
 # Changelog - Internal (no API impact)
 
-## Unreleased
+## 2.0.0-rc.109 - 2026-12-17
 
 ### Platform configuration secrets: follow-ups
 
