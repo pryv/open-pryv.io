@@ -336,6 +336,25 @@ describe('[APSQ] audit chain: the cut of a removal is chosen by seq order', func
         assert.deepStrictEqual(removed, [4, 3]);
         assert.strictEqual((await t.trail.auditUnchainedRows(null, 100)).length, 0, 'they went');
       });
+
+      it(`[APSQ10] ${kind}: chained records that wait, older than the records outside the chain of the window: only the records outside the chain go`, async () => {
+        const t = await newTrail(kind);
+        await write(t.trail, [50 * DAY]); // seq 1: not old enough
+        const waiting = await addOld(t, [-100 * DAY, -99 * DAY, -98 * DAY]); // seq 2 to 4: old
+        await writeUnchained(t.trail, [-50 * DAY, -49 * DAY]); // dated after them, before the cutoff
+        const s = signer();
+        // A visit of 8: the window holds all five.
+        const out = await visit(t, 10 * DAY, 80 * DAY, { checkpointer: s.checkpointer, batchSize: 2, maxBatches: 4 });
+        const result = (await recordsOf(t))[0].content.record.result;
+        assert.deepStrictEqual([out.status, out.removed, out.waiting, result.anchor], ['pruned', 2, { count: 3, stopSeq: 1, gone: false }, null]);
+        const left = await idsLeft(t);
+        assert.ok(waiting.every((id) => left.has(id)), 'the chained records that wait are still there');
+        assert.strictEqual((await t.trail.auditUnchainedRows(null, 100)).length, 0, 'the records outside the chain went');
+        // No anchor, so nothing signed by the visit: the head signed here, then the trail verified with the key.
+        const head = await t.trail.auditChainHead();
+        await s.checkpointer.store(t.trail, t.trailId, s.checkpointer.build(t.trailId, head.seq, head.rowHash, 'manual', Date.now()));
+        assert.deepStrictEqual(findings(await verify(t, { publicKeys: s.keys, anchors: await s.anchors() })), []);
+      });
     });
   }
 
