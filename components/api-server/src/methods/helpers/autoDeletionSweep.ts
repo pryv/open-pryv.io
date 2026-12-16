@@ -20,8 +20,7 @@ import { pollSeconds as platformConfigPollSeconds } from 'business/src/platformC
 import type { SweepDeps, AutoDeletionSweep, Notice, SweepAccount, ErasureRecord, LiftNotice, SuspensionRecord } from 'business/src/autoDeletion/sweep.ts';
 import { DAY_SECONDS } from 'business/src/autoDeletion/deadline.ts';
 import cache from 'cache';
-import { getState, loadAccountFacts, confirmationSubstitutions, sendAutoDeletionMail, sendReminderCopies, sendTransferMail, transferVars, formatInstant } from './autoDeletion.ts';
-import { getTransferDelegation } from './transferDelegation.ts';
+import { getState, loadAccountFacts, confirmationSubstitutions, sendAutoDeletionMail, sendReminderCopies, formatInstant } from './autoDeletion.ts';
 import type { AccountFacts } from './autoDeletion.ts';
 import { autoDeletionConfig } from './autoDeletionPolicy.ts';
 import { Deletion } from 'business/src/auth/deletion.ts';
@@ -58,34 +57,27 @@ export function isDesignatedLoopWorker (env: Record<string, string | undefined> 
   return defaultIsLoopWorker(env) as boolean;
 }
 
-function reminderSubstitutions (config: ConfigLike, user: SweepAccount, notice: Notice, lang: string, transfer: Record<string, string>): Record<string, string> {
+function reminderSubstitutions (config: ConfigLike, user: SweepAccount, notice: Notice, lang: string): Record<string, string> {
   const schedule = { policy: notice.policy, evaluation: { bookkeeping: notice.bookkeeping, reminder: notice.leadDays ?? null, due: false } };
   return {
     ...confirmationSubstitutions(config, user, schedule, lang, notice.now),
     POLICY_OPERATOR: notice.policy.source === 'operator' ? 'true' : '',
     // The account is suspended (a blocked mail: it stays locked meanwhile).
     SUSPENDED: notice.bookkeeping.suspended != null ? 'true' : '',
-    ...blockedSubstitutions(notice.bookkeeping.blocked),
-    ...transfer
+    ...blockedSubstitutions(notice.bookkeeping.blocked)
   };
 }
 
 /**
- * A reminder or blocked mail: a transfer's beneficiary and fallback read first
- * (the name is decrypted). A reminder is also copied to the account's other
- * proved addresses (a transfer's beneficiary excepted), only when the
- * primary's went out: a reminder retried after a failed send is not copied
- * twice (one repeated after a crash or a concurrent change is, primary
+ * A reminder, also copied to the account's other proved addresses, only when
+ * the primary's went out: a reminder retried after a failed send is not
+ * copied twice (one repeated after a crash or a concurrent change is, primary
  * included).
  */
-async function sendScheduleMail (config: ConfigLike, kind: 'reminder' | 'blocked', account: SweepAccount, facts: AccountFacts, notice: Notice) {
-  const transfer = await transferVars(config, account, notice.policy.action === 'transfer' ? notice.setting ?? null : null);
-  const substitutionsFor = (lang: string) => reminderSubstitutions(config, account, notice, lang, transfer);
-  const outcome = await sendAutoDeletionMail(config, kind, account, facts, substitutionsFor);
-  if (kind === 'reminder' && outcome === 'sent') {
-    const beneficiary = notice.policy.action === 'transfer' ? notice.setting?.transfer?.email : null;
-    await sendReminderCopies(config, account, facts, substitutionsFor, [beneficiary]);
-  }
+async function sendReminderMail (config: ConfigLike, account: SweepAccount, facts: AccountFacts, notice: Notice) {
+  const substitutionsFor = (lang: string) => reminderSubstitutions(config, account, notice, lang);
+  const outcome = await sendAutoDeletionMail(config, 'reminder', account, facts, substitutionsFor);
+  if (outcome === 'sent') await sendReminderCopies(config, account, facts, substitutionsFor);
   return outcome;
 }
 
@@ -99,7 +91,7 @@ async function sendSuspendedMail (config: ConfigLike, account: SweepAccount, fac
   const s = notice.bookkeeping.suspended;
   if (s == null) throw new Error('a suspension mail for an account that is not suspended');
   const substitutionsFor = (lang: string) => ({
-    ...reminderSubstitutions(config, account, notice, lang, {}),
+    ...reminderSubstitutions(config, account, notice, lang),
     SUSPENSION: 'true',
     ERASE_DATE: formatInstant(s.eraseAt, lang),
     DAYS_LEFT: String(Math.max(0, Math.ceil((s.eraseAt - notice.now) / DAY_SECONDS))),
@@ -114,10 +106,8 @@ async function sendSuspendedMail (config: ConfigLike, account: SweepAccount, fac
 /** The confirmation of a suspension lifted by a change of policy (`REACTIVATED`). */
 async function sendReactivatedMail (config: ConfigLike, account: SweepAccount, facts: AccountFacts, notice: LiftNotice) {
   const schedule = { policy: notice.policy, evaluation: { bookkeeping: notice.bookkeeping, reminder: null, due: false } };
-  const transfer = await transferVars(config, account, notice.policy?.action === 'transfer' ? notice.setting : null);
   return await sendAutoDeletionMail(config, 'scheduled', account, facts, (lang) => ({
     ...confirmationSubstitutions(config, account, schedule, lang, notice.now),
-    ...transfer,
     BY_OPERATOR: '',
     OPERATOR_REASON: '',
     REACTIVATED: 'true',
@@ -243,18 +233,9 @@ export async function createAccountAutoDeletionSweep (config: ConfigLike, overri
     loadFacts: passFacts.loadFacts,
     beginPass: passFacts.beginPass,
     readActivity: (account) => getActivity(storageLayer.accesses as unknown as ActivityAccessesRepo, account, now(), { countApps: autoDeletionConfig(config).inactivity.countAppUse }),
-    sendReminder: (account, facts, notice) => sendScheduleMail(config, 'reminder', account, facts, notice),
-    sendBlocked: (account, facts, notice) => sendScheduleMail(config, 'blocked', account, facts, notice),
-    sendTransferMail: (account, facts, notice) => sendTransferMail(config, account, facts, notice),
-    delegationOf: async (account, claimedBy) => {
-      const delegation = getTransferDelegation();
-      if (delegation == null) return 'none';
-      const rel = await delegation.stateOf(account, claimedBy.username);
-      return rel.status === 'active' ? 'active' : rel.status === 'invite' ? 'invite' : 'none';
-    },
-    withdrawInvite: async (account, claimedBy) => {
-      await getTransferDelegation()?.withdraw(account, claimedBy.username);
-    },
+    sendReminder: (account, facts, notice) => sendReminderMail(config, account, facts, notice),
+    sendBlocked: (account, facts, notice) => sendAutoDeletionMail(config, 'blocked', account, facts,
+      (lang) => reminderSubstitutions(config, account, notice, lang)),
     checkErasable: async (account) => {
       // The checks auth.delete runs before erasing. An inaccessible user
       // directory is the operator's to fix: it throws (logged, retried).

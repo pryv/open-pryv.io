@@ -244,21 +244,6 @@ describe('[DEXP] pending delegation invites expire', function () {
     assert.equal(accepted.relId, second.relId);
   });
 
-  it('[DEXP5] an expired invite sent for an account transfer is kept: the transfer flow withdraws it itself', async function () {
-    const mall = makeMall();
-    const now = clock();
-    const map = { ...usernameMap, carol: 'user-c-id' };
-    const transfer = await attach.requestAttach(requestDeps(mall, now, { ttl: 3600, map }),
-      { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A, purpose: C.PURPOSE_ACCOUNT_TRANSFER });
-    now.set(T0 + 2 * 3600);
-    await attach.requestAttach(requestDeps(mall, now, { ttl: 3600, map }), { bUserId: USER_B, bUsername: NAME_B, delegateUsername: 'carol' });
-    const relIds = anchorsOf(mall, USER_B).map((a) => a.content.relId);
-    assert.ok(relIds.includes(transfer.relId), 'the transfer invite is kept');
-    assert.equal(markers(mall, USER_B, C.CLIENTDATA_KIND.INVITE_CAPABILITY).length, 2);
-    // Listed for the owner, though expired.
-    assert.ok((await attach.listDelegates(mall, USER_B, now())).delegates.some((d) => d.relId === transfer.relId));
-  });
-
   it('[DEXP8] a request written by an earlier release (no expiry of its own) expires with its capability, else 30 days after it', async function () {
     const mall = makeMall();
     const now = T0 + 40 * DAY;
@@ -310,7 +295,7 @@ describe('[DCAP] pending delegation invites are bounded', function () {
     const out = [];
     for (let i = from; i < from + count; i++) {
       out.push(await attach.requestAttach(requestDeps(mall, now, { map: recipients, systemExtra: { maxPendingInvitesReceived: CAP }, ...opts }),
-        { bUserId: 'user-s' + i, bUsername: 'sender-' + i, delegateUsername: NAME_A, ...(opts.purpose ? { purpose: opts.purpose } : {}) }));
+        { bUserId: 'user-s' + i, bUsername: 'sender-' + i, delegateUsername: NAME_A }));
     }
     return out;
   }
@@ -367,14 +352,6 @@ describe('[DCAP] pending delegation invites are bounded', function () {
     assert.equal(anchorsOf(mall, USER_B).length, 0, 'rolled back');
   });
 
-  it('[DCAP6] an invite sent for an account transfer passes at the cap', async function () {
-    const mall = makeMall();
-    const now = clock();
-    await inviteAlice(mall, now, 0, CAP);
-    await inviteAlice(mall, now, CAP, 1, { purpose: C.PURPOSE_ACCOUNT_TRANSFER });
-    assert.equal(mirrorsOf(mall, USER_A).length, CAP + 1);
-  });
-
   it('[DCAP7] expired invites do not count', async function () {
     const mall = makeMall();
     const now = clock();
@@ -406,7 +383,7 @@ describe('[DCAP] pending delegation requests an account sends are bounded', func
     const deps = requestDeps(mall, now, { map: delegates, extra: { maxPendingInvitesSent: CAP }, ...opts });
     const deliver = deps.deliverInvite;
     deps.deliverInvite = async (target, payload) => { delivered++; return await deliver(target, payload); };
-    const res = await attach.requestAttach(deps, { bUserId: USER_B, bUsername: NAME_B, delegateUsername: 'delegate-' + i, ...(opts.purpose ? { purpose: opts.purpose } : {}) });
+    const res = await attach.requestAttach(deps, { bUserId: USER_B, bUsername: NAME_B, delegateUsername: 'delegate-' + i });
     return { res, delivered };
   }
 
@@ -432,16 +409,6 @@ describe('[DCAP] pending delegation requests an account sends are bounded', func
     await attach.cancelInvite({ mall, now, self: { username: NAME_B, host: HOST, hostSlug: HOST_SLUG }, resolveTarget: resolveTarget(delegates), deliverInvite: async () => ({ ok: true, status: 200, body: {} }) },
       { bUserId: USER_B, bUsername: NAME_B, delegateUsername: 'delegate-0' });
     const { res } = await ask(mall, now, CAP);
-    assert.equal(res.status, C.STATUS.INVITE);
-  });
-
-  it('[DCAP12] a request sent for an account transfer passes at the cap and is not counted', async function () {
-    const mall = makeMall();
-    const now = clock();
-    await ask(mall, now, 0, { purpose: C.PURPOSE_ACCOUNT_TRANSFER });
-    for (let i = 1; i <= CAP; i++) await ask(mall, now, i);
-    await assert.rejects(ask(mall, now, CAP + 1), (e) => e.id === 'delegation-too-many-pending-invites');
-    const { res } = await ask(mall, now, CAP + 2, { purpose: C.PURPOSE_ACCOUNT_TRANSFER });
     assert.equal(res.status, C.STATUS.INVITE);
   });
 });

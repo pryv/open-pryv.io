@@ -8,7 +8,7 @@
 /**
  * The key root: the source every purpose key without a dedicated setting is
  * derived from (HKDF-SHA256, one label per purpose): stored tokens and session
- * ids, the store-key hashes, transfer identities and links, the erasure ledger,
+ * ids, the store-key hashes, the erasure ledger,
  * TOTP secrets, the observability credentials, the SMS destination counters.
  *
  * In order:

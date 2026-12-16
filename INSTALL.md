@@ -274,11 +274,10 @@ configuration decides: `null` (the default) lets anyone register, `[]` closes re
 ### The key root
 
 `auth.keyRoot` is the root of the keys this platform derives (HKDF, one label per purpose): those of stored access
-tokens and session ids, TOTP secrets, the erasure ledger and the account names of the administration trail,
-account-transfer identities and links, the hashed budget and challenge keys, the SMS destination counters and the
-telemetry credentials. A purpose with its own key set (`auth.accessTokensKey`,
-`services.mfa.methods.totp.secretsKey`, `accountErasure.ledger.hmacKey`,
-`account.autoDeletion.transfer.identitySecretsKey`) uses that key instead.
+tokens and session ids, TOTP secrets, the erasure ledger and the account names of the administration trail, the
+hashed budget and challenge keys, the SMS destination counters and the telemetry credentials. A purpose with its own
+key set (`auth.accessTokensKey`, `services.mfa.methods.totp.secretsKey`, `accountErasure.ledger.hmacKey`) uses that
+key instead.
 
 - The value is a string used as is (its UTF-8 bytes), never decoded; the same on every core; YAML only. It must
   differ from `auth.filesReadTokenSecret`, `cluster.peerKey` and the rqlite password.
@@ -301,8 +300,7 @@ telemetry credentials. A purpose with its own key set (`auth.accessTokensKey`,
   with a later release.
 - If the root value is believed known to someone else, give each purpose kept at rest its own new dedicated key
   (`auth.accessTokensKey` with `bin/access-tokens.js rekey`, `services.mfa.methods.totp.secretsKey`,
-  `account.autoDeletion.transfer.identitySecretsKey`, `accountErasure.ledger.hmacKey`, and the telemetry credential
-  rotated and stored again): the procedure and its effects are in "Taking the stored data off an exposed root" in
+  `accountErasure.ledger.hmacKey`, and the telemetry credential rotated and stored again): the procedure and its effects are in "Taking the stored data off an exposed root" in
   [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md#taking-the-stored-data-off-an-exposed-root).
 
 ### The erasure ledger key
@@ -633,7 +631,7 @@ warning; set it to `true` explicitly and the page URL becomes required at boot.
 
 Each mail has its own switch, `services.email.send<Mail>` (`sendWelcome`,
 `sendResetPassword`, `sendVerifyEmail`, `sendMfaChange`, `sendExternalIdReleased`,
-`sendOauthReviewDecision`, the `sendAccountDeletion...` and `sendAccountTransfer...` ones), all `true` by
+`sendOauthReviewDecision` and the `sendAccountDeletion...` ones), all `true` by
 default; `services.email.enabled: false` turns every mail off whatever they say.
 The list with each mail's meaning is in `config/default-config.yml`. Earlier
 releases kept the switches as sub-keys of `services.email.enabled`: a
@@ -680,7 +678,7 @@ template in the default language (neither stored nor shipped) fails at every
 send; the core says so at start.
 
 **Templates that carry a one-time secret.** The password reset, address
-verification, welcome, registration code and account transfer (named, claim) mails
+verification, welcome and registration code mails
 hand a secret to the account holder. Through the admin API, their templates (under
 the configured and the default names) and any template that prints a secret
 variable are written or removed only by an administrator holding `config:security`
@@ -709,9 +707,7 @@ other notices. A variable is a secret one by its name: `*_TOKEN`, `*_CODE`,
   a slip, not a full list of the domains where others get names. List `*.domain` only
   for a domain whose every name is yours: it allows every host one label under it,
   literal links included, and the label `USERNAME` gives is chosen by the account
-  holder. The account-transfer mails go to a beneficiary with the holder's name in
-  such a host: under `dns.domain` the platform answers that host, under another
-  domain it is safe only if no user can get `<their username>.<domain>` there. An
+  holder. An
   administrator holding `dns:write` (`operator`) can create a host under
   `dns.domain`: review what an `owner` links to there;
 - a templated address is an `href` of an `a` or a `src` of an `img` written as a
@@ -730,8 +726,8 @@ other notices. A variable is a secret one by its name: `*_TOKEN`, `*_CODE`,
   forms above;
 - a variable the mail is not given prints `undefined` in a templated address.
   `USERNAME` is given to every mail of an account (welcome, email verification,
-  password reset, MFA change, external id release, auto-deletion and transfer
-  mails, OAuth review decision) and not to the email-challenge one (no account
+  password reset, MFA change, external id release, auto-deletion mails, OAuth
+  review decision) and not to the email-challenge one (no account
   exists yet when it is sent). A test mail (`send-test`) gives `USERNAME` the fixed
   name `sample`, which no account can take, and `EMAIL` the recipient's address.
 
