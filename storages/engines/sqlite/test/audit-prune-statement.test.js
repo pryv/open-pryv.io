@@ -114,4 +114,33 @@ describe('[SQPS] SQLite audit removal: one call is bounded', function () {
       assert.ok(plan.some((d) => /^SEARCH events USING (COVERING )?INDEX events_time \(time<\?\)/.test(d)), JSON.stringify(plan));
     }
   });
+
+  it('[SQPS4] a removal by seq removes at most 100 records a call, whatever its limit; the next calls go on', async () => {
+    const chainedId = cuid();
+    const chained = await storage.forUser(chainedId);
+    storage.useAuditChain(true);
+    try {
+      for (let i = 0; i < 130; i++) {
+        const p = await chained.createEvent({
+          id: 'sqps4-' + String(i).padStart(4, '0'),
+          streamIds: ['access-sqps4', 'action-events.get'],
+          type: 'audit-log/pryv-api',
+          time: 1767000000 + i,
+          created: 1767000000 + i,
+          createdBy: 'system',
+          modified: 1767000000 + i,
+          modifiedBy: 'system'
+        });
+        assert.strictEqual(p?.seq, i + 1, 'chained');
+      }
+      assert.deepStrictEqual(await chained.pruneChainedThrough(1000, 1768000000, 1000), { removed: 100 });
+      assert.deepStrictEqual((await chained.auditChainRows(null, 1))[0].seq, 101, 'lowest seq first');
+      assert.deepStrictEqual(await chained.pruneChainedThrough(1000, 1768000000, 1000), { removed: 30 });
+      assert.deepStrictEqual(await chained.pruneChainedThrough(1000, 1768000000, 1000), { removed: 0 });
+      assert.strictEqual(await chained.countEvents(), 0);
+    } finally {
+      storage.useAuditChain(false);
+      await storage.deleteUser(chainedId);
+    }
+  });
 });

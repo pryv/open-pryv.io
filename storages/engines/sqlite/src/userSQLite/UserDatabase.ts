@@ -1127,6 +1127,16 @@ const TERM_PROBE_MAX_ROWS = 1000;
 const PRUNE_STATEMENT_MAX_ROWS = 500;
 
 /**
+ * Rows removed by one `pruneChainedThrough` at most, whatever its `limit`.
+ * The block of one call is mostly the pages it dirties: removed by seq, the
+ * records of a restore chained in a scattered time order lie apart in the
+ * time and full-text indexes, about ten pages per record (measured on such a
+ * trail of 1 M records: 500 rows 65 to 177 ms, 100 rows 21 to 31 ms; on a
+ * trail chained in time order 2 to 5 ms per 100 rows).
+ */
+const PRUNE_CHAINED_STATEMENT_MAX_ROWS = 100;
+
+/**
  * Whether a row of the trail still holds the access / action id `term`, in
  * its stored case: the rows holding its lower-cased token are read through
  * the full-text index, newest first (a removal takes the oldest), until one
@@ -1181,7 +1191,7 @@ AuditUserDatabase.prototype.pruneThrough = async function (this: UserDatabaseIns
 /**
  * Removes the chained records whose chain row is at most `seq` and whose
  * `time` is under `beforeTime`, lowest seq first, at most `limit` (and at
- * most PRUNE_STATEMENT_MAX_ROWS), with their chain rows, in one write
+ * most PRUNE_CHAINED_STATEMENT_MAX_ROWS), with their chain rows, in one write
  * transaction; the access / action terms follow as in `pruneThrough`. The
  * chain is read first, in seq order, each record looked up by its unique id
  * (`CROSS JOIN` keeps that order). A chain row whose record is gone, a record
@@ -1190,7 +1200,7 @@ AuditUserDatabase.prototype.pruneThrough = async function (this: UserDatabaseIns
  */
 AuditUserDatabase.prototype.pruneChainedThrough = async function (this: UserDatabaseInstance, seq: number, beforeTime: number, limit: number): Promise<{ removed: number }> {
   let removed = 0;
-  const binds = { seq, before: beforeTime, limit: Math.min(limit, PRUNE_STATEMENT_MAX_ROWS) };
+  const binds = { seq, before: beforeTime, limit: Math.min(limit, PRUNE_CHAINED_STATEMENT_MAX_ROWS) };
   const pick = this.db.prepare<{ seq: number, rid: number, streamIds: string | null }>('SELECT c.seq AS seq, e.rowid AS rid, e.streamIds AS streamIds ' +
     'FROM audit_chain c CROSS JOIN events e ON e.eventid = c.eventid WHERE c.seq <= @seq AND e.time < @before ORDER BY c.seq ASC LIMIT @limit');
   const run = this.db.transaction(() => {
