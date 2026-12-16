@@ -328,6 +328,34 @@ the same on every core); when it is empty, it is derived from the key root (`aut
   configuration changes. Back on the earlier key, they match again: keep the earlier value with your backups.
 - Cores with different keys each match only the rows their own key wrote.
 
+### Secrets in the platform store and `core.secretsKey`
+
+Some credentials can be held in the platform store instead of each core's files: a core's mail transport
+(`services.email.smtp.auth`, `services.email.key`, rows of that core) and the SMS provider's endpoints
+(`services.mfa.methods.sms.endpoints`, a platform row or a row of one core). They are stored sealed, never shown back
+(a fingerprint instead), written by an owner with a recent second factor (the portal), or from a core's shell with
+`node bin/platform-config.js set --secret <key>` / `core set --secret <key>` (the value from stdin or `--value-file`).
+
+- A secret of the whole platform is sealed under the key root: `auth.keyRoot` must be set on the core that writes it.
+- A secret of one core is sealed under that core's **`core.secretsKey`**, a random value of at least 32 characters in
+  its files (used as is): no other core can open it. The wizard generates it, and so does the join of a core (it is
+  never in a bootstrap bundle). An existing core runs as before without it; to set its own secrets, add a line (e.g.
+  `openssl rand -base64 48`) and restart it. It must differ from `auth.keyRoot` and `auth.adminAccessKey`, and from
+  every other core's: **never copy it with a configuration file** when adding or rebuilding a core (two cores with the
+  same key open each other's secrets; the core warns at its start and `secrets status` names the other core).
+- **A copy of a platform** (a staging platform cloned from production) with the same `auth.keyRoot` opens and applies
+  the platform's secrets, the SMS provider's credential among them, at its first load. Clone it with another key
+  root, or move the configuration with `bin/platform-config.js export --no-secrets`.
+- **Back up `auth.keyRoot` and each core's `core.secretsKey` with the other secrets of the files**, next to any export
+  of the platform configuration (`bin/platform-config.js export` writes the secrets sealed, `--no-secrets` leaves them
+  out). Restored onto a platform with the same keys, the secrets open again; otherwise each is reported
+  (`node bin/platform-config.js secrets status`) and set again: they are third-party credentials, re-entered from
+  their provider.
+- A core that keeps its own credential pins the key (`platform.configStore.localOnly`), or takes no secret from the
+  store at all with `platform.configStore.secrets: false`.
+- Keep the file lines of a credential set in the store until no core can be rolled back to a release that predates
+  secrets in the store (it reads the lines, not the rows). `files-report` says when a line equals its sealed row.
+
 ### Platform-wide settings held in the platform store
 
 The service information (`service.name`, `home`, `support`, `terms`, `eventTypes`, `assets.definitions`, `account`),

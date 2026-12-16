@@ -307,6 +307,24 @@ for (const key of ['adminAccessKey', 'filesReadTokenSecret']) {
   }
 }
 
+// core.secretsKey: this core's key for its own secrets in the platform store
+// (mirrors checkKeyRoot of config/plugins/config-validation.js). This script
+// does not read the store: whether this core opens the secret rows is told by
+// `node bin/platform-config.js secrets status`.
+{
+  const { describeCoreSecretsKey } = require('../components/business/src/platformConfig/secrets.ts');
+  const report = describeCoreSecretsKey(configReader);
+  problems.push(...report.problems);
+  for (const p of describeCoreSecretsKey(configReader, { production: true }).problems) {
+    if (!report.problems.includes(p)) warnings.push(`${p.split(':')[0]}: a production core refuses to boot with it`);
+  }
+  const value = get('core.secretsKey');
+  if (value == null || value === '') {
+    notes.push('core.secretsKey is not set: this core runs as before, but its own secrets (SMTP credential, a region\'s SMS provider) cannot be ' +
+      'written to the platform store; add a random value of at least 32 characters to set them there');
+  }
+}
+
 // oauth.stateKey, sso.stateKey: required while their feature is on
 // (oauth.consentUrl set, sso.enabled true), optional otherwise; a set value is
 // a secret held to the same rule either way (mirrors the REQUIRED_WHEN entries

@@ -2,6 +2,57 @@
 
 ## Unreleased
 
+### Platform configuration: secrets sealed in the store
+
+- New `platformConfig/secrets.ts`: `seal` / `open` (the only two places where a clear secret and a row meet), the
+  sealed object `{ sealed: 'v1', at, enc, kc, fp, dest? }` (`AtRestEncryption` version 2 envelope, authenticated data
+  `platform-config:<key>:<at>` / `core-config:<coreId>:<key>:<at>`, plaintext `{ v, d?, pad }` padded to 256 bytes),
+  `openingKey` / `sealingKey` (HKDF of the key root, label `platform-config-secret-v1`; HKDF of `core.secretsKey`,
+  label `core-config-secret-v1`; read from the core's files), the key check and fingerprint (HMACs of the derived
+  key), `describeCoreSecretsKey` (boot check).
+- `KeyDef.secret` (`true` or `{ boundTo }`), `schema.ts` `secretOf`, `NEVER_IN_STORE` (the closed list of keys that
+  never enter the store). `index.ts`: `prepareWrite` / `storedValue` seal at write (`WriteOptions.seal`, from
+  `writeSealer`; `asSealed` for an import), `sameStored` skips a write only for an equal value (a sealed value is
+  written again unless it is the same object), `sameShown` compares sealed values by fingerprint for the audit's
+  `changed`, `secretErrorPaths` (the places of a refused secret, cut at the first undeclared segment), `rowLoadable` accepts
+  the sealed shape only for a secret key; `applyRows` opens secret rows (`openRow`) before the cross-checks, judges the
+  secrets bound to a destination after every other row (`destinationProblem`), keeps the sealed copy beside the opened
+  value (`Entry.stored`, never serialized); `historyValue` and the audit view give the fingerprint of a sealed value;
+  `seed` / `seedCore` skip secrets without a sealer (`SECRET_SEED_SKIP`); `localOverrides` compares a secret by
+  fingerprint; `appliedNow`. `NotApplied` gains `secret-key`, `secret-damaged`, `secret-destination`, `secrets-off`
+  (log tags `[platform-config-secret-*]`).
+- Boot cache: a secret cached as its sealed object, opened with this core's key in `judgeCache` (destination checked
+  against the cached values and the files); `describeCacheFile` gives a fingerprint.
+- `localSwitch.ts`: `platform.configStore.secrets` (fails closed on a value other than true / false).
+- `filesReport.ts`: a secret line compared with its sealed row by fingerprint; a credential object is one line.
+- API helpers (`platformConfigShared.ts`): `secretEntryView`, `secretWriteRefusal`, `valueRefusal` without the
+  validator's errors for a secret, `recordAct` marks `secret: true`. `systemCoreConfig.ts`: `boundSecrets` /
+  `clearBound` (`clearSecrets`).
+- Mail: `mailing.ts` `withInProcessMail` (the mail component restarted on a digest change of `smtp`, `from`,
+  `defaultLang`, after the sends in progress, at most 30 s; a send is counted from the step that finds the component
+  ready, so a restart queued at the same moment waits for it; with no SMTP host a component this helper started is
+  closed, one started elsewhere in the process is used as it is), used by the sends and by
+  `/system/admin/mail/send-test`. MFA: the method cache is keyed by a digest of the method's settings
+  (`getMFAMethod`); the SMS send limits keep no per-process counter (cluster_kv and the platform store).
+- `applyBundle.ts` generates `core.secretsKey` into `bootstrap-config.yml` (kept from an earlier join, left out when
+  the operator's override sets one); `bin/init.js` generates it; `config-validation.js` and `bin/check-config.js`
+  check it. `Platform.registerSelf` publishes `secretsKey` and `secretsKeyCheck` and warns once when another core
+  publishes the same check (`secrets.ts` `sharedSecretsKeyCores`, also used by `system.listCores` and `secrets
+  status`). The sealing destination is read from the store at the write (`readerWith`), the SMTP credential is bound
+  to `secure` too, destination values given as text read as numbers / booleans, `openingKey('core')` asks the same
+  32-character minimum as a write, `rowNotApplied` never judges a secret by a floor order or a local check. `classification.ts`: `core.secretsKey` (secret),
+  `platform.configStore.secrets`, `services.mfa.methods.sms.endpoints` now platform-scoped. Boiler log redaction adds
+  `secretskey`, `keyroot`, `pass`.
+- Request logging checked: the access log (morgan, `requestTrace.ts`) prints no body, the tracing middleware is a
+  no-op, the audit record of an administration call is built from the method's own payload (never the parameters).
+- Tests: `[PSEC1]`-`[PSECJ]`, `[PSBK1]`-`[PSBK3]`, `[PSMG1]`-`[PSMG2]` (business), `[PSRW1]`-`[PSRWD]` (API, with the
+  canaries `[PSRW6]`: a distinctive value written through every route, valid and invalid, never found in the answers,
+  the effective configuration, the history, the platform trail, the captured logs, the boot cache file or the store
+  rows; `[PSRWA]`: a canary in the core's files, read in every state of the rows, the removals' answers and
+  malformed bodies included, searched in its base64 forms at the three alignments, base64url and URL-encoded too),
+  `[PSCL1]`-`[PSCL5]` (CLI), `[MFCDA]` (mail component closed and started again); `[PLCS5]` rewritten,
+  `[PLCS7]`, `[PLCS14]`, `[PLCS17]`, `[PCK1]`, `[PCF2]`, `[CFC2]` updated.
+
 ### Platform configuration boot cache: the `mac` keyed from the key root
 
 - `platformConfig/bootCache.ts` `macKey`: HKDF(key root, `platform-config-cache-v1:<coreId>`) through

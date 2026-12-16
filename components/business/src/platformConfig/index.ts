@@ -9,12 +9,16 @@ import { isDeepStrictEqual } from 'node:util';
 import { getLogger, PLATFORM_STORE_SCOPE, CORE_STORE_SCOPE, STORE_CACHE_SCOPE, STORE_SCOPES, isStoreScope } from '@pryv/boiler';
 import { createValidator } from 'utils/src/jsonValidator.ts';
 import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
-import { SCHEMA, CORE_SCHEMA, isValidKeyName, floorRank, operatorValue } from './schema.ts';
+import { SCHEMA, CORE_SCHEMA, isValidKeyName, floorRank, operatorValue, secretOf } from './schema.ts';
 import type { KeyDef, SchemaMap } from './schema.ts';
 import { configStoreSettings, isPinnedLocal, setSwitchSchemasForTests } from './localSwitch.ts';
 import type { ConfigStoreSettings } from './localSwitch.ts';
+import { isSealed, open as openSealed, openingKey, sealingKey, seal, destinationOf, sameDestination, fingerprintWith, SecretKeyError } from './secrets.ts';
+import type { SealedValue } from './secrets.ts';
 
-export { SCHEMA, CORE_SCHEMA, NOT_IN_STORE, APPLIES_AT, BOOT_REQUIRED_KEYS, SHIPPED_POLICY_DEFAULTS, isValidKeyName, floorRank, operatorValue, nearAnyOriginProblem } from './schema.ts';
+export { SCHEMA, CORE_SCHEMA, NOT_IN_STORE, NEVER_IN_STORE, APPLIES_AT, BOOT_REQUIRED_KEYS, SHIPPED_POLICY_DEFAULTS, isValidKeyName, floorRank, operatorValue, nearAnyOriginProblem, secretOf } from './schema.ts';
+export { isSealed, secretView, localSecretView, openingKey, sealingKey, coreSecretsKey, destinationOf, sharedSecretsKeyCores, SecretKeyError } from './secrets.ts';
+export type { SealedValue, KeyProblem } from './secrets.ts';
 export type { KeyDef, SchemaMap, AppliesAt, FloorOrder } from './schema.ts';
 export { configStoreSettings, isPinnedLocal } from './localSwitch.ts';
 export type { ConfigStoreSettings } from './localSwitch.ts';
@@ -116,7 +120,12 @@ export type ScopedConfig = {
 };
 
 export type UpdatedBy = { kind: 'session' | 'admin-key' | 'setup' | 'cli'; userId?: string; coreId: string };
-export type Entry = { key: string; value: unknown; updatedAt: number; updatedBy: UpdatedBy };
+/**
+ * A row. For a secret key (`KeyDef.secret`) `value` is the sealed object as
+ * stored, except in the rows a load applied, where `value` is the opened value
+ * and `stored` the sealed object (kept for the boot cache, never serialized).
+ */
+export type Entry = { key: string; value: unknown; updatedAt: number; updatedBy: UpdatedBy; stored?: unknown };
 
 const UPDATED_BY_KINDS: ReadonlySet<string> = new Set(['session', 'admin-key', 'setup', 'cli']);
 
@@ -288,6 +297,34 @@ export function valueErrors (key: string, value: unknown, family: Family = 'plat
   if (validator.validate(value, def.schema) !== true) return validator.getLastErrors() ?? [];
   const problem = def.valueCheck?.(value) ?? null;
   return problem == null ? null : [{ code: 'VALUE_REFUSED', message: problem, path: '#' }];
+}
+
+/**
+ * The places of a secret's refused value (`valueErrors`), never the value:
+ * each path cut at its first segment the key's schema does not declare (a
+ * property name the caller typed, such as a header name, may be a credential
+ * typed in the wrong field). Distinct, at most 50.
+ */
+export function secretErrorPaths (def: KeyDef | null | undefined, errors: unknown[]): string[] {
+  const out = new Set<string>();
+  for (const e of errors) {
+    const raw = (e as { path?: unknown })?.path;
+    if (typeof raw !== 'string') continue;
+    const kept: string[] = [];
+    let node: unknown = def?.schema;
+    for (const seg of raw.replace(/^#/, '').split('/').filter((s) => s !== '')) {
+      const n = node as { properties?: Record<string, unknown>; items?: unknown } | null | undefined;
+      let next: unknown;
+      if (n?.properties != null && Object.prototype.hasOwnProperty.call(n.properties, seg)) next = n.properties[seg];
+      else if (n?.items != null && typeof n.items === 'object' && /^\d{1,6}$/.test(seg)) next = n.items;
+      if (next == null) break;
+      kept.push(seg);
+      node = next;
+    }
+    out.add('#' + kept.map((s) => '/' + s).join(''));
+    if (out.size >= 50) break;
+  }
+  return [...out];
 }
 
 export function checkUpdatedBy (by: UpdatedBy): UpdatedBy {
@@ -484,15 +521,14 @@ export async function bumpRevAfterWrite (db: KvStore, what: string): Promise<{ r
  */
 export async function setEntry (db: KvStore, key: string, value: unknown, by: UpdatedBy, opts: WriteOptions = {}): Promise<{ before: Entry | null; after: Entry; rev: number; revBumped: boolean }> {
   if (!isValidKeyName(key) || keyDef(key) == null) throw new UnknownKeyError(key);
-  const errors = valueErrors(key, value);
-  if (errors != null) throw new InvalidValueError(key, errors);
-  const after: Entry = { key, value, updatedAt: Date.now(), updatedBy: checkUpdatedBy(by) };
+  const { stored, updatedAt } = prepareWrite('platform', key, value, opts);
+  const after: Entry = { key, value: stored, updatedAt, updatedBy: checkUpdatedBy(by) };
   const raw = serialize(after);
   // The value the row holds already: nothing written, no revision, no
   // history entry, no restart asked (the row keeps its writer and time).
   const done = await updateRow(db, ROW_PREFIX + key, (current) => {
     const row = parseRow(key, current);
-    if (row != null && isDeepStrictEqual(row.value, value)) return current;
+    if (row != null && sameStored(row.value, stored)) return current;
     // Checked on the row as this compare-and-set finds it.
     if (opts.allowShortening !== true) assertLengthens(key, current, value);
     return raw;
@@ -504,8 +540,86 @@ export async function setEntry (db: KvStore, key: string, value: unknown, by: Up
   return { before, after, ...bumped };
 }
 
+/**
+ * The value a write of `key` stores and the row's time: `value` checked by
+ * its schema (InvalidValueError), sealed for a secret key (`opts.seal`); or,
+ * with `opts.asSealed` (an import), a sealed value of a secret key written as
+ * it is, at the time it was sealed (its authenticated data names it).
+ */
+export function prepareWrite (family: Family, key: string, value: unknown, opts: Pick<WriteOptions, 'seal' | 'asSealed'>): { stored: unknown; updatedAt: number } {
+  if (opts.asSealed === true) {
+    if (secretOf(defOf(family, key)) == null || !isSealed(value)) {
+      throw new InvalidValueError(key, [{ code: 'SEALED_REFUSED', message: 'only a sealed value of a secret key is written as it is', path: '#' }]);
+    }
+    return { stored: value, updatedAt: value.at };
+  }
+  const errors = valueErrors(key, value, family);
+  if (errors != null) throw new InvalidValueError(key, errors);
+  const updatedAt = Date.now();
+  return { stored: storedValue(family, key, value, updatedAt, opts), updatedAt };
+}
+
+/**
+ * What a row of `key` stores for `value` written at `at`: the value, or for a
+ * secret key the value sealed by `opts.seal` (SecretKeyError without one).
+ */
+export function storedValue (family: Family, key: string, value: unknown, at: number, opts: Pick<WriteOptions, 'seal'>): unknown {
+  if (secretOf(defOf(family, key)) == null) return value;
+  if (opts.seal == null) throw new SecretKeyError({ id: family === 'core' ? 'core-secrets-key-missing' : 'platform-config-key-root-unset', message: `"${key}" is a secret: it is written sealed only` });
+  return opts.seal(key, value, at);
+}
+
+/**
+ * Whether a row holding `current` already holds `next` (no write then): equal
+ * values. A sealed value is always written again unless it is the very same
+ * object (an import of the same export): a row in place may not open (damaged,
+ * sealed for another row or another time), and entering the same credential
+ * again is the remedy, so a fresh seal is never skipped on its fingerprint.
+ */
+export function sameStored (current: unknown, next: unknown): boolean {
+  return isDeepStrictEqual(current, next);
+}
+
+/**
+ * Whether a write of `next` over `current` changes what the row shows (the
+ * audit's `changed`): equal values, or for sealed values the same
+ * fingerprint, key and destination (two seals of one value differ by their
+ * nonce and time).
+ */
+export function sameShown (current: unknown, next: unknown): boolean {
+  if (isSealed(current) && isSealed(next)) return current.fp === next.fp && current.kc === next.kc && current.dest === next.dest;
+  return isDeepStrictEqual(current, next);
+}
+
+/**
+ * The sealer of the secret writes of `family` through this core (of
+ * `coreId` for a row of a core): the destination of a key bound to one
+ * (`KeyDef.secret.boundTo`) is read with `read` (default: this core's
+ * configuration as loaded). Throws SecretKeyError when this core cannot seal.
+ */
+export function writeSealer (family: Family, coreId: string, config: Pick<ScopedConfig, 'get' | 'getLocal'>,
+  read: (path: string) => unknown = (p) => config.get(p)): (key: string, value: unknown, at: number) => SealedValue {
+  return (key, value, at) => {
+    const k = sealingKey(family, config);
+    if ('problem' in k) throw new SecretKeyError(k.problem);
+    const bound = secretOf(defOf(family, key))?.boundTo ?? [];
+    return seal(family, coreId, key, value, at, k.material, bound.length > 0 ? destinationOf(bound, read) : undefined);
+  };
+}
+
 /** What a write may be given besides its value. */
 export type WriteOptions = {
+  /**
+   * Seals the value of a secret key (`KeyDef.secret`) for its row, given the
+   * row's time (`writeSealer`). A write of a secret key without it throws
+   * SecretKeyError; a seed skips the secret keys.
+   */
+  seal?: (key: string, value: unknown, at: number) => SealedValue;
+  /**
+   * The value is a sealed object of a secret key, written as it is (an
+   * import of an export): `bin/platform-config.js import` only.
+   */
+  asSealed?: boolean;
   /** Written only while the platform revision is this one (RevisionMovedError otherwise). */
   ifRev?: number;
   /** The keyed fingerprint of a sensitive key's value, for the history (null: none can be computed). */
@@ -535,6 +649,8 @@ function historyKey (rev: number): string {
 /** A value as the history keeps it; a key this release does not know is kept as a sensitive one (a later release may mark it so). */
 export function historyValue (key: string, entry: Entry | null, opts: WriteOptions, def: KeyDef | null = keyDef(key)): HistoryValue {
   if (entry == null) return null;
+  // A sealed value (a secret key, or one a later release seals): its fingerprint, never the envelope.
+  if (isSealed(entry.value)) return { set: true, fingerprint: entry.value.fp };
   if (def != null && def.sensitive !== true) return { value: entry.value };
   let fp: string | null = null;
   try { fp = opts.fingerprint?.(key, entry.value) ?? null; } catch { /* presence only */ }
@@ -813,6 +929,9 @@ export async function unsetEntry (db: KvStore, key: string, by: UpdatedBy, opts:
   return { before, ...bumped };
 }
 
+/** Why a seed without a sealer (the API's) skips a secret key: a credential is not copied out of a core's files through the API. */
+export const SECRET_SEED_SKIP = 'secret: set it again, or seed it from this core\'s shell (bin/platform-config.js seed --with-secrets)';
+
 /** The scopes of the values a release ships (boiler's hard-coded ones, `default-config.yml`, config/plugins/public-url.js). */
 const SHIPPED_SCOPES: ReadonlySet<string> = new Set(['defaults', 'default-file', 'service-defaults']);
 
@@ -855,8 +974,10 @@ export async function seed (config: ScopedConfig, db: KvStore, by: UpdatedBy, ke
     if (failure != null) { skipped.push({ key, reason: failure }); continue; }
     const candidate = seedCandidate(config, key);
     if ('skip' in candidate) { skipped.push({ key, reason: candidate.skip }); continue; }
-    const value = candidate.value;
-    const entry: Entry = { key, value, updatedAt: Date.now(), updatedBy: checkedBy };
+    if (secretOf(keyDef(key)) != null && opts.seal == null) { skipped.push({ key, reason: SECRET_SEED_SKIP }); continue; }
+    const updatedAt = Date.now();
+    const value = storedValue('platform', key, candidate.value, updatedAt, opts);
+    const entry: Entry = { key, value, updatedAt, updatedBy: checkedBy };
     try {
       if (await db.setPlatformKvIfAbsent(ROW_PREFIX + key, serialize(entry))) {
         written.push(key);
@@ -886,8 +1007,15 @@ function rowProblem (entry: Entry, family: Family = 'platform'): string | null {
     if (family === 'core' && keyDef(entry.key) != null) return 'not a per-core key of this release (a platform row holds it)';
     return 'not a key of this release';
   }
+  // A secret: the sealed shape only (its value is checked once opened, `applyRows`).
+  if (secretOf(defOf(family, entry.key)) != null) return isSealed(entry.value) ? null : 'a secret key whose row does not hold a sealed value: never applied';
   const errors = valueErrors(entry.key, entry.value, family);
   return errors == null ? null : 'value refused by the schema';
+}
+
+/** Whether a row holding `value` is loaded (a key of the family, a value its schema accepts; for a secret key, a sealed value). */
+export function rowLoadable (key: string, value: unknown, family: Family = 'platform'): boolean {
+  return rowProblem({ key, value, updatedAt: 0, updatedBy: { ...UNKNOWN_WRITER } }, family) == null;
 }
 
 function setPath (tree: Record<string, unknown>, key: string, value: unknown): void {
@@ -907,7 +1035,17 @@ const reportedRows = new Set<string>();
 export type NotApplied =
   | { reason: 'ignored' | 'pinned' | 'not-applicable'; detail: string }
   /** A sign-in policy row laxer than the value this core's operator set (`local`), which the core keeps. */
-  | { reason: 'floor'; detail: string; local: unknown };
+  | { reason: 'floor'; detail: string; local: unknown }
+  /**
+   * A secret row this core does not apply: it cannot open it (`secret-key`:
+   * no key, or sealed under another), it does not open (`secret-damaged`), it
+   * was sealed for another destination than this core's (`secret-destination`),
+   * or this core takes no secret from the store (`secrets-off`).
+   */
+  | { reason: 'secret-key' | 'secret-damaged' | 'secret-destination' | 'secrets-off'; detail: string };
+
+/** The reasons of a secret row not applied. */
+export const SECRET_NOT_APPLIED: ReadonlySet<string> = new Set(['secret-key', 'secret-damaged', 'secret-destination', 'secrets-off']);
 
 /** What `rowNotApplied` and the readers built on it read of this core's configuration. */
 export type LocalConfig = Pick<ScopedConfig, 'get' | 'getLocal' | 'getScopeAndValue'>;
@@ -978,6 +1116,9 @@ export function rowNotApplied (config: LocalConfig, entry: Pick<Entry, 'key' | '
   if (settings.ignore) return { reason: 'ignored', detail: 'this core loads no value from the platform store (platform.configStore.ignore)' };
   if (isPinnedLocal(settings, entry.key)) return { reason: 'pinned', detail: 'this core takes the key from its own files (platform.configStore.localOnly)' };
   const def = defOf(family, entry.key);
+  // A secret has no floor order nor local check (their messages quote values;
+  // a unit test holds it): here the value may be a sealed object or a clear one.
+  if (secretOf(def) != null) return null;
   const floor = floorNotApplied(config, entry.key, entry.value, def);
   if (floor != null) return floor;
   const check = def?.localCheck;
@@ -994,8 +1135,43 @@ const NOT_APPLIED_TAG: Record<NotApplied['reason'], string> = {
   ignored: 'platform-config-ignored',
   pinned: 'platform-config-pinned',
   'not-applicable': 'platform-config-not-applicable',
-  floor: 'platform-config-floor'
+  floor: 'platform-config-floor',
+  'secret-key': 'platform-config-secret-key',
+  'secret-damaged': 'platform-config-secret-damaged',
+  'secret-destination': 'platform-config-secret-destination',
+  'secrets-off': 'platform-config-secrets-off'
 };
+
+/**
+ * A secret row (`KeyDef.secret`) opened for this core: the row with its
+ * opened value (`stored`: the sealed object) and the destination sealed with
+ * it, or why it does not apply here. A row of another key is given back as is.
+ * The opened value is checked against the key's schema again.
+ */
+function openRow (config: LocalConfig, entry: Entry, family: Family, coreId: string, settings: ConfigStoreSettings): { entry: Entry; dest?: unknown } | { notApplied: NotApplied } {
+  const def = defOf(family, entry.key);
+  if (secretOf(def) == null) return { entry };
+  if (!settings.secrets) {
+    return { notApplied: { reason: 'secrets-off', detail: 'this core takes no secret from the platform store (platform.configStore.secrets: false): the local value stays' } };
+  }
+  const opened = openSealed(family, coreId, entry.key, entry.value, entry.updatedAt, openingKey(family, config));
+  if ('refused' in opened) return { notApplied: { reason: opened.refused, detail: opened.detail } };
+  if (valueErrors(entry.key, opened.value, family) != null) {
+    return { notApplied: { reason: 'secret-damaged', detail: 'the opened value is refused by the key\'s schema in this release: the local value stays' } };
+  }
+  return { entry: { ...entry, value: opened.value, stored: entry.value }, dest: opened.hasDest ? opened.dest : undefined };
+}
+
+/** Why a secret bound to a destination does not apply with what `reader` gives, or null. */
+function destinationProblem (reader: ConfigReader, key: string, family: Family, dest: unknown): NotApplied | null {
+  const bound = secretOf(defOf(family, key))?.boundTo ?? [];
+  if (bound.length === 0) return null;
+  if (sameDestination(destinationOf(bound, (p) => reader.get(p)), dest)) return null;
+  return {
+    reason: 'secret-destination',
+    detail: `sealed for another destination than this core's (${bound.join(', ')}): the stored credential is not sent there, the local value stays`
+  };
+}
 
 type ConfigReader = { get: (key: string) => unknown };
 
@@ -1019,32 +1195,55 @@ async function rowCrossProblem (reader: ConfigReader, entry: Entry, family: Fami
  * `base`: what the rows are applied over (this core's own values, or for the
  * rows of this core, its own values with the platform rows applied).
  */
-async function applyRows (config: LocalConfig, entries: Entry[], family: Family = 'platform', base?: ConfigReader): Promise<{ applied: Entry[]; notApplied: Map<string, NotApplied>; reader: ConfigReader }> {
+async function applyRows (config: LocalConfig, entries: Entry[], family: Family = 'platform', base?: ConfigReader,
+  coreId: string = ownCoreId(config)): Promise<{ applied: Entry[]; notApplied: Map<string, NotApplied>; reader: ConfigReader }> {
   const settings = configStoreSettings(config);
   const applied: Entry[] = [];
   const notApplied = new Map<string, NotApplied>();
   let reader: ConfigReader = base ?? { get: (path) => config.getLocal(path) };
-  let left: Entry[] = [];
+  const plain: Entry[] = [];
+  // The secrets bound to a destination, judged once every other row is (their
+  // destination is what this core reads in the end), with the destination
+  // sealed beside each (by key).
+  const bound: Entry[] = [];
+  const dests = new Map<string, unknown>();
   for (const entry of entries) {
     const why = rowNotApplied(config, entry, settings, family);
-    if (why != null) notApplied.set(entry.key, why);
-    else left.push(entry);
-  }
-  for (let progress = true; progress && left.length > 0;) {
-    const refused: Entry[] = [];
-    for (const entry of left) {
-      const why = await rowCrossProblem(reader, entry, family);
-      if (why != null) {
-        refused.push(entry);
-        notApplied.set(entry.key, { reason: 'not-applicable', detail: why });
-        continue;
-      }
-      notApplied.delete(entry.key);
-      applied.push(entry);
-      reader = withCandidate(reader, entry.key, entry.value);
+    if (why != null) { notApplied.set(entry.key, why); continue; }
+    const opened = openRow(config, entry, family, coreId, settings);
+    if ('notApplied' in opened) { notApplied.set(entry.key, opened.notApplied); continue; }
+    if (opened.entry.stored !== undefined && (secretOf(defOf(family, entry.key))?.boundTo.length ?? 0) > 0) {
+      dests.set(entry.key, opened.dest);
+      bound.push(opened.entry);
+    } else {
+      plain.push(opened.entry);
     }
-    progress = refused.length < left.length;
-    left = refused;
+  }
+  for (const group of [plain, bound]) {
+    let left = group;
+    for (let progress = true; progress && left.length > 0;) {
+      const refused: Entry[] = [];
+      for (const entry of left) {
+        // A secret bound to a destination: this core's destination (its files with the rows applied) must be the one sealed with it.
+        const elsewhere = dests.has(entry.key) ? destinationProblem(reader, entry.key, family, dests.get(entry.key)) : null;
+        if (elsewhere != null) {
+          refused.push(entry);
+          notApplied.set(entry.key, elsewhere);
+          continue;
+        }
+        const why = await rowCrossProblem(reader, entry, family);
+        if (why != null) {
+          refused.push(entry);
+          notApplied.set(entry.key, { reason: 'not-applicable', detail: why });
+          continue;
+        }
+        notApplied.delete(entry.key);
+        applied.push(entry);
+        reader = withCandidate(reader, entry.key, entry.value);
+      }
+      progress = refused.length < left.length;
+      left = refused;
+    }
   }
   return { applied: applied.sort(byKey), notApplied, reader };
 }
@@ -1062,9 +1261,9 @@ type Judged = { applied: Entry[]; notApplied: Map<string, NotApplied>; reader: C
  * applied (each family on its own: a row of this core this core does not
  * apply leaves the platform row, if any, then the files).
  */
-async function judgeRows (config: LocalConfig, platformEntries: Entry[], coreEntries: Entry[]): Promise<{ platform: Judged; core: Judged }> {
-  const platform = await applyRows(config, platformEntries, 'platform');
-  const core = await applyRows(config, coreEntries, 'core', platform.reader);
+async function judgeRows (config: LocalConfig, platformEntries: Entry[], coreEntries: Entry[], coreId: string = ownCoreId(config)): Promise<{ platform: Judged; core: Judged }> {
+  const platform = await applyRows(config, platformEntries, 'platform', undefined, coreId);
+  const core = await applyRows(config, coreEntries, 'core', platform.reader, coreId);
   return { platform, core };
 }
 
@@ -1075,7 +1274,16 @@ export async function notAppliedRows (config: LocalConfig, db: KvStore): Promise
 
 /** The loadable rows of this core (`coreId`) it does not apply, with why. */
 export async function notAppliedCoreRows (config: LocalConfig, db: KvStore, coreId: string = ownCoreId(config)): Promise<Map<string, NotApplied>> {
-  return (await judgeRows(config, await loadableEntries(db, false), await loadableCoreEntries(db, coreId, false))).core.notApplied;
+  return (await judgeRows(config, await loadableEntries(db, false), await loadableCoreEntries(db, coreId, false), coreId)).core.notApplied;
+}
+
+/**
+ * The rows this core applies now (as a load would), with their opened values
+ * for the secrets this core opens (`stored`: the sealed object): for the
+ * command line and the reports of this core, never answered as they are.
+ */
+export async function appliedNow (config: LocalConfig, db: KvStore, coreId: string = ownCoreId(config)): Promise<{ platform: Entry[]; core: Entry[] }> {
+  return await appliedEntries(config, db, coreId, false);
 }
 
 /** A row of the given value, for a reader of what a change would give. */
@@ -1097,7 +1305,7 @@ export async function readerWith (config: LocalConfig, db: KvStore, changes: Rea
   coreChanges: ReadonlyMap<string, unknown> = new Map()): Promise<ConfigReader> {
   const coreId = ownCoreId(config);
   const coreEntries = isValidCoreId(coreId) ? await loadableCoreEntries(db, coreId, false) : [];
-  return (await judgeRows(config, candidates(await loadableEntries(db, false), changes), candidates(coreEntries, coreChanges))).core.reader;
+  return (await judgeRows(config, candidates(await loadableEntries(db, false), changes), candidates(coreEntries, coreChanges), coreId)).core.reader;
 }
 
 /** Warns once of each row not applied on this core (by key, reason and value). */
@@ -1120,7 +1328,7 @@ async function appliedEntries (config: LocalConfig, db: KvStore, coreId: string,
   if (configStoreSettings(config).ignore) return { platform: [], core: [] };
   const platformEntries = await loadableEntries(db, warn);
   const coreEntries = await loadableCoreEntries(db, coreId, warn);
-  const judged = await judgeRows(config, platformEntries, coreEntries);
+  const judged = await judgeRows(config, platformEntries, coreEntries, coreId);
   if (warn) {
     warnNotApplied(platformEntries, judged.platform.notApplied, (key) => key);
     warnNotApplied(coreEntries, judged.core.notApplied, (key) => coreRowPrefix(coreId) + key);
@@ -1344,7 +1552,15 @@ export async function localOverrides (config: ScopedConfig, db: KvStore): Promis
   const out: Array<{ key: string; local: unknown }> = [];
   for (const entry of (await appliedEntries(config, db, ownCoreId(config), false)).platform) {
     const local = config.getLocal(configPath(entry.key));
-    if (local !== undefined && !isDeepStrictEqual(local, entry.value)) out.push({ key: entry.key, local });
+    if (local === undefined) continue;
+    if (isSealed(entry.stored)) {
+      // A secret: compared, and shown, by fingerprint only.
+      const material = openingKey('platform', config);
+      const fingerprint = material == null ? undefined : fingerprintWith(material, entry.key, local);
+      if (fingerprint !== entry.stored.fp) out.push({ key: entry.key, local: fingerprint == null ? { set: true } : { set: true, fingerprint } });
+    } else if (!isDeepStrictEqual(local, entry.value)) {
+      out.push({ key: entry.key, local });
+    }
   }
   return out;
 }

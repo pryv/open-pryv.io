@@ -20,8 +20,8 @@ import { contentType, setMethodId } from 'middleware';
  *   GET    /system/admin/core-config/:coreId          config:read
  *   GET    /system/admin/core-config/:coreId/history  config:read
  *   GET    /system/admin/core-config/:coreId/:key     config:read
- *   PUT    /system/admin/core-config/:coreId/:key     coreConfig:write, body { value, ifRev?, validateOnly? } (or ?validateOnly=true)
- *   DELETE /system/admin/core-config/:coreId/:key     coreConfig:write, query ?ifRev=
+ *   PUT    /system/admin/core-config/:coreId/:key     coreConfig:write, body { value, ifRev?, validateOnly?, clearSecrets? } (or ?validateOnly=true)
+ *   DELETE /system/admin/core-config/:coreId/:key     coreConfig:write, query ?ifRev=&force=&clearSecrets=
  *   POST   /system/admin/core-config/:coreId/seed     coreConfig:write (step-up), body { keys }: copy this core's local values where no row exists
  *
  * See methods/systemCoreConfig.ts for the checks of a write.
@@ -66,6 +66,7 @@ export default function systemAdminCoreConfig (expressApp: Application, app: { s
     const params: Record<string, unknown> = { coreId: req.params.coreId, key: req.params.key };
     if (query.ifRev !== undefined) params.ifRev = query.ifRev;
     if (query.force !== undefined) params.force = query.force;
+    if (query.clearSecrets !== undefined) params.clearSecrets = query.clearSecrets;
     call(req, res, next, params);
   });
   expressApp.post(base + '/seed', contentType.json, setMethodId('system.coreConfig.seed'), (req: PryvRequest, res: Response, next: NextFunction) => {

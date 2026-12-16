@@ -276,6 +276,8 @@ describe('[AUG] accesses usage for the owner', function () {
       'admin.cli.delegation.delegatesAudited',
       // the erasure ledger's retention shortened by the shell tool, a hostings hierarchy written with --allow-orphans
       'admin.cli.platformConfig.ledgerRetentionShortened', 'admin.cli.platformConfig.orphansAllowed',
+      // a secret of the platform rows removed by the shell tool (`set` classifies as a write by its name)
+      'admin.cli.platformConfig.unset',
       // the rows of a core written, removed or pruned by the shell tool (`set` classifies as a write by its name)
       'admin.cli.coreConfig.unset', 'admin.cli.coreConfig.prune',
       // app review acts over /system/admin/oauth

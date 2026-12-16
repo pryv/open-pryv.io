@@ -371,11 +371,21 @@ class SmsMethod implements MfaMethod {
 // Per-method cache: one method instance per process (the SMS
 // `SingleService` keeps its pending codes in the
 // MFA session records and the send limits their counters, both in cluster_kv,
-// shared by the workers). Reset in tests.
-let _methodCache: Map<string, MfaMethod> | null = null;
-function methodCache (): Map<string, MfaMethod> {
+// shared by the workers), built again when the method's settings change
+// (`digest`: the settings it was built with, so a change of the SMS endpoints
+// or limits, in the files or the platform store, applies at the next use
+// without a restart; dropping an instance loses nothing). Reset in tests.
+let _methodCache: Map<string, { digest: string; method: MfaMethod }> | null = null;
+function methodCache (): Map<string, { digest: string; method: MfaMethod }> {
   if (_methodCache === null) _methodCache = new Map();
   return _methodCache;
+}
+
+/** A digest of the settings a method instance is built with (kept in memory only). */
+function settingsDigest (value: unknown): string {
+  const { createHash } = require('node:crypto');
+  const { stableStringify } = require('../effectiveConfig/redact.ts');
+  return createHash('sha256').update(stableStringify(value)).digest('hex');
 }
 
 function buildSmsMethod (smsCfg: MethodCfg, sessions: NormalizedMfaConfig['sessions']): MfaMethod {
@@ -410,13 +420,14 @@ function getMFAMethod (name: string, normalizedCfg: NormalizedMfaConfig | null |
   const mcfg = methods[name];
   if (!mcfg || mcfg.active !== true) return null;
   const cache = methodCache();
+  const digest = settingsDigest({ method: mcfg, sessions: normalizedCfg.sessions ?? null });
   const existing = cache.get(name);
-  if (existing) return existing;
+  if (existing && existing.digest === digest) return existing.method;
   let built: MfaMethod;
   if (name === 'sms') built = buildSmsMethod(mcfg, normalizedCfg.sessions);
   else if (name === 'totp') built = buildTotpMethod(mcfg);
   else throw new Error(`Unknown MFA method "${name}". Expected one of: totp, sms`);
-  cache.set(name, built);
+  cache.set(name, { digest, method: built });
   return built;
 }
 

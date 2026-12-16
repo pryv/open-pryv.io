@@ -5,7 +5,9 @@
  * Refer to LICENSE file
  */
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 import { isInProcessSmtpMissing } from 'business/src/emails/mailCapability.ts';
+import { stableStringify } from 'business/src/effectiveConfig/redact.ts';
 import { mailTemplateRules } from 'business/src/emails/sensitiveTemplates.ts';
 import { meterCallerMail } from './mailBudgets.ts';
 import type { MailClass } from './mailBudgets.ts';
@@ -253,35 +255,144 @@ function guardedCallback (callback: MailCallback): MailCallback {
  * skipped instead). Errors reach the callback marked as logged, like on the
  * HTTP paths; whether a failure fails the request is the caller's choice.
  */
+/** The settings the in-process mail component of this process was started with (a digest, kept in memory), null: not started here. */
+let mailDigest: string | null = null;
+/** The state of the mail component that `mailDigest` describes (another one: started elsewhere in this process). */
+let mailStarted: unknown = null;
+/** Whether this helper started the component `mailStarted` names (false: one started elsewhere in this process, adopted). */
+let mailOwned = false;
+/** Starts, restarts and closings of the mail component, one at a time. */
+let mailChain: Promise<unknown> = Promise.resolve();
+/**
+ * Sends holding the mail component: counted from the moment a sender is told
+ * the component is ready (in the same step, so a restart queued behind it
+ * sees it) until its send ends. A restart waits for them, at most MAIL_DRAIN_MS.
+ */
+let mailInFlight = 0;
+const MAIL_DRAIN_MS = 30 * 1000;
+
+function mailSettingsDigest (emailSettings: { smtp?: unknown; from?: unknown; defaultLang?: unknown }): string {
+  return createHash('sha256').update(stableStringify({ smtp: emailSettings.smtp ?? null, from: emailSettings.from ?? null, defaultLang: emailSettings.defaultLang ?? null })).digest('hex');
+}
+
+type InProcessSettings = { smtp?: Record<string, unknown>; from?: unknown; defaultLang?: unknown };
+
+/** Follows the component as it is now: closed elsewhere, forgotten; started elsewhere in this process (not by this helper), adopted as matching `digest`. */
+function followMailState (mail: { isActive: () => boolean; _internal?: { state?: unknown } }, digest: string): void {
+  const current = mail._internal?.state ?? null;
+  if (!mail.isActive() || current == null) {
+    mailDigest = null;
+    mailStarted = null;
+    mailOwned = false;
+  } else if (current !== mailStarted) {
+    mailStarted = current;
+    mailDigest = digest;
+    mailOwned = false;
+  }
+}
+
+/**
+ * Whether the component in place may take a send with these settings: it was
+ * started with them, or (no SMTP host given) it was started elsewhere in this
+ * process, which is then used as it is (a test, a tool).
+ */
+function usable (mail: { isActive: () => boolean }, digest: string, missing: boolean): boolean {
+  return mail.isActive() && (mailDigest === digest || (missing && !mailOwned));
+}
+
+/**
+ * Takes the in-process mail component of this process for one send, started
+ * with `emailSettings` (its SMTP transport, sender and default language):
+ * started at the first send, and started again when those settings changed
+ * since (a row of the platform store, or the files after a reload), once the
+ * sends in progress on it ended. So a changed SMTP credential is used by the
+ * next mail without a restart of the workers. With no SMTP host, a component
+ * this helper started is closed (a removed host or credential is not used
+ * again) and false is answered: mail is not configured. On true the caller
+ * holds the component (counted in `mailInFlight`) and must release it.
+ */
+async function acquireInProcessMail (emailSettings: InProcessSettings): Promise<boolean> {
+  const mail = require('mail');
+  const digest = mailSettingsDigest(emailSettings);
+  const missing = isInProcessSmtpMissing({ ...emailSettings, method: 'in-process' });
+  followMailState(mail, digest);
+  // Counted in the step that decides, before anything else runs: a restart queued meanwhile waits for this send.
+  if (usable(mail, digest, missing)) { mailInFlight++; return true; }
+  if (missing && !mail.isActive()) return false;
+  const run = mailChain.then(async () => {
+    followMailState(mail, digest);
+    if (usable(mail, digest, missing)) { mailInFlight++; return true; }
+    if (mail.isActive()) {
+      const until = Date.now() + MAIL_DRAIN_MS;
+      // The sends in progress end on their own (other async calls): wait for them, at most MAIL_DRAIN_MS.
+      for (;;) {
+        if (mailInFlight === 0 || Date.now() >= until) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      await mail.close();
+      mailDigest = null;
+      mailStarted = null;
+      mailOwned = false;
+      logger.info(missing
+        ? 'the SMTP host was removed: the mail component is closed (no mail is sent until a host is set)'
+        : 'the mail transport settings changed: the mail component starts again with them');
+    }
+    // No SMTP host: mail is not configured (the boot warns once).
+    if (missing) return false;
+    const platformDB = require('storages').platformDB;
+    if (!platformDB || typeof platformDB.getAllMailTemplates !== 'function') {
+      throw errors.unexpectedError('in-process mail: PlatformDB is not initialised: storages.init() must run before any sendmail call.');
+    }
+    await mail.init({
+      getAllMailTemplates: platformDB.getAllMailTemplates.bind(platformDB),
+      smtp: emailSettings.smtp,
+      from: emailSettings.from,
+      defaultLang: typeof emailSettings.defaultLang === 'string' && emailSettings.defaultLang !== '' ? emailSettings.defaultLang : 'en',
+      rules: () => mailTemplateRules(getConfigSync())
+    });
+    mailDigest = digest;
+    mailStarted = mail._internal?.state ?? null;
+    mailOwned = true;
+    mailInFlight++;
+    return true;
+  });
+  mailChain = run.catch(() => {});
+  return await run;
+}
+
+/**
+ * Runs `send` on the in-process mail component of this process, started
+ * (again) with `emailSettings` when needed (see acquireInProcessMail), and
+ * counted while in progress (a restart waits for it). Answers
+ * `{ sent: false }` without calling `send` when mail is not configured (no
+ * SMTP host).
+ */
+export async function withInProcessMail<T> (emailSettings: InProcessSettings, send: () => Promise<T>): Promise<{ sent: true; result: T } | { sent: false }> {
+  if (!await acquireInProcessMail(emailSettings)) return { sent: false };
+  try {
+    return { sent: true, result: await send() };
+  } finally {
+    mailInFlight--;
+  }
+}
+
 function _sendmailInProcess (emailSettings: EmailSettings, template: string, recipient: Recipient, subs: Substitutions, lang: string, callback: MailCallback): void {
   (async () => {
     const mail = require('mail');
-    if (!mail.isActive()) {
-      // No SMTP host: mail is not configured (the boot warns once). The send
-      // is skipped like a switched-off mail class, not reported as a failure.
-      if (isInProcessSmtpMissing(emailSettings)) {
-        logger.debug('Mail not configured (services.email.smtp.host is not set): ' + template + ' mail not sent');
-        return null;
-      }
-      const platformDB = require('storages').platformDB;
-      if (!platformDB || typeof platformDB.getAllMailTemplates !== 'function') {
-        throw errors.unexpectedError('in-process mail: PlatformDB is not initialised — storages.init() must run before any sendmail call.');
-      }
-      await mail.init({
-        getAllMailTemplates: platformDB.getAllMailTemplates.bind(platformDB),
-        smtp: emailSettings.smtp,
-        from: emailSettings.from,
-        defaultLang: emailSettings.defaultLang || 'en',
-        rules: () => mailTemplateRules(getConfigSync())
-      });
-    }
-    const result = await mail.send({
+    // No SMTP host: mail is not configured (the boot warns once). The send
+    // is skipped like a switched-off mail class, not reported as a failure.
+    // (A component started elsewhere in this process without a host is used as it is.)
+    const done = await withInProcessMail<MailResponse>(emailSettings, () => mail.send({
       type: template,
       lang,
       recipient,
       substitutions: subs
-    });
-    return result;
+    }));
+    if (!done.sent) {
+      logger.debug('Mail not configured (services.email.smtp.host is not set): ' + template + ' mail not sent');
+      return null;
+    }
+    return done.result;
   })().then(
     (res) => callback(null, res),
     (err) => {

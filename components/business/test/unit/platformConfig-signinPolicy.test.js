@@ -169,7 +169,8 @@ describe('[PCF] sign-in policy in the platform store, and a core\'s own minimum'
   });
 
   it('[PCF2] the 25 keys: owner-only, step-up, live, shown in clear, capability config; every one but the trusted apps has an order', () => {
-    const keys = Object.keys(SCHEMA).filter((k) => /^(auth\.(password(?!ResetPageURL)|session|trusted)|admin\.session\.|services\.mfa\.)/.test(k)).sort();
+    // (The second factor by SMS has its own keys: [PLCS7], [PSEC2].)
+    const keys = Object.keys(SCHEMA).filter((k) => /^(auth\.(password(?!ResetPageURL)|session|trusted)|admin\.session\.|services\.mfa\.(?!methods\.sms\.|defaultMethod$))/.test(k)).sort();
     assert.deepEqual(keys, [...Object.keys(PAIRS), ...Object.keys(SWITCHES), 'auth.trustedApps'].sort());
     assert.equal(keys.length, 25);
     for (const key of keys) {
@@ -182,7 +183,8 @@ describe('[PCF] sign-in policy in the platform store, and a core\'s own minimum'
       assert.equal(def.floor == null, key === 'auth.trustedApps', key + ' order');
     }
     assert.deepEqual(Object.keys(SCHEMA).filter((k) => SCHEMA[k].adminMfa === true).sort(), ['admin.session.requireMfa', 'services.mfa.active']);
-    assert.deepEqual(Object.keys(SCHEMA).filter((k) => SCHEMA[k].floor?.zeroIsOff === true).sort(), ['auth.passwordAgeMaxDays', 'auth.passwordAttempts.perIp.maxFailures']);
+    assert.deepEqual(Object.keys(SCHEMA).filter((k) => SCHEMA[k].floor?.zeroIsOff === true).sort(), ['auth.passwordAgeMaxDays', 'auth.passwordAttempts.perIp.maxFailures',
+      'services.mfa.methods.sms.sendLimits.perCorePerHour', 'services.mfa.methods.sms.sendLimits.perDestinationPerDay', 'services.mfa.methods.sms.sendLimits.perUserPerHour']);
   });
 
   it('[PCF3] the values a row cannot hold: a limiter off, the second factor off, an expiry under 30 days, an any-origin trusted app', () => {

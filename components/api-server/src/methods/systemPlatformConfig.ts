@@ -13,7 +13,8 @@ import {
   schema, keyDef, configPath, isValidKeyName, valueErrors, listEntries, getEntry, setEntry, unsetEntry, currentRev, coresBehind,
   notAppliedRows, configStoreSettings, isPinnedLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL,
   restartPending, listHistory, revertProblem, crossCheckProblems, readerWith, seed, seedCandidate, LengthenOnlyError, lengthenOnlyRefusal,
-  operatorLocal, rowNotApplied, listCoreEntries, notAppliedCoreRows, isValidCoreId, BOOT_REQUIRED_KEYS
+  operatorLocal, rowNotApplied, listCoreEntries, notAppliedCoreRows, isValidCoreId, BOOT_REQUIRED_KEYS,
+  secretOf, rowLoadable, writeSealer, SecretKeyError, secretView
 } from 'business/src/platformConfig/index.ts';
 import type { ScopedConfig, Entry, KeyDef, KvStore, NotApplied, UpdatedBy, WriteOptions, FloorOrder } from 'business/src/platformConfig/index.ts';
 import { askMaster } from './helpers/workersRestart.ts';
@@ -25,7 +26,8 @@ import type { CoreInfo } from '../../../../storages/interfaces/platformStorage/P
 import { holdsPlatformPermission, STEP_UP_MESSAGE } from './helpers/ownerGate.ts';
 import {
   ifRevParam, validateOnlyParam, forceParam, bootRequiredRefusal, extraParams, revMoved, writeOptionsFor, updatedByOf as sharedUpdatedByOf,
-  stepUpMissing as sharedStepUpMissing, auditValue as sharedAuditValue, recordAct as sharedRecordAct, valueRefusal
+  stepUpMissing as sharedStepUpMissing, auditValue as sharedAuditValue, recordAct as sharedRecordAct, valueRefusal,
+  secretWriteRefusal, secretKeyRefusal, secretEntryView
 } from './helpers/platformConfigShared.ts';
 import { reloadAfterWrite, coreIdOf } from 'business/src/platformConfig/boot.ts';
 import { isPermission } from 'business/src/admin/permissions.ts';
@@ -207,6 +209,21 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     const settings = configStoreSettings(config);
     const notApplied = entry != null && loadable ? rowsNotApplied.get(key) ?? null : null;
     const applied = loadable && notApplied == null;
+    if (secretOf(def) != null) {
+      // A secret: never its value (secretEntryView), whatever this core reads.
+      return secretEntryView(config, 'platform', key, def, entry, entry != null ? rowsNotApplied.get(key) ?? null : null, {
+        key,
+        source: applied ? SOURCE_LABEL : 'local',
+        appliesAt: def.appliesAt,
+        sensitive: def.sensitive,
+        stepUp: true,
+        capability: def.capability,
+        ownerOnly: def.ownerOnly === true,
+        early: def.early === true,
+        locked: lockedOf(key, def),
+        pinnedLocal: isPinnedLocal(settings, key)
+      });
+    }
     const out: Record<string, unknown> = {
       key,
       effective: config.get(path),
@@ -448,7 +465,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
 
   /** Whether the scope load takes the row (same check as business/src/platformConfig). */
   function entryLoadable (key: string, entry: Entry): boolean {
-    return keyDef(key) != null && valueErrors(key, entry.value) == null;
+    return keyDef(key) != null && rowLoadable(key, entry.value);
   }
 
   const updatedByOf = (subject: AdminSubject | undefined): UpdatedBy => sharedUpdatedByOf(config, subject);
@@ -510,7 +527,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         if (def.perCore === true) {
           view.perCore = true;
           const own = ownRows.get(key);
-          if (own != null && valueErrors(key, own.value, 'core') == null && !ownNotApplied.has(key)) view.coreOverride = { value: own.value };
+          if (own != null && rowLoadable(key, own.value, 'core') && !ownNotApplied.has(key)) {
+            view.coreOverride = secretOf(def) != null ? secretView(own.value) : { value: own.value };
+          }
         }
         entries.push(view);
       }
@@ -522,8 +541,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       result.restartPending = pending.workers;
       result.hostRestartPending = pending.host;
       // This core's own switch (its files): what it takes from the store.
-      const { ignore, localOnly } = configStoreSettings(config);
-      result.configStore = { ignore, localOnly: [...localOnly] };
+      const { ignore, localOnly, secrets } = configStoreSettings(config);
+      result.configStore = { ignore, localOnly: [...localOnly], secrets };
     }));
 
   systemAPI.register('system.platformConfig.get',
@@ -564,8 +583,11 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     if (notHeld != null) return notHeld;
     const pinned = pinnedRefusal(key);
     if (pinned != null) return pinned;
+    const secret = secretOf(def) != null;
+    const noSecret = secretWriteRefusal(config, 'platform', key, def);
+    if (noSecret != null) return noSecret;
     const schemaErrors = valueErrors(key, params.value);
-    if (schemaErrors != null) return valueRefusal(key, schemaErrors);
+    if (schemaErrors != null) return valueRefusal(key, schemaErrors, def);
     const problems = await crossCheckProblems(config, key, params.value);
     if (problems.length > 0) {
       return new APIError('platform-config-cross-check',
@@ -592,6 +614,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       result.key = key;
       result.appliesAt = def.appliesAt;
       result.stepUp = def.sensitive || def.stepUp === true;
+      if (secret) result.secret = true;
       // Whether this core would apply the value (a core's own minimum, its switch, the key's local check).
       const notHere = rowNotApplied(config, { key, value: params.value });
       result.wouldApplyHere = notHere == null;
@@ -605,11 +628,17 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     if (stepUpMissing(def, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
     let written;
     try {
-      written = await setEntry(db(), key, params.value, updatedByOf(context.adminSubject), writeOptions(rev.ifRev));
+      // A destination (`boundTo`) is read as the store gives it now, as for the rows of a core.
+      const reader = secret ? await readerWith(config, db()) : null;
+      const options = reader != null
+        ? { ...writeOptions(rev.ifRev), seal: writeSealer('platform', coreIdOf(config), config, (p) => reader.get(p)) }
+        : writeOptions(rev.ifRev);
+      written = await setEntry(db(), key, params.value, updatedByOf(context.adminSubject), options);
     } catch (err) {
-      if (err instanceof InvalidValueError) return valueRefusal(key, err.errors);
+      if (err instanceof InvalidValueError) return valueRefusal(key, err.errors, def);
       if (err instanceof UnknownKeyError) return unknownKey(key);
       if (err instanceof RevisionMovedError) return revMoved(err);
+      if (err instanceof SecretKeyError) return secretKeyRefusal(err, key);
       if (err instanceof LengthenOnlyError) return lengthenOnly(key, err.current, lengthenOnlyRefusal(key, err.current, params.value) ?? err.message);
       throw err;
     }
@@ -619,8 +648,14 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     result.entry = entryView(key, def, written.after, await notAppliedQuietly());
     result.appliesAt = def.appliesAt;
     result.rev = written.rev;
+    if (secret) Object.assign(result, secretWriteAnswer(key, written.after));
     if (warnings.length > 0) result.warnings = warnings;
   });
+
+  /** What the answer of a secret write adds: never the value. */
+  function secretWriteAnswer (key: string, after: Entry): Record<string, unknown> {
+    return { key, secret: true, set: true, fingerprint: secretView(after.value).fingerprint ?? null, updatedAt: after.updatedAt, updatedBy: after.updatedBy };
+  }
 
   systemAPI.register('system.platformConfig.set', auditAs('subject'), putKey(false));
   systemAPI.register('system.platformConfig.validate', auditAs('subject'), putKey(true));

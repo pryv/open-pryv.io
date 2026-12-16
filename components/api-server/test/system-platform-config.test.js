@@ -115,7 +115,7 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     const mode = res.body.entries.find((e) => e.key === 'oauth.clientRegistration.mode');
     assert.deepEqual({ capability: mode.capability, stepUp: mode.stepUp, sensitive: mode.sensitive, appliesAt: mode.appliesAt },
       { capability: 'oauthClients', stepUp: true, sensitive: false, appliesAt: 'live' });
-    assert.deepEqual(res.body.configStore, { ignore: false, localOnly: [] });
+    assert.deepEqual(res.body.configStore, { ignore: false, localOnly: [], secrets: true });
     assert.equal(res.headers['cache-control'], 'no-store');
   });
 
@@ -383,7 +383,7 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
       assert.equal(registration().levels.nonValidated.consent, 'allow', 'this core keeps its files\' value');
       const list = await coreRequest.get(BASE).set('authorization', adminKey);
       assert.equal(list.status, 200);
-      assert.deepEqual(list.body.configStore, { ignore: false, localOnly: ['oauth.clientRegistration', 'portal.spaces'] });
+      assert.deepEqual(list.body.configStore, { ignore: false, localOnly: ['oauth.clientRegistration', 'portal.spaces'], secrets: true });
       const entry = list.body.entries.find((e) => e.key === CONSENT);
       assert.deepEqual({ pinnedLocal: entry.pinnedLocal, source: entry.source, value: entry.value }, { pinnedLocal: true, source: 'local', value: 'refuse' });
       assert.match(entry.notApplied, /localOnly/);
