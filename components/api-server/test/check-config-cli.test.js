@@ -569,6 +569,58 @@ describe('[CKRF] bin/check-config.js Raft TLS on a multi-core node', function ()
   });
 });
 
+describe('[CKDS] bin/check-config.js service URLs without a public URL to derive them from', function () {
+  this.timeout(0);
+
+  const REFUSAL = /service\.api, service\.register and service\.access are not set and cannot be derived: this core has no public URL/;
+  const NO_PUBLIC_URL = BASE.replace('  publicUrl: https://core.example.com/\n', '');
+
+  it('[CKDS1] no public URL and no service URLs is a problem, as at boot; service URLs, serviceInfoUrl or a URL to derive from clear it', () => {
+    assert.notStrictEqual(NO_PUBLIC_URL, BASE);
+    let res = runCheck(NO_PUBLIC_URL);
+    assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+    assert.match(res.stderr, REFUSAL);
+    // dns.domain with dnsLess active and no URL: nothing is derived either.
+    res = runCheck(NO_PUBLIC_URL + 'dns:\n  domain: example.com\n');
+    assert.match(res.stderr, REFUSAL);
+    const withServiceUrls = NO_PUBLIC_URL.replace('  name: Test\n', '  name: Test\n  api: https://core.example.com/{username}/\n' +
+      '  register: https://core.example.com/reg/\n  access: https://core.example.com/reg/access/\n');
+    assert.notStrictEqual(withServiceUrls, NO_PUBLIC_URL);
+    for (const body of [
+      BASE,
+      withServiceUrls,
+      NO_PUBLIC_URL + 'serviceInfoUrl: https://reg.example.com/service/info\n',
+      // A multi-core core with per-user subdomains: core.url derived from core.id and dns.domain.
+      NO_PUBLIC_URL.replace('  isActive: true\n', '  isActive: false\n') + 'dns:\n  domain: example.com\n'
+    ]) {
+      res = runCheck(body);
+      assert.doesNotMatch(res.stdout + res.stderr, REFUSAL, body);
+    }
+  });
+});
+
+describe('[CKJA] bin/check-config.js rqlite join addresses', function () {
+  this.timeout(0);
+
+  const TLS = '      tls:\n        caFile: /tls/ca.crt\n        certFile: /tls/node.crt\n        keyFile: /tls/node.key\n';
+  const JOIN = '      joinAddresses:\n        - 10.0.0.5:4002\n';
+  function withRqlite (yamlBody, block) {
+    return yamlBody.replace('    engine: sqlite\n', '    engine: sqlite\n  engines:\n    rqlite:\n' + block);
+  }
+  const REFUSAL = /storages\.engines\.rqlite\.joinAddresses is set but core\.ip is not: a core that joins the platform's cluster needs core\.ip/;
+
+  it('[CKJA1] join addresses without core.ip are a problem, as at rqlite\'s start; with core.ip, or an external rqlite, they are not', () => {
+    let res = runCheck(withRqlite(BASE, JOIN));
+    assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+    assert.match(res.stderr, REFUSAL);
+    res = runCheck(withRqlite(BASE + 'core:\n  ip: 203.0.113.7\n', TLS + JOIN));
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    assert.doesNotMatch(res.stdout + res.stderr, /joinAddresses/);
+    res = runCheck(withRqlite(BASE, JOIN + '      external: true\n'));
+    assert.doesNotMatch(res.stdout + res.stderr, REFUSAL);
+  });
+});
+
 describe('[RQAUC] bin/check-config.js rqlite HTTP API credentials', function () {
   this.timeout(0);
 

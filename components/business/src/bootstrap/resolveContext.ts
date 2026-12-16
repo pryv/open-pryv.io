@@ -43,6 +43,8 @@ export interface BootstrapContext {
    * without `core.ip`.
    */
   rqlite: { raftPort: number; httpPort: number; joinAddresses: string[] | null };
+  /** `storages.engines.rqlite.tls.caFile`: the CA this core's rqlited trusts, or null (no Raft TLS). */
+  trustedCaFile: string | null;
 }
 
 /**
@@ -125,8 +127,14 @@ export function resolveContext (config: ConfigReader, args: CliArgs): BootstrapC
     dnsDomain,
     ackUrlBase,
     secrets: { adminAccessKey, filesReadTokenSecret, keyRoot, letsEncryptAtRestKey, piiHmacKey, peer, rqliteAuth, ledgerHmacKey },
-    rqlite: { raftPort, httpPort, joinAddresses }
+    rqlite: { raftPort, httpPort, joinAddresses },
+    trustedCaFile: trustedCaFileOf(config.get('storages:engines:rqlite:tls'))
   };
+}
+
+/** `caFile` of the `storages.engines.rqlite.tls` block, or null. */
+function trustedCaFileOf (tls: unknown): string | null {
+  return tls != null && typeof tls === 'object' ? firstString((tls as { caFile?: unknown }).caFile) : null;
 }
 
 /** `host:port`, an IPv6 host in brackets. */

@@ -18,6 +18,7 @@ import {
 import type { ScopedConfig, Entry, KeyDef, KvStore, NotApplied, UpdatedBy, WriteOptions, FloorOrder } from 'business/src/platformConfig/index.ts';
 import { askMaster } from './helpers/workersRestart.ts';
 import { hostingsChange, inUseData } from './helpers/hostingsChange.ts';
+import { heldSiteNames, heldSiteNamesMessage } from './helpers/hostedSiteNames.ts';
 import type { HostingsChange } from './helpers/hostingsChange.ts';
 import { closedOf, closedInFiles, joined, availableFrom } from 'business/src/admin/coreAvailability.ts';
 import type { CoreInfo } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
@@ -36,6 +37,7 @@ import { factory as errors, APIError } from 'errors';
 import { ready, getLogger } from '@pryv/boiler';
 import * as storages from 'storages';
 import { platform } from 'platform';
+import { getUsersRepository } from 'business/src/users/index.ts';
 
 /**
  * Methods of the platform-wide configuration held in the platform store
@@ -130,6 +132,12 @@ import { platform } from 'platform';
  * `firstRow`). OAuth clients and publishers restricted to a region it
  * drops are counted in `warnings`, not refused. Only `bin/platform-config.js
  * --allow-orphans` lifts the refusal.
+ *
+ * The hosted sites (`hostedSites`, an object row merged with each core's
+ * sites by name): a write, or the dry run, naming a site whose name an
+ * account, a core id, a name a core answers itself or a DNS record already
+ * holds is refused (409 `hosted-site-name-in-use`, `data.names`: each
+ * `{ name, heldBy }`, `heldBy` one of `account`, `core`, `dns-name`).
  *
  * Seed (`system.platformConfig.seed`, body `{ keys }`): copies this core's
  * local values of the keys into the store where no row exists, under the
@@ -299,6 +307,25 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       refusal: new APIError('platform-config-in-use', change.message, { httpStatus: 409, data: inUseData(change.inUse) }),
       change
     };
+  }
+
+  /**
+   * A value of `hostedSites` naming a site whose name the platform already
+   * uses (an account, a core id, a name a core answers itself, a DNS record):
+   * 409 `hosted-site-name-in-use`, `data.names` (each `{ name, heldBy }`).
+   * Checked at write and in the dry run; a core's boot leaves out a row site
+   * its own checks refuse (an account created meanwhile).
+   */
+  async function siteNamesRefusal (key: string, value: unknown) {
+    if (key !== 'hostedSites' || value == null || typeof value !== 'object' || Array.isArray(value)) return null;
+    const usersRepository = await getUsersRepository();
+    const held = await heldSiteNames(Object.keys(value), {
+      usernameExistsOnPlatform: (name: string) => usersRepository.usernameExistsOnPlatform(name),
+      getAllCoreInfos: () => platform.getAllCoreInfos(),
+      getAllDnsRecords: () => platform.getAllDnsRecords()
+    });
+    if (held.length === 0) return null;
+    return new APIError('hosted-site-name-in-use', heldSiteNamesMessage(held), { httpStatus: 409, data: { key, names: held } });
   }
 
   /**
@@ -553,6 +580,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     if (shortens != null) return shortens;
     const inUse = await hostingsInUseCheck(changes);
     if (inUse.refusal != null) return inUse.refusal;
+    const siteNamesHeld = await siteNamesRefusal(key, params.value);
+    if (siteNamesHeld != null) return siteNamesHeld;
     const warnings = [...trustedAppsWarnings(key, params.value), ...secondFactorWarnings(context.adminSubject, changes), ...(inUse.change?.warnings ?? [])];
     if (dryRun) {
       if (rev.ifRev != null) {
@@ -789,8 +818,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
    * earlier release rewrites its row without it, and `bootstrap.js new-core
    * --replace` writes a fresh row); `core.available: false` in the core's
    * files is the floor: such a core is not opened (409 `core-closed-in-files`),
-   * nor a core that did not join yet (409 `core-not-joined`: its join
-   * acknowledgement opens it). The row is written whole (no compare-and-set
+   * nor a core that did not join yet (409 `core-not-joined`: it becomes
+   * available when it starts and has joined the cluster, not at its join
+   * acknowledgement). The row is written whole (no compare-and-set
    * on core-info rows): the answer is the row read back. `warnings` says when
    * the closure does not keep new accounts out (`closureWarnings`).
    */
@@ -815,7 +845,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (available) {
         if (!joined(row)) {
           return new APIError('core-not-joined',
-            `Core "${coreId}" did not join yet: its join acknowledgement opens it.`,
+            `Core "${coreId}" did not join yet: it becomes available when it starts and has joined the platform's cluster, not at its join acknowledgement.`,
             { httpStatus: 409, data: { coreId } });
         }
         // The files' floor; a row of an earlier release (no `availableFile`) closed without `closed` is closed by its files too.

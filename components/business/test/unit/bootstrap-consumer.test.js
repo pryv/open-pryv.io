@@ -201,8 +201,51 @@ describe('[BOOTSTRAPCONSUMER] consumer.consume', function () {
         tlsDir: path.join(tmp, 'tls'),
         log: () => {}
       }),
-      /bundle file not found/
+      /bundle file not found at .*no bundle applied by an earlier --bootstrap is in place/
     );
+  });
+
+  it('[BSRS1] a restart after an applied bundle (bundle gone, files in place) goes on without a second ack; anything missing is refused', async () => {
+    const { bundlePath } = writeBundle(tmp);
+    const calls = [];
+    const fakeClient = async (url, body) => {
+      calls.push(url);
+      return { statusCode: 200, body: { ok: true, cluster: { cores: [] } } };
+    };
+    const configDir = path.join(tmp, 'config');
+    const tlsDir = path.join(tmp, 'tls');
+    const opts = { bundlePath, passphraseFile: path.join(tmp, 'no-such-passphrase'), configDir, tlsDir, httpClient: fakeClient };
+    const first = await consume({ ...opts, passphraseFile: undefined, passphrase: PASSPHRASE, log: () => {} });
+    assert.equal(first.bundleDeleted, true);
+    const configBefore = fs.readFileSync(first.configPath, 'utf8');
+
+    // The supervisor restarts the container with the same command (the join failed, say).
+    const logs = [];
+    const again = await consume({ ...opts, log: (m) => logs.push(m) });
+    assert.equal(again.alreadyApplied, true);
+    assert.equal(again.coreId, 'core-b');
+    assert.equal(again.configPath, first.configPath);
+    assert.deepEqual(again.tlsPaths, first.tlsPaths);
+    assert.equal(calls.length, 1, 'no second ack');
+    assert.match(logs.join('\n'), /already holds the bundle an earlier --bootstrap applied \(core core-b/);
+    assert.equal(fs.readFileSync(first.configPath, 'utf8'), configBefore, 'nothing rewritten');
+
+    // Not applied after all: each missing piece keeps the refusal.
+    const refused = async (re) => assert.rejects(consume({ ...opts, log: () => {} }), re);
+    const nodeCert = fs.readFileSync(first.tlsPaths.certFile);
+    fs.rmSync(first.tlsPaths.certFile);
+    await refused(/bundle file not found at .*no bundle applied by an earlier --bootstrap is in place on this core \(the TLS files of/);
+    // A node certificate of another core id, from another CA.
+    const otherCa = new ClusterCA({ dir: path.join(tmp, 'other-ca') });
+    otherCa.ensure();
+    fs.writeFileSync(first.tlsPaths.certFile, otherCa.issueNodeCert({ coreId: 'core-x' }).certPem);
+    await refused(/is not the node certificate of core core-b issued by/);
+    fs.writeFileSync(first.tlsPaths.certFile, nodeCert);
+    fs.writeFileSync(first.configPath, configBefore.replace(/^# Written by[^\n]*\n/, ''));
+    await refused(/was not written by --bootstrap/);
+    fs.rmSync(first.configPath);
+    await refused(/bootstrap-config\.yml cannot be read \(ENOENT\)/);
+    assert.equal(calls.length, 1);
   });
 
   it('rejects when wrong passphrase is provided (does NOT POST ack, does NOT delete bundle)', async () => {

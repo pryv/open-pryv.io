@@ -99,6 +99,37 @@ describe('[HSBT] hosted sites served by the real api-server', function () {
     );
   });
 
+  it('[HSB4] a site of the platform store whose name an account holds: the server starts without it, the host stays the account\'s, the name is not advertised', async function () {
+    const storages = require('storages');
+    const config = await require('@pryv/boiler').getConfig();
+    if (storages.platformDB == null) await storages.init(config);
+    const db = storages.platformDB;
+    const pc = require('business/src/platformConfig/index.ts');
+    const username = testData.users[0].username;
+    const by = { kind: 'cli', coreId: 'hsbt' };
+    // The row reaches the store without the API's name check (the account created after the write, or a forced write).
+    await pc.setEntry(db, 'hostedSites', { [username]: { proxy: 'https://hsbt-row.example.net/' }, hsbtrow: { proxy: 'https://hsbt-row.example.net/' } }, by);
+    try {
+      await manager.ensureStartedAsync(settingsWith(undefined));
+      // The account's host: the username-rewriter takes it for the account (a token is asked), not for a site.
+      const account = await get(manager.url, '/events', username + '.' + DOMAIN);
+      assert.ok(account.headers['api-version'], 'answered by the API: ' + account.status + ' ' + account.body);
+      assert.ok([401, 403].includes(account.status), account.status + ' ' + account.body);
+      // The other row site is served (its upstream does not answer here: 502 from the site, not the API).
+      const site = await get(manager.url, '/', 'hsbtrow.' + DOMAIN);
+      assert.equal(site.headers['api-version'], undefined, site.status + ' ' + site.body);
+      assert.equal(site.headers['x-content-type-options'], 'nosniff');
+      // Advertised: the row site served, not the account's name.
+      const infos = await db.getAllCoreInfos();
+      const advertised = infos.flatMap((i) => (Array.isArray(i?.sites) ? i.sites : []));
+      assert.ok(advertised.includes('hsbtrow'), JSON.stringify(infos));
+      assert.ok(!advertised.includes(username), JSON.stringify(infos));
+    } finally {
+      await pc.unsetEntry(db, 'hostedSites', by);
+      await manager.stopAsync();
+    }
+  });
+
   it('[HSB3] refuses to start when a static folder is missing or has no index.html', async function () {
     await assert.rejects(
       () => manager.ensureStartedAsync(settingsWith({ sitehome: { static: path.join(tmp, 'missing') } })),

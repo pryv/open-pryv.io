@@ -78,6 +78,7 @@ admin:
         - account.maxEmails
         - account.storageUsed.intervalHours
         - accountErasure.ledger.retentionDays
+        - adapterRoutes
         - admin.session.requireMfa
         - admin.session.stepUpMinutes
         - admin.session.ttlMinutes
@@ -114,6 +115,7 @@ admin:
         - delegation.accountCreation.maxPerDay
         - delegation.maxPendingInvitesReceived
         - delegation.maxPendingInvitesSent
+        - hostedSites
         - hostings
         - integrity.isActive.accesses
         - integrity.isActive.attachments

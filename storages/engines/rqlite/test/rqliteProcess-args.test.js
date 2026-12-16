@@ -18,9 +18,10 @@ const require = createRequire(import.meta.url);
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const { buildArgs, bootWarnings, raftTlsProblem, raftStartMode, joinAddressesFrom, joinAddressesProblem, configuredJoinTargets, hasRaftState, start, stop, JOIN_PENDING_FILE, clearIncompleteJoin } = require('../src/rqliteProcess.ts');
+const { buildArgs, bootWarnings, raftTlsProblem, joinWithoutCoreIpProblem, raftStartMode, joinAddressesFrom, joinAddressesProblem, configuredJoinTargets, hasRaftState, start, stop, JOIN_PENDING_FILE, clearIncompleteJoin } = require('../src/rqliteProcess.ts');
 const { readAuthConfig, basicAuthHeader, authFilePath, writeAuthFile, removeAuthFile, cleartextCredentialsWarning } = require('../src/auth.ts');
 
 describe('[RQARGS] rqliteProcess.buildArgs', () => {
@@ -537,6 +538,23 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
       assert(!plain.includes('-raft-non-voter'), 'a voter');
     });
 
+    /**
+     * A port free on 127.0.0.1 right now, chosen by the system. A random pick
+     * (formerly in 47000-48999) can fall in the ephemeral range and collide
+     * with a connection of another process: the fake then cannot listen and
+     * exits before becoming ready.
+     */
+    function freePort () {
+      return new Promise((resolve, reject) => {
+        const server = net.createServer();
+        server.on('error', reject);
+        server.listen(0, '127.0.0.1', () => {
+          const { port } = server.address();
+          server.close(() => resolve(port));
+        });
+      });
+    }
+
     /** start() with a fake rqlited that records its argv and exits; resolves with that argv. */
     async function argvOfStart (opts) {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dljn-'));
@@ -547,7 +565,7 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
       try {
         let error = null;
         try {
-          await start({ ...baseOpts, binPath: bin, dataDir, httpPort: 47_000 + Math.floor(Math.random() * 1000), log () {}, warn () {}, ...opts(dataDir) });
+          await start({ ...baseOpts, binPath: bin, dataDir, httpPort: await freePort(), log () {}, warn () {}, ...opts(dataDir) });
         } catch (err) { error = err; }
         return { argv: fs.existsSync(argvFile) ? JSON.parse(fs.readFileSync(argvFile, 'utf8')) : null, error };
       } finally {
@@ -561,7 +579,7 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
      * or answers /readyz and /status on its -http-addr port until SIGTERM
      * (mode `ready`). Every argv is appended to `argvs()`.
      */
-    function fakeRqlited () {
+    async function fakeRqlited () {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dljn-fake-'));
       const argvFile = path.join(dir, 'argv.jsonl');
       const modeFile = path.join(dir, 'mode');
@@ -580,16 +598,21 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
         'process.on("SIGTERM", () => process.exit(0));'
       ].join('\n'), { mode: 0o755 });
       const dataDir = path.join(dir, 'data');
-      const httpPort = 47_000 + Math.floor(Math.random() * 1000);
+      // Not the default ports: a start that finds the marker checks that no
+      // process listens on them (a real rqlited may run on this machine).
+      const httpPort = await freePort();
+      const raftPort = await freePort();
       const warns = [];
       return {
         dataDir,
+        httpPort,
+        raftPort,
         warns,
         argvs: () => fs.existsSync(argvFile) ? fs.readFileSync(argvFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [],
         async start (mode, opts) {
           fs.writeFileSync(modeFile, mode);
           try {
-            await start({ ...baseOpts, binPath: bin, dataDir, httpPort, log () {}, warn: (m) => warns.push(m), ...opts });
+            await start({ ...baseOpts, binPath: bin, dataDir, httpPort, raftPort, log () {}, warn: (m) => warns.push(m), ...opts });
             return null;
           } catch (err) { return err; }
         },
@@ -601,7 +624,7 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
 
     it('[DLJN4] a failed first join (raft.db left behind) does not count as Raft state: the next start joins again; ready removes the marker', async function () {
       this.timeout(20000);
-      const f = fakeRqlited();
+      const f = await fakeRqlited();
       const member = { coreIp: '10.0.0.6', nonVoter: true, tls, bootstrapCluster: false, configuredJoinAddresses: ['10.0.0.5:4002'] };
       try {
         const err = await f.start('fail', member);
@@ -634,7 +657,7 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
 
     it('[DLJNB] a voter whose first join failed joins again on restart, never bootstraps a cluster of its own', async function () {
       this.timeout(20000);
-      const f = fakeRqlited();
+      const f = await fakeRqlited();
       try {
         await f.start('fail', { coreIp: '10.0.0.6', tls, bootstrapCluster: false, configuredJoinAddresses: ['10.0.0.5:4002'] });
         await f.start('fail', { coreIp: '10.0.0.6', tls, bootstrapCluster: false, configuredJoinAddresses: ['10.0.0.5:4002'] });
@@ -649,7 +672,7 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
 
     it('[DLJNC] the DNS join mode too: a voter whose join failed joins again, without -bootstrap-expect', async function () {
       this.timeout(20000);
-      const f = fakeRqlited();
+      const f = await fakeRqlited();
       const opts = {
         coreIp: '10.0.0.6',
         tls,
@@ -663,8 +686,8 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
         await f.start('fail', opts);
         await f.start('fail', opts);
         const [first, second] = f.argvs();
-        assert.equal(joinOf(first), '10.0.0.5:4002');
-        assert.equal(joinOf(second), '10.0.0.5:4002', second.join(' '));
+        assert.equal(joinOf(first), `10.0.0.5:${f.raftPort}`);
+        assert.equal(joinOf(second), `10.0.0.5:${f.raftPort}`, second.join(' '));
         assert(!second.includes('-disco-mode') && !second.includes('-bootstrap-expect'), 'never the bootstrap flags: ' + second.join(' '));
       } finally {
         f.cleanup();
@@ -687,8 +710,79 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
       }
     });
 
+    it('[DLJNF] a leftover marker while a process still listens on this core\'s HTTP or Raft port: refused, nothing removed; once it is gone, the start clears and joins', async function () {
+      this.timeout(20000);
+      const net = require('node:net');
+      const http = require('node:http');
+      const f = await fakeRqlited();
+      const member = { coreIp: '10.0.0.6', nonVoter: true, tls, bootstrapCluster: false, configuredJoinAddresses: ['10.0.0.5:4002'] };
+      const listen = (server, port) => new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, '127.0.0.1', () => resolve(server));
+      });
+      const close = (server) => new Promise((resolve) => server.close(() => resolve()));
+      let orphan = null;
+      try {
+        await f.start('fail', member);
+        assert(fs.existsSync(path.join(f.dataDir, 'raft.db')) && pending(f));
+        // An rqlited of the previous start, still running: answers /status on the HTTP port.
+        orphan = await listen(http.createServer((req, res) => res.end(JSON.stringify({ os: { pid: 4242 } }))), f.httpPort);
+        let err = await f.start('ready', member);
+        assert.match(err.message, new RegExp(`never completed its join .*a process still listens on port ${f.httpPort} \\(an rqlited, pid 4242\\)`));
+        assert.match(err.message, /Nothing was removed\. Stop it before starting the master/);
+        await close(orphan);
+        // Only the Raft port held.
+        orphan = await listen(net.createServer((s) => s.destroy()), f.raftPort);
+        err = await f.start('ready', member);
+        assert.match(err.message, new RegExp(`a process still listens on port ${f.raftPort}: most likely the rqlited of that start`));
+        await close(orphan);
+        // A listener that accepts on the HTTP port and never answers: refused without waiting for an answer.
+        const silent = [];
+        orphan = await listen(net.createServer((s) => silent.push(s)), f.httpPort);
+        const t0 = Date.now();
+        err = await f.start('ready', member);
+        assert(Date.now() - t0 < 10000, 'not held by a listener that never answers: ' + (Date.now() - t0) + ' ms');
+        assert.match(err.message, new RegExp(`a process still listens on port ${f.httpPort}: most likely the rqlited of that start`));
+        for (const s of silent) s.destroy();
+        await close(orphan);
+        orphan = null;
+        assert(fs.existsSync(path.join(f.dataDir, 'raft.db')) && pending(f), 'nothing removed while a process held the ports');
+        assert.doesNotMatch(f.warns.join('\n'), /removing what rqlited left there/);
+        assert.equal(f.argvs().length, 1, 'rqlited was not spawned while refused');
+        // Once nothing listens: cleared, joins, ready.
+        assert.equal(await f.start('ready', member), null);
+        assert.equal(pending(f), false);
+        assert.match(f.warns.join('\n'), /removing what rqlited left there \(.*raft\.db/);
+      } finally {
+        if (orphan != null) {
+          orphan.closeAllConnections?.();
+          await close(orphan);
+        }
+        await stop(() => {});
+        f.cleanup();
+      }
+    });
+
+    it('[DLJNG] joinWithoutCoreIpProblem: join addresses need core.ip without DNS discovery; not judged for an external rqlite or another platform engine', () => {
+      const refused = joinWithoutCoreIpProblem({ joinAddresses: ['10.0.0.5:4002'] });
+      assert.match(refused, /^rqlite: storages\.engines\.rqlite\.joinAddresses is set but core\.ip is not/);
+      assert.equal(joinWithoutCoreIpProblem({ joinAddresses: '10.0.0.5:4002' }), refused, 'an environment override');
+      for (const ok of [
+        { joinAddresses: ['10.0.0.5:4002'], coreIp: '10.0.0.6' },
+        { joinAddresses: [] },
+        { joinAddresses: null },
+        { joinAddresses: ['10.0.0.5:4002'], dnsDomain: 'mc.example.com', discoveryEnabled: true },
+        { joinAddresses: ['10.0.0.5:4002'], external: true },
+        { joinAddresses: ['10.0.0.5:4002'], platformEngine: 'postgresql' }
+      ]) {
+        assert.equal(joinWithoutCoreIpProblem(ok), null, JSON.stringify(ok));
+      }
+      assert.match(joinWithoutCoreIpProblem({ joinAddresses: ['10.0.0.5:4002'], dnsDomain: 'mc.example.com' }), /core\.ip is not/,
+        'dns.domain without discovery: no DNS join');
+    });
+
     it('[DLJND] join addresses without core.ip are refused before rqlited is spawned', async () => {
-      const f = fakeRqlited();
+      const f = await fakeRqlited();
       try {
         const err = await f.start('fail', { tls: null, bootstrapCluster: false, configuredJoinAddresses: ['10.0.0.5:4002'] });
         assert.match(err.message, /joinAddresses is set but core\.ip is not/);

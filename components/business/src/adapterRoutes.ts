@@ -25,7 +25,9 @@ import net from 'node:net';
  * and authenticates nothing on those paths: the upstream must.
  *
  * The name set and the paths are platform-wide by intent; the upstream is
- * per-core. This module is the single validator, shared by the boot-time
+ * per-core. A row of the platform store (`adapterRoutes`, names and paths
+ * only) merges with the files' routes: a route it names that this core's
+ * files give no upstream is not served here (`withoutUnservedRoutes`). This module is the single validator, shared by the boot-time
  * config validation, `bin/check-config.js` and the request dispatcher. Pure:
  * it reads the values it is given, never the network.
  */
@@ -58,6 +60,12 @@ type AdapterRoutesInput = {
   listenIp?: string | null;
   /** The ports this host's core processes listen on (`http.port`, `http.hfsPort`, `http.previewsPort`). */
   listenPorts?: number[];
+  /**
+   * Routes a row of the platform store names without an upstream in this
+   * core's files (left out of `adapterRoutes`): not served on this core, a
+   * warning each.
+   */
+  notServedHere?: string[];
 };
 
 type AdapterRoutesReport = { routes: Map<string, AdapterRoute>; problems: string[]; warnings: string[] };
@@ -156,6 +164,9 @@ function describeAdapterRoutes (input: AdapterRoutesInput): AdapterRoutesReport 
   const listenIp = input.listenIp ? String(input.listenIp) : null;
   const listenPorts = new Set((input.listenPorts || []).map(String));
   const listensEverywhere = listenIp == null || listenIp === '0.0.0.0' || listenIp === '::';
+  for (const name of input.notServedHere ?? []) {
+    warnings.push(`adapterRoutes.${name}: named by the platform store, but this core's files give it no upstream: not served on this core`);
+  }
 
   for (const name of Object.keys(raw)) {
     const where = `adapterRoutes.${name}`;
@@ -278,12 +289,41 @@ function describeAdapterRoutes (input: AdapterRoutesInput): AdapterRoutesReport 
   return { routes, problems, warnings };
 }
 
-type ConfigReader = { get: (key: string) => unknown };
+type ConfigReader = { get: (key: string) => unknown; getLocal?: (key: string) => unknown };
 
-/** Build the validator input from a boiler config. */
+/**
+ * `raw` without the routes a row of the platform store names and this core
+ * does not serve: no upstream (a row never holds one) and no entry of that
+ * name in this core's own values (`isLocal`; without it, every route
+ * without an upstream). A route of the files without an upstream stays: the
+ * validator reports it.
+ */
+function withoutUnservedRoutes (raw: unknown, isLocal?: (name: string) => boolean): { adapterRoutes: unknown; notServedHere: string[] } {
+  if (!isPlainObject(raw)) return { adapterRoutes: raw, notServedHere: [] };
+  const kept: Record<string, unknown> = {};
+  const notServedHere: string[] = [];
+  for (const [name, entry] of Object.entries(raw)) {
+    const noUpstream = isPlainObject(entry) && (entry.upstream == null || entry.upstream === '');
+    if (noUpstream && (isLocal == null || !isLocal(name))) notServedHere.push(name);
+    else kept[name] = entry;
+  }
+  return { adapterRoutes: kept, notServedHere };
+}
+
+/**
+ * Build the validator input from a boiler config. With `getLocal` (a boiler
+ * config), a route a row of the platform store names without an upstream in
+ * this core's files is left out (`notServedHere`).
+ */
 function adapterRoutesInputFromConfig (config: ConfigReader): AdapterRoutesInput {
+  const raw = config.get('adapterRoutes');
+  const getLocal = typeof config.getLocal === 'function' ? config.getLocal.bind(config) : null;
+  const { adapterRoutes, notServedHere } = getLocal == null
+    ? { adapterRoutes: raw, notServedHere: [] }
+    : withoutUnservedRoutes(raw, (name) => getLocal('adapterRoutes:' + name) !== undefined);
   return {
-    adapterRoutes: config.get('adapterRoutes'),
+    adapterRoutes,
+    notServedHere,
     domain: (config.get('dns:domain') as string) || null,
     dnsLessActive: config.get('dnsLess:isActive') === true,
     publicUrl: (config.get('dnsLess:publicUrl') as string) || null,
@@ -323,5 +363,5 @@ async function checkAdapterRoutesAtBoot (
   return [];
 }
 
-export { describeAdapterRoutes, adapterRoutesInputFromConfig, parseAdapterRoutes, checkAdapterRoutesAtBoot, DEFAULT_MAX_BODY_BYTES, DEFAULT_IDLE_TIMEOUT_MS, MAX_IDLE_TIMEOUT_MS };
+export { describeAdapterRoutes, adapterRoutesInputFromConfig, withoutUnservedRoutes, pathProblem, parseAdapterRoutes, checkAdapterRoutesAtBoot, DEFAULT_MAX_BODY_BYTES, DEFAULT_IDLE_TIMEOUT_MS, MAX_IDLE_TIMEOUT_MS };
 export type { AdapterRoute, AdapterRoutesInput, AdapterRoutesReport };

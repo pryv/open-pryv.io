@@ -18,10 +18,13 @@
  * Memory only, no I/O: the configured names are read once, when the
  * predicate is built (the configuration does not change while the core
  * runs), the platform keeps its own names refreshed. Before the platform is
- * initialised it answers from the configuration alone.
+ * initialised it answers from the configuration alone. A site name this
+ * process withholds after its boot checks (a site of a row of the platform
+ * store whose name an account holds, `withholdSiteNames`) is the account's.
  */
 
 import { ignoredUsernameSubdomains } from 'business/src/usernameSubdomains.ts';
+import { isSiteNameWithheld } from 'business/src/hostedSites.ts';
 import { platform } from 'platform';
 
 type ConfigReader = { get: (key: string) => unknown };
@@ -32,6 +35,6 @@ export function platformRoutedLabels (config: ConfigReader): (label: string) => 
   return function isPlatformRoutedLabel (label: string): boolean {
     if (typeof label !== 'string' || label === '') return false;
     const lower = label.toLowerCase();
-    return configured.has(lower) || platform.isNameRoutedByPlatform(lower);
+    return (configured.has(lower) && !isSiteNameWithheld(lower)) || platform.isNameRoutedByPlatform(lower);
   };
 }

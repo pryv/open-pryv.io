@@ -247,6 +247,13 @@
   the platform trail too); now under 11 ms. The verifier, which pages through the chain by `afterSeq`, no longer
   reads the chain again from its start for every page.
 
+### `just clean-test-data`: the PostgreSQL drop is retried
+
+- Right after a large load, `dropdb --force` of the test database can be refused while autovacuum works on it (the
+  test role may not terminate that worker); the reset then failed with a message about PostgreSQL being unreachable.
+  Each database is now dropped and recreated in up to six attempts, five seconds apart, and the error names both
+  causes. The recipe still exits 1 when the reset does not happen, so a suite never starts on stale data.
+
 ### PostgreSQL audit: the reads of an account's chain compare `user_id` to `(SELECT $1::text)`
 
 - Cause: given the account id as a bare parameter, the planner looks it up in the most common values of `user_id`
@@ -329,6 +336,46 @@
 - Measured (a laptop, PostgreSQL local): an import batch holds the trail's lock at most 0.29 s with 5 ms added to
   every statement (300-byte and 50 KB records) and 0.26 s with 50 KB records without added latency; SQLite with 50 KB
   records 0.36 s; live writes fired on the same trail during each import were all chained.
+
+### Platform configuration: hosted sites and adapter routes as platform rows
+
+- `platformConfig/siteRows.ts`: the row schemas (`HOSTED_SITES_VALUE`, `ADAPTER_ROUTES_VALUE`),
+  `publicHostProblem`, the value checks (`hostedSitesRowProblem`, `adapterRoutesRowProblem`), the
+  local check of the routes (`adapterRoutesLocalCheck`: no route of the row has an upstream in this
+  core's files) and the cross-checks (the areas' `describe*` on the merged value; for `hostedSites`,
+  also a site the row names that this core's files define: a row only adds sites).
+  `rowNamedFilesSites` / `rowNamedFilesSitesProblems`: the same refusal for a row of the boot cache,
+  run by `config-validation.js` (path `hostedSites.<name>`, so the drop rule leaves the cached row out).
+- `platformConfig/index.ts` `withCandidate`: an object candidate of a key without `replaces` merges
+  with this core's own value of the key (`getLocal` when the reader has one: at a write the files,
+  not the row in force; at a load what the rows applied before give), objects key by key, anything
+  else replaced, as the configuration merges its scopes; before, it replaced it, so a cross-check of
+  an object row did not see the files' entries. `crossCheckProblems` hands the key's `crossCheck` the
+  candidate (`CrossCheckCandidate`: the value and a reader of this core's own values).
+- `platformConfig/siteSources.ts`: `hostedSitesBySource` (the sites and those a row gives, decided by
+  value in one read of the configuration: a site is the files' only when the files give the very
+  same site, anything else is guarded), `followHostedSiteNames` (the master's listener after each
+  load: judges the withheld names again, then `registerSelf` when the stored `sites` differ; a load
+  landing during a check runs one more). `bin/master.js` registers it beside `followHostingRow`.
+- `hostedSites.ts`: `withholdSiteNames` / `isSiteNameWithheld`, the names this process's boot checks
+  did not serve; `hostedSiteNames` leaves them out (not advertised on the core-info row, not reserved),
+  and `platformLabels.ts` does not take them for a site (the username-rewriter gives the host to the
+  account). The master and the API workers withhold their dropped row sites, then `registerSelf`.
+- `adapterRoutes.ts`: `adapterRoutesInputFromConfig` leaves out, on a reader with `getLocal`, a route
+  without an upstream that this core's own values do not name (`notServedHere`, a warning each);
+  `withoutUnservedRoutes`, `pathProblem` exported. `hostedSites.ts` exports `DISTRIBUTION_NAMES`.
+- `hostedSitesIngress.ts`: `guardedSites` (required of a typed caller; an `https.Agent` of their own
+  with `types.ts` `guardedLookup` behind a typed wrapper; an http or IP-address upstream among them
+  answers 502), `checkHostedSitesWithRows` (a site only a row gives judged on its own and dropped on a
+  problem), `hostedSitesToServe` (both from one read: the sites served, the guarded ones, the
+  problems of the files' sites, the dropped row sites). `server.ts` and `bin/master.js` use it. The
+  adapter routes served all have their upstream in the files: their boot problems stop the boot.
+- API: `methods/helpers/hostedSiteNames.ts` (`heldSiteNames`: core ids, `dnsNames` / `staticNames`
+  of every core-info row, DNS records, then accounts and their aliases), used by
+  `system.platformConfig.set` / `validate` and by `bin/platform-config.js set` / `import`.
+- Tests `[PSR1]`..`[PSR10]` and `[PCBW7]` (business), `[PSRA1]`..`[PSRA11]` and `[HSB4]` (api-server); `[PLCS11]`
+  and `[PLCS13]` updated (the master reads both keys to check and log them, serves neither).
+  `[PSRA11]` walks the express routes: no first segment of an API route may be a dnsLess site name.
 
 ### Tests: no reset of the test configuration scope to empty; whole values in the ciphertext checks
 
@@ -431,6 +478,39 @@
   `[DLCU2]`, `[DLRF1]`, `[DLRC1]`, `[DLXC1]`.
 - `setupBoot`: a code file the server may not write (EACCES, EPERM, EROFS) is an info line, not a warning. Test
   `[DLSC1]`.
+- `rqliteProcess.start()`: a `join-pending` marker found while a process accepts connections on this core's rqlite
+  HTTP or Raft port (loopback; `acceptsConnections`) refuses the start, naming the port and the answering rqlited's
+  pid, and removes nothing (an rqlited of the previous start still running on the data dir). Test `[DLJNF]`; the
+  fake-rqlited harness uses random HTTP and Raft ports. The `joinAddresses`-without-`core.ip` refusal is now
+  `joinWithoutCoreIpProblem` (exported; test `[DLJNG]`).
+- `bin/check-config.js` reports the two refusals with the boot's wording: `checkDerivedServiceUrls` (given `core.url`
+  as `deriveCoreIdentity` leaves it; not judged when `serviceInfoUrl` is set) and `joinWithoutCoreIpProblem`. Tests
+  `[CKDS1]`, `[CKJA1]`.
+- Bootstrap `cliOps.newCore` never calls `ClusterCA.ensure()`: `issuingCaProblem` refuses, before any read of the
+  rows or write, a CA dir without `ca.key` + `ca.crt` or whose `ca.crt` differs (SHA-256 fingerprint) from the new
+  option `trustedCaFile` (`resolveContext` reads `storages.engines.rqlite.tls.caFile`; not compared when unset).
+  `newCore` no longer returns `caCreated`; `bin/bootstrap.js new-core` drops the "back up the CA" step. Tests
+  `[BNCA1]`, `[BNCA2]`, `[BRCXA]`; the cliOps and e2e suites create the CA first.
+- `ackHandler` no longer writes the core-info row: the token is consumed and the snapshot returned; `available`
+  is written by the core's own `Platform.registerSelf` (after its storages, so after its Raft join). Tests
+  `[ACKAV]`, `[ACKRV]` (revoke-token --ip removes an acked core that never started); the e2e suite asserts the row
+  stays unavailable after the ack.
+- Review follow-ups: `fetchStatusPid` gives up after 2 s (`AbortSignal.timeout`), so the `join-pending` refusal is
+  not held by a listener that never answers (in `[DLJNF]`); `issuingCaProblem` matches any certificate of a
+  multi-certificate `trustedCaFile` and reports an unreadable CA dir (EACCES) as such (tests in `[BNCA2]`,
+  `[BNCA3]`; `[BNCA1]` also checks a refused `--replace` keeps the earlier tokens); `ClusterCA.issueNodeCert`
+  throws without a CA instead of calling `ensure()` (test `[CLNC1]`); `ackHandler`'s `PlatformDBLike` drops
+  `setCoreInfo`. The `core-not-joined` message and two comments (`systemPlatformConfig.ts`, `routes/system.ts`)
+  no longer say the ack opens the core. New test `[RSPR1]` (`register-self-preregistered-seq.test.js`):
+  `registerSelf` over a pre-registered row ends available with a release, and keeps an administrator's closure.
+- Bootstrap `applyBundle.appliedBundle({ configDir, tlsDir })` (exported): `bootstrap-config.yml` with the
+  `--bootstrap` header (`BOOTSTRAP_HEADER`, also used by `writeBootstrapConfig`), a `core.id`, the
+  `storages.engines.rqlite.tls` paths of `tlsDir`, the three TLS files readable and `node.crt` issued to
+  `CN=<core.id>` by `ca.crt`; or `{ problem }`. `consumer.consume` with a missing bundle file returns
+  `{ alreadyApplied: true, ackResponse: null, ... }` when it holds, and otherwise refuses with the problem. Test
+  `[BSRS1]`. `DnsRegistration.unregisterNewCore`
+  is unchanged (it removes an unavailable row without `release`, which now includes an acked core that never
+  started).
 
 ### Audit chain: hash chain of the stored audit records
 
