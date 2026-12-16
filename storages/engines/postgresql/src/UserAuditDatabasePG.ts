@@ -119,6 +119,10 @@ const NO_STREAM_INDEX: StreamIndexView = { isComplete: () => false };
  */
 const ACCOUNT_ID = '(SELECT $1::text)';
 
+/** The trail's head and its highest chained seq, read under the trail's lock before a chained write or an import batch. */
+const CHAIN_STATE_OF_TRAIL = `SELECT (SELECT row_to_json(h) FROM audit_chain_head h WHERE h.user_id = ${ACCOUNT_ID}) AS head, ` +
+  `(SELECT max(seq) FROM audit_chain WHERE user_id = ${ACCOUNT_ID}) AS max_seq`;
+
 /**
  * The insert of one record. The second form writes nothing for a user id the
  * users index does not hold, and keeps the index entry it found until the
@@ -357,8 +361,7 @@ class UserAuditDatabasePG {
           'SET LOCAL lock_timeout TO DEFAULT');
         // A statement of its own, after the lock: its snapshot sees every write committed before.
         const state = (await client.query(
-          'SELECT (SELECT row_to_json(h) FROM audit_chain_head h WHERE h.user_id = $1) AS head, ' +
-          '(SELECT max(seq) FROM audit_chain WHERE user_id = $1) AS max_seq', [userId])).rows[0];
+          CHAIN_STATE_OF_TRAIL, [userId])).rows[0];
         const head = state.head as HeadJson | null;
         const maxSeq = bigint(state.max_seq);
         const now = Date.now();
@@ -458,7 +461,7 @@ class UserAuditDatabasePG {
    * (hidden rows included), or null when the record is gone.
    */
   async auditChainRows (afterSeq: number | null, limit: number): Promise<AuditChainRow[]> {
-    const res = await this.readDb.query(CHAIN_ROWS_SELECT + 'WHERE c.user_id = $1 AND ($2::bigint IS NULL OR c.seq > $2::bigint) ORDER BY c.seq ASC LIMIT $3',
+    const res = await this.readDb.query(CHAIN_ROWS_SELECT + `WHERE c.user_id = ${ACCOUNT_ID} AND ($2::bigint IS NULL OR c.seq > $2::bigint) ORDER BY c.seq ASC LIMIT $3`,
       [this.userId, afterSeq, limit]);
     return res.rows.map(chainRowOf);
   }
@@ -466,15 +469,15 @@ class UserAuditDatabasePG {
   /** The chain rows of these records (each with its record as read back), in seq order. */
   async auditChainRowsOf (eventIds: string[]): Promise<AuditChainRow[]> {
     if (eventIds.length === 0) return [];
-    const res = await this.readDb.query(CHAIN_ROWS_SELECT + 'WHERE c.user_id = $1 AND c.eventid = ANY($2::text[]) ORDER BY c.seq ASC', [this.userId, eventIds]);
+    const res = await this.readDb.query(CHAIN_ROWS_SELECT + `WHERE c.user_id = ${ACCOUNT_ID} AND c.eventid = ANY($2::text[]) ORDER BY c.seq ASC`, [this.userId, eventIds]);
     return res.rows.map(chainRowOf);
   }
 
   /** Records without a chain row whose id sorts after `afterId`, in id order (hidden rows included). */
   async auditUnchainedRows (afterId: string | null, limit: number): Promise<AuditEvent[]> {
     const res = await this.readDb.query(
-      'SELECT a.* FROM audit_events a WHERE a.user_id = $1 AND a.eventid > $2 ' +
-      'AND NOT EXISTS (SELECT 1 FROM audit_chain c WHERE c.user_id = $1 AND c.eventid = a.eventid) ORDER BY a.eventid ASC LIMIT $3',
+      `SELECT a.* FROM audit_events a WHERE a.user_id = ${ACCOUNT_ID} AND a.eventid > $2 ` +
+      `AND NOT EXISTS (SELECT 1 FROM audit_chain c WHERE c.user_id = ${ACCOUNT_ID} AND c.eventid = a.eventid) ORDER BY a.eventid ASC LIMIT $3`,
       [this.userId, afterId ?? '', limit]);
     return res.rows.map((r) => fromDB(r as AuditRow));
   }
@@ -815,8 +818,7 @@ class UserAuditDatabasePG {
           `SELECT pg_advisory_xact_lock(${AUDIT_CHAIN_LOCK_CLASS}, hashtext(${(client as unknown as EscapingClient).escapeLiteral(userId)})); ` +
           'SET LOCAL lock_timeout TO DEFAULT');
         const state = (await client.query(
-          'SELECT (SELECT row_to_json(h) FROM audit_chain_head h WHERE h.user_id = $1) AS head, ' +
-          '(SELECT max(seq) FROM audit_chain WHERE user_id = $1) AS max_seq', [userId])).rows[0];
+          CHAIN_STATE_OF_TRAIL, [userId])).rows[0];
         const head = state.head as HeadJson | null;
         const maxSeq = bigint(state.max_seq);
         const now = Date.now();
@@ -840,9 +842,16 @@ class UserAuditDatabasePG {
           seq = head.seq + 1;
           prevHash = head.row_hash;
         }
-        // The ids of the batch that already have a chain row: one statement.
-        const bound = new Set((await client.query('SELECT eventid FROM audit_chain WHERE user_id = $1 AND eventid = ANY($2::text[])',
-          [userId, rows.map((r) => r.eventid).filter((id) => id != null)])).rows.map((r) => String(r.eventid)));
+        // The ids of the batch that already have a chain row: one statement,
+        // one probe of the unique key (user_id, eventid) per id of the batch.
+        // It runs inside the batch's `maxMs`: a read of the account's chain
+        // here grew with the account until each batch imported one row. The
+        // account as ACCOUNT_ID (statistics that do not know it); the ids
+        // driving a scalar lookup each (no statistics at all: `eventid =
+        // ANY(...)` with the account then still read its chain by `user_id`).
+        const bound = new Set((await client.query('SELECT t.id FROM unnest($2::text[]) AS t(id) ' +
+          `WHERE (SELECT 1 FROM audit_chain c WHERE c.user_id = ${ACCOUNT_ID} AND c.eventid = t.id) IS NOT NULL`,
+        [userId, rows.map((r) => r.eventid).filter((id) => id != null)])).rows.map((r) => String(r.id)));
         const links: { seq: number[], eventid: string[], origin: string[], prevHash: string[], rowHash: string[] } = { seq: [], eventid: [], origin: [], prevHash: [], rowHash: [] };
         let consumed = 0;
         let imported = 0;
