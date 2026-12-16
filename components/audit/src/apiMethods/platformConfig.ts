@@ -33,9 +33,24 @@
  * rows; `prune` the rows of a core that left the platform), recorded the
  * same way with the core, the key and the values before and after.
  */
+/**
+ * `admin.cli.platformConfig.set` / `.unset`: a write of a secret key
+ * (`KeyDef.secret`) of the platform rows by `bin/platform-config.js` (set
+ * --secret, seed --with-secrets, import, unset), recorded the same way with
+ * the key and `before` / `after` as `{ set, fingerprint }`, `secret: true`:
+ * never a value. (A secret of a row of a core is recorded under
+ * `admin.cli.coreConfig.*` the same way.)
+ *
+ * The records of the API writes of a secret key (`system.platformConfig.set`
+ * / `.delete`, `system.coreConfig.set` / `.delete`) carry `secret: true`,
+ * `before` / `after` as `{ set, fingerprint }`, `changed`, and
+ * `clearSecrets` (the bound secrets a change of their destination removed).
+ */
 export const CLI_ACTS: readonly string[] = Object.freeze([
   'admin.cli.platformConfig.ledgerRetentionShortened',
   'admin.cli.platformConfig.orphansAllowed',
+  'admin.cli.platformConfig.set',
+  'admin.cli.platformConfig.unset',
   'admin.cli.coreConfig.set',
   'admin.cli.coreConfig.unset',
   'admin.cli.coreConfig.prune'

@@ -5,7 +5,9 @@
  * Refer to LICENSE file
  */
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 import { isInProcessSmtpMissing } from 'business/src/emails/mailCapability.ts';
+import { stableStringify } from 'business/src/effectiveConfig/redact.ts';
 import { mailTemplateRules } from 'business/src/emails/sensitiveTemplates.ts';
 import { meterCallerMail } from './mailBudgets.ts';
 import type { MailClass } from './mailBudgets.ts';
@@ -253,34 +255,90 @@ function guardedCallback (callback: MailCallback): MailCallback {
  * skipped instead). Errors reach the callback marked as logged, like on the
  * HTTP paths; whether a failure fails the request is the caller's choice.
  */
+/** The settings the in-process mail component of this process was started with (a digest, kept in memory), null: not started here. */
+let mailDigest: string | null = null;
+/** Starts and restarts of the mail component, one at a time. */
+let mailChain: Promise<unknown> = Promise.resolve();
+/** Sends in progress on the mail component (a restart waits for them, at most MAIL_DRAIN_MS). */
+let mailInFlight = 0;
+const MAIL_DRAIN_MS = 30 * 1000;
+
+function mailSettingsDigest (emailSettings: { smtp?: unknown; from?: unknown; defaultLang?: unknown }): string {
+  return createHash('sha256').update(stableStringify({ smtp: emailSettings.smtp ?? null, from: emailSettings.from ?? null, defaultLang: emailSettings.defaultLang ?? null })).digest('hex');
+}
+
+/**
+ * The in-process mail component of this process, started with
+ * `emailSettings` (its SMTP transport, sender and default language): started
+ * at the first send, and started again when those settings changed since (a
+ * row of the platform store, or the files after a reload), once the sends in
+ * progress on it ended. So a changed SMTP credential is used by the next mail
+ * without a restart of the workers. Answers false when mail is not configured
+ * (no SMTP host): nothing started.
+ */
+export async function readyInProcessMail (emailSettings: { smtp?: Record<string, unknown>; from?: unknown; defaultLang?: unknown }): Promise<boolean> {
+  const mail = require('mail');
+  const digest = mailSettingsDigest(emailSettings);
+  if (mail.isActive() && mailDigest === digest) return true;
+  const run = mailChain.then(async () => {
+    if (mail.isActive() && mailDigest === digest) return true;
+    if (mail.isActive()) {
+      const until = Date.now() + MAIL_DRAIN_MS;
+      // The sends in progress end on their own (other async calls): wait for them, at most MAIL_DRAIN_MS.
+      for (;;) {
+        if (mailInFlight === 0 || Date.now() >= until) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      await mail.close();
+      mailDigest = null;
+      logger.info('the mail transport settings changed: the mail component starts again with them');
+    }
+    // No SMTP host: mail is not configured (the boot warns once).
+    if (isInProcessSmtpMissing({ ...emailSettings, method: 'in-process' })) return false;
+    const platformDB = require('storages').platformDB;
+    if (!platformDB || typeof platformDB.getAllMailTemplates !== 'function') {
+      throw errors.unexpectedError('in-process mail: PlatformDB is not initialised — storages.init() must run before any sendmail call.');
+    }
+    await mail.init({
+      getAllMailTemplates: platformDB.getAllMailTemplates.bind(platformDB),
+      smtp: emailSettings.smtp,
+      from: emailSettings.from,
+      defaultLang: typeof emailSettings.defaultLang === 'string' && emailSettings.defaultLang !== '' ? emailSettings.defaultLang : 'en',
+      rules: () => mailTemplateRules(getConfigSync())
+    });
+    mailDigest = digest;
+    return true;
+  });
+  mailChain = run.catch(() => {});
+  return await run;
+}
+
+/** Sends through the mail component, counted while in progress (a restart waits for it). */
+export async function sendInProcess<T> (send: () => Promise<T>): Promise<T> {
+  mailInFlight++;
+  try {
+    return await send();
+  } finally {
+    mailInFlight--;
+  }
+}
+
 function _sendmailInProcess (emailSettings: EmailSettings, template: string, recipient: Recipient, subs: Substitutions, lang: string, callback: MailCallback): void {
   (async () => {
     const mail = require('mail');
-    if (!mail.isActive()) {
-      // No SMTP host: mail is not configured (the boot warns once). The send
-      // is skipped like a switched-off mail class, not reported as a failure.
-      if (isInProcessSmtpMissing(emailSettings)) {
-        logger.debug('Mail not configured (services.email.smtp.host is not set): ' + template + ' mail not sent');
-        return null;
-      }
-      const platformDB = require('storages').platformDB;
-      if (!platformDB || typeof platformDB.getAllMailTemplates !== 'function') {
-        throw errors.unexpectedError('in-process mail: PlatformDB is not initialised — storages.init() must run before any sendmail call.');
-      }
-      await mail.init({
-        getAllMailTemplates: platformDB.getAllMailTemplates.bind(platformDB),
-        smtp: emailSettings.smtp,
-        from: emailSettings.from,
-        defaultLang: emailSettings.defaultLang || 'en',
-        rules: () => mailTemplateRules(getConfigSync())
-      });
+    // No SMTP host: mail is not configured (the boot warns once). The send
+    // is skipped like a switched-off mail class, not reported as a failure.
+    if (isInProcessSmtpMissing(emailSettings)) {
+      logger.debug('Mail not configured (services.email.smtp.host is not set): ' + template + ' mail not sent');
+      return null;
     }
-    const result = await mail.send({
+    if (!await readyInProcessMail(emailSettings)) return null;
+    const result: MailResponse = await sendInProcess(() => mail.send({
       type: template,
       lang,
       recipient,
       substitutions: subs
-    });
+    }));
     return result;
   })().then(
     (res) => callback(null, res),

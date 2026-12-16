@@ -4,10 +4,11 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
-import { isDeepStrictEqual } from 'node:util';
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
-import { RevisionMovedError } from 'business/src/platformConfig/index.ts';
-import type { Entry, KeyDef, UpdatedBy, WriteOptions } from 'business/src/platformConfig/index.ts';
+import {
+  RevisionMovedError, secretOf, isSealed, secretView, localSecretView, openingKey, sealingKey, sameStored, configStoreSettings
+} from 'business/src/platformConfig/index.ts';
+import type { Entry, KeyDef, UpdatedBy, WriteOptions, Family, NotApplied, SecretKeyError } from 'business/src/platformConfig/index.ts';
 import { coreIdOf } from 'business/src/platformConfig/boot.ts';
 import { fingerprint, fingerprintKey } from 'business/src/effectiveConfig/redact.ts';
 import { factory as errors, APIError } from 'errors';
@@ -71,12 +72,81 @@ export function bootRequiredRefusal (key: string, bootRequired: readonly string[
  * The 400 of a value its key refuses (`valueErrors`): the schema's errors, or
  * the reason of the key's own value check in the message itself.
  */
-export function valueRefusal (key: string, valueErrors: unknown[]) {
+export function valueRefusal (key: string, valueErrors: unknown[], def?: KeyDef | null) {
+  // A secret: the places refused only (a validator's message may quote the value).
+  if (secretOf(def) != null) {
+    const paths = [...new Set(valueErrors.map((e) => (e as { path?: unknown })?.path).filter((p): p is string => typeof p === 'string' && p.length <= 200))];
+    return errors.invalidParametersFormat(`The value of "${key}" does not match its schema (a secret: the value is not quoted).`, { key, secret: true, paths });
+  }
   const refused = valueErrors.length === 1 ? valueErrors[0] as { code?: unknown; message?: unknown } : null;
   const message = refused?.code === 'VALUE_REFUSED' && typeof refused.message === 'string'
     ? `The value of "${key}" is refused: ${refused.message.replace(/\.$/, '')}.`
     : `The value of "${key}" does not match its schema.`;
   return errors.invalidParametersFormat(message, { key, errors: valueErrors });
+}
+
+/**
+ * The refusals of a secret write through this core, or null: this core takes
+ * no secret from the store (403 `platform-config-secrets-off`), or it has no
+ * key to seal one of `family` (409 `platform-config-key-root-unset`,
+ * `core-secrets-key-missing`).
+ */
+export function secretWriteRefusal (config: ConfigReader & { getLocal?: (key: string) => unknown }, family: Family, key: string, def: KeyDef) {
+  if (secretOf(def) == null) return null;
+  if (!configStoreSettings(config).secrets) {
+    return new APIError('platform-config-secrets-off',
+      `This core takes no secret from the platform store (platform.configStore.secrets: false): "${key}" is not written through it. Write it through another core, or set it in this core's files.`,
+      { httpStatus: 403, data: { key } });
+  }
+  const sealing = sealingKey(family, config);
+  if ('problem' in sealing) return new APIError(sealing.problem.id, sealing.problem.message, { httpStatus: 409, data: { key } });
+  return null;
+}
+
+/** The refusal of a SecretKeyError thrown by a write (the key went missing between the check and the write). */
+export function secretKeyRefusal (err: SecretKeyError, key: string) {
+  return new APIError(err.problem.id, err.problem.message, { httpStatus: 409, data: { key } });
+}
+
+/**
+ * One secret key as this core sees it: never a value. `set` (a row exists),
+ * its `fingerprint`, whether this core holds the key that opens it
+ * (`opensHere`), why it is not applied here (`notApplied`, `notAppliedReason`),
+ * what this core reads (`effective`: `set`, `fingerprint`, `source`), the
+ * value of this core's files (`local`, by fingerprint), the destination keys.
+ */
+export function secretEntryView (config: ConfigReader & { getLocal: (key: string) => unknown }, family: Family, key: string, def: KeyDef,
+  entry: Entry | null, notApplied: NotApplied | null, base: Record<string, unknown>,
+  inherited?: { source: string; row: Entry } | null): Record<string, unknown> {
+  const path = key.split('.').join(':');
+  const loadable = entry != null && isSealed(entry.value);
+  const applied = loadable && notApplied == null;
+  const localValue = config.getLocal(path);
+  const local = localSecretView(family, config, key, localValue);
+  const out: Record<string, unknown> = { ...base, secret: true, set: entry != null, boundTo: [...(secretOf(def)?.boundTo ?? [])] };
+  if (applied) {
+    out.effective = { ...secretView(entry.value), source: base.source };
+  } else if (inherited != null) {
+    out.effective = { ...secretView(inherited.row.value), source: inherited.source };
+  } else {
+    out.effective = { ...local, source: 'local' };
+  }
+  if (local.set) out.local = local;
+  if (entry != null) {
+    out.fingerprint = isSealed(entry.value) ? entry.value.fp : null;
+    out.updatedAt = entry.updatedAt;
+    out.updatedBy = entry.updatedBy;
+    const material = openingKey(family, config);
+    out.opensHere = loadable && material != null && material.check === (entry.value as { kc: string }).kc;
+    if (notApplied != null) {
+      out.notApplied = notApplied.detail;
+      out.notAppliedReason = notApplied.reason;
+    } else if (!loadable) {
+      out.notApplied = 'the row does not hold a sealed value: never applied';
+      out.notAppliedReason = 'secret-damaged';
+    }
+  }
+  return out;
 }
 
 /** The refusal of parameters other than `allowed`, or null. */
@@ -121,6 +191,8 @@ export function stepUpMissing (config: ConfigReader, def: KeyDef, subject: Admin
  */
 export function auditValue (config: ConfigReader, key: string, def: KeyDef, entry: Entry | null): unknown {
   if (entry == null) return null;
+  // A sealed value (a secret): its fingerprint, never the envelope.
+  if (isSealed(entry.value)) return secretView(entry.value);
   if (!def.sensitive) return entry.value;
   const fpKey = fingerprintKey(config.get('auth:filesReadTokenSecret'));
   return fpKey != null ? { set: true, fingerprint: fingerprint(fpKey, key, entry.value) } : { set: true };
@@ -135,9 +207,11 @@ export function recordAct (config: ConfigReader, context: ConfigMethodContext, k
   context.auditIntegrityPayload = {
     ...base,
     ...extra,
+    ...(secretOf(def) != null || isSealed(before?.value) || isSealed(after?.value) ? { secret: true } : {}),
     key,
     before: auditValue(config, key, def, before),
     after: auditValue(config, key, def, after),
-    changed: !isDeepStrictEqual(before?.value, after?.value)
+    // Two seals of one value differ by their nonce: compared by fingerprint.
+    changed: !sameStored(before?.value, after?.value)
   };
 }

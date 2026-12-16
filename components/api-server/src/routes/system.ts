@@ -9,6 +9,7 @@ import type { PryvRequest } from './_types.ts';
 import type { Application, Response, NextFunction } from 'express';
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import { isInProcessSmtpMissing } from 'business/src/emails/mailCapability.ts';
+import { readyInProcessMail, sendInProcess } from '../methods/helpers/mailing.ts';
 // `context` is attached by setMinimalMethodContext earlier in the chain.
 const require = createRequire(import.meta.url);
 const errors = require('errors').factory;
@@ -464,24 +465,16 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
         return next(errors.invalidRequestStructure('recipient.email is required'));
       }
       const mail = require('mail');
-      if (!mail.isActive()) {
-        const emailCfg = (config.get('services:email') || {}) as { smtp?: { host?: string }; from?: unknown; defaultLang?: string };
-        // Mail not configured is a state of the core, not an unexpected error.
-        // send-test always delivers in-process, whatever `method` says; the
-        // host check is the shared one (missing or a placeholder).
-        if (isInProcessSmtpMissing({ ...emailCfg, method: 'in-process' })) {
-          return next(errors.apiUnavailable('Mail is not configured: services.email.smtp.host is required for send-test'));
-        }
-        const platformDB = require('storages').platformDB;
-        await mail.init({
-          getAllMailTemplates: platformDB.getAllMailTemplates.bind(platformDB),
-          smtp: emailCfg.smtp,
-          from: emailCfg.from,
-          defaultLang: emailCfg.defaultLang || 'en',
-          rules: () => mailTemplateRules(config)
-        });
+      const emailCfg = (config.get('services:email') || {}) as { smtp?: { host?: string }; from?: unknown; defaultLang?: string };
+      // Mail not configured is a state of the core, not an unexpected error.
+      // send-test always delivers in-process, whatever `method` says; the
+      // host check is the shared one (missing or a placeholder). The mail
+      // component follows the transport settings in force (started again
+      // when they changed: a credential set in the platform store is tested).
+      if (isInProcessSmtpMissing({ ...emailCfg, method: 'in-process' }) || !await readyInProcessMail(emailCfg)) {
+        return next(errors.apiUnavailable('Mail is not configured: services.email.smtp.host is required for send-test'));
       }
-      const result = await mail.send({ type, lang, recipient: recipientObj, substitutions: mail.sendTestSubstitutions(recipientObj.email) });
+      const result: { sent?: boolean } = await sendInProcess(() => mail.send({ type, lang, recipient: recipientObj, substitutions: mail.sendTestSubstitutions(recipientObj.email) }));
       res.status(200).json({ sent: result.sent === true });
     } catch (err) {
       if (err != null && (err as { id?: string }).id === 'unknown-resource') {
