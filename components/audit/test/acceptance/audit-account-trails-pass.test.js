@@ -341,4 +341,27 @@ describe('[AATP] the retention pass over the account trails of a core', function
     assert.deepStrictEqual([out2.notOpened, out2.trails], [1, 0]);
     assert.deepStrictEqual(byHand.storage.opened, []);
   });
+
+  it('[AATP14] a slow anchor command: the pass waits for the anchor lines of each trail it cut, so none is dropped by a short queue', async () => {
+    const p = prefix();
+    const ids = [];
+    for (let i = 0; i < 8; i++) ids.push(await trailOf(p + String.fromCharCode(97 + i), [60, 59]));
+    const pair = crypto.generateKeyPairSync('ed25519');
+    const file = path.join(tmpDir, 'slow-anchor-' + cuid() + '.jsonl');
+    // One line per run of the command, each run slower than a cut; a queue of two lines.
+    const sink = new AuditAnchor({ command: ['sh', '-c', 'sleep 0.1; cat >> "$0"', file], queueMax: 2 });
+    const checkpointer = new AuditCheckpointer({ privateKey: pair.privateKey, anchor: sink });
+    const { auditAnchorTrouble } = require('audit/src/auditCheckpoints.ts');
+    const before = { ...auditAnchorTrouble };
+    const out = await pruneAccountTrails(deps(p, { checkpointer, flushAnchor: () => sink.flush() }));
+    await sink.flush();
+    assert.deepStrictEqual([out.cut, out.removed], [8, 16]);
+    assert.deepStrictEqual([auditAnchorTrouble.dropped - before.dropped, auditAnchorTrouble.command - before.command], [0, 0], 'no anchor line dropped nor failed');
+    let signed = 0;
+    for (const id of ids) signed += (await (await storage.forUser(id)).auditCheckpoints()).filter((c) => c.signature != null).length;
+    const lines = fs.readFileSync(file, 'utf8').trim().split('\n').filter((l) => l !== '').map(parseAnchorLine);
+    assert.ok(signed >= 16, 'a signed prune anchor and a signed head per cut: ' + signed);
+    assert.strictEqual(lines.length, signed, 'one anchor line per signed checkpoint');
+    assert.deepStrictEqual([...new Set(lines.map((l) => l.userId))].sort(), ids);
+  });
 });
