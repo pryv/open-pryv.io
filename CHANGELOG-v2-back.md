@@ -185,6 +185,11 @@
 - `[ADKS5]` checked that a short fragment of the plain text was absent from the stored ciphertext, which random
   ciphertext contains by chance now and then: it looks for the whole values.
 
+### Portal default version 0.13.0
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.13.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
+
 ### Platform configuration: the boot cache
 
 - boiler: `init({ lateSync })`, steps run at the end of `Config.initSync` (files and defaults loaded,
