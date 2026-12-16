@@ -149,6 +149,14 @@ export type TrailKind<R> = {
   trailId: string;
   /** The method id of the record of a removal (written in the trail itself). */
   prunedMethodId: string;
+  /**
+   * The type of the record of a removal, when the kind has one: the lookup of
+   * that record then reads the records of that type only (on PostgreSQL by
+   * account and type, not across the whole trail). The type narrows what is
+   * read, never what is believed: the record still counts only when it
+   * matches the stored checkpoint and its row verifies.
+   */
+  prunedRecordType?: string;
   /** The words of the log lines (`platform trail retention`). */
   label: string;
   /** The configuration key of the retention, for the log of a refused cut. */
@@ -196,12 +204,11 @@ function yieldingRows (trail: PrunableTrail): (afterSeq: number, limit: number) 
 const READ_BACK_LIMIT = 20;
 const EXPORT_LOOKUP_LIMIT = 100;
 
-/** The newest records of a method id in the trail, newest first. */
-async function newestOf (trail: PrunableTrail, methodId: string, limit: number): Promise<TrailEvent[]> {
-  return (await trail.getEvents({
-    query: [{ type: 'streamsQuery', content: [[{ any: ['action-' + methodId] }]] }],
-    options: { sort: { time: -1 }, limit }
-  })) ?? [];
+/** The newest records of a method id in the trail (of that type only, when one is given), newest first. */
+async function newestOf (trail: PrunableTrail, methodId: string, limit: number, type?: string): Promise<TrailEvent[]> {
+  const query: unknown[] = [{ type: 'streamsQuery', content: [[{ any: ['action-' + methodId] }]] }];
+  if (type != null) query.push({ type: 'typesList', content: [type] });
+  return (await trail.getEvents({ query, options: { sort: { time: -1 }, limit } })) ?? [];
 }
 
 /** Chain rows read at most (in pages of READ_BACK_PAGE) after the head read before a write, to find the record it wrote. */
@@ -446,7 +453,7 @@ type Signer = Pick<AuditCheckpointer, 'build' | 'verifies' | 'signing'>;
 async function previousAnchorRecord (kind: TrailKind<unknown>, trail: PrunableTrail, cp: AuditCheckpoint, checkpoints: AuditCheckpoint[], checkpointer: Pick<AuditCheckpointer, 'verifies' | 'signing'>, head: AuditChainHead | null, logger: LoggerLike): Promise<{ from: PruneAnchor['from'], unverified: UnverifiedAnchor[] } | null> {
   if (typeof trail.auditChainRowsOf !== 'function' || typeof trail.auditChainRows !== 'function') return null;
   const limit = anchorLookupLimit;
-  const read = await newestOf(trail, kind.prunedMethodId, limit);
+  const read = await newestOf(trail, kind.prunedMethodId, limit, kind.prunedRecordType);
   if (read.length >= limit) {
     logger.error(`${kind.label}: more than ${limit - 1} records of removals in the trail: the record of the prune anchored at seq ${cp.seq} ` +
       'cannot be told among them (their times are not evidence): the next anchor vouches for nothing below it (from: gap)');
@@ -921,7 +928,7 @@ export async function pruneTrail<R> (kind: TrailKind<R>, deps: TrailPruneDeps<R>
         let written: TrailEvent | null | undefined = chained?.event;
         if (written == null) {
           // Not chained (a trail that does not chain, or chain trouble): the newest records of removals.
-          written = (await newestOf(deps.trail, kind.prunedMethodId, READ_BACK_LIMIT)).find(isOurs);
+          written = (await newestOf(deps.trail, kind.prunedMethodId, READ_BACK_LIMIT, kind.prunedRecordType)).find(isOurs);
           // The record of an anchored removal must be in the audit chain: written outside it (chain trouble), the
           // verifier could never find the record of that anchor, and nothing would vouch below it for good.
           if (written != null && anchor != null && typeof deps.trail.auditChainRowsOf === 'function' &&
@@ -1024,6 +1031,8 @@ export async function pruneTrail<R> (kind: TrailKind<R>, deps: TrailPruneDeps<R>
 
 /** The record of a removal from an account's own trail, written in that trail before the removal. */
 export const ACCOUNT_PRUNED_METHOD_ID = 'account.auditPruned';
+/** The type of the records the server writes in an account's own trail (`account.restored`, the record of a removal). */
+export const ACCOUNT_RECORD_TYPE = 'audit-log/account';
 /** The record, in the platform trail, of a pass (or a run by hand) over the account trails of a core. */
 export const ACCOUNT_TRAILS_PRUNED_METHOD_ID = 'admin.accountTrails.pruned';
 /**
@@ -1067,6 +1076,7 @@ export function accountTrailKind (userId: string): TrailKind<AccountPrunedRecord
   return {
     trailId: userId,
     prunedMethodId: ACCOUNT_PRUNED_METHOD_ID,
+    prunedRecordType: ACCOUNT_RECORD_TYPE,
     label: `account trail retention (${userId})`,
     retentionKey: 'audit.accountTrails.retentionDays',
     exports: false,

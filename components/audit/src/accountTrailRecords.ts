@@ -7,7 +7,7 @@
 import { getLogger } from '@pryv/boiler';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import timestamp from 'unix-timestamp';
-import { ACCOUNT_PRUNED_METHOD_ID } from './trailRetention.ts';
+import { ACCOUNT_PRUNED_METHOD_ID, ACCOUNT_RECORD_TYPE } from './trailRetention.ts';
 import type { AccountPrunedRecord } from './trailRetention.ts';
 
 /**
@@ -20,8 +20,6 @@ import type { AccountPrunedRecord } from './trailRetention.ts';
  */
 
 const logger = getLogger('account-trail-retention');
-
-const ACCOUNT_EVENT_TYPE = 'audit-log/account';
 
 type ConfigReader = { get (key: string): unknown };
 
@@ -49,7 +47,7 @@ export async function recordAccountAuditPruned (userId: string, record: AccountP
       created: now,
       modified: now,
       trashed: false,
-      type: ACCOUNT_EVENT_TYPE,
+      type: ACCOUNT_RECORD_TYPE,
       content: { action: ACCOUNT_PRUNED_METHOD_ID, source: { name: 'system' }, record }
     }, ACCOUNT_PRUNED_METHOD_ID, 'event');
     return true;

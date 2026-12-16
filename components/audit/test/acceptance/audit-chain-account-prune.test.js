@@ -451,6 +451,65 @@ describe('[AAPR] audit chain: the removal of the oldest records of an account\'s
     assert.deepStrictEqual(fails(await verify(trail, userId)), []);
   });
 
+  /** A proxy on `trail` that keeps the query of each read of the records of `methodId`, as passed (the engine adds its own conditions to it). */
+  function lookups (trail, methodId) {
+    const seen = [];
+    const proxy = new Proxy(trail, {
+      get (target, prop) {
+        if (prop === 'getEvents') {
+          return async (params) => {
+            const query = JSON.stringify(params.query);
+            if (query.includes('"action-' + methodId + '"')) seen.push(JSON.parse(query));
+            return await target.getEvents(params);
+          };
+        }
+        const v = target[prop];
+        return typeof v === 'function' ? v.bind(target) : v;
+      }
+    });
+    return { proxy, seen };
+  }
+
+  it('[AAPR22] the record of the previous cut is looked up among the records of its type on an account\'s trail, by its action alone on the platform trail', async () => {
+    const config = await getConfig();
+    const { userId, trail } = await newTrail();
+    await write(trail, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert.strictEqual((await prune(trail, userId, 2.5, 0, { record: (record) => recordAccountAuditPruned(userId, record, config) })).status, 'pruned');
+    const account = lookups(trail, ACCOUNT_PRUNED_METHOD_ID);
+    assert.strictEqual((await prune(account.proxy, userId, 5.5, 20)).status, 'pruned');
+    assert.ok(account.seen.length > 0, 'the record of the previous cut was looked up');
+    for (const query of account.seen) {
+      assert.deepStrictEqual(query, [
+        { type: 'streamsQuery', content: [[{ any: ['action-' + ACCOUNT_PRUNED_METHOD_ID] }]] },
+        { type: 'typesList', content: ['audit-log/account'] }
+      ]);
+    }
+    // The server dated its record now, after the second one: the second cut is the record of the highest anchor.
+    const anchor = (await records(trail)).map((e) => e.content.record.result.anchor).reduce((a, b) => (b.seq > a.seq ? b : a));
+    assert.deepStrictEqual([anchor.seq, anchor.from], [6, 'prune-anchor'], 'the server\'s record of the previous cut is found by its type');
+
+    const pt = await resetPlatformTrail();
+    await write(pt, [0, 1, 2, 3, 4, 5]);
+    const platform = lookups(pt, PLATFORM_PRUNED_METHOD_ID);
+    for (const [before, at] of [[1.5, 10], [3.5, 11]]) {
+      const out = await prunePlatformTrail({
+        retentionDays: null,
+        before: T0 + before,
+        trigger: 'cli',
+        trail: platform.proxy,
+        state: null,
+        coreId: 'aapr',
+        logger: SILENT,
+        record: async (record) => { await pt.createEvent(row(T0 + at, PLATFORM_PRUNED_METHOD_ID, { subject: { via: 'system' }, ...record })); return true; }
+      });
+      assert.strictEqual(out.status, 'pruned');
+    }
+    assert.ok(platform.seen.length > 0, 'the record of the previous cut was looked up');
+    for (const query of platform.seen) {
+      assert.deepStrictEqual(query, [{ type: 'streamsQuery', content: [[{ any: ['action-' + PLATFORM_PRUNED_METHOD_ID] }]] }]);
+    }
+  });
+
   it('[AAPR8] chained records missing inside the range (a restore removed by hand): refused at the first missing seq', async () => {
     const { userId, trail } = await newTrail();
     await write(trail, [0, 1]); // seq 1, 2
