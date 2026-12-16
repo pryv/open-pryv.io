@@ -185,6 +185,11 @@
 - `[ADKS5]` and `[ACTR2C]` checked that a 3- or 4-character fragment of the plain text ("Ada", "1980") was absent
   from the stored ciphertext, which random ciphertext contains by chance now and then: they look for the whole values.
 
+### Portal default version 0.13.0
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.13.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
+
 ### Platform configuration: the boot cache
 
 - boiler: `init({ lateSync })`, steps run at the end of `Config.initSync` (files and defaults loaded,

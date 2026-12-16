@@ -98,6 +98,13 @@
 - `bin/platform-config.js set hostedSites|adapterRoutes`, `config/lockdown-profiles/gitops.yml` lists
   both keys read-only.
 
+### Portal: platform portal 0.13.0
+
+- The default portal entry serves the published platform portal 0.13.0
+  (https://pryv.github.io/app-web-platform-portal/0.13.0/): the boot cache of each core (state, refresh) and the
+  keys read before the store answers, a confirmation before removing a row a core needs at boot (`force`), and the
+  hosted sites and adapter routes as platform rows. Contract 1, unchanged.
+
 ### Platform configuration: the boot cache, the keys read before the store answers
 
 - **Boot cache.** The master of each core keeps a copy of the platform store values the core applied
