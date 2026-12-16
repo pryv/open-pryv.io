@@ -1169,6 +1169,10 @@ class Platform {
     const { secretFingerprints } = require('business/src/platformConfig/secretFingerprints.ts');
     const fingerprints = secretFingerprints(this.#config);
     if (Object.keys(fingerprints).length > 0) info.secretFingerprints = fingerprints;
+    // Whether this core can seal its own secrets in the platform store (`core.secretsKey` set): the portal says it before a write.
+    const { coreSecretsKey, CORE_SECRETS_KEY_MIN_LENGTH } = require('business/src/platformConfig/secrets.ts');
+    const ownKey = coreSecretsKey(this.#config);
+    info.secretsKey = ownKey != null && ownKey.length >= CORE_SECRETS_KEY_MIN_LENGTH;
     // Availability: `core.available: false` in the files always wins
     // (`availableFile`); otherwise an administrator's closure of the core
     // (`closed`, `system.cores.setAvailability`) is carried over the restart.

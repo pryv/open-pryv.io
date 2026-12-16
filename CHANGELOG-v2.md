@@ -2,6 +2,67 @@
 
 ## Unreleased
 
+### Secrets in the platform store: mail transport per core, second factor by SMS
+
+- **New: a key of the platform store may be a secret** (the list routes say `secret: true`). Its row holds the value
+  sealed (AES-256-GCM, the row named in the authenticated data, padded so its length does not show), never in clear,
+  and no route answers it: the views of `/system/admin/platform-config` and `/system/admin/core-config/:coreId` give
+  `set`, `fingerprint` (8 hex characters, equal on every core that holds the key, of no use without it), `opensHere`,
+  `notApplied` / `notAppliedReason` (`secret-key`: no key, or sealed under another; `secret-damaged`;
+  `secret-destination`; `secrets-off`), `effective` and `local` (this core's files) by fingerprint, and `boundTo` (the
+  destination keys). Written with the existing `PUT` / `DELETE` (owner only: `config:security` /
+  `coreConfig:security`, and a recent second factor); the answer of a write adds `secret`, `set`, `fingerprint`,
+  `updatedAt`, `updatedBy`, never the value. The history, the audit records (`secret: true`, `before` / `after` as
+  `{ set, fingerprint }`), the export of `bin/platform-config.js` and the boot cache hold fingerprints or the sealed
+  value only; a secret is never revertible from the history. A refused value names the places only (`data.paths`),
+  never the value.
+- **Two keys.** A secret of the whole platform is sealed under the key root (`auth.keyRoot`, which must be set on the
+  core that writes it: else 409 `platform-config-key-root-unset`); a secret of one core under that core's new
+  **`core.secretsKey`** (409 `core-secrets-key-missing` without it): the other cores replicate a value they cannot
+  open. A core that cannot open a row keeps its files' value and reports why; its boot never fails on it.
+- **The keys of this release.**
+  - Per core (`/system/admin/core-config/:coreId`): `services.email.smtp.host`, `.port`, `.secure`, `services.email.url`
+    (owner only, second factor: they decide where the credential is sent), and the secrets `services.email.smtp.auth`
+    (`{ user, pass }`, one object, bound to the host and port) and `services.email.key` (bound to the url). A
+    credential is applied only on a core whose destination is the one it was entered for; changing a destination
+    under a stored credential answers 409 `platform-config-secret-bound` (`data.secrets`) unless the body (or the
+    `DELETE` query) says `clearSecrets: true`, which removes the bound credentials in the same call (`clearedSecrets`
+    in the answer, `clearSecrets` in the audit record); the dry run answers `wouldClearSecrets`.
+  - Platform-wide: the second factor by SMS, `services.mfa.defaultMethod`, `services.mfa.methods.sms.active`, `.mode`,
+    `.contentKeys`, `.codeLength` (6 to 10, higher is stricter), `.codeTtlSeconds` (30 to 3600, lower is stricter),
+    `.sendLimits.minIntervalSeconds` (higher is stricter), `.sendLimits.perUserPerHour`, `.perCorePerHour`,
+    `.perDestinationPerDay` (lower is stricter, 0 stays a line of the files), all owner only with a second factor, a
+    core's own stricter value staying for those with an order; and the secret `services.mfa.methods.sms.endpoints`
+    (URLs, request templates and headers, one object replacing the files' endpoints), which a core may override with a
+    row of its own (a region with its own provider). The legacy `services.mfa.sms.*` and `services.mfa.mode` stay in
+    the files.
+- **Applied at once.** A worker starts its mail component again when the SMTP settings or the sender
+  (`services.email.from.*`, previously applied at the next restart of the workers) changed, once the sends in progress
+  ended; the SMS method is built again when its settings change. A changed credential is used by the next mail or SMS.
+- **The seed of the API never copies a secret out of a core's files** (skipped, with the reason); the shell can
+  (`bin/platform-config.js seed --with-secrets`).
+- **`platform.configStore.secrets: false`** (per core, files only): the core applies no secret row, refuses a secret
+  written through it (403 `platform-config-secrets-off`) and caches none; the list routes answer it under
+  `configStore.secrets`. The core-info row of each core says `secretsKey: true | false`.
+- `bin/platform-config.js`: `set --secret <key>` and `core set --secret <key>` read the value from stdin (a prompt
+  without echo, or a pipe) or `--value-file <file>` (refused when other users may read it), never from an argument
+  (`set <secret> <value>` is refused); `secrets status`; `seed --with-secrets`; `export --no-secrets`; `import` writes a
+  sealed value as it is, refuses a clear one and needs `--force` for one this core cannot open; `get`, `list` and
+  `cache show` print fingerprints. Each secret write is recorded in the platform trail
+  (`admin.cli.platformConfig.set` / `.unset`, `admin.cli.coreConfig.set` / `.unset`) by fingerprint.
+- **Operator notice: `core.secretsKey`.** New per-core secret line, generated by `bin/init.js` and at the join of a
+  core (never carried by a bootstrap bundle, kept when a core joins again); an existing core runs as before without
+  it, but its own secrets cannot be written until the line is added (a random value of at least 32 characters, e.g.
+  `openssl rand -base64 48`, then a restart). Back it up with the other secrets of the core's files: lost, the core's
+  secrets are set again. A set value shorter than 32 characters, a placeholder, or one equal to `auth.keyRoot` or
+  `auth.adminAccessKey` refuses the boot.
+- **Operator notice: owner-only destinations.** The mail transport's destination keys and the SMS keys are owner only
+  with a second factor: an `operator` role can no longer point a stored credential at another host.
+- **Operator notice: rollback.** A release before this one ignores the secret rows (skipped as unknown or refused
+  rows) and uses its files' credentials: keep the file lines of a credential set in the store until no core can be
+  rolled back (the files report says so); a rollback leaving `platform.configStore.secrets` in a file is not refused.
+- The `verify.success` boot problem of the SMS settings no longer quotes the value.
+
 ### Boot cache: keyed from the key root, ignored once after the upgrade
 
 - The `mac` of each core's boot cache (`platform-config-cache.json`) is now keyed from the key root

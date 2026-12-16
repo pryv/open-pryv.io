@@ -99,6 +99,8 @@ export interface CoreInfo {
    * holding the same secret, the value never leaves the core.
    */
   secretFingerprints?: Record<string, string>;
+  /** True when the core holds a `core.secretsKey` (it can seal its own secrets in the platform store). */
+  secretsKey?: boolean;
   [key: string]: unknown;
 }
 

@@ -171,7 +171,7 @@ async function stageBundle ({ armoredBundle, passphrase, configDir, tlsDir, asNo
   };
   try {
     writeTlsFiles(stagingDir, bundle);
-    writeBootstrapConfig(stagingDir, bundle, tlsPaths, asNonVoter, bundlePath, armoredBundle);
+    writeBootstrapConfig(stagingDir, bundle, tlsPaths, asNonVoter, bundlePath, armoredBundle, ownSecretsKey(configPath, operatorOverride));
   } catch (err) {
     discard();
     throw err;
@@ -681,7 +681,26 @@ function at (obj: unknown, keys: string[]): unknown {
   return current;
 }
 
-function writeBootstrapConfig (dir: string, bundle: BundleShape, tlsPaths: TlsPaths, asNonVoter: boolean, bundlePath: string | undefined, armoredBundle: string): string {
+/**
+ * The `core.secretsKey` of the joining core: never carried by the bundle
+ * (another core must not hold it), generated here, or kept from the
+ * bootstrap file of an earlier join of this core (a new one would leave the
+ * secrets it sealed unreadable). Null when the operator's own override sets
+ * one (it wins over this file).
+ */
+function ownSecretsKey (configPath: string, operatorOverride: unknown): string | null {
+  const operatorCore = (operatorOverride as { core?: { secretsKey?: unknown } } | null)?.core;
+  if (typeof operatorCore?.secretsKey === 'string' && operatorCore.secretsKey !== '') return null;
+  try {
+    const previous = yaml.load(fs.readFileSync(configPath, 'utf8')) as { core?: { secretsKey?: unknown } } | null;
+    const kept = previous?.core?.secretsKey;
+    if (typeof kept === 'string' && kept.length >= 32) return kept;
+  } catch { /* no earlier file, or unreadable: a new key */ }
+  return crypto.randomBytes(48).toString('base64');
+}
+
+function writeBootstrapConfig (dir: string, bundle: BundleShape, tlsPaths: TlsPaths, asNonVoter: boolean, bundlePath: string | undefined, armoredBundle: string,
+  secretsKey: string | null = null): string {
   const configPath = path.join(dir, BOOTSTRAP_FILE_NAME);
   // What a later start with --bootstrap compares with (see `appliedBundle`).
   const record =
@@ -695,7 +714,10 @@ function writeBootstrapConfig (dir: string, bundle: BundleShape, tlsPaths: TlsPa
     '# It holds platform secrets: keep it readable by the service user only.\n' +
     '# Precedence: below override-config.yml (your settings, never written by\n' +
     '# --bootstrap), above env vars and --config files.\n\n';
-  fs.writeFileSync(configPath, header + yaml.dump(bootstrapConfig(bundle, tlsPaths, asNonVoter), { lineWidth: 200 }), { mode: 0o600 });
+  const content = bootstrapConfig(bundle, tlsPaths, asNonVoter);
+  // This core's own key for its secrets in the platform store (generated here, see ownSecretsKey).
+  if (secretsKey != null) content.core = { ...(content.core as Record<string, unknown> ?? {}), secretsKey };
+  fs.writeFileSync(configPath, header + yaml.dump(content, { lineWidth: 200 }), { mode: 0o600 });
   return configPath;
 }
 
