@@ -8,8 +8,7 @@ import { createRequire } from 'node:module';
 import type { PryvRequest } from './_types.ts';
 import type { Application, Response, NextFunction } from 'express';
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
-import { isInProcessSmtpMissing } from 'business/src/emails/mailCapability.ts';
-import { readyInProcessMail, sendInProcess } from '../methods/helpers/mailing.ts';
+import { withInProcessMail } from '../methods/helpers/mailing.ts';
 // `context` is attached by setMinimalMethodContext earlier in the chain.
 const require = createRequire(import.meta.url);
 const errors = require('errors').factory;
@@ -471,12 +470,12 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       // host check is the shared one (missing or a placeholder). The mail
       // component follows the transport settings in force (started again
       // when they changed: a credential set in the platform store is tested).
-      const missing = isInProcessSmtpMissing({ ...emailCfg, method: 'in-process' });
-      if ((missing && !mail.isActive()) || (!missing && !await readyInProcessMail(emailCfg))) {
+      // (A removed host closes the component this helper started: nothing is sent with the former transport.)
+      const done = await withInProcessMail<{ sent?: boolean }>(emailCfg, () => mail.send({ type, lang, recipient: recipientObj, substitutions: mail.sendTestSubstitutions(recipientObj.email) }));
+      if (!done.sent) {
         return next(errors.apiUnavailable('Mail is not configured: services.email.smtp.host is required for send-test'));
       }
-      const result: { sent?: boolean } = await sendInProcess(() => mail.send({ type, lang, recipient: recipientObj, substitutions: mail.sendTestSubstitutions(recipientObj.email) }));
-      res.status(200).json({ sent: result.sent === true });
+      res.status(200).json({ sent: done.result.sent === true });
     } catch (err) {
       if (err != null && (err as { id?: string }).id === 'unknown-resource') {
         return next(errors.unknownResource('mail template'));
