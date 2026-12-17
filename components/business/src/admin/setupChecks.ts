@@ -8,6 +8,7 @@
 import { describeAdminConfig, adminMfaRequired, portalUrl } from './config.ts';
 import { deriveHostnames } from '../acme/deriveHostnames.ts';
 import { describeKeyRoot } from '../keys/keyRoot.ts';
+import type { KeyRootStatus } from '../keys/keyRootGuard.ts';
 
 /**
  * The checks summary of the setup step "Checks": read-only, from the
@@ -31,8 +32,36 @@ export type SetupChecksInput = {
   certificates: Array<{ hostname?: string; expiresAt?: number }> | null;
   /** Migrations not applied yet, or null when not readable. */
   pendingMigrations: number | null;
+  /**
+   * How the root in effect compares with the platform store row
+   * `key-root/check` (`keys/keyRootGuard.ts` `verifyKeyRoot`), null when the
+   * row could not be read; not given: the row is not part of the check.
+   */
+  keyRootRow?: KeyRootStatus['state'] | null;
   now: number;
 };
+
+const SEVERITY: Record<SetupCheckStatus, number> = { ok: 0, info: 1, warn: 2, blocking: 3 };
+
+/** The part of the `key-root` check that the platform store row gives. */
+function keyRootRowPart (state: KeyRootStatus['state'] | null): { status: SetupCheckStatus; detail: string } | null {
+  switch (state) {
+    case 'match': return { status: 'ok', detail: 'The platform store row key-root/check matches the key root in effect.' };
+    case 'mismatch': return {
+      status: 'blocking',
+      detail: 'The key root in effect is not the one the platform store row key-root/check records: a core with this configuration ' +
+        'refuses to start, and the command-line tools refuse to run (`node bin/keys.js status` shows the state).'
+    };
+    case 'absent': return { status: 'warn', detail: 'The platform store has no key-root/check row: the next core start records the key root in effect.' };
+    case 'unreadable': return {
+      status: 'warn',
+      detail: 'The platform store row key-root/check is not readable (written by a later release, or damaged): the key root is not checked at start.'
+    };
+    case 'no-root': return null;
+    case null: return { status: 'warn', detail: 'The platform store row key-root/check could not be read.' };
+    default: return null;
+  }
+}
 
 const DAY_MS = 24 * 3600 * 1000;
 
@@ -154,12 +183,21 @@ export function setupChecks (input: SetupChecksInput): SetupCheck[] {
     ? 'break-glass: the admin key reaches only the break-glass routes; administration goes through administrator sessions.'
     : 'full: the admin key still authenticates every /system route (auth.adminAccessKeyScope).');
 
-  // --- key root --- //
+  // --- key root: the configuration, then the platform store row --- //
   const keyRoot = describeKeyRoot(config);
+  const parts: Array<{ status: SetupCheckStatus; detail: string }> = [];
   if (keyRoot.source === 'keyRoot' && keyRoot.warnings.length === 0) {
-    add('key-root', 'ok', 'Key root', 'auth.keyRoot is set and differs from the admin key.');
+    parts.push({ status: 'ok', detail: 'auth.keyRoot is set and differs from the admin key.' });
   } else if (keyRoot.warnings.length > 0) {
-    add('key-root', 'warn', 'Key root', keyRoot.warnings.join(' '));
+    parts.push({ status: 'warn', detail: keyRoot.warnings.join(' ') });
+  }
+  if (parts.length > 0 && input.keyRootRow !== undefined) {
+    const row = keyRootRowPart(input.keyRootRow);
+    if (row != null) parts.push(row);
+  }
+  if (parts.length > 0) {
+    const status = parts.reduce((worst, p) => SEVERITY[p.status] > SEVERITY[worst] ? p.status : worst, 'ok' as SetupCheckStatus);
+    add('key-root', status, 'Key root', parts.map((p) => p.detail).join(' '));
   }
   return checks;
 }
