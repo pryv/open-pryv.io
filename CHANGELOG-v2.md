@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fix: a core catching up on its Raft log no longer fails its own start
+
+- A restart could fail at once with "the rqlited answering on port 4001 (pid unknown) is not the one just started":
+  the core's own new rqlited answered `/readyz` while it was still applying its Raft log, and its `/status` (which
+  names its pid) did not answer within the 2 s the start check waited. The check now asks again while its own
+  rqlited is running, for what is left of `storages.engines.rqlite.readyTimeoutMs` (at least 5 s). A start is still
+  refused when another rqlited answers on the port (another pid), when its own rqlited exits, or when no pid comes
+  at all (a message of its own). Seen on a non-voter core restarted for an upgrade; a service manager that restarts
+  the master recovered it, one without a restart policy left the core down.
+
 ### Platform store secrets: follow-ups
 
 - **An SMS endpoint header value holding a control character is refused** in a row of

@@ -801,11 +801,29 @@ async function start (opts: RqliteOpts): Promise<void> {
   // Readiness only proves that SOMETHING answers on the port: another rqlited
   // (an orphan of a previous master, or one started by hand) answers at once,
   // before our child has even failed to bind. Require the answering process to
-  // be our own child.
-  const answeringPid = await fetchStatusPid(httpUrl, authHeader);
+  // be our own child. Our own child may answer `/readyz` before `/status`
+  // (a node still applying its Raft log answers `/status` late): while the
+  // pid cannot be read and our child is alive, ask again, for what is left of
+  // the readiness budget (at least STATUS_PID_MIN_WAIT_MS). Refused when
+  // another pid answers, when our child exits, or when no pid comes at all.
+  const childAlive = () => child.exitCode == null && child.signalCode == null;
+  const pidDeadline = Date.now() + Math.max(readyTimeoutMs - elapsedMs, STATUS_PID_MIN_WAIT_MS);
+  let answeringPid = await fetchStatusPid(httpUrl, authHeader);
+  while (answeringPid == null && childAlive() && Date.now() < pidDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, STATUS_PID_RETRY_MS));
+    answeringPid = await fetchStatusPid(httpUrl, authHeader);
+  }
   if (answeringPid !== child.pid) {
-    if (child.exitCode == null && child.signalCode == null) {
+    const stillRunning = childAlive();
+    if (stillRunning) {
       try { child.kill('SIGTERM'); } catch { /* already gone */ }
+    }
+    if (answeringPid == null && stillRunning) {
+      throw new Error(`rqlited answered ${httpUrl}/readyz but its /status gave no pid within ` +
+        `${formatSeconds(Math.max(readyTimeoutMs - elapsedMs, STATUS_PID_MIN_WAIT_MS))}: the rqlited answering on port ${httpPort} ` +
+        `could not be confirmed as the one just started (pid ${child.pid}), which was stopped. If this node needs longer to ` +
+        'start, raise storages.engines.rqlite.readyTimeoutMs; if another rqlited holds the port or the data dir ' +
+        `${absDataDir}, stop it before starting the master.`);
     }
     throw new Error(`rqlited exited before becoming ready: the rqlited answering on port ${httpPort} ` +
       `(pid ${answeringPid ?? 'unknown'}) is not the one just started (pid ${child.pid}); another ` +
@@ -853,6 +871,9 @@ function isRunning (): boolean {
 
 /** How long `fetchStatusPid` waits for `/status`: a listener that accepts and never answers must not hold a start. */
 const STATUS_PID_TIMEOUT_MS = 2000;
+/** The least time `start` keeps asking `/status` for the pid of its own child, and the pause between two asks. */
+const STATUS_PID_MIN_WAIT_MS = 5000;
+const STATUS_PID_RETRY_MS = 500;
 
 /**
  * The pid of the rqlited answering at `httpUrl` (`/status` -> `os.pid`), or

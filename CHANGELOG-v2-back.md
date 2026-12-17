@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### rqlited start: the pid check waits for its own child's `/status`
+
+- `storages/engines/rqlite/src/rqliteProcess.ts` `start`: after readiness, `fetchStatusPid` is asked again every
+  `STATUS_PID_RETRY_MS` (500 ms) while the pid is unknown and the child is alive, up to the rest of `readyTimeoutMs`
+  (at least `STATUS_PID_MIN_WAIT_MS`, 5 s). An unknown pid with the child still running is refused with its own
+  message (the child stopped); a foreign pid, or the child gone, keeps the previous message. Tests `[RQE4]` (late
+  `/status`, start succeeds) and `[RQE5]` (`/status` without a pid, refused), both failing before the change.
+
 ### Platform configuration secrets: follow-ups
 
 - `schema.ts`: `SMS_HEADER_VALUE`, the pattern of an SMS endpoint header value (no control character but the tab).
