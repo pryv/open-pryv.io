@@ -125,10 +125,8 @@ const SAMPLES = {
 };
 const FAMILIES = /^(services\.email|letsEncrypt|sharedSecrets|delegation|cmc|setup)\.|^oauth\.(accessTokenTTL|refreshTokenTTL|refreshReuseGraceSeconds|refreshRetireGraceSeconds|idTokenTTL|developerTerms|clientRegistration\.limits\.|clientRegistration\.audiences|clientMetadataDocuments\.)/;
 
-// Read when the workers start: what their start reads.
+// Read when the workers start: what their start reads (the mail sender is read at each send: [PSRWE]).
 const AT_RESTART = {
-  'services.email.from.name': (config) => config.get('services:email').from.name,
-  'services.email.from.address': (config) => config.get('services:email').from.address,
   'cmc.memberAccess.defaultTtl': (config) => memberAccessOptionsFromConfig(config).defaultTtl,
   'cmc.memberAccess.minTtl': (config) => memberAccessOptionsFromConfig(config).minTtl,
   'cmc.memberAccess.maxTtl': (config) => memberAccessOptionsFromConfig(config).maxTtl,

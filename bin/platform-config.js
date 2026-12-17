@@ -373,11 +373,19 @@ async function getCommand (ctx, key) {
 /**
  * The problems the boot checks of the key's area find with `value` applied
  * on this core (as the API refuses them), for a key of the schema and a
- * value it accepts; [] otherwise (the write itself refuses those).
+ * value it accepts; [] otherwise (the write itself refuses those). Judged
+ * over what this core reads (as the API's workers do): its files with the
+ * store's rows applied, the secrets opened, and `changes` (the other keys
+ * the same command writes; undefined: a row removed) applied too. The key's
+ * own entry in `changes` is left out: it is the value judged.
  */
-async function crossCheck (config, pc, key, value) {
+async function crossCheck ({ config, db, pc }, key, value, changes = new Map()) {
   if (!pc.isValidKeyName(key) || pc.keyDef(key) == null || pc.valueErrors(key, value) != null) return [];
-  return await pc.crossCheckProblems(config, key, value);
+  if (pc.keyDef(key).crossCheck == null) return [];
+  const others = new Map([...changes].filter(([k]) => k !== key));
+  const reader = await pc.readerWith(config, db, others);
+  // `getLocal`: the files, as at a write through the API (an object value merges with them, not with the row in force).
+  return await pc.crossCheckProblems({ get: (p) => reader.get(p), getLocal: (p) => config.getLocal(p) }, key, value);
 }
 
 /**
@@ -437,7 +445,7 @@ function siteNamesRefused (problems, force) {
 
 async function setCommand ({ config, db, pc }, key, raw, force, shorten, allowOrphans) {
   const value = parseValue(raw);
-  if (crossCheckRefused((await crossCheck(config, pc, key, value)).map((p) => key + ': ' + p), force)) return 1;
+  if (crossCheckRefused((await crossCheck({ config, db, pc }, key, value)).map((p) => key + ': ' + p), force)) return 1;
   if (siteNamesRefused(await siteNameProblems({ db, pc }, key, value), force)) return 1;
   if (shorten) refuseUnrecordedShortening(config);
   const orphans = key === 'hostings' && pc.valueErrors(key, value) == null
@@ -631,12 +639,17 @@ async function importCommand ({ config, db, pc }, file, force, allowOrphans, wit
     }
     if (pc.valueErrors(key, value) != null) { problems.push(key + ': value refused by the schema'); continue; }
     const shortening = lengthenOnlyProblem(pc, key, await pc.getEntry(db, key), value);
-    if (shortening != null) { problems.push(shortening); shortens = true; continue; }
-    for (const p of await crossCheck(config, pc, key, value)) checks.push(key + ': ' + p);
+    if (shortening != null) { problems.push(shortening); shortens = true; }
   }
   if (problems.length > 0) {
     console.error('platform-config: nothing imported:\n  ' + problems.join('\n  ') + (shortens ? SHORTEN_ELSEWHERE_HINT : ''));
     return 1;
+  }
+  // Each key judged with the other keys of the file applied, the sealed ones opened as a load opens them.
+  const imported = new Map(Object.entries(entries));
+  for (const [key, value] of imported) {
+    if (isSecretKey(pc, 'platform', key)) continue;
+    for (const p of await crossCheck(ctx, key, value, imported)) checks.push(key + ': ' + p);
   }
   // This core's rows: the checks of `core set` (cross-check, the hosting of
   // `core.hosting` in the hierarchy this core reads, with the imported
@@ -734,6 +747,8 @@ async function revertCommand ({ config, db, pc }, rawRev, force, allowOrphans) {
   const problems = [];
   const checks = [];
   let shortens = false;
+  // What the revert writes (undefined: the row removed), each key judged with the others reverted.
+  const revertedValues = new Map(entry.changes.map((c) => [c.key, c.before == null ? undefined : c.before.value]));
   for (const c of entry.changes) {
     const current = await pc.getEntry(db, c.key);
     const why = pc.revertProblem(c, current);
@@ -741,7 +756,7 @@ async function revertCommand ({ config, db, pc }, rawRev, force, allowOrphans) {
     // Reverting a change that lengthened (or created) the row of a key that only lengthens shortens it (or removes it).
     const shortening = lengthenOnlyProblem(pc, c.key, current, c.before == null ? undefined : c.before.value);
     if (shortening != null) { problems.push(shortening); shortens = true; continue; }
-    if (c.before != null) for (const p of await crossCheck(config, pc, c.key, c.before.value)) checks.push(c.key + ': ' + p);
+    if (c.before != null) for (const p of await crossCheck({ config, db, pc }, c.key, c.before.value, revertedValues)) checks.push(c.key + ': ' + p);
     // Reverting the creation of the row of a key the boot checks require removes it (as `unset`, refused without --force).
     if (c.before == null && current != null && pc.BOOT_REQUIRED_KEYS.includes(c.key)) {
       checks.push(c.key + ': required at boot, the cores whose files lack the line would lose the value at once');
@@ -1214,7 +1229,7 @@ async function setSecretCommand (ctx, family, args) {
     console.error('platform-config: refused: the value of ' + key + ' does not match its schema (at ' + paths + '; a secret: the value is not quoted)');
     return 1;
   }
-  const problems = family === 'core' ? await coreProblems(ctx, key, value) : await crossCheck(config, pc, key, value);
+  const problems = family === 'core' ? await coreProblems(ctx, key, value) : await crossCheck(ctx, key, value);
   if (crossCheckRefused(problems.map((p) => key + ': ' + p), args.force)) return 1;
   const coreId = thisCoreId(config);
   const reader = await pc.readerWith(config, db);

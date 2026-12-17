@@ -32,6 +32,21 @@
   `streams.get` with a `parentId` in these streams answers `unknown-referenced-resource`.
 - Change notifications: a scoped subscription is never told of a change in these streams.
 
+### Platform store secrets: follow-ups
+
+- **An SMS endpoint header value holding a control character is refused** in a row of
+  `services.mfa.methods.sms.endpoints` (a line break, CR or LF, anywhere in the value, a trailing one included; the
+  tab stays allowed): `PUT` answers the usual schema refusal, by places only. A stored row with such a value is no
+  longer applied (the core keeps its files' endpoints, with a warning); write it again without the line break.
+- **`bin/platform-config.js import` of an export with the SMS second factor on** no longer needs `--force`: the boot
+  checks of each key now read what the core would read, the store's rows and the file's other keys applied, the
+  sealed ones opened as a load opens them (before, they read this core's files only, so `services.mfa.methods.sms.active`
+  was refused for endpoints the export itself held). `set` and `revert` judge a value the same way, as the API does.
+- **`services.email.from.name` and `services.email.from.address` apply live** (`appliesAt: 'live'`): the next mail uses
+  a changed sender, and a change no longer lists the cores in `restartPending`.
+- **`bin/platform-config.js cache show`** names the release that wrote the boot cache as the API does (`apiVersion`,
+  from `.api-version`), not the package manifest's version.
+
 ### Secrets in the platform store: mail transport per core, second factor by SMS
 
 - **New: a key of the platform store may be a secret** (the list routes say `secret: true`). Its row holds the value
@@ -109,6 +124,13 @@
   rows) and uses its files' credentials: keep the file lines of a credential set in the store until no core can be
   rolled back (the files report says so); a rollback leaving `platform.configStore.secrets` in a file is not refused.
 - The `verify.success` boot problem of the SMS settings no longer quotes the value.
+
+### Portal: platform portal 0.14.0
+
+- The default portal entry serves the published platform portal 0.14.0
+  (https://pryv.github.io/app-web-platform-portal/0.14.0/): write-only secret fields (written or replaced, shown by
+  fingerprint only), the mail delivery and sender of each core (with a test mail) and the second factor by SMS, and
+  on the Overview the state of each core's own key (`core.secretsKey`). Contract 1, unchanged.
 
 ### Boot cache: keyed from the key root, ignored once after the upgrade
 
