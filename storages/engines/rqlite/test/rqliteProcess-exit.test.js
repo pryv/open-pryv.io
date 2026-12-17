@@ -159,4 +159,60 @@ describe('[RQEX] rqlited does not outlive its parent', function () {
       await new Promise((resolve) => orphan.close(resolve));
     }
   });
+
+  /** A fake rqlited answering /readyz at once and /status (with its own pid, or none) as `statusMode` says. */
+  function slowStatusBin (name, statusMode) {
+    const bin = path.join(dir, name);
+    fs.writeFileSync(bin, [
+      '#!/usr/bin/env node',
+      "const http = require('node:http');",
+      "const i = process.argv.indexOf('-http-addr');",
+      "const [host, port] = process.argv[i + 1].split(':');",
+      'const started = Date.now();',
+      'http.createServer((req, res) => {',
+      "  const json = (body) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };",
+      "  if (req.url.startsWith('/readyz')) return json({});",
+      statusMode === 'late'
+        // A node still applying its Raft log: /status answers only after 3 s (beyond one 2 s probe).
+        ? '  setTimeout(() => json({ os: { pid: process.pid } }), Math.max(0, 3000 - (Date.now() - started)));'
+        : '  json({});',
+      '}).listen(Number(port), host);',
+      "process.on('SIGTERM', () => process.exit(0));",
+      ''
+    ].join('\n'));
+    fs.chmodSync(bin, 0o755);
+    return bin;
+  }
+
+  it('[RQE4] start() succeeds when its own child answers /status only after a first probe timed out', async () => {
+    const { start, stop } = require(SRC);
+    const httpPort = await freePort();
+    await start({
+      coreId: 'rqex4',
+      binPath: slowStatusBin('fake-rqlited-late-status', 'late'),
+      dataDir: path.join(dir, 'data4'),
+      httpPort,
+      raftPort: httpPort + 1,
+      readyTimeoutMs: 10000,
+      log: () => {}
+    });
+    await stop(() => {});
+  });
+
+  it('[RQE5] start() refuses, and stops its child, when /status never gives a pid while the child is alive', async () => {
+    const { start } = require(SRC);
+    const httpPort = await freePort();
+    await assert.rejects(
+      start({
+        coreId: 'rqex5',
+        binPath: slowStatusBin('fake-rqlited-no-pid', 'none'),
+        dataDir: path.join(dir, 'data5'),
+        httpPort,
+        raftPort: httpPort + 1,
+        readyTimeoutMs: 3000,
+        log: () => {}
+      }),
+      /its \/status gave no pid within/
+    );
+  });
 });
