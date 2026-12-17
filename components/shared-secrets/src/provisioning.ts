@@ -123,9 +123,21 @@ function collectQueriedStreamIds (streams: unknown, into: string[] = []): string
   return into;
 }
 
+// The data-access layer resolves `:local:<id>` to the local stream `<id>`:
+// a read naming the namespace with that prefix reaches it as well.
+const LOCAL_STORE_PREFIX = ':local:';
+
+/** Whether `id` names the namespace, whatever its local-store prefix. */
+function namesNamespace (id: unknown): boolean {
+  if (typeof id !== 'string') return false;
+  let canonical = id;
+  while (canonical.startsWith(LOCAL_STORE_PREFIX)) canonical = canonical.slice(LOCAL_STORE_PREFIX.length);
+  return C.isSharedSecretStreamId(canonical);
+}
+
 /** True when a `streams` query parameter reaches into this namespace. */
 function queryTouchesNamespace (streams: unknown): boolean {
-  return collectQueriedStreamIds(streams).some((id) => C.isSharedSecretStreamId(id));
+  return collectQueriedStreamIds(streams).some(namesNamespace);
 }
 
 /**
@@ -150,8 +162,8 @@ function createEnsureStreamsOnReadHook (deps: {
     const userId = context?.user?.id;
     const accessId = context?.access?.id;
     const touches = queryTouchesNamespace(params?.streams) ||
-      C.isSharedSecretStreamId(params?.id) ||
-      C.isSharedSecretStreamId(params?.parentId);
+      namesNamespace(params?.id) ||
+      namesNamespace(params?.parentId);
     if (!touches || userId == null) return next();
     try {
       await ensureStreams({ mall: deps.mall, userId, accessId, logger: deps.logger });

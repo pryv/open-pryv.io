@@ -127,7 +127,9 @@ function validateContentQueryStores (context: MethodContext, params: GetEventsPa
  *    - Add to streams query `not` streams that must not be exposed permissions => with level = "none",
  *      the hidden region roots (local store), the named-only region roots (shared secrets,
  *      emails: local `*` queries), and for a non-personal access the account root and the
- *      roots of the named-only regions it reaches nothing of (emails; local store)
+ *      roots of the named-only regions it reaches nothing of (emails; local store); then the
+ *      ids a hidden or named-only region withholds from the access are dropped from `any` (an
+ *      `all` entry naming one makes the query match nothing), fail-closed
  *
  *  6. streamQueryExpandStreams
  *    - Each "streamId" of the queries is "expanded" (i.e. transformed in an array of streamId that includes the streams and it's chidlren)
@@ -356,6 +358,14 @@ async function streamQueryCheckPermissionsAndReplaceStars (context: MethodContex
       unAccessibleStreamIds.push(cleanStreamId);
       return;
     }
+    // A stream an `own-substream` region refuses to this access (another
+    // access's shared-secret substream, the namespace root) is refused on its
+    // id, before the lookup, whether it exists or not: the answer never tells
+    // whether another access has created a shared secret.
+    if (storeId === storeDataUtils.LocalStoreId && hiddenRegions.namedRegionGrant(context.access, cleanStreamId) === false) {
+      unAuthorizedStreamIds.push(cleanStreamId);
+      return;
+    }
     let stream = await context.streamForStreamId(cleanStreamId, storeId);
     if (stream == null && storeId === storeDataUtils.LocalStoreId && await recoverReservedStream(cleanStreamId)) {
       stream = await context.streamForStreamId(cleanStreamId, storeId);
@@ -510,6 +520,20 @@ function streamQueryAddForcedAndForbiddenStreams (context: MethodContext, params
         streamQuery.any = [];
       } else if (Array.isArray(streamQuery.any) && streamQuery.any.some(hiddenFromAccess)) {
         streamQuery.any = streamQuery.any.filter((id) => !hiddenFromAccess(id));
+      }
+      // The same fail-closed drop for the named-only regions: a stream they
+      // withhold from this access (anything of the emails container, another
+      // access's shared-secret substream) that reached `any` (the permissions
+      // answered for it: a `none` region leaves them alone, so a named query
+      // answers an empty list) is dropped, whatever it is below the region's
+      // root, which the `not` root alone would not exclude once named in
+      // `any`; an `all` entry naming one makes the query match nothing.
+      const withheldFromAccess = (id: unknown) => typeof id === 'string' &&
+        hiddenRegions.isNamedStreamWithheldFrom(context.access, hasDoNotExpandMarker(id) ? stripDoNotExpandMarker(id) : id);
+      if (Array.isArray(streamQuery.all) && streamQuery.all.some(withheldFromAccess)) {
+        streamQuery.any = [];
+      } else if (Array.isArray(streamQuery.any) && streamQuery.any.some(withheldFromAccess)) {
+        streamQuery.any = streamQuery.any.filter((id) => !withheldFromAccess(id));
       }
     }
 

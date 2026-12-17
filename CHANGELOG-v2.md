@@ -43,7 +43,13 @@
   access whatever its permissions (an access reading `*` got an empty list). The personal access is unchanged.
 - Changed: `streams.get` with a `parentId` spelled with the local-store prefix (`:local::_shared-secrets:<id>`)
   answers as the plain spelling: `403 forbidden` for another access's substream (it answered
-  `unknown-referenced-resource`), the listing for the access's own.
+  `unknown-referenced-resource`), the listing for the access's own (an empty one before its first shared secret,
+  where it answered `unknown-referenced-resource`).
+- Changed: `events.get` naming another access's shared-secret substream answers `403 forbidden` whether that
+  substream exists or not (a missing one answered `unknown-referenced-resource`, which told whether that access
+  had ever created a shared secret).
+- Stricter: a stream below the emails container is never read by an app or shared access, whatever its
+  permissions, as the container itself (no such stream is created by the API).
 
 ### Fix: a core catching up on its Raft log no longer fails its own start
 

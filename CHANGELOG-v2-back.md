@@ -45,6 +45,12 @@
 - `AccessLogic.canListStream` takes the region's verdict for the emails container too (`false` for an access
   other than the personal one): `streams.get` `parentId` answers as for a stream the access cannot list. Tests
   `[NMR1]` to `[NMR6]` (API, both engines), `[NMR7]` to `[NMRC]` (unit).
+- `events.get` (and the notification scopes, which share its steps): a fail-closed drop of the ids a named-only
+  region withholds from the access, beside the hidden-region drop in `streamQueryAddForcedAndForbiddenStreams` (a
+  `none` region leaves `canGetEventsOnStream` to the permissions, and the `not` root alone does not exclude a
+  descendant named in `any`); `streamExistsAndCanGetEventsOnStream` refuses an id an `own-substream` region refuses
+  before the stream lookup. The shared-secrets read-path provisioning recognises the `:local:` spelling
+  (`namesNamespace`). Tests `[NMRD]` to `[NMRG]`, `[SHSPL]`.
 
 ### rqlited start: the pid check waits for its own child's `/status`
 

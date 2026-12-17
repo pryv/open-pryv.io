@@ -186,4 +186,65 @@ describe('[NMRA] named-only stream regions', function () {
       assert.strictEqual(one.status, status, id + ': ' + JSON.stringify(one.body));
     }
   });
+
+  it('[NMRD] events reads: a stream below the emails container (written storage-side) is read by no access other than the personal one, named or granted', async function () {
+    const { getMall } = require('mall');
+    const { getUsersRepository } = require('business/src/users/index.ts');
+    const userId = await (await getUsersRepository()).getUserIdForUsername(username);
+    const child = EMAILS + 'nmrd' + cuid().toLowerCase().slice(-8);
+    await fixturesUser.stream({ id: child, parentId: EMAILS, name: child });
+    const childEventId = (await (await getMall()).events.create(userId, { streamIds: [child], type: 'note/txt', content: 'nmrd' })).id;
+    const granted = cuid();
+    await fixturesUser.access({ token: granted, type: 'app', permissions: [{ streamId: child, level: 'read' }] });
+
+    for (const [label, token, query] of [
+      ['app * named', appA.token, { streams: JSON.stringify([child]) }],
+      ['app * named, marker', appA.token, { streams: JSON.stringify([child + '!']) }],
+      ['app * in all', appA.token, { streams: JSON.stringify([{ any: ['nmr-plain'], all: [child] }]) }],
+      ['granted, no streams', granted, {}],
+      ['granted, named', granted, { streams: JSON.stringify([child]) }]
+    ]) {
+      const res = await eventsGet(token, query);
+      assert.strictEqual(res.status, 200, label + ': ' + JSON.stringify(res.body));
+      assert.ok(!res.body.events.some((e) => e.id === childEventId), label + ': ' + JSON.stringify(res.body.events.map((e) => e.id)));
+    }
+    // control: the personal access reads it by name
+    const own = await eventsGet(personal, { streams: JSON.stringify([child]) });
+    assert.deepStrictEqual(own.body.events.map((e) => e.id), [childEventId]);
+  });
+
+  it('[NMRE] events reads: another access\'s shared-secret substream is refused whether it exists or not', async function () {
+    for (const id of [SS_ROOT + appB.id, SS_ROOT + 'missing' + cuid(), SS_ROOT + 'missing' + cuid() + '!']) {
+      const res = await eventsGet(appA.token, { streams: JSON.stringify([id]) });
+      assert.strictEqual(res.status, 403, id + ': ' + JSON.stringify(res.body));
+      assert.strictEqual(res.body.error?.id, 'forbidden', JSON.stringify(res.body));
+    }
+  });
+
+  it('[NMRF] events reads: the marker, local-store and `all` spellings of the two namespaces answer as the plain ones', async function () {
+    for (const streams of [[EMAILS + '!'], [':local:' + EMAILS], [{ any: ['nmr-plain'], all: [EMAILS + '!'] }], [{ any: ['nmr-plain'], all: [EMAILS] }]]) {
+      const res = await eventsGet(appA.token, { streams: JSON.stringify(streams) });
+      assert.strictEqual(res.status, 200, JSON.stringify(streams) + ': ' + JSON.stringify(res.body));
+      assert.ok(!res.body.events.some((e) => e.id === emailItemId || (e.streamIds || []).some((s) => s.startsWith(EMAILS))),
+        JSON.stringify(streams) + ': ' + JSON.stringify(res.body.events));
+    }
+    for (const streams of [[SS_ROOT + appB.id + '!'], [':local:' + SS_ROOT + appB.id]]) {
+      const res = await eventsGet(appA.token, { streams: JSON.stringify(streams) });
+      assert.strictEqual(res.status, 403, JSON.stringify(streams) + ': ' + JSON.stringify(res.body));
+    }
+    const ownLocal = await eventsGet(appA.token, { streams: JSON.stringify([':local:' + SS_ROOT + appA.id]) });
+    assert.strictEqual(ownLocal.status, 200, JSON.stringify(ownLocal.body));
+    assert.deepStrictEqual(ownLocal.body.events.map((e) => e.id), [itemA]);
+  });
+
+  it('[NMRG] streams.get: an access\'s own substream spelled with the local-store prefix is listed, also before its first secret', async function () {
+    const res = await streamsGet(appA.token, { parentId: ':local:' + SS_ROOT + appA.id });
+    assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+    const fresh = await apiApp([{ streamId: 'nmr-plain', level: 'read' }]);
+    for (const parentId of [':local:' + SS_ROOT + fresh.id, SS_ROOT + fresh.id]) {
+      const first = await streamsGet(fresh.token, { parentId });
+      assert.strictEqual(first.status, 200, parentId + ': ' + JSON.stringify(first.body));
+      assert.deepStrictEqual(first.body.streams, []);
+    }
+  });
 });
