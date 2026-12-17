@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Key root: `bin/keys.js`, the command-line tools check the root
+
+- New operator tool `bin/keys.js`. `status [--json]` shows, per purpose, where its key comes from: its dedicated
+  setting, `auth.keyRoot`, or `auth.adminAccessKey` while `auth.keyRoot` is not set; whether a dedicated key is
+  pinned; the key ids stored with the token and erasure ledger rows; the check value of the root and the state of
+  the platform row `key-root/check`. It prints no key; exit code 2 when the root is not the platform's.
+  `pin --out <file>` writes to a new file (mode 0600, never printed) the dedicated settings
+  `services.mfa.methods.totp.secretsKey`, `account.autoDeletion.transfer.identitySecretsKey` and
+  `accountErasure.ledger.hmacKey` set to the keys the root derives today: copied into the configuration of every
+  core, they keep these keys (and every stored TOTP secret, transfer identity and ledger row) when the root changes
+  later. Pinning the identity key changes the key of the transfer claim and decline links: links mailed before stop
+  verifying until the next reminder. See "The key root" in `INSTALL.md`.
+- Stricter: the command-line tools that read or write data under keys derived from the root (`access-tokens`,
+  `admin`, `backup`, `erasures`, `migrate`, `observability`, `platform-config`, `integrity-check`, `breach-scope`,
+  `access-scope-audit`, `backfill-access-index`, `hfs-author-scrub`, `cmc-scrub-credentials`, `keys pin`) refuse to
+  run, exit code 1, when the key root of their configuration is not the one recorded in the platform store, with the
+  setting to fix in the message. They still never write the row. Before, such a tool read or sealed data under the
+  wrong keys (a telemetry credential sealed under another key, a restore missing erased accounts).
+- The `key-root` setup check (`GET /system/setup/checks`) reports the platform row too: matching, not matching
+  (`blocking`), absent (`warn`: the next core start writes it) or not readable (`warn`).
+
 ### Plugin-internal streams: one rule on every read and write path
 
 - The internal streams of cross-account messaging and account delegation (`:_cmc:_internal…`,

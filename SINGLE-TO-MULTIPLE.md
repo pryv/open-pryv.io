@@ -395,6 +395,10 @@ otherwise:
 What stays on the root: the hashed keys of the per-address budgets, email challenges and verification codes, and the
 SMS destination counters. They are pseudonyms of addresses and phone numbers, short-lived, holding no secret.
 
+`node bin/keys.js status` shows, per purpose, which key is in use once this is done. `bin/keys.js pin` is not a remedy
+here: it freezes TOTP, identity and ledger keys at the keys the root derives today, so a pinned key is as known as the
+root (see "The key root" in [INSTALL.md](INSTALL.md)).
+
 ## If a bundle may have been exposed
 
 A bundle plus its passphrase is equivalent to the platform admin key plus a cluster node identity. When both may have been read by someone else (a lost laptop, a shared channel, a host you no longer trust), or when a joined core is decommissioned because it is no longer trusted, assume the holder has admin access on every core and can present a valid node certificate. Revoking the token does not change that. Rotate everything the bundle carried:

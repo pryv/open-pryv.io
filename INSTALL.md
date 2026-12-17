@@ -294,7 +294,31 @@ telemetry credentials and the `mac` of the platform configuration's boot cache. 
 - The platform store records a check value of the root (`key-root/check`, written by the first core that starts with
   this release). A core whose root is not that one refuses to start, with a message saying which setting to fix:
   before, a changed admin key made TOTP codes and the telemetry credentials fail silently. Command-line tools never
-  write the row. A release without the check ignores it.
+  write the row; those that read or write data under keys derived from the root (`bin/access-tokens.js`,
+  `bin/admin.js`, `bin/backup.js`, `bin/erasures.js`, `bin/migrate.js`, `bin/observability.js`,
+  `bin/platform-config.js`, `bin/integrity-check.js`, `bin/breach-scope.js`, `bin/access-scope-audit.js`,
+  `bin/backfill-access-index.js`, `bin/hfs-author-scrub.js`, `bin/cmc-scrub-credentials.js`, `bin/keys.js pin`) check
+  it first and refuse to run with a root that is not the platform's. The `key-root` setup check reports the row too:
+  matching, not matching (`blocking`), absent (the next core start writes it) or not readable. A release without the
+  check ignores the row.
+- `bin/keys.js` shows and freezes the derived keys, run with the core's own `--config <file>` when it has one; it never
+  prints a key:
+  - `node bin/keys.js status [--json]`: for each purpose, whether its key comes from its dedicated setting, from
+    `auth.keyRoot` or from `auth.adminAccessKey` (while `auth.keyRoot` is not set); whether a dedicated key is pinned
+    (equal to the key the root in effect derives); the key ids stored with the token and ledger rows; the check value of
+    the root in effect and the state of the `key-root/check` row. Exit code 2 when the root is not the platform's.
+  - `node bin/keys.js pin --out <file> [--purposes totp,transfer-identity,erasure-ledger]`: writes to a new file (mode
+    0600, never overwritten, never printed) the dedicated settings `services.mfa.methods.totp.secretsKey`,
+    `account.autoDeletion.transfer.identitySecretsKey` and `accountErasure.ledger.hmacKey`, set to the keys the root
+    derives today. Copy them into the configuration file of every core (the same on every core; YAML only, like the
+    other secrets), restart, check that `status` shows them as `pinned`, then delete the file. Nothing stored changes:
+    the same ledger key id, the same TOTP and identity envelopes; a later change of the root no longer moves these
+    keys, whose rows cannot be re-keyed (the ledger names erased accounts that are gone). A purpose that already has its
+    dedicated key is left out. Pinning the identity key changes the key of the transfer claim and decline links: links
+    mailed before stop verifying until the next reminder. Stored tokens cannot be pinned (a dedicated
+    `auth.accessTokensKey` derives other keys: set it and run `bin/access-tokens.js rekey`). A pin keeps the keys of
+    the root it was made from: it prepares a change of root, it does not protect data from someone who knows that root
+    (see the next point).
 - Back it up with the other platform secrets: losing it is losing the keys of stored tokens and TOTP secrets. It
   cannot be changed in this release: a change of root is refused at start, and `bin/access-tokens.js rekey` serves
   `auth.accessTokensKey`, not the root. Never edit the `key-root/check` row by hand; a declared change of root comes

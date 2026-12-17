@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Key root: status and pin, the tools' check, the row in the setup check
+
+- `components/business/src/keys/keyStatus.ts`: `describeKeys(config)` (per purpose: `dedicated` / `keyRoot` /
+  `adminAccessKey` / `none`, the setting it comes from, `pinned` for a dedicated key equal to HKDF(root in effect,
+  label), the token `kid` and the ledger `keyId`; no key value), `pinSettings(config, ids)` (base64 of
+  HKDF(root, label) for `totp`, `transfer-identity`, `erasure-ledger`; a purpose with its dedicated key is skipped)
+  and `pinFragment` (nested YAML object). The resolvers use a dedicated key as is, so a pinned key is the same key.
+  `autoDeletion/state.ts` exports `IDENTITY_KEY_PURPOSE` and `LINK_KEY_PURPOSE`.
+- `bin/keys.js`: `status` and `pin` over that module; `pin` writes with `open(..., 'wx', 0o600)`.
+- `keys/keyRootGuard.ts`: `keyRootBeforeTool({ kv, config, tool })`, read-only (strong read, never writes the row):
+  throws `KeyRootMismatchError` (`keyRootToolMessage`) on a mismatch, warns on an unreadable row, lets an absent row
+  pass. Called right after `storages.init` by `bin/access-tokens.js`, `admin.js`, `backup.js`, `erasures.js`,
+  `migrate.js`, `observability.js`, `platform-config.js` (not `cache`), `integrity-check.js`, `breach-scope.js`,
+  `access-scope-audit.js`, `backfill-access-index.js`, `hfs-author-scrub.js`, `cmc-scrub-credentials.js`, and by
+  `keys.js pin`. The tools that derive no key from the root (DNS, mail, PII hashing, series, audit chain, bootstrap,
+  OAuth clients, SSO links) are unchanged.
+- `admin/setupChecks.ts`: optional input `keyRootRow` (the `verifyKeyRoot` state, null when not readable); the
+  `key-root` check takes the worst of the configuration part and the row part. `system.setup.getChecks` reads the
+  row at the strong level.
+- Tests: `[KYS]`, `[KYP]` (pin equivalence: same ledger `keyId` and rows, TOTP enrolment verified and identity
+  envelope opened with the pin after the root changed), `[KYT]` (tool check; every listed tool calls it after
+  opening the storages, none writes the row), `[KYC]` (setup check states), `[KYA]` (both engines: `status` and
+  `pin` output free of keys, file mode, refusals of six tools, the route). `[ATCL2]` now gives its child the suite's
+  key root and its own `auth.accessTokensKey`, since the platform store is shared.
+
 ### Hidden stream regions: one table instead of per-plugin read filters
 
 - `components/business/src/streams/hiddenRegions.ts`: a static table of the stream subtrees no API read returns,
