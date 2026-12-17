@@ -41,6 +41,18 @@ export const INFO_EXPIRED = 'expired';
 export const INFO_DELETED = 'deleted';
 export const INFO_SIGNATURE_MISMATCH = 'Secret does not match';
 
+/**
+ * The namespace as a named-only region (see
+ * business/src/streams/hiddenRegions.ts): never in a wildcard read; an access
+ * other than the personal one reaches its own substream and nothing else of
+ * the namespace, whatever its permissions.
+ */
+export const NAMED_REGION = Object.freeze({
+  owner: 'shared-secrets',
+  root: NS,
+  reach: 'own-substream' as const,
+});
+
 /** The substream a given access writes its shared secrets into. */
 export function streamIdForAccess (accessId: string): string {
   return NS + accessId;
