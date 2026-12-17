@@ -115,10 +115,7 @@ type HookParams = {
   targetAccess?: { clientData?: { cmc?: unknown } | null } | null;
   [k: string]: unknown;
 } | null | undefined;
-type StreamNode = { id?: string; children?: StreamNode[]; [k: string]: unknown };
 type HookResult = {
-  // streams.get response tree (pruned in place by the internal guard)
-  streams?: StreamNode[];
   access?: { permissions?: unknown; [k: string]: unknown } | null;
   [k: string]: unknown;
 } | null | undefined;
@@ -542,7 +539,7 @@ async function relationshipEnded (mall: { accesses: MallAccessesLike } | undefin
 /**
  * True when `params.streams` (events.get) references any `:_cmc:*`
  * stream. Accepts both accepted wire forms: bare id strings and
- * `{streamId, …}` query objects (mirrors createEventsGetInternalGuardHook).
+ * `{streamId, …}` query objects (as events.get's hidden-region scrub).
  */
 function streamsParamReferencesCmc (streams: unknown): boolean {
   if (!Array.isArray(streams)) return false;
@@ -600,114 +597,6 @@ function createEnsureReservedParentsHook (deps: ProvisionDeps): Middleware {
         userId,
         error: String((err as Error)?.message || err),
       });
-    }
-    next();
-  };
-}
-
-/**
- * events.get hook, defense-in-depth: strip any
- * `:_cmc:_internal:*` stream-ids from `params.streams` (string form OR
- * `{streamId, ...}` object form) before the query reaches the store.
- *
- * Today the plugin auto-provisions internal streams (`:_cmc:_internal`,
- * `:_cmc:_internal:retries`, `:_cmc:_internal:members`,
- * `:_cmc:_internal:offer:*`, `:_cmc:_internal:responses:*`) with no
- * app-visible permissions, so
- * an explicit query for an internal id returns empty regardless. This
- * hook is the belt-and-braces against future regressions (e.g. an
- * admin permission bundle inadvertently granting read on the subtree,
- * or a permission-system bug treating `*` as including hidden trees).
- *
- * Behaviour: walks `params.streams`. If a string id is internal,
- * drops it. If an object has `.streamId` that's internal, drops the
- * object. Logical-query objects (`{any|all|not:[ids]}`) have their
- * internal ids scrubbed from each list in place. Leaves wildcard `'*'`
- * queries untouched (those are governed by access permissions, NOT
- * direct stream-id targeting; the wildcard residual is closed at the
- * `*`-expansion seam, not here).
- *
- * MUST be wired AFTER `coerceStreamsParam`: that step normalises the
- * wire forms (a single-value `streams=<id>` arrives as a bare string,
- * not an array) into an array, so running before it would let a
- * single-value internal query slip past the array filter.
- */
-function createEventsGetInternalGuardHook (): Middleware {
-  function scrubList (list: unknown): unknown {
-    if (!Array.isArray(list)) return list;
-    return list.filter((id) => !(typeof id === 'string' && C.isCmcInternalStreamId(id)));
-  }
-  return function cmcEventsGetInternalGuard (_context, params, _result, next) {
-    if (params == null || !Array.isArray(params.streams)) return next();
-    params.streams = params.streams.filter((s: unknown) => {
-      if (typeof s === 'string') return !C.isCmcInternalStreamId(s);
-      if (s != null && typeof s === 'object') {
-        const obj = s as { streamId?: unknown; any?: unknown; all?: unknown; not?: unknown };
-        if (typeof obj.streamId === 'string' && C.isCmcInternalStreamId(obj.streamId)) return false;
-        // Logical-query form: scrub internal ids out of any/all/not in place.
-        if (obj.any !== undefined) obj.any = scrubList(obj.any);
-        if (obj.all !== undefined) obj.all = scrubList(obj.all);
-        if (obj.not !== undefined) obj.not = scrubList(obj.not);
-      }
-      return true;
-    });
-    next();
-  };
-}
-
-/**
- * events.getOne hook, defense-in-depth: if the fetched
- * event lives in `:_cmc:_internal:*`, return 404 instead of leaking
- * its existence (mirrors the existing pattern for hidden system
- * streams in `checkIfAuthorized`).
- *
- * Wired AFTER the existing `findEvent` middleware (which loads
- * `context.event`) so this hook sees the resolved event. Does NOT
- * mutate the event when it has mixed streamIds (some internal, some
- * not): caller invariant is that internal events are *only* in the
- * internal subtree, so any presence of an internal id means "this
- * shouldn't be visible at all".
- */
-function createEventGetOneInternalGuardHook (deps: Deps): Middleware {
-  return function cmcEventGetOneInternalGuard (context, params, _result, next) {
-    const event = context?.event;
-    if (event == null) return next();
-    const streamIds: string[] = Array.isArray(event.streamIds) ? event.streamIds : [];
-    if (streamIds.some((id: string) => C.isCmcInternalStreamId(id))) {
-      // Drop the staged event from context so downstream middleware
-      // doesn't render it, then surface 404 (info-leak parity with the
-      // existing hidden-system-stream pattern).
-      delete context.event;
-      return next(deps.errors.unknownResource?.('event', params?.id) ??
-        deps.errors.invalidOperation('Event not found', { id: 'unknown-resource' }));
-    }
-    next();
-  };
-}
-
-/**
- * streams.get hook, defense-in-depth: prune the
- * `:_cmc:_internal` subtree from the response tree. The tree returned
- * by `findAccessibleStreams` is shaped as a forest of `{id, children}`
- * nodes; we recursively drop any node whose id starts in the internal
- * region.
- *
- * Wired AFTER `findAccessibleStreams` populates `result.streams`.
- */
-function createStreamsGetInternalGuardHook (): Middleware {
-  function prune (nodes: StreamNode[]): StreamNode[] {
-    if (!Array.isArray(nodes)) return nodes;
-    const kept: StreamNode[] = [];
-    for (const n of nodes) {
-      if (n != null && typeof n.id === 'string' && C.isCmcInternalStreamId(n.id)) continue;
-      if (Array.isArray(n?.children)) n.children = prune(n.children);
-      kept.push(n);
-    }
-    return kept;
-  }
-  return function cmcStreamsGetInternalGuard (_context, _params, result, next) {
-    if (result != null && Array.isArray(result.streams)) {
-      result.streams = prune(result.streams);
     }
     next();
   };
@@ -1392,33 +1281,6 @@ function createInternalWriteGuardHook (deps: Deps): Middleware {
 }
 
 /**
- * accesses.create / accesses.update hook: an app or shared access may not
- * grant a permission on the plugin-internal subtree (`:_cmc:_internal`: the
- * capability offers and responses, the retry queue, the member ledger),
- * whatever a `*`
- * permission of its own would resolve to (403, `cmc-protected-stream-grant`).
- * A capability's offer is valid only because nothing but the requester's core
- * writes or exposes its offer stream (handleAccept). Personal accesses pass.
- */
-function createAccessInternalPermissionsGuardHook (deps: Deps): Middleware {
-  return function cmcAccessInternalPermissionsGuard (context, params, _result, next) {
-    if (isPersonalAccess(context?.access)) return next();
-    const p = params as { permissions?: unknown; update?: { permissions?: unknown } } | null | undefined;
-    const permissions = Array.isArray(p?.permissions) ? p!.permissions as unknown[] : (Array.isArray(p?.update?.permissions) ? p!.update!.permissions as unknown[] : []);
-    for (const perm of permissions) {
-      const id = C.canonicalLocalStreamId((perm as { streamId?: unknown } | null)?.streamId);
-      if (typeof id === 'string' && C.isCmcInternalStreamId(id)) {
-        return next(deps.errors.forbidden(
-          'Permissions on ' + C.NS_INTERNAL + ' cannot be granted with this access',
-          { id: CmcErrorIds.PROTECTED_STREAM_GRANT, streamId: id }
-        ));
-      }
-    }
-    next();
-  };
-}
-
-/**
  * accesses.create hook: forge-prevention.
  *
  * The `clientData.cmc` namespace is owned end-to-end by the CMC plugin:
@@ -1839,11 +1701,7 @@ export {
   createEventDeleteGuardHook,
   createInternalWriteGuardHook,
   createAccessCreateForgePreventionHook,
-  createAccessInternalPermissionsGuardHook,
   createAccessUpdateForgePreventionHook,
   createAccessProvisionAppScopeHook,
   extractAppScopeLeavesToProvision,
-  createEventsGetInternalGuardHook,
-  createEventGetOneInternalGuardHook,
-  createStreamsGetInternalGuardHook,
 };

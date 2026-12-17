@@ -17,7 +17,8 @@ const cmc = require('cmc');
 const delegation = require('delegation');
 const sharedSecrets = require('shared-secrets');
 const emailsGuards = require('business/src/emails/guards.ts');
-const { isStreamOutOfNonPersonalReach } = require('business/src/accesses/canReadEvent.ts');
+const { isEmailsOrHiddenStream } = require('business/src/accesses/canReadEvent.ts');
+const { isHiddenStreamId } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 const { MANAGED_STORE_ID, MANAGED_STORE_ROOT, isManagedStream } = require('business/src/accesses/managedStorePolicy.ts');
 const commonFns = require('./helpers/commonFunctions.ts');
 const { buildMallForCmc, buildBackgroundMallForCmc, cmcReservedRecoveryDeps } = require('./helpers/cmcMall.ts');
@@ -163,21 +164,31 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     return tops;
   }
   // RETRIEVAL
-  // Defense-in-depth: prune `:_cmc:_internal` subtree
-  // from the response tree as a last step.
   const sharedSecretsEnsureOnRead = sharedSecrets.createEnsureStreamsOnReadHook({
     mall,
     logger: getLogger('shared-secrets:ensure-on-read')
   });
-  const cmcStreamsGetInternalGuard = cmc.createStreamsGetInternalGuardHook();
-  // Account-delegation streams.get guard mirrors the CMC one: prune the hidden
-  // `:_delegation:_internal` subtree from the response tree. Gated on
-  // `delegation:active` (default true); passthrough when inactive.
-  const delegationStreamsGetActive = config.get('delegation:active') !== false;
-  const delegationStreamsGetInternalGuard = delegationStreamsGetActive
-    ? delegation.createStreamsGetInternalGuardHook()
-    : (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) => next();
-  api.register('streams.get', commonFns.getParamsValidation(methodsSchema.get.params), sharedSecretsEnsureOnRead, checkAuthorization, applyDefaultsForRetrieval, findAccessibleStreams, includeDeletionsIfRequested, cmcStreamsGetInternalGuard, delegationStreamsGetInternalGuard);
+  api.register('streams.get', commonFns.getParamsValidation(methodsSchema.get.params), sharedSecretsEnsureOnRead, checkAuthorization, applyDefaultsForRetrieval, findAccessibleStreams, includeDeletionsIfRequested, pruneHiddenStreams);
+  /**
+   * The streams of hidden regions (business/src/streams/hiddenRegions.ts) are
+   * never listed, to any access, whether the owning plugin is active or not:
+   * every node of one is removed from the answer with its subtree, as a last
+   * step.
+   */
+  function pruneHiddenStreams (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) {
+    function prune (nodes: StreamLike[]): StreamLike[] {
+      if (!Array.isArray(nodes)) return nodes;
+      const kept: StreamLike[] = [];
+      for (const node of nodes) {
+        if (node != null && isHiddenStreamId(node.id)) continue;
+        if (Array.isArray(node?.children)) node.children = prune(node.children);
+        kept.push(node);
+      }
+      return kept;
+    }
+    if (Array.isArray(result?.streams)) result.streams = prune(result.streams);
+    next();
+  }
   function applyDefaultsForRetrieval (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) {
     params.parentId ??= null;
     params.includeDeletionsSince ??= null;
@@ -188,6 +199,11 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   async function checkAuthorization (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) {
     const streamId = params.parentId || null;
     if (!streamId) { return next(); } // "*" is authorized for everyone
+    // A stream of a hidden region is unknown to every access, whether it
+    // exists or not (no existence oracle), before any permission check.
+    if (isHiddenStreamId(streamId)) {
+      return next(errors.unknownReferencedResource('unknown Stream:', 'parentId', storeDataUtils.canonicalStreamId(streamId), null));
+    }
     if (await managedParentHidden(context, streamId)) {
       return next(errors.unknownReferencedResource('unknown Stream:', 'parentId', storeDataUtils.canonicalStreamId(streamId), null));
     }
@@ -288,8 +304,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     }
     const [storeId] = storeDataUtils.parseStoreIdAndStoreItemId(params.parentId || '*');
     // Stream deletion records keep no parent: only an access reading the
-    // whole store may see them (an empty list otherwise), and only the
-    // personal access sees the records of emails or plugin-internal streams.
+    // whole store may see them (an empty list otherwise); the records of
+    // hidden regions are listed to no access, and only the personal access
+    // sees the records of emails streams.
     if (!(await context.access.canReadWholeStore(storeId))) {
       result.streamDeletions = [];
       return next();
@@ -297,9 +314,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     try {
       const deletedStreams = await mall.streams.getDeletions(context.user.id, params.includeDeletionsSince, [storeId]);
       result.streamDeletions = context.access.isPersonal()
-        ? deletedStreams
+        ? deletedStreams.filter((s: { id: string }) => !isHiddenStreamId(s.id))
         : sharedSecrets.filterVisibleStreams(deletedStreams, context.access)
-          .filter((s: { id: string }) => !isStreamOutOfNonPersonalReach(s.id));
+          .filter((s: { id: string }) => !isEmailsOrHiddenStream(s.id));
     } catch (err) {
       return next(errors.unexpectedError(err));
     }
@@ -355,6 +372,55 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     }
     next();
   }
+  /**
+   * streams.create / streams.update / streams.delete: no API write reaches a
+   * stream of a hidden region (business/src/streams/hiddenRegions.ts), for any
+   * access, whether the owning plugin is active or not; the plugins write
+   * their regions through the data-access layer. Wired after the plugins'
+   * own guards (which refuse first where they apply, with their ids, decided
+   * on the id alone), and answered as for a missing stream, whether the
+   * hidden stream exists or not:
+   * - a hidden `id` to update or delete: `unknown-resource`;
+   * - a hidden `parentId` (create) or `update.parentId` (move):
+   *   `unknown-referenced-resource`, the missing-parent answer;
+   * - a hidden `id` to create (under a visible parent): `invalid-item-id`.
+   * A stream holding a region (an ancestor of a region's root) is neither
+   * moved, trashed nor deleted (403): the region would move or go with it.
+   */
+  function refuseHiddenStreamWrites (method: 'create' | 'update' | 'delete') {
+    return async function hiddenStreamWriteGuard (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) {
+      const id = params?.id;
+      if (method === 'create') {
+        if (isHiddenStreamId(params.parentId)) {
+          return next(errors.unknownReferencedResource('unknown Stream:', 'parentId', params.parentId, null));
+        }
+        if (isHiddenStreamId(id)) {
+          return next(errors.invalidItemId('The specified id "' + id + '" is not allowed.'));
+        }
+        return next();
+      }
+      if (isHiddenStreamId(id)) return next(errors.unknownResource('stream', id));
+      const newParentId = method === 'update' ? params.update?.parentId : undefined;
+      if (method === 'update' && isHiddenStreamId(newParentId)) {
+        return next(errors.unknownReferencedResource('parent stream', 'parentId', newParentId));
+      }
+      const trashes = method === 'update' && params.update?.trashed === true;
+      if ((method === 'delete' || newParentId !== undefined || trashes) && await holdsHiddenRegion(context, id)) {
+        return next(errors.forbidden('Stream "' + id + '" holds streams managed by the platform: it cannot be moved, trashed or deleted.'));
+      }
+      next();
+    };
+  }
+  /** Whether the stream `id` (of the local store) has a hidden region below it. */
+  async function holdsHiddenRegion (context: MethodContext, id: unknown): Promise<boolean> {
+    if (typeof id !== 'string') return false;
+    const [storeId, inStoreId] = storeDataUtils.parseStoreIdAndStoreItemId(id);
+    if (storeId !== storeDataUtils.LocalStoreId) return false;
+    const subtree = await mall.streams.get(context.user.id, { id: inStoreId, storeId, includeTrashed: true, childrenDepth: -1 }) as StreamLike[];
+    if (subtree.length === 0) return false;
+    const ids: string[] = treeUtils.collectPluckFromRootItem(subtree[0], 'id');
+    return ids.some((streamId) => isHiddenStreamId(streamId));
+  }
   // Size limit of `clientData` (limits.fields), on what the call sends; on an
   // update, on the merged map and against what is stored (below).
   function clientDataRefusal (result: unknown, stored?: unknown) {
@@ -371,6 +437,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     cmcEnsureReservedParentsHook,
     cmcStreamCreateHook,
     delegationStreamCreateHook,
+    refuseHiddenStreamWrites('create'),
     sharedSecretsStreamCreateGuard,
     emailsStreamCreateGuard,
     applyDefaultsForCreation,
@@ -479,7 +546,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     }
   }
   // UPDATE
-  api.register('streams.update', commonFns.getParamsValidation(methodsSchema.update.params), canonicalizeLocalStreamIds, cmcStreamUpdateHook, delegationStreamUpdateHook, sharedSecretsStreamUpdateGuard, emailsStreamUpdateGuard, commonFns.catchForbiddenUpdate(streamSchema('update'), () => getUpdates().ignoreProtectedFields, logger), applyPrerequisitesForUpdate, updateStream);
+  api.register('streams.update', commonFns.getParamsValidation(methodsSchema.update.params), canonicalizeLocalStreamIds, cmcStreamUpdateHook, delegationStreamUpdateHook, refuseHiddenStreamWrites('update'), sharedSecretsStreamUpdateGuard, emailsStreamUpdateGuard, commonFns.catchForbiddenUpdate(streamSchema('update'), () => getUpdates().ignoreProtectedFields, logger), applyPrerequisitesForUpdate, updateStream);
   async function applyPrerequisitesForUpdate (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) {
     if (params?.update?.parentId === params.id) {
       return next(errors.invalidOperation('The provided "parentId" is the same as the stream\'s "id".', params.update));
@@ -629,7 +696,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     logger: getLogger('cmc:stream-delete-narrowing'),
   });
   const sharedSecretsStreamDeleteGuard = sharedSecrets.createStreamDeleteGuard({ errors });
-  api.register('streams.delete', commonFns.getParamsValidation(methodsSchema.del.params), canonicalizeLocalStreamIds, cmcStreamDeleteHook, delegationStreamDeleteHook, sharedSecretsStreamDeleteGuard, emailsStreamDeleteGuard, verifyStreamExistenceAndPermissions, deleteStream);
+  api.register('streams.delete', commonFns.getParamsValidation(methodsSchema.del.params), canonicalizeLocalStreamIds, cmcStreamDeleteHook, delegationStreamDeleteHook, refuseHiddenStreamWrites('delete'), sharedSecretsStreamDeleteGuard, emailsStreamDeleteGuard, verifyStreamExistenceAndPermissions, deleteStream);
   async function verifyStreamExistenceAndPermissions (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) {
     params.mergeEventsWithParent ??= null;
     // A withheld managed stream is answered as an absent one (no existence oracle).

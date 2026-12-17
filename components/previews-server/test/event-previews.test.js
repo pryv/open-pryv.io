@@ -353,6 +353,18 @@ describe('[EP01] event previews', function () {
       assert.strictEqual(allowed.status, 200, JSON.stringify(allowed.body));
     });
 
+    it('[PVX3] the preview of an event in a hidden region answers as a missing event (404)', async function () {
+      const ev = await createPicture({ streamIds: [':_delegation:_internal:controlled'], type: 'picture/attached' });
+      const hidden = await getPreview(ev.id, starReadToken);
+      assert.strictEqual(hidden.status, 404, JSON.stringify(hidden.body));
+      const missing = await getPreview('pvx3-missing-' + Date.now(), starReadToken);
+      assert.strictEqual(missing.status, 404, JSON.stringify(missing.body));
+      assert.strictEqual(hidden.body?.error?.id, missing.body?.error?.id, 'same answer as a missing event');
+      const plain = await createPicture({ streamIds: [testData.streams[0].id], type: 'picture/attached' });
+      const allowed = await getPreview(plain.id, starReadToken);
+      assert.strictEqual(allowed.status, 200, 'control: ' + JSON.stringify(allowed.body));
+    });
+
     it('[PVX2] refuses the preview of an event that has a stream the token is denied', async function () {
       const ev = await createPicture({ streamIds: [testData.streams[0].id, testData.streams[0].children[0].id], type: 'picture/attached' });
       const denied = await getPreview(ev.id, starNoneToken);

@@ -11,6 +11,7 @@ const { pubsub } = require('messages');
 const { eventMatchesQuery, matchesStreamQuery, accessMatchesQuery } = require('utils').eventMatchQuery;
 const { isManagedStream, managedInStoreId, MANAGED_STORE_ID } = require('../accesses/managedStorePolicy.ts');
 const { accessBaseId } = require('../accesses/refs.ts');
+const { isHiddenStreamId } = require('../streams/hiddenRegions.ts') as typeof import('../streams/hiddenRegions.ts');
 
 /**
  * The access an id names, whatever its version: an update answers a new
@@ -88,6 +89,16 @@ function signalledStreamIds (payload: ScopedSignal): string[] {
 function touchesManagedStore (payload: ScopedSignal): boolean {
   if (payload.kind === 'events') return signalledStreamIds(payload).some((s) => isManagedStream(s));
   if (payload.kind === 'streams') return isManagedStream(payload.stream?.id) || isManagedStream(payload.stream?.parentId);
+  return false;
+}
+
+/**
+ * Whether a change signal names a stream of a hidden region (the event's
+ * streams, its previous ones, or the stream and its parent): never delivered.
+ */
+function touchesHiddenRegion (payload: ScopedSignal): boolean {
+  if (payload.kind === 'events') return signalledStreamIds(payload).some(isHiddenStreamId);
+  if (payload.kind === 'streams') return isHiddenStreamId(payload.stream?.id) || isHiddenStreamId(payload.stream?.parentId);
   return false;
 }
 
@@ -194,6 +205,9 @@ class NotificationEngine {
   onSignal (username: string, payload: ScopedSignal): void {
     const set = this.byUser.get(username);
     if (set == null || payload == null) return;
+    // A change in a hidden region is told to no scope, whatever the scope
+    // was prepared with (a stream created later, a grant held then).
+    if (touchesHiddenRegion(payload)) return;
     let managed: boolean | null = null;
     for (const subscriber of set) {
       const matchedKeys = this.matchedKeys(subscriber, payload);

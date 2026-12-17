@@ -28,6 +28,19 @@ const C = require('./constants.ts');
 // Permission-lexicon single point: validators accept the FULL
 // accesses.create grammar (stream AND feature permissions).
 const permissionSet = require('business/src/accesses/permissionSet.ts');
+// The platform's table of hidden regions (this plugin's internal subtree and
+// account delegation's): no permission on one is ever granted, by an offer,
+// a scope request or a scope update either (they mint grants storage-direct,
+// not through accesses.create).
+const { isHiddenStreamId } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
+
+/** The entries of `permissions` naming a stream of a hidden region, as validation errors under `path`. */
+function hiddenPermissionErrors (path: string, permissions: unknown): string[] {
+  if (!Array.isArray(permissions)) return [];
+  return permissions
+    .filter((p) => isPlainObject(p) && isHiddenStreamId(p.streamId))
+    .map((p) => path + ': ' + (p as { streamId: string }).streamId + ' is a hidden stream of the platform and cannot be granted');
+}
 const { canonicalStreamId } = require('mall/src/helpers/storeDataUtils.ts');
 
 type ValidationResult = { valid: boolean; errors: string[] };
@@ -372,6 +385,7 @@ function validateSystemScopeRequest (content: unknown, opts?: ValidateOptions): 
 
   const permCheck = isPermissionArray(content.newPermissions, opts);
   if (!permCheck.ok) errors.push(`content.newPermissions: ${permCheck.reason}`);
+  errors.push(...hiddenPermissionErrors('content.newPermissions', content.newPermissions));
 
   if (content.expires != null && typeof content.expires !== 'number') {
     errors.push('content.expires: must be a number (unix timestamp) if present');
@@ -405,6 +419,7 @@ function validateSystemScopeUpdate (content: unknown, opts?: ValidateOptions): V
   if (hasNewPerms) {
     const permCheck = isPermissionArray(content.newPermissions, opts);
     if (!permCheck.ok) errors.push(`content.newPermissions: ${permCheck.reason}`);
+    errors.push(...hiddenPermissionErrors('content.newPermissions', content.newPermissions));
   }
 
   return errors.length === 0 ? ok() : fail(...errors);
@@ -414,7 +429,8 @@ function validateSystemScopeUpdate (content: unknown, opts?: ValidateOptions): V
  * What no offer may ask of the accepter: a stream permission on a stream the
  * plugin manages on the accepter's account (`:_cmc:inbox`, which holds every
  * grant endpoint the accepter received, the `:_cmc:_internal` subtree, a
- * chats / collectors leaf, the apps root). The grant minted at accept adds
+ * chats / collectors leaf, the apps root), nor a stream of any hidden region
+ * (account delegation's internal subtree too). The grant minted at accept adds
  * its own create-only on the inbox and contribute on the relationship's
  * channels; an offer naming them would only confuse the grant (two entries
  * for one stream). Enforced at write and again by the accept. `*` is a
@@ -432,6 +448,8 @@ function offerPermissionViolations (permissions: unknown): string[] {
     if (!isPlainObject(p) || typeof p.streamId !== 'string') continue;
     if (C.isPluginManagedStreamId(p.streamId)) {
       errors.push('content.request.permissions: ' + p.streamId + ' is managed by the plugin on the accepter\'s account and cannot be offered');
+    } else if (isHiddenStreamId(p.streamId)) {
+      errors.push('content.request.permissions: ' + p.streamId + ' is a hidden stream of the platform and cannot be offered');
     }
     const id: string = canonicalStreamId(p.streamId);
     if (seen.has(id)) {

@@ -10,6 +10,7 @@ import { clientIp } from 'middleware/src/clientIp.ts';
 import type { CanReadEventAccess } from 'business/src/accesses/canReadEvent.ts';
 const require = createRequire(import.meta.url);
 const { canReadEvent } = require('business/src/accesses/canReadEvent.ts');
+const { isHiddenFrom } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 
 const { fromCallback } = require('utils');
 const { LRUCache: LRU } = require('lru-cache');
@@ -245,6 +246,12 @@ class MetadataLoader {
         // Because user was retrieved above.
         if (user == null) { throw new Error('AF: user != null'); }
         if (event == null) { return returnValueCallback(errors.unknownResource('event', eventId)); }
+        // An event of a hidden region answers as a missing one, for reads and
+        // writes alike (no existence oracle, no point written there).
+        const streamIds = (event as { streamIds?: unknown }).streamIds;
+        if (Array.isArray(streamIds) && streamIds.some((streamId: unknown) => isHiddenFrom(access, streamId))) {
+          return returnValueCallback(errors.unknownResource('event', eventId));
+        }
         const serieMetadata = new SeriesMetadataImpl(access, user, event as EventModel, methodContext.getTrackingAuthorId());
         serieMetadata.init().then(() => {
           returnValueCallback(null, serieMetadata);

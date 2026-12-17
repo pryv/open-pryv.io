@@ -33,6 +33,7 @@
  * write-hooks), NOT a new storage engine. All `:_delegation:*` state lives in
  * standard per-user storage.
  */
+import { DelegationErrorIds } from './errorIds.ts';
 
 // --- Reserved root + plugin-managed parent stream-ids ---
 //
@@ -87,13 +88,32 @@ function isDelegationStreamId (id: string): boolean {
 
 /**
  * True for any stream-id under the plugin-internal subtree
- * (`:_delegation:_internal`, `:_delegation:_internal:*`).
+ * (`:_delegation:_internal`, `:_delegation:_internal:*`). Used by the write
+ * guards; reads are kept out of the subtree by the hidden region below.
  */
 function isDelegationInternalStreamId (id: string): boolean {
   const canonical = canonicalLocalStreamId(id);
   if (typeof canonical !== 'string') return false;
   return canonical === NS_INTERNAL || canonical.startsWith(NS_INTERNAL + ':');
 }
+
+// --- Hidden region ---
+
+/**
+ * The plugin-internal subtree as a hidden region (see
+ * business/src/streams/hiddenRegions.ts): no API read returns it, to any
+ * access, whether the plugin is active or not (its records stay once it is
+ * turned off), and a permission inside it is never granted through the API
+ * (403 `delegation-protected-stream-grant`). No API write reaches it either:
+ * an event write answers 400 `delegation-reserved-stream`, active or not. No
+ * read nor write exception.
+ */
+const HIDDEN_REGION = Object.freeze({
+  owner: 'delegation',
+  root: NS_INTERNAL,
+  grantErrorId: DelegationErrorIds.PROTECTED_STREAM_GRANT,
+  eventWriteRefusal: Object.freeze({ id: DelegationErrorIds.RESERVED_STREAM, kind: 'invalidOperation' as const }),
+});
 
 // --- Event-type constants ---
 
@@ -231,6 +251,9 @@ export {
   canonicalLocalStreamId,
   isDelegationStreamId,
   isDelegationInternalStreamId,
+
+  // hidden region
+  HIDDEN_REGION,
 
   // event types
   ET_PREFIX,

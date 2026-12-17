@@ -337,8 +337,9 @@ class AccessLogic {
 
   /**
    * In-store ids excluded from stream listing in a store: entries at `none`
-   * or without a level, plus the hidden account streams for the local store.
-   * Managed store: see the rule below.
+   * or without a level, plus the hidden account streams for the local store
+   * and for the account store (`parentId: ':_system:account'` lists through
+   * the account store). Managed store: see the rule below.
    */
   getCannotListStreamsStreamIds (storeId: string) {
     if (storeId === MANAGED_STORE_ID && !this.isPlatformAccess()) {
@@ -350,7 +351,9 @@ class AccessLogic {
         ? this._managedIdsWithLevel([], ['none'])
         : this._managedIdsWithLevel(['none', 'create-only'], ['none', 'create-only']);
     }
-    const res: string[] = (storeId === 'local') ? ([] as string[]).concat(accountStreams.hiddenStreamIds) : [];
+    const res: string[] = (storeId === storeDataUtils.LocalStoreId || storeId === storeDataUtils.AccountStoreId)
+      ? ([] as string[]).concat(accountStreams.hiddenStreamIds)
+      : [];
 
     if (this._streamByStorePermissionsMap == null) return res;
     const perms = this._streamByStorePermissionsMap[storeId];

@@ -43,6 +43,7 @@
  * write-hooks), NOT a new storage engine. All :_cmc:* state lives in
  * standard per-user storage. See README.md for the full design.
  */
+import { CmcErrorIds } from './errorIds.ts';
 
 // --- Reserved root + plugin-managed parent stream-ids ---
 //
@@ -192,17 +193,54 @@ function isPluginManagedStreamId (streamId: string): boolean {
 /**
  * True for any stream-id under the plugin-internal subtree
  * (`:_cmc:_internal`, `:_cmc:_internal:retries`, `:_cmc:_internal:members`,
- * `:_cmc:_internal:offer:*`, `:_cmc:_internal:responses:*`). The
- * defense-in-depth filter on events.get / events.getOne /
- * streams.get uses this so internal events / streams cannot leak via
- * api-server read paths even if an access erroneously has perms on the
- * subtree.
+ * `:_cmc:_internal:offer:*`, `:_cmc:_internal:responses:*`). Used by the
+ * plugin's write guards and validators; reads are kept out of the subtree
+ * by the hidden region declared below.
  */
 function isCmcInternalStreamId (streamId: string): boolean {
   const id = canonicalLocalStreamId(streamId);
   if (typeof id !== 'string') return false;
   return id === NS_INTERNAL || id.startsWith(NS_INTERNAL + ':');
 }
+
+// --- Hidden region ---
+
+/**
+ * The plugin-internal subtree as a hidden region (see
+ * business/src/streams/hiddenRegions.ts): no API read returns it, to any
+ * access, and a permission inside it is never granted through the API
+ * (403 `cmc-protected-stream-grant`).
+ *
+ * Read exception: a capability access (`clientData.cmc.kind` is
+ * `capability`, both values server-set when the plugin mints it) reads the
+ * one offer stream of its own capability through events.get, so the
+ * recipient of a consent link can read the request it answers. Nothing else
+ * of the region, and no other read path.
+ */
+const HIDDEN_REGION = Object.freeze({
+  owner: 'cmc',
+  root: NS_INTERNAL,
+  grantErrorId: CmcErrorIds.PROTECTED_STREAM_GRANT,
+  eventWriteRefusal: Object.freeze({ id: CmcErrorIds.PROTECTED_EVENT_WRITE, kind: 'forbidden' as const }),
+  readException (access: { clientData?: unknown } | null | undefined, streamId: string): boolean {
+    const own = (access?.clientData as { cmc?: { kind?: unknown; capabilityId?: unknown } } | null | undefined)?.cmc;
+    if (own?.kind !== 'capability') return false;
+    const capabilityId = own.capabilityId;
+    if (typeof capabilityId !== 'string' || capabilityId.length === 0 || capabilityId.includes(':')) return false;
+    return streamId === offerStreamIdFor(capabilityId);
+  },
+  // Write exception (events.create): the same capability access posts its
+  // accept or refusal into its own responses stream (the invite link's
+  // answer, from the accepter's core). Nothing else of the region is written
+  // through the API.
+  writeException (access: { clientData?: unknown } | null | undefined, streamId: string): boolean {
+    const own = (access?.clientData as { cmc?: { kind?: unknown; capabilityId?: unknown } } | null | undefined)?.cmc;
+    if (own?.kind !== 'capability') return false;
+    const capabilityId = own.capabilityId;
+    if (typeof capabilityId !== 'string' || capabilityId.length === 0 || capabilityId.includes(':')) return false;
+    return streamId === responsesStreamIdFor(capabilityId);
+  },
+});
 
 /**
  * Extract the app-code segment for any `:_cmc:apps:<app-code>[:...]` id.
@@ -442,6 +480,9 @@ export {
   isPluginManagedStreamId,
   isCmcInternalStreamId,
   getAppCode,
+
+  // hidden region
+  HIDDEN_REGION,
 
   // event types
   ET_REQUEST,

@@ -20,8 +20,8 @@ const { storeDataUtils } = require('mall');
  *
  * Stream resolution reuses the `events.get` stream-query middleware
  * (permission check + `*`-replacement + forced/forbidden streams + recursive
- * expansion + hidden streams, STREAM_PREP_STEPS below; the plugins' read
- * guards as a refusal of a scope naming a plugin-internal stream), so a scope is bound to what the registering token can read and
+ * expansion + hidden streams, STREAM_PREP_STEPS below; the hidden-region
+ * scrub as a refusal of a scope naming a plugin-internal stream), so a scope is bound to what the registering token can read and
  * matches streams recursively, as `events.get` does. A scope with no `streams`
  * defaults to `[{ any: ['*'] }]`, which the permission step keeps for a token
  * that reads `*` and otherwise replaces with the token's readable permission
@@ -41,28 +41,19 @@ type RawScopeQuery = {
   accessIds?: string[]; // accesses-kind only
 };
 
-const { isCmcInternalStreamId } = require('cmc');
-const { isDelegationInternalStreamId } = require('delegation');
+// Whether a scope names a stream of a hidden region (the CMC or the
+// account-delegation internal subtree), its do-not-expand marker (a trailing
+// `!`: the stream alone, not its children) left out first.
+const { namesHiddenStream } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 
 /**
- * Whether `id` lies in the CMC or the account-delegation plugin-internal
- * subtree, its do-not-expand marker (a trailing `!`: the stream alone, not its
- * children) left out first.
- */
-function isPluginInternalStreamId (id: unknown): boolean {
-  if (typeof id !== 'string') return false;
-  const bare = id.endsWith('!') ? id.slice(0, -1) : id;
-  return isCmcInternalStreamId(bare) || isDelegationInternalStreamId(bare);
-}
-
-/**
- * The plugins' read guards of events.get, as a refusal: a scope naming a
- * plugin-internal stream (bare id, `streamId`, `any` or `all`) is refused,
+ * The hidden-region scrub of events.get, as a refusal: a scope naming a
+ * stream of a hidden region (bare id, `streamId`, `any` or `all`) is refused,
  * since a scope's match (and its content conditions) would tell about
  * records events.get never returns. A `not` on one excludes nothing that could
  * match anyway and is accepted.
  */
-function refusePluginInternalStreams (_context: MethodContext, params: { streams?: unknown }, _result: unknown, next: (err?: unknown) => void) {
+function refuseHiddenStreams (_context: MethodContext, params: { streams?: unknown }, _result: unknown, next: (err?: unknown) => void) {
   const named: unknown[] = [];
   for (const s of Array.isArray(params.streams) ? params.streams : [params.streams]) {
     if (s != null && typeof s === 'object') {
@@ -72,7 +63,7 @@ function refusePluginInternalStreams (_context: MethodContext, params: { streams
       named.push(s);
     }
   }
-  if (named.some(isPluginInternalStreamId)) {
+  if (named.some(namesHiddenStream)) {
     return next(errors.invalidParametersFormat('A notification scope cannot name a plugin-internal stream.', 'streams'));
   }
   next();
@@ -80,7 +71,7 @@ function refusePluginInternalStreams (_context: MethodContext, params: { streams
 
 const STREAM_PREP_STEPS = [
   eventsGetUtils.coerceStreamsParam,
-  refusePluginInternalStreams,
+  refuseHiddenStreams,
   eventsGetUtils.applyDefaultsForRetrieval,
   eventsGetUtils.transformArrayOfStringsToStreamsQuery,
   eventsGetUtils.validateStreamsQueriesAndSetStore,

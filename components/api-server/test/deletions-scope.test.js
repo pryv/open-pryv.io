@@ -145,8 +145,10 @@ describe('[DLSC] event and stream deletion records', function () {
     }
   });
 
-  // Reading the whole store does not reach the plugin-internal subtrees: with
-  // streams kept on the record, only the personal access skips the filter.
+  // Reading the whole store does not reach the plugin-internal subtrees (hidden
+  // regions), with streams kept on the record, for any access, the personal one
+  // included; a consumed shared secret of another access reaches the personal
+  // access only.
   it('[DLS6] a `*` read app does not get the records of plugin-internal streams', async function () {
     const { injectTestConfigSnapshot } = require('test-helpers');
     const deleted = timestamp.now();
@@ -170,7 +172,8 @@ describe('[DLSC] event and stream deletion records', function () {
       const personalRes = await deletions(personalToken);
       assert.strictEqual(personalRes.status, 200, JSON.stringify(personalRes.body));
       const personalIds = personalRes.body.eventDeletions.map((d) => d.id);
-      for (const id of [readable, ...internal, ...deletedIds]) assert.ok(personalIds.includes(id), 'personal: ' + id);
+      for (const id of [readable, internal[2], ...deletedIds]) assert.ok(personalIds.includes(id), 'personal: ' + id);
+      for (const id of internal.slice(0, 2)) assert.ok(!personalIds.includes(id), 'personal, hidden region: ' + id);
     } finally {
       restore();
     }
@@ -181,7 +184,8 @@ describe('[DLSC] event and stream deletion records', function () {
   });
 
   // Stream deletion records name only the stream: the ones of plugin-internal
-  // or emails streams are not returned to a non-personal access.
+  // streams (hidden regions) are returned to no access, those of emails streams
+  // to the personal access only.
   it('[DLS7] a `*` read app does not get the stream records of plugin-internal or emails streams', async function () {
     const deleted = timestamp.now();
     const internal = [':_cmc:_internal:offer:' + cuid(), ':_delegation:_internal:' + cuid(), ':_emails:' + cuid()];
@@ -196,6 +200,7 @@ describe('[DLSC] event and stream deletion records', function () {
     const personalRes = await streamDeletions(personalToken);
     assert.strictEqual(personalRes.status, 200, JSON.stringify(personalRes.body));
     const personalIds = personalRes.body.streamDeletions.map((d) => d.id);
-    for (const id of ['dlsc-gone', ...internal]) assert.ok(personalIds.includes(id), 'personal: ' + id);
+    for (const id of ['dlsc-gone', internal[2]]) assert.ok(personalIds.includes(id), 'personal: ' + id);
+    for (const id of internal.slice(0, 2)) assert.ok(!personalIds.includes(id), 'personal, hidden region: ' + id);
   });
 });

@@ -32,6 +32,7 @@ const isAdminKey = require('middleware/src/isAdminKey.ts').default;
 const { getLogger } = require('@pryv/boiler');
 const { getMall } = require('mall');
 const { canReadEvent } = require('business/src/accesses/canReadEvent.ts');
+const { isHiddenFrom } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 const attachmentManagement = require('../attachmentManagement.ts');
 const { createRenderLimiter } = require('../renderLimiter.ts') as typeof import('../renderLimiter.ts');
 const { getConfig } = require('@pryv/boiler');
@@ -114,6 +115,10 @@ export default async function (expressApp: ExpressApp, initContextMiddleware: un
         // Whatever was cached for a deleted event goes with it.
         await dropEventPreviews(user, id);
         if (event == null) return next(errors.unknownResource('event', id));
+      }
+      // An event of a hidden region answers as a missing one (no existence oracle).
+      if (Array.isArray(event.streamIds) && event.streamIds.some((streamId: string) => isHiddenFrom(context.access, streamId))) {
+        return next(errors.unknownResource('event', id));
       }
       // same exclusions as events.get
       if (!(await canReadEvent(context.access, event))) { return next(errors.forbidden()); }

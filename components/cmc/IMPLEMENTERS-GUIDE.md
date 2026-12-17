@@ -280,9 +280,9 @@ The user.receives the URL on their device. Their app opens it as a plain Pryv co
 ```js
 const cap = new pryv.Connection('https://AbC...Xyz@example.com/');
 
-// Read the offer
+// Read the offer: no stream filter, the capability access reads its own offer only
 const [{ events }] = await cap.api([
-  { method: 'events.get', params: { streamIds: [':_cmc:_internal:offer'], limit: 1 } }
+  { method: 'events.get', params: { types: ['consent/request-cmc'], limit: 1 } }
 ]);
 const offer = events[0];
 
@@ -1297,11 +1297,11 @@ The access's `apiEndpoint` is the capability URL. The recipient's plugin opens i
 ```js
 const cap = new pryv.Connection(capabilityUrl);
 const [{ events }] = await cap.api([
-  { method: 'events.get', params: { streamIds: [':_cmc:_internal:offer'], limit: 1 } }
+  { method: 'events.get', params: { types: ['consent/request-cmc'], limit: 1 } }
 ]);
 ```
 
-The patient's app reads from the parent stream `:_cmc:_internal:offer`; recursive expand resolves to the one child the capability access can read, returning exactly one event.
+The patient's app calls `events.get` without a stream filter: the capability access reads one stream, its own offer stream, which holds exactly one event. Do not name the stream: `:_cmc:_internal` and everything below it is a hidden region, and an `events.get` that names one of its streams answers as if the stream had not been named (no event); `events.getOne` of the offer event answers `unknown-resource`.
 
 ## Re-issuing
 
@@ -1789,7 +1789,7 @@ npm package.
 | `INCOMING_ACCEPT_LINK_CLAIMED` | `cmc-incoming-accept-link-claimed` | Requester side: an accept run again by the retry loop found its single-use link claimed by another accepter's accept being handled (or the claim store could not answer). Nothing written; retried. |
 | `INCOMING_ACCEPT_CAPABILITY_UNREADABLE` | `cmc-incoming-accept-capability-unreadable` | Requester side: an accept run again by the retry loop could not read its link's capability; or an accept (live included) on a consumed link could not read the relationships it is judged against, or what ending the relationship it made before the refusal is judged on. Nothing more written (a relationship made before the refusal stays until the next run ends it); retried. |
 | `MINT_IDENTITY_UNAVAILABLE` | `cmc-mint-identity-unavailable` | API error on `events.create` of a `consent/request-cmc` with `capabilityRequested: true`: the core could not read the identity of its own account to stamp on the offer. Nothing is stored; write it again. |
-| `PROTECTED_STREAM_GRANT` | `cmc-protected-stream-grant` | 403 on `accesses.create` / `accesses.update` by an app or shared access naming a stream under `:_cmc:_internal` (the links' offer and response streams), whatever its own `*` permission. |
+| `PROTECTED_STREAM_GRANT` | `cmc-protected-stream-grant` | 403 on `accesses.create` / `accesses.update` by any access, the personal one included, naming a stream under `:_cmc:_internal` (the links' offer and response streams, the plugin's own records): a hidden region, no permission shows it. |
 | `HANDLER_DATA_GRANT_CREATE_FAILED` | `cmc-handler-data-grant-create-failed` | `mall.accesses.create` rejected the payload. |
 | `HANDLER_DATA_GRANT_NAME_CONFLICT` | `cmc-handler-data-grant-name-conflict` | The data-grant access name collided with an existing access AND the deterministic uniquified retry collided too. Permanent (non-retryable), accept again with a different `accessName`. |
 | `HANDLER_DATA_GRANT_NO_APIENDPOINT` | `cmc-handler-data-grant-no-apiendpoint` | The created access lacks `apiEndpoint`. Wiring bug, surface for ops. |

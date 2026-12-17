@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Hidden stream regions: one table instead of per-plugin read filters
+
+- `components/business/src/streams/hiddenRegions.ts`: a static table of the stream subtrees no API read returns,
+  built from the declarations the plugins export (`HIDDEN_REGION` in `cmc/src/constants.ts` and
+  `delegation/src/constants.ts`: root, grant error id, optional read exception), with the predicates every read
+  path shares (`isHiddenStreamId`, `namesHiddenStream`, `hiddenRegionRoots`, `mayReadHidden` / `isHiddenFrom`,
+  `hiddenRegionOf`). A static import, so every process (API, HFS and previews workers) holds the same table; a unit
+  test checks that every exported declaration is in it (`[HDN2]`). No stored flag, no schema change, no migration.
+- Read paths switched to the table: `events.get` (`eventsGetUtils.scrubHiddenStreamIds`, the expansion exclusion,
+  the star replacement skipping a hidden permission stream unless the region's read exception admits the access),
+  `events.getOne` and the writes by id (404), `canReadEvent` (side reads, the personal access included),
+  `streams.get` (one prune step, the `parentId` check, deletion records), notification scopes and the
+  `NotificationEngine` (a scoped signal naming a hidden stream is dropped), and one grant guard on
+  `accesses.create` / `update` / `checkApp` for every caller (the CMC offer and scope validators use the table
+  too). A fail-closed drop of hidden ids in `streamQueryAddForcedAndForbiddenStreams` backs the scrub. Read
+  protection no longer follows `delegation:active`.
+- Writes: `streams.create` / `update` / `delete` (`refuseHiddenStreamWrites`, after the plugins' own guards,
+  unconditional; an ancestor of a region is neither moved nor deleted) and `events.create` / `update`
+  (`refuseHiddenEventWrites`, before the existence check; region-declared `eventWriteRefusal`, the CMC
+  capability's `writeException` for its own responses stream). Attachments, previews and HF answer
+  `unknown-resource` for a hidden event.
+- Removed: the plugins' read hooks (`createEventsGetInternalGuardHook`, `createEventGetOneInternalGuardHook`,
+  `createStreamsGetInternalGuardHook` in both plugins) and `cmc.createAccessInternalPermissionsGuardHook`; their
+  unit tests moved to `[HDNS]` (scrub) and the hidden-regions suites (`[HDN1]` to `[HDNI]`, both engines).
+
 ### rqlited start: the pid check waits for its own child's `/status`
 
 - `storages/engines/rqlite/src/rqliteProcess.ts` `start`: after readiness, `fetchStatusPid` is asked again every

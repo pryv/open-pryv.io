@@ -309,10 +309,11 @@ const CmcErrorIds = {
   // of an event on a `chats` / `collectors` stream, that it did not create.
   // Answered 403 `forbidden` with this `data.id`; nothing changes.
   COUNTERPARTY_NOT_AUTHOR: 'cmc-counterparty-not-author',
-  // An app or shared access tried to create (or update) an access with a
-  // permission under `:_cmc:_internal` (the capability offers and responses):
-  // only the plugin exposes those streams. Answered 403 `forbidden` with this
-  // `data.id`.
+  // An access (any, the personal one included) tried to create (or update) an
+  // access with a permission under `:_cmc:_internal` (the capability offers and
+  // responses, the retry queue, the member ledger): a hidden region, no
+  // permission shows it. Answered 403 `forbidden` with this `data.id` by the
+  // platform's hidden-region grant guard.
   PROTECTED_STREAM_GRANT: 'cmc-protected-stream-grant',
 
   // --- Token-class gate on accept/scope-update triggers ---
