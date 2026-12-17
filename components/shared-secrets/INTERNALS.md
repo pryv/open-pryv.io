@@ -102,19 +102,29 @@ chains (`methods/events.ts`, `methods/streams.ts`):
 Creation-time provisioning goes through `mall.streams.create` directly, bypassing
 these guards (the plugin provisions its own parents).
 
-## Permission model (`business/src/accesses/AccessLogic.ts`)
+## Permission model (one table of stream regions)
+
+The namespace is a *named-only region* (`NAMED_REGION` in `src/constants.ts`,
+reach `own-substream`) in the platform's table of stream regions
+(`components/business/src/streams/hiddenRegions.ts`); every read path consults
+that table, not a plugin hook.
 
 Deny-by-default across the whole namespace for non-personal accesses:
-`canGetEventsOnStream`, `canCreateEventsOnStream` and `canListStream` short-circuit:
-an access is allowed only on `:_shared-secrets:<its own id>`, and the root (or
-any non-substream id under the prefix) is refused outright, so a broad `*` grant
-cannot resolve to `read` on it. Personal tokens see everything, as elsewhere.
+`canGetEventsOnStream`, `canCreateEventsOnStream` and `canListStream`
+(`business/src/accesses/AccessLogic.ts`) take the region's verdict: an access is
+allowed only on `:_shared-secrets:<its own id>`, and the root (or any
+non-substream id under the prefix, whatever its `:local:` spelling) is refused
+outright, so a broad `*` grant cannot resolve to `read` on it. Personal tokens
+see everything, as elsewhere.
 
-`events.get` wildcard exclusion (`methods/helpers/eventsGetUtils.ts`) adds
-`not: [':_shared-secrets:']` to every `*` query on the local store, **before**
-stream expansion so the whole subtree goes with the root. `streams.get` filters
-foreign substreams out of the returned tree (`guards.filterVisibleStreams`), since
-the permission-derived excluded-ids list cannot express "your own substream only".
+`events.get` wildcard exclusion (`methods/helpers/eventsGetUtils.ts`) adds the
+named-only roots (`not: [':_shared-secrets:', ':_emails:']`) to every `*` query
+on the local store, **before** stream expansion so the whole subtree goes with
+the root. `streams.get` and its stream deletion records drop foreign substreams
+from the answer through the same table (`pruneStreamsNotShown`,
+`isShownInListing`: the root stays, as the place holding the access's own
+substream), since the permission-derived excluded-ids list cannot express "your
+own substream only".
 
 ## `secretSharing` opt-out
 

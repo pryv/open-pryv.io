@@ -5,8 +5,7 @@
  * Refer to LICENSE file
  */
 import * as accountStreams from '../system-streams/index.ts';
-import { CONTAINER_STREAM_ID as EMAILS_ROOT } from '../emails/constants.ts';
-import { isHiddenStreamId, isHiddenFrom } from '../streams/hiddenRegions.ts';
+import { isHiddenFrom, isNamedStreamWithheldFrom } from '../streams/hiddenRegions.ts';
 import { storeDataUtils } from 'mall';
 import { isManagedStream } from './managedStorePolicy.ts';
 
@@ -18,12 +17,10 @@ export type CanReadEventAccess = {
   getForcedStreamsGetEventsStreamIds: (storeId: string) => string[] | null | undefined;
   // Server-owned access properties a hidden region's read exception may look at.
   clientData?: unknown;
+  // The access's id: its own substream of a named-only region (shared secrets).
+  id?: string;
 };
 type EventLike = { streamIds?: string[] | null };
-
-function isEmailsStream (streamId: string): boolean {
-  return streamId === ':_emails' || streamId.startsWith(EMAILS_ROOT);
-}
 
 /**
  * Whether an access may read one event fetched by id.
@@ -36,7 +33,8 @@ function isEmailsStream (streamId: string): boolean {
  *   - is in a hidden region (business/src/streams/hiddenRegions.ts), unless
  *     the region's read exception admits this access for that stream.
  * For a non-personal access it is also refused when any of its streams:
- *   - is in the emails container,
+ *   - is withheld from it by a named-only region (the emails container;
+ *     another access's shared-secret substream or the namespace root),
  *   - is governed by a `none` / `create-only` grant (own or inherited);
  * and, when the access carries forced streams, unless the event sits in each
  * of them. Otherwise at least one stream must be readable.
@@ -52,9 +50,7 @@ async function canReadEvent (access: CanReadEventAccess, event: EventLike): Prom
   if (streamIds.some((id) => isHiddenFrom(access, id))) return false;
   if (access.isPersonal() && !streamIds.some(isManagedStream)) return true;
 
-  for (const streamId of streamIds) {
-    if (isEmailsStream(streamId)) return false;
-  }
+  if (streamIds.some((id) => isNamedStreamWithheldFrom(access, id))) return false;
   if (await isEventHiddenByGrants(access, streamIds)) return false;
 
   for (const streamId of streamIds) {
@@ -128,15 +124,5 @@ async function hasStreamForbiddenForReading (
   return false;
 }
 
-/**
- * Whether a stream sits out of a non-personal access's reach: the emails
- * container or a hidden region (the latter is out of the personal access's
- * reach too: `isHiddenStreamId`). For records that name only the stream
- * (stream deletion records).
- */
-function isEmailsOrHiddenStream (streamId: string): boolean {
-  return isEmailsStream(streamId) || isHiddenStreamId(streamId);
-}
-
-export { canReadEvent, isEventHiddenByGrants, isEmailsOrHiddenStream };
+export { canReadEvent, isEventHiddenByGrants };
 export default canReadEvent;

@@ -100,5 +100,15 @@ describe('[SHSP] shared-secrets provisioning', function () {
         assert.doesNotThrow(() => collectQueriedStreamIds(shape));
       }
     });
+
+    it('[SHSPL] recognises the namespace spelled with the local-store prefix, as the data-access layer resolves it', function () {
+      const mine = C.streamIdForAccess('acc-1');
+      for (const shape of [':local:' + mine, [':local::local:' + mine], [{ any: [':local:' + mine] }], [':local:' + C.NS]]) {
+        assert.equal(queryTouchesNamespace(shape), true, 'must trigger on ' + JSON.stringify(shape));
+      }
+      for (const shape of [[':local:diary'], [':account:' + mine]]) {
+        assert.equal(queryTouchesNamespace(shape), false, 'must NOT trigger on ' + JSON.stringify(shape));
+      }
+    });
   });
 });

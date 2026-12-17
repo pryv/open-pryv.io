@@ -17,8 +17,7 @@ const cmc = require('cmc');
 const delegation = require('delegation');
 const sharedSecrets = require('shared-secrets');
 const emailsGuards = require('business/src/emails/guards.ts');
-const { isEmailsOrHiddenStream } = require('business/src/accesses/canReadEvent.ts');
-const { isHiddenStreamId } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
+const { isHiddenStreamId, isShownInListing, pruneStreamsNotShown } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 const { MANAGED_STORE_ID, MANAGED_STORE_ROOT, isManagedStream } = require('business/src/accesses/managedStorePolicy.ts');
 const commonFns = require('./helpers/commonFunctions.ts');
 const { buildMallForCmc, buildBackgroundMallForCmc, cmcReservedRecoveryDeps } = require('./helpers/cmcMall.ts');
@@ -168,25 +167,19 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     mall,
     logger: getLogger('shared-secrets:ensure-on-read')
   });
-  api.register('streams.get', commonFns.getParamsValidation(methodsSchema.get.params), sharedSecretsEnsureOnRead, checkAuthorization, applyDefaultsForRetrieval, findAccessibleStreams, includeDeletionsIfRequested, pruneHiddenStreams);
+  api.register('streams.get', commonFns.getParamsValidation(methodsSchema.get.params), sharedSecretsEnsureOnRead, checkAuthorization, applyDefaultsForRetrieval, findAccessibleStreams, includeDeletionsIfRequested, pruneStreamsNotListed);
   /**
-   * The streams of hidden regions (business/src/streams/hiddenRegions.ts) are
-   * never listed, to any access, whether the owning plugin is active or not:
-   * every node of one is removed from the answer with its subtree, as a last
-   * step.
+   * The table of stream regions (business/src/streams/hiddenRegions.ts)
+   * decides what a listing shows, as a last step, every node it withholds
+   * removed with its subtree: the streams of hidden regions are listed to no
+   * access, whether the owning plugin is active or not; of the named-only
+   * regions, an access other than the personal one is shown what it reaches
+   * (its own shared-secret substream, with the namespace root that holds it;
+   * nothing of the emails container). The excluded ids the mall applies come
+   * from stored permissions, which cannot express these rules.
    */
-  function pruneHiddenStreams (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) {
-    function prune (nodes: StreamLike[]): StreamLike[] {
-      if (!Array.isArray(nodes)) return nodes;
-      const kept: StreamLike[] = [];
-      for (const node of nodes) {
-        if (node != null && isHiddenStreamId(node.id)) continue;
-        if (Array.isArray(node?.children)) node.children = prune(node.children);
-        kept.push(node);
-      }
-      return kept;
-    }
-    if (Array.isArray(result?.streams)) result.streams = prune(result.streams);
+  function pruneStreamsNotListed (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) {
+    if (Array.isArray(result?.streams)) result.streams = pruneStreamsNotShown(result.streams, context.access);
     next();
   }
   function applyDefaultsForRetrieval (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) {
@@ -215,6 +208,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   }
   async function findAccessibleStreams (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) {
     const [storeId, streamId] = storeDataUtils.parseStoreIdAndStoreItemId(params.parentId || '*');
+    // excludedIds comes from stored permissions, which cannot express the rules
+    // of the stream regions: those are applied to the answer as a last step
+    // (pruneStreamsNotListed).
     let streams = await mall.streams.get(context.user.id, {
       id: streamId,
       storeId,
@@ -222,9 +218,6 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
       includeTrashed: params.state === 'all',
       excludedIds: context.access.getCannotListStreamsStreamIds(storeId)
     });
-    // excludedIds comes from stored permissions, which cannot express "your own
-    // shared-secret substream only", so that rule is applied here.
-    streams = sharedSecrets.filterVisibleStreams(streams, context.access);
     if (storeId === MANAGED_STORE_ID && streamId === '*' && !context.access.isPlatformAccess()) {
       // The managed store root, for an access that is no platform access: the
       // root's children when it can list the root (its withheld streams are
@@ -304,19 +297,18 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     }
     const [storeId] = storeDataUtils.parseStoreIdAndStoreItemId(params.parentId || '*');
     // Stream deletion records keep no parent: only an access reading the
-    // whole store may see them (an empty list otherwise); the records of
-    // hidden regions are listed to no access, and only the personal access
-    // sees the records of emails streams.
+    // whole store may see them (an empty list otherwise), and the table of
+    // stream regions decides as for the listing: the records of hidden
+    // regions are listed to no access, those of the named-only regions as
+    // their streams would be (only the personal access sees the records of
+    // emails streams and of other accesses' shared-secret substreams).
     if (!(await context.access.canReadWholeStore(storeId))) {
       result.streamDeletions = [];
       return next();
     }
     try {
       const deletedStreams = await mall.streams.getDeletions(context.user.id, params.includeDeletionsSince, [storeId]);
-      result.streamDeletions = context.access.isPersonal()
-        ? deletedStreams.filter((s: { id: string }) => !isHiddenStreamId(s.id))
-        : sharedSecrets.filterVisibleStreams(deletedStreams, context.access)
-          .filter((s: { id: string }) => !isEmailsOrHiddenStream(s.id));
+      result.streamDeletions = deletedStreams.filter((s: { id: string }) => isShownInListing(context.access, s.id));
     } catch (err) {
       return next(errors.unexpectedError(err));
     }

@@ -208,29 +208,6 @@ function createStreamDeleteGuard (deps: { errors: ErrorsFactory }) {
   };
 }
 
-type StreamNode = { id?: string; children?: StreamNode[] };
-type AccessLike = { id: string; isPersonal (): boolean };
-
-/**
- * Drop shared-secret substreams the access does not own, at any depth.
- *
- * The streams listing filters by a static excluded-ids list built from stored
- * permissions, which cannot express "your own substream only", so without this
- * an app could enumerate the namespace root and learn which other accesses have
- * secrets outstanding. Personal tokens see everything, as everywhere else.
- * Without a known access (none loaded), no substream is the caller's: they
- * are all dropped.
- */
-function filterVisibleStreams<T extends StreamNode> (streams: T[], access: AccessLike | null | undefined): T[] {
-  if (access != null && access.isPersonal()) return streams;
-  const ownStream = access == null ? null : C.streamIdForAccess(access.id);
-  return streams
-    .filter((s) => !C.isSharedSecretStreamId(s.id) || s.id === ownStream || s.id === C.NS)
-    .map((s) => (Array.isArray(s.children)
-      ? Object.assign({}, s, { children: filterVisibleStreams(s.children, access) })
-      : s));
-}
-
 /**
  * The form of a namespace item an events read returns, to every reader
  * (personal tokens included): without the secret, without the signature value
@@ -305,7 +282,6 @@ export {
   isReadableItemPath,
   streamQueriesReachNamespace,
   contentQueryRefusal,
-  filterVisibleStreams,
   createEventCreateGuard,
   createEventUpdateGuard,
   createEventDeleteGuard,

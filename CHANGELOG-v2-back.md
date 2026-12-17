@@ -27,6 +27,31 @@
   `createStreamsGetInternalGuardHook` in both plugins) and `cmc.createAccessInternalPermissionsGuardHook`; their
   unit tests moved to `[HDNS]` (scrub) and the hidden-regions suites (`[HDN1]` to `[HDNI]`, both engines).
 
+### Stream regions: shared secrets and emails in the same table (named-only regions)
+
+- `hiddenRegions.ts` holds a second kind of region, *named-only*, declared as `NAMED_REGION` (owner, root, `reach`)
+  in `shared-secrets/src/constants.ts` (`own-substream`: an access other than the personal one reaches
+  `<root><its id>` only, whatever its permissions) and `business/src/emails/constants.ts` (`none`: only the
+  personal access). Predicates: `namedRegionOf`, `reachesNamedStream`, `namedRegionGrant` (the verdict that
+  replaces the permission check, own-substream regions only), `isNamedStreamWithheldFrom`, `wildcardExcludedRoots`,
+  `namedRootsOutOfReach`, `isShownInListing` / `pruneStreamsNotShown` (listing and stream deletion records). They
+  canonicalise the `:local:` prefix. `[NMR8]` checks that every declaration is in the table.
+- Replaced by the table: the `*` and non-personal `not` roots of `eventsGetUtils` (literals before), the
+  shared-secrets owner checks of `AccessLogic` (`canListStream`, `canGetEventsOnStream`, `canCreateEventsOnStream`;
+  a literal copy of the namespace rule before), the emails test of `canReadEvent`, `isEmailsOrHiddenStream` and
+  `shared-secrets` `filterVisibleStreams` (its `[SSGF1-3]` tests moved to the business unit suite, codes kept), and
+  the `streams.get` prune step (`pruneStreamsNotListed`, now one step for hidden and named-only regions, also on
+  the stream deletion records). The write guards of both modules are unchanged.
+- `AccessLogic.canListStream` takes the region's verdict for the emails container too (`false` for an access
+  other than the personal one): `streams.get` `parentId` answers as for a stream the access cannot list. Tests
+  `[NMR1]` to `[NMR6]` (API, both engines), `[NMR7]` to `[NMRC]` (unit).
+- `events.get` (and the notification scopes, which share its steps): a fail-closed drop of the ids a named-only
+  region withholds from the access, beside the hidden-region drop in `streamQueryAddForcedAndForbiddenStreams` (a
+  `none` region leaves `canGetEventsOnStream` to the permissions, and the `not` root alone does not exclude a
+  descendant named in `any`); `streamExistsAndCanGetEventsOnStream` refuses an id an `own-substream` region refuses
+  before the stream lookup. The shared-secrets read-path provisioning recognises the `:local:` spelling
+  (`namesNamespace`). Tests `[NMRD]` to `[NMRG]`, `[SHSPL]`.
+
 ### rqlited start: the pid check waits for its own child's `/status`
 
 - `storages/engines/rqlite/src/rqliteProcess.ts` `start`: after readiness, `fetchStatusPid` is asked again every

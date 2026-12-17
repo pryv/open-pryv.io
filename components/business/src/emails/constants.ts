@@ -33,6 +33,18 @@
 /** Reserved container stream id (also the namespace root). */
 export const CONTAINER_STREAM_ID = ':_emails:';
 
+/**
+ * The container as a named-only region (see
+ * business/src/streams/hiddenRegions.ts): never in a wildcard read; no access
+ * but the personal one reaches it (reads, single reads, stream listing,
+ * deletion records), whatever its permissions.
+ */
+export const NAMED_REGION = Object.freeze({
+  owner: 'emails',
+  root: CONTAINER_STREAM_ID,
+  reach: 'none' as const,
+});
+
 /** Event type carried by every email item in the container. */
 export const EVENT_TYPE = 'email/multiple';
 

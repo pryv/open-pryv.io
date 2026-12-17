@@ -17,6 +17,9 @@ const { parseAccessRef, managingAccessBase, isManagedBy } = require('./refs.ts')
 const { isInjectedPermission } = require('./injectedPermissions.ts');
 const managedStorePolicy = require('./managedStorePolicy.ts');
 const { MANAGED_STORE_ID, MANAGED_STORE_ROOT, isManagedStream } = managedStorePolicy;
+// Named-only stream regions (the shared-secrets namespace, the emails
+// container): their per-access rules live in one table.
+const { reachesNamedStream, namedRegionGrant } = require('../streams/hiddenRegions.ts') as typeof import('../streams/hiddenRegions.ts');
 
 const { getConfigSync } = require('@pryv/boiler');
 const { storeDataUtils, getMall } = require('mall');
@@ -51,46 +54,12 @@ const ACCESS_CREATION_FORBIDDEN_MESSAGE = 'Creating accesses or webhooks is not 
 const PLATFORM_FORBIDDEN_FEATURES: ReadonlySet<string> = new Set(['webhooks', 'secretSharing']);
 
 /**
- * Reserved namespace holding one-time shared secrets, one substream per creating
- * access. Matched here as a literal rather than imported so the access layer
- * keeps no dependency on the plugin that owns it.
- */
-const SHARED_SECRETS_NS = ':_shared-secrets:';
-
-/**
  * An empty map keyed by client-chosen strings (stream ids, feature names): no
  * prototype, so a key such as `constructor` or `__proto__` is an ordinary
  * entry, absent until set, never an inherited member.
  */
 function keyedMap<T> (): Record<string, T> {
   return Object.create(null) as Record<string, T>;
-}
-
-/** True for the namespace root and anything below it. */
-function isSharedSecretsStream (streamId: unknown): boolean {
-  if (typeof streamId !== 'string') return false;
-  return streamId === ':_shared-secrets' || streamId.startsWith(SHARED_SECRETS_NS);
-}
-
-/** The access owning a shared-secrets substream, or null for the root / any deeper id. */
-function sharedSecretsOwnerOf (streamId: unknown): string | null {
-  if (typeof streamId !== 'string' || !streamId.startsWith(SHARED_SECRETS_NS)) return null;
-  const rest = streamId.slice(SHARED_SECRETS_NS.length);
-  if (rest.length === 0 || rest.includes(':')) return null;
-  return rest;
-}
-
-/**
- * Whether `accessId` may touch `streamId` in the shared-secrets namespace.
- *
- * Deny-by-default across the whole namespace: naming the ROOT (or any id under
- * the prefix that is not exactly one substream) must not fall through to the
- * ordinary permission walk, where a plain `*` grant would resolve to `read` and
- * hand over every access's pending secrets in the clear.
- */
-function sharedSecretsAllows (streamId: unknown, accessId: string): boolean {
-  const owner = sharedSecretsOwnerOf(streamId);
-  return owner != null && owner === accessId;
 }
 
 class AccessLogic {
@@ -742,10 +711,12 @@ class AccessLogic {
   async canListStream (streamId: string) {
     if (this.isPersonal() && !isManagedStream(streamId)) return true;
 
-    // Same rule as reading the events: an access sees only its own shared-secret
-    // substream, so listing cannot be used to enumerate which other accesses
-    // have secrets outstanding.
-    if (isSharedSecretsStream(streamId)) return sharedSecretsAllows(streamId, this.id);
+    // A named-only region decides alone, whatever the permissions: an access
+    // lists only its own shared-secret substream (so listing cannot be used to
+    // enumerate which other accesses have secrets outstanding), and nothing of
+    // the emails container.
+    const named = reachesNamedStream(this, streamId);
+    if (named != null) return named;
 
     const level = await this._getStreamPermissionLevel(streamId);
     return !!(((level != null) && isHigherOrEqualLevel(level, 'read')));
@@ -795,9 +766,11 @@ class AccessLogic {
 
     // Shared secrets are readable only by the access that created them, whatever
     // else that access was granted: a broad `*` permission must not become a way
-    // to read another app's one-time secrets. (A personal token, handled above,
-    // still sees the whole account.)
-    if (isSharedSecretsStream(streamId)) return sharedSecretsAllows(streamId, this.id);
+    // to read another app's one-time secrets, nor naming the namespace root a
+    // way to read them all. (A personal token, handled above, still sees the
+    // whole account.) The region's verdict, from the table of regions.
+    const granted = namedRegionGrant(this, streamId);
+    if (granted != null) return granted;
 
     const level = await this._getStreamPermissionLevel(fullStreamId);
     if (level == null || level === 'create-only') return false;
@@ -833,7 +806,8 @@ class AccessLogic {
     // Same deny-by-default as reading: without this, a `*` contribute grant
     // lets an access write into (and, via the delete-as-discard path, burn)
     // another access's shared secrets.
-    if (isSharedSecretsStream(streamId)) return sharedSecretsAllows(streamId, this.id);
+    const granted = namedRegionGrant(this, streamId);
+    if (granted != null) return granted;
     // Account fields are written by the personal access only, whatever level
     // an access was granted on them (one stored before this rule included).
     if (isAccountStream(streamId)) return false;

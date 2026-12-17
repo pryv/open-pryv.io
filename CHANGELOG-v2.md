@@ -32,6 +32,25 @@
   `streams.get` with a `parentId` in these streams answers `unknown-referenced-resource`.
 - Change notifications: a scoped subscription is never told of a change in these streams.
 
+### Shared secrets and the emails container: one rule on every read path
+
+- The shared-secrets namespace (`:_shared-secrets:`) and the emails container (`:_emails:`) follow one rule on
+  every read path, as the internal streams above do: never in a `*` read; an app or shared access reaches only its
+  own shared-secret substream and nothing of the emails container. What `events.get`, `events.getOne` and the side
+  reads return is unchanged.
+- Stricter: `streams.get` no longer lists the `:_emails:` stream to an app or shared access (an access reading `*`
+  saw it at the root, without its content), and a `parentId` of `:_emails:` answers `403 forbidden` to such an
+  access whatever its permissions (an access reading `*` got an empty list). The personal access is unchanged.
+- Changed: `streams.get` with a `parentId` spelled with the local-store prefix (`:local::_shared-secrets:<id>`)
+  answers as the plain spelling: `403 forbidden` for another access's substream (it answered
+  `unknown-referenced-resource`), the listing for the access's own (an empty one before its first shared secret,
+  where it answered `unknown-referenced-resource`).
+- Changed: `events.get` naming another access's shared-secret substream answers `403 forbidden` whether that
+  substream exists or not (a missing one answered `unknown-referenced-resource`, which told whether that access
+  had ever created a shared secret).
+- Stricter: a stream below the emails container is never read by an app or shared access, whatever its
+  permissions, as the container itself (no such stream is created by the API).
+
 ### Fix: a core catching up on its Raft log no longer fails its own start
 
 - A restart could fail at once with "the rqlited answering on port 4001 (pid unknown) is not the one just started":

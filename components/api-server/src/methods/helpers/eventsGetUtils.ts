@@ -24,13 +24,11 @@ const { redactForRead: redactSharedSecret, contentQueryRefusal: sharedSecretsCon
   contentQueryRefusal: (queries: unknown, conditions: unknown, errorsFactory: unknown) => Error | null;
 };
 const accountStreams = require('business/src/system-streams/index.ts');
-/** Root of the one-time shared-secret namespace: excluded from wildcard queries. */
-const SHARED_SECRETS_NS_ROOT = ':_shared-secrets:';
-/** Multiple-emails container: excluded from wildcard queries (surfaces only when named). */
-const EMAILS_NS_ROOT = ':_emails:';
-// Hidden stream regions (plugin-internal subtrees): one table, declared by the
-// owning plugins, consulted by every read path. Their records (a cross-account
-// control credential among them) never answer a client read.
+// Stream regions: one table, declared by the owning modules, consulted by every
+// read path. Hidden regions (plugin-internal subtrees, a cross-account control
+// credential among their records) never answer a client read; named-only
+// regions (the shared-secrets namespace, the emails container) never answer a
+// wildcard read, and each keeps its per-access rule.
 const hiddenRegions = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
 const cmc = require('cmc');
 const integrity = require('business/src/integrity/index.ts').default;
@@ -127,8 +125,11 @@ function validateContentQueryStores (context: MethodContext, params: GetEventsPa
  *  5. streamQueryAddForcedAndForbiddenStreams
  *    - Add to streams query `all` streams declared as "forced"
  *    - Add to streams query `not` streams that must not be exposed permissions => with level = "none",
- *      the hidden region roots (local store), the shared-secrets and emails roots (local `*`
- *      queries), and for a non-personal access the account and emails roots (local store)
+ *      the hidden region roots (local store), the named-only region roots (shared secrets,
+ *      emails: local `*` queries), and for a non-personal access the account root and the
+ *      roots of the named-only regions it reaches nothing of (emails; local store); then the
+ *      ids a hidden or named-only region withholds from the access are dropped from `any` (an
+ *      `all` entry naming one makes the query match nothing), fail-closed
  *
  *  6. streamQueryExpandStreams
  *    - Each "streamId" of the queries is "expanded" (i.e. transformed in an array of streamId that includes the streams and it's chidlren)
@@ -357,6 +358,14 @@ async function streamQueryCheckPermissionsAndReplaceStars (context: MethodContex
       unAccessibleStreamIds.push(cleanStreamId);
       return;
     }
+    // A stream an `own-substream` region refuses to this access (another
+    // access's shared-secret substream, the namespace root) is refused on its
+    // id, before the lookup, whether it exists or not: the answer never tells
+    // whether another access has created a shared secret.
+    if (storeId === storeDataUtils.LocalStoreId && hiddenRegions.namedRegionGrant(context.access, cleanStreamId) === false) {
+      unAuthorizedStreamIds.push(cleanStreamId);
+      return;
+    }
     let stream = await context.streamForStreamId(cleanStreamId, storeId);
     if (stream == null && storeId === storeDataUtils.LocalStoreId && await recoverReservedStream(cleanStreamId)) {
       stream = await context.streamForStreamId(cleanStreamId, storeId);
@@ -456,7 +465,8 @@ function pushUnique<T> (target: T[], ids: readonly T[]): void {
 }
 /**
  * Add the access's "forced" streams (`all`) and "none" streams (`not`) from permissions, and the
- * `not` exclusions of the shared-secrets, emails, plugin-internal and (non-personal) account roots.
+ * `not` exclusions of the stream regions (business/src/streams/hiddenRegions.ts: named-only and
+ * hidden) and of the (non-personal) account root.
  */
 function streamQueryAddForcedAndForbiddenStreams (context: MethodContext, params: GetEventsParams, result: ResultBag, next: MethodNext) {
   for (const streamQuery of params.arrayOfStreamQueriesWithStoreId) {
@@ -468,24 +478,21 @@ function streamQueryAddForcedAndForbiddenStreams (context: MethodContext, params
       // caller-supplied ids may already name some forced ids
       pushUnique(streamQuery.all, forcedStreamIds);
     }
-    // One-time shared secrets never answer a wildcard query: they surface only
-    // when their stream is named explicitly. A broad "give me everything" should
-    // not sweep up credentials that exist to be redeemed once and forgotten.
-    // Excluded here, BEFORE stream expansion, so the whole subtree goes with the
-    // root; the account-stream exclusions below can sit after expansion only
-    // because those ids are flat.
-    // Local store only: the namespace exists nowhere else, so adding it to an
+    // Named-only regions never answer a wildcard query, for any access: they
+    // surface only when their stream is named explicitly. A broad "give me
+    // everything" must not sweep up one-time shared secrets (credentials that
+    // exist to be redeemed once and forgotten) nor the verified / pending
+    // status of the account's addresses (the emails container). Excluded here,
+    // BEFORE stream expansion, so the whole subtree goes with the root; the
+    // account-stream exclusions below can sit after expansion only because
+    // those ids are flat.
+    // Local store only: the regions exist nowhere else, so adding them to an
     // external store's query would expand a stream that store has never heard
     // of. Same gating as the account-stream exclusion below.
     if (streamQuery.storeId === storeDataUtils.LocalStoreId &&
         streamQuery.any != null && streamQuery.any.includes('*')) {
       if (streamQuery.not == null) { streamQuery.not = []; }
-      pushUnique(streamQuery.not, [SHARED_SECRETS_NS_ROOT]);
-      // The multiple-emails container is kept out of wildcard queries for the
-      // same reason: it surfaces only when its stream is named explicitly, and
-      // its verified/pending status must never leak into a "give me everything"
-      // sweep. Personal tokens read it by naming :_emails: directly.
-      pushUnique(streamQuery.not, [EMAILS_NS_ROOT]);
+      pushUnique(streamQuery.not, hiddenRegions.wildcardExcludedRoots());
     }
     // Hidden regions never answer a client read, whatever the query names:
     // `*`, a parent such as `:_delegation:` / `:_cmc:` (whose expansion would
@@ -514,6 +521,20 @@ function streamQueryAddForcedAndForbiddenStreams (context: MethodContext, params
       } else if (Array.isArray(streamQuery.any) && streamQuery.any.some(hiddenFromAccess)) {
         streamQuery.any = streamQuery.any.filter((id) => !hiddenFromAccess(id));
       }
+      // The same fail-closed drop for the named-only regions: a stream they
+      // withhold from this access (anything of the emails container, another
+      // access's shared-secret substream) that reached `any` (the permissions
+      // answered for it: a `none` region leaves them alone, so a named query
+      // answers an empty list) is dropped, whatever it is below the region's
+      // root, which the `not` root alone would not exclude once named in
+      // `any`; an `all` entry naming one makes the query match nothing.
+      const withheldFromAccess = (id: unknown) => typeof id === 'string' &&
+        hiddenRegions.isNamedStreamWithheldFrom(context.access, hasDoNotExpandMarker(id) ? stripDoNotExpandMarker(id) : id);
+      if (Array.isArray(streamQuery.all) && streamQuery.all.some(withheldFromAccess)) {
+        streamQuery.any = [];
+      } else if (Array.isArray(streamQuery.any) && streamQuery.any.some(withheldFromAccess)) {
+        streamQuery.any = streamQuery.any.filter((id) => !withheldFromAccess(id));
+      }
     }
 
     // ------------- NOT ------------- //
@@ -529,11 +550,12 @@ function streamQueryAddForcedAndForbiddenStreams (context: MethodContext, params
     // stream expansion to exclude all children.
     if (streamQuery.storeId === storeDataUtils.LocalStoreId && !context.access.isPersonal()) {
       if (streamQuery.not == null) { streamQuery.not = []; }
-      // The emails container is account PII (addresses + verification state).
-      // Like the account root, a non-personal token must never read it, not
-      // even by naming :_emails: explicitly (the wildcard exclusion above only
-      // covers `any:['*']`). Personal tokens keep their explicit-name access.
-      pushUnique(streamQuery.not, [accountStreams.STREAM_ID_ACCOUNT, EMAILS_NS_ROOT]);
+      // The named-only regions this access reaches nothing of (the emails
+      // container: account PII, addresses and verification state). Like the
+      // account root, a non-personal token never reads them, not even by
+      // naming them (the wildcard exclusion above only covers `any:['*']`).
+      // Personal tokens keep their explicit-name access.
+      pushUnique(streamQuery.not, [accountStreams.STREAM_ID_ACCOUNT, ...hiddenRegions.namedRootsOutOfReach(context.access)]);
     }
   }
   next();
