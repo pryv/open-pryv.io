@@ -144,6 +144,8 @@ async function initStorage () {
   await userLocalDirectory.init();
 
   await require('storages').init(config);
+  // Refused when the key root is not the platform's (read-only: never writes the row).
+  await require('../components/business/src/keys/keyRootGuard.ts').keyRootBeforeTool({ kv: require('storages').platformDB, config, tool: 'bin/backup.js' });
 
   // Init audit if active
   if (config.get('audit:active')) {

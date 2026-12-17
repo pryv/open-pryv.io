@@ -133,6 +133,8 @@ require('@pryv/boiler').init({
     }
     const storages = require('storages');
     await storages.init(config);
+    // The secret rows are sealed under the key root: refused when it is not the platform's (never writes the row).
+    await require('../components/business/src/keys/keyRootGuard.ts').keyRootBeforeTool({ kv: storages.platformDB, config, tool: 'bin/platform-config.js' });
     const ctx = { config, db: storages.platformDB, pc: require('../components/business/src/platformConfig/index.ts') };
     let status;
     switch (args.command) {

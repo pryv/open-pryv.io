@@ -290,6 +290,8 @@ let readingRows = false;
     const config = await getConfig();
 
     await require('storages').init(config);
+    // Accesses are looked up by a token hash keyed from the key root: refused when it is not the platform's.
+    await require('../components/business/src/keys/keyRootGuard.ts').keyRootBeforeTool({ kv: require('storages').platformDB, config, tool: 'bin/cmc-scrub-credentials.js' });
     const { getUsersLocalIndex } = require('storage');
     const { getMall } = require('mall');
     // hasCredential / scrubCredentials are the SAME definition the running

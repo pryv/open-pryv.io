@@ -73,6 +73,9 @@ require('@pryv/boiler').init({
     const { getConfig, getLogger } = require('@pryv/boiler');
     const config = await getConfig();
     await require('storages').init(config);
+    // Some migrations seal or hash rows with keys derived from the key root:
+    // refused when it is not the platform's (read-only: never writes the row).
+    await require('../components/business/src/keys/keyRootGuard.ts').keyRootBeforeTool({ kv: require('storages').platformDB, config, tool: 'bin/migrate.js' });
     const { createMigrationRunner } = require('storages/interfaces/migrations/index.ts');
     const runner = await createMigrationRunner({ logger: getLogger('migrate') });
 

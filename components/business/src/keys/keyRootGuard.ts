@@ -15,7 +15,8 @@
  *
  * The row is the same for every core. The first core to start writes it
  * (insert-if-absent, so two cores starting together converge); command-line
- * tools never write it. A release without the check ignores the row.
+ * tools that derive keys from the root verify it and never write it
+ * (`keyRootBeforeTool`). A release without the check ignores the row.
  * `checks` is a list so that a declared change of root can hold two values.
  */
 
@@ -58,15 +59,28 @@ export function parseCheckRow (value: unknown): KeyRootCheckRow | null {
   return row as unknown as KeyRootCheckRow;
 }
 
-/** The operator message of a root that is not the platform's. */
-export function keyRootMismatchMessage (source: KeyRootSource): string {
-  const why = source === 'adminAccessKey'
+/** The name of the error of a root that is not the platform's. */
+export const KEY_ROOT_MISMATCH_ERROR_NAME = 'KeyRootMismatchError';
+
+function mismatchReason (source: KeyRootSource): string {
+  return source === 'adminAccessKey'
     ? 'auth.keyRoot is not set and auth.adminAccessKey is not the value the data was written under (changed, or differs ' +
       'between cores): set auth.keyRoot to the previous value of auth.adminAccessKey, or put that value back in auth.adminAccessKey.'
     : 'auth.keyRoot is not the value the data was written under (changed, or differs between cores): set it to the value the ' +
       'other cores hold (on an upgraded platform, the former value of auth.adminAccessKey).';
-  return 'key root: the key root of this core is not the one this platform\'s data was written under. ' + why +
+}
+
+/** The operator message of a root that is not the platform's. */
+export function keyRootMismatchMessage (source: KeyRootSource): string {
+  return 'key root: the key root of this core is not the one this platform\'s data was written under. ' + mismatchReason(source) +
     ' Refusing to start: stored tokens, TOTP secrets, the erasure ledger and other keys derived from it would not match.';
+}
+
+/** The message of a command-line tool refused on a root that is not the platform's. */
+export function keyRootToolMessage (tool: string, source: KeyRootSource): string {
+  return tool + ': the key root of this configuration is not the one this platform\'s data was written under. ' +
+    mismatchReason(source) + ' Refusing to run: stored tokens, TOTP secrets, the erasure ledger and other keys derived ' +
+    'from it would be read or written under the wrong keys. `node bin/keys.js status` shows the key root and the platform row.';
 }
 
 export type KeyRootStatus = {
@@ -120,10 +134,36 @@ export async function keyRootAtBoot (opts: {
   }
   if (status.state === 'mismatch') {
     const err = new Error(keyRootMismatchMessage(status.source ?? 'adminAccessKey'));
-    err.name = 'KeyRootMismatchError';
+    err.name = KEY_ROOT_MISMATCH_ERROR_NAME;
     throw err;
   }
   if (status.state === 'unreadable') warn(`[key-root] the platform store row ${KEY_ROOT_CHECK_ROW} is not readable: the key root of this core is not checked.`);
   if (status.state === 'no-root') warn('[key-root] no key root is set (auth.keyRoot, auth.adminAccessKey): not checked.');
+  return status;
+}
+
+/**
+ * The check of a command-line tool that derives keys from the root, before it
+ * acts: read-only, it never writes the row (the first core start does).
+ * Throws (`name === 'KeyRootMismatchError'`) when the root of this
+ * configuration is not the recorded one. A missing row (no core of this
+ * release has started yet) lets the tool run; a row that is not one is
+ * reported and lets it run, as at a core start.
+ */
+export async function keyRootBeforeTool (opts: {
+  kv: Pick<KeyRootKv, 'getPlatformKv' | 'getCoreRow'>;
+  config: ConfigReader;
+  tool: string;
+  warn?: (msg: string) => void;
+}): Promise<KeyRootStatus> {
+  const warn = opts.warn ?? ((msg: string) => process.stderr.write(msg + '\n'));
+  if (opts.kv == null) throw new Error(opts.tool + ': the platform store is not initialised, the key root cannot be checked');
+  const status = await verifyKeyRoot(opts.kv, opts.config, { strong: true });
+  if (status.state === 'mismatch') {
+    const err = new Error(keyRootToolMessage(opts.tool, status.source ?? 'adminAccessKey'));
+    err.name = KEY_ROOT_MISMATCH_ERROR_NAME;
+    throw err;
+  }
+  if (status.state === 'unreadable') warn(`${opts.tool}: the platform store row ${KEY_ROOT_CHECK_ROW} is not readable: the key root is not checked.`);
   return status;
 }

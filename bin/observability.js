@@ -141,6 +141,8 @@ async function initPlatform () {
       '\npassword) in the config this process loaded, then retry.'
     );
   }
+  // The credentials are sealed under the key root: refused when it is not the platform's (never writes the row).
+  await require('../components/business/src/keys/keyRootGuard.ts').keyRootBeforeTool({ kv: require('storages').platformDB, config, tool: 'bin/observability.js' });
   const { getPlatform } = require('platform');
   return await getPlatform();
 }

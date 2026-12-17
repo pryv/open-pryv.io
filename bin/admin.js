@@ -117,6 +117,8 @@ require('@pryv/boiler').init({
     const storages = require('storages');
     await storages.init(config);
     const db = storages.platformDB;
+    // Refused when the key root is not the platform's (read-only: never writes the row).
+    await require('../components/business/src/keys/keyRootGuard.ts').keyRootBeforeTool({ kv: db, config, tool: 'bin/admin.js' });
     const ctx = { config, db, storages };
     let status;
     switch (args.command) {
