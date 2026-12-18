@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+### Key root: the previous root, link candidates, bundle v7, progress rows, the mandatory release named
+
+- `keys/keyRoot.ts`: `readKeyRootPrevious(config)` (`{ ikm }` or null; throws on a non-string); `describeKeyRoot`
+  checks `auth.keyRootPrevious` (problems: without `auth.keyRoot`, equal to it, not a string, a placeholder; no
+  length rule; warning `KEY_ROOT_PREVIOUS_IS_ADMIN_KEY_WARNING`). `KEY_ROOT_MANDATORY_FROM` (`'2.0.0-rc.112'`) is
+  named in `KEY_ROOT_UNSET_WARNING`, hence in the boot warning, `bin/check-config.js` and the `key-root` setup check;
+  the ledger warning of `bin/check-config.js` names it too. No refusal yet.
+- `keys/keyRootGuard.ts`: `verifyKeyRoot` adds `previous: 'recorded' | 'not-recorded'` when `auth.keyRootPrevious`
+  is set; a mismatch with the previous root recorded adds `KEY_ROOT_CHANGE_NOT_DECLARED` to the start and tool
+  messages; an unrecorded previous root warns (`KEY_ROOT_PREVIOUS_NOT_RECORDED`). After a match, `keyRootAtBoot`
+  writes the progress row `key-root/core/<coreId>` (`KEY_ROOT_PROGRESS_PREFIX`, `keyRootProgressRowKey`,
+  `parseProgressRow`): `{ v: 1, check, previous, release, at }`, through the optional `setPlatformKv` of `KeyRootKv`
+  (a failed write warns). `defaultKeyRootGuard` passes the release (`getAPIVersion`). The row `key-root/check` is
+  unchanged. `[KYT2]` also fails a tool naming the progress rows.
+- `api-server/src/methods/helpers/autoDeletionPolicy.ts`: `transferLinkKeys(config)` (the key in effect; with a
+  dedicated identity key, HKDF(root in effect, link label); with `auth.keyRootPrevious`, HKDF(previous root, link
+  label); without repeats). `account.transferClaim` and `account.transferDecline` accept a link under any of them;
+  links are still minted with `transferLinkKey`.
+- `keys/keyStatus.ts`: `DEFAULT_PIN_IDS` = all three pinnable purposes; the transfer-links note says the former links
+  still verify. `bin/keys.js pin`: `--purposes` takes `transfer-identity`; `--include-identity` adds it (no-op
+  without `--purposes`); the links warning is gone.
+- Bootstrap bundle v7 (`bootstrap/Bundle.ts`, `resolveContext.ts`, `cliOps.ts`, `applyBundle.ts`): optional
+  `platformSecrets.auth.keyRootPrevious`, `platformSecrets.mfa.totpSecretsKey`,
+  `platformSecrets.account.transferIdentitySecretsKey` (the two keys base64 of 32 bytes; the previous root only with
+  `keyRoot`, and different from it). `assemble` stamps the lowest sufficient version (`BASE_VERSION` 6 without any of
+  them); `validate` refuses a field of v7 in a bundle stamped below 7. The joiner writes them into its bootstrap
+  configuration. `resolveContext` refuses to ship a set but unusable value.
+- `auth.keyRootPrevious` in `effectiveConfig/classification.ts` (secret, platform), `snapshot.ts`
+  `NO_FINGERPRINT_PATHS`, `platformConfig/schema.ts` (secret group, never in the store) and
+  `auth/peerSignature.ts` `DISTINCT_SECRETS`; `config/default-config.yml` documents it (empty).
+- Tests: `[KRC1]`, `[KRC3]`, `[KRC3a]`, `[KRM1]` (business), `[KRC9]`, `[KRC9a]`, `[KRCB]`, `[KRCN]`, `[KRCJ]` (bundle
+  v7), `[KRC8]`, `[KRCL]`, `[KRC3b]`, `[KRM2]`, `[KRCC]` (api-server, both engines); `[KRG1]`, `[KRG3]`, `[KYP*]`,
+  `[KYA2]`, `[CKKR1]`, `[BRCX1]` and the bundle version assertions adapted.
+
 ### Key root: status and pin, the tools' check, the row in the setup check
 
 - `components/business/src/keys/keyStatus.ts`: `describeKeys(config)` (per purpose: `dedicated` / `keyRoot` /
