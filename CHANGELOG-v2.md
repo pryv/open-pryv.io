@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### OAuth: launch context on an authorization (registry clients)
+
+- `/oauth2/authorize` accepts `launch` (at most 2048 bytes) when the installed OAuth extension implements the new
+  optional hook `verifyLaunch`. The verified context is stored on the sessions of that authorization
+  (`clientData.oauth.launch`, written by the server only), kept through refresh and token exchange, and handed to
+  the extension's hooks and grammar as `launch`. A launch value is used for one consent; the hook may bind it to one
+  account. Without the hook the parameter is ignored as before. No configuration key. New `reason` values on
+  `/oauth2/authorize/*`: `launch-wrong-account`, `launch-expired`, `launch-used`.
+
 ### Key root: `bin/keys.js`, the command-line tools check the root
 
 - New operator tool `bin/keys.js`. `status [--json] [--pin-file <file>]` shows, per purpose, where its key comes
