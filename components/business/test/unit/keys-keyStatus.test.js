@@ -307,21 +307,32 @@ describe('[KYT] the key-root check of the command-line tools', () => {
       'bin/platform-pii-rotate.js': 'platform PII hashes, keyed by platform.piiHmacKey, not the root',
       'bin/sso-link.js': 'external-id links, keyed by platform.piiHmacKey, not the root',
       'tools/backup-roundtrip/seed-managed-retained.js': 'test tooling: seeds the managed store of a disposable test platform',
-      'tools/coverage/pg-early-init.js': 'coverage hook: names storages.init in a comment, opens nothing'
+      'tools/coverage/pg-early-init.js': 'coverage hook: names storages.init in a comment, opens nothing',
+      'components/api-server/bin/server': 'an API worker, forked by bin/master.js once its start ran the writing check',
+      'components/api-server/bin/nightly': 'scheduled size computation through the application: reads sizes, derives no key from the root',
+      'bin/migrate-platform.js': 'copies platform rows as stored, opening the platform store directly: no key derived from the root'
     };
     const STORAGES_INIT = /storages(?:\/index\.ts)?'\)\.init\(|storages\.init\(/;
+    // Other ways a tool reaches the stores: the whole application, or the platform store opened directly.
+    const OPENS_OTHERWISE = /getApplication\(\)|new DBrqlite\(/;
     const files = [];
-    for (const dir of ['bin', 'tools']) {
-      const walk = (rel) => {
-        for (const e of fs.readdirSync(path.join(repo, rel), { withFileTypes: true })) {
-          const p = rel + '/' + e.name;
-          if (e.isDirectory()) walk(p);
-          else if (e.name.endsWith('.js')) files.push(p);
-        }
-      };
-      walk(dir);
+    const walk = (rel, anyFile) => {
+      for (const e of fs.readdirSync(path.join(repo, rel), { withFileTypes: true })) {
+        const p = rel + '/' + e.name;
+        if (e.isDirectory()) walk(p, anyFile);
+        else if (anyFile || e.name.endsWith('.js')) files.push(p);
+      }
+    };
+    walk('bin', false);
+    walk('tools', false);
+    // Component entry points (scheduled scripts carry no extension).
+    for (const c of fs.readdirSync(path.join(repo, 'components'), { withFileTypes: true })) {
+      if (c.isDirectory() && fs.existsSync(path.join(repo, 'components', c.name, 'bin'))) walk('components/' + c.name + '/bin', true);
     }
-    const opening = files.filter((f) => STORAGES_INIT.test(fs.readFileSync(path.join(repo, f), 'utf8')));
+    const opening = files.filter((f) => {
+      const src = fs.readFileSync(path.join(repo, f), 'utf8');
+      return STORAGES_INIT.test(src) || OPENS_OTHERWISE.test(src);
+    });
     assert.ok(opening.length >= 30, opening.length + ' tools open the storages');
     const unclassified = opening.filter((f) => !checked.includes(f) && exempt[f] == null);
     assert.deepEqual(unclassified, [], 'a tool that opens the storages must run the key-root check or be exempt with its reason');

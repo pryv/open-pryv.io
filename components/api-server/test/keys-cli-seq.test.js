@@ -156,6 +156,15 @@ describe('[KYA] bin/keys.js and the key-root check of the tools', function () {
     assert.equal(flagged.status, 2, flagged.stdout + flagged.stderr);
     assert.match(flagged.stdout, /NOT the root this platform recorded: do not apply it here/);
     assertNoSecret(checked.stdout + flagged.stdout, 'status --pin-file');
+    // a damaged pin file: refused by position only, never with the YAML error's quote of the lines (keys included)
+    const broken = path.join(tmp, 'pin-broken.yml');
+    fs.writeFileSync(broken, text.replace(totp, totp + '\n\t- broken: ['), { mode: 0o600 });
+    const damaged = runCli('keys.js', ['status', '--pin-file', broken]);
+    assert.equal(damaged.status, 1, damaged.stdout + damaged.stderr);
+    assert.match(damaged.stderr, /--pin-file is not valid YAML \(line \d+\)/);
+    assert.ok(!(damaged.stdout + damaged.stderr).includes(totp), 'the TOTP key is not quoted');
+    assert.ok(!(damaged.stdout + damaged.stderr).includes(ledger), 'the ledger key is not quoted');
+    assertNoSecret(damaged.stdout + damaged.stderr, 'status --pin-file (damaged)');
 
     // The pinned settings, then another root: the ledger keeps its key id, the pinned purposes are dedicated.
     const pinnedEnv = {

@@ -170,7 +170,17 @@ async function statusCommand (config, args) {
   let pinFile = null;
   if (args.pinFile != null) {
     const text = fs.readFileSync(path.resolve(process.cwd(), args.pinFile), 'utf8');
-    pinFile = keyStatus.pinFileReport(config, text, require('js-yaml').load(text), recorded);
+    let parsed;
+    try {
+      parsed = require('js-yaml').load(text);
+    } catch (err) {
+      // A YAML error message quotes the lines around the fault, keys included:
+      // only the position is reported.
+      const line = err?.mark?.line;
+      throw new Error('--pin-file is not valid YAML' + (Number.isInteger(line) ? ' (line ' + (line + 1) + ')' : '') +
+        ': its content is not shown, as it holds keys');
+    }
+    pinFile = keyStatus.pinFileReport(config, text, parsed, recorded);
   }
   if (args.json) {
     process.stdout.write(JSON.stringify({
