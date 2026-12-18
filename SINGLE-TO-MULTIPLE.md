@@ -146,6 +146,8 @@ The CLI:
 
 Send the bundle file and the passphrase **on different channels** (e.g. file via `scp`, passphrase via password manager / Signal / sealed envelope). The bundle is encrypted with AES-256-GCM keyed off the passphrase via scrypt, but the passphrase itself is the only thing standing between an attacker who steals the file and full cluster admin access: together they carry `auth.adminAccessKey` (admin on every core), the other platform secrets and a node certificate + key the cluster accepts for a year. The join token does not protect them, and revoking it does not take them back. Delete both copies once the new core has joined, and if either may have been read by someone else, follow [If a bundle may have been exposed](#if-a-bundle-may-have-been-exposed).
 
+The bundle does not carry the keys pinned with `bin/keys.js pin` (`services.mfa.methods.totp.secretsKey`, `account.autoDeletion.transfer.identitySecretsKey`; see "The key root" in [INSTALL.md](INSTALL.md)). When the platform has pinned them, copy them into the new core's configuration as well, before its first start (`node bin/keys.js status` on the new core then shows them as `pinned`).
+
 ### 5. Boot the new core in `--bootstrap` mode
 
 On `core-b` (a fresh host with a base storage already provisioned and `bin/master.js` installed):
@@ -571,7 +573,7 @@ Then merge `1.2.3.4` into the `lsc.mc.example.com` record (read it first, append
 
 ### A.4 Hand-write `override-config.yml` on the new core
 
-Copy the platform-wide secrets from the existing core (`auth.adminAccessKey`, `auth.filesReadTokenSecret`, `platform.piiHmacKey`, and when core-a sets them `auth.keyRoot`, `accountErasure.ledger.hmacKey`, `storages.engines.rqlite.auth` and `cluster.peerKey` / `cluster.peerAuth`) and write:
+Copy the platform-wide secrets from the existing core (`auth.adminAccessKey`, `auth.filesReadTokenSecret`, `platform.piiHmacKey`, and when core-a sets them `auth.keyRoot`, `accountErasure.ledger.hmacKey`, the keys pinned with `bin/keys.js pin` (`services.mfa.methods.totp.secretsKey`, `account.autoDeletion.transfer.identitySecretsKey`), `storages.engines.rqlite.auth` and `cluster.peerKey` / `cluster.peerAuth`) and write:
 
 ```yaml
 core:

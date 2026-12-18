@@ -5,27 +5,36 @@
 ### Key root: status and pin, the tools' check, the row in the setup check
 
 - `components/business/src/keys/keyStatus.ts`: `describeKeys(config)` (per purpose: `dedicated` / `keyRoot` /
-  `adminAccessKey` / `none`, the setting it comes from, `pinned` for a dedicated key equal to HKDF(root in effect,
-  label), the token `kid` and the ledger `keyId`; no key value), `pinSettings(config, ids)` (base64 of
-  HKDF(root, label) for `totp`, `transfer-identity`, `erasure-ledger`; a purpose with its dedicated key is skipped)
-  and `pinFragment` (nested YAML object). The resolvers use a dedicated key as is, so a pinned key is the same key.
+  `adminAccessKey` / `none`, decided as each resolver decides it (the TOTP and identity resolvers take a non-empty
+  string only), the setting it comes from, `pinned` for a dedicated key equal to HKDF(root in effect, label), the
+  token `kid` and the ledger `keyId`; no key value), `pinSettings(config, ids)` (base64 of HKDF(root, label); default
+  `DEFAULT_PIN_IDS` = `totp`, `erasure-ledger`; `transfer-identity` on request; a purpose with its dedicated key is
+  skipped), `pinFragment` (nested YAML object), `pinFileCheckLine` / `pinFileReport` (the pin file names the check
+  value of its root; the report compares it with the platform row and the root in effect and says which settings are
+  in effect, booleans only). The resolvers use a dedicated key as is, so a pinned key is the same key.
   `autoDeletion/state.ts` exports `IDENTITY_KEY_PURPOSE` and `LINK_KEY_PURPOSE`.
-- `bin/keys.js`: `status` and `pin` over that module; `pin` writes with `open(..., 'wx', 0o600)`.
+- `bin/keys.js`: `status [--pin-file]` and `pin [--include-identity] [--unverified-root]` over that module; `pin`
+  needs the row state `match` (`absent` with `--unverified-root`, never `unreadable`), writes with
+  `open(..., 'wx', 0o600)` and `writeFileSync` on the descriptor, and removes the file when the write fails.
 - `keys/keyRootGuard.ts`: `keyRootBeforeTool({ kv, config, tool })`, read-only (strong read, never writes the row):
-  throws `KeyRootMismatchError` (`keyRootToolMessage`) on a mismatch, warns on an unreadable row, lets an absent row
-  pass. Called right after `storages.init` by `bin/access-tokens.js`, `admin.js`, `backup.js`, `erasures.js`,
-  `migrate.js`, `observability.js`, `platform-config.js` (not `cache`), `integrity-check.js`, `breach-scope.js`,
-  `access-scope-audit.js`, `backfill-access-index.js`, `hfs-author-scrub.js`, `cmc-scrub-credentials.js`, and by
-  `keys.js pin`. The tools that derive no key from the root (DNS, mail, PII hashing, series, audit chain, bootstrap,
-  OAuth clients, SSO links) are unchanged.
+  throws `KeyRootMismatchError` (`keyRootToolMessage`) on a mismatch and on a configuration without any root while
+  the row exists; warns on an absent row, on no root without a row, on an unreadable row. `recordedKeyRootChecks(kv)`
+  returns the recorded check values. Called right after `storages.init` by `bin/access-tokens.js`, `admin.js`,
+  `backup.js`, `erasures.js`, `migrate.js`, `observability.js`, `platform-config.js` (not `cache`),
+  `integrity-check.js`, `breach-scope.js`, `access-scope-audit.js`, `backfill-access-index.js`,
+  `hfs-author-scrub.js`, `cmc-scrub-credentials.js`, `reconcile-user-cores.js` (its erasures write ledger rows),
+  `oauth-client.js` (`purge-grants` reads and deletes accesses), `mail.js` (its configuration boot opens the sealed
+  secret rows), and by `keys.js pin`. Every other tool that opens the storages is listed in the `exempt` map of
+  `[KYT2]` with its reason; an unlisted one fails the test.
 - `admin/setupChecks.ts`: optional input `keyRootRow` (the `verifyKeyRoot` state, null when not readable); the
   `key-root` check takes the worst of the configuration part and the row part. `system.setup.getChecks` reads the
   row at the strong level.
 - Tests: `[KYS]`, `[KYP]` (pin equivalence: same ledger `keyId` and rows, TOTP enrolment verified and identity
-  envelope opened with the pin after the root changed), `[KYT]` (tool check; every listed tool calls it after
-  opening the storages, none writes the row), `[KYC]` (setup check states), `[KYA]` (both engines: `status` and
-  `pin` output free of keys, file mode, refusals of six tools, the route). `[ATCL2]` now gives its child the suite's
-  key root and its own `auth.accessTokensKey`, since the platform store is shared.
+  envelope opened with the pin after the root changed; the pin file report), `[KYT]` (tool check, the no-root cases;
+  every tool that opens the storages is checked or exempt), `[KYC]` (setup check states), `[KYA]` (both engines:
+  `status` and `pin` output free of keys, the store down, file mode, the pin refusals, `--pin-file`, refusals of nine
+  tools, the route). `[ATCL2]` now gives its child the suite's key root and its own `auth.accessTokensKey`, since the
+  platform store is shared.
 
 ### Hidden stream regions: one table instead of per-plugin read filters
 
