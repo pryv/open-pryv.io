@@ -1,0 +1,202 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+
+/**
+ * [PSECL] a change of part of a secret row (`updateSealedEntry`): read, opened
+ * with this core's key, changed, checked, sealed again and written by
+ * compare-and-set on the row read.
+ */
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Config } = require('@pryv/boiler/src/config.ts');
+const pc = require('business/src/platformConfig/index.ts');
+const coreRows = require('business/src/platformConfig/coreRows.ts');
+const secrets = require('business/src/platformConfig/secrets.ts');
+const { updateSealedEntry, SealedRowUnreadableError, SealedCrossCheckError } = require('business/src/platformConfig/sealedUpdate.ts');
+
+const noop = () => {};
+const logging = { getLogger: () => ({ debug: noop, warn: noop, info: noop, error: noop }), initLoggerWithConfig: noop };
+const CORE_ID = 'psecl-core';
+const BY = Object.freeze({ kind: 'cli', coreId: CORE_ID });
+const ROOT = 'psecl-key-root-' + 'r'.repeat(40);
+const CORE_KEY = 'psecl-core-secrets-key-' + 'k'.repeat(40);
+const CANARY = 'PSECL-canary-Hq3v-' + 'w'.repeat(12);
+
+function memoryKv () {
+  const rows = new Map();
+  const likeRe = (prefix) => new RegExp('^' + prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/_/g, '.').replace(/%/g, '.*'));
+  const kv = {
+    rows,
+    /** Called once before the next compare-and-set (a concurrent writer). */
+    beforeReplace: null,
+    async getPlatformKv (k) { return rows.has(k) ? rows.get(k) : null; },
+    async setPlatformKv (k, v) { rows.set(k, v); },
+    async setPlatformKvIfAbsent (k, v) { if (rows.has(k)) return false; rows.set(k, v); return true; },
+    async replacePlatformKvIfValue (k, old, v) {
+      if (kv.beforeReplace != null) { const fn = kv.beforeReplace; kv.beforeReplace = null; await fn(); }
+      if (rows.get(k) !== old) return false;
+      if (v == null) rows.delete(k); else rows.set(k, v);
+      return true;
+    },
+    async listPlatformKvEntries (prefix) { const re = likeRe(prefix); return [...rows].filter(([k]) => re.test(k)).map(([key, value]) => ({ key, value })); },
+    dump () { return [...rows].map(([k, v]) => k + '=' + v).join('\n'); }
+  };
+  return kv;
+}
+
+const SECRET = Object.freeze({ sensitive: true, stepUp: true, ownerOnly: true });
+const PROVIDERS = {
+  type: 'object',
+  maxProperties: 4,
+  additionalProperties: { type: 'object', additionalProperties: false, required: ['issuer', 'secret'], properties: { issuer: { type: 'string', maxLength: 100 }, secret: { type: 'string', maxLength: 200 } } }
+};
+const PLATFORM = Object.freeze({
+  'psecl.keys': { schema: PROVIDERS, appliesAt: 'live', capability: 'config', ...SECRET, replaces: true, secret: true }
+});
+const CORE = Object.freeze({
+  'psecl.host': { schema: { type: 'string', maxLength: 100 }, appliesAt: 'live', sensitive: false, stepUp: true, ownerOnly: true, capability: 'coreConfig' },
+  'psecl.providers': {
+    schema: PROVIDERS,
+    appliesAt: 'restart',
+    capability: 'coreConfig',
+    ...SECRET,
+    replaces: true,
+    secret: { boundTo: ['psecl.host'] },
+    crossCheck: (config) => config.get('psecl:providers:refused') != null ? ['a provider named refused is refused by this core'] : []
+  }
+});
+
+describe('[PSECL] updateSealedEntry', function () {
+  let dir;
+  before(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'psecl-'));
+    fs.writeFileSync(path.join(dir, 'default-config.yml'), 'http:\n  port: 3000\n');
+    pc.setSchemaForTests({ ...PLATFORM });
+    pc.setCoreSchemaForTests({ ...CORE });
+  });
+  after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    pc.setSchemaForTests(null);
+    pc.setCoreSchemaForTests(null);
+    pc.setLoadedStateForTests(null);
+  });
+
+  function boilerConfig (local = {}, { root = ROOT, coreKey = CORE_KEY } = {}) {
+    const merged = { core: { id: CORE_ID, secretsKey: coreKey }, auth: { keyRoot: root, adminAccessKey: 'psecl-admin-' + 'a'.repeat(40) }, ...local };
+    fs.writeFileSync(path.join(dir, 'override-config.yml'), JSON.stringify(merged));
+    return new Config().initSync({ baseConfigDir: dir }, logging);
+  }
+
+  it('[PSECL1] round trip, both families: a part changed, the rest kept; the history holds fingerprints; the row opens at load', async () => {
+    const db = memoryKv();
+    const config = boilerConfig({ psecl: { host: 'h' } });
+    const first = await updateSealedEntry(db, 'platform', CORE_ID, 'psecl.keys', config, (cur) => {
+      assert.equal(cur, undefined, 'no row yet');
+      return { a: { issuer: 'https://a', secret: 'a-' + CANARY } };
+    }, BY);
+    assert.equal(first.before, null);
+    assert.equal(pc.isSealed(first.after.value), true);
+    assert.equal(first.after.updatedAt, first.after.value.at);
+    const second = await updateSealedEntry(db, 'platform', CORE_ID, 'psecl.keys', config, (cur) => {
+      cur.b = { issuer: 'https://b', secret: 'b-' + CANARY };
+      return cur;
+    }, BY);
+    assert.deepEqual(second.opened, { a: { issuer: 'https://a', secret: 'a-' + CANARY }, b: { issuer: 'https://b', secret: 'b-' + CANARY } });
+    assert.deepEqual(second.previous, { a: { issuer: 'https://a', secret: 'a-' + CANARY } });
+    assert.equal(second.rev, await pc.currentRev(db));
+    const own = await updateSealedEntry(db, 'core', CORE_ID, 'psecl.providers', config, () => ({ x: { issuer: 'https://x', secret: 'x-' + CANARY } }), BY);
+    assert.equal(pc.isSealed(own.after.value), true);
+    assert.ok(own.after.value.dest != null, 'bound: sealed for the destination');
+    await pc.loadScope(config, db, CORE_ID);
+    assert.deepEqual(config.get('psecl:keys:b'), { issuer: 'https://b', secret: 'b-' + CANARY });
+    assert.deepEqual(config.get('psecl:providers:x'), { issuer: 'https://x', secret: 'x-' + CANARY });
+    const history = await pc.listHistory(db);
+    assert.deepEqual(Object.keys(history[0].changes[0].after).sort(), ['fingerprint', 'set']);
+    assert.equal((await coreRows.listCoreHistory(db, CORE_ID)).length, 1);
+    assert.ok(!db.dump().includes(CANARY), 'no clear value in the store');
+  });
+
+  it('[PSECL2] a row sealed under another key is refused and left as it is', async () => {
+    const db = memoryKv();
+    const other = boilerConfig({}, { root: 'psecl-another-root-' + 'q'.repeat(40) });
+    await updateSealedEntry(db, 'platform', CORE_ID, 'psecl.keys', other, () => ({ a: { issuer: 'https://a', secret: CANARY } }), BY);
+    const raw = db.rows.get(pc.ROW_PREFIX + 'psecl.keys');
+    const config = boilerConfig();
+    let called = false;
+    await assert.rejects(updateSealedEntry(db, 'platform', CORE_ID, 'psecl.keys', config, () => { called = true; return {}; }, BY), (err) => {
+      assert.ok(err instanceof SealedRowUnreadableError);
+      assert.equal(err.refused, 'secret-key');
+      assert.ok(!err.message.includes(CANARY));
+      return true;
+    });
+    assert.equal(called, false, 'the change is never asked');
+    assert.equal(db.rows.get(pc.ROW_PREFIX + 'psecl.keys'), raw, 'left as it is');
+    // A damaged envelope: secret-damaged.
+    const row = JSON.parse(raw);
+    row.value.kc = secrets.openingKey('platform', config).check;
+    db.rows.set(pc.ROW_PREFIX + 'psecl.keys', JSON.stringify(row));
+    await assert.rejects(updateSealedEntry(db, 'platform', CORE_ID, 'psecl.keys', config, (c) => c, BY), (err) => err.refused === 'secret-damaged');
+    // Opened with the former key given (a re-key), sealed with this core's.
+    db.rows.set(pc.ROW_PREFIX + 'psecl.keys', raw);
+    const rekeyed = await updateSealedEntry(db, 'platform', CORE_ID, 'psecl.keys', config, (c) => c, BY,
+      { openWith: [secrets.openingKey('platform', config), secrets.keyMaterial('platform', 'psecl-another-root-' + 'q'.repeat(40))], checks: false, keepDestination: true });
+    assert.equal(rekeyed.after.value.kc, secrets.openingKey('platform', config).check);
+    assert.equal(rekeyed.after.value.fp === JSON.parse(raw).value.fp, false, 'a fingerprint changes with the sealing key');
+  });
+
+  it('[PSECL3] a concurrent write between the read and the write: the change is made again on the new row', async () => {
+    const db = memoryKv();
+    const config = boilerConfig();
+    await updateSealedEntry(db, 'platform', CORE_ID, 'psecl.keys', config, () => ({ a: { issuer: 'https://a', secret: 'a' } }), BY);
+    let calls = 0;
+    db.beforeReplace = () => updateSealedEntry(db, 'platform', CORE_ID, 'psecl.keys', config, (c) => ({ ...c, other: { issuer: 'https://o', secret: 'o' } }), BY);
+    const done = await updateSealedEntry(db, 'platform', CORE_ID, 'psecl.keys', config, (c) => { calls++; return { ...c, mine: { issuer: 'https://m', secret: 'm' } }; }, BY);
+    assert.equal(calls, 2, 'asked again on the row that moved');
+    assert.deepEqual(Object.keys(done.opened).sort(), ['a', 'mine', 'other']);
+    // With ifRev: refused instead.
+    const rev = await pc.currentRev(db);
+    db.beforeReplace = () => updateSealedEntry(db, 'platform', CORE_ID, 'psecl.keys', config, (c) => ({ ...c, late: { issuer: 'https://l', secret: 'l' } }), BY);
+    await assert.rejects(updateSealedEntry(db, 'platform', CORE_ID, 'psecl.keys', config, (c) => c, BY, { ifRev: rev }), (err) => err instanceof pc.RevisionMovedError);
+    await assert.rejects(updateSealedEntry(db, 'platform', CORE_ID, 'psecl.keys', config, (c) => c, BY, { ifRev: rev }), (err) => err instanceof pc.RevisionMovedError, 'a revision that moved');
+  });
+
+  it('[PSECL4] mutate answering undefined removes the row; a refused result writes nothing; no message carries the canary', async () => {
+    const db = memoryKv();
+    const config = boilerConfig({ psecl: { host: 'h' } });
+    await updateSealedEntry(db, 'core', CORE_ID, 'psecl.providers', config, () => ({ x: { issuer: 'https://x', secret: CANARY } }), BY);
+    const raw = db.rows.get(pc.CORE_ROW_PREFIX + CORE_ID + '/psecl.providers');
+    const messages = [];
+    for (const [mutate, type] of [
+      [(c) => ({ ...c, y: { issuer: CANARY, secret: CANARY, extra: CANARY } }), pc.InvalidValueError],
+      [(c) => ({ ...c, refused: { issuer: 'https://r', secret: CANARY } }), SealedCrossCheckError]
+    ]) {
+      await assert.rejects(updateSealedEntry(db, 'core', CORE_ID, 'psecl.providers', config, mutate, BY), (err) => {
+        assert.ok(err instanceof type, err.name);
+        messages.push(err.message + ' ' + JSON.stringify(err.problems ?? []));
+        return true;
+      });
+    }
+    assert.equal(db.rows.get(pc.CORE_ROW_PREFIX + CORE_ID + '/psecl.providers'), raw, 'nothing written');
+    await assert.rejects(updateSealedEntry(db, 'core', CORE_ID, 'psecl.providers', boilerConfig({ psecl: { host: 'h' } }, { coreKey: 'short' }), (c) => c, BY),
+      (err) => err instanceof SealedRowUnreadableError, 'no key to open with');
+    const removed = await updateSealedEntry(db, 'core', CORE_ID, 'psecl.providers', config, () => undefined, BY);
+    assert.equal(removed.after, null);
+    assert.equal(db.rows.has(pc.CORE_ROW_PREFIX + CORE_ID + '/psecl.providers'), false);
+    const nothing = await updateSealedEntry(db, 'core', CORE_ID, 'psecl.providers', config, () => undefined, BY);
+    assert.deepEqual([nothing.before, nothing.after, nothing.revBumped], [null, null, false]);
+    // No key to seal with.
+    await assert.rejects(updateSealedEntry(db, 'core', CORE_ID, 'psecl.providers', boilerConfig({ psecl: { host: 'h' } }, { coreKey: 'short' }), () => ({ x: { issuer: 'i', secret: 's' } }), BY),
+      (err) => err instanceof secrets.SecretKeyError && err.problem.id === 'core-secrets-key-missing');
+    assert.ok(!messages.join('\n').includes(CANARY), messages.join('\n'));
+  });
+});

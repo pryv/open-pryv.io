@@ -186,13 +186,22 @@ async function waitForRqlite (url, authHeader = null, timeoutMs = 30000) {
 // ---------------------------------------------------------------------------
 
 async function runShow (platform) {
-  const obs = await platform.getObservabilityConfig();
-  const headerNames = Object.keys(obs.otlp.headers || {});
+  const resolution = await platform.getObservabilityResolution();
+  const obs = resolution.values;
+  const sent = Object.keys(obs.otlp.headers || {}).length;
+  const stored = resolution.storedHeaders;
   console.log('enabled:          ' + obs.enabled);
   console.log('appName:          ' + obs.appName);
   console.log('hostname:         ' + obs.hostname);
   console.log('otlp endpoint:    ' + (obs.otlp.endpoint || '(unset)'));
-  console.log('otlp headers set: ' + (headerNames.length > 0 ? headerNames.join(', ') + ' (values hidden)' : 'none'));
+  // Never a header name or value: a count and a fingerprint.
+  console.log('otlp headers:     ' + (sent > 0 ? sent + ' sent by this core' : 'none sent by this core') + ' (' + resolution.origins.headers + ')');
+  console.log('stored headers:   ' + (!stored.opens
+    ? 'set, not opened on this core (another key root, or damaged)'
+    : stored.set
+      ? 'set, ' + stored.count + ' header(s), fingerprint ' + stored.fingerprint + ', ' +
+        (stored.bound ? 'bound to its endpoint, ' + (stored.endpointMatches ? 'which is the one in effect here' : 'NOT the one in effect here: not sent') : 'not bound to an endpoint (set them again to bind them)')
+      : 'none'));
   console.log('report interval:  ' + (obs.otlp.flushIntervalSeconds != null
     ? obs.otlp.flushIntervalSeconds + 's'
     : '300s (default)'));
@@ -240,7 +249,8 @@ async function flagStoredLocalHeaders (platform) {
   const stored = await platform.getStoredObservabilityHeaders();
   const same = Object.keys(stored).filter((name) => local[name] != null && String(local[name]) === String(stored[name]));
   if (same.length === 0) return;
-  console.log('! stored headers equal to this core\'s local value: ' + same.join(', '));
+  // A count, never a name (a credential typed as a name must not come back).
+  console.log('! stored headers equal to this core\'s local value: ' + same.length);
   console.log('  (likely copied into the cluster-wide store by `set-header` of an earlier release; every core');
   console.log('  can read them. If they are not meant to be shared: `clear-headers`, then `set-header` again');
   console.log('  for what is, and rotate that credential at the backend if other cores should not have had it)');
@@ -286,10 +296,28 @@ async function runSetEndpoint (platform, args) {
   const refusal = endpointRefusal(args.endpoint);
   if (refusal != null) throw new Error('set-endpoint: ' + refusal);
   await platform.setObservabilityValue('otlp-endpoint', args.endpoint);
+  // Headers bound to another endpoint are not sent to this one.
+  const { normalEndpoint } = require('business/src/observability/otlpHeaders.ts');
+  const former = await boundEndpoint();
+  if (former != null && former !== normalEndpoint(args.endpoint)) {
+    console.error('Warning: the stored headers were entered for ' + shownOrigin(former) + ': they will not be sent to the new endpoint, set them again (`set-header`).');
+  }
   console.log('observability OTLP endpoint set to "' + args.endpoint + '"');
   console.log('The standard OTLP/HTTP paths /v1/metrics and /v1/logs are appended to it.');
   console.log('Rolling restart cores to pick up the change.');
   await warnIfLocalWins(platform, 'endpoint', 'observability.otlp.endpoint');
+}
+
+/** The endpoint stored in PlatformDB (what the headers are bound to), or null. */
+async function storedEndpoint () {
+  const raw = await require('storages').platformDB.getObservabilityValue('otlp-endpoint');
+  if (raw == null) return null;
+  try {
+    const v = JSON.parse(raw);
+    return typeof v === 'string' && v !== '' ? v : null;
+  } catch (_e) {
+    return raw !== '' ? raw : null;
+  }
 }
 
 async function runSetHeader (platform, args) {
@@ -298,10 +326,38 @@ async function runSetHeader (platform, args) {
   // From the stored headers: a local value of this core is never copied into the store.
   const headers = await platform.getStoredObservabilityHeaders();
   headers[args.headerName] = args.headerValue;
-  await platform.setObservabilityValue('otlp-headers', JSON.stringify(headers));
-  console.log('observability OTLP header "' + args.headerName + '" stored (AES-256-GCM encrypted at rest)');
+  // Bound to the stored endpoint: a core whose endpoint in effect is another one does not send them.
+  const endpoint = await storedEndpoint();
+  await platform.setObservabilityHeaders(headers, endpoint);
+  console.log('observability OTLP header stored (AES-256-GCM encrypted at rest, ' + Object.keys(headers).length + ' header(s) in all)');
+  if (endpoint == null) {
+    console.error('Warning: no endpoint is stored: the headers are not bound to one, they go to whatever endpoint each core uses.');
+    console.error('         Set the endpoint (`set-endpoint <url>`), then set the headers again to bind them.');
+  } else {
+    console.log('Bound to the stored endpoint ' + shownOrigin(endpoint) + ': not sent by a core whose endpoint in effect is another one.');
+  }
   console.log('Rolling restart cores to pick up the change.');
   await warnIfLocalWins(platform, 'headers', 'observability.otlp.headers');
+}
+
+/** The endpoint the stored headers are bound to (null: none stored, unbound, or not opened here). */
+async function boundEndpoint () {
+  const { getConfig } = require('@pryv/boiler');
+  const { readKeyRoot } = require('business/src/keys/keyRoot.ts');
+  const { headersKey, openHeaders } = require('business/src/observability/otlpHeaders.ts');
+  const root = readKeyRoot(await getConfig());
+  if (root == null) return null;
+  const opened = openHeaders(headersKey(root.ikm), await require('storages').platformDB.getObservabilityValue('otlp-headers'));
+  return opened?.form === 'v2' ? opened.endpoint : null;
+}
+
+/** The origin of a URL (no user-info, path, query), as printed. */
+function shownOrigin (url) {
+  try {
+    return new URL(url).origin;
+  } catch (_e) {
+    return '(not a URL)';
+  }
 }
 
 async function runSetInterval (platform, args) {
@@ -323,7 +379,7 @@ async function runSetInterval (platform, args) {
 }
 
 async function runClearHeaders (platform) {
-  await platform.setObservabilityValue('otlp-headers', JSON.stringify({}));
+  await platform.setObservabilityHeaders({}, null);
   console.log('observability OTLP headers cleared');
   console.log('Rolling restart cores to pick up the change.');
   await warnIfLocalWins(platform, 'headers', 'observability.otlp.headers');

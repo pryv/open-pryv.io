@@ -65,7 +65,8 @@ describe('[OBCLI] bin/observability.js CLI', () => {
     assert.strictEqual(res.status, 0, res.stderr);
     assert.match(res.stdout, /enabled:\s+false/);
     assert.match(res.stdout, /otlp endpoint:\s+\(unset\)/);
-    assert.match(res.stdout, /otlp headers set: none/);
+    assert.match(res.stdout, /otlp headers:\s+none sent by this core/);
+    assert.match(res.stdout, /stored headers:\s+none/);
   });
 
   it('[OC03] set-endpoint + set-header + enable round-trip, secrets never echoed', async () => {
@@ -86,8 +87,10 @@ describe('[OBCLI] bin/observability.js CLI', () => {
     const showRes = runCli(['show']);
     assert.match(showRes.stdout, /enabled:\s+true/);
     assert.match(showRes.stdout, /otlp endpoint:\s+https:\/\/otlp\.eu01\.example\.test/);
-    assert.match(showRes.stdout, /otlp headers set: api-key \(values hidden\)/);
-    // The credential must NEVER appear in `show` output.
+    assert.match(showRes.stdout, /otlp headers:\s+1 sent by this core/);
+    assert.match(showRes.stdout, /stored headers:\s+set, 1 header\(s\), fingerprint [0-9a-f]{8}, bound to its endpoint, which is the one in effect here/);
+    // Neither a name nor the credential in `show` output.
+    assert.doesNotMatch(showRes.stdout, /api-key/);
     assert.doesNotMatch(showRes.stdout, new RegExp(apiKey));
     assert.doesNotMatch(showRes.stderr, new RegExp(apiKey));
   });
@@ -139,7 +142,7 @@ describe('[OBCLI] bin/observability.js CLI', () => {
     const clearRes = runCli(['clear-headers']);
     assert.strictEqual(clearRes.status, 0, clearRes.stderr);
     const show = runCli(['show']);
-    assert.match(show.stdout, /otlp headers set: none/);
+    assert.match(show.stdout, /stored headers:\s+none/);
   });
 
   it('[OC11] a write that this core\'s local value overrides succeeds and says so', () => {
@@ -159,7 +162,7 @@ describe('[OBCLI] bin/observability.js CLI', () => {
     assert.match(enable.stderr, /observability\.enabled: false, which wins/);
   });
 
-  it('[OC12] set-header never copies this core\'s local headers into the store', () => {
+  it('[OC12] set-header never copies this core\'s local headers into the store', async () => {
     const localValue = 'local-secret-' + cuid();
     const res = runCli(['set-header', 'api-key', 'stored-value-0123456789'],
       { observability__otlp__headers: JSON.stringify({ 'x-local': localValue }) });
@@ -167,8 +170,8 @@ describe('[OBCLI] bin/observability.js CLI', () => {
     assert.match(res.stderr, /observability\.otlp\.headers, which wins/);
     // read without the local value: only the stored header
     const show = runCli(['show']);
-    assert.match(show.stdout, /otlp headers set: api-key \(values hidden\)/);
-    assert.doesNotMatch(show.stdout, /x-local/);
+    assert.match(show.stdout, /stored headers:\s+set, 1 header\(s\)/);
+    assert.equal((await platform.getStoredObservabilityHeaders())['x-local'], undefined);
   });
 
   it('[OC14] show flags a stored header equal to this core\'s local one (as an earlier set-header copied it), value never printed', () => {
@@ -178,7 +181,8 @@ describe('[OBCLI] bin/observability.js CLI', () => {
     const local = { observability__otlp__headers: JSON.stringify({ 'x-local': value }) };
     const flagged = runCli(['show'], local);
     assert.strictEqual(flagged.status, 0, flagged.stderr);
-    assert.match(flagged.stdout, /stored headers equal to this core's local value: x-local/);
+    assert.match(flagged.stdout, /stored headers equal to this core's local value: 1/);
+    assert.doesNotMatch(flagged.stdout, /x-local/, 'a count, never a name');
     assert.match(flagged.stdout, /clear-headers/);
     assert.doesNotMatch(flagged.stdout + flagged.stderr, new RegExp(value));
     // another local value, or none: no flag

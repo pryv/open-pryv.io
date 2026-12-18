@@ -41,12 +41,30 @@
  * never a value. (A secret of a row of a core is recorded under
  * `admin.cli.coreConfig.*` the same way.)
  *
+ * `admin.cli.platformConfig.rekey` / `admin.cli.coreConfig.rekey`: a re-key
+ * by `bin/platform-config.js secrets rekey` / `core secrets rekey` (the
+ * secret rows sealed again under the current key root / `core.secretsKey`
+ * from a former one): `rekey: true`, `secret: true`, each key with its
+ * fingerprints before and after (a fingerprint changes with the key, the
+ * value is the same), the keys left (`left`) and, for the platform, the
+ * telemetry headers' outcome. Never a key or a value.
+ *
  * The records of the API writes of a secret key (`system.platformConfig.set`
  * / `.delete`, `system.coreConfig.set` / `.delete`) carry `secret: true`,
  * `before` / `after` as `{ set, fingerprint }`, `changed`, and
  * `clearSecrets` (the bound secrets a change of their destination removed),
  * `notClearedSecrets` (those whose removal failed: their rows stay, not
- * applied).
+ * applied). The record of a write of a destination key (either family) also
+ * carries `leftSecrets` (`[{ coreId, key }]`: the override rows of other
+ * cores bound to it, never removed through this core; they read
+ * `secret-destination` there) and `notAppliedSecrets` (the platform secrets a
+ * row of this core moved the destination of: this core no longer applies
+ * them, their rows stay).
+ *
+ * `system.ssoProviders.set` / `.delete`: a change of one third-party sign-in
+ * provider of a core (`sso.providers`, sealed), recorded with `target.coreId`,
+ * `key`, the provider `id`, `issuerChanged`, `secretChanged`, `secret: true`
+ * and `before` / `after` as `{ set, fingerprint }` of the row: never a value.
  */
 export const CLI_ACTS: readonly string[] = Object.freeze([
   'admin.cli.platformConfig.ledgerRetentionShortened',
@@ -55,7 +73,9 @@ export const CLI_ACTS: readonly string[] = Object.freeze([
   'admin.cli.platformConfig.unset',
   'admin.cli.coreConfig.set',
   'admin.cli.coreConfig.unset',
-  'admin.cli.coreConfig.prune'
+  'admin.cli.coreConfig.prune',
+  'admin.cli.platformConfig.rekey',
+  'admin.cli.coreConfig.rekey'
 ]);
 export const all: readonly string[] = Object.freeze([
   'system.platformConfig.list',
@@ -80,9 +100,14 @@ export const all: readonly string[] = Object.freeze([
   'system.coreConfig.validate',
   'system.coreConfig.delete',
   'system.coreConfig.seed',
+  // the third-party sign-in providers of one core, one at a time (a sealed row of that core)
+  'system.ssoProviders.get',
+  'system.ssoProviders.set',
+  'system.ssoProviders.delete',
   ...CLI_ACTS
 ]);
 export const notAudited: readonly string[] = Object.freeze([
+  'system.ssoProviders.get',
   'system.platformConfig.list',
   'system.platformConfig.get',
   'system.platformConfig.history',
@@ -100,6 +125,8 @@ export const withoutUser: readonly string[] = Object.freeze([
   'system.coreConfig.set',
   'system.coreConfig.delete',
   'system.coreConfig.seed',
+  'system.ssoProviders.set',
+  'system.ssoProviders.delete',
   'system.coreWorkers.restart',
   'system.cores.setAvailability',
   ...CLI_ACTS

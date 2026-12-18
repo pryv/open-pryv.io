@@ -74,6 +74,19 @@ const CORE = Object.freeze({
   }
 });
 
+/** An early secret (read before the store answers, through the boot cache). */
+const EARLY = Object.freeze({
+  'psec.early': {
+    schema: { type: 'string', minLength: 1, maxLength: 200 },
+    appliesAt: 'restart',
+    capability: 'config',
+    ...SECRET,
+    secret: true,
+    early: true,
+    localCheck: require('business/src/platformConfig/schema.ts').earlyLocalCheck
+  }
+});
+
 describe('[PSEC] secrets in the platform store', function () {
   let dir;
   before(() => {
@@ -313,6 +326,31 @@ describe('[PSEC] secrets in the platform store', function () {
     assert.deepEqual(await pc.localOverrides(same, db), [], 'equal by fingerprint');
   });
 
+  it('[PSECM] an early secret: not applied on a core without a boot cache (the early check only, which quotes no value); applied with one', async () => {
+    pc.setSchemaForTests({ ...PLATFORM, ...EARLY });
+    try {
+      const withCache = boilerConfig({ platform: { configStore: { cacheFile: path.join(dir, 'psecm-cache.json') } } });
+      const noCache = boilerConfig({ platform: { configStore: { cacheFile: false } } });
+      const sealed = secrets.seal('platform', CORE_ID, 'psec.early', CANARY, 1, material('platform', withCache));
+      assert.equal(pc.rowNotApplied(withCache, { key: 'psec.early', value: sealed }), null);
+      const why = pc.rowNotApplied(noCache, { key: 'psec.early', value: sealed });
+      assert.equal(why.reason, 'not-applicable');
+      assert.match(why.detail, /no boot cache/);
+      assert.ok(!JSON.stringify(why).includes(CANARY));
+      // The pins and the ignore switch come first, as for any row.
+      assert.equal(pc.rowNotApplied(boilerConfig({ platform: { configStore: { cacheFile: false, localOnly: ['psec.early'] } } }), { key: 'psec.early', value: sealed }).reason, 'pinned');
+      // A secret that is not early has no local check at all.
+      assert.equal(pc.rowNotApplied(noCache, { key: 'psec.token', value: sealed }), null);
+      // Through a load: written, then not applied where there is no cache.
+      const db = memoryKv();
+      await pc.setEntry(db, 'psec.early', CANARY, BY, { seal: pc.writeSealer('platform', CORE_ID, withCache) });
+      assert.equal((await pc.notAppliedRows(noCache, db)).get('psec.early').reason, 'not-applicable');
+      assert.equal((await pc.notAppliedRows(withCache, db)).get('psec.early'), undefined);
+    } finally {
+      pc.setSchemaForTests({ ...PLATFORM });
+    }
+  });
+
   it('[PSECE] the SMS method of a process is built again when its settings change (a changed endpoint applies at the next use)', () => {
     const mfa = require('business/src/mfa/index.ts');
     const cfg = (header) => mfa.normalizeMfaConfig({
@@ -372,6 +410,35 @@ describe('[PSEC] secrets in the platform store', function () {
       // Another destination since: refused too.
       const moved = boilerConfig({ psec: { host: 'elsewhere' } });
       assert.deepEqual(bootCache.judgeCache(moved, content).entries, []);
+    });
+
+    it('[PSBK4] an early secret applies from the cache at a start while the store does not answer; nothing with platform.configStore.secrets: false', async () => {
+      pc.setSchemaForTests({ ...PLATFORM, ...EARLY });
+      try {
+        const file = path.join(dir, 'psbk4-cache.json');
+        const db = memoryKv();
+        const config = boilerConfig({ platform: { configStore: { cacheFile: file } } });
+        await pc.setEntry(db, 'psec.early', CANARY, BY, { seal: pc.writeSealer('platform', CORE_ID, config) });
+        await pc.loadScope(config, db, CORE_ID);
+        assert.equal(config.get('psec:early'), CANARY, 'applied by the load (this core has a cache)');
+        assert.equal(bootCache.writeBootCache(config), 'written');
+        const bytes = fs.readFileSync(file, 'utf8');
+        assert.ok(!bytes.includes(CANARY));
+        assert.equal(pc.isSealed(JSON.parse(bytes).platform['psec.early']), true);
+        pc.setLoadedStateForTests(null);
+        const fresh = boilerConfig({ platform: { configStore: { cacheFile: file } } });
+        const state = bootCache.loadBootCache(fresh, { path: file });
+        assert.equal(state.usedAtBoot, true);
+        assert.deepEqual(state.dropped, []);
+        assert.equal(fresh.get('psec:early'), CANARY, 'what the workers read at their start');
+        pc.setLoadedStateForTests(null);
+        const off = boilerConfig({ platform: { configStore: { cacheFile: file, secrets: false } } });
+        const offState = bootCache.loadBootCache(off, { path: file });
+        assert.deepEqual(offState.dropped, ['platform:psec.early']);
+        assert.equal(off.get('psec:early'), undefined);
+      } finally {
+        pc.setSchemaForTests({ ...PLATFORM });
+      }
     });
 
     it('[PSBK3] a cached row of the destination counts: a credential sealed for another host than the cached one is refused', async () => {
@@ -446,7 +513,7 @@ describe('[PSEC] the secret keys of this release', function () {
     assert.equal(other.find((l) => l.key === 'services.email.smtp.auth').status, 'movable');
   });
 
-  const { SCHEMA, CORE_SCHEMA, secretOf } = require('business/src/platformConfig/schema.ts');
+  const { SCHEMA, CORE_SCHEMA, secretOf, earlyLocalCheck } = require('business/src/platformConfig/schema.ts');
 
   it('[PSEC2] a secret key is sensitive, owner-only and step-up', () => {
     const keys = [];
@@ -455,28 +522,35 @@ describe('[PSEC] the secret keys of this release', function () {
         if (secretOf(def) == null) continue;
         keys.push(family + ':' + key);
         assert.deepEqual({ sensitive: def.sensitive, ownerOnly: def.ownerOnly, stepUp: def.stepUp }, { sensitive: true, ownerOnly: true, stepUp: true }, key);
-        assert.equal(def.early, undefined, key + ' is not read before the store answers');
+        // Read before the store answers: a restart key with the early local check (which takes no value), nothing else.
+        if (def.early !== undefined) {
+          assert.equal(def.early, true, key);
+          assert.ok(['restart', 'host-restart'].includes(def.appliesAt), key + ': an early secret applies at a restart');
+          assert.equal(def.localCheck, earlyLocalCheck, key + ': the early local check only');
+        } else {
+          assert.equal(def.localCheck, undefined, key + ': a secret has no local check');
+        }
       }
     }
-    assert.deepEqual(keys.sort(), ['core:services.email.key', 'core:services.email.smtp.auth', 'platform:services.mfa.methods.sms.endpoints']);
+    assert.deepEqual(keys.sort(), ['core:services.email.key', 'core:services.email.smtp.auth', 'core:sso.providers', 'platform:services.mfa.methods.sms.endpoints']);
   });
 
-  it('[PSEC8] the destination keys of a secret are keys of its family, owner-only and step-up', () => {
+  it('[PSEC8] the destination keys of a secret are keys of its family, owner-only and step-up, and the destination guard covers each', () => {
     const destinations = [];
-    for (const schema of [SCHEMA, CORE_SCHEMA]) {
+    for (const [family, schema] of [['platform', SCHEMA], ['core', CORE_SCHEMA]]) {
       for (const [key, def] of Object.entries(schema)) {
         for (const dest of secretOf(def)?.boundTo ?? []) {
           destinations.push(dest);
           assert.ok(Object.prototype.hasOwnProperty.call(schema, dest), key + ': ' + dest + ' is a key of its family');
           assert.equal(schema[dest].ownerOnly, true, dest);
           assert.equal(schema[dest].stepUp, true, dest);
+          // The API's guard on a write of the destination (409, clearSecrets) lists the secret: a new bound key cannot land outside it.
+          assert.ok(pc.boundSecretKeys(family, dest).some((b) => b.family === family && b.key === key), family + ' ' + key + ' guarded by a write of ' + dest);
         }
       }
     }
+    // An addition to this list is a reviewed edit.
     assert.deepEqual([...new Set(destinations)].sort(), ['services.email.smtp.host', 'services.email.smtp.port', 'services.email.smtp.secure', 'services.email.url']);
-    // The API's guard on a destination change (409, clearSecrets) covers the rows of a core: a platform
-    // secret bound to a destination needs that guard made generic first.
-    for (const [key, def] of Object.entries(SCHEMA)) assert.deepEqual(secretOf(def)?.boundTo ?? [], [], key + ': a platform secret bound to a destination');
   });
 
   it('[PSECG] a destination given as text by an environment variable compares equal to the number or boolean of a row', () => {

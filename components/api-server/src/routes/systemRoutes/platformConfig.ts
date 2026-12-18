@@ -31,5 +31,9 @@ export const PLATFORM_CONFIG_ROUTES: readonly SystemRouteEntry[] = Object.freeze
   { method: 'GET', path: '/system/admin/core-config/:coreId/:key', methodId: 'system.coreConfig.get', rule: { auth: 'admin', permission: 'config:read' } },
   { method: 'POST', path: '/system/admin/core-config/:coreId/seed', methodId: 'system.coreConfig.seed', rule: { auth: 'admin', permission: 'coreConfig:write' } },
   { method: 'PUT', path: '/system/admin/core-config/:coreId/:key', methodId: 'system.coreConfig.set', rule: { auth: 'admin', permission: 'coreConfig:write' } },
-  { method: 'DELETE', path: '/system/admin/core-config/:coreId/:key', methodId: 'system.coreConfig.delete', rule: { auth: 'admin', permission: 'coreConfig:write' } }
+  { method: 'DELETE', path: '/system/admin/core-config/:coreId/:key', methodId: 'system.coreConfig.delete', rule: { auth: 'admin', permission: 'coreConfig:write' } },
+  // The third-party sign-in providers of one core, one at a time (a sealed row of that core; the methods ask `coreConfig:security`).
+  { method: 'GET', path: '/system/admin/sso/:coreId/providers', methodId: 'system.ssoProviders.get', rule: { auth: 'admin', permission: 'config:read' } },
+  { method: 'PUT', path: '/system/admin/sso/:coreId/providers/:id', methodId: 'system.ssoProviders.set', rule: { auth: 'admin', permission: 'coreConfig:write' } },
+  { method: 'DELETE', path: '/system/admin/sso/:coreId/providers/:id', methodId: 'system.ssoProviders.delete', rule: { auth: 'admin', permission: 'coreConfig:write' } }
 ] as SystemRouteEntry[]);

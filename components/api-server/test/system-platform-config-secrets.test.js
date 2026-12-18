@@ -51,6 +51,7 @@ describe('[PSRW] secrets in the platform store through the API', function () {
     if (!app.systemAPI.has('system.platformConfig.list')) await require('api-server/src/methods/systemPlatformConfig.ts').default(app.systemAPI);
     if (!app.systemAPI.has('system.coreConfig.list')) await require('api-server/src/methods/systemCoreConfig.ts').default(app.systemAPI);
     if (!app.systemAPI.has('system.setup.getStatus')) await require('api-server/src/methods/systemAdmin.ts').default(app.systemAPI);
+    if (!app.systemAPI.has('system.ssoProviders.get')) await require('api-server/src/methods/systemSsoProviders.ts').default(app.systemAPI);
     config = await require('@pryv/boiler').getConfig();
     adminKey = config.get('auth:adminAccessKey');
     db = require('storages').platformDB;
@@ -279,10 +280,17 @@ describe('[PSRW] secrets in the platform store through the API', function () {
         record(await putPlatform(SMS_KEY, { single: { url: 'ftp://' + CANARY } }, { auth: owner }));
         record(await putPlatform(SMS_KEY, { verify: { url: 'https://x.example.com/', success: { jsonPath: CANARY } } }, { auth: owner }));
         record(await putPlatform(SMS_KEY, endpoints(CANARY + '\n'), { auth: owner }));
+        // The sign-in providers: the generic PUT and the provider route, valid and refused.
+        record(await putCore('sso.providers', { okta: { issuer: 'https://okta.example.com', clientId: 'o', clientSecret: 'sso-' + CANARY } }, { auth: owner }));
+        record(await coreRequest.put('/system/admin/sso/' + coreId + '/providers/google').set('authorization', owner)
+          .send({ issuer: 'https://idp.example.com', clientId: 'g', clientSecret: 'ssog-' + CANARY }));
+        record(await coreRequest.put('/system/admin/sso/' + coreId + '/providers/google').set('authorization', owner)
+          .send({ issuer: 'https://idp.example.com', clientId: 'g', clientSecret: CANARY.repeat(100) }));
+        record(await putCore('sso.providers', { okta: { issuer: 'https://okta.example.com', clientId: 'o', clientSecret: 'sso-' + CANARY, [CANARY]: 1 } }, { auth: owner }));
         assert.deepEqual(config.get('services:email:smtp:auth'), { user: 'u', pass: CANARY }, 'applied');
         // Every read of the administration routes.
         for (const p of [platformPath(), platformPath(SMS_KEY), platformPath('history'), corePath(), corePath(AUTH_KEY), corePath(MAIL_KEY), corePath(SMS_KEY),
-          corePath('history'), '/system/admin/config/effective']) {
+          corePath('sso.providers'), '/system/admin/sso/' + coreId + '/providers', corePath('history'), '/system/admin/config/effective']) {
           record(await coreRequest.get(p).set('authorization', adminKey));
         }
         record(await coreRequest.post(platformPath('seed')).set('authorization', adminKey).send({ keys: [SMS_KEY] }));
@@ -518,6 +526,200 @@ describe('[PSRW] secrets in the platform store through the API', function () {
       assert.deepEqual(smtp.auths.slice(-2), ['\u0000a\u0000pass-a', '\u0000b\u0000pass-b']);
     });
   });
+
+  it('[PSRWF] a sender arriving while the component is being started (its state already set) is never sent on that transport: other settings, no host', async () => {
+    await withFakeMail(async ({ smtp, settings, send, mail, mailing }) => {
+      let release;
+      const held = new Promise((resolve) => { release = resolve; });
+      let entered;
+      const started = new Promise((resolve) => { entered = resolve; });
+      // The real component, whose start yields once its state is set.
+      mailing._internal.mailComponent = {
+        isActive: () => mail.isActive(),
+        get _internal () { return mail._internal; },
+        close: () => mail.close(),
+        init: async (opts) => { await mail.init(opts); entered(); await held; }
+      };
+      try {
+        const first = send(settings('a'));
+        await started;
+        assert.equal(mail.isActive(), true, 'the state is set, the start not over');
+        const other = send(settings('b'));
+        const removed = send({ smtp: { port: smtp.port, secure: false }, from: 'psrw@example.com', defaultLang: 'en' });
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        assert.deepEqual(smtp.auths, [], 'nothing sent while the start is held');
+        release();
+        const [one, two, none] = await Promise.all([first, other, removed]);
+        assert.deepEqual([one.sent, two.sent, none.sent], [true, true, false]);
+        assert.deepEqual(smtp.auths, ['\u0000a\u0000pass-a', '\u0000b\u0000pass-b'], 'each send on a transport started with its own settings');
+      } finally {
+        mailing._internal.mailComponent = null;
+      }
+    });
+  });
+});
+
+describe('[PSDG] the destination guard, both families (a test schema: a platform secret bound to a platform key, both accepting a row of a core)', function () {
+  this.timeout(120000);
+  let db, adminKey, coreId, config, keys;
+  const HOST = 'psdg.host';
+  const SECRET = 'psdg.secret';
+  const OTHER_CORE = 'psdgother';
+  const corePath = (key) => '/system/admin/core-config/' + coreId + '/' + key;
+  const platformPath = (key) => '/system/admin/platform-config/' + key;
+  const putCore = (key, value, extra = {}) => coreRequest.put(corePath(key)).set('authorization', adminKey).send({ value, ...extra });
+  const putPlatform = (key, value, extra = {}) => coreRequest.put(platformPath(key)).set('authorization', adminKey).send({ value, ...extra });
+  const files = () => ({ ...keys, 'psdg:host': 'a.example.com' });
+
+  before(async function () {
+    await initTests();
+    await initCore();
+    const app = globalThis.app;
+    if (!app.systemAPI.has('system.platformConfig.list')) await require('api-server/src/methods/systemPlatformConfig.ts').default(app.systemAPI);
+    if (!app.systemAPI.has('system.coreConfig.list')) await require('api-server/src/methods/systemCoreConfig.ts').default(app.systemAPI);
+    config = await require('@pryv/boiler').getConfig();
+    adminKey = config.get('auth:adminAccessKey');
+    db = require('storages').platformDB;
+    coreId = require('platform').platform.coreId;
+    keys = { 'auth:keyRoot': adminKey, 'core:secretsKey': CORE_KEY };
+    pc.setSchemaForTests({
+      ...pc.SCHEMA,
+      [HOST]: { schema: { type: 'string', minLength: 1, maxLength: 100 }, appliesAt: 'live', sensitive: false, stepUp: true, ownerOnly: true, capability: 'config', perCore: true },
+      [SECRET]: {
+        schema: { type: 'string', minLength: 1, maxLength: 200 },
+        appliesAt: 'live',
+        sensitive: true,
+        stepUp: true,
+        ownerOnly: true,
+        capability: 'config',
+        perCore: true,
+        secret: { boundTo: [HOST] }
+      }
+    });
+    await reset();
+  });
+
+  async function reset () {
+    for (const prefix of [pc.ROW_PREFIX, pc.HISTORY_PREFIX, pc.CORE_ROW_PREFIX, pc.CORE_HISTORY_PREFIX, pc.CORE_RESTART_REV_PREFIX]) {
+      for (const { key } of await db.listPlatformKvEntries(prefix)) await db.deletePlatformKv(key);
+    }
+    await pc.loadScope(config, db, coreId);
+  }
+
+  afterEach(reset);
+  after(async () => {
+    pc.setSchemaForTests(null);
+    await reset();
+  });
+
+  it('[PSDG1] a platform write or removal of the destination under a stored platform secret is refused (409), accepted with clearSecrets', async () => {
+    await withMemoryConfig(files(), async () => {
+      assert.equal((await putPlatform(SECRET, 's-' + CANARY)).status, 200);
+      const refused = await putPlatform(HOST, 'b.example.com');
+      assert.equal(refused.status, 409, JSON.stringify(refused.body));
+      assert.equal(refused.body.error.id, 'platform-config-secret-bound');
+      assert.deepEqual(refused.body.error.data.secrets, [SECRET]);
+      // The same destination as the files: no change.
+      assert.equal((await putPlatform(HOST, 'a.example.com')).status, 200);
+      const dry = await putPlatform(HOST, 'b.example.com', { validateOnly: true, clearSecrets: true });
+      assert.equal(dry.status, 200, JSON.stringify(dry.body));
+      assert.deepEqual(dry.body.wouldClearSecrets, [SECRET]);
+      assert.notEqual(await pc.getEntry(db, SECRET), null, 'a dry run removes nothing');
+      const cleared = await putPlatform(HOST, 'b.example.com', { clearSecrets: true });
+      assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+      assert.deepEqual(cleared.body.clearedSecrets, [SECRET]);
+      assert.equal(await pc.getEntry(db, SECRET), null);
+      // Set again for b; the removal of the host row moves the destination back to the files' a.
+      assert.equal((await putPlatform(SECRET, 's2-' + CANARY)).status, 200);
+      const delRefused = await coreRequest.delete(platformPath(HOST)).set('authorization', adminKey);
+      assert.equal(delRefused.status, 409, JSON.stringify(delRefused.body));
+      assert.equal(delRefused.body.error.id, 'platform-config-secret-bound');
+      const removed = await coreRequest.delete(platformPath(HOST) + '?clearSecrets=true').set('authorization', adminKey);
+      assert.equal(removed.status, 200, JSON.stringify(removed.body));
+      assert.deepEqual(removed.body.clearedSecrets, [SECRET]);
+      assert.equal(removed.body.rev, await pc.currentRev(db));
+      assert.ok(!JSON.stringify([refused.body, dry.body, cleared.body, delRefused.body, removed.body]).includes(CANARY));
+    });
+  });
+
+  it('[PSDG2] clearSecrets removes the platform row and this core\'s override row, answers the revision after both and another core\'s override row as left', async () => {
+    await withMemoryConfig(files(), async () => {
+      assert.equal((await putPlatform(SECRET, 'p-' + CANARY)).status, 200);
+      assert.equal((await putCore(SECRET, 'c-' + CANARY)).status, 200);
+      // Another core's override row: not this core's to remove.
+      const otherRow = JSON.stringify({ value: 'any', updatedAt: 1, updatedBy: { kind: 'cli', coreId: OTHER_CORE } });
+      await db.setPlatformKv(pc.CORE_ROW_PREFIX + OTHER_CORE + '/' + SECRET, otherRow);
+      const refused = await putPlatform(HOST, 'b.example.com');
+      assert.equal(refused.status, 409);
+      assert.deepEqual(refused.body.error.data.leftSecrets, [{ coreId: OTHER_CORE, key: SECRET }]);
+      const dry = await putPlatform(HOST, 'b.example.com', { validateOnly: true, clearSecrets: true });
+      assert.deepEqual(dry.body.leftSecrets, [{ coreId: OTHER_CORE, key: SECRET }]);
+      const cleared = await putPlatform(HOST, 'b.example.com', { clearSecrets: true });
+      assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+      assert.deepEqual(cleared.body.clearedSecrets, [SECRET]);
+      assert.deepEqual(cleared.body.leftSecrets, [{ coreId: OTHER_CORE, key: SECRET }]);
+      assert.equal(cleared.body.rev, await pc.currentRev(db), 'the revision after the whole operation');
+      assert.equal(await pc.getEntry(db, SECRET), null);
+      assert.equal(await pc.getCoreEntry(db, coreId, SECRET), null);
+      assert.equal(await db.getPlatformKv(pc.CORE_ROW_PREFIX + OTHER_CORE + '/' + SECRET), otherRow, 'another core\'s row untouched');
+      const next = await putPlatform(HOST, 'b.example.com', { ifRev: cleared.body.rev });
+      assert.equal(next.status, 200, JSON.stringify(next.body));
+    });
+  });
+
+  it('[PSDG3] a row of this core for the destination of a platform secret: no refusal, answered as not applied here; the secret reads secret-destination after the load', async () => {
+    await withMemoryConfig(files(), async () => {
+      assert.equal((await putPlatform(SECRET, 'p-' + CANARY)).status, 200);
+      const dry = await putCore(HOST, 'c.example.com', { validateOnly: true });
+      assert.equal(dry.status, 200, JSON.stringify(dry.body));
+      assert.deepEqual(dry.body.wouldNotApplySecrets, [SECRET]);
+      const written = await putCore(HOST, 'c.example.com');
+      assert.equal(written.status, 200, JSON.stringify(written.body));
+      assert.deepEqual(written.body.wouldNotApplySecrets, [SECRET]);
+      assert.notEqual(await pc.getEntry(db, SECRET), null, 'the platform row stays');
+      await pc.loadScope(config, db, coreId);
+      const view = (await coreRequest.get(platformPath(SECRET)).set('authorization', adminKey)).body.entry;
+      assert.equal(view.notAppliedReason, 'secret-destination', JSON.stringify(view).replaceAll(CANARY, '<canary>'));
+      assert.ok(!JSON.stringify([dry.body, written.body, view]).includes(CANARY));
+    });
+  });
+
+  it('[PSDG4] this core\'s own override row of a bound platform secret: the per-core guard refuses, clearSecrets removes it', async () => {
+    await withMemoryConfig(files(), async () => {
+      assert.equal((await putCore(SECRET, 'c-' + CANARY)).status, 200);
+      const refused = await putCore(HOST, 'c.example.com');
+      assert.equal(refused.status, 409, JSON.stringify(refused.body));
+      assert.deepEqual(refused.body.error.data.secrets, [SECRET]);
+      const cleared = await putCore(HOST, 'c.example.com', { clearSecrets: true });
+      assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+      assert.deepEqual(cleared.body.clearedSecrets, [SECRET]);
+      assert.equal(await pc.getCoreEntry(db, coreId, SECRET), null);
+    });
+  });
+
+  it('[PSDG5] a removal that fails is answered as not cleared; the row stays, not applied', async () => {
+    await withMemoryConfig(files(), async () => {
+      assert.equal((await putPlatform(SECRET, 'p-' + CANARY)).status, 200);
+      const own = Object.prototype.hasOwnProperty.call(db, 'replacePlatformKvIfValue');
+      const original = db.replacePlatformKvIfValue;
+      db.replacePlatformKvIfValue = async function (k, ...rest) {
+        if (k === pc.ROW_PREFIX + SECRET) throw new Error('psdg5 store failure');
+        return await original.call(this, k, ...rest);
+      };
+      let cleared;
+      try {
+        cleared = await putPlatform(HOST, 'b.example.com', { clearSecrets: true });
+      } finally {
+        if (own) db.replacePlatformKvIfValue = original; else delete db.replacePlatformKvIfValue;
+      }
+      assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+      assert.deepEqual(cleared.body.notClearedSecrets, [SECRET]);
+      assert.equal(cleared.body.clearedSecrets, undefined);
+      assert.notEqual(await pc.getEntry(db, SECRET), null);
+      await pc.loadScope(config, db, coreId);
+      assert.equal((await pc.notAppliedRows(config, db)).get(SECRET)?.reason, 'secret-destination');
+    });
+  });
 });
 
 describe('[PSCL] secrets with bin/platform-config.js', function () {
@@ -650,21 +852,39 @@ describe('[PSCL] secrets with bin/platform-config.js', function () {
       services__email__key: 'fk-' + CANARY,
       services__email__smtp__auth__user: 'file-user',
       services__email__smtp__auth__pass: 'fp-' + CANARY,
-      services__email__smtp__host: 'smtp-a.example.com'
+      services__email__smtp__host: 'smtp-a.example.com',
+      sso__providers__okta__issuer: 'https://okta.example.com',
+      sso__providers__okta__clientId: 'okta-client',
+      sso__providers__okta__clientSecret: 'fs-' + CANARY
     };
     // A row of each secret beside the files' values (another value).
     assert.equal(run(['core', 'set', '--secret', MAIL_KEY], { input: 'row-k-other\n', extraEnv: fileEnv }).status, 0);
     const auth = run(['core', 'set', '--secret', AUTH_KEY], { input: JSON.stringify({ user: 'u', pass: 'row-other' }), extraEnv: fileEnv });
     assert.equal(auth.status, 0, auth.stderr);
     assert.match(auth.stdout, /sealed for services\.email\.smtp\.host="smtp-a\.example\.com"/, 'the destination is printed');
-    for (const args of [['list'], ['get', SMS_KEY], ['core', 'list'], ['core', 'get', MAIL_KEY], ['core', 'get', AUTH_KEY], ['secrets', 'status'], ['files-report'],
+    // The sign-in providers of the files, sealed into a row of this core from its shell.
+    const ssoSeed = run(['seed', '--with-secrets', '--keys', 'sso.providers'], { extraEnv: fileEnv });
+    assert.equal(ssoSeed.status, 0, ssoSeed.stderr);
+    assert.match(ssoSeed.stdout, /written {2}sso\.providers \(row of this core\)/);
+    for (const args of [['list'], ['get', SMS_KEY], ['core', 'list'], ['core', 'get', MAIL_KEY], ['core', 'get', AUTH_KEY], ['core', 'get', 'sso.providers'], ['secrets', 'status'], ['files-report'],
       ['cache', 'show'], ['export'], ['history'], ['core', 'history']]) {
       run(args, { extraEnv: fileEnv });
     }
+    assert.equal(run(['core', 'unset', 'sso.providers'], { extraEnv: fileEnv }).status, 0);
     assert.equal(run(['core', 'unset', MAIL_KEY], { extraEnv: fileEnv }).status, 0);
     assert.equal(run(['core', 'unset', AUTH_KEY], { extraEnv: fileEnv }).status, 0);
     const status = run(['secrets', 'status'], { extraEnv: fileEnv });
     assert.match(status.stdout, /core\.secretsKey: no other core publishes the same key/);
+    // A core-info row left by a former core with the same key check: named, with the hint that it may be a former core.
+    const check = pc.openingKey('core', { get: () => undefined, getLocal: (p) => p === 'core:secretsKey' ? CORE_KEY : undefined }).check;
+    await db.setCoreInfo('psclformer', { id: 'psclformer', ip: null, ipv6: null, cname: null, hosting: null, available: false, secretsKey: true, secretsKeyCheck: check });
+    try {
+      const shared = run(['secrets', 'status'], { extraEnv: fileEnv });
+      assert.match(shared.stdout, /WARNING core\.secretsKey: core\(s\) psclformer hold the same key/);
+      assert.match(shared.stdout, /or a former core whose core-info row is still listed \(once that row is removed, `node bin\/platform-config\.js core prune <coreId>` removes its rows\)/);
+    } finally {
+      await db.deleteCoreInfo('psclformer');
+    }
   });
 
   it('[PSCL6] import of an export with the SMS second factor on: the checks read the sealed endpoints opened, no --force needed; without endpoints still refused', async () => {
@@ -697,6 +917,166 @@ describe('[PSCL] secrets with bin/platform-config.js', function () {
       fs.unlinkSync(file);
       await clean();
     }
+  });
+
+  it('[PSCL7] an import of the same export repairs a row whose time was changed in the store; an untouched row is still skipped', async () => {
+    const input = JSON.stringify({ single: { url: 'https://sms.example.com/send', headers: { authorization: 'Bearer ' + CANARY } } });
+    assert.equal(run(['set', '--secret', SMS_KEY], { input }).status, 0);
+    const doc = JSON.parse(run(['export']).stdout);
+    const file = nodePath.join(os.tmpdir(), uniqueName('pscl7', 20) + '.json');
+    try {
+      fs.writeFileSync(file, JSON.stringify(doc));
+      // Untouched: nothing written.
+      const rev = await pc.currentRev(db);
+      assert.equal(run(['import', file]).status, 0);
+      assert.equal(await pc.currentRev(db), rev, 'the very same sealed object over an untouched row: skipped');
+      // The row's time changed in the store: the row no longer opens.
+      const row = JSON.parse(await db.getPlatformKv(pc.ROW_PREFIX + SMS_KEY));
+      row.updatedAt += 1000;
+      await db.setPlatformKv(pc.ROW_PREFIX + SMS_KEY, JSON.stringify(row));
+      await withMemoryConfig({ 'auth:keyRoot': adminKey }, async () => {
+        assert.equal((await pc.notAppliedRows(config, db)).get(SMS_KEY)?.reason, 'secret-damaged');
+      });
+      const repaired = run(['import', file]);
+      assert.equal(repaired.status, 0, repaired.stderr);
+      assert.ok(await pc.currentRev(db) > rev, 'written again');
+      const fixed = await pc.getEntry(db, SMS_KEY);
+      assert.equal(fixed.updatedAt, fixed.value.at);
+      await withMemoryConfig({ 'auth:keyRoot': adminKey }, async () => {
+        assert.equal((await pc.notAppliedRows(config, db)).get(SMS_KEY), undefined, 'opens again');
+      });
+    } finally {
+      fs.unlinkSync(file);
+      await clean();
+    }
+  });
+
+  it('[PSCL8] a URL of the destination prints as its origin and path: no query, no user-info', async () => {
+    const urlEnv = { services__email__url: 'https://u:pw-' + CANARY + '@mail-a.example.com/send?key=' + CANARY + '#' + CANARY, services__email__key: 'fk-' + CANARY };
+    const seeded = run(['seed', '--with-secrets', '--keys', MAIL_KEY], { extraEnv: urlEnv });
+    assert.equal(seeded.status, 0, seeded.stderr);
+    assert.match(seeded.stdout, /sealed for services\.email\.url="https:\/\/mail-a\.example\.com\/send"\)/);
+    const set = run(['core', 'set', '--secret', MAIL_KEY], { input: 'row-k-other\n', extraEnv: urlEnv });
+    assert.equal(set.status, 0, set.stderr);
+    assert.match(set.stdout, /sealed for services\.email\.url="https:\/\/mail-a\.example\.com\/send"/);
+    assert.deepEqual(leaks([seeded.stdout, seeded.stderr, set.stdout, set.stderr], CANARY), []);
+    assert.equal(run(['core', 'unset', MAIL_KEY], { extraEnv: urlEnv }).status, 0);
+  });
+
+  describe('[PSRK] re-key after a change of the key root or of core.secretsKey', function () {
+    const OLD_ROOT = 'psrk-former-root-' + 'r'.repeat(40);
+    const OLD_CORE_KEY = 'psrk-former-core-key-' + 'c'.repeat(40);
+    const THIRD_ROOT = 'psrk-third-root-' + 't'.repeat(40);
+    const OTHER_CORE = 'psrkother';
+    const otlp = require('business/src/observability/otlpHeaders.ts');
+    const secretsMod = require('business/src/platformConfig/secrets.ts');
+    const coreRowsMod = require('business/src/platformConfig/coreRows.ts');
+    const BY = { kind: 'cli', coreId: 'psrk' };
+    const reader = (values) => ({ get: (p) => values[p], getLocal: (p) => values[p] });
+    const files = [];
+    const keyFile = (content, mode = 0o600) => {
+      const file = nodePath.join(os.tmpdir(), uniqueName('psrk-key', 24));
+      fs.writeFileSync(file, content + '\n', { mode });
+      fs.chmodSync(file, mode);
+      files.push(file);
+      return file;
+    };
+    const smsValue = (header) => ({ single: { url: 'https://sms.example.com/send', method: 'POST', headers: { authorization: header } } });
+    afterEach(async () => {
+      for (const f of files.splice(0)) { try { fs.unlinkSync(f); } catch { /* gone */ } }
+      await clean();
+      await db.deleteObservabilityValue('otlp-headers');
+      await db.deleteObservabilityValue('otlp-endpoint');
+    });
+
+    it('[PSRK1] the platform rows sealed under the former root are sealed again under auth.keyRoot, values and destinations kept; the telemetry headers too; another core\'s rows untouched', async () => {
+      const old = reader({ 'auth:keyRoot': OLD_ROOT, 'core:id': coreId });
+      await pc.setEntry(db, SMS_KEY, smsValue('Bearer rk-' + CANARY), BY, { seal: pc.writeSealer('platform', coreId, old) });
+      const otherCfg = reader({ 'core:secretsKey': 'psrk-other-core-key-' + 'o'.repeat(40), 'core:id': OTHER_CORE });
+      await coreRowsMod.setCoreEntry(db, OTHER_CORE, SMS_KEY, smsValue('Bearer other'), BY, { seal: pc.writeSealer('core', OTHER_CORE, otherCfg) });
+      const otherRaw = await db.getPlatformKv(pc.CORE_ROW_PREFIX + OTHER_CORE + '/' + SMS_KEY);
+      await db.setObservabilityValue('otlp-headers', otlp.sealHeaders(otlp.headersKey(OLD_ROOT), { 'x-api-key': 'h-' + CANARY }, 'https://otlp.example.com'));
+      const before = await pc.getEntry(db, SMS_KEY);
+      const rev = await pc.currentRev(db);
+      const res = run(['secrets', 'rekey', '--old-root-file', keyFile(OLD_ROOT)]);
+      assert.equal(res.status, 0, res.stdout + res.stderr);
+      assert.match(res.stdout, /platform rows: 1 sealed again, 0 already under the current key, 0 left/);
+      assert.match(res.stdout, /telemetry headers: sealed again/);
+      assert.match(res.stdout, /Restart nothing/);
+      const after = await pc.getEntry(db, SMS_KEY);
+      const current = secretsMod.openingKey('platform', reader({ 'auth:keyRoot': adminKey }));
+      assert.equal(after.value.kc, current.check);
+      assert.notEqual(after.value.fp, before.value.fp, 'a fingerprint changes with the key');
+      assert.deepEqual(secretsMod.open('platform', coreId, SMS_KEY, after.value, after.updatedAt, current).value, smsValue('Bearer rk-' + CANARY));
+      assert.equal(await pc.currentRev(db), rev + 1, 'one revision per row');
+      assert.equal(await db.getPlatformKv(pc.CORE_ROW_PREFIX + OTHER_CORE + '/' + SMS_KEY), otherRaw, 'another core\'s rows untouched');
+      const headers = otlp.openHeaders(otlp.headersKey(adminKey), await db.getObservabilityValue('otlp-headers'));
+      assert.deepEqual([headers.form, headers.endpoint, headers.headers['x-api-key']], ['v2', 'https://otlp.example.com', 'h-' + CANARY]);
+      // Again: nothing left to do.
+      const again = run(['secrets', 'rekey', '--old-root-file', keyFile(OLD_ROOT)]);
+      assert.equal(again.status, 0, again.stderr);
+      assert.match(again.stdout, /0 sealed again, 1 already under the current key/);
+      assert.match(again.stdout, /telemetry headers: already under the current key root/);
+    });
+
+    it('[PSRK2] the rows of this core sealed under a former core.secretsKey are sealed again under the current one, destinations kept', async () => {
+      const old = reader({ 'core:secretsKey': OLD_CORE_KEY, 'core:id': coreId, 'services:email:url': 'https://mail-a.example.com/' });
+      await coreRowsMod.setCoreEntry(db, coreId, MAIL_KEY, 'k-' + CANARY, BY, { seal: pc.writeSealer('core', coreId, old, (p) => old.get(p)) });
+      const before = await pc.getCoreEntry(db, coreId, MAIL_KEY);
+      const res = run(['core', 'secrets', 'rekey', '--old-key-file', keyFile(OLD_CORE_KEY)]);
+      assert.equal(res.status, 0, res.stdout + res.stderr);
+      assert.match(res.stdout, /rows of core .*: 1 sealed again/);
+      const after = await pc.getCoreEntry(db, coreId, MAIL_KEY);
+      const current = secretsMod.openingKey('core', reader({ 'core:secretsKey': CORE_KEY }));
+      const opened = secretsMod.open('core', coreId, MAIL_KEY, after.value, after.updatedAt, current);
+      assert.equal(opened.value, 'k-' + CANARY);
+      assert.deepEqual(opened.dest, { 'services.email.url': 'https://mail-a.example.com/' }, 'the destination sealed with it is kept');
+      assert.equal(after.value.dest != null, before.value.dest != null);
+    });
+
+    it('[PSRK3] a dry run writes nothing; a row under a third key is left (exit 2); a key file other users may read is refused', async () => {
+      const old = reader({ 'auth:keyRoot': OLD_ROOT, 'core:id': coreId });
+      await pc.setEntry(db, SMS_KEY, smsValue('Bearer dry'), BY, { seal: pc.writeSealer('platform', coreId, old) });
+      const raw = await db.getPlatformKv(pc.ROW_PREFIX + SMS_KEY);
+      const dry = run(['secrets', 'rekey', '--old-root-file', keyFile(OLD_ROOT), '--dry-run']);
+      assert.equal(dry.status, 0, dry.stderr);
+      assert.match(dry.stdout, /1 would be sealed again/);
+      assert.equal(await db.getPlatformKv(pc.ROW_PREFIX + SMS_KEY), raw, 'nothing written');
+      const third = run(['secrets', 'rekey', '--old-root-file', keyFile(THIRD_ROOT)]);
+      assert.equal(third.status, 2, third.stdout + third.stderr);
+      assert.match(third.stdout, /services\.mfa\.methods\.sms\.endpoints: opens under neither key: left as it is/);
+      assert.equal(await db.getPlatformKv(pc.ROW_PREFIX + SMS_KEY), raw, 'left');
+      const open = run(['secrets', 'rekey', '--old-root-file', keyFile(OLD_ROOT, 0o644)]);
+      assert.equal(open.status, 1);
+      assert.match(open.stderr, /readable by other users/);
+      const noFile = run(['secrets', 'rekey']);
+      assert.notEqual(noFile.status, 0, 'the key file is required');
+      assert.match(noFile.stderr, /--old-root-file/);
+      const misplaced = run(['secrets', 'status', '--dry-run']);
+      assert.notEqual(misplaced.status, 0);
+      assert.match(misplaced.stderr, /--dry-run goes with/);
+    });
+
+    it('[PSRK4] no output holds a key or the canary; the re-key is recorded in the platform trail', async () => {
+      const since = Date.now() / 1000 - 1;
+      const old = reader({ 'auth:keyRoot': OLD_ROOT, 'core:id': coreId });
+      await pc.setEntry(db, SMS_KEY, smsValue('Bearer t-' + CANARY), BY, { seal: pc.writeSealer('platform', coreId, old) });
+      const res = run(['secrets', 'rekey', '--old-root-file', keyFile(OLD_ROOT)]);
+      assert.equal(res.status, 0, res.stdout + res.stderr);
+      for (const out of outputs) {
+        for (const secret of [OLD_ROOT, OLD_CORE_KEY, THIRD_ROOT, adminKey, CORE_KEY]) assert.ok(!out.includes(secret), 'a key printed');
+        assert.deepEqual(leaks([out], CANARY), [], 'the canary printed');
+      }
+      const storage = require('storages').auditStorage;
+      if (config.get('audit:active') === true && storage?.acceptsPlatformTrail?.() === true) {
+        const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+        const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+        const records = (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-admin.cli.platformConfig.rekey', 'action-admin.cli.coreConfig.rekey'] }]] }] }))
+          .filter((e) => e.time >= since).map((e) => e.content);
+        assert.ok(records.length >= 1, JSON.stringify(records));
+        assert.ok(records.every((r) => JSON.stringify(r).includes('"rekey":true') && !JSON.stringify(r).includes(CANARY)), JSON.stringify(records));
+      }
+    });
   });
 
   it('[PSCL4] no output of the tool holds the canary', () => {

@@ -59,8 +59,9 @@ export async function coreRestartRevs (db: Pick<KvStore, 'getPlatformKv'>, coreI
  * Once rows of the core changed and the revision was bumped: the restart
  * revision of that core for a key read at boot, then the history of that
  * core (the oldest beyond HISTORY_MAX removed). Never throws: logged.
+ * Exported for the writers of this module only (sealedUpdate.ts).
  */
-async function afterCoreChange (db: KvStore, coreId: string, bumped: { rev: number; revBumped: boolean }, by: UpdatedBy,
+export async function afterCoreChange (db: KvStore, coreId: string, bumped: { rev: number; revBumped: boolean }, by: UpdatedBy,
   changes: Array<{ key: string; before: Entry | null; after: Entry | null }>, opts: WriteOptions): Promise<void> {
   if (changes.length === 0) return;
   const rev = bumped.revBumped ? bumped.rev : bumped.rev + 1;
@@ -113,7 +114,7 @@ export async function setCoreEntry (db: KvStore, coreId: string, key: string, va
   const raw = serialize(after);
   const done = await updateRow(db, rowKey(coreId, key), (current) => {
     const row = parseRow(key, current);
-    return row != null && sameStored(row.value, stored) ? current : raw;
+    return row != null && sameStored(row.value, stored, row.updatedAt) ? current : raw;
   }, opts.ifRev);
   const before = parseRow(key, done.before);
   if (done.after === done.before && before != null) return { before, after: before, rev: await currentRev(db), revBumped: false };
