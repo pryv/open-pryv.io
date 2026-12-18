@@ -390,8 +390,11 @@ the same on every core); when it is empty, it is derived from the key root (`aut
 ### Secrets in the platform store and `core.secretsKey`
 
 Some credentials can be held in the platform store instead of each core's files: a core's mail transport
-(`services.email.smtp.auth`, `services.email.key`, rows of that core) and the SMS provider's endpoints
-(`services.mfa.methods.sms.endpoints`, a platform row or a row of one core). They are stored sealed, never shown back
+(`services.email.smtp.auth`, `services.email.key`, rows of that core), its third-party sign-in providers
+(`sso.providers`, a row of that core, with `sso.enabled`, `sso.landingPageURL`, `sso.callbackBaseURL`; applied at the
+next start of its workers) and the SMS provider's endpoints (`services.mfa.methods.sms.endpoints`, a platform row or
+a row of one core). The telemetry backend's headers have a row of their own, sealed under the key root and bound to
+the stored endpoint (`PUT /system/admin/observability/headers`, or `bin/observability.js set-header`). They are stored sealed, never shown back
 (a fingerprint instead), written by an owner with a recent second factor (the portal), or from a core's shell with
 `node bin/platform-config.js set --secret <key>` / `core set --secret <key>` (the value from stdin or `--value-file`).
 
@@ -409,7 +412,11 @@ Some credentials can be held in the platform store instead of each core's files:
   of the platform configuration (`bin/platform-config.js export` writes the secrets sealed, `--no-secrets` leaves them
   out). Restored onto a platform with the same keys, the secrets open again; otherwise each is reported
   (`node bin/platform-config.js secrets status`) and set again: they are third-party credentials, re-entered from
-  their provider.
+  their provider. After a change of a key, keep the former one in a file only its owner may read and seal the rows
+  again under the new one: `node bin/platform-config.js core secrets rekey --old-key-file <file>` on the core whose
+  `core.secretsKey` changed, `node bin/platform-config.js secrets rekey --old-root-file <file>` on one core once every
+  core runs the new `auth.keyRoot` (the platform rows and the telemetry headers; `--dry-run` first). Restart
+  nothing: the cores follow at their next poll. Rows that open under neither key are listed and left (exit code 2).
 - A core that keeps its own credential pins the key (`platform.configStore.localOnly`), or takes no secret from the
   store at all with `platform.configStore.secrets: false`.
 - Keep the file lines of a credential set in the store until no core can be rolled back to a release that predates
@@ -640,9 +647,11 @@ node bin/platform-config.js seed
   `force: true` in its audit record (from the shell: in the platform-trail record of `core unset`, and in the
   tool's log line of `unset` and `revert`).
 - Observability settings (enabled, endpoint, reporting interval, application name, log level) can also be changed
-  from the administration portal (platform scope, recent second factor); the OTLP headers only from
-  `bin/observability.js set-header`. A new endpoint is used by every core at its next restart with the headers that
-  core resolves. If a core sets OTLP headers in its own files without an endpoint, set the endpoint there too:
+  from the administration portal (platform scope, recent second factor); the OTLP headers by an owner
+  (`PUT /system/admin/observability/headers`) or with `bin/observability.js set-header`. The stored headers are bound
+  to the stored endpoint: after a change of endpoint, set again each header the new backend needs (`set-header` keeps
+  only the headers entered for the stored endpoint and drops the others). A new endpoint is used by every core at its
+  next restart with the headers that core resolves. If a core sets OTLP headers in its own files without an endpoint, set the endpoint there too:
   otherwise its headers go to whatever endpoint the platform store holds.
 
 ### Lockdown: administration managed outside the API

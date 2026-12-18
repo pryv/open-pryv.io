@@ -17,6 +17,7 @@
 //   node bin/platform-config.js set <key> <value>     # JSON, or a plain string
 //   node bin/platform-config.js set --secret <key>    # a secret: the value from stdin or --value-file, sealed
 //   node bin/platform-config.js secrets status        # every secret row: set, opens here, applied or why not
+//   node bin/platform-config.js secrets rekey --old-root-file <file> [--dry-run]   # seal again under the current key root
 //   node bin/platform-config.js unset <key>           # the key reads the files again
 //   node bin/platform-config.js seed [--keys a,b]     # copy this core's values where no row exists
 //   node bin/platform-config.js export                # JSON of the rows
@@ -30,6 +31,7 @@
 //   node bin/platform-config.js core unset <key>      # the key reads the platform row, else the files, again
 //   node bin/platform-config.js core history          # the last changes of this core's rows
 //   node bin/platform-config.js core prune <coreId>   # the rows of a core that left the platform
+//   node bin/platform-config.js core secrets rekey --old-key-file <file> [--dry-run]   # this core's rows, under core.secretsKey
 //
 // `core ...` acts on the rows of THIS core only (the trust of its files), as
 // the API does through each core; each write is recorded in this core's
@@ -148,7 +150,7 @@ require('@pryv/boiler').init({
       case 'unset': status = await unsetCommand(ctx, args.key, args.shortenLedgerRetention, args.allowOrphans, args.force); break;
       case 'seed': status = await seedCommand(ctx, args.keys, args.allowOrphans, args.withSecrets); break;
       case 'export': status = await exportCommand(ctx, args.noSecrets); break;
-      case 'secrets': status = await secretsStatusCommand(ctx); break;
+      case 'secrets': status = args.sub === 'rekey' ? await secretsRekeyCommand(ctx, 'platform', args) : await secretsStatusCommand(ctx); break;
       case 'import': status = await importCommand(ctx, args.file, args.force, args.allowOrphans, args.withCoreRows); break;
       case 'history': status = await historyCommand(ctx); break;
       case 'revert': status = await revertCommand(ctx, args.rev, args.force, args.allowOrphans); break;
@@ -858,6 +860,7 @@ async function coreCommand (ctx, args) {
     case 'unset': return await coreUnsetCommand(ctx, args.key, args.force);
     case 'history': return await coreHistoryCommand(ctx);
     case 'prune': return await corePruneCommand(ctx, args.coreId);
+    case 'secrets-rekey': return await secretsRekeyCommand(ctx, 'core', args);
     default: throw new Error('unknown core command');
   }
 }
@@ -1092,9 +1095,20 @@ function sealedForText (pc, family, key, reader) {
   const bound = pc.secretOf(defIn(pc, family, key))?.boundTo ?? [];
   if (bound.length === 0) return '';
   const dest = pc.destinationOf(bound, (p) => reader.get(p));
-  // A URL of the files may hold credentials: never printed.
-  const shown = (v) => JSON.stringify(typeof v === 'string' ? v.replace(/\/\/[^/@?#]*@/, '//<credentials>@') : v);
+  // A URL of the files may hold credentials (user-info, a key in its query): printed as its origin and path only.
+  const shown = (v) => JSON.stringify(typeof v === 'string' ? urlShown(v) : v);
   return ', sealed for ' + bound.map((k) => k + '=' + shown(dest[k])).join(' ');
+}
+
+/** A destination text as printed: a URL as its origin and path (no user-info, query or fragment), anything else as it is. */
+function urlShown (v) {
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) return v;
+  try {
+    const u = new URL(v);
+    return u.origin !== 'null' ? u.origin + u.pathname : u.protocol + '//' + u.host + u.pathname;
+  } catch (_e) {
+    return v.replace(/\/\/[^/@?#]*@/, '//<credentials>@').replace(/[?#].*$/, '');
+  }
 }
 
 /** How a sealed value prints (never a value). */
@@ -1274,7 +1288,8 @@ async function secretsStatusCommand (ctx) {
     const shared = pc.sharedSecretsKeyCores(await db.getAllCoreInfos(), coreId, ownCheck);
     console.log(shared.length === 0
       ? 'core.secretsKey: no other core publishes the same key'
-      : 'WARNING core.secretsKey: core(s) ' + shared.join(', ') + ' hold the same key (each opens the other\'s secrets): set a new random value on one of them, restart it, then enter its secrets again');
+      : 'WARNING core.secretsKey: core(s) ' + shared.join(', ') + ' hold the same key (each opens the other\'s secrets), or a former core whose core-info row is still listed ' +
+        '(once that row is removed, `node bin/platform-config.js core prune <coreId>` removes its rows): set a new random value on one of them, restart it, then enter its secrets again');
   }
   const line = (family, key, row, notApplied) => {
     let text = '  ' + key + ': ';
@@ -1300,6 +1315,98 @@ async function secretsStatusCommand (ctx) {
     }
   }
   return 0;
+}
+
+/** Exit code of a re-key that left a row it could not open. */
+const EXIT_REKEY_LEFT = 2;
+
+/**
+ * A former key from a file only its owner may read (one trailing line break
+ * dropped), never an argument, never printed.
+ */
+function readKeyFile (option, file) {
+  const resolved = path.resolve(process.cwd(), file);
+  const st = fs.statSync(resolved);
+  if ((st.mode & 0o044) !== 0) throw new Error(option + ': ' + file + ' is readable by other users: `chmod 600` it first');
+  const key = fs.readFileSync(resolved, 'utf8').replace(/\r?\n$/, '');
+  if (key === '') throw new Error(option + ': ' + file + ' is empty');
+  return key;
+}
+
+/**
+ * `secrets rekey --old-root-file <file>` (the platform rows and the stored
+ * telemetry headers, from a former key root to `auth.keyRoot`) and `core
+ * secrets rekey --old-key-file <file>` (this core's rows, from a former
+ * `core.secretsKey`): each row that opens under the former key is sealed
+ * again under the current one (same value, same destination); the rows that
+ * already open are skipped; those that open under neither are listed and left
+ * (exit 2). `--dry-run` writes nothing. One platform-trail record with the
+ * keys and their fingerprints before and after (a fingerprint changes with
+ * the key; `rekey: true`). Never a key or a value printed.
+ */
+async function secretsRekeyCommand (ctx, family, args) {
+  const { config, db, pc } = ctx;
+  const rekey = require('../components/business/src/platformConfig/rekey.ts');
+  const former = family === 'core' ? readKeyFile('--old-key-file', args.oldKeyFile) : readKeyFile('--old-root-file', args.oldRootFile);
+  const opts = { dryRun: args.dryRun, by: by(config) };
+  let done;
+  try {
+    done = family === 'core'
+      ? await rekey.rekeyCoreSecretRows(db, config, thisCoreId(config), former, opts)
+      : await rekey.rekeyPlatformSecretRows(db, config, former, opts);
+  } catch (err) {
+    if (err instanceof pc.SecretKeyError) {
+      console.error('platform-config: refused: ' + err.problem.message);
+      return 1;
+    }
+    throw err;
+  }
+  const what = family === 'core' ? 'rows of core ' + thisCoreId(config) : 'platform rows';
+  const verb = args.dryRun ? 'would be sealed again' : 'sealed again';
+  for (const c of done.changes) console.log('  ' + c.key + ': ' + verb + ' (fingerprint ' + c.before + (c.after != null ? ' -> ' + c.after : '') + ')');
+  for (const key of done.unopened) console.log('  ' + key + ': opens under neither key: left as it is (set it again)');
+  console.log(what + ': ' + done.resealed + ' ' + verb + ', ' + done.alreadyCurrent + ' already under the current key, ' + done.unopened.length + ' left.');
+  if (family === 'platform') {
+    const telemetry = {
+      resealed: args.dryRun ? 'would be sealed again' : 'sealed again',
+      current: 'already under the current key root',
+      unopened: 'opens under neither key root: left (set the headers again)',
+      none: 'none stored',
+      'not-tried': 'not tried (the run stopped before them)',
+      failed: 'not sealed again (the write failed)'
+    }[done.telemetry];
+    console.log('telemetry headers: ' + telemetry + '.');
+  }
+  // What was sealed again is recorded, also when a failure stopped the run midway.
+  if (!args.dryRun && (done.resealed > 0 || done.telemetry === 'resealed')) {
+    const record = { rekey: true, keys: done.changes.map((c) => ({ key: c.key, before: { set: true, fingerprint: c.before }, after: { set: true, fingerprint: c.after } })), left: done.unopened };
+    if (family === 'platform') record.telemetry = done.telemetry;
+    if (done.failed.length > 0) record.failed = done.failed;
+    await recordRekey(config, family === 'core' ? 'admin.cli.coreConfig.rekey' : 'admin.cli.platformConfig.rekey', family === 'core' ? { coreId: thisCoreId(config) } : {}, record);
+    log(config, (family === 'core' ? 'core secrets rekey' : 'secrets rekey') + ' ' + done.changes.map((c) => c.key).join(','));
+    console.log('Restart nothing: the value of each row is the same, and the cores follow at their next poll (platform.configPollSeconds).');
+  }
+  if (done.failed.length > 0) {
+    const failure = done.failure;
+    for (const f of done.failed) console.error('platform-config: ' + f.key + ': not sealed again (' + f.error + '): the run stopped there; run it again to go on.');
+    if (failure != null && failure.message) console.error('platform-config: ' + failure.message);
+    return 1;
+  }
+  if (done.unopened.length > 0 || done.telemetry === 'unopened') return EXIT_REKEY_LEFT;
+  return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
+}
+
+/** The platform-trail record of a re-key (best-effort: a failure is counted, exit 3). */
+async function recordRekey (config, act, target, record) {
+  try {
+    const plan = shellTrail().shellTrailPlan(config, act);
+    if (plan == null) return;
+    if (plan.problem != null) throw new Error(plan.problem);
+    await shellTrail().writeShellRecord(plan, 'platform-config-cli', { target, secret: true, ...record });
+  } catch (err) {
+    recordsMissing++;
+    console.error('platform-config: the platform-trail record of the re-key was not written: ' + ((err && err.message) || err));
+  }
 }
 
 // ------------------------------------------------------------ helpers
@@ -1431,7 +1538,10 @@ function parseArgs (list) {
     secret: false,
     valueFile: null,
     noSecrets: false,
-    withSecrets: false
+    withSecrets: false,
+    oldRootFile: null,
+    oldKeyFile: null,
+    dryRun: false
   };
   const rest = [];
   for (let i = 0; i < list.length; i++) {
@@ -1451,6 +1561,9 @@ function parseArgs (list) {
     else if (a === '--value-file') out.valueFile = value();
     else if (a === '--no-secrets') out.noSecrets = true;
     else if (a === '--with-secrets') out.withSecrets = true;
+    else if (a === '--old-root-file') out.oldRootFile = value();
+    else if (a === '--old-key-file') out.oldKeyFile = value();
+    else if (a === '--dry-run') out.dryRun = true;
     else if (a.startsWith('--')) throw new Error('unknown option ' + a);
     else rest.push(a);
   }
@@ -1468,8 +1581,9 @@ function parseArgs (list) {
     case 'seed': exactly(0, 'seed [--keys a,b] [--with-secrets]'); break;
     case 'secrets': {
       out.sub = rest.shift() ?? null;
-      if (out.sub !== 'status') throw new Error('unknown secrets command ' + JSON.stringify(out.sub) + ' (status)');
-      exactly(0, 'secrets status takes no argument');
+      if (out.sub !== 'status' && out.sub !== 'rekey') throw new Error('unknown secrets command ' + JSON.stringify(out.sub) + ' (status, rekey)');
+      exactly(0, 'secrets ' + out.sub + ' takes no argument');
+      if (out.sub === 'rekey' && out.oldRootFile == null) throw new Error('secrets rekey --old-root-file <file> [--dry-run]');
       break;
     }
     case 'cache': {
@@ -1487,7 +1601,13 @@ function parseArgs (list) {
           if (out.secret) { exactly(1, 'core set --secret <key> (the value from stdin, or --value-file <file>)'); out.key = rest[0]; } else { exactly(2, 'core set <key> <value>'); out.key = rest[0]; out.value = rest[1]; }
           break;
         case 'prune': exactly(1, 'core prune <coreId>'); out.coreId = rest[0]; break;
-        default: throw new Error('unknown core command ' + JSON.stringify(out.sub) + ' (list, get, set, unset, history, prune)');
+        case 'secrets':
+          if (rest.shift() !== 'rekey') throw new Error('unknown core secrets command (rekey)');
+          exactly(0, 'core secrets rekey --old-key-file <file> [--dry-run]');
+          if (out.oldKeyFile == null) throw new Error('core secrets rekey --old-key-file <file> [--dry-run]');
+          out.sub = 'secrets-rekey';
+          break;
+        default: throw new Error('unknown core command ' + JSON.stringify(out.sub) + ' (list, get, set, unset, history, prune, secrets rekey)');
       }
       break;
     }
@@ -1509,6 +1629,10 @@ function parseArgs (list) {
   if (out.valueFile != null && !out.secret) throw new Error('--value-file goes with set --secret or core set --secret');
   if (out.noSecrets && out.command !== 'export') throw new Error('--no-secrets goes with export');
   if (out.withSecrets && out.command !== 'seed') throw new Error('--with-secrets goes with seed');
+  const rekey = (out.command === 'secrets' && out.sub === 'rekey') || (out.command === 'core' && out.sub === 'secrets-rekey');
+  if (out.oldRootFile != null && !(out.command === 'secrets' && out.sub === 'rekey')) throw new Error('--old-root-file goes with secrets rekey');
+  if (out.oldKeyFile != null && !(out.command === 'core' && out.sub === 'secrets-rekey')) throw new Error('--old-key-file goes with core secrets rekey');
+  if (out.dryRun && !rekey) throw new Error('--dry-run goes with secrets rekey or core secrets rekey');
   return out;
 }
 
@@ -1527,6 +1651,12 @@ function printUsage (stream) {
     '                                                set), never printed back (a fingerprint instead)',
     '  node bin/platform-config.js secrets status      every secret of the store: set, fingerprint, whether this core',
     '                                                opens and applies it (or why not), this core\'s file line',
+    '  node bin/platform-config.js secrets rekey --old-root-file <file> [--dry-run]',
+    '                                                after a change of auth.keyRoot: seal again under it the platform',
+    '                                                secret rows (and the stored telemetry headers) that open under',
+    '                                                the former root read from <file> (mode 600, never an argument);',
+    '                                                rows under neither key are listed and left (exit 2); restart',
+    '                                                nothing: the cores follow at their next poll',
     '  node bin/platform-config.js unset <key>         remove the row: the key reads the files again',
     '  node bin/platform-config.js seed [--keys a,b]   copy this core\'s current values where no row exists',
     '  node bin/platform-config.js export              the rows as JSON (rows of keys this release does not',
@@ -1555,6 +1685,10 @@ function printUsage (stream) {
     '  node bin/platform-config.js core history        the last changes of this core\'s rows (100 kept)',
     '  node bin/platform-config.js core prune <coreId> remove the rows, restart revision and history of a core that',
     '                                                left the platform (no core-info row left; never this core)',
+    '  node bin/platform-config.js core secrets rekey --old-key-file <file> [--dry-run]',
+    '                                                after a change of this core\'s core.secretsKey: seal again',
+    '                                                under it this core\'s secret rows that open under the former',
+    '                                                key read from <file>; as secrets rekey',
     '  node bin/platform-config.js cache show          this core\'s boot cache (the store values it applied at its',
     '                                                last load, read by its processes when they start): file,',
     '                                                revision, age, keys and values (works while the store is down;',

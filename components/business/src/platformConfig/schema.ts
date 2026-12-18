@@ -1440,9 +1440,11 @@ const HOSTINGS_KEYS: Record<string, KeyDef> = {
  *
  * Every early key has the local check `earlyLocalCheck`: a core without a
  * boot cache (`platform.configStore.cacheFile: false`) cannot apply such a
- * row, which is then listed as not applied there.
+ * row, which is then listed as not applied there. A secret may be early only
+ * with this check (it takes no value, its message quotes none), on a key that
+ * applies at a restart.
  */
-function earlyLocalCheck (config: LocalReader): string | null {
+export function earlyLocalCheck (config: LocalReader): string | null {
   return cacheFilePath(config) == null
     ? 'this core has no boot cache (platform.configStore.cacheFile: false, or no data directory): a key read before the platform store answers cannot take a row here'
     : null;
@@ -1570,7 +1572,7 @@ export const SCHEMA: SchemaMap = Object.freeze({
  * the hostings hierarchy (which `hosting:`, `zone:` and `region:` grants
  * cover it): `platformScope`, and a hosting of the hierarchy only (the API's
  * guard). Left in the files (with their reason): the audit filters, the
- * PostgreSQL pool and timeouts, `sso.*` (with its secrets), the other
+ * PostgreSQL pool and timeouts, `sso.stateKey` (a per-core state key), the other
  * `services.email.*` transport keys, the other `logs.*` keys (where to write, first
  * diagnostics), `eventFiles.previewsCacheMaxAge` (read by a clean-up process
  * that never loads the store), `oauth.audienceBoundSessions: false`. The two
@@ -1698,8 +1700,61 @@ const MAIL_KEYS_OF_CORE: Record<string, KeyDef> = {
   'services.email.key': CORE({ type: 'string', minLength: 1, maxLength: 1024 }, 'live', { ...MAIL_SECRET, secret: { boundTo: ['services.email.url'] } })
 };
 
+/** The problems of the third-party sign-in configuration (the boot's check), its module loaded at use. */
+async function ssoProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  const { describeSsoConfig } = await import('sso/src/configCheck.ts');
+  return describeSsoConfig(config);
+}
+
+/**
+ * Third-party sign-in of this core (Pryv as an OpenID Connect relying
+ * party): kept per core (the callback is registered per core at each
+ * provider). Read when the API workers mount their routes (components/sso
+ * routes.ts, api-server routes/sso.ts), before the store answers: `early`,
+ * through the boot cache, at the next start of the workers. Owner-only with a
+ * recent second factor. The providers are one sealed secret (`issuer`,
+ * `clientId`, `clientSecret`, `label` of each): a client secret is bound to its
+ * issuer by construction. `ssoProblems` runs the boot's check on the
+ * candidate: a row cannot turn sign-in on where the boot would refuse it (a
+ * core with the embedded DNS, shared secrets off, no `sso.stateKey` in its
+ * files, providers without a landing page). `sso.stateKey` stays a line of
+ * each core's files.
+ */
+const SSO_PROVIDER_ID = '^[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?$';
+const SSO_URL_OR_NONE = Object.freeze({ type: 'string', maxLength: 2048, pattern: '^$|^https://' + URL_TAIL });
+const SSO_PROVIDERS_VALUE = Object.freeze({
+  type: 'object',
+  maxProperties: 10,
+  additionalProperties: false,
+  patternProperties: {
+    [SSO_PROVIDER_ID]: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['issuer', 'clientId', 'clientSecret'],
+      properties: {
+        issuer: HTTPS_URL_VALUE,
+        clientId: { type: 'string', minLength: 1, maxLength: 256 },
+        clientSecret: { type: 'string', minLength: 1, maxLength: 1024 },
+        label: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[^\\u0000-\\u001f\\u007f]*$' }
+      }
+    }
+  }
+});
+const SSO_KEY = { stepUp: true, ownerOnly: true, early: true, localCheck: earlyLocalCheck, crossCheck: ssoProblems };
+/** `sso.landingPageURL`: no fragment (the callback appends its result as one). */
+function landingPageProblem (value: unknown): string | null {
+  return typeof value === 'string' && value.includes('#') ? 'a URL without a fragment ("#..."): the sign-in callback appends its result as one' : null;
+}
+const SSO_KEYS_OF_CORE: Record<string, KeyDef> = {
+  'sso.enabled': CORE(BOOL, 'restart', SSO_KEY),
+  'sso.landingPageURL': CORE(SSO_URL_OR_NONE, 'restart', { ...SSO_KEY, valueCheck: landingPageProblem }),
+  'sso.callbackBaseURL': CORE(SSO_URL_OR_NONE, 'restart', SSO_KEY),
+  'sso.providers': CORE(SSO_PROVIDERS_VALUE, 'restart', { ...SSO_KEY, sensitive: true, replaces: true, secret: true })
+};
+
 export const CORE_SCHEMA: SchemaMap = Object.freeze({
   ...MAIL_KEYS_OF_CORE,
+  ...SSO_KEYS_OF_CORE,
   // Placement: which scoped administrator grants cover the core.
   'core.hosting': CORE({ type: 'string', pattern: HOSTING_KEY }, 'live', { stepUp: true, platformScope: true }),
   // The access cache: read again by each process right after its load of the store (api-server
@@ -1849,7 +1904,7 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [SECRET, [
     'invitationTokens', 'auth.adminAccessKey', 'auth.keyRoot', 'auth.keyRootPrevious', 'auth.filesReadTokenSecret', 'services.mfa.methods.totp.secretsKey',
     'account.autoDeletion.transfer.identitySecretsKey', 'accountErasure.ledger.hmacKey', 'platform.piiHmacKey',
-    'letsEncrypt.atRestKey', 'observability.otlp.headers', 'oauth.extensionOptions', 'custom.dataStores.*.settings'
+    'letsEncrypt.atRestKey', 'oauth.extensionOptions', 'custom.dataStores.*.settings'
   ]],
   [SECRET, ['cluster.peerKey']],
   [YAML_PEER_AUTH, ['cluster.peerAuth']],
@@ -1891,7 +1946,9 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [YAML_PII, ['platform.piiMode', 'platform.piiAlgorithm']],
   [YAML_OWN_ROWS, [
     'observability.enabled', 'observability.provider', 'observability.appName', 'observability.logLevel',
-    'observability.otlp.endpoint', 'observability.otlp.flushIntervalSeconds'
+    'observability.otlp.endpoint', 'observability.otlp.flushIntervalSeconds',
+    // Sealed in its own row, bound to the endpoint it was entered for (write-only API, bin/observability.js).
+    'observability.otlp.headers'
   ]],
   [SITES_OBJECT, [
     'hostedSites.*.proxy', 'hostedSites.*.headers.**', 'hostedSites.*.frameAncestors', 'hostedSites.*.hsts', 'hostedSites.*.forwardQuery'

@@ -270,6 +270,12 @@ let mailChain: Promise<unknown> = Promise.resolve();
  */
 let mailInFlight = 0;
 const MAIL_DRAIN_MS = 30 * 1000;
+/**
+ * Set while this helper starts the component (`mail.init` in progress): the
+ * component may already read as active with its new state, which is neither
+ * adopted as "started elsewhere" nor used, so a sender queues behind the start.
+ */
+let mailStarting = false;
 
 function mailSettingsDigest (emailSettings: { smtp?: unknown; from?: unknown; defaultLang?: unknown }): string {
   return createHash('sha256').update(stableStringify({ smtp: emailSettings.smtp ?? null, from: emailSettings.from ?? null, defaultLang: emailSettings.defaultLang ?? null })).digest('hex');
@@ -279,6 +285,8 @@ type InProcessSettings = { smtp?: Record<string, unknown>; from?: unknown; defau
 
 /** Follows the component as it is now: closed elsewhere, forgotten; started elsewhere in this process (not by this helper), adopted as matching `digest`. */
 function followMailState (mail: { isActive: () => boolean; _internal?: { state?: unknown } }, digest: string): void {
+  // A start of this helper in progress: its state is not one started elsewhere.
+  if (mailStarting) return;
   const current = mail._internal?.state ?? null;
   if (!mail.isActive() || current == null) {
     mailDigest = null;
@@ -297,6 +305,7 @@ function followMailState (mail: { isActive: () => boolean; _internal?: { state?:
  * process, which is then used as it is (a test, a tool).
  */
 function usable (mail: { isActive: () => boolean }, digest: string, missing: boolean): boolean {
+  if (mailStarting) return false;
   return mail.isActive() && (mailDigest === digest || (missing && !mailOwned));
 }
 
@@ -312,13 +321,13 @@ function usable (mail: { isActive: () => boolean }, digest: string, missing: boo
  * holds the component (counted in `mailInFlight`) and must release it.
  */
 async function acquireInProcessMail (emailSettings: InProcessSettings): Promise<boolean> {
-  const mail = require('mail');
+  const mail = _internal.mailComponent ?? require('mail');
   const digest = mailSettingsDigest(emailSettings);
   const missing = isInProcessSmtpMissing({ ...emailSettings, method: 'in-process' });
   followMailState(mail, digest);
   // Counted in the step that decides, before anything else runs: a restart queued meanwhile waits for this send.
   if (usable(mail, digest, missing)) { mailInFlight++; return true; }
-  if (missing && !mail.isActive()) return false;
+  if (missing && !mail.isActive() && !mailStarting) return false;
   const run = mailChain.then(async () => {
     followMailState(mail, digest);
     if (usable(mail, digest, missing)) { mailInFlight++; return true; }
@@ -343,13 +352,18 @@ async function acquireInProcessMail (emailSettings: InProcessSettings): Promise<
     if (!platformDB || typeof platformDB.getAllMailTemplates !== 'function') {
       throw errors.unexpectedError('in-process mail: PlatformDB is not initialised: storages.init() must run before any sendmail call.');
     }
-    await mail.init({
-      getAllMailTemplates: platformDB.getAllMailTemplates.bind(platformDB),
-      smtp: emailSettings.smtp,
-      from: emailSettings.from,
-      defaultLang: typeof emailSettings.defaultLang === 'string' && emailSettings.defaultLang !== '' ? emailSettings.defaultLang : 'en',
-      rules: () => mailTemplateRules(getConfigSync())
-    });
+    mailStarting = true;
+    try {
+      await mail.init({
+        getAllMailTemplates: platformDB.getAllMailTemplates.bind(platformDB),
+        smtp: emailSettings.smtp,
+        from: emailSettings.from,
+        defaultLang: typeof emailSettings.defaultLang === 'string' && emailSettings.defaultLang !== '' ? emailSettings.defaultLang : 'en',
+        rules: () => mailTemplateRules(getConfigSync())
+      });
+    } finally {
+      mailStarting = false;
+    }
     mailDigest = digest;
     mailStarted = mail._internal?.state ?? null;
     mailOwned = true;
@@ -439,8 +453,12 @@ type MailResponse = { ok: boolean; status: number; body: unknown };
  */
 const MAIL_HTTP_TIMEOUT_MS = 30 * 1000;
 
-/** Exposed for tests: the ceiling `_sendmail` applies. */
-export const _internal = { httpTimeoutMs: MAIL_HTTP_TIMEOUT_MS };
+/**
+ * Exposed for tests: the ceiling `_sendmail` applies; `mailComponent`, the
+ * in-process mail component the helper starts (null: the `mail` package), so a
+ * test can hold a start in progress.
+ */
+export const _internal: { httpTimeoutMs: number; mailComponent: unknown } = { httpTimeoutMs: MAIL_HTTP_TIMEOUT_MS, mailComponent: null };
 
 function _sendmail (url: string, data: MicroserviceData | MandrillData, cb: MailCallback): void {
   fetch(url, {

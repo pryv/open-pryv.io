@@ -15,6 +15,7 @@ const crypto = require('crypto');
 const { getLogger, getConfig } = require('@pryv/boiler');
 const logger = getLogger('platform');
 const AtRestEncryption = require('business/src/acme/AtRestEncryption.ts');
+const { OTLP_HEADERS_ROW, headersKey, openHeaders, sealHeaders, headersApply, headersFingerprint } = require('business/src/observability/otlpHeaders.ts') as typeof import('../../business/src/observability/otlpHeaders.ts');
 const { readKeyRoot } = require('business/src/keys/keyRoot.ts') as typeof import('../../business/src/keys/keyRoot.ts');
 const { closedOf } = require('business/src/admin/coreAvailability.ts') as typeof import('../../business/src/admin/coreAvailability.ts');
 
@@ -1226,7 +1227,8 @@ class Platform {
       if (shared.length === 0) return;
       this.#sharedSecretsKeyWarned = true;
       logger.warn('[platform-config-secrets] core.secretsKey of core ' + this.coreId + ' is the same as on core(s) ' + shared.join(', ') +
-        ' (a copied configuration file?): each core needs its own, or a holder of one core\'s files opens the other\'s secrets. ' +
+        ' (a copied configuration file?), or a former core whose core-info row is still listed (once that row is removed, ' +
+        '`node bin/platform-config.js core prune <coreId>` removes its rows): each core needs its own, or a holder of one core\'s files opens the other\'s secrets. ' +
         'Set a new random value on one of them (e.g. `openssl rand -base64 48`), restart it, then enter its secrets again (`bin/platform-config.js secrets status`).');
     } catch (err) {
       logger.warn('could not compare core.secretsKey with the other cores: ' + (err instanceof Error ? err.message : String(err)));
@@ -2389,8 +2391,9 @@ class Platform {
     // YAML wins over DB here (unlike provider, logLevel and appName).
     const endpoint = localYaml.otlp?.endpoint ||
       (db['otlp-endpoint'] != null ? parseJsonString(db['otlp-endpoint']) : '');
-    const headers = localYaml.otlp?.headers ||
-      parseHeaders(await this.#decryptObservabilitySecret('otlp-headers', db['otlp-headers']));
+    // The stored headers apply when bound to the endpoint in effect here (or unbound, an earlier form).
+    const storedHeaders = this.#storedHeadersState(db['otlp-headers'], endpoint);
+    const headers = localYaml.otlp?.headers || storedHeaders.applied;
     // Reporting interval. This is a privacy control (it sets how finely
     // activity is observable), so it is part of the resolved posture
     // rather than a hard-coded constant; the emitter clamps it.
@@ -2414,7 +2417,73 @@ class Platform {
       flushIntervalSeconds: pick(localYaml.otlp?.flushIntervalSeconds, db['otlp-flush-interval'], false)
     };
 
-    return { values: { enabled, provider, appName, logLevel, hostname, otlp }, origins };
+    return { values: { enabled, provider, appName, logLevel, hostname, otlp }, origins, storedHeaders: storedHeaders.view };
+  }
+
+  /** Whether "entered for another endpoint" was logged by this process (once). */
+  #headersElsewhereWarned = false;
+  /** Whether "failed to decrypt otlp-headers" was logged by this process (once). */
+  #headersUnopenedWarned = false;
+
+  /** The key of the headers row from this core's key root; null when none, or when it cannot be read (a broken credential never stops a core). */
+  #headersKeyOrNull (): Buffer | null {
+    try {
+      const root = readKeyRoot(this.#config);
+      return root == null ? null : headersKey(root.ikm);
+    } catch {
+      return null;
+    }
+  }
+
+  #warnHeadersUnopened (): void {
+    if (this.#headersUnopenedWarned) return;
+    this.#headersUnopenedWarned = true;
+    logger.warn('observability: failed to decrypt otlp-headers (another key root, or damaged): no stored header is sent');
+  }
+
+  /**
+   * The stored OTLP headers row judged for this core: the headers it sends
+   * (`applied`: none when the row was entered for another endpoint than
+   * `endpoint`, the one in effect here, or does not open) and what a view
+   * shows of it (never a name or a value).
+   */
+  #storedHeadersState (stored: string | undefined, endpoint: string): {
+    applied: Record<string, string>;
+    view: { set: boolean; count: number; fingerprint: string | null; bound: boolean; endpointMatches: boolean | null; opens: boolean };
+  } {
+    const none = { applied: {}, view: { set: false, count: 0, fingerprint: null, bound: false, endpointMatches: null, opens: true } };
+    if (stored == null || stored === '') return none;
+    const key = this.#headersKeyOrNull();
+    const opened = key == null ? null : openHeaders(key, stored);
+    if (opened == null || key == null) {
+      this.#warnHeadersUnopened();
+      return { applied: {}, view: { ...none.view, set: true, opens: false } };
+    }
+    const count = Object.keys(opened.headers).length;
+    const bound = opened.form === 'v2' && opened.endpoint !== null;
+    const matches = headersApply(opened, endpoint);
+    if (!matches && !this.#headersElsewhereWarned) {
+      this.#headersElsewhereWarned = true;
+      logger.warn('observability: the stored headers were entered for another endpoint: they are not sent (set them again for this endpoint)');
+    }
+    return {
+      applied: matches ? opened.headers : {},
+      view: { set: count > 0, count, fingerprint: count > 0 ? headersFingerprint(key, opened.headers) : null, bound, endpointMatches: bound ? matches : null, opens: true }
+    };
+  }
+
+  /**
+   * Stores the OTLP headers bound to `endpoint` (the stored endpoint, null:
+   * unbound) in the bound form (otlpHeaders.ts, v2). An empty map removes them.
+   */
+  async setObservabilityHeaders (headers: Record<string, string>, endpoint: string | null): Promise<void> {
+    if (Object.keys(headers).length === 0) {
+      await this.#db.deleteObservabilityValue(OTLP_HEADERS_ROW);
+      return;
+    }
+    const root = readKeyRoot(this.#config);
+    if (root == null) throw new Error('observability: auth.keyRoot or auth.adminAccessKey is required to derive at-rest key');
+    await this.#db.setObservabilityValue(OTLP_HEADERS_ROW, sealHeaders(headersKey(root.ikm), headers, endpoint));
   }
 
   /**
@@ -2443,8 +2512,12 @@ class Platform {
    * value (which wins on this core only) is never copied into the store.
    */
   async getStoredObservabilityHeaders (): Promise<Record<string, string>> {
-    const row = (await this.#db.getAllObservabilityValues()).find((r) => r.key === 'otlp-headers');
-    return parseHeaders(await this.#decryptObservabilitySecret('otlp-headers', row?.value ?? null));
+    const row = (await this.#db.getAllObservabilityValues()).find((r) => r.key === OTLP_HEADERS_ROW);
+    if (row?.value == null || row.value === '') return {};
+    const key = this.#headersKeyOrNull();
+    const opened = key == null ? null : openHeaders(key, row.value);
+    if (opened == null) this.#warnHeadersUnopened();
+    return opened?.headers ?? {};
   }
 
   /**
@@ -2475,41 +2548,10 @@ class Platform {
     const atRestKey = this.#getAtRestKey('observability-' + key);
     return AtRestEncryption.encrypt(Buffer.from(String(value), 'utf8'), atRestKey, 'observability:' + key);
   }
-
-  async #decryptObservabilitySecret (key: string, stored: string | null) {
-    if (!stored) return '';
-    try {
-      const atRestKey = this.#getAtRestKey('observability-' + key);
-      return AtRestEncryption.decrypt(stored, atRestKey, 'observability:' + key).toString('utf8');
-    } catch (err: unknown) {
-      logger.warn('observability: failed to decrypt ' + key + ': ' + (err as Error).message);
-      return '';
-    }
-  }
 }
 
+// The headers through `setObservabilityValue`: the unbound form of earlier releases (otlpHeaders.ts v1); `setObservabilityHeaders` writes the bound one.
 const SECRET_OBSERVABILITY_KEYS = new Set(['otlp-headers']);
-
-/**
- * Parse the stored OTLP header map. A malformed or non-object value
- * yields no headers rather than throwing: a broken credential must not
- * stop a core from booting.
- */
-function parseHeaders (stored: string): Record<string, string> {
-  if (!stored) return {};
-  try {
-    const parsed = JSON.parse(stored);
-    if (parsed == null || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out: Record<string, string> = {};
-    for (const key of Object.keys(parsed)) {
-      if (typeof parsed[key] === 'string') out[key] = parsed[key];
-    }
-    return out;
-  } catch {
-    logger.warn('observability: otlp-headers is not valid JSON — ignoring');
-    return {};
-  }
-}
 
 // Fingerprint of a platform secret for the config snapshot: an HMAC-SHA256
 // keyed by `auth.filesReadTokenSecret` (a second secret, required and

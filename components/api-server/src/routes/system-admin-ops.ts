@@ -23,6 +23,9 @@ import { contentType, setMethodId } from 'middleware';
  *   DELETE /system/admin/invitations/:id            invitations:write (scope platform)
  *   GET    /system/admin/observability              observability:read
  *   PUT    /system/admin/observability              observability:write (step-up), body: the fields to change
+ *   PUT    /system/admin/observability/headers      observability:write + config:security (step-up), body { headers }: write-only,
+ *                                                   bound to the stored endpoint
+ *   DELETE /system/admin/observability/headers      the same permissions: remove them
  *   GET    /system/admin/dns/records                dns:read
  *   POST   /system/admin/dns/records                dns:write (step-up), body { subdomain, records, acknowledge? };
  *                                                   subdomain `@` (the bare domain) or a static entry moved to the store: dns:zone too
@@ -79,6 +82,12 @@ export default function systemAdminOps (expressApp: Application, app: { systemAP
   });
   expressApp.put(admin + '/observability', contentType.json, setMethodId('system.observability.set'), (req: PryvRequest, res: Response, next: NextFunction) => {
     call(req, res, next, { ...body(req) });
+  });
+  expressApp.put(admin + '/observability/headers', contentType.json, setMethodId('system.observability.setHeaders'), (req: PryvRequest, res: Response, next: NextFunction) => {
+    call(req, res, next, { ...body(req) });
+  });
+  expressApp.delete(admin + '/observability/headers', setMethodId('system.observability.clearHeaders'), (req: PryvRequest, res: Response, next: NextFunction) => {
+    call(req, res, next, {});
   });
 
   // --- DNS records --- //

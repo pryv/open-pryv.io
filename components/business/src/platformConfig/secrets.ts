@@ -146,6 +146,43 @@ export function openingKey (family: Family, config: Reader): SecretKeyMaterial |
 }
 
 /**
+ * The key material of `family` from a key given as text (`ikm`): the key
+ * root for the platform rows, a `core.secretsKey` for the rows of a core
+ * (null when shorter than CORE_SECRETS_KEY_MIN_LENGTH). For the tools that
+ * hold a former key (`bin/platform-config.js secrets rekey`).
+ */
+export function keyMaterial (family: Family, ikm: string): SecretKeyMaterial | null {
+  if (typeof ikm !== 'string' || ikm === '') return null;
+  if (family === 'core') return ikm.length < CORE_SECRETS_KEY_MIN_LENGTH ? null : materialOf(ikm, CORE_SECRET_PURPOSE);
+  return materialOf(ikm, PLATFORM_SECRET_PURPOSE);
+}
+
+/**
+ * The keys that may open the rows of `family` on this core, in order: today
+ * `openingKey` alone (none when it is null). A later key (a former root kept
+ * while a change of root is in progress) is added here, the callers of
+ * `openWithAny` stay as they are.
+ */
+export function openingKeys (family: Family, config: Reader): SecretKeyMaterial[] {
+  const k = openingKey(family, config);
+  return k == null ? [] : [k];
+}
+
+/**
+ * Opens a sealed value with the first of `materials` whose key check is the
+ * one it was sealed under (`open` with that key; with none, `open` with the
+ * first, or with none at all: `secret-key`). Answers which key opened it.
+ */
+export function openWithAny (family: Family, coreId: string, key: string, sealed: unknown, rowAt: number | null,
+  materials: ReadonlyArray<SecretKeyMaterial | null>): Opened & { material?: SecretKeyMaterial } {
+  const keys = materials.filter((m): m is SecretKeyMaterial => m != null);
+  const kc = isSealed(sealed) ? sealed.kc : null;
+  const material = keys.find((m) => m.check === kc) ?? keys[0] ?? null;
+  const opened = open(family, coreId, key, sealed, rowAt, material);
+  return 'refused' in opened || material == null ? opened : { ...opened, material };
+}
+
+/**
  * The key that seals a row of `family` written through this core, or why
  * there is none: a platform secret needs `auth.keyRoot` set (not the legacy
  * derivation from the admin key, which is also sent as a credential), a

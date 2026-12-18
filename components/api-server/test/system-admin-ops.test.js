@@ -110,11 +110,13 @@ describe('[SYOP] administration operations routes: invitations, observability, D
       'DELETE /system/admin/invitations/:id invitations:write',
       'GET /system/admin/dns/records dns:read',
       'GET /system/admin/invitations invitations:read',
+      'DELETE /system/admin/observability/headers observability:write',
       'GET /system/admin/observability observability:read',
       'POST /system/admin/dns/records dns:write',
       'POST /system/admin/invitations invitations:write',
-      'PUT /system/admin/observability observability:write'
-    ]);
+      'PUT /system/admin/observability observability:write',
+      'PUT /system/admin/observability/headers observability:write'
+    ].sort());
     for (const e of ours) {
       assert.notEqual(e.rule.breakGlass, true, e.path);
       assert.equal(ALL_METHODS_MAP[e.methodId], true, e.methodId);
@@ -295,7 +297,7 @@ describe('[SYOP] administration operations routes: invitations, observability, D
     assert.equal(got.status, 200, JSON.stringify(got.body));
     assert.equal(got.headers['cache-control'], 'no-store');
     assert.deepEqual(Object.keys(got.body.observability).sort(),
-      ['appName', 'appliesAt', 'enabled', 'endpoint', 'flushIntervalSeconds', 'headersSet', 'logLevel', 'origins']);
+      ['appName', 'appliesAt', 'enabled', 'endpoint', 'flushIntervalSeconds', 'headers', 'headersSet', 'logLevel', 'origins']);
     assert.equal(got.body.observability.appliesAt, 'restart');
     assert.equal(got.body.observability.headersSet, false);
 

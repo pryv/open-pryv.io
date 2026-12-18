@@ -25,9 +25,9 @@ import { lockdownView, lockdownRefusal, lockdownKeyRefusal } from 'business/src/
 import { holdsPlatformPermission, STEP_UP_MESSAGE } from './helpers/ownerGate.ts';
 import {
   ifRevParam, validateOnlyParam, forceParam, bootRequiredRefusal, extraParams, revMoved, writeOptionsFor, updatedByOf, stepUpMissing, auditValue, recordAct,
-  valueRefusal, secretWriteRefusal, secretKeyRefusal, secretEntryView
+  valueRefusal, secretWriteRefusal, secretKeyRefusal, secretEntryView, destinationGuard, clearBoundSecrets, clearedFields, guardDryRun
 } from './helpers/platformConfigShared.ts';
-import type { ConfigMethodContext as Context } from './helpers/platformConfigShared.ts';
+import type { ConfigMethodContext as Context, DestinationGuard } from './helpers/platformConfigShared.ts';
 import { factory as errors, APIError } from 'errors';
 import { ready, getLogger } from '@pryv/boiler';
 import * as storages from 'storages';
@@ -362,69 +362,25 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       }));
     }));
 
+  /**
+   * The guard of a write of a destination key (`KeyDef.secret.boundTo`) of
+   * this core's rows (helpers/platformConfigShared.ts `destinationGuard`):
+   * this core's bound secret rows that a change of `key` to `value`
+   * (undefined: its row removed) would leave sealed for another destination,
+   * 409 `platform-config-secret-bound` unless `clearSecrets`; a platform
+   * secret bound to it is answered as not applied here (`wouldNotApplySecrets`).
+   */
+  async function boundSecrets (key: string, value: unknown, clearSecrets: boolean): Promise<DestinationGuard> {
+    return await destinationGuard(config, db(), 'core', key, value, clearSecrets);
+  }
+
+  /** Removes the secrets a change of their destination cleared (`clearSecrets`), each recorded beside the write. */
+  async function clearBound (guard: DestinationGuard, context: Context): Promise<{ cleared: string[]; notCleared: string[]; rev: number }> {
+    return await clearBoundSecrets(config, db(), guard.clear, updatedByOf(config, context.adminSubject), (k, err) =>
+      logger.error(`[platform-config] the bound secret "${k}" was not removed after a change of its destination: ${err.message}`));
+  }
+
   /** PUT of a key: `system.coreConfig.set`, or with `validateOnly: true` `system.coreConfig.validate` (not recorded). */
-  /**
-   * The secrets of this core bound to `key` (`KeyDef.secret.boundTo`) whose row
-   * a change of `key` to `value` (undefined: its row removed) would leave sealed
-   * for another destination: 409 `platform-config-secret-bound` unless
-   * `clearSecrets` (those rows are then removed in the same call). Answers the
-   * refusal, or the keys to clear.
-   */
-  async function boundSecrets (key: string, value: unknown, clearSecrets: boolean): Promise<{ refusal: APIError | null; clear: string[] }> {
-    const coreId = coreIdOf(config);
-    const bound = coreRowKeys().filter((k) => secretOf(coreKeyDef(k))?.boundTo.includes(key) === true);
-    if (bound.length === 0) return { refusal: null, clear: [] };
-    const withRows: string[] = [];
-    for (const k of bound) if (await getCoreEntry(db(), coreId, k) != null) withRows.push(k);
-    if (withRows.length === 0) return { refusal: null, clear: [] };
-    const path = configPath(key);
-    const now = (await readerWith(config, db())).get(path);
-    const after = (await readerWith(config, db(), new Map(), new Map([[key, value]]))).get(path);
-    if (isDeepStrictEqual(now, after)) return { refusal: null, clear: [] };
-    if (clearSecrets) return { refusal: null, clear: withRows };
-    return {
-      refusal: new APIError('platform-config-secret-bound',
-        `"${key}" says where the stored credential of ${withRows.map((k) => '"' + k + '"').join(', ')} is sent: changing it would send that credential elsewhere. ` +
-        'Repeat with `clearSecrets: true` (the stored credential is removed in the same call), then set the credential for the new destination.',
-        { httpStatus: 409, data: { key, secrets: withRows } }),
-      clear: []
-    };
-  }
-
-  /**
-   * Removes the secrets a change of their destination cleared (`clearSecrets`),
-   * each recorded beside the write. A removal that fails is answered
-   * (`notCleared`): the row stays, sealed for the former destination, so it is
-   * not applied (`secret-destination`), but the caller asked for its removal.
-   */
-  async function clearBound (keys: string[], context: Context): Promise<{ cleared: string[]; notCleared: string[]; rev: number }> {
-    const coreId = coreIdOf(config);
-    const cleared: string[] = [];
-    const notCleared: string[] = [];
-    // The revision after the last removal (0: none): a write answers the revision after the whole operation.
-    let rev = 0;
-    for (const k of keys) {
-      try {
-        const removed = await unsetCoreEntry(db(), coreId, k, updatedByOf(config, context.adminSubject), writeOptionsFor(config));
-        rev = Math.max(rev, removed.rev);
-        if (removed.before != null) cleared.push(k);
-      } catch (err) {
-        notCleared.push(k);
-        logger.error(`[platform-config] the bound secret "${k}" was not removed after a change of its destination: ${(err as Error).message}`);
-      }
-    }
-    return { cleared, notCleared, rev };
-  }
-
-  /** The fields of the audit record and of the answer for the secrets a change of their destination removed (or failed to). */
-  function clearedFields (done: { cleared: string[]; notCleared: string[]; rev: number }): { record: Record<string, unknown>; answer: Record<string, unknown>; rev: number } {
-    const record: Record<string, unknown> = {};
-    const answer: Record<string, unknown> = {};
-    if (done.cleared.length > 0) { record.clearSecrets = done.cleared; answer.clearedSecrets = done.cleared; }
-    if (done.notCleared.length > 0) { record.notClearedSecrets = done.notCleared; answer.notClearedSecrets = done.notCleared; }
-    return { record, answer, rev: done.rev };
-  }
-
   const putKey = (dryRun: boolean) => wrap(async (context: Context, params, result: ResultBag) => {
     const extra = extraParams(params, ['coreId', 'key', 'value', 'ifRev', 'validateOnly', 'clearSecrets']);
     if (extra != null) return extra;
@@ -477,7 +433,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       result.appliesAt = def.appliesAt;
       result.stepUp = needsStepUp;
       if (secret) result.secret = true;
-      if (bound.clear.length > 0) result.wouldClearSecrets = bound.clear;
+      Object.assign(result, guardDryRun(bound));
       const notHere = rowNotApplied(config, { key, value: params.value }, undefined, 'core');
       result.wouldApplyHere = notHere == null;
       if (notHere != null) {
@@ -505,7 +461,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       throw err;
     }
     // The row landed: record it first, nothing after this fails the call.
-    const cleared = clearedFields(await clearBound(bound.clear, context));
+    const cleared = clearedFields(await clearBound(bound, context), bound);
     recordAct(config, context, key, def, written.before, written.after, { target: { coreId }, ...cleared.record });
     await reloadQuietly();
     result.entry = (await views([key]).catch(() => [null]))[0];
@@ -562,7 +518,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         : null;
       if (bootRequired != null) return bootRequired;
       // The removal of a destination's row moves the destination to the files' value.
-      const bound = row != null && known != null ? await boundSecrets(key, undefined, clearSecrets) : { refusal: null, clear: [] };
+      const bound = row != null && known != null ? await boundSecrets(key, undefined, clearSecrets) : { refusal: null, clear: [], left: [], notApply: [] };
       if (bound.refusal != null) return bound.refusal;
       const needsStepUp = def.sensitive || def.stepUp === true || def.platformScope === true;
       if (stepUpMissing(config, needsStepUp ? { ...def, stepUp: true } : def, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
@@ -576,7 +532,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       }
       let answeredRev = removed.rev;
       if (removed.before != null) {
-        const cleared = clearedFields(await clearBound(bound.clear, context));
+        const cleared = clearedFields(await clearBound(bound, context), bound);
         answeredRev = Math.max(answeredRev, cleared.rev);
         // A removal asked with `force=true` says so in its record (only then).
         const extraRecord: Record<string, unknown> = force ? { target: { coreId }, force: true } : { target: { coreId } };

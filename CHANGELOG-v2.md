@@ -39,6 +39,63 @@
   time. Tools never write it;
   nothing reads it yet.
 
+### Secrets in the platform store: third-party sign-in, telemetry headers, re-key tools
+
+- Third-party sign-in of a core in the platform store: `sso.enabled`, `sso.landingPageURL`, `sso.callbackBaseURL`
+  and the providers (`sso.providers`, sealed under the core's `core.secretsKey`; client secrets never answered) are
+  rows of that core, owner only with a recent second factor. They apply at the next start of the workers (through the
+  boot cache); a core without a boot cache lists them as not applied. A row is not applied, and refused at write,
+  where the boot would refuse it (the embedded DNS, shared secrets off, no `sso.stateKey` in the core's files,
+  providers without a landing page). `sso.stateKey` stays a line of each core's files. The rows replace the files'
+  values; a core that keeps its own pins the keys.
+- New routes, one provider at a time: `GET /system/admin/sso/:coreId/providers` (`config:read`: the stored providers
+  with the client secret by fingerprint, those the core runs, the callback URL of each), `PUT
+  /system/admin/sso/:coreId/providers/:id` body `{ issuer, clientId, label?, clientSecret?, ifRev? }` and `DELETE
+  .../providers/:id` (`coreConfig:write` + `coreConfig:security`, recent second factor). A client secret may be left
+  out only to change a provider whose issuer stays (409 `sso-provider-secret-bound` otherwise). A stored row this
+  core cannot open is never changed partly: 409 `platform-config-secret-unreadable` (`data.reason`). Migration of a
+  core's file providers: `node bin/platform-config.js seed --with-secrets --keys sso.providers,sso.enabled,
+  sso.landingPageURL,sso.callbackBaseURL` on its shell, restart, check a sign-in; remove the file lines one release
+  later.
+- Telemetry backend headers from the API: `PUT /system/admin/observability/headers` body `{ headers }` (the whole
+  map, 1 to 16 headers) and `DELETE` (`observability:write` + `config:security`, recent second factor). Write-only:
+  `GET /system/admin/observability` answers `headers: { set, count, fingerprint, bound, endpointMatches, opensHere,
+  origin }`, never a name or a value (`headersSet` stays). Refused: no stored endpoint (409
+  `observability-endpoint-unset`), `auth.keyRoot` not set (409 `platform-config-key-root-unset`), headers in this
+  core's files (409 `observability-headers-local`).
+- **Operator notice: telemetry headers are bound to their endpoint.** Headers written by the API or by
+  `bin/observability.js set-header` carry the stored endpoint they were entered for (a new sealed form); a core whose
+  endpoint in effect (its files', else the stored one) is another one sends no stored header and warns once. Headers
+  stored by an earlier release still apply, unbound: set them again to bind them. `set-header` keeps the stored
+  headers only when they were entered for the stored endpoint (or are unbound and no endpoint is stored) and drops
+  the others, printing how many: after `set-endpoint` to another backend, set again each header that backend needs
+  (before, `set-header` carried the former backend's headers over to the new one). `set-endpoint` says when stored
+  headers were entered for another endpoint, or are unbound; `show` prints a count and a fingerprint, never a header
+  name (header names are no longer printed). Do not set
+  headers from the portal until every core runs this release (an earlier release cannot open the new form and sends
+  none); after a rollback, run `set-header` from the rolled-back core.
+- The generic platform write (`PUT` / `DELETE /system/admin/platform-config/:key`) guards a destination of a stored
+  credential as the rows of a core do: 409 `platform-config-secret-bound` unless `clearSecrets: true` (body, or
+  `?clearSecrets=true` on a removal), which removes the platform row and this core's override row in the same call;
+  the override rows of other cores are answered as `leftSecrets: [{ coreId, key }]`, never removed. A row of a core
+  for such a destination answers `wouldNotApplySecrets` (the platform credential is then not applied on that core).
+  A platform write that changes or removes the platform row of the destination is guarded even when the answering
+  core keeps its own destination (its own row of it). No platform key is bound to a destination in this release.
+- New re-key commands, for a change of key: `node bin/platform-config.js secrets rekey --old-root-file <file>
+  [--dry-run]` (the platform secret rows and the stored telemetry headers, from a former key root to `auth.keyRoot`)
+  and `node bin/platform-config.js core secrets rekey --old-key-file <file> [--dry-run]` (this core's rows, from a
+  former `core.secretsKey`). The former key is read from a file only its owner may read, never an argument nor
+  printed; rows that open under neither key, and rows under the current key that do not open (damaged), are listed
+  and left (exit code 2); recorded in the platform trail (`admin.cli.platformConfig.rekey` /
+  `admin.cli.coreConfig.rekey`, fingerprints only), also what was sealed again before a store error stopped the run
+  (exit code 1, `failed` in the record: run it again to go on). A row's fingerprint changes with the key that seals
+  it; the value is the same, so a re-key asks no restart.
+- `PUT` / `DELETE /system/admin/sso/:coreId/providers/:id` answer `warnings` naming (by id) the providers of the
+  core's files that the stored row lacks: the row replaces them at the next start of the workers.
+- `bin/platform-config.js import` of the very same sealed export now repairs a row whose time was changed in the
+  store (before, it was skipped as unchanged); `seed --with-secrets` and `set --secret` print a destination URL as
+  its origin and path only.
+
 ### Key root: `bin/keys.js`, the command-line tools check the root
 
 - New operator tool `bin/keys.js`. `status [--json] [--pin-file <file>]` shows, per purpose, where its key comes

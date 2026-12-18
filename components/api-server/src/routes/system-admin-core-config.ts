@@ -23,6 +23,9 @@ import { contentType, setMethodId } from 'middleware';
  *   PUT    /system/admin/core-config/:coreId/:key     coreConfig:write, body { value, ifRev?, validateOnly?, clearSecrets? } (or ?validateOnly=true)
  *   DELETE /system/admin/core-config/:coreId/:key     coreConfig:write, query ?ifRev=&force=&clearSecrets=
  *   POST   /system/admin/core-config/:coreId/seed     coreConfig:write (step-up), body { keys }: copy this core's local values where no row exists
+ *   GET    /system/admin/sso/:coreId/providers        config:read, this core's third-party sign-in providers (never a client secret)
+ *   PUT    /system/admin/sso/:coreId/providers/:id    coreConfig:write + coreConfig:security (step-up), body { issuer, clientId, label?, clientSecret?, ifRev? }
+ *   DELETE /system/admin/sso/:coreId/providers/:id    same, query ?ifRev=
  *
  * See methods/systemCoreConfig.ts for the checks of a write.
  */
@@ -71,5 +74,20 @@ export default function systemAdminCoreConfig (expressApp: Application, app: { s
   });
   expressApp.post(base + '/seed', contentType.json, setMethodId('system.coreConfig.seed'), (req: PryvRequest, res: Response, next: NextFunction) => {
     call(req, res, next, Object.assign({}, body(req), { coreId: req.params.coreId }));
+  });
+
+  // The third-party sign-in providers of this core, one at a time (methods/systemSsoProviders.ts).
+  const sso = Paths.System + '/admin/sso/:coreId/providers';
+  expressApp.get(sso, setMethodId('system.ssoProviders.get'), (req: PryvRequest, res: Response, next: NextFunction) => {
+    call(req, res, next, { coreId: req.params.coreId });
+  });
+  expressApp.put(sso + '/:id', contentType.json, setMethodId('system.ssoProviders.set'), (req: PryvRequest, res: Response, next: NextFunction) => {
+    call(req, res, next, Object.assign({}, body(req), { coreId: req.params.coreId, id: req.params.id }));
+  });
+  expressApp.delete(sso + '/:id', setMethodId('system.ssoProviders.delete'), (req: PryvRequest, res: Response, next: NextFunction) => {
+    const query = (req.query as Record<string, unknown> | undefined) ?? {};
+    const params: Record<string, unknown> = { coreId: req.params.coreId, id: req.params.id };
+    if (query.ifRev !== undefined) params.ifRev = query.ifRev;
+    call(req, res, next, params);
   });
 }

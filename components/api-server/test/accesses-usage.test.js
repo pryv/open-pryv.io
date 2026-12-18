@@ -280,6 +280,10 @@ describe('[AUG] accesses usage for the owner', function () {
       'admin.cli.platformConfig.unset',
       // the rows of a core written, removed or pruned by the shell tool (`set` classifies as a write by its name)
       'admin.cli.coreConfig.unset', 'admin.cli.coreConfig.prune',
+      // the secret rows sealed again under a new key by the shell tool (same values)
+      'admin.cli.platformConfig.rekey', 'admin.cli.coreConfig.rekey',
+      // the telemetry headers removed (`setHeaders` classifies as a write by its name)
+      'system.observability.clearHeaders',
       // app review acts over /system/admin/oauth
       'system.oauthClients.approve', 'system.oauthClients.unvalidate', 'system.oauthClients.suspend', 'system.oauthClients.resume',
       'system.oauthClients.approveSubmission', 'system.oauthClients.rejectSubmission',
