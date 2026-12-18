@@ -67,7 +67,8 @@ export const PINNABLE_IDS = Object.keys(PINNABLE) as PinnableId[];
 /**
  * What `pin` freezes unless told otherwise: all three. Pinning the identity
  * key moves the key new transfer links are made with, but the links mailed
- * before still verify (under the key the root derives, see the API server's
+ * before still verify on the cores of this release (under the key the root
+ * derives, while the identity key equals it: see the API server's
  * `transferLinkKeys`).
  */
 export const DEFAULT_PIN_IDS: PinnableId[] = [...PINNABLE_IDS];
@@ -155,7 +156,7 @@ export function describeKeys (config: ConfigReader): KeysStatus {
         source: dedicated ? 'dedicated' : rootSource,
         from: dedicated ? setting : rootFrom,
         pinnable: false,
-        note: 'derived from the identity key when it is set, else from the root: new links are made with that key; links made under the key the root derives still verify (mailed before the identity key was pinned)'
+        note: 'derived from the identity key when it is set, else from the root: new links are made with that key; while the identity key is pinned, links made under the key the root derives still verify (mailed before the pin) once every core runs this release; an identity key of its own (not a pin) takes those links off the root'
       });
     }
   }

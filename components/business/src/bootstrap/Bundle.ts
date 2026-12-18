@@ -255,9 +255,14 @@ function lowestVersion (platformSecrets: PlatformSecretsAssembled): number {
   return hasV7Fields(platformSecrets) ? 7 : BASE_VERSION;
 }
 
-/** A base64 value of exactly 32 bytes. */
-function isKey32 (value: unknown): boolean {
-  return typeof value === 'string' && value.length > 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(value.trim()) && Buffer.from(value, 'base64').length === 32;
+/**
+ * A key the TOTP and transfer-identity resolvers accept: a non-empty string
+ * that decodes (base64, as `Buffer.from(value, 'base64')` reads it, the
+ * URL-safe alphabet included, no trim) to exactly 32 bytes. Used on both
+ * sides of the bundle (`resolveContext` and `validate`).
+ */
+function isBase64Key32 (value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && Buffer.from(value, 'base64').length === 32;
 }
 
 /**
@@ -278,12 +283,12 @@ function validateV7Secrets (platformSecrets: unknown, context: string): void {
     if (previous === auth.keyRoot) throw new Error(`${context}: platformSecrets.auth.keyRootPrevious must differ from platformSecrets.auth.keyRoot`);
   }
   if (platformSecrets.mfa !== undefined) {
-    if (!isMap(platformSecrets.mfa) || !isKey32(platformSecrets.mfa.totpSecretsKey)) {
+    if (!isMap(platformSecrets.mfa) || !isBase64Key32(platformSecrets.mfa.totpSecretsKey)) {
       throw new Error(`${context}: platformSecrets.mfa must be { totpSecretsKey } with a base64 32-byte key`);
     }
   }
   if (platformSecrets.account !== undefined) {
-    if (!isMap(platformSecrets.account) || !isKey32(platformSecrets.account.transferIdentitySecretsKey)) {
+    if (!isMap(platformSecrets.account) || !isBase64Key32(platformSecrets.account.transferIdentitySecretsKey)) {
       throw new Error(`${context}: platformSecrets.account must be { transferIdentitySecretsKey } with a base64 32-byte key`);
     }
   }
@@ -422,4 +427,4 @@ function requireAll (obj: unknown, keys: readonly string[], context: string): vo
   }
 }
 
-export { BUNDLE_VERSION, BASE_VERSION, assemble, validate };
+export { BUNDLE_VERSION, BASE_VERSION, assemble, validate, isBase64Key32 };

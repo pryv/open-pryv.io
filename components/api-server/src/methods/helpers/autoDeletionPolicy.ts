@@ -4,6 +4,7 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
+import { timingSafeEqual } from 'node:crypto';
 import type { ConfigLike } from '@pryv/boiler';
 import { normalizeAutoDeletionConfig } from 'business/src/autoDeletion/config.ts';
 import type { AutoDeletionConfig } from 'business/src/autoDeletion/config.ts';
@@ -57,9 +58,11 @@ export function transferLinkKey (config: ConfigLike): Buffer | null {
 /**
  * The keys a transfer link is checked against, in order, without repeats:
  *   1. the key in effect (`transferLinkKey`);
- *   2. while the identity key is dedicated: the key the root in effect
- *      derives, under which the links mailed before an identity pin were
- *      made (a pin moves the link key);
+ *   2. while the identity key is a pin (a dedicated key equal to the key the
+ *      root in effect derives for it): the link key the root derives, under
+ *      which the links mailed before the pin were made (a pin moves the link
+ *      key). A dedicated key of its own (not a pin) adds nothing: setting one
+ *      takes the links already mailed off the root;
  *   3. while `auth.keyRootPrevious` is set: the key the previous root
  *      derives, under which the links mailed before a change of root were
  *      made.
@@ -71,10 +74,22 @@ export function transferLinkKeys (config: ConfigLike): Buffer[] {
     if (key != null && !keys.some((k) => k.equals(key))) keys.push(key);
   };
   add(transferLinkKey(config));
-  const secretsKey = autoDeletionConfig(config).transfer.identitySecretsKey;
-  if (typeof secretsKey === 'string' && secretsKey.length > 0) add(resolveLinkKey(null, readKeyRoot(config)?.ikm));
+  const rootIkm = readKeyRoot(config)?.ikm;
+  if (identityKeyIsPin(autoDeletionConfig(config).transfer.identitySecretsKey, rootIkm)) add(resolveLinkKey(null, rootIkm));
   add(resolveLinkKey(null, readKeyRootPrevious(config)?.ikm));
   return keys;
+}
+
+/**
+ * Whether a dedicated identity key is the key the root derives for it (the
+ * `pinned` comparison of `bin/keys.js status`): decoded bytes, constant time.
+ */
+function identityKeyIsPin (secretsKey: unknown, rootIkm: string | undefined): boolean {
+  if (typeof secretsKey !== 'string' || secretsKey.length === 0) return false;
+  const derived = resolveIdentityKey(null, rootIkm);
+  if (derived == null) return false;
+  const bytes = Buffer.from(secretsKey, 'base64');
+  return bytes.length === derived.length && timingSafeEqual(bytes, derived);
 }
 
 /** Key of the beneficiary identity envelopes (null: none can be stored). */

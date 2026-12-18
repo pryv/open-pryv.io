@@ -10,12 +10,13 @@ const require = createRequire(import.meta.url);
 
 /**
  * The keys a transfer claim or decline link is checked against: the key in
- * effect, the key the root derives once the identity key is dedicated (links
- * mailed before an identity pin), the key the previous root derives while
+ * effect, the key the root derives while the identity key is a pin of it
+ * (links mailed before the pin), the key the previous root derives while
  * `auth.keyRootPrevious` is set (links mailed before a change of root).
  */
 
 const assert = require('node:assert/strict');
+const { randomBytes } = require('node:crypto');
 const { transferLinkKey, transferLinkKeys } = require('api-server/src/methods/helpers/autoDeletionPolicy.ts');
 const { resolveLinkKey } = require('business/src/autoDeletion/state.ts');
 const { deriveLinkToken, linkTokenMatches, newSalt } = require('business/src/autoDeletion/transfer.ts');
@@ -55,9 +56,15 @@ describe('[KRC8] transfer link keys', () => {
     assert.ok(!linkTokenMatches(transferLinkKey(pinned), 'claim', userId, salt, beforePin), 'the key in effect alone would refuse it');
     assert.ok(verifies(pinned, beforePin, userId, salt), 'a link mailed before the pin verifies');
 
-    // 3. a later root with the previous one set: the previous root's key too
+    // a decline link mailed before the pin verifies too
+    const declineBeforePin = deriveLinkToken(transferLinkKey(rootOnly), 'decline', userId, salt);
+    assert.ok(transferLinkKeys(pinned).some((k) => linkTokenMatches(k, 'decline', userId, salt, declineBeforePin)), 'a decline link mailed before the pin verifies');
+
+    // 3. a later root with the previous one set: the pin no longer equals the
+    // key the new root derives, so the new root adds nothing; the previous root's key does
     const changed = configOf(withPin({ auth: { keyRoot: R2, keyRootPrevious: R1 } }, pin));
-    assert.equal(transferLinkKeys(changed).length, 3);
+    assert.equal(transferLinkKeys(changed).length, 2);
+    assert.deepEqual(transferLinkKeys(changed)[1], resolveLinkKey(null, R1));
     assert.ok(verifies(changed, beforePin, userId, salt), 'verifies after the change of root with the previous root set');
     const afterPin = deriveLinkToken(transferLinkKey(pinned), 'claim', userId, salt);
     assert.ok(verifies(changed, afterPin, userId, salt), 'a link made under the pinned key, whatever the root');
@@ -79,5 +86,30 @@ describe('[KRC8] transfer link keys', () => {
     // another kind or another account never verifies
     assert.ok(!transferLinkKeys(changed).some((k) => linkTokenMatches(k, 'decline', userId, salt, beforePin)));
     assert.ok(!transferLinkKeys(changed).some((k) => linkTokenMatches(k, 'claim', 'u-other', salt, beforePin)));
+  });
+
+  it('[KRC8a] an identity key of its own (not a pin) takes the links mailed under the root off it: one candidate, plus the previous root when set', () => {
+    const userId = 'u-krc8-own';
+    const salt = newSalt();
+    const rootOnly = configOf({ auth: { keyRoot: R1 } });
+    const underRoot = deriveLinkToken(transferLinkKey(rootOnly), 'claim', userId, salt);
+    const declineUnderRoot = deriveLinkToken(transferLinkKey(rootOnly), 'decline', userId, salt);
+    const own = randomBytes(32).toString('base64');
+
+    const independent = configOf(withPin({ auth: { keyRoot: R1 } }, own));
+    assert.deepEqual(transferLinkKeys(independent), [transferLinkKey(independent)], 'exactly one candidate: the key in effect');
+    assert.ok(!verifies(independent, underRoot, userId, salt), 'a claim link under the root does not verify');
+    assert.ok(!transferLinkKeys(independent).some((k) => linkTokenMatches(k, 'decline', userId, salt, declineUnderRoot)), 'a decline link under the root does not verify');
+    const underOwn = deriveLinkToken(transferLinkKey(independent), 'claim', userId, salt);
+    assert.ok(verifies(independent, underOwn, userId, salt), 'a link made under the key in effect verifies');
+
+    // with the previous root set: the key in effect and the previous root's, not the root in effect
+    const withPrevious = configOf(withPin({ auth: { keyRoot: R2, keyRootPrevious: R1 } }, own));
+    const keys = transferLinkKeys(withPrevious);
+    assert.equal(keys.length, 2);
+    assert.deepEqual(keys[0], transferLinkKey(withPrevious));
+    assert.deepEqual(keys[1], resolveLinkKey(null, R1));
+    const underR2 = deriveLinkToken(resolveLinkKey(null, R2), 'claim', userId, salt);
+    assert.ok(!verifies(withPrevious, underR2, userId, salt), 'a link under the root in effect does not verify');
   });
 });

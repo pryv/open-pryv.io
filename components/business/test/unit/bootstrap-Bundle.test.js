@@ -456,5 +456,17 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
       input.platformSecrets.mfa = { totpSecretsKey: 'short' };
       assert.throws(() => Bundle.assemble(input), /Bundle\.assemble: platformSecrets\.mfa must be/);
     });
+
+    it('[KRC9b] a key in the URL-safe alphabet (accepted by the resolvers) is carried and validates', () => {
+      const urlSafe = Buffer.alloc(32, 0xfb).toString('base64url');
+      const input = validInput();
+      input.platformSecrets.auth.keyRoot = KEY_ROOT;
+      input.platformSecrets.mfa = { totpSecretsKey: urlSafe };
+      input.platformSecrets.account = { transferIdentitySecretsKey: urlSafe };
+      const b = Bundle.assemble(input);
+      assert.equal(b.version, 7);
+      assert.equal(Bundle.validate(b), b);
+      assert.equal(b.platformSecrets.mfa.totpSecretsKey, urlSafe);
+    });
   });
 });

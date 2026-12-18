@@ -105,6 +105,15 @@ export const KEY_ROOT_CHANGE_NOT_DECLARED = 'auth.keyRootPrevious holds the root
 export const KEY_ROOT_PREVIOUS_NOT_RECORDED = 'auth.keyRootPrevious is not a key root this platform records: remove it ' +
   '(while it is set, transfer links made under it are still accepted).';
 
+/**
+ * The refusal of a first recording while `auth.keyRootPrevious` is set: the
+ * configuration says the data is under another root, so the root in effect is
+ * not recorded.
+ */
+export const KEY_ROOT_PREVIOUS_BEFORE_RECORDING = 'key root: the platform has not recorded its key root yet, and ' +
+  'auth.keyRootPrevious is set. Refusing to start: start once without auth.keyRootPrevious, with auth.keyRoot set to the ' +
+  'root the data is under.';
+
 function previousSentence (previous: KeyRootPrevious | undefined): string {
   return previous === 'recorded' ? ' ' + KEY_ROOT_CHANGE_NOT_DECLARED : '';
 }
@@ -152,7 +161,7 @@ export async function verifyKeyRoot (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getC
 
 /**
  * The check of a core start, before it serves: writes the row when there is
- * none, throws (`name === 'KeyRootMismatchError'`) when this core's root is
+ * none (refused while `auth.keyRootPrevious` is set), throws (`name === 'KeyRootMismatchError'`) when this core's root is
  * not the recorded one, and throws too when the row is still absent after
  * another core's write won (never a silent pass). Reads at the strongest
  * consistency. A row that is not one (bad JSON, or a version of a later
@@ -171,12 +180,16 @@ export async function keyRootAtBoot (opts: {
   const { kv, config, coreId, log, warn } = opts;
   let status = await verifyKeyRoot(kv, config, { strong: true });
   if (status.state === 'absent' && status.check != null) {
+    // The configuration says the data is under another root: never record this one.
+    if (readKeyRootPrevious(config) != null) {
+      const err = new Error(KEY_ROOT_PREVIOUS_BEFORE_RECORDING);
+      err.name = KEY_ROOT_MISMATCH_ERROR_NAME;
+      throw err;
+    }
     const row: KeyRootCheckRow = { v: ROW_VERSION, checks: [status.check], writtenAt: opts.now ?? Date.now(), coreId };
     if (await kv.setPlatformKvIfAbsent(KEY_ROOT_CHECK_ROW, JSON.stringify(row))) {
       log(`[key-root] recorded the key root of this platform (from ${status.source === 'keyRoot' ? 'auth.keyRoot' : 'auth.adminAccessKey'})`);
-      const previous = readKeyRootPrevious(config);
       status = { ...status, state: 'match' };
-      if (previous != null) status.previous = keyRootCheck(previous.ikm) === status.check ? 'recorded' : 'not-recorded';
     } else {
       // Another core wrote it meanwhile: compare with its row.
       status = await verifyKeyRoot(kv, config, { strong: true });
@@ -193,16 +206,20 @@ export async function keyRootAtBoot (opts: {
   if (status.state === 'unreadable') warn(`[key-root] the platform store row ${KEY_ROOT_CHECK_ROW} is not readable: the key root of this core is not checked.`);
   if (status.state === 'no-root') warn('[key-root] no key root is set (auth.keyRoot, auth.adminAccessKey): not checked.');
   if (status.previous === 'not-recorded') warn('[key-root] ' + KEY_ROOT_PREVIOUS_NOT_RECORDED);
-  if (status.state === 'match' && status.check != null) await writeProgressRow(opts, status.check);
+  if (status.state === 'match' && status.check != null) await writeProgressRow(opts, status.check, status.previous);
   return status;
 }
 
-/** The progress row of this core, after a match; a failure is a warning, never a refusal. */
-async function writeProgressRow (opts: { kv: KeyRootKv; config: ConfigReader; coreId: string | null; warn: (msg: string) => void; now?: number; release?: string | null }, check: string): Promise<void> {
+/**
+ * The progress row of this core, after a match; a failure is a warning, never
+ * a refusal. The previous root's check value is written only when the platform
+ * row records it (a stray value never lands in the store).
+ */
+async function writeProgressRow (opts: { kv: KeyRootKv; config: ConfigReader; coreId: string | null; warn: (msg: string) => void; now?: number; release?: string | null }, check: string, previousStatus: KeyRootPrevious | undefined): Promise<void> {
   if (typeof opts.kv.setPlatformKv !== 'function') return;
   const key = keyRootProgressRowKey(opts.coreId);
   try {
-    const previous = readKeyRootPrevious(opts.config);
+    const previous = previousStatus === 'recorded' ? readKeyRootPrevious(opts.config) : null;
     const row: KeyRootProgressRow = {
       v: ROW_VERSION,
       check,

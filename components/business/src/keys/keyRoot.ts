@@ -176,6 +176,8 @@ function describePrevious (previous: unknown, root: unknown, adminKey: unknown, 
   } else if (previous === root) {
     problems.push('auth.keyRootPrevious must differ from auth.keyRoot');
   }
-  if (weakSecretReason(previous) != null) problems.push('auth.keyRootPrevious ' + weakSecretReason(previous) + ': set it to the former value of auth.keyRoot, or remove it.');
+  // The placeholder rule of the bootstrap bundle (`isUsableSecret`): a value that boots is one a bundle carries.
+  const placeholder = weakSecretReason(previous) ?? (previous.includes('REPLACE') ? 'is a placeholder value' : null);
+  if (placeholder != null) problems.push('auth.keyRootPrevious ' + placeholder + ': set it to the former value of auth.keyRoot, or remove it.');
   if (previous === adminKey) warnings.push(KEY_ROOT_PREVIOUS_IS_ADMIN_KEY_WARNING);
 }

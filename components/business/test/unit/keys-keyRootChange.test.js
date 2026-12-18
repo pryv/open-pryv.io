@@ -28,7 +28,8 @@ const {
 } = require('../../src/keys/keyRoot.ts');
 const {
   keyRootAtBoot, keyRootBeforeTool, verifyKeyRoot, parseProgressRow, keyRootProgressRowKey, KEY_ROOT_CHECK_ROW,
-  KEY_ROOT_PROGRESS_PREFIX, KEY_ROOT_CHANGE_NOT_DECLARED, KEY_ROOT_PREVIOUS_NOT_RECORDED, KEY_ROOT_MISMATCH_ERROR_NAME
+  KEY_ROOT_PROGRESS_PREFIX, KEY_ROOT_CHANGE_NOT_DECLARED, KEY_ROOT_PREVIOUS_NOT_RECORDED, KEY_ROOT_MISMATCH_ERROR_NAME,
+  KEY_ROOT_PREVIOUS_BEFORE_RECORDING
 } = require('../../src/keys/keyRootGuard.ts');
 const { peerAuthConfigProblems } = require('../../src/auth/peerSignature.ts');
 const { setupChecks } = require('../../src/admin/setupChecks.ts');
@@ -79,6 +80,8 @@ describe('[KRC] the previous key root and the progress rows', () => {
     assert.match(problemsOf({ 'auth:keyRoot': R2, 'auth:keyRootPrevious': R2 }).join('\n'), /auth\.keyRootPrevious must differ from auth\.keyRoot/);
     assert.match(problemsOf({ 'auth:keyRoot': R2, 'auth:keyRootPrevious': 42 }).join('\n'), /auth\.keyRootPrevious must be a string/);
     assert.match(problemsOf({ 'auth:keyRoot': R2, 'auth:keyRootPrevious': 'REPLACE ME' }).join('\n'), /auth\.keyRootPrevious is a placeholder value/);
+    // the same placeholder rule as the bootstrap bundle's: a value that boots is one a bundle carries
+    assert.match(problemsOf({ 'auth:keyRoot': R2, 'auth:keyRootPrevious': 'REPLACE_WITH_THE_FORMER_ROOT' }).join('\n'), /auth\.keyRootPrevious is a placeholder value/);
     // no length rule: a short legacy admin key may be the previous root, also in production
     assert.deepEqual(problemsOf({ 'auth:keyRoot': R2, 'auth:keyRootPrevious': 'legacy' }, true), []);
     assert.deepEqual(problemsOf({ 'auth:keyRoot': R2, 'auth:keyRootPrevious': R1 }, true), []);
@@ -157,18 +160,36 @@ describe('[KRC] the previous key root and the progress rows', () => {
     assert.equal(res.status.state, 'match');
     assert.equal(res.status.previous, 'not-recorded');
     assert.ok(res.warn.some((w) => w.includes(KEY_ROOT_PREVIOUS_NOT_RECORDED)));
-    assert.equal(parseProgressRow(kv.rows.get('key-root/core/core-c')).previous, keyRootCheck(R2));
+    assert.equal(parseProgressRow(kv.rows.get('key-root/core/core-c')).previous, null, 'an unrecorded previous root is not written to the store');
     const toolWarnings = [];
     await keyRootBeforeTool({ kv, config: stray, tool: 'bin/x.js', warn: (m) => toolWarnings.push(m) });
     assert.ok(toolWarnings.some((w) => w.startsWith('bin/x.js: ' + KEY_ROOT_PREVIOUS_NOT_RECORDED)));
     // neither a new root without its previous one nor the row moved
     const row = kv.rows.get(KEY_ROOT_CHECK_ROW);
     assert.deepEqual(JSON.parse(row).checks, [keyRootCheck(R1)]);
-    // the first start of a platform with a previous root set: the row records the root in effect only
+    // the first start of a platform with a previous root set: refused, nothing recorded
     const fresh = memoryKv();
-    const first = await boot(fresh, stray, 'core-a');
-    assert.equal(first.status.previous, 'not-recorded');
+    const first = await refusal(boot(fresh, stray, 'core-a'));
+    assert.equal(first.name, KEY_ROOT_MISMATCH_ERROR_NAME);
+    assert.equal(first.message, KEY_ROOT_PREVIOUS_BEFORE_RECORDING);
+    for (const s of [R1, R2]) assert.ok(!first.message.includes(s));
+    assert.equal(fresh.rows.size, 0, 'neither the check row nor a progress row');
+    // a tool with an absent row and a previous root set still runs, with its note
+    const notes = [];
+    assert.equal((await keyRootBeforeTool({ kv: fresh, config: stray, tool: 'bin/x.js', warn: (m) => notes.push(m) })).state, 'absent');
+    assert.ok(notes.some((w) => w.includes('the key root is not checked')));
+    // without auth.keyRootPrevious the same start records the root
+    assert.equal((await boot(fresh, configOf({ 'auth:keyRoot': R1 }), 'core-a')).status.state, 'match');
     assert.deepEqual(JSON.parse(fresh.rows.get(KEY_ROOT_CHECK_ROW)).checks, [keyRootCheck(R1)]);
+  });
+
+  it('[KRC3c] the progress row holds the previous root\'s check value only when the platform row records it', async () => {
+    const recordedRow = JSON.stringify({ v: 1, checks: [keyRootCheck(R1), keyRootCheck(R2)], writtenAt: 1, coreId: 'core-a' });
+    const kv = memoryKv(new Map([[KEY_ROOT_CHECK_ROW, recordedRow]]));
+    const res = await boot(kv, configOf({ 'auth:keyRoot': R2, 'auth:keyRootPrevious': R1 }), 'core-b');
+    assert.equal(res.status.state, 'match');
+    assert.equal(res.status.previous, 'recorded');
+    assert.equal(parseProgressRow(kv.rows.get('key-root/core/core-b')).previous, keyRootCheck(R1));
   });
 
   it('[KRM1] auth.keyRoot becomes mandatory from a named release: the warning, the setup check and default-config.yml name it', () => {

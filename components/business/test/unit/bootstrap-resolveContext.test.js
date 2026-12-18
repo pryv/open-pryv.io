@@ -16,6 +16,7 @@ const assert = require('node:assert/strict');
 
 const { resolveContext, DEFAULT_CA_DIR, DEFAULT_TOKENS_PATH, httpPortFromUrl } =
   require('../../src/bootstrap/resolveContext.ts');
+const { isBase64Key32 } = require('../../src/bootstrap/Bundle.ts');
 
 const BASE = {
   'core:url': 'https://core-a.example.com',
@@ -170,8 +171,16 @@ describe('[BRCX] bootstrap resolveContext', () => {
       ['services:mfa:methods:totp:secretsKey', Buffer.alloc(16, 1).toString('base64')],
       ['account:autoDeletion:transfer:identitySecretsKey', 'changeme']
     ]) {
-      assert.throws(() => resolveContext(configOf({ 'auth:keyRoot': KEY_ROOT, [key]: value }), {}), /is set but is not a usable value/, key);
+      assert.throws(() => resolveContext(configOf({ 'auth:keyRoot': KEY_ROOT, [key]: value }), {}),
+        (err) => err.message.startsWith(key.replace(/:/g, '.') + ' is set but is not a usable value') && !err.message.includes(String(value)), key);
     }
+    // a key in the URL-safe alphabet, which the resolvers accept: carried, and the bundle validates
+    const urlSafe = Buffer.alloc(32, 0xfb).toString('base64url');
+    assert.ok(/[-_]/.test(urlSafe));
+    const ctx = resolveContext(configOf({ 'auth:keyRoot': KEY_ROOT, 'services:mfa:methods:totp:secretsKey': urlSafe, 'account:autoDeletion:transfer:identitySecretsKey': urlSafe }), {});
+    assert.deepEqual([ctx.secrets.totpSecretsKey, ctx.secrets.transferIdentitySecretsKey], [urlSafe, urlSafe]);
+    assert.equal(isBase64Key32(urlSafe), true);
+    assert.equal(isBase64Key32(Buffer.alloc(31, 1).toString('base64url')), false);
   });
 
   it('[BRCX7] flags win over config for the CA and token paths; rqlite ports follow the config', () => {

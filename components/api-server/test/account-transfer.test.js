@@ -634,7 +634,7 @@ describe('[ACTR] account transfer', function () {
       assert.notEqual((await state.getTransfer(owner.id)).claimedBy.relId, firstRel, 'read as expired: a new invite');
     });
 
-    it('[KRCL] a link mailed before an identity pin, or under the previous key root while auth.keyRootPrevious is set, still claims', async function () {
+    it('[KRCL] a link mailed before an identity pin, or under the previous key root while auth.keyRootPrevious is set, still claims; a decline link mailed before the pin still declines', async function () {
       const { resolveLinkKey } = require('business/src/autoDeletion/state.ts');
       const { pinSettings } = require('business/src/keys/keyStatus.ts');
       const { owner, claimant, token } = await openFor();
@@ -663,6 +663,13 @@ describe('[ACTR] account transfer', function () {
       // auth.keyRootPrevious removed: the link under the previous root no longer claims.
       assert.equal(errorId(await claim(owner, underPrevious, claimant)), 'auto-deletion-transfer-invalid-link');
       assert.equal((await claim(owner, token, claimant)).status, 200);
+      // A decline link mailed before the pin still declines under the pin.
+      const declineBeforePin = linkOf(owner, 'decline', (await state.getTransfer(owner.id)).declineSalt);
+      await withInjectedConfig(pinned, async () => {
+        const res = await decline(owner, declineBeforePin);
+        assert.equal(res.status, 200, JSON.stringify(res.body));
+      });
+      assert.equal((await state.getTransfer(owner.id)).status, 'declined');
     });
 
     it('[ACTR5F] refusals: a wrong token, a closed window, an unknown claimant', async function () {
