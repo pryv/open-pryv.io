@@ -18,20 +18,25 @@
   still refuses to start, and when `auth.keyRootPrevious` holds the recorded root the message says to put that value
   back in `auth.keyRoot`. The boot refuses it without `auth.keyRoot`, equal to it, not a string, or a placeholder
   (no length rule: it may be a short legacy admin key); `auth.adminAccessKey` equal to it is a warning. One the
-  platform does not record is warned about at start and by the tools (remove it).
+  platform does not record is warned about at start and by the tools (remove it). The first start of a platform
+  that has not recorded its key root yet is refused while `auth.keyRootPrevious` is set (start once without it).
 - Account-transfer claim and decline links are verified under every key a mailed link may be under: the key in
-  effect, the key the root derives once the identity key is pinned, and the key `auth.keyRootPrevious` derives while
-  it is set. New links are still made with the key in effect. Pinning the transfer-identity key no longer breaks the
-  links already mailed.
+  effect, the key the root derives while the identity key is a pin of it (equal to the key the root derives), and
+  the key `auth.keyRootPrevious` derives while it is set. New links are still made with the key in effect. Once every
+  core runs this release, pinning the transfer-identity key no longer breaks the links already mailed. A new identity
+  key of its own (not a pin, as in "Taking the stored data off an exposed root" in `SINGLE-TO-MULTIPLE.md`) still
+  takes the links already mailed off the root: they stop working until the next re-send.
 - `bin/keys.js pin` pins all three purposes by default again: TOTP secrets, transfer identities and the erasure
   ledger. `--include-identity` is still accepted (with `--purposes` it adds the identity key); `--purposes` now also
-  takes `transfer-identity`.
+  takes `transfer-identity`. Apply an identity pin once every core runs this release: a core of an earlier release
+  stops accepting the links mailed before it.
 - Bootstrap bundle version 7: it also carries `auth.keyRootPrevious` and the pinned TOTP and transfer-identity keys
   (`services.mfa.methods.totp.secretsKey`, `account.autoDeletion.transfer.identitySecretsKey`) when the issuing core
   has them, and the joining core writes them into its configuration. A bundle without them stays version 6, so a
   platform without pins keeps joining cores of 2.0.0-rc.109; a core of an earlier release refuses a version 7 bundle.
 - Each core start writes a progress row in the platform store, `key-root/core/<core id>` (`single` on a single core):
-  the check value of its root, that of its `auth.keyRootPrevious`, its release and the time. Tools never write it;
+  the check value of its root, that of its `auth.keyRootPrevious` when the platform records it, its release and the
+  time. Tools never write it;
   nothing reads it yet.
 
 ### Key root: `bin/keys.js`, the command-line tools check the root

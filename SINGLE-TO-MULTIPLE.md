@@ -387,8 +387,10 @@ otherwise:
    `node bin/access-tokens.js rekey --previous-key-file <file>` where the file holds the key root value; start it.
 2. **TOTP secrets**: set `services.mfa.methods.totp.secretsKey`. The enrolled secrets no longer open: those users sign
    in with their recovery codes and enrol again.
-3. **Account-transfer identities and links**: set `account.autoDeletion.transfer.identitySecretsKey`. Stored names and
-   dates of birth read as absent; claim and decline links already mailed stop working until the next re-send.
+3. **Account-transfer identities and links**: set `account.autoDeletion.transfer.identitySecretsKey` to a new value
+   (also when it holds a pin: replace it). Stored names and dates of birth read as absent; claim and decline links
+   already mailed stop working until the next re-send (the links made under the root are accepted only while the
+   identity key is a pin of it).
 4. **Erasure ledger**: set `accountErasure.ledger.hmacKey`. Rows written before stay listed but are no longer matched
    by an id or a name (see "The erasure ledger key" in [INSTALL.md](INSTALL.md)).
 5. **Telemetry credential**: rotate it at the telemetry backend, then store the new one again
@@ -405,7 +407,7 @@ root (see "The key root" in [INSTALL.md](INSTALL.md)).
 
 A bundle plus its passphrase is equivalent to the platform admin key plus a cluster node identity. When both may have been read by someone else (a lost laptop, a shared channel, a host you no longer trust), or when a joined core is decommissioned because it is no longer trusted, assume the holder has admin access on every core and can present a valid node certificate. Revoking the token does not change that. Rotate everything the bundle carried:
 
-1. **`auth.adminAccessKey`**: rotate it as in [Rotating the admin key](#rotating-the-admin-key) (`auth.keyRoot` first, then the new admin key on every core). With `auth.keyRoot` set no enrolled TOTP secret or stored token is affected. The key root, which a bundle of this release carries too, cannot be changed in this release: take the stored data off it as in [Taking the stored data off an exposed root](#taking-the-stored-data-off-an-exposed-root).
+1. **`auth.adminAccessKey`**: rotate it as in [Rotating the admin key](#rotating-the-admin-key) (`auth.keyRoot` first, then the new admin key on every core). With `auth.keyRoot` set no enrolled TOTP secret or stored token is affected. The key root, which a bundle of this release carries too, cannot be changed in this release: take the stored data off it as in [Taking the stored data off an exposed root](#taking-the-stored-data-off-an-exposed-root). A version 7 bundle also carries the dedicated TOTP and transfer-identity keys (`services.mfa.methods.totp.secretsKey`, `account.autoDeletion.transfer.identitySecretsKey`) when they are set: they are exposed with it, pinned or not; replace them as in that section, steps 2 and 3.
 2. **`auth.filesReadTokenSecret`**: set a new value on every core (outstanding file-read tokens stop working).
 3. **`letsEncrypt.atRestKey`**: set a new value on every core. The certificate and ACME account rows stored in the platform DB were encrypted with the old key, and their private keys were readable with it: re-issue those certificates under the new key.
 4. **`platform.piiHmacKey`** (when set): rotate it with `bin/platform-pii-rotate.js` (see [INSTALL.md](INSTALL.md), "Pepper rotation").

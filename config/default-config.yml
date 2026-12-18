@@ -1080,7 +1080,11 @@ account:
       claimWindowDays: 90
       # Key encrypting the beneficiary's name and date of birth (base64, 32
       # bytes; YAML only, like other secrets). null = derived from
-      # auth.keyRoot (else auth.adminAccessKey).
+      # auth.keyRoot (else auth.adminAccessKey). The claim and decline links
+      # are derived from it too. Set to the key the root derives (a pin,
+      # `bin/keys.js pin`), the links mailed before still verify once every
+      # core runs this release; set to a new key of its own, the links mailed
+      # before stop working until the next re-send.
       identitySecretsKey: null
     suspension:
       # Days an account stays suspended between its deadline and its erasure
@@ -1755,8 +1759,8 @@ cluster:
   allowInsecurePeerUrl: false
   # SECRET, PLATFORM-WIDE: the core-to-core key, the same on every core (32+
   # random characters, e.g. `openssl rand -base64 32`), distinct from
-  # auth.adminAccessKey, auth.keyRoot, auth.filesReadTokenSecret and the rqlite
-  # password.
+  # auth.adminAccessKey, auth.keyRoot, auth.keyRootPrevious,
+  # auth.filesReadTokenSecret and the rqlite password.
   # '' = off. Set: this core accepts the core-to-core calls of other cores
   # signed with it (delegation invite and account creation, external-id holder
   # check), and the registration forwards signed with it. The key itself never

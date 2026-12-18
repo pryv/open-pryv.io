@@ -50,7 +50,9 @@ Commands:
            keys do not change: the same ledger key id, the same TOTP and
            identity envelopes. New transfer claim and decline links are made
            with a key derived from the pinned identity key; the links mailed
-           before keep verifying. The file names the check value of the root it
+           before keep verifying once every core runs this release (apply an
+           identity pin only then: a core of an earlier release refuses those
+           links). The file names the check value of the root it
            was made from (not a key). Copy the settings into the configuration
            of every core, the same on every core, restart, then check \`status\`;
            back them up with the other secrets, then delete the file. A core

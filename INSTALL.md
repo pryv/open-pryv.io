@@ -335,8 +335,10 @@ telemetry credentials and the `mac` of the platform configuration's boot cache. 
     are gone). A purpose that already has its dedicated key is left out. `pin` is refused unless the platform row
     records the root in effect; with `--unverified-root` it also runs when no core of this release has started yet (no
     row: the keys are checked against nothing). New transfer claim and decline links are then made under a key derived
-    from the pinned identity key; the links mailed before keep verifying (they are also checked against the key the
-    root derives). Stored tokens cannot be pinned (a
+    from the pinned identity key; the links mailed before the pin keep verifying once every core runs this release
+    (apply an identity pin only then: a core of an earlier release refuses them). They are checked against the key the
+    root derives only while the identity key equals the key the root derives (a pin): a new identity key of its own
+    (see the last point) takes the links mailed before off the root. Stored tokens cannot be pinned (a
     dedicated `auth.accessTokensKey` derives other keys: set it and run `bin/access-tokens.js rekey`). A pin keeps the
     keys of the root it was made from: it prepares a change of root, it does not protect data from someone who knows
     that root (see the next point).
@@ -349,9 +351,12 @@ telemetry credentials and the `mac` of the platform configuration's boot cache. 
   key); `auth.adminAccessKey` equal to it is a warning (rotate it). This release cannot declare a change: a core
   whose `auth.keyRoot` is not the one the platform records still refuses to start, and when `auth.keyRootPrevious`
   holds the recorded root the message says to put that value back in `auth.keyRoot`. One it does not record is
-  warned about (remove it).
+  warned about (remove it). A core start on a platform that has not recorded its key root yet (no `key-root/check`
+  row) is refused while `auth.keyRootPrevious` is set: start once without it, `auth.keyRoot` set to the root the data
+  is under.
 - Each core start also writes a progress row, `key-root/core/<core id>` (`single` on a single core): the check value
-  of the root it runs under, that of its `auth.keyRootPrevious` (or none), its release and the time. Tools never write
+  of the root it runs under, that of its `auth.keyRootPrevious` when the platform row records it (else none), its
+  release and the time. Tools never write
   it. A later release reads these rows to follow a change of root core by core; nothing reads them in this one.
 - If the root value is believed known to someone else, give each purpose kept at rest its own new dedicated key
   (`auth.accessTokensKey` with `bin/access-tokens.js rekey`, `services.mfa.methods.totp.secretsKey`,
