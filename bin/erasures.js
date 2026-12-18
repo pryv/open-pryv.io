@@ -79,6 +79,8 @@ require('@pryv/boiler').init({
     const erasing = args.replay && args.apply;
     if (erasing) await require('storage').userLocalDirectory.init();
     await require('storages').init(config);
+    // Refused when the key root is not the platform's (read-only: never writes the row).
+    await require('../components/business/src/keys/keyRootGuard.ts').keyRootBeforeTool({ kv: require('storages').platformDB, config, tool: 'bin/erasures.js' });
     if (erasing && config.get('audit:active')) await require('audit').default.init();
     const { getPlatform } = require('platform');
     const platform = await getPlatform();

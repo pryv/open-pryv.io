@@ -106,6 +106,9 @@ async function initPlatformDB () {
   const rqliteUrl = config.get('storages:engines:rqlite:url') || 'http://localhost:4001';
   await waitForRqlite(rqliteUrl, rqliteAuthHeader(config));
   await require('storages').init(config);
+  // The configuration boot opens the platform's sealed secret rows under the
+  // key root: refused when it is not the platform's (never writes the row).
+  await require('../components/business/src/keys/keyRootGuard.ts').keyRootBeforeTool({ kv: require('storages').platformDB, config, tool: 'bin/mail.js' });
   // The hosts a secret template may link to: also from keys the platform store holds.
   const { getLogger } = require('@pryv/boiler');
   await require('../components/business/src/platformConfig/boot.ts').runPlatformConfigBoot({ config, logger: getLogger('mail-cli'), poll: false });

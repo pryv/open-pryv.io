@@ -293,8 +293,47 @@ telemetry credentials and the `mac` of the platform configuration's boot cache. 
   [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md#rotating-the-admin-key)).
 - The platform store records a check value of the root (`key-root/check`, written by the first core that starts with
   this release). A core whose root is not that one refuses to start, with a message saying which setting to fix:
-  before, a changed admin key made TOTP codes and the telemetry credentials fail silently. Command-line tools never
-  write the row. A release without the check ignores it.
+  before, a changed admin key made TOTP codes and the telemetry credentials fail silently. The check value identifies
+  the root without giving any key; it is not a secret, but do not publish it while the root is a short legacy admin
+  key (it lets a guess be tested offline). Command-line tools never write the row; those that read or write data under
+  keys derived from the root (`bin/access-tokens.js`, `bin/admin.js`, `bin/backup.js`, `bin/erasures.js`,
+  `bin/migrate.js`, `bin/observability.js`, `bin/platform-config.js`, `bin/integrity-check.js`, `bin/breach-scope.js`,
+  `bin/access-scope-audit.js`, `bin/backfill-access-index.js`, `bin/hfs-author-scrub.js`,
+  `bin/cmc-scrub-credentials.js`, `bin/reconcile-user-cores.js`, `bin/oauth-client.js`, `bin/mail.js`,
+  `bin/keys.js pin`) check it first and refuse to run with a root that is not the platform's, read-only commands
+  included (a read under the wrong keys reports wrong things). The way out is the configuration (`--config` of the
+  core), never the row. They also refuse to run with no root at all once the platform has recorded one; before any
+  core of this release has started (no row yet) they run and say the root was not checked. `bin/platform-config.js
+  cache show` is not checked (it works while the store is down). The `key-root` setup check reports the row too:
+  matching, not matching (`blocking`), absent (the next core start writes it) or not readable. A release without the
+  check ignores the row.
+- `bin/keys.js` shows and freezes the derived keys, run with the core's own `--config <file>` when it has one; it never
+  prints a key:
+  - `node bin/keys.js status [--json] [--pin-file <file>]`: for each purpose, whether its key comes from its dedicated
+    setting, from `auth.keyRoot` or from `auth.adminAccessKey` (while `auth.keyRoot` is not set); for a dedicated key,
+    whether it is `pinned` (equal to the key the root in effect derives) or "independent of the root in effect" (set by
+    hand, or pinned from another root: expected after a change of root, otherwise a pin from another platform or root,
+    which makes TOTP codes fail, transfer identities read as absent and ledger rows unmatched); the key ids stored with
+    the token and ledger rows; the check value of the root in effect and the state of the `key-root/check` row. With
+    `--pin-file`, whether that file was made from the root this platform recorded and which of its settings are in
+    effect. Exit code 2 when the root, or the pin file's root, is not the platform's.
+  - `node bin/keys.js pin --out <file> [--purposes totp,erasure-ledger] [--include-identity]`: writes to a new file
+    (mode 0600, never overwritten, never printed) the dedicated settings `services.mfa.methods.totp.secretsKey` and
+    `accountErasure.ledger.hmacKey`, set to the keys the root derives today, and, with `--include-identity` only,
+    `account.autoDeletion.transfer.identitySecretsKey`. The file names the check value of the root it was made from.
+    Copy the settings into the configuration file of every core (the same on every core; YAML only, like the other
+    secrets), a core joined later included (its bootstrap bundle does not carry the TOTP and identity keys), restart,
+    check that `status` shows them as `pinned` (`status --pin-file <file>` before applying them on another core), back
+    them up with the other platform secrets (once the root has changed they are the only copy of these keys), then
+    delete the file. Nothing stored changes: the same ledger key id, the same TOTP and identity envelopes; a later
+    change of the root no longer moves these keys, whose rows cannot be re-keyed (the ledger names erased accounts that
+    are gone). A purpose that already has its dedicated key is left out. `pin` is refused unless the platform row
+    records the root in effect; with `--unverified-root` it also runs when no core of this release has started yet (no
+    row: the keys are checked against nothing). Pinning the identity key changes the key of the transfer claim and
+    decline links: links mailed before stop verifying until the next reminder. Stored tokens cannot be pinned (a
+    dedicated `auth.accessTokensKey` derives other keys: set it and run `bin/access-tokens.js rekey`). A pin keeps the
+    keys of the root it was made from: it prepares a change of root, it does not protect data from someone who knows
+    that root (see the next point).
 - Back it up with the other platform secrets: losing it is losing the keys of stored tokens and TOTP secrets. It
   cannot be changed in this release: a change of root is refused at start, and `bin/access-tokens.js rekey` serves
   `auth.accessTokensKey`, not the root. Never edit the `key-root/check` row by hand; a declared change of root comes

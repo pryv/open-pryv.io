@@ -29,8 +29,8 @@ export const BOOKKEEPING_STORE_ID = ':_autoDeletion';
 const BOOKKEEPING_KEY = 'state';
 const TRANSFER_KEY = 'transfer';
 const FAILED_CLAIMS_KEY = 'transferFailedClaims';
-const IDENTITY_KEY_PURPOSE = 'account-auto-deletion-identity-v1';
-const LINK_KEY_PURPOSE = 'account-transfer-link-v1';
+export const IDENTITY_KEY_PURPOSE = 'account-auto-deletion-identity-v1';
+export const LINK_KEY_PURPOSE = 'account-transfer-link-v1';
 const DAY_SECONDS = 24 * 60 * 60;
 
 export type Mode = 'never' | 'date' | 'inactivity';

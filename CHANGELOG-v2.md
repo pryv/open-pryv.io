@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Key root: `bin/keys.js`, the command-line tools check the root
+
+- New operator tool `bin/keys.js`. `status [--json] [--pin-file <file>]` shows, per purpose, where its key comes
+  from: its dedicated setting, `auth.keyRoot`, or `auth.adminAccessKey` while `auth.keyRoot` is not set; whether a
+  dedicated key is pinned (equal to the key the root in effect derives) or independent of it; the key ids stored
+  with the token and erasure ledger rows; the check value of the root and the state of the platform row
+  `key-root/check`; with `--pin-file`, whether a pin file was made from the root this platform recorded. It prints no
+  key; exit code 2 when the root, or the pin file's root, is not the platform's.
+  `pin --out <file>` writes to a new file (mode 0600, never printed) the dedicated settings
+  `services.mfa.methods.totp.secretsKey` and `accountErasure.ledger.hmacKey`, and with `--include-identity` also
+  `account.autoDeletion.transfer.identitySecretsKey`, set to the keys the root derives today; the file names the
+  check value of that root. Copied into the configuration of every core (a core joined later included: the bootstrap
+  bundle does not carry the TOTP and identity keys) and backed up with the other secrets, they keep these keys (and
+  every stored TOTP secret, transfer identity and ledger row) when the root changes later. `pin` is refused unless
+  the platform row records the root in effect (`--unverified-root`: also before any core of this release started).
+  Pinning the identity key changes the key of the transfer claim and decline links: links mailed before stop
+  verifying until the next reminder. See "The key root" in `INSTALL.md`.
+- Stricter: the command-line tools that read or write data under keys derived from the root (`access-tokens`,
+  `admin`, `backup`, `erasures`, `migrate`, `observability`, `platform-config`, `integrity-check`, `breach-scope`,
+  `access-scope-audit`, `backfill-access-index`, `hfs-author-scrub`, `cmc-scrub-credentials`,
+  `reconcile-user-cores`, `oauth-client`, `mail`, `keys pin`) refuse to run, exit code 1, when the key root of their
+  configuration is not the one recorded in the platform store, read-only commands included, with the setting to fix
+  in the message; also when their configuration has no root at all while the platform recorded one. They still
+  never write the row; before any core of this release has started they run and say the root was not checked.
+  Before, such a tool read or wrote data under the wrong keys (a telemetry credential sealed under another key, a
+  restore missing erased accounts, an erasure recorded in the ledger under another key, an OAuth grant purge that
+  could not read the grants).
+- The `key-root` setup check (`GET /system/setup/checks`) reports the platform row too: matching, not matching
+  (`blocking`), absent (`warn`: the next core start writes it) or not readable (`warn`).
+
 ### Plugin-internal streams: one rule on every read and write path
 
 - The internal streams of cross-account messaging and account delegation (`:_cmc:_internal…`,

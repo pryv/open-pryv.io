@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 const require = createRequire(import.meta.url);
 const __dirname = dirname(fileURLToPath(import.meta.url));
-/* global assert */
+/* global assert, initTests */
 
 const path = require('path');
 const fs = require('node:fs');
@@ -30,15 +30,22 @@ function runCli (args) {
 describe('[ATCL] bin/access-tokens.js arguments', function () {
   this.timeout(60000);
 
-  let tmpDir, hostConfig, adminKey;
-  before(() => {
+  let tmpDir, hostConfig, tokensKey;
+  before(async () => {
+    await initTests();
     // Own SQLite users directory and key: the child never touches the suite's storage.
+    // The platform store is the suite's: the file keeps its key root (the
+    // tools refuse another one) and gives its own dedicated tokens key.
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'access-tokens-cli-'));
     hostConfig = path.join(tmpDir, 'host-config-' + cuid.slug() + '.yml');
-    adminKey = 'access-tokens-cli-key-' + cuid();
+    tokensKey = require('node:crypto').randomBytes(32);
+    const suite = require('@pryv/boiler').getConfigSync();
+    const keyRoot = suite.get('auth:keyRoot') || suite.get('auth:adminAccessKey');
     fs.writeFileSync(hostConfig, `
 auth:
-  adminAccessKey: ${adminKey}
+  adminAccessKey: access-tokens-cli-key-${cuid()}
+  keyRoot: ${keyRoot}
+  accessTokensKey: ${tokensKey.toString('base64')}
 storages:
   base:
     engine: sqlite
@@ -61,12 +68,12 @@ storages:
     assert.match(res.stdout, /--config <file>/);
   });
 
-  it('[ATCL2] status --config <file> reads that file: the key id is the one of its admin key, its storage path is used', () => {
+  it('[ATCL2] status --config <file> reads that file: the key id is the one of its tokens key, its storage path is used', () => {
     const res = runCli(['status', '--config', hostConfig]);
     assert.strictEqual(res.status, 0, res.stdout + res.stderr);
     assert.doesNotMatch(res.stderr, /Unknown argument/);
     // The YAML output quotes a key id made only of digits (`kid: '17348677'`).
-    assert.match(res.stdout, new RegExp("^kid: '?" + createTokenProtection(adminKey).kid + "'?$", 'm'), res.stdout);
+    assert.match(res.stdout, new RegExp("^kid: '?" + createTokenProtection(tokensKey).kid + "'?$", 'm'), res.stdout);
     assert.ok(fs.existsSync(path.join(tmpDir, 'users')), 'the users directory of the file was used');
   });
 

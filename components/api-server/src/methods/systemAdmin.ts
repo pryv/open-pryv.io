@@ -33,6 +33,8 @@ import { offeredCapabilities } from 'business/src/admin/capabilities.ts';
 import { lockdownView, withoutHiddenCapabilities } from 'business/src/admin/lockdown.ts';
 import { policyView, readLocalPolicy } from 'business/src/admin/localPolicy.ts';
 import { setupChecks } from 'business/src/admin/setupChecks.ts';
+import { verifyKeyRoot } from 'business/src/keys/keyRootGuard.ts';
+import type { KeyRootKv, KeyRootStatus } from 'business/src/keys/keyRootGuard.ts';
 import { developerView } from 'oauth2/src/developer/config.ts';
 import { factory as errors } from 'errors';
 import { ready, getLogger } from '@pryv/boiler';
@@ -195,7 +197,13 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       } catch (err) {
         logger.warn('setup checks: migration status not readable: ' + (err as Error).message);
       }
-      result.checks = setupChecks({ config, certificates, pendingMigrations, now: Date.now() });
+      let keyRootRow: KeyRootStatus['state'] | null = null;
+      try {
+        keyRootRow = (await verifyKeyRoot(storages.platformDB as unknown as KeyRootKv, config, { strong: true })).state;
+      } catch (err) {
+        logger.warn('setup checks: the key-root row is not readable: ' + (err as Error).message);
+      }
+      result.checks = setupChecks({ config, certificates, pendingMigrations, keyRootRow, now: Date.now() });
     }));
 
   systemAPI.register('system.setup.createSession',

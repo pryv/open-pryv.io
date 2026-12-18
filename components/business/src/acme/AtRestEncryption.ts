@@ -24,8 +24,8 @@ import crypto from 'node:crypto';
  *     source can feed several independent keys.
  *   - The caller chooses the source and purpose: CertRenewer derives from
  *     `letsEncrypt.atRestKey` (its version-1 envelopes use that key as
- *     is), Platform derives from `auth.adminAccessKey` per observability
- *     setting.
+ *     is), Platform derives from the key root (`auth.keyRoot`, else
+ *     `auth.adminAccessKey`) per observability setting.
  *   - AES-256-GCM for the actual encryption. Fixed 1-byte envelope
  *     version prefix so we can rev the format later.
  *

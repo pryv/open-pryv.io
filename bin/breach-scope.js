@@ -74,6 +74,8 @@ require('@pryv/boiler').init({
     const { getConfig } = require('@pryv/boiler');
     const config = await getConfig();
     await require('storages').init(config);
+    // Account names are hashed under a key derived from the key root: refused when it is not the platform's.
+    await require('../components/business/src/keys/keyRootGuard.ts').keyRootBeforeTool({ kv: require('storages').platformDB, config, tool: 'bin/breach-scope.js' });
 
     const { getStorageLayer, getUsersLocalIndex } = require('storage');
     const storageLayer = await getStorageLayer();

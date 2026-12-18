@@ -101,6 +101,8 @@ require('@pryv/boiler').init({
       }
       throw err;
     }
+    // Access integrity values are sealed under the key root: refused when it is not the platform's.
+    await require('../components/business/src/keys/keyRootGuard.ts').keyRootBeforeTool({ kv: require('storages').platformDB, config, tool: 'bin/integrity-check.js' });
 
     // Platform DB: this core's copy. Skipped for a single-user or retained run.
     let platformReport = null;

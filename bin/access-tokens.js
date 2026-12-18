@@ -160,6 +160,8 @@ require('@pryv/boiler').init({
     const config = await getConfig();
     const storages = require('storages');
     await storages.init(config);
+    // Refused when the key root is not the platform's (read-only: never writes the row).
+    await require('../components/business/src/keys/keyRootGuard.ts').keyRootBeforeTool({ kv: storages.platformDB, config, tool: 'bin/access-tokens.js' });
     const tokensAtRest = storages.getTokensAtRest();
     // The delegation records' passes never stop the storage passes: a failure
     // there (the mall, the users index, one account's records) is reported and

@@ -103,6 +103,8 @@ require('@pryv/boiler').init({
     const config = await getConfig();
 
     await require('storages').init(config);
+    // Access tokens are sealed under the key root: refused when it is not the platform's (never writes the row).
+    await require('../components/business/src/keys/keyRootGuard.ts').keyRootBeforeTool({ kv: require('storages').platformDB, config, tool: 'bin/hfs-author-scrub.js' });
     const { getUsersLocalIndex, getStorageLayer } = require('storage');
     const { getMall, storeDataUtils } = require('mall');
     const { convertEventFromStore } = require('mall/src/helpers/eventsUtils.ts');
