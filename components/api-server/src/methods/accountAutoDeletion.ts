@@ -43,7 +43,7 @@ import * as methodsSchema from '../schema/accountAutoDeletionMethods.ts';
 import { createPasswordStepUp } from './helpers/passwordStepUp.ts';
 import { getState, loadAccountFacts, computeSchedule, buildView, sendConfirmation, sendTransferMail } from './helpers/autoDeletion.ts';
 import type { AccountFacts } from './helpers/autoDeletion.ts';
-import { autoDeletionConfig, availableActions, availableTriggers, transferLinkKey, transferIdentityKey } from './helpers/autoDeletionPolicy.ts';
+import { autoDeletionConfig, availableActions, availableTriggers, transferLinkKeys, transferIdentityKey } from './helpers/autoDeletionPolicy.ts';
 import { isMailKindSwitchedOnInConfig } from 'business/src/emails/mailCapability.ts';
 import { getTransferDelegation } from './helpers/transferDelegation.ts';
 import { erasureStarted, erasureInProgress } from './helpers/autoDeletionAdminReset.ts';
@@ -515,13 +515,16 @@ export default async function (api: Api) {
         const owner = await ownerOf(context);
         const state = await getState();
         let record = owner != null ? await state.getTransfer(owner.id) : null;
-        const key = transferLinkKey(config);
+        // Every key a mailed link may be under (the key in effect, then the
+        // former ones): which one matched is no secret.
+        const keys = transferLinkKeys(config);
+        const claimSalt = record?.claimSalt;
         const live = record != null && (record.status === 'open' || record.status === 'claimed' || record.status === 'completed');
         // The link first: a valid one always proceeds. Wrong ones are counted
         // for the owner to see, and refuse nothing else (a cap would let anyone
         // who knows the username lock the beneficiary out, and tell them a
         // transfer is open).
-        if (owner == null || record == null || key == null || !live || !linkTokenMatches(key, 'claim', owner.id, record.claimSalt, params.token)) {
+        if (owner == null || record == null || !live || !keys.some((k) => linkTokenMatches(k, 'claim', owner.id, claimSalt, params.token))) {
           await countFailure(context);
           if (owner != null && record?.claimSalt != null && (record.status === 'open' || record.status === 'claimed')) {
             const { count } = await state.countFailedClaim(owner.id, record.claimSalt, timestamp.now());
@@ -617,9 +620,9 @@ export default async function (api: Api) {
         const owner = await ownerOf(context);
         const state = await getState();
         const record = owner != null ? await state.getTransfer(owner.id) : null;
-        const key = transferLinkKey(config);
+        const keys = transferLinkKeys(config);
         const declinable = record != null && (record.status === 'named' || record.status === 'open' || record.status === 'claimed' || record.status === 'declined');
-        if (owner == null || record == null || key == null || !declinable || !linkTokenMatches(key, 'decline', owner.id, record.declineSalt, params.token)) {
+        if (owner == null || record == null || !declinable || !keys.some((k) => linkTokenMatches(k, 'decline', owner.id, record.declineSalt, params.token))) {
           await countFailure(context);
           return next(errors.autoDeletionTransferInvalidLink());
         }

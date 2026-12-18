@@ -8,7 +8,7 @@ import type { ConfigLike } from '@pryv/boiler';
 import { normalizeAutoDeletionConfig } from 'business/src/autoDeletion/config.ts';
 import type { AutoDeletionConfig } from 'business/src/autoDeletion/config.ts';
 import { resolveLinkKey, resolveIdentityKey } from 'business/src/autoDeletion/state.ts';
-import { readKeyRoot } from 'business/src/keys/keyRoot.ts';
+import { readKeyRoot, readKeyRootPrevious } from 'business/src/keys/keyRoot.ts';
 import { describeMailCapability, isMailKindSwitchedOnInConfig } from 'business/src/emails/mailCapability.ts';
 
 /**
@@ -49,9 +49,32 @@ export function transferAvailable (config: ConfigLike): boolean {
   return transferLinkKey(config) != null;
 }
 
-/** Key of the transfer links (null: none can be made). */
+/** Key of the transfer links (null: none can be made). Links are always made with it. */
 export function transferLinkKey (config: ConfigLike): Buffer | null {
   return resolveLinkKey(autoDeletionConfig(config).transfer.identitySecretsKey, readKeyRoot(config)?.ikm);
+}
+
+/**
+ * The keys a transfer link is checked against, in order, without repeats:
+ *   1. the key in effect (`transferLinkKey`);
+ *   2. while the identity key is dedicated: the key the root in effect
+ *      derives, under which the links mailed before an identity pin were
+ *      made (a pin moves the link key);
+ *   3. while `auth.keyRootPrevious` is set: the key the previous root
+ *      derives, under which the links mailed before a change of root were
+ *      made.
+ * Empty when no key is available.
+ */
+export function transferLinkKeys (config: ConfigLike): Buffer[] {
+  const keys: Buffer[] = [];
+  const add = (key: Buffer | null) => {
+    if (key != null && !keys.some((k) => k.equals(key))) keys.push(key);
+  };
+  add(transferLinkKey(config));
+  const secretsKey = autoDeletionConfig(config).transfer.identitySecretsKey;
+  if (typeof secretsKey === 'string' && secretsKey.length > 0) add(resolveLinkKey(null, readKeyRoot(config)?.ikm));
+  add(resolveLinkKey(null, readKeyRootPrevious(config)?.ikm));
+  return keys;
 }
 
 /** Key of the beneficiary identity envelopes (null: none can be stored). */

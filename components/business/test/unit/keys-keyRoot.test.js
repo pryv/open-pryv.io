@@ -272,7 +272,8 @@ describe('[KRG] keys/keyRootGuard', () => {
     assert.equal(second.status.state, 'match');
     assert.deepEqual([second.log, second.warn], [[], []]);
     assert.equal(kv.rows.get(KEY_ROOT_CHECK_ROW), stored, 'not rewritten');
-    assert.equal(kv.writes, 1);
+    assert.equal(kv.writes, 3, 'the check row once, then the progress row of each start');
+    assert.ok(kv.rows.has('key-root/core/core-a') && kv.rows.has('key-root/core/core-b'));
     assert.ok(!stored.includes(ROOT), 'the row holds no root');
   });
 
@@ -299,7 +300,7 @@ describe('[KRG] keys/keyRootGuard', () => {
       boot(kv, configOf({ 'auth:adminAccessKey': ROOT }), 'core-b')
     ]);
     assert.deepEqual([a.status.state, b.status.state], ['match', 'match']);
-    assert.equal(kv.writes, 1);
+    assert.equal(kv.writes, 3, 'one check row, two progress rows');
     // A row written by the other core between this core's read and its write.
     const racing = memoryKv();
     const late = {

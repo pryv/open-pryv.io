@@ -45,29 +45,29 @@ Commands:
   pin      Writes to <file> (created, mode 0600, never overwritten) the
            dedicated settings that freeze these purposes at the keys the root in
            effect derives today: services.mfa.methods.totp.secretsKey (TOTP
-           secrets) and accountErasure.ledger.hmacKey (erasure ledger); with
-           --include-identity also account.autoDeletion.transfer.identitySecretsKey
-           (transfer identities). The keys do not change: the same ledger key id,
-           the same TOTP and identity envelopes. The file names the check value
-           of the root it was made from (not a key). Copy the settings into the
-           configuration of every core, the same on every core, a core joined
-           later included (its bootstrap bundle does not carry the TOTP and
-           identity keys), restart, then check \`status\`; back them up with the
-           other secrets, then delete the file. A later change of the key root no
-           longer moves them. A purpose that already has its dedicated key is
-           left out. Pinning the identity key changes the key of the transfer
-           claim and decline links: a link mailed before stops verifying until
-           the next reminder mail. Refused unless the platform row records the
-           root in effect (with --unverified-root: also when no row exists yet).
-           The values are secrets: never printed.
+           secrets), account.autoDeletion.transfer.identitySecretsKey (transfer
+           identities) and accountErasure.ledger.hmacKey (erasure ledger). The
+           keys do not change: the same ledger key id, the same TOTP and
+           identity envelopes. New transfer claim and decline links are made
+           with a key derived from the pinned identity key; the links mailed
+           before keep verifying. The file names the check value of the root it
+           was made from (not a key). Copy the settings into the configuration
+           of every core, the same on every core, restart, then check \`status\`;
+           back them up with the other secrets, then delete the file. A core
+           joined later gets them from its bootstrap bundle (bundle version 7).
+           A later change of the key root no longer moves them. A purpose that
+           already has its dedicated key is left out. Refused unless the
+           platform row records the root in effect (with --unverified-root:
+           also when no row exists yet). The values are secrets: never printed.
 
 Flags:
   --json               (status) the status as JSON
   --pin-file <file>    (status) a file written by pin, to check against this core
   --out <file>         (pin) the file to create
-  --purposes <list>    (pin) comma-separated, among totp, erasure-ledger
-                       (default: both)
-  --include-identity   (pin) also the transfer-identity key (see above)
+  --purposes <list>    (pin) comma-separated, among totp, transfer-identity,
+                       erasure-ledger (default: all three)
+  --include-identity   (pin) accepted for compatibility: the transfer-identity
+                       key is pinned by default (with --purposes, adds it)
   --unverified-root    (pin) also when the platform has not recorded its key
                        root yet (no core of this release has started): the keys
                        are those of the root in effect, checked against nothing
@@ -234,7 +234,7 @@ async function pinCommand (config, args) {
   if (args.out == null) throw new Error('pin needs --out <file> (the settings are secrets: never printed)');
   const out = path.resolve(process.cwd(), args.out);
   if (fs.existsSync(out)) throw new Error('--out: ' + out + ' exists: give a new file (it is never overwritten)');
-  const ids = [...(args.purposes ?? keyStatus.DEFAULT_PIN_IDS), ...(args.includeIdentity ? ['transfer-identity'] : [])];
+  const ids = [...new Set([...(args.purposes ?? keyStatus.DEFAULT_PIN_IDS), ...(args.includeIdentity ? ['transfer-identity'] : [])])];
   const { settings, skipped } = keyStatus.pinSettings(config, ids);
   const state = (await keyRootGuard.keyRootBeforeTool({ kv: await platformStore(config), config, tool: 'bin/keys.js pin' })).state;
   if (state === 'absent' && !args.unverifiedRoot) {
@@ -253,7 +253,7 @@ async function pinCommand (config, args) {
   const body = '# Written by `node bin/keys.js pin` on ' + new Date().toISOString() + '.\n' +
     keyStatus.pinFileCheckLine(keyStatus.describeKeys(config).root.check) + '\n' +
     '# Dedicated keys equal to the keys the key root derives today: copy them into the configuration of every\n' +
-    '# core (the same on every core, a core joined later included), restart, back them up with the other\n' +
+    '# core (the same on every core), restart, back them up with the other\n' +
     '# secrets, then delete this file. `node bin/keys.js status --pin-file <this file>` checks it against a core.\n' +
     yaml.dump(keyStatus.pinFragment(settings), { lineWidth: 200 });
   let fd = fs.openSync(out, 'wx', 0o600);
@@ -268,11 +268,9 @@ async function pinCommand (config, args) {
   }
   console.log('Wrote ' + out + ' (mode 0600) with: ' + settings.map((s) => s.setting).join(', ') + '.');
   if (state === 'absent') console.log('Note: the platform has not recorded its key root yet (no core of this release has started): the keys are those of the root in effect here, checked against nothing.');
-  if (settings.some((s) => s.id === 'transfer-identity')) {
-    console.log('Pinning the identity key changes the key of the transfer claim and decline links: links mailed before stop verifying until the next reminder mail.');
-  }
-  console.log('Next: copy these settings into the configuration of every core (a core joined later too: its bootstrap bundle does not carry them), ' +
-    'restart, run `node bin/keys.js status` (each shows "dedicated key ..., pinned"), back them up with the other secrets, then delete the file.');
+  console.log('Next: copy these settings into the configuration of every core, restart, run `node bin/keys.js status` ' +
+    '(each shows "dedicated key ..., pinned"), back them up with the other secrets, then delete the file. A core joined later ' +
+    'gets them from its bootstrap bundle.');
   return 0;
 }
 
@@ -294,8 +292,7 @@ function parseArgs (list) {
       if (v == null || v.startsWith('--')) throw new Error('--purposes requires a list');
       out.purposes = v.split(',').map((s) => s.trim()).filter((s) => s !== '');
       for (const p of out.purposes) {
-        if (p === 'transfer-identity') throw new Error('--purposes: the transfer-identity key is pinned with --include-identity only (it changes the key of the transfer links)');
-        if (!keyStatus.DEFAULT_PIN_IDS.includes(p)) throw new Error('--purposes: not a purpose that can be pinned: ' + p + ' (one of ' + keyStatus.DEFAULT_PIN_IDS.join(', ') + ')');
+        if (!keyStatus.PINNABLE_IDS.includes(p)) throw new Error('--purposes: not a purpose that can be pinned: ' + p + ' (one of ' + keyStatus.PINNABLE_IDS.join(', ') + ')');
       }
     } else if (!a.startsWith('--') && out.command == null) out.command = a;
     else throw new Error('Unknown argument: ' + a);

@@ -314,8 +314,8 @@ auth:
   # telemetry credentials derive from it (each purpose with a dedicated key
   # set above or below uses that key instead). A string used as is (its UTF-8
   # bytes), never decoded. Empty: derived from auth.adminAccessKey, which is
-  # also sent as a credential (a boot warning); it becomes mandatory in a
-  # later release.
+  # also sent as a credential (a boot warning); from 2.0.0-rc.112 a core
+  # without it does not start.
   # Existing platform: set it to the current value of auth.adminAccessKey on
   # every core and restart (every derived key stays the same, nothing to
   # migrate), then set a new auth.adminAccessKey. New platform: a random value
@@ -326,6 +326,14 @@ auth:
   # declared change of root comes with a later release). Back it up with the
   # other platform secrets.
   keyRoot: ''
+  # SECRET, PLATFORM-WIDE, YAML-only: the key root the platform ran under
+  # before auth.keyRoot, used as UTF-8 bytes, never decoded. Set only with
+  # auth.keyRoot, and different from it. While it is set, account-transfer
+  # claim and decline links made under it are still accepted. This release
+  # cannot declare a change of the key root: a core whose auth.keyRoot is not
+  # the one the platform records refuses to start, with or without this
+  # setting. Leave it empty.
+  keyRootPrevious: ''
   # Failed passwords are delayed per account, never locked out. Every check of
   # the account password counts on one tally: sign-in, account.changePassword
   # (old password), the MFA step-up by password, mfa.recover. After

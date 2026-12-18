@@ -275,10 +275,10 @@ function hiddenByName (leaf: Leaf): boolean {
  * what is hidden still changes the digests (`unsupported-type` entries
  * excepted: they have none). Never for the admin key (its reader knows it: a known value
  * would let them test candidates for the fingerprint key offline), nor for the
- * key root (it may hold the admin key's former value), nor for the
- * fingerprint key itself.
+ * key roots, current and previous (they may hold the admin key's former
+ * value), nor for the fingerprint key itself.
  */
-const NO_FINGERPRINT_PATHS = new Set(['auth.adminAccessKey', 'auth.keyRoot', 'auth.filesReadTokenSecret']);
+const NO_FINGERPRINT_PATHS = new Set(['auth.adminAccessKey', 'auth.keyRoot', 'auth.keyRootPrevious', 'auth.filesReadTokenSecret']);
 
 function toEntry (leaf: Leaf, encoded: string, needles: readonly string[], fpKey: Buffer | null): ShownEntry | RedactedEntry {
   const value = leaf.value;

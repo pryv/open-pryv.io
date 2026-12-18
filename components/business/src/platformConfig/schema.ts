@@ -1847,7 +1847,7 @@ const BEFORE_STORE = 'not in the store yet: reconciled when each process starts 
 
 const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [SECRET, [
-    'invitationTokens', 'auth.adminAccessKey', 'auth.keyRoot', 'auth.filesReadTokenSecret', 'services.mfa.methods.totp.secretsKey',
+    'invitationTokens', 'auth.adminAccessKey', 'auth.keyRoot', 'auth.keyRootPrevious', 'auth.filesReadTokenSecret', 'services.mfa.methods.totp.secretsKey',
     'account.autoDeletion.transfer.identitySecretsKey', 'accountErasure.ledger.hmacKey', 'platform.piiHmacKey',
     'letsEncrypt.atRestKey', 'observability.otlp.headers', 'oauth.extensionOptions', 'custom.dataStores.*.settings'
   ]],
@@ -1936,6 +1936,7 @@ export const NEVER_IN_STORE: Readonly<Record<string, string>> = Object.freeze({
   'storages.engines.s3.secretAccessKey': 'an object-store credential',
   'storages.engines.influxdb.**': 'a database and its credentials',
   'auth.keyRoot': 'a key root: opens the secret rows',
+  'auth.keyRootPrevious': 'a key root (the previous one)',
   'auth.adminAccessKey': 'a key root (legacy derivation) and the administrator key',
   'core.secretsKey': 'a key root: opens the secret rows of this core',
   'letsEncrypt.atRestKey': 'an at-rest key',

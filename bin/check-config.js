@@ -959,8 +959,10 @@ if (get('accountErasure.ledger') != null) {
     const key = get('accountErasure.ledger.hmacKey');
     const keyRoot = get('auth.keyRoot');
     if (get('accountErasure.ledger.enabled') !== false && (key == null || key === '') && (keyRoot == null || keyRoot === '')) {
+      const { KEY_ROOT_MANDATORY_FROM } = require('../components/business/src/keys/keyRoot.ts');
       warnings.push('accountErasure.ledger.hmacKey and auth.keyRoot are not set: the erasure ledger key is derived from auth.adminAccessKey. Set ' +
-        'auth.keyRoot (to the current value of auth.adminAccessKey, the same on every core) before rotating the admin key, or the records written before cannot be looked up after.');
+        'auth.keyRoot (to the current value of auth.adminAccessKey, the same on every core) before rotating the admin key, or the records written before cannot be looked up after. ' +
+        'From ' + KEY_ROOT_MANDATORY_FROM + ' a core without auth.keyRoot does not start.');
     }
   } catch (err) {
     warnings.push(`accountErasure.ledger could not be checked here (${err.message}); master.js still checks it at boot.`);

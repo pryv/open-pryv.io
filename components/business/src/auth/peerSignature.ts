@@ -226,7 +226,7 @@ export function registrationForwardVerifyKeys (config: ConfigReader): string[] {
 }
 
 /** The secrets `cluster.peerKey` must not equal. */
-const DISTINCT_SECRETS = ['auth.adminAccessKey', 'auth.keyRoot', 'auth.filesReadTokenSecret', 'storages.engines.rqlite.auth.password'];
+const DISTINCT_SECRETS = ['auth.adminAccessKey', 'auth.keyRoot', 'auth.keyRootPrevious', 'auth.filesReadTokenSecret', 'storages.engines.rqlite.auth.password'];
 
 /**
  * Why the `cluster.peerKey` / `cluster.peerAuth` pair cannot boot, if it

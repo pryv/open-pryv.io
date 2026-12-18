@@ -117,8 +117,8 @@ describe('[KYS] the derived keys of a configuration', () => {
 describe('[KYP] the pin of ledger, TOTP and identity keys', () => {
   it('[KYP1] a pinned dedicated key is the same key: same ledger keyId and rows, the TOTP and identity envelopes open, after the root changed', async () => {
     const before = configOf({ 'auth:keyRoot': ROOT, 'auth:adminAccessKey': ADMIN });
-    assert.deepEqual(pinSettings(before).settings.map((s) => s.id), DEFAULT_PIN_IDS, 'by default: TOTP and ledger');
-    assert.deepEqual(DEFAULT_PIN_IDS, ['totp', 'erasure-ledger']);
+    assert.deepEqual(pinSettings(before).settings.map((s) => s.id), DEFAULT_PIN_IDS, 'by default: all three');
+    assert.deepEqual(DEFAULT_PIN_IDS, ['totp', 'transfer-identity', 'erasure-ledger']);
     const { settings, skipped } = pinSettings(before, PINNABLE_IDS);
     assert.deepEqual(settings.map((s) => s.id).sort(), [...PINNABLE_IDS].sort());
     assert.deepEqual(skipped, []);
@@ -183,7 +183,7 @@ describe('[KYP] the pin of ledger, TOTP and identity keys', () => {
     assert.equal(settings[1].value, deriveKey(ADMIN, LEDGER_KEY_PURPOSE).toString('base64'));
     // a value its resolver does not use (not a string) is not a dedicated key: pinned, and shown as from the root
     const numeric = configOf({ 'auth:keyRoot': ROOT, 'services:mfa:methods:totp:secretsKey': 12345 });
-    assert.deepEqual(pinSettings(numeric).settings.map((s) => s.id), ['totp', 'erasure-ledger']);
+    assert.deepEqual(pinSettings(numeric).settings.map((s) => s.id), ['totp', 'transfer-identity', 'erasure-ledger']);
     assert.equal(describeKeys(numeric).purposes.find((p) => p.id === 'totp').source, 'keyRoot');
     assert.deepEqual(pinSettings(configOf({ 'auth:keyRoot': ROOT }), ['erasure-ledger']).settings.map((s) => s.id), ['erasure-ledger']);
     assert.throws(() => pinSettings(configOf({})), /no key root is set/);
@@ -194,12 +194,12 @@ describe('[KYP] the pin of ledger, TOTP and identity keys', () => {
     assert.equal(fragment.accountErasure.ledger.hmacKey, deriveKey(ROOT, LEDGER_KEY_PURPOSE).toString('base64'));
   });
 
-  it('[KYP3] pinning the identity key changes the key of the transfer links (stated by the tool)', () => {
+  it('[KYP3] pinning the identity key moves the key new transfer links are made with; the status says the former links still verify', () => {
     const { settings } = pinSettings(configOf({ 'auth:keyRoot': ROOT }), ['transfer-identity']);
     assert.notDeepEqual(resolveLinkKey(settings[0].value, ROOT), resolveLinkKey(null, ROOT));
     const links = describeKeys(pinnedUnder(ROOT, settings)).purposes.find((p) => p.id === 'transfer-links');
     assert.equal(links.source, 'dedicated');
-    assert.match(links.note, /pinning the identity key changes them/);
+    assert.match(links.note, /links made under the key the root derives still verify/);
   });
 
   it('[KYP4] a pin file names its root by check value: compared with the platform row and the root in effect, booleans only', () => {
@@ -218,6 +218,7 @@ describe('[KYP] the pin of ledger, TOTP and identity keys', () => {
       rootInEffect: true,
       settings: [
         { setting: 'services.mfa.methods.totp.secretsKey', applied: true },
+        { setting: 'account.autoDeletion.transfer.identitySecretsKey', applied: true },
         { setting: 'accountErasure.ledger.hmacKey', applied: true }
       ]
     });
@@ -345,7 +346,8 @@ describe('[KYT] the key-root check of the command-line tools', () => {
     }
     for (const file of files.filter((f) => f !== 'bin/master.js')) {
       const src = fs.readFileSync(path.join(repo, file), 'utf8');
-      assert.doesNotMatch(src, /keyRootAtBoot|defaultKeyRootGuard|KEY_ROOT_CHECK_ROW/, file + ' must not write the key-root row');
+      assert.doesNotMatch(src, /keyRootAtBoot|defaultKeyRootGuard|KEY_ROOT_CHECK_ROW|KEY_ROOT_PROGRESS_PREFIX|keyRootProgressRowKey|key-root\/core\//,
+        file + ' must not write the key-root row nor a progress row');
     }
   });
 });

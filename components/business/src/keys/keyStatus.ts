@@ -65,10 +65,12 @@ export const PINNABLE = {
 export type PinnableId = keyof typeof PINNABLE;
 export const PINNABLE_IDS = Object.keys(PINNABLE) as PinnableId[];
 /**
- * What `pin` freezes unless told otherwise: the identity key only on request,
- * since pinning it changes the key of the transfer links already mailed.
+ * What `pin` freezes unless told otherwise: all three. Pinning the identity
+ * key moves the key new transfer links are made with, but the links mailed
+ * before still verify (under the key the root derives, see the API server's
+ * `transferLinkKeys`).
  */
-export const DEFAULT_PIN_IDS: PinnableId[] = ['totp', 'erasure-ledger'];
+export const DEFAULT_PIN_IDS: PinnableId[] = [...PINNABLE_IDS];
 
 /** The root-only purposes: no dedicated setting, derived from the root in effect. */
 const ROOT_ONLY: Array<{ id: string; title: string }> = [
@@ -153,7 +155,7 @@ export function describeKeys (config: ConfigReader): KeysStatus {
         source: dedicated ? 'dedicated' : rootSource,
         from: dedicated ? setting : rootFrom,
         pinnable: false,
-        note: 'derived from the identity key when it is set, else from the root: pinning the identity key changes them (links mailed before stop verifying until the next reminder)'
+        note: 'derived from the identity key when it is set, else from the root: new links are made with that key; links made under the key the root derives still verify (mailed before the identity key was pinned)'
       });
     }
   }
