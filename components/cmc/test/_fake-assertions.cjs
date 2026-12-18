@@ -16,7 +16,8 @@
 
 const assert = require('node:assert/strict');
 
-const ALLOWED_PATH_HEADS = new Set(['/events', '/streams', '/accesses']);
+// `/access-info`: the bound of a member access, read through the grant.
+const ALLOWED_PATH_HEADS = new Set(['/events', '/streams', '/accesses', '/access-info']);
 
 const ALLOWED_QUERY_PARAMS = new Set([
   'streams[]',
@@ -50,8 +51,8 @@ function assertEventUpdateShape (params) {
 
 /**
  * Validates the outbound URL grammar the cmc plugin uses to call peer Pryv
- * APIs. Pathname must be one of `/events`, `/streams`, `/accesses`, or
- * `/accesses/<id>`; query params must come from the Pryv API grammar
+ * APIs. Pathname must be one of `/events`, `/streams`, `/accesses`,
+ * `/access-info` or `/accesses/<id>`; query params must come from the Pryv API grammar
  * (`streams[]`, `types[]`, `limit`, …). Catches wire-shape mistakes
  * like `?streamIds=` instead of `?streams[]=`.
  */

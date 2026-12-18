@@ -133,18 +133,43 @@ function registryOf (over = {}) {
   });
 }
 
-/** A patient core: routes by method + path; `script` lists the answers in order. */
-function fakePatientCore (script) {
+/** The grant as the patient core holds it after accepting INVITE (its `access-info` answer). */
+const GRANT_PERMISSIONS = INVITE.content.request.permissions;
+function grantInfo (permissions = GRANT_PERMISSIONS, over = {}) {
+  return { id: 'grant-1', type: 'app', permissions, clientData: { cmc: { role: 'counterparty', scopeStreamId: TEAM } }, ...over };
+}
+
+/**
+ * A patient core: routes by method + path; `script` lists the answers in
+ * order. `GET /access-info` (the bound, read first by every ask) is answered
+ * apart, from `opts.grant` (permissions, or a full answer spec), and counted
+ * in `grantReads`, not in `calls` nor in the script's `n`; `allCalls` holds
+ * every call in order.
+ */
+function fakePatientCore (script, opts = {}) {
   const calls = [];
+  const allCalls = [];
+  const grantReads = [];
   let i = 0;
   return {
     calls,
+    allCalls,
+    grantReads,
     fetch (url, init) {
       assertOutboundUrl(url, init);
       const method = (init?.method ?? 'GET').toUpperCase();
       const path = new URL(url).pathname;
-      calls.push({ method, path, body: init?.body != null ? JSON.parse(init.body) : undefined, auth: init?.headers?.authorization });
-      const spec = typeof script === 'function' ? script({ method, path, body: init?.body != null ? JSON.parse(init.body) : undefined, n: i++ }) : script[i++];
+      const call = { method, path, body: init?.body != null ? JSON.parse(init.body) : undefined, auth: init?.headers?.authorization };
+      allCalls.push(call);
+      let spec;
+      if (method === 'GET' && path === '/access-info') {
+        grantReads.push(call);
+        opts.onGrantRead?.();
+        spec = opts.grant != null && !Array.isArray(opts.grant) ? opts.grant : { status: 200, body: grantInfo(opts.grant ?? GRANT_PERMISSIONS) };
+      } else {
+        calls.push(call);
+        spec = typeof script === 'function' ? script({ method, path, body: call.body, n: i++ }) : script[i++];
+      }
       if (spec instanceof Error) return Promise.reject(spec);
       if (spec == null) throw new Error('no scripted answer for ' + method + ' ' + path);
       return Promise.resolve({ status: spec.status, ok: spec.status >= 200 && spec.status < 300, headers: { get: (name) => spec.headers?.[name.toLowerCase()] ?? null }, async json () { return spec.body; }, async text () { return JSON.stringify(spec.body); } });
@@ -243,27 +268,40 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
       assert.deepEqual(notified, [['group', recordId]]);
     });
 
-    it('[HMA04] the permissions default to the offered data streams at read; the channel streams are never delegated', async () => {
+    it('[HMA04] the permissions default to the granted data streams at read; the channel streams are never delegated', async () => {
       const r = await gate();
       assert.equal(r.ok, true, JSON.stringify(r));
-      assert.deepEqual(r.target.permissions, [{ streamId: 'vitals', level: 'read' }, { streamId: 'notes', level: 'read' }]);
+      assert.equal(r.target.askedPermissions, null, 'none asked: the handler derives them from the grant');
       assert.equal(r.target.expireAfter, 86400);
       assert.equal(r.target.grantDelegable, true);
       assert.equal(r.target.grantApiEndpoint, GRANT_ENDPOINT);
+      const core = fakePatientCore([created201()]);
+      assert.equal((await mint(fakeMall(), core, {})).ok, true);
+      assert.deepEqual(core.calls[0].body.permissions, [{ streamId: 'vitals', level: 'read' }, { streamId: 'notes', level: 'read' }], 'the grant\'s collector stream is not delegated');
     });
 
-    it('[HMA05] permissions above the offer, outside it, on a cmc stream, or with no readable offer are permissions-not-subset', async () => {
+    it('[HMA05] permissions above the grant or outside it fail the trigger permissions-not-subset; a cmc stream is refused at write; with no readable offer the relationship is not found', async () => {
       for (const permissions of [
-        [{ streamId: 'notes', level: 'contribute' }],
-        [{ streamId: 'vitals', level: 'manage' }],
-        [{ streamId: 'other', level: 'read' }],
         [{ streamId: TEAM + ':collectors:x', level: 'contribute' }],
         [{ streamId: ':_cmc:inbox', level: 'read' }],
       ]) {
         const r = await gate({ content: { permissions } });
         assert.equal(r.reason, CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET, JSON.stringify(permissions));
       }
-      const ok = await gate({ content: { permissions: [{ streamId: 'vitals', level: 'contribute' }, { streamId: 'notes', level: 'read' }] } });
+      for (const permissions of [
+        [{ streamId: 'notes', level: 'contribute' }],
+        [{ streamId: 'vitals', level: 'manage' }],
+        [{ streamId: 'other', level: 'read' }],
+      ]) {
+        const core = fakePatientCore([]);
+        const r = await mint(fakeMall(), core, { permissions });
+        assert.equal(r.reason, CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET, JSON.stringify(permissions));
+        assert.deepEqual(r.detail, permissions[0]);
+        assert.equal(core.grantReads.length, 1);
+        assert.equal(core.calls.length, 0, 'nothing minted');
+      }
+      const core = fakePatientCore([created201()]);
+      const ok = await mint(fakeMall(), core, { permissions: [{ streamId: 'vitals', level: 'contribute' }, { streamId: 'notes', level: 'read' }] });
       assert.equal(ok.ok, true, JSON.stringify(ok));
       const noOffer = await gate({ mall: fakeMall({ events: [] }) });
       assert.equal(noOffer.reason, CmcErrorIds.MEMBER_ACCESS_RELATIONSHIP_NOT_FOUND, 'the invite is gone: invite the patient again');
@@ -296,48 +334,55 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
       assert.deepEqual([o2.defaultTtl, o2.maxTtl], [3600, 3600]);
     });
 
-    // An invite whose streams the patient grants at create-only (a `received`
-    // style stream), at read, and not at all (a `none` carve-out).
-    const CREATE_ONLY_INVITE = {
-      ...INVITE,
-      content: {
-        ...INVITE.content,
-        request: {
-          ...INVITE.content.request,
-          permissions: [
-            { streamId: 'received', level: 'create-only' },
-            { streamId: 'notes', level: 'read' },
-            { streamId: 'notes-private', level: 'none' },
-          ],
-        },
-      },
-    };
+    // A grant holding a stream at create-only (a `received` style stream), one
+    // at read, and one not at all (a `none` carve-out).
+    const CREATE_ONLY_GRANT = [
+      { streamId: 'received', level: 'create-only' },
+      { streamId: 'notes', level: 'read' },
+      { streamId: 'notes-private', level: 'none' },
+    ];
 
-    it('[HMA19] without permissions asked, a create-only offered stream defaults to create-only, a readable one to read', async () => {
-      const r = await gate({ mall: fakeMall({ events: [CREATE_ONLY_INVITE] }) });
+    it('[HMA19] without permissions asked, a create-only granted stream defaults to create-only, a readable one to read', async () => {
+      const core = fakePatientCore([created201()], { grant: CREATE_ONLY_GRANT });
+      const r = await mint(fakeMall(), core, {});
       assert.equal(r.ok, true, JSON.stringify(r));
-      assert.deepEqual(r.target.permissions, [{ streamId: 'received', level: 'create-only' }, { streamId: 'notes', level: 'read' }]);
+      assert.deepEqual(core.calls[0].body.permissions, [{ streamId: 'received', level: 'create-only' }, { streamId: 'notes', level: 'read' }]);
     });
 
-    it('[HMA20] the default skips the offer\'s none entries; an offer with nothing but none has no data stream', async () => {
-      const onlyNone = { ...CREATE_ONLY_INVITE, content: { ...CREATE_ONLY_INVITE.content, request: { ...CREATE_ONLY_INVITE.content.request, permissions: [{ streamId: 'notes-private', level: 'none' }] } } };
-      const r = await gate({ mall: fakeMall({ events: [onlyNone] }) });
+    it('[HMA20] the default skips the grant\'s none entries; a grant with nothing but none has no data stream', async () => {
+      const core = fakePatientCore([], { grant: [{ streamId: 'notes-private', level: 'none' }] });
+      const r = await mint(fakeMall(), core, {});
       assert.equal(r.reason, CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET);
-      assert.equal(r.detail.reason, 'offer-has-no-data-stream');
-      const withNone = await gate({ mall: fakeMall({ events: [CREATE_ONLY_INVITE] }) });
-      assert.equal(withNone.target.permissions.some((p) => p.streamId === 'notes-private'), false);
+      assert.equal(r.detail.reason, 'grant-has-no-data-stream');
+      assert.equal(core.calls.length, 0);
+      const withNone = fakePatientCore([created201()], { grant: CREATE_ONLY_GRANT });
+      assert.equal((await mint(fakeMall(), withNone, {})).ok, true);
+      assert.equal(withNone.calls[0].body.permissions.some((p) => p.streamId === 'notes-private'), false);
     });
 
-    it('[HMA21] create-only asked on a create-only offered stream passes; read, contribute or manage there is permissions-not-subset', async () => {
-      const mall = () => fakeMall({ events: [CREATE_ONLY_INVITE] });
-      const ok = await gate({ mall: mall(), content: { permissions: [{ streamId: 'received', level: 'create-only' }] } });
-      assert.equal(ok.ok, true, JSON.stringify(ok));
-      assert.deepEqual(ok.target.permissions, [{ streamId: 'received', level: 'create-only' }]);
+    it('[HMA21] create-only asked on a create-only granted stream passes; read, contribute or manage there is permissions-not-subset', async () => {
+      const ok = fakePatientCore([created201()], { grant: CREATE_ONLY_GRANT });
+      assert.equal((await mint(fakeMall(), ok, { permissions: [{ streamId: 'received', level: 'create-only' }] })).ok, true);
+      assert.deepEqual(ok.calls[0].body.permissions, [{ streamId: 'received', level: 'create-only' }]);
       for (const level of ['read', 'contribute', 'manage']) {
-        const r = await gate({ mall: mall(), content: { permissions: [{ streamId: 'received', level }] } });
+        const core = fakePatientCore([], { grant: CREATE_ONLY_GRANT });
+        const r = await mint(fakeMall(), core, { permissions: [{ streamId: 'received', level }] });
         assert.equal(r.reason, CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET, level);
         assert.deepEqual(r.detail, { streamId: 'received', level });
+        assert.equal(core.calls.length, 0);
       }
+    });
+
+    it('[MAB9] the gate no longer judges a well-formed ask against the invite: it passes as asked; * and :_cmc: are still refused; none asked is null', async () => {
+      const outside = await gate({ content: { permissions: [{ streamId: 'added-later', level: 'read' }, { streamId: 'notes', level: 'manage' }] } });
+      assert.equal(outside.ok, true, JSON.stringify(outside));
+      assert.deepEqual(outside.target.askedPermissions, [{ streamId: 'added-later', level: 'read' }, { streamId: 'notes', level: 'manage' }]);
+      for (const streamId of ['*', ':local:', ':_cmc:inbox', TEAM]) {
+        const r = await gate({ content: { permissions: [{ streamId, level: 'read' }] } });
+        assert.deepEqual([r.reason, r.detail], [CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET, { streamId }], streamId);
+      }
+      assert.equal((await gate({ content: { permissions: [] } })).target.askedPermissions, null);
+      assert.equal((await gate()).target.askedPermissions, null);
     });
   });
 
@@ -456,7 +501,7 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
         const r = await mint(fakeMall(), core, {}, { peerPolicy: peerPolicyOf(list, GROUP.host) });
         assert.equal(r.reason, CmcErrorIds.PEER_HOST_NOT_ALLOWED);
         assert.deepEqual(r.detail, { host, stage: 'relationship' });
-        assert.equal(core.calls.length, 0);
+        assert.equal(core.allCalls.length, 0, 'not even the grant read');
       }
       const core = fakePatientCore([created201()]);
       assert.equal((await mint(fakeMall(), core, {}, { peerPolicy: peerPolicyOf([MEMBER.host, PATIENT.host], GROUP.host) })).ok, true);
@@ -592,7 +637,7 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
       const core = fakePatientCore([]);
       const r = await mint(fakeMall({ events: [invite] }), core, {});
       assert.equal(r.reason, CmcErrorIds.MEMBER_ACCESS_GRANT_NOT_DELEGABLE);
-      assert.equal(core.calls.length, 0);
+      assert.equal(core.allCalls.length, 0, 'not even the grant read');
     });
 
     it('[MA18] a membership that ended during the mint: the child is deleted, the record marked, the trigger fails membership-gone', async () => {
@@ -701,11 +746,13 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
     });
 
     it('[MA1E] a star ask is refused, the default set never carries it, and a reused child must carry exactly the permissions asked', async () => {
-      const starInvite = { ...INVITE, content: { ...INVITE.content, request: { ...INVITE.content.request, permissions: [{ streamId: '*', level: 'read' }, { streamId: 'notes', level: 'read' }] } } };
-      const mall = fakeMall({ events: [starInvite] });
-      let r = await mint(mall, fakePatientCore([]), { permissions: [{ streamId: '*', level: 'read' }] });
+      const starGrant = [{ streamId: '*', level: 'read' }, { streamId: 'notes', level: 'read' }];
+      const mall = fakeMall();
+      let core = fakePatientCore([], { grant: starGrant });
+      let r = await mint(mall, core, { permissions: [{ streamId: '*', level: 'read' }] });
       assert.equal(r.reason, CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET);
-      let core = fakePatientCore([created201()]);
+      assert.equal(core.allCalls.length, 0, 'refused before the grant is read');
+      core = fakePatientCore([created201()], { grant: starGrant });
       r = await mint(mall, core, {});
       assert.deepEqual(core.calls[0].body.permissions, [{ streamId: 'notes', level: 'read' }], 'star dropped from the default');
       // A child with MORE than asked is not reused.
@@ -757,7 +804,7 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
       const core = fakePatientCore([]);
       const r = await mint(fakeMall(), core, {}, { retryContext: { attempts: 1, lastFailureReason: 'x', lastFailureDetail: null } });
       assert.equal(r.reason, CmcErrorIds.MEMBER_ACCESS_NOT_RETRYABLE);
-      assert.equal(core.calls.length, 0);
+      assert.equal(core.allCalls.length, 0);
     });
 
     it('[HMA1A] the two calls share one timeout: the second gets what is left of it', async () => {
@@ -766,6 +813,71 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
       const core = fakePatientCore([{ status: 404, body: {} }, created201()]);
       const r = await mint(mall, core, {}, { timeoutMs: 50 });
       assert.equal(r.ok, true, JSON.stringify(r));
+    });
+
+    const seedLiveChild = (mall) => ledger.writeRecord({ mall }, 'group', { membershipAccessId: 'acc-membership', member: MEMBER, relationshipAccessId: 'acc-rel', counterparty: PATIENT, scopeStreamId: TEAM, childAccessId: 'child-1', childName: 'n', expires: CHILD.expires, attribution: 'stamped', grantKey: ledger.grantKeyOf(GRANT_ENDPOINT), state: 'live', stateChangedAt: 1 });
+
+    it('[MABA] the grant is read first, through the grant, before the ledger and before any create or delete; a bound failure mints and deletes nothing and leaves the record as it was', async () => {
+      const PAIR_ID = ledger.pairEventIdOf('acc-membership', 'acc-rel');
+      const order = [];
+      const watched = async () => {
+        const mall = fakeMall();
+        await seedLiveChild(mall);
+        const getOne = mall.events.getOne;
+        mall.events.getOne = async function (u, id) { if (id === PAIR_ID) order.push('ledger'); return getOne.call(this, u, id); };
+        return mall;
+      };
+      // Read first, then the ledger, then the read by id.
+      let mall = await watched();
+      let core = fakePatientCore([{ status: 200, body: { access: CHILD } }], { onGrantRead: () => order.push('grant') });
+      let r = await mint(mall, core, {});
+      assert.equal(r.mintOutcome, 'reused', JSON.stringify(r));
+      assert.equal(order[0], 'grant', order.join(','));
+      assert.ok(order.includes('ledger'));
+      assert.deepEqual(core.allCalls.map((c) => c.method + ' ' + c.path + ' ' + c.auth), ['GET /access-info grant-tok', 'GET /accesses/child-1 grant-tok']);
+      // Each failure of the bound: no ledger read, no other call, the record as it was.
+      for (const [grant, ask, reason] of [
+        [{ status: 503, body: null }, {}, CmcErrorIds.MEMBER_ACCESS_PEER_UNREACHABLE],
+        [{ status: 403, body: { error: { id: 'invalid-access-token' } } }, {}, CmcErrorIds.MEMBER_ACCESS_PEER_REJECTED],
+        [new Error('ECONNRESET'), {}, CmcErrorIds.MEMBER_ACCESS_PEER_UNREACHABLE],
+        [GRANT_PERMISSIONS, { permissions: [{ streamId: 'private', level: 'read' }] }, CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET],
+      ]) {
+        order.length = 0;
+        mall = await watched();
+        core = fakePatientCore([], { grant, onGrantRead: () => order.push('grant') });
+        r = await mint(mall, core, ask);
+        assert.equal(r.reason, reason, JSON.stringify(r));
+        assert.deepEqual(order, ['grant'], 'the ledger is not read');
+        assert.equal(core.calls.length, 0, 'nothing minted or deleted');
+        const rec = await ledger.findRecord({ mall }, 'group', 'acc-membership', 'acc-rel');
+        assert.deepEqual([rec.state, rec.childAccessId], ['live', 'child-1']);
+        assert.equal(mall.calls.eventsUpdated.length, 0);
+        noTokenIn(r, 'the failure');
+      }
+    });
+
+    it('[MABB] a live child wider than a narrowed grant is not reused: an ask within the new bound deletes it and mints again, an ask beyond it fails and leaves it as it is', async () => {
+      const NARROWED = [{ streamId: 'notes', level: 'read' }, { streamId: TEAM + ':collectors:x', level: 'contribute' }];
+      for (const ask of [{ permissions: [{ streamId: 'notes', level: 'read' }] }, {}]) {
+        const mall = fakeMall();
+        await seedLiveChild(mall);
+        const core = fakePatientCore([{ status: 200, body: { access: CHILD } }, { status: 200, body: { accessDeletion: { id: 'child-1' } } }, created201({ id: 'child-2', permissions: [{ streamId: 'notes', level: 'read' }] })], { grant: NARROWED });
+        const r = await mint(mall, core, ask);
+        assert.equal(r.ok, true, JSON.stringify(r));
+        assert.equal(r.mintOutcome, 'minted');
+        assert.deepEqual(core.calls.map((c) => c.method + ' ' + c.path), ['GET /accesses/child-1', 'DELETE /accesses/child-1', 'POST /accesses'], JSON.stringify(ask));
+        assert.deepEqual(core.calls[2].body.permissions, [{ streamId: 'notes', level: 'read' }]);
+        const rec = await ledger.findRecord({ mall }, 'group', 'acc-membership', 'acc-rel');
+        assert.deepEqual([rec.state, rec.childAccessId], ['live', 'child-2']);
+      }
+      const mall = fakeMall();
+      await seedLiveChild(mall);
+      const core = fakePatientCore([], { grant: NARROWED });
+      const r = await mint(mall, core, { permissions: [{ streamId: 'vitals', level: 'read' }, { streamId: 'notes', level: 'read' }] });
+      assert.deepEqual([r.reason, r.detail], [CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET, { streamId: 'vitals', level: 'read' }]);
+      assert.equal(core.calls.length, 0, 'the child is neither read nor deleted');
+      const rec = await ledger.findRecord({ mall }, 'group', 'acc-membership', 'acc-rel');
+      assert.deepEqual([rec.state, rec.childAccessId], ['live', 'child-1']);
     });
   });
 
@@ -1383,7 +1495,7 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
         if (method === 'GET' && path === '/accesses/child-p') return over.get ?? { status: 200, body: { access: { ...CHILD, id: 'child-p' } } };
         if (method === 'POST') return over.post ?? created201({ id: 'child-new-' + Math.random().toString(36).slice(2, 8) });
         return { status: 200, body: {} };
-      });
+      }, { grant: over.grant });
     }
 
     async function seedP (mall) {
@@ -1454,7 +1566,8 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
     });
 
     it('[MA5E] a failed mint and a thrown handler give the token back; an ask admitted without one that needs a new child fails its trigger rate-limited', async () => {
-      for (const over of [{ post: { status: 503, body: null } }, { post: new Error('boom') }]) {
+      // The bound's failures too (an unreadable grant, a grant with no data stream).
+      for (const over of [{ post: { status: 503, body: null } }, { post: new Error('boom') }, { grant: { status: 503, body: null } }, { grant: [{ streamId: 'x', level: 'none' }] }]) {
         const mall = fakeMall({ accesses: [MEMBERSHIP, RELATIONSHIP, RELATIONSHIP_Q] });
         const registry = registryOf({ limits: { mint: { burst: 1, perMinute: 1 } } });
         const ask = pipeline(mall, registry, routedCore(over));

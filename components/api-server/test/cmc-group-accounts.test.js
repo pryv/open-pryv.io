@@ -365,19 +365,27 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       assert.strictEqual(await tokenLivesOn(patient, new URL(a.body.memberAccess.apiEndpoint).username), null, 'the stale child is deleted');
     });
 
-    it('[GA12] every refusal at write carries its id; a non-delegable grant fails the trigger', async function () {
+    it('[GA12] every refusal at write carries its id; an ask beyond the grant and a non-delegable grant fail the trigger', async function () {
       const cases = [
         [{ token: group.token }, C.CmcErrorIds.MEMBER_ACCESS_NOT_MEMBER],
         [{ content: { scopeStreamId: APP_ROOT + ':team-other' } }, C.CmcErrorIds.MEMBER_ACCESS_SCOPE_OUTSIDE_MEMBERSHIP],
         [{ content: { counterparty: { username: 'nobody-' + cuid().slice(-6), host: TEST_HOST } } }, C.CmcErrorIds.MEMBER_ACCESS_RELATIONSHIP_NOT_FOUND],
         [{ content: { expireAfter: 10 } }, C.CmcErrorIds.MEMBER_ACCESS_EXPIRY_OUT_OF_RANGE],
-        [{ content: { permissions: [{ streamId: 'notes', level: 'contribute' }] } }, C.CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET],
-        [{ content: { permissions: [{ streamId: 'private', level: 'read' }] } }, C.CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET],
+        [{ content: { permissions: [{ streamId: ':_cmc:inbox', level: 'read' }] } }, C.CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET],
       ];
       for (const [over, id] of cases) {
         const { res } = await mint(m.teamStream, over.token ?? m.membershipToken, over.content ?? {});
         assert.strictEqual(res.status, 400, id + ': ' + JSON.stringify(res.body));
         assert.strictEqual(res.body.error?.data?.id, id, JSON.stringify(res.body));
+      }
+      // Well formed but beyond the grant: judged against the grant as read, the trigger fails.
+      for (const permissions of [[{ streamId: 'notes', level: 'contribute' }], [{ streamId: 'private', level: 'read' }]]) {
+        const { res } = await mint(m.teamStream, m.membershipToken, { permissions });
+        assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+        assert.strictEqual(res.body.memberAccess, undefined);
+        assert.strictEqual(res.body.event.content.status, 'failed', JSON.stringify(res.body.event.content));
+        assert.strictEqual(res.body.event.content.failure?.reason, C.CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET);
+        assert.deepStrictEqual(res.body.event.content.failure?.detail, permissions[0]);
       }
       // A plain shared grant: the patient core cannot mint through it.
       const m2 = await joinGroup('team-shared');
@@ -415,18 +423,21 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       assert.strictEqual(third.body.error?.data?.id, C.CmcErrorIds.MEMBER_ACCESS_EXPIRY_OUT_OF_RANGE);
     });
 
-    it('[GA15] a member asks for named data streams only: a star offer yields no default and a star ask is refused', async function () {
+    it('[GA15] a member asks for named data streams only: a star grant yields no default (the trigger fails) and a star ask is refused at write', async function () {
       const m5 = await joinGroup('team-star');
       await invitePatient(m5.teamStream, m5.membershipToken, { permissions: [{ streamId: '*', level: 'read' }] });
       let r = (await mint(m5.teamStream, m5.membershipToken, { permissions: [{ streamId: '*', level: 'read' }] })).res;
       assert.strictEqual(r.status, 400);
       assert.strictEqual(r.body.error?.data?.id, C.CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET);
       r = (await mint(m5.teamStream, m5.membershipToken)).res;
-      assert.strictEqual(r.status, 400, 'no named data stream was offered');
-      assert.strictEqual(r.body.error?.data?.id, C.CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET);
+      assert.strictEqual(r.status, 201, JSON.stringify(r.body));
+      assert.strictEqual(r.body.memberAccess, undefined);
+      assert.strictEqual(r.body.event.content.status, 'failed');
+      assert.strictEqual(r.body.event.content.failure?.reason, C.CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET);
+      assert.deepStrictEqual(r.body.event.content.failure?.detail, { reason: 'grant-has-no-data-stream' }, 'no named data stream is granted');
     });
 
-    it('[GA1C] a grant offering a stream at create-only: the default child writes there and cannot read it, and reads what the offer reads', async function () {
+    it('[GA1C] a grant holding a stream at create-only: the default child writes there and cannot read it, and reads what the grant reads', async function () {
       await ensureStream(patient.streamsPath, patient.token, { id: 'received', name: 'Received' });
       const m6 = await joinGroup('team-co');
       await invitePatient(m6.teamStream, m6.membershipToken, {
@@ -448,10 +459,12 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       assert.strictEqual(readBack.status, 403, JSON.stringify(readBack.body));
       const notes = await coreRequest.get(patient.eventsPath).set('Authorization', childToken).query({ streams: ['notes'] });
       assert.strictEqual(notes.status, 200, JSON.stringify(notes.body));
-      // Asking more than create-only there is refused at write.
+      // Asking more than create-only there fails the trigger.
       const more = (await mint(m6.teamStream, m6.membershipToken, { permissions: [{ streamId: 'received', level: 'read' }] })).res;
-      assert.strictEqual(more.status, 400, JSON.stringify(more.body));
-      assert.strictEqual(more.body.error?.data?.id, C.CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET);
+      assert.strictEqual(more.status, 201, JSON.stringify(more.body));
+      assert.strictEqual(more.body.event.content.status, 'failed');
+      assert.strictEqual(more.body.event.content.failure?.reason, C.CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET);
+      assert.deepStrictEqual(more.body.event.content.failure?.detail, { streamId: 'received', level: 'read' });
     });
 
     it('[GA13] a patient core of an older release refuses the stamp: the access is minted name-only', async function () {
@@ -478,6 +491,155 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
         assert.match(info.name, /^cmc-member--/);
       } finally {
         globalThis.fetch = shim;
+      }
+    });
+
+    /** The patient changes its consent: `newPermissions` (the data streams) replaces what the grant holds. */
+    async function scopeUpdate (pr, newPermissions) {
+      const collector = pr.grant.permissions.find((x) => /:collectors:/.test(x.streamId)).streamId;
+      const res = await coreRequest.post(patient.eventsPath).set('Authorization', patient.token).send({
+        streamIds: [collector], type: 'consent/scope-update-cmc', content: { accessId: pr.grant.id, newPermissions },
+      });
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      const settled = await pollUntil('scope update settled', async () => {
+        const c = (await coreRequest.get(patient.eventsPath + '/' + res.body.event.id).set('Authorization', patient.token)).body.event.content;
+        return c.status === 'completed' || c.status === 'failed' ? c : null;
+      });
+      assert.strictEqual(settled.status, 'completed', JSON.stringify(settled));
+    }
+
+    const reads = async (token, streamId) => (await coreRequest.get(patient.eventsPath).set('Authorization', token).query({ streams: [streamId] })).status === 200;
+
+    function assertFailed (res, reason, detail) {
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      assert.strictEqual(res.body.memberAccess, undefined);
+      assert.strictEqual(res.body.event.content.status, 'failed', JSON.stringify(res.body.event.content));
+      assert.strictEqual(res.body.event.content.failure?.reason, reason, JSON.stringify(res.body.event.content.failure));
+      if (detail !== undefined) assert.deepStrictEqual(res.body.event.content.failure.detail, detail);
+    }
+
+    it('[GAB1] the patient widens its consent by a scope update: the member asks on the added stream and the access reads it', async function () {
+      const mw = await joinGroup('team-widen');
+      const pw = await invitePatient(mw.teamStream, mw.membershipToken);
+      const asked = { permissions: [{ streamId: 'private', level: 'read' }] };
+      assertFailed((await mint(mw.teamStream, mw.membershipToken, asked)).res, C.CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET, { streamId: 'private', level: 'read' });
+      await scopeUpdate(pw, [{ streamId: 'vitals', level: 'contribute' }, { streamId: 'notes', level: 'read' }, { streamId: 'private', level: 'read' }]);
+      const { res } = await mint(mw.teamStream, mw.membershipToken, asked);
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      assert.strictEqual(res.body.event.content.status, 'completed', JSON.stringify(res.body.event.content));
+      const token = new URL(res.body.memberAccess.apiEndpoint).username;
+      assert.ok(await reads(token, 'private'), 'the access reads the stream the patient added');
+      assert.ok(!(await reads(token, 'vitals')), 'and nothing it did not ask');
+      // The default now covers the added stream too.
+      const def = (await mint(mw.teamStream, mw.membershipToken)).res;
+      assert.strictEqual(def.body.event.content.status, 'completed', JSON.stringify(def.body.event.content));
+      const defToken = new URL(def.body.memberAccess.apiEndpoint).username;
+      assert.ok(await reads(defToken, 'private') && await reads(defToken, 'notes') && await reads(defToken, 'vitals'));
+    });
+
+    it('[GAB2] the patient narrows its consent: an ask on the withdrawn stream fails the trigger; the default holds what is left only', async function () {
+      const mn = await joinGroup('team-narrow');
+      const pn = await invitePatient(mn.teamStream, mn.membershipToken);
+      await scopeUpdate(pn, [{ streamId: 'notes', level: 'read' }]);
+      assertFailed((await mint(mn.teamStream, mn.membershipToken, { permissions: [{ streamId: 'vitals', level: 'read' }] })).res,
+        C.CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET, { streamId: 'vitals', level: 'read' });
+      const { res } = await mint(mn.teamStream, mn.membershipToken);
+      assert.strictEqual(res.body.event.content.status, 'completed', JSON.stringify(res.body.event.content));
+      const { accesses } = await accessesOf(patient);
+      const child = accesses.find((a) => a.id === res.body.memberAccess.accessId);
+      assert.deepStrictEqual(child.permissions.filter((x) => x.level !== 'none').map((x) => x.streamId + ':' + x.level), ['notes:read']);
+    });
+
+    it('[GAB3] a stream the grant masks (none under a granted parent) cannot be asked; the default access reads the parent and not the masked stream', async function () {
+      await ensureStream(patient.streamsPath, patient.token, { id: 'journal', name: 'Journal' });
+      await ensureStream(patient.streamsPath, patient.token, { id: 'journal-private', parentId: 'journal', name: 'Journal private' });
+      const hidden = await coreRequest.post(patient.eventsPath).set('Authorization', patient.token)
+        .send({ streamIds: ['journal-private'], type: 'note/txt', content: 'masked ' + cuid() });
+      assert.strictEqual(hidden.status, 201, JSON.stringify(hidden.body));
+      const mm = await joinGroup('team-mask');
+      const pm = await invitePatient(mm.teamStream, mm.membershipToken, { permissions: [{ streamId: 'journal', level: 'read' }] });
+      // The patient masks a sub-stream of what it granted.
+      const grant = (await accessesOf(patient)).accesses.find((a) => a.id.split(':')[0] === pm.grant.id.split(':')[0]);
+      const upd = await coreRequest.put(patient.accessesPath + '/' + grant.id).set('Authorization', patient.token)
+        .send({ permissions: [...grant.permissions, { streamId: 'journal-private', level: 'none' }] });
+      assert.strictEqual(upd.status, 200, JSON.stringify(upd.body));
+      assertFailed((await mint(mm.teamStream, mm.membershipToken, { permissions: [{ streamId: 'journal-private', level: 'read' }] })).res,
+        C.CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET, { streamId: 'journal-private', level: 'read' });
+      const { res } = await mint(mm.teamStream, mm.membershipToken);
+      assert.strictEqual(res.body.event.content.status, 'completed', JSON.stringify(res.body.event.content));
+      const token = new URL(res.body.memberAccess.apiEndpoint).username;
+      assert.ok(await reads(token, 'journal'));
+      assert.ok(!(await reads(token, 'journal-private')), 'the masked stream is not readable');
+      const viaParent = await coreRequest.get(patient.eventsPath).set('Authorization', token).query({ streams: ['journal'], limit: 100 });
+      assert.strictEqual(viaParent.body.events.some((e) => e.id === hidden.body.event.id), false, 'nor through its parent');
+      const { accesses } = await accessesOf(patient);
+      const child = accesses.find((a) => a.id === res.body.memberAccess.accessId);
+      assert.ok(child.permissions.some((x) => x.streamId === 'journal-private' && x.level === 'none'), 'the patient core carves the mask out: ' + JSON.stringify(child.permissions));
+    });
+
+    it('[GAB4] the patient widens the grant by a plain accesses.update whose notice to the group is lost: the member mints on the added stream all the same', async function () {
+      const mu = await joinGroup('team-upd');
+      const pu = await invitePatient(mu.teamStream, mu.membershipToken);
+      const grant = (await accessesOf(patient)).accesses.find((a) => a.id.split(':')[0] === pu.grant.id.split(':')[0]);
+      // The notice reaches the group in-process (same core): its write on the
+      // group's account fails, as a delivery that is lost.
+      const groupUserId = await (await require('business/src/users/index.ts').getUsersRepository()).getUserIdForUsername(group.username);
+      const mall = await require('mall').getMall();
+      const origCreate = mall.events.create;
+      let lost = 0;
+      mall.events.create = function (userId, event, ...rest) {
+        if (userId === groupUserId && event?.type === 'consent/scope-update-cmc') {
+          lost += 1;
+          return Promise.reject(new Error('lost'));
+        }
+        return origCreate.call(this, userId, event, ...rest);
+      };
+      try {
+        const upd = await coreRequest.put(patient.accessesPath + '/' + grant.id).set('Authorization', patient.token)
+          .send({ permissions: [...grant.permissions, { streamId: 'private', level: 'read' }] });
+        assert.strictEqual(upd.status, 200, JSON.stringify(upd.body));
+        await pollUntil('the notice to the group was attempted', async () => lost > 0);
+      } finally {
+        mall.events.create = origCreate;
+      }
+      const { res } = await mint(mu.teamStream, mu.membershipToken, { permissions: [{ streamId: 'private', level: 'read' }] });
+      assert.strictEqual(res.body.event.content.status, 'completed', JSON.stringify(res.body.event.content));
+      assert.ok(await reads(new URL(res.body.memberAccess.apiEndpoint).username, 'private'));
+    });
+
+    it('[GAB5] a relationship with no scope update on either side: the default and an explicit ask are bounded by the grant as accepted', async function () {
+      const updates = (await coreRequest.get(patient.eventsPath).set('Authorization', patient.token).query({ types: ['consent/scope-update-cmc'], limit: 500 })).body.events ?? [];
+      assert.strictEqual(updates.some((e) => String(e.content?.accessId ?? '').split(':')[0] === p.grant.id.split(':')[0]), false, 'premise: no scope update of this grant');
+      const def = (await mint(m.teamStream, m.membershipToken)).res;
+      assert.strictEqual(def.body.event.content.status, 'completed', JSON.stringify(def.body.event.content));
+      const token = new URL(def.body.memberAccess.apiEndpoint).username;
+      assert.ok(await reads(token, 'vitals') && await reads(token, 'notes') && !(await reads(token, 'private')));
+      const explicit = (await mint(m.teamStream, m.membershipToken, { permissions: [{ streamId: 'vitals', level: 'contribute' }] })).res;
+      assert.strictEqual(explicit.body.event.content.status, 'completed', JSON.stringify(explicit.body.event.content));
+    });
+
+    it('[GAB6] a grant deleted on the patient core while the group still holds the relationship: the ask fails peer-rejected, nothing is minted, the new-access budget is whole', async function () {
+      const md = await joinGroup('team-gone');
+      const pd = await invitePatient(md.teamStream, md.membershipToken);
+      await invitePatient(md.teamStream, group.token, { sub: 'ward' });
+      // Deleted below the routes: the group is not told.
+      const patientUserId = await (await require('business/src/users/index.ts').getUsersRepository()).getUserIdForUsername(patient.username);
+      const cmcMall = await require('api-server/src/methods/helpers/cmcMall.ts').buildMallForCmc();
+      await cmcMall.accesses.delete(patientUserId, { id: pd.grant.id.split(':')[0] });
+      const restore = injectTestConfigSnapshot({ cmc: { memberAccess: { mintBurst: 1, ratePerMinute: 1 } } });
+      try {
+        const { res } = await mint(md.teamStream, md.membershipToken, { scopeStreamId: md.teamStream });
+        assertFailed(res, C.CmcErrorIds.MEMBER_ACCESS_PEER_REJECTED);
+        const detail = res.body.event.content.failure.detail;
+        assert.ok([401, 403].includes(detail.httpStatus) && ['invalid-access-token', 'forbidden'].includes(detail.peerErrorId), JSON.stringify(detail));
+        const { accesses } = await accessesOf(patient, patient.token, { includeExpired: true });
+        assert.strictEqual(accesses.some((a) => a.createdBy?.split(':')[0] === pd.grant.id.split(':')[0]), false, 'nothing minted through the deleted grant');
+        // The one new-access token of the burst came back: another patient relationship still mints.
+        const ward = (await mint(md.teamStream, md.membershipToken, { scopeStreamId: md.teamStream + ':ward' })).res;
+        assert.strictEqual(ward.status, 201, JSON.stringify(ward.body));
+        assert.strictEqual(ward.body.event.content.status, 'completed', JSON.stringify(ward.body.event.content));
+      } finally {
+        restore();
       }
     });
   });

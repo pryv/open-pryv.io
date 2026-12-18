@@ -13,6 +13,25 @@
   Without the hook the parameter is ignored as before. No configuration key. New `reason` values on
   `/oauth2/authorize/*`: `launch-wrong-account`, `launch-expired`, `launch-used`.
 
+### Group accounts: a member access follows the patient's consent as it stands
+
+- Fix: a `consent/member-access-cmc` ask was bounded by the group's original invite only, so a stream the patient
+  added later by a scope update was refused with `cmc-member-access-permissions-not-subset`. The bound is now the
+  patient's consent grant as it stands when the member asks, read on the patient's core through the grant: the
+  streams and levels it holds now, whether they come from the invite or from a later scope change. A stream the
+  patient withdrew is out of the bound at once; a stream the grant masks (`none`) cannot be asked; with no
+  `permissions`, the access gets `read` on each stream the grant reads and `create-only` where it only creates.
+- Changed: an ask that is well formed but beyond the bound is no longer refused when the event is written
+  (HTTP 400). The event is created and its dispatch fails: `content.status: "failed"` with
+  `failure.reason: "cmc-member-access-permissions-not-subset"`. An ask naming `*` or a `:_cmc:` stream is still
+  refused at write. When the patient's core cannot be reached the ask fails with
+  `cmc-member-access-peer-unreachable` before anything is minted; a grant the patient deleted answers
+  `cmc-member-access-peer-rejected`.
+- Each ask makes one more call to the patient's core (`access-info` through the grant).
+- Fix: a `consent/request-cmc` whose permissions carry an exclusion mask (`level: "none"`) was accepted when
+  written, then refused by every accept (`cmc-offer-invalid-permissions`). It is now refused at write (HTTP 400):
+  an offer grants positive access only. The patient can still mask a stream of the grant after accepting.
+
 ### Key root: `bin/keys.js`, the command-line tools check the root
 
 - New operator tool `bin/keys.js`. `status [--json] [--pin-file <file>]` shows, per purpose, where its key comes

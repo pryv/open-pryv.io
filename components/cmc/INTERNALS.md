@@ -795,7 +795,7 @@ After `applyPrerequisitesForCreation` and `delegationDelegatedGrantGuardHook` (w
 3. `cmcContentValidationHook` (`validateMemberAccess`, `validateMemberRevoke`, the `request.membership` type);
 4. `cmcMembershipOfferHook`: the offer rule, then `allowUserChoice: true` and `features.chat: false` rewritten;
 5. `cmcMemberAccessServerOwnedFieldsHook`: `status`, `failure`, `memberAccess`, `member`, `relationshipAccessId` dropped from a client create (on `events.update`, `preserveServerOwnedContent` keeps them from storage, and keeps a sweep record whole);
-6. `cmcMemberAccessGateHook`: membership access only (`cmc-member-access-not-member`), then the per-membership rate limit (`memberMintRegistry.hit`), then `resolveMintTarget` (scope, relationship with a completed handshake, permissions within the group's invite to the patient found by the relationship's `inviteEventId` / `offerEventId`, lifetime), then the in-flight lock per (membership, relationship) (`acquire`); the lock's token is left on `context.cmc.memberMintLock` (a release frees that lock only, never a newer request's on the same pair). Every refusal is `invalid-operation` with the id in `error.data.id`;
+6. `cmcMemberAccessGateHook`: membership access only (`cmc-member-access-not-member`), then the per-membership rate limit (`memberMintRegistry.hit`), then `resolveMintTarget` (scope, relationship with a completed handshake, the group's invite to the patient found by the relationship's `inviteEventId` / `offerEventId` for whether the grant is delegable, asked permissions screened for shape only (stream permissions on named data streams; their bound, the grant, is read by the handler), lifetime), then the in-flight lock per (membership, relationship) (`acquire`); the lock's token is left on `context.cmc.memberMintLock` (a release frees that lock only, never a newer request's on the same pair). Every refusal is `invalid-operation` with the id in `error.data.id`;
 7. `cmcAcceptAccessGateHook`, then the existing chain, then the store, then the dispatch middleware.
 
 ## Answer to a delivered accept
@@ -840,7 +840,10 @@ sequenceDiagram
 
     MemberApp->>GroupCore: events.create consent/member-access-cmc<br/>(membership token)
     GroupCore->>GroupCore: gate hook (rate, target, in-flight lock), store trigger
-    GroupCore->>GroupCore: handleMemberAccess: resolveMintTarget again,<br/>ledger record (membership, relationship)?
+    GroupCore->>GroupCore: handleMemberAccess: the gate's target (resolveMintTarget again without one)
+    GroupCore->>PatientCore: GET access-info (grant token)
+    PatientCore-->>GroupCore: the grant as it stands (the bound, grantBound.ts)
+    GroupCore->>GroupCore: asked permissions within it, or the defaults;<br/>ledger record (membership, relationship)?
     opt live record
         GroupCore->>PatientCore: GET accesses/<childId> (grant token)
         PatientCore-->>GroupCore: child (token) / 404
@@ -856,7 +859,8 @@ sequenceDiagram
 - `DispatchResult.response` carries the handler's one-shot payload (the child's endpoint). The middleware copies it to `result.memberAccess`; no stamp, log line or retry snapshot reads it. The stamp on the trigger takes `memberAccess` without the endpoint, `member`, `relationshipAccessId`.
 - After the dispatch the middleware re-reads the trigger (`replaceWithStoredRow`) and answers the stored row, `completed` or `failed`, not the pre-dispatch `pending` (the same re-read serves `consent/back-channel-cmc`). The mint lock is released in `finally`; a lock never released (a write that failed between the gate and the dispatch) is treated as released after 60 s.
 - **Never retried.** `NEVER_ENQUEUE_TYPES` (the mint type) is checked in `markFailed` before `isRetryableReason`, which treats an unknown reason as retryable; the handler refuses to run with a `retryContext` (`cmc-member-access-not-retryable`); the mint reasons are also in `NON_RETRYABLE_REASONS`. A token minted on a replay would reach nobody.
-- **One timeout overall** for every peer call of an ask (`outbound.requestPeer`, deadline shared): two in the common case (read by id, create), more on the stale, name-only and duplicate-name paths.
+- **The bound is read, never kept** (`grantBound.ts`, `memberMintBound`): the grant's data-stream permissions as `access-info` through the grant answers them, `none` entries kept, `*`, the store-root alias, `:_cmc:` streams, feature entries and the entries the patient's core injects into every access it loads (`isInjectedPermission`: the grant's own audit stream, the account-streams lock) dropped. Read in the handler, not the write-time gate (no network call in a pre-hook), before the ledger and before anything is created or deleted; no cache (a stale narrow bound would refuse what the patient added since). An ask beyond it, a grant that cannot be read (`peer-unreachable`) or answers 4xx or a malformed body (`peer-rejected`; a 403 `forbidden` there is not `not-subset`, the grant itself opens nothing) fails the trigger, the recorded child untouched; the mint token goes back through `settleMemberMint` like any outcome other than `minted`. The helper knows nothing of members or the ledger, so any mint through a grant can reuse it.
+- **One timeout overall** for every peer call of an ask (`outbound.requestPeer`, deadline shared): three in the common case (the grant read, then the read by id and the create), more on the stale, name-only and duplicate-name paths.
 - **No peer body persisted.** A failure detail holds the peer's error id and HTTP status (or the kind of transport failure), never its body: the trigger sits on a stream every member of the team can read.
 
 ## The ledger and its idempotency

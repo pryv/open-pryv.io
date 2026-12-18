@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Group accounts: the bound of a member access is the grant as read
+
+- `components/cmc/src/grantBound.ts` (`memberMintBound`, `readGrantBound`, `withinBound`, `screenAskedPermissions`,
+  `defaultPermissionsOf`): the bound of a mint through a consent grant is read with `access-info` through the grant
+  in `handleMemberAccess`, before the ledger; the write-time gate keeps the invite only for whether the grant is
+  delegable and screens the asked permissions for shape (`MintTarget.askedPermissions`); the offer bound
+  (`offeredDataPermissions`) is removed.
+
 ### Key root: status and pin, the tools' check, the row in the setup check
 
 - `components/business/src/keys/keyStatus.ts`: `describeKeys(config)` (per purpose: `dedicated` / `keyRoot` /
