@@ -111,27 +111,47 @@ export function resealHeaders (stored: string, from: readonly Buffer[], to: Buff
   return null;
 }
 
-/** What `resealOtlpHeadersRow` reads and writes of the platform store. */
+/**
+ * What `resealOtlpHeadersRow` reads and writes of the platform store. With
+ * `replacePlatformKvIfValue` (the platform store has it), the write is a
+ * compare-and-set on the raw row (`observability/<key>`, the key the store
+ * gives the observability rows).
+ */
 export type ObservabilityRows = {
   getObservabilityValue: (key: string) => Promise<string | null>;
   setObservabilityValue: (key: string, value: string) => Promise<void>;
+  replacePlatformKvIfValue?: (key: string, expected: string, next: string | null) => Promise<boolean>;
 };
+
+/** The raw key of an observability row in the platform store. */
+const OBSERVABILITY_ROW_PREFIX = 'observability/';
+const RESEAL_ATTEMPTS = 3;
 
 /**
  * Seals the stored OTLP headers row again under the key root `newRootIkm`
  * when it opens under `oldRootIkm` (either form, kept): `resealed`; `current`
  * when it already opens under the new root (nothing written); `unopened` when
  * it opens under neither (left as it is); `none` when there is no row (or an
- * empty one). `dryRun`: nothing written. No value is answered or logged.
+ * empty one). `dryRun`: nothing written. The write is a compare-and-set on the
+ * row read when the store offers it: headers written meanwhile are read and
+ * judged again (never replaced by the former ones), an error after
+ * RESEAL_ATTEMPTS tries. No value is answered or logged.
  */
 export async function resealOtlpHeadersRow (db: ObservabilityRows, oldRootIkm: string, newRootIkm: string,
   opts: { dryRun?: boolean } = {}): Promise<'resealed' | 'current' | 'unopened' | 'none'> {
-  const stored = await db.getObservabilityValue(OTLP_HEADERS_ROW);
-  if (stored == null || stored === '') return 'none';
   const to = headersKey(newRootIkm);
-  if (openHeaders(to, stored) != null) return 'current';
-  const resealed = resealHeaders(stored, [headersKey(oldRootIkm)], to);
-  if (resealed == null) return 'unopened';
-  if (opts.dryRun !== true) await db.setObservabilityValue(OTLP_HEADERS_ROW, resealed.stored);
-  return 'resealed';
+  for (let attempt = 0; attempt < RESEAL_ATTEMPTS; attempt++) {
+    const stored = await db.getObservabilityValue(OTLP_HEADERS_ROW);
+    if (stored == null || stored === '') return 'none';
+    if (openHeaders(to, stored) != null) return 'current';
+    const resealed = resealHeaders(stored, [headersKey(oldRootIkm)], to);
+    if (resealed == null) return 'unopened';
+    if (opts.dryRun === true) return 'resealed';
+    if (typeof db.replacePlatformKvIfValue !== 'function') {
+      await db.setObservabilityValue(OTLP_HEADERS_ROW, resealed.stored);
+      return 'resealed';
+    }
+    if (await db.replacePlatformKvIfValue(OBSERVABILITY_ROW_PREFIX + OTLP_HEADERS_ROW, stored, resealed.stored)) return 'resealed';
+  }
+  throw new Error('the stored OTLP headers kept changing during their re-seal: run it again');
 }

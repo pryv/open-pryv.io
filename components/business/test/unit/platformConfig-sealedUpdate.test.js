@@ -49,6 +49,8 @@ function memoryKv () {
       return true;
     },
     async listPlatformKvEntries (prefix) { const re = likeRe(prefix); return [...rows].filter(([k]) => re.test(k)).map(([key, value]) => ({ key, value })); },
+    async getObservabilityValue (k) { return rows.has('observability/' + k) ? rows.get('observability/' + k) : null; },
+    async setObservabilityValue (k, v) { rows.set('observability/' + k, v); },
     dump () { return [...rows].map(([k, v]) => k + '=' + v).join('\n'); }
   };
   return kv;
@@ -61,7 +63,8 @@ const PROVIDERS = {
   additionalProperties: { type: 'object', additionalProperties: false, required: ['issuer', 'secret'], properties: { issuer: { type: 'string', maxLength: 100 }, secret: { type: 'string', maxLength: 200 } } }
 };
 const PLATFORM = Object.freeze({
-  'psecl.keys': { schema: PROVIDERS, appliesAt: 'live', capability: 'config', ...SECRET, replaces: true, secret: true }
+  'psecl.keys': { schema: PROVIDERS, appliesAt: 'live', capability: 'config', ...SECRET, replaces: true, secret: true },
+  'psecl.more': { schema: PROVIDERS, appliesAt: 'restart', capability: 'config', ...SECRET, replaces: true, secret: true }
 });
 const CORE = Object.freeze({
   'psecl.host': { schema: { type: 'string', maxLength: 100 }, appliesAt: 'live', sensitive: false, stepUp: true, ownerOnly: true, capability: 'coreConfig' },
@@ -198,5 +201,53 @@ describe('[PSECL] updateSealedEntry', function () {
     await assert.rejects(updateSealedEntry(db, 'core', CORE_ID, 'psecl.providers', boilerConfig({ psecl: { host: 'h' } }, { coreKey: 'short' }), () => ({ x: { issuer: 'i', secret: 's' } }), BY),
       (err) => err instanceof secrets.SecretKeyError && err.problem.id === 'core-secrets-key-missing');
     assert.ok(!messages.join('\n').includes(CANARY), messages.join('\n'));
+  });
+
+  it('[PSECL5] a re-key asks no restart (same value) but is in the history; a failing write stops the run and answers what was sealed again; a damaged row under the current key is listed, not counted current', async () => {
+    const { rekeyPlatformSecretRows, rekeyCoreSecretRows } = require('business/src/platformConfig/rekey.ts');
+    const OLD_ROOT = 'psecl-former-root-' + 'f'.repeat(40);
+    const OLD_CORE = 'psecl-former-core-key-' + 'g'.repeat(40);
+    const db = memoryKv();
+    const former = boilerConfig({ psecl: { host: 'h' } }, { root: OLD_ROOT, coreKey: OLD_CORE });
+    const provider = (id) => ({ [id]: { issuer: 'https://' + id, secret: id + '-' + CANARY } });
+    await updateSealedEntry(db, 'core', CORE_ID, 'psecl.providers', former, () => provider('x'), BY);
+    await updateSealedEntry(db, 'platform', CORE_ID, 'psecl.keys', former, () => provider('a'), BY);
+    await updateSealedEntry(db, 'platform', CORE_ID, 'psecl.more', former, () => provider('m'), BY);
+    const coreRestart = db.rows.get(pc.CORE_RESTART_REV_PREFIX + CORE_ID);
+    const platformRestart = db.rows.get(pc.RESTART_REV_KEY);
+    assert.ok(coreRestart != null && platformRestart != null, 'the writes of keys read at boot asked a restart');
+    const config = boilerConfig({ psecl: { host: 'h' } });
+    const core = await rekeyCoreSecretRows(db, config, CORE_ID, OLD_CORE, { by: BY });
+    assert.deepEqual([core.resealed, core.failed], [1, []]);
+    assert.equal(db.rows.get(pc.CORE_RESTART_REV_PREFIX + CORE_ID), coreRestart, 'no restart asked by a re-key');
+    assert.equal((await coreRows.listCoreHistory(db, CORE_ID)).length, 2, 'the re-key is in the history');
+    // A store failure on the second row: the first is sealed again and answered, the run stops there.
+    const original = db.replacePlatformKvIfValue;
+    db.replacePlatformKvIfValue = async (k, ...rest) => {
+      if (k === pc.ROW_PREFIX + 'psecl.more') throw new Error('psecl5 store failure');
+      return await original(k, ...rest);
+    };
+    let stopped;
+    try {
+      stopped = await rekeyPlatformSecretRows(db, config, OLD_ROOT, { by: BY });
+    } finally {
+      db.replacePlatformKvIfValue = original;
+    }
+    assert.deepEqual(stopped.changes.map((c) => c.key), ['psecl.keys']);
+    assert.deepEqual(stopped.failed, [{ key: 'psecl.more', error: 'Error' }]);
+    assert.equal(stopped.failure.message, 'psecl5 store failure');
+    assert.equal(stopped.telemetry, 'not-tried');
+    assert.equal(db.rows.get(pc.RESTART_REV_KEY), platformRestart, 'no restart asked by a re-key');
+    // Run again: the rest.
+    const rest = await rekeyPlatformSecretRows(db, config, OLD_ROOT, { by: BY });
+    assert.deepEqual([rest.resealed, rest.alreadyCurrent, rest.unopened, rest.failed, rest.telemetry], [1, 1, [], [], 'none']);
+    assert.equal(db.rows.get(pc.RESTART_REV_KEY), platformRestart);
+    // A row under the current key whose time was changed in the store does not open: listed, not counted current.
+    const row = JSON.parse(db.rows.get(pc.ROW_PREFIX + 'psecl.keys'));
+    row.updatedAt += 1;
+    db.rows.set(pc.ROW_PREFIX + 'psecl.keys', JSON.stringify(row));
+    const damaged = await rekeyPlatformSecretRows(db, config, OLD_ROOT, { by: BY });
+    assert.deepEqual([damaged.unopened, damaged.alreadyCurrent], [['psecl.keys'], 1]);
+    assert.ok(!JSON.stringify([core, stopped.changes, stopped.failed, rest, damaged]).includes(CANARY));
   });
 });

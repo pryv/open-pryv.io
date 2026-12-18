@@ -42,7 +42,9 @@ import * as storages from 'storages';
  *   recent second factor), body `{ issuer, clientId, label?, clientSecret?,
  *   ifRev? }`: adds or changes one provider. The client secret may be left
  *   out only when the provider exists and its issuer is unchanged (the stored
- *   one is kept); else 409 `sso-provider-secret-bound`.
+ *   one is kept); else 409 `sso-provider-secret-bound`. The row replaces the
+ *   providers of this core's files whole: the answer's `warnings` names (by
+ *   id) the files' providers it lacks.
  * - `DELETE .../providers/:id` (same): removes one; the last removes the row.
  *
  * A row this core cannot open is never changed partly: 409
@@ -220,6 +222,21 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     };
   }
 
+  /**
+   * The row replaces the providers of this core's files whole (`replaces`): the
+   * ids of the files' providers the stored map lacks, which this core no
+   * longer offers after its next start (ids only).
+   */
+  function replacedFileProviders (stored: unknown): string[] {
+    const files = config.getLocal('sso:providers');
+    if (files == null || typeof files !== 'object' || Array.isArray(files)) return [];
+    const kept = new Set((Array.isArray(stored) ? stored : []).map((p: { id: string }) => p.id));
+    const lost = Object.keys(files).filter((id) => !kept.has(id)).sort();
+    return lost.length === 0
+      ? []
+      : [`the stored providers replace those of this core's files at the next start of the workers: ${lost.join(', ')} (from the files) will no longer be offered; add them here to keep them`];
+  }
+
   async function reloadQuietly (): Promise<void> {
     try {
       await reloadAfterWrite(config, db());
@@ -277,6 +294,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       record(context, coreId, id, done.before, done.after, issuerChanged, secretChanged);
       await reloadQuietly();
       Object.assign(result, await view());
+      const warnings = replacedFileProviders(result.stored);
+      if (warnings.length > 0) result.warnings = warnings;
       result.appliesAt = def().appliesAt;
       result.rev = done.rev;
     }));
@@ -313,6 +332,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       record(context, coreId, id, done.before, done.after, false, true);
       await reloadQuietly();
       Object.assign(result, await view());
+      // The row still stored replaces the files' providers; no row left: the files' apply again.
+      const warnings = done.after == null ? [] : replacedFileProviders(result.stored);
+      if (warnings.length > 0) result.warnings = warnings;
       result.deleted = true;
       result.rev = done.rev;
     }));

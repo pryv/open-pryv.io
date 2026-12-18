@@ -2422,6 +2422,24 @@ class Platform {
 
   /** Whether "entered for another endpoint" was logged by this process (once). */
   #headersElsewhereWarned = false;
+  /** Whether "failed to decrypt otlp-headers" was logged by this process (once). */
+  #headersUnopenedWarned = false;
+
+  /** The key of the headers row from this core's key root; null when none, or when it cannot be read (a broken credential never stops a core). */
+  #headersKeyOrNull (): Buffer | null {
+    try {
+      const root = readKeyRoot(this.#config);
+      return root == null ? null : headersKey(root.ikm);
+    } catch {
+      return null;
+    }
+  }
+
+  #warnHeadersUnopened (): void {
+    if (this.#headersUnopenedWarned) return;
+    this.#headersUnopenedWarned = true;
+    logger.warn('observability: failed to decrypt otlp-headers (another key root, or damaged): no stored header is sent');
+  }
 
   /**
    * The stored OTLP headers row judged for this core: the headers it sends
@@ -2435,11 +2453,10 @@ class Platform {
   } {
     const none = { applied: {}, view: { set: false, count: 0, fingerprint: null, bound: false, endpointMatches: null, opens: true } };
     if (stored == null || stored === '') return none;
-    const root = readKeyRoot(this.#config);
-    const key = root == null ? null : headersKey(root.ikm);
+    const key = this.#headersKeyOrNull();
     const opened = key == null ? null : openHeaders(key, stored);
     if (opened == null || key == null) {
-      logger.warn('observability: failed to decrypt otlp-headers (another key root, or damaged): no stored header is sent');
+      this.#warnHeadersUnopened();
       return { applied: {}, view: { ...none.view, set: true, opens: false } };
     }
     const count = Object.keys(opened.headers).length;
@@ -2497,9 +2514,9 @@ class Platform {
   async getStoredObservabilityHeaders (): Promise<Record<string, string>> {
     const row = (await this.#db.getAllObservabilityValues()).find((r) => r.key === OTLP_HEADERS_ROW);
     if (row?.value == null || row.value === '') return {};
-    const root = readKeyRoot(this.#config);
-    const opened = root == null ? null : openHeaders(headersKey(root.ikm), row.value);
-    if (opened == null) logger.warn('observability: failed to decrypt otlp-headers (another key root, or damaged)');
+    const key = this.#headersKeyOrNull();
+    const opened = key == null ? null : openHeaders(key, row.value);
+    if (opened == null) this.#warnHeadersUnopened();
     return opened?.headers ?? {};
   }
 

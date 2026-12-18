@@ -19,7 +19,7 @@ const { uniqueName } = require('test-helpers/src/uniqueName.ts');
 const fs = require('node:fs');
 const os = require('node:os');
 const nodePath = require('node:path');
-const { withMemoryConfig } = require('test-helpers');
+const { withMemoryConfig, withInjectedConfig } = require('test-helpers');
 const roles = require('business/src/admin/roles.ts');
 const sessions = require('business/src/admin/sessions.ts');
 const pc = require('business/src/platformConfig/index.ts');
@@ -188,6 +188,51 @@ describe('[PSSO] third-party sign-in providers of a core', function () {
         assert.equal(partial.body.error.id, 'platform-config-secret-unreadable');
         assert.equal(partial.body.error.data.reason, 'secret-key');
         assert.equal(await db.getPlatformKv(pc.CORE_ROW_PREFIX + coreId + '/' + KEY), raw, 'left as it is');
+      });
+    });
+  });
+
+  it('[PSSO5] the lockdown (coreConfig read-only, the key read-only) and a stale ifRev refuse a change and write nothing; the answer names the files\' providers the row replaces', async () => {
+    await withMemoryConfig(keys, async () => {
+      const raw = () => db.getPlatformKv(pc.CORE_ROW_PREFIX + coreId + '/' + KEY);
+      await withInjectedConfig({ admin: { lockdown: { capabilities: { coreConfig: 'readonly' } } } }, async () => {
+        for (const res of [await put('google', google()), await del('google')]) {
+          assert.equal(res.status, 403, JSON.stringify(res.body));
+          assert.equal(res.body.error.id, 'admin-lockdown-capability');
+        }
+        assert.equal((await get()).status, 200, 'reads go on');
+      });
+      await withInjectedConfig({ admin: { lockdown: { platformConfig: { readonly: [KEY] } } } }, async () => {
+        for (const res of [await put('google', google()), await del('google')]) {
+          assert.equal(res.status, 403, JSON.stringify(res.body));
+          assert.equal(res.body.error.id, 'admin-lockdown-key');
+        }
+      });
+      assert.equal(await raw(), null, 'nothing written under the lockdown');
+      const added = await put('google', google());
+      assert.equal(added.status, 200, JSON.stringify(added.body));
+      assert.equal(added.body.warnings, undefined, 'no provider in the files');
+      const stored = await raw();
+      const stale = added.body.rev - 1;
+      const moved = await put('google', { ...google(), label: 'Stale', ifRev: stale });
+      assert.equal(moved.status, 409, JSON.stringify(moved.body));
+      assert.equal(moved.body.error.id, 'platform-config-rev-moved');
+      const movedDel = await coreRequest.delete(providersPath('google') + '?ifRev=' + stale).set('authorization', adminKey);
+      assert.equal(movedDel.status, 409, JSON.stringify(movedDel.body));
+      assert.equal(movedDel.body.error.id, 'platform-config-rev-moved');
+      assert.equal(await raw(), stored, 'nothing written on a stale revision');
+      assert.equal((await put('google', { ...google(), label: 'Current', ifRev: added.body.rev })).status, 200);
+      // The files hold providers the row lacks: named (ids only) in the answer, since the row replaces them whole.
+      await withInjectedConfig({ sso: { providers: { filesidp: { issuer: 'https://files-idp.example.com', clientId: 'f', clientSecret: 'files-' + CANARY } } } }, async () => {
+        const replaced = await put('azure', { issuer: 'https://login.example.com', clientId: 'a', clientSecret: 'a-' + CANARY });
+        assert.equal(replaced.status, 200, JSON.stringify(replaced.body));
+        assert.equal(replaced.body.warnings.length, 1, JSON.stringify(replaced.body.warnings));
+        assert.match(replaced.body.warnings[0], /filesidp \(from the files\) will no longer be offered/);
+        assert.ok(!JSON.stringify(replaced.body).includes(CANARY));
+        const left = await del('azure');
+        assert.match(left.body.warnings?.[0] ?? '', /filesidp/);
+        const last = await del('google');
+        assert.equal(last.body.warnings, undefined, 'no row left: the files apply again');
       });
     });
   });

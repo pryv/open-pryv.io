@@ -60,13 +60,14 @@ export async function coreRestartRevs (db: Pick<KvStore, 'getPlatformKv'>, coreI
  * revision of that core for a key read at boot, then the history of that
  * core (the oldest beyond HISTORY_MAX removed). Never throws: logged.
  * Exported for the writers of this module only (sealedUpdate.ts).
+ * `restart: false`: the value is the same (a re-key), no restart is asked.
  */
 export async function afterCoreChange (db: KvStore, coreId: string, bumped: { rev: number; revBumped: boolean }, by: UpdatedBy,
-  changes: Array<{ key: string; before: Entry | null; after: Entry | null }>, opts: WriteOptions): Promise<void> {
+  changes: Array<{ key: string; before: Entry | null; after: Entry | null }>, opts: WriteOptions, restart = true): Promise<void> {
   if (changes.length === 0) return;
   const rev = bumped.revBumped ? bumped.rev : bumped.rev + 1;
   try {
-    const kinds = new Set(changes.map((c) => restartKind(c.key, 'core')).filter((k) => k != null));
+    const kinds = new Set(restart ? changes.map((c) => restartKind(c.key, 'core')).filter((k) => k != null) : []);
     if (kinds.size > 0) {
       await casUpdate(db, CORE_RESTART_REV_PREFIX + coreId, (raw) => {
         const current = parseRestartRevs(raw);

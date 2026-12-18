@@ -1367,15 +1367,30 @@ async function secretsRekeyCommand (ctx, family, args) {
   for (const key of done.unopened) console.log('  ' + key + ': opens under neither key: left as it is (set it again)');
   console.log(what + ': ' + done.resealed + ' ' + verb + ', ' + done.alreadyCurrent + ' already under the current key, ' + done.unopened.length + ' left.');
   if (family === 'platform') {
-    const telemetry = { resealed: args.dryRun ? 'would be sealed again' : 'sealed again', current: 'already under the current key root', unopened: 'opens under neither key root: left (set the headers again)', none: 'none stored' }[done.telemetry];
+    const telemetry = {
+      resealed: args.dryRun ? 'would be sealed again' : 'sealed again',
+      current: 'already under the current key root',
+      unopened: 'opens under neither key root: left (set the headers again)',
+      none: 'none stored',
+      'not-tried': 'not tried (the run stopped before them)',
+      failed: 'not sealed again (the write failed)'
+    }[done.telemetry];
     console.log('telemetry headers: ' + telemetry + '.');
   }
+  // What was sealed again is recorded, also when a failure stopped the run midway.
   if (!args.dryRun && (done.resealed > 0 || done.telemetry === 'resealed')) {
     const record = { rekey: true, keys: done.changes.map((c) => ({ key: c.key, before: { set: true, fingerprint: c.before }, after: { set: true, fingerprint: c.after } })), left: done.unopened };
     if (family === 'platform') record.telemetry = done.telemetry;
+    if (done.failed.length > 0) record.failed = done.failed;
     await recordRekey(config, family === 'core' ? 'admin.cli.coreConfig.rekey' : 'admin.cli.platformConfig.rekey', family === 'core' ? { coreId: thisCoreId(config) } : {}, record);
     log(config, (family === 'core' ? 'core secrets rekey' : 'secrets rekey') + ' ' + done.changes.map((c) => c.key).join(','));
-    console.log('Restart nothing: the cores follow at their next poll (platform.configPollSeconds).');
+    console.log('Restart nothing: the value of each row is the same, and the cores follow at their next poll (platform.configPollSeconds).');
+  }
+  if (done.failed.length > 0) {
+    const failure = done.failure;
+    for (const f of done.failed) console.error('platform-config: ' + f.key + ': not sealed again (' + f.error + '): the run stopped there; run it again to go on.');
+    if (failure != null && failure.message) console.error('platform-config: ' + failure.message);
+    return 1;
   }
   if (done.unopened.length > 0 || done.telemetry === 'unopened') return EXIT_REKEY_LEFT;
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;

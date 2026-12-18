@@ -183,8 +183,11 @@ const NO_GUARD: DestinationGuard = Object.freeze({ refusal: null, clear: [], lef
  * that exist (the platform row, this core's row) and that this core would no
  * longer apply, because its effective destination changes (read from the
  * store before and after, `readerWith`): 409 `platform-config-secret-bound`
- * unless `clearSecrets`, which removes them in the same call. Override rows
- * of other cores are answered (`left`), never removed. A row of this core for
+ * unless `clearSecrets`, which removes them in the same call. A platform write
+ * that changes or removes the platform row of the destination guards the platform secret
+ * row even when this core's own destination stays (it pins the key, or holds
+ * its own row): the other cores read the new destination. Override rows
+ * of other cores are answered (`left`, in every case), never removed. A row of this core for
  * a destination a platform secret is bound to refuses nothing on account of
  * the platform row: it is answered (`notApply`).
  */
@@ -212,10 +215,17 @@ export async function destinationGuard (config: LocalConfig, db: KvStore, family
   const change = new Map([[destKey, value]]);
   const now = (await readerWith(config, db)).get(path);
   const after = (family === 'platform' ? await readerWith(config, db, change) : await readerWith(config, db, new Map(), change)).get(path);
-  // This core's destination stays: nothing moves here (another core judges its own at its load).
-  if (isDeepStrictEqual(now, after)) return withRows.length === 0 ? { ...NO_GUARD, left } : NO_GUARD;
-  if (withRows.length === 0 || clearSecrets) return { refusal: null, clear: clearSecrets ? withRows : [], left, notApply };
-  const keys = [...new Set(withRows.map((b) => b.key))];
+  const hereMoves = !isDeepStrictEqual(now, after);
+  // A platform write that changes or removes the platform row of the destination moves it on every core that
+  // reads that row, even when this core's own stays (it holds its own row of the destination, or pins it): the
+  // platform secret row is guarded then too.
+  const platformRow = family === 'platform' ? await getEntry(db, destKey) : null;
+  const platformMoves = platformRow != null && !isDeepStrictEqual(platformRow.value, value);
+  const guarded = withRows.filter((b) => hereMoves || (platformMoves && b.family === 'platform'));
+  // A platform secret this core stops applying: only when this core's destination moves.
+  const notApplyHere = hereMoves ? notApply : [];
+  if (guarded.length === 0 || clearSecrets) return { refusal: null, clear: clearSecrets ? guarded : [], left, notApply: notApplyHere };
+  const keys = [...new Set(guarded.map((b) => b.key))];
   return {
     refusal: new APIError('platform-config-secret-bound',
       `"${destKey}" says where the stored credential of ${keys.map((k) => '"' + k + '"').join(', ')} is sent: changing it would send that credential elsewhere. ` +
@@ -223,7 +233,7 @@ export async function destinationGuard (config: LocalConfig, db: KvStore, family
       { httpStatus: 409, data: { key: destKey, secrets: keys, ...(left.length > 0 ? { leftSecrets: left } : {}) } }),
     clear: [],
     left,
-    notApply
+    notApply: notApplyHere
   };
 }
 

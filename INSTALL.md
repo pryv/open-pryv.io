@@ -627,9 +627,11 @@ node bin/platform-config.js seed
   `force: true` in its audit record (from the shell: in the platform-trail record of `core unset`, and in the
   tool's log line of `unset` and `revert`).
 - Observability settings (enabled, endpoint, reporting interval, application name, log level) can also be changed
-  from the administration portal (platform scope, recent second factor); the OTLP headers only from
-  `bin/observability.js set-header`. A new endpoint is used by every core at its next restart with the headers that
-  core resolves. If a core sets OTLP headers in its own files without an endpoint, set the endpoint there too:
+  from the administration portal (platform scope, recent second factor); the OTLP headers by an owner
+  (`PUT /system/admin/observability/headers`) or with `bin/observability.js set-header`. The stored headers are bound
+  to the stored endpoint: after a change of endpoint, set again each header the new backend needs (`set-header` keeps
+  only the headers entered for the stored endpoint and drops the others). A new endpoint is used by every core at its
+  next restart with the headers that core resolves. If a core sets OTLP headers in its own files without an endpoint, set the endpoint there too:
   otherwise its headers go to whatever endpoint the platform store holds.
 
 ### Lockdown: administration managed outside the API

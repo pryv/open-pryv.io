@@ -23,20 +23,30 @@
   `clearSecretsParam` in `api-server/src/methods/helpers/platformConfigShared.ts`, used by the platform and the
   per-core writes. A platform secret bound to a destination is judged again at load on the destination this core reads
   in the end (its own rows over the platform's). The audit record of such a write carries `leftSecrets` and
-  `notAppliedSecrets`. `[PSEC8]` checks that the guard lists every bound secret; tests `[PSDG1]`-`[PSDG5]` on a test
+  `notAppliedSecrets`. `[PSEC8]` checks that the guard lists every bound secret; tests `[PSDG1]`-`[PSDG6]` on a test
   schema.
 - Sign-in: `components/sso/src/configCheck.ts` (`ssoConfigProblems`, `describeSsoConfig`) shared by the boot plugin,
   `bin/check-config.js` and the cross-check of the `sso.*` rows (`CORE_SCHEMA`); messages no longer quote a provider's
   issuer or the callback base. `api-server/src/methods/systemSsoProviders.ts` (`system.ssoProviders.get` / `.set` /
-  `.delete`). Tests `[PSSO1]`-`[PSSO4]`.
+  `.delete`). Tests `[PSSO1]`-`[PSSO5]`.
 - Telemetry headers: `business/src/observability/otlpHeaders.ts` (v2 envelope `{ v: 2, endpoint, headers, pad }`,
   context `observability:otlp-headers:v2`, read before the v1 form; `resealHeaders`, `resealOtlpHeadersRow`);
   `Platform.setObservabilityHeaders(headers, endpoint)`, `getObservabilityResolution().storedHeaders`; methods
   `system.observability.setHeaders` / `.clearHeaders`. `NOT_IN_STORE`: `observability.otlp.headers` moves from the
   secret group to its own rows. Tests `[PSOH1]`-`[PSOH5]`.
 - Re-key: `platformConfig/rekey.ts` `rekeyPlatformSecretRows(db, config, oldRootIkm, { dryRun, by })` and
-  `rekeyCoreSecretRows(db, config, coreId, oldCoreKey, { dryRun, by })`, built on `updateSealedEntry`. Tests
-  `[PSRK1]`-`[PSRK4]`.
+  `rekeyCoreSecretRows(db, config, coreId, oldCoreKey, { dryRun, by })`, built on `updateSealedEntry` with
+  `sameValue: true` (history kept, no restart revision: `afterChange` / `afterCoreChange` take `restart = false`). A
+  row whose write fails stops the run and is answered (`failed: [{ key, error }]`, `failure`) with what was sealed
+  before it, so the command records it; a row under the current key is opened, and listed in `unopened` when it does
+  not open. `resealOtlpHeadersRow` writes by compare-and-set when the store offers `replacePlatformKvIfValue`. Tests
+  `[PSRK1]`-`[PSRK4]`, `[PSECL5]`.
+- Review follow-ups: `bin/observability.js set-header` merges only headers entered for the stored endpoint
+  (`[PSOH5]`); `Platform.#storedHeadersState` and `getStoredObservabilityHeaders` treat a key root that cannot be read
+  as "does not open" and warn "failed to decrypt" once per process; `destinationGuard` guards the platform secret row
+  when the platform row of its destination changes or is removed even if this core's destination stays, and answers
+  `left` in every case (`[PSDG6]`); lockdown and `ifRev` on the provider routes, lockdown on the headers routes
+  (`[PSSO5]`, `[PSOH2]`); the provider routes answer `warnings` for the file providers the row replaces.
 - In-process mail: a start of the component in progress (`mailStarting`) is neither adopted as "started elsewhere"
   nor used; a sender queues behind it (`[PSRWF]`). `sameStored(current, next, rowAt)`: the very same sealed object is
   written again when the row's time is not its sealing time (`[PSCL7]`). The shared-key warning of `core.secretsKey`

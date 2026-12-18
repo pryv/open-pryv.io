@@ -68,6 +68,12 @@ export type SealedUpdateOptions = Pick<WriteOptions, 'ifRev' | 'fingerprint'> & 
   keepDestination?: boolean;
   /** false: no schema nor cross-check of the result (a re-key: the value is the one stored). Default true. */
   checks?: boolean;
+  /**
+   * true: the value is the one stored, only the key that seals it changes (a
+   * re-key): recorded in the history, but no restart is asked for a key read
+   * at boot (the cores already run this value).
+   */
+  sameValue?: boolean;
 };
 
 export type SealedUpdateResult = {
@@ -100,7 +106,8 @@ function rowKeyOf (family: Family, coreId: string, key: string): string {
  * changed again, at most SEALED_UPDATE_ATTEMPTS times
  * (ConcurrentChangeError), or with `opts.ifRev` not at all
  * (RevisionMovedError). Then the revision is bumped and the change recorded
- * (history by fingerprint, restart revision of a key read at boot). Pins,
+ * (history by fingerprint, restart revision of a key read at boot, unless
+ * `opts.sameValue`). Pins,
  * `platform.configStore.secrets: false` and the lockdown are the callers'.
  */
 export async function updateSealedEntry (db: KvStore, family: Family, coreId: string, key: string, config: Reader,
@@ -168,8 +175,9 @@ export async function updateSealedEntry (db: KvStore, family: Family, coreId: st
     const bumped = await bumpRevAfterWrite(db, `row "${rowKey}"`);
     const change = [{ key, before, after }];
     const writeOpts: WriteOptions = opts.fingerprint != null ? { fingerprint: opts.fingerprint } : {};
-    if (family === 'platform') await afterChange(db, bumped, checkedBy, change, writeOpts);
-    else await afterCoreChange(db, coreId, bumped, checkedBy, change, writeOpts);
+    const restart = opts.sameValue !== true;
+    if (family === 'platform') await afterChange(db, bumped, checkedBy, change, writeOpts, restart);
+    else await afterCoreChange(db, coreId, bumped, checkedBy, change, writeOpts, restart);
     return { before, after, ...bumped, opened: next, previous };
   }
   throw new ConcurrentChangeError(rowKey);

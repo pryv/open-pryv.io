@@ -720,6 +720,34 @@ describe('[PSDG] the destination guard, both families (a test schema: a platform
       assert.equal((await pc.notAppliedRows(config, db)).get(SECRET)?.reason, 'secret-destination');
     });
   });
+
+  it('[PSDG6] this core holds its own row of the destination: a platform write that moves the platform row is still refused under the platform secret (the other cores read it); left rows answered', async () => {
+    await withMemoryConfig(files(), async () => {
+      assert.equal((await putPlatform(HOST, 'a.example.com')).status, 200);
+      assert.equal((await putPlatform(SECRET, 'p-' + CANARY)).status, 200);
+      assert.equal((await putCore(HOST, 'c.example.com')).status, 200, 'this core reads its own row from now on');
+      const otherRow = JSON.stringify({ value: 'any', updatedAt: 1, updatedBy: { kind: 'cli', coreId: OTHER_CORE } });
+      await db.setPlatformKv(pc.CORE_ROW_PREFIX + OTHER_CORE + '/' + SECRET, otherRow);
+      // This core's destination stays (c), the platform row moves (a to b): refused.
+      const refused = await putPlatform(HOST, 'b.example.com');
+      assert.equal(refused.status, 409, JSON.stringify(refused.body));
+      assert.equal(refused.body.error.id, 'platform-config-secret-bound');
+      assert.deepEqual(refused.body.error.data.secrets, [SECRET]);
+      assert.deepEqual(refused.body.error.data.leftSecrets, [{ coreId: OTHER_CORE, key: SECRET }]);
+      const delRefused = await coreRequest.delete(platformPath(HOST)).set('authorization', adminKey);
+      assert.equal(delRefused.status, 409, JSON.stringify(delRefused.body));
+      // The same value: nothing moves.
+      const same = await putPlatform(HOST, 'a.example.com');
+      assert.equal(same.status, 200, JSON.stringify(same.body));
+      assert.deepEqual(same.body.leftSecrets, [{ coreId: OTHER_CORE, key: SECRET }], 'left rows answered in every case');
+      const cleared = await putPlatform(HOST, 'b.example.com', { clearSecrets: true });
+      assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+      assert.deepEqual(cleared.body.clearedSecrets, [SECRET]);
+      assert.equal(await pc.getEntry(db, SECRET), null);
+      assert.equal(await db.getPlatformKv(pc.CORE_ROW_PREFIX + OTHER_CORE + '/' + SECRET), otherRow, 'another core\'s row untouched');
+      assert.ok(!JSON.stringify([refused.body, delRefused.body, same.body, cleared.body]).includes(CANARY));
+    });
+  });
 });
 
 describe('[PSCL] secrets with bin/platform-config.js', function () {

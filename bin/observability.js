@@ -27,6 +27,9 @@
 // others want `Authorization`. Headers are stored AES-256-GCM encrypted
 // at rest (HKDF key material derived from auth.keyRoot, else auth.adminAccessKey) because
 // they carry the credential; `show` never echoes their values.
+// `set-header` binds the headers to the stored endpoint: it keeps the stored
+// ones only when they were entered for that same endpoint (or are unbound and
+// no endpoint is stored), and drops the others (printed as a count).
 
 const path = require('path');
 
@@ -298,9 +301,14 @@ async function runSetEndpoint (platform, args) {
   await platform.setObservabilityValue('otlp-endpoint', args.endpoint);
   // Headers bound to another endpoint are not sent to this one.
   const { normalEndpoint } = require('business/src/observability/otlpHeaders.ts');
-  const former = await boundEndpoint();
+  const { opened } = await openedStoredHeaders();
+  const former = opened?.form === 'v2' ? opened.endpoint : null;
   if (former != null && former !== normalEndpoint(args.endpoint)) {
-    console.error('Warning: the stored headers were entered for ' + shownOrigin(former) + ': they will not be sent to the new endpoint, set them again (`set-header`).');
+    console.error('Warning: the stored headers were entered for ' + shownOrigin(former) + ': they will not be sent to the new endpoint,');
+    console.error('         and the next `set-header` drops them: set again each one the new endpoint needs.');
+  } else if (opened != null && former == null && Object.keys(opened.headers).length > 0) {
+    console.error('Warning: the stored headers are not bound to an endpoint (still sent to it); the next `set-header` drops them:');
+    console.error('         set again each one this endpoint needs, to bind them to it.');
   }
   console.log('observability OTLP endpoint set to "' + args.endpoint + '"');
   console.log('The standard OTLP/HTTP paths /v1/metrics and /v1/logs are appended to it.');
@@ -323,13 +331,29 @@ async function storedEndpoint () {
 async function runSetHeader (platform, args) {
   if (!args.headerName) throw new Error('set-header: name argument is required');
   if (!args.headerValue) throw new Error('set-header: value argument is required');
-  // From the stored headers: a local value of this core is never copied into the store.
-  const headers = await platform.getStoredObservabilityHeaders();
-  headers[args.headerName] = args.headerValue;
   // Bound to the stored endpoint: a core whose endpoint in effect is another one does not send them.
   const endpoint = await storedEndpoint();
+  // From the stored headers (a local value of this core is never copied into the store), and only
+  // those entered for this same endpoint: a credential entered for another backend is never bound
+  // again to this one (nor unbound). The others are dropped, counted, never named.
+  const { normalEndpoint } = require('business/src/observability/otlpHeaders.ts');
+  const { set, opened } = await openedStoredHeaders();
+  let headers = {};
+  let dropped = 0;
+  if (opened != null) {
+    const enteredFor = opened.form === 'v2' ? opened.endpoint : null;
+    if (enteredFor === normalEndpoint(endpoint)) headers = { ...opened.headers };
+    else dropped = Object.keys(opened.headers).length;
+  }
+  headers[args.headerName] = args.headerValue;
   await platform.setObservabilityHeaders(headers, endpoint);
   console.log('observability OTLP header stored (AES-256-GCM encrypted at rest, ' + Object.keys(headers).length + ' header(s) in all)');
+  if (dropped > 0) {
+    console.error('Warning: ' + dropped + ' stored header(s) entered for ' + (endpoint == null ? 'an endpoint' : 'another endpoint') +
+      ' were dropped, not ' + (endpoint == null ? 'kept unbound' : 'bound to this one') + ': set again each one this endpoint needs.');
+  } else if (set && opened == null) {
+    console.error('Warning: the stored headers do not open on this core (another key root, or damaged): they were replaced.');
+  }
   if (endpoint == null) {
     console.error('Warning: no endpoint is stored: the headers are not bound to one, they go to whatever endpoint each core uses.');
     console.error('         Set the endpoint (`set-endpoint <url>`), then set the headers again to bind them.');
@@ -340,15 +364,21 @@ async function runSetHeader (platform, args) {
   await warnIfLocalWins(platform, 'headers', 'observability.otlp.headers');
 }
 
-/** The endpoint the stored headers are bound to (null: none stored, unbound, or not opened here). */
-async function boundEndpoint () {
+/**
+ * The stored headers row: whether one is set, and opened with this core's key
+ * root (null: none, or it does not open here, a key root that cannot be read
+ * included). Never prints a name or a value.
+ */
+async function openedStoredHeaders () {
   const { getConfig } = require('@pryv/boiler');
   const { readKeyRoot } = require('business/src/keys/keyRoot.ts');
   const { headersKey, openHeaders } = require('business/src/observability/otlpHeaders.ts');
-  const root = readKeyRoot(await getConfig());
-  if (root == null) return null;
-  const opened = openHeaders(headersKey(root.ikm), await require('storages').platformDB.getObservabilityValue('otlp-headers'));
-  return opened?.form === 'v2' ? opened.endpoint : null;
+  const stored = await require('storages').platformDB.getObservabilityValue('otlp-headers');
+  const set = typeof stored === 'string' && stored !== '';
+  if (!set) return { set, opened: null };
+  let root = null;
+  try { root = readKeyRoot(await getConfig()); } catch (_e) { root = null; }
+  return { set, opened: root == null ? null : openHeaders(headersKey(root.ikm), stored) };
 }
 
 /** The origin of a URL (no user-info, path, query), as printed. */
@@ -436,6 +466,8 @@ function printUsage (stream) {
   stream.write('(e.g. "api-key" for New Relic, "Authorization" elsewhere).\n');
   stream.write('Headers are stored AES-256-GCM encrypted in PlatformDB and are\n');
   stream.write('never echoed back. Changes require a rolling restart of all cores.\n');
+  stream.write('set-header binds the headers to the stored endpoint; it keeps the stored\n');
+  stream.write('headers entered for that same endpoint and drops the others (set them again).\n');
   stream.write('\n');
   stream.write('A core whose configuration files set observability.otlp.endpoint, .headers\n');
   stream.write('or .flushIntervalSeconds keeps that local value over the stored one, and a\n');

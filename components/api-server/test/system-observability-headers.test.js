@@ -76,7 +76,7 @@ describe('[PSOH] the OTLP headers through the API', function () {
     return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };
   };
 
-  it('[PSOH2] owner with a recent second factor; refused without a stored endpoint, without auth.keyRoot, with headers in this core\'s files; the view; the removal', async () => {
+  it('[PSOH2] owner with a recent second factor; refused without a stored endpoint, without auth.keyRoot, with headers in this core\'s files, under observability: readonly; the view; the removal', async () => {
     await withMemoryConfig(keys, async () => {
       const owner = await session();
       const noEndpoint = await put({ 'x-api-key': 'v' }, owner);
@@ -96,6 +96,12 @@ describe('[PSOH] the OTLP headers through the API', function () {
       });
       await withInjectedConfig({ observability: { otlp: { headers: { 'x-local': 'l' } } } }, async () => {
         assert.equal((await put({ 'x-api-key': 'v' }, owner)).body.error?.id, 'observability-headers-local');
+      });
+      await withInjectedConfig({ admin: { lockdown: { capabilities: { observability: 'readonly' } } } }, async () => {
+        for (const res of [await put({ 'x-api-key': 'v' }, owner), await coreRequest.delete(HEADERS).set('authorization', owner)]) {
+          assert.equal(res.status, 403, JSON.stringify(res.body));
+          assert.equal(res.body.error.id, 'admin-lockdown-capability');
+        }
       });
       for (const bad of [{}, [], { '': 'v' }, { 'bad name': 'v' }, { 'x-k': '' }, { 'x-k': 'a\nb' }, { 'x-k': 'x'.repeat(5000) },
         Object.fromEntries(Array.from({ length: 17 }, (_, i) => ['h' + i, 'v']))]) {
@@ -183,7 +189,7 @@ describe('[PSOH] the OTLP headers through the API', function () {
     assert.ok(seen.some((s) => s.startsWith('record ') && s.includes('"count"')), 'the acts are recorded by count and fingerprint');
   });
 
-  it('[PSOH5] the command line writes the bound form; set-endpoint warns that headers bound to the former endpoint are not sent to the new one', async () => {
+  it('[PSOH5] the command line writes the bound form; set-endpoint warns that headers bound to the former endpoint are not sent to the new one; set-header never binds again headers entered for another endpoint (dropped, counted)', async () => {
     assert.equal(runCli(['set-endpoint', 'https://otlp-a.example.com']).status, 0);
     const set = runCli(['set-header', 'x-api-key', 'cli-' + CANARY]);
     assert.equal(set.status, 0, set.stderr);
@@ -195,10 +201,34 @@ describe('[PSOH] the OTLP headers through the API', function () {
     assert.match(moved.stderr, /entered for https:\/\/otlp-a\.example\.com: they will not be sent to the new endpoint/);
     const show = runCli(['show']);
     assert.match(show.stdout, /NOT the one in effect here: not sent/);
-    // Without a stored endpoint: unbound, with a warning.
+    const opensNow = async () => otlp.openHeaders(otlp.headersKey(adminKey), await db.getObservabilityValue('otlp-headers'));
+    // The header entered for A is never bound to B: the next set-header starts from an empty map, says how many it dropped.
+    const onB = runCli(['set-header', 'x-team-b', 'b']);
+    assert.equal(onB.status, 0, onB.stderr);
+    assert.match(onB.stderr, /1 stored header\(s\) entered for another endpoint were dropped/);
+    let row = await opensNow();
+    assert.deepEqual([row.form, row.endpoint, Object.keys(row.headers)], ['v2', 'https://otlp-b.example.com', ['x-team-b']]);
+    // Entered for B, set on B: kept.
+    const onB2 = runCli(['set-header', 'x-team-b2', 'b2']);
+    assert.ok(!/dropped/.test(onB2.stderr), onB2.stderr);
+    row = await opensNow();
+    assert.deepEqual(Object.keys(row.headers).sort(), ['x-team-b', 'x-team-b2']);
+    // Without a stored endpoint: the bound ones are not kept unbound; the new one is unbound, with a warning.
     await db.deleteObservabilityValue('otlp-endpoint');
     const unbound = runCli(['set-header', 'x-other', 'v']);
     assert.match(unbound.stderr, /not bound to one/);
-    for (const out of [set, moved, show, unbound]) assert.ok(!(out.stdout + out.stderr).includes(CANARY));
+    assert.match(unbound.stderr, /2 stored header\(s\) entered for an endpoint were dropped/);
+    row = await opensNow();
+    assert.deepEqual([row.form, row.endpoint, Object.keys(row.headers)], ['v2', null, ['x-other']]);
+    // Unbound and still no endpoint stored: kept.
+    runCli(['set-header', 'x-more', 'm']);
+    assert.deepEqual(Object.keys((await opensNow()).headers).sort(), ['x-more', 'x-other']);
+    // An endpoint stored over unbound headers: warned, and the next set-header drops them.
+    const toC = runCli(['set-endpoint', 'https://otlp-c.example.com']);
+    assert.match(toC.stderr, /not bound to an endpoint \(still sent to it\); the next `set-header` drops them/);
+    runCli(['set-header', 'x-team-c', 'c']);
+    row = await opensNow();
+    assert.deepEqual([row.endpoint, Object.keys(row.headers)], ['https://otlp-c.example.com', ['x-team-c']]);
+    for (const out of [set, moved, show, onB, onB2, unbound, toC]) assert.ok(!(out.stdout + out.stderr).includes(CANARY));
   });
 });

@@ -723,17 +723,18 @@ export function parseRestartRevs (raw: string | null): { rev: number; hostRev: n
  * history (the oldest beyond HISTORY_MAX removed) and, for a key read at
  * boot, the revision a restart must reach. Never throws (the change is made):
  * a failure is logged. Exported for the writers of this module only
- * (sealedUpdate.ts).
+ * (sealedUpdate.ts). `restart: false`: the value is the same (a row sealed
+ * again under another key), no restart is asked.
  */
 export async function afterChange (db: KvStore, bumped: { rev: number; revBumped: boolean }, by: UpdatedBy,
-  changes: Array<{ key: string; before: Entry | null; after: Entry | null }>, opts: WriteOptions): Promise<void> {
+  changes: Array<{ key: string; before: Entry | null; after: Entry | null }>, opts: WriteOptions, restart = true): Promise<void> {
   if (changes.length === 0) return;
   // Without a bump the change has no revision of its own: not in the history,
   // but a key read at boot still asks a restart (to the revision after the
   // last one read, which every core is below).
   const rev = bumped.revBumped ? bumped.rev : bumped.rev + 1;
   try {
-    const kinds = new Set(changes.map((c) => restartKind(c.key)).filter((k) => k != null));
+    const kinds = new Set(restart ? changes.map((c) => restartKind(c.key)).filter((k) => k != null) : []);
     if (kinds.size > 0) {
       await casUpdate(db, RESTART_REV_KEY, (raw) => {
         const current = parseRestartRevs(raw);
