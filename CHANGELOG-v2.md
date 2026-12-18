@@ -10,13 +10,46 @@
   nothing stored changes. Then rotate `auth.adminAccessKey`. New installs made with `bin/init.js` already have it.
   Until then the boot warning, `bin/check-config.js` and the `key-root` setup check name that release.
 
+### Key root: a declared change of the key root, core by core
+
+- **`auth.keyRoot` can now be changed**, without stopping the platform: `node bin/keys.js change-root begin`, then
+  core by core `auth.keyRoot` set to the new root and `auth.keyRootPrevious` to the previous one (and, unless the core
+  has its own `auth.accessTokensKey`, `node bin/access-tokens.js rekey --from-key-root-previous`, core stopped), then
+  `node bin/platform-config.js secrets rekey --from-key-root-previous` and `node bin/keys.js change-root finish`
+  (`abort` abandons it). The procedure, what moves and what does not, is in `INSTALL.md` ("Changing the key root").
+- The platform row `key-root/check` holds both roots while a change is declared (it stays version 1: a core of an
+  earlier release with either root still matches); `finish` and `abort` write one root back. `begin` is refused
+  unless the TOTP, transfer-identity and erasure-ledger keys are pinned (`bin/keys.js pin`, before the change) and
+  every core reports the previous root on this release; `finish` while a core still runs under the previous root
+  (`--force --ignore-core <id>` passes a named core) or a platform secret row or the telemetry headers are still
+  sealed under it. Each step is recorded in the platform trail (`admin.cli.keyRoot.change`: the step and the check
+  values of the two roots, never a key); a refused step exits with code 2.
+- **The pinned keys stay those of the previous root**: after the change, stored tokens, platform secrets, the
+  telemetry credentials and the ephemeral keys are off it; TOTP secrets, transfer identities and erasure-ledger hashes
+  are not.
+- A core under the new root (during a change, and after it) refuses to start without the three pins, or with pins
+  made from the new root; a core left under the previous root after `finish` is refused with the way out.
+- While `auth.keyRootPrevious` is set, a core reads under it what is not sealed again yet: the platform secret rows
+  (picked by their key check), the telemetry headers, its boot cache (signed again at the next load).
+- New flags: `bin/access-tokens.js rekey --from-key-root-previous`, `bin/platform-config.js secrets rekey
+  --from-key-root-previous` (the former root from the configuration instead of a file), `bin/keys.js pin
+  --from-previous-root`. **`bin/keys.js pin` is refused while `auth.keyRootPrevious` is set without that flag** (its
+  keys would be the new root's).
+- `bin/keys.js status` shows the previous root (recorded or not), a declared change (where each core runs, on which
+  release, the platform rows still under the previous root), and for each pin whether it equals the key of the root
+  in effect, of the previous root, or neither; it notes that the platform secrets and the telemetry headers move with
+  `secrets rekey`. The `key-root` setup check (`GET /system/setup/checks`) warns while a change is declared and when
+  `auth.keyRootPrevious` is not a root the platform records.
+- `core.secretsKey` must also differ from `auth.keyRootPrevious` (the boot refuses it). The
+  `[platform-config-snapshot]` line says the `auth.keyRoot.fingerprint` drift between cores is expected while a change
+  is in progress.
+
 ### Key root: the previous root, transfer links, pins in the bootstrap bundle, per-core progress rows
 
 - New setting `auth.keyRootPrevious` (SECRET, YAML only, platform-wide, empty by default): the root the platform ran
-  under before `auth.keyRoot`, a string used as is. It prepares a declared change of the key root, which comes with a
-  later release; this release cannot declare one: a core whose `auth.keyRoot` is not the root the platform records
-  still refuses to start, and when `auth.keyRootPrevious` holds the recorded root the message says to put that value
-  back in `auth.keyRoot`. The boot refuses it without `auth.keyRoot`, equal to it, not a string, or a placeholder
+  under before `auth.keyRoot`, a string used as is, set during a declared change of the key root (above). A core
+  whose `auth.keyRoot` is not a root the platform records refuses to start, and when `auth.keyRootPrevious` holds the
+  recorded root the message names `node bin/keys.js change-root begin`. The boot refuses it without `auth.keyRoot`, equal to it, not a string, or a placeholder
   (no length rule: it may be a short legacy admin key); `auth.adminAccessKey` equal to it is a warning. One the
   platform does not record is warned about at start and by the tools (remove it). The first start of a platform
   that has not recorded its key root yet is refused while `auth.keyRootPrevious` is set (start once without it).
@@ -36,8 +69,7 @@
   platform without pins keeps joining cores of 2.0.0-rc.109; a core of an earlier release refuses a version 7 bundle.
 - Each core start writes a progress row in the platform store, `key-root/core/<core id>` (`single` on a single core):
   the check value of its root, that of its `auth.keyRootPrevious` when the platform records it, its release and the
-  time. Tools never write it;
-  nothing reads it yet.
+  time. Tools never write it; `bin/keys.js change-root` reads them.
 
 ### Secrets in the platform store: third-party sign-in, telemetry headers, re-key tools
 

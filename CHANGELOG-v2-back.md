@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+### Key root: a declared change (row with two roots, change-root, reads under the previous root)
+
+- `keys/keyRootGuard.ts`: the row may hold `change: { from, to, startedAt, by }` (both values in `checks`, `v: 1`)
+  and, after a finished change, `changed: { from, at }`; `changeOf(row)`. `verifyKeyRoot` adds `change`, `runsUnder`
+  (`from` / `to`) and `changedFrom`. New `declareKeyRootChange`, `settleKeyRootChange({ keep: 'to' | 'from' })`
+  (compare-and-set with `replacePlatformKvIfValue` on the raw row, read back strong; refusals as
+  `KeyRootChangeError`, no value in a message), `keyRootChangeState` (the row, the change, per core `runsUnder`
+  from the progress rows read with `listPlatformKvEntries`). `KeyRootKv` gains both as optional primitives.
+  `keyRootAtBoot` and `keyRootBeforeTool` refuse a configuration under the new root of a change (or after one) whose
+  TOTP, ledger or identity key is not dedicated or is derived from the new root (`keyStatus.ts`
+  `changePinProblems`, loaded lazily); `keyRootBeforeTool({ pinsRequired: false })` only warns (`bin/keys.js`). Texts:
+  `KEY_ROOT_CHANGE_NOT_DECLARED` names `change-root begin`, `KEY_ROOT_CHANGED_FROM_THIS_ROOT` (a core left under the
+  former root after `finish`), `KEY_ROOT_CHANGE_FROM_INFO`, `KEY_ROOT_CHANGE_NO_PREVIOUS`; `KEY_ROOT_PREVIOUS_NOT_RECORDED`
+  reworded.
+- `keys/keyStatus.ts`: `describeKeys` adds `previousRoot { set, check }` and, while it is set, `pinnedTo` per dedicated
+  pinnable key (`root`, `previous-root`, `independent`); notes on the root-only purposes (`platform-config-secrets`
+  and `observability` moved by `secrets rekey`). `pinSettings(config, ids, { fromPrevious })`.
+- `bin/keys.js`: `change-root begin|status|finish|abort` (`--ignore-core`, `--force`, `--json`); `finish` and `abort`
+  run `rekeyPlatformSecretRows` as a dry run from the other root (rows `resealed`, `unopened`, `telemetry`, `failed`)
+  before settling; trail act `admin.cli.keyRoot.change` (`audit/src/apiMethods/adminOps.ts` `CLI_ACTS`); exit 2 on a
+  refused step. `status` adds the previous root, the change block and `pinnedTo`. `pin --from-previous-root`; `pin`
+  refused while `auth.keyRootPrevious` is set without it.
+- Reads under the previous root (platform family only): `platformConfig/secrets.ts` `openingKeys` adds the material
+  of `auth.keyRootPrevious`, `materialFor(materials, kc)`; `index.ts` `openRow` (through `openWithAny`) and
+  `localOverrides` (fingerprint under the row's key), `filesReport.ts` `equalSecret`, `platformConfigShared.ts`
+  `secretEntryView` (`opensHere`), `bin/platform-config.js` `opensHere` use them. `sealingKey` unchanged.
+  `describeCoreSecretsKey`: `core.secretsKey` must differ from `auth.keyRootPrevious`.
+- `platformConfig/bootCache.ts`: `judgeCache` opens through `openingKeys` + `openWithAny`; `readCacheFile` accepts a
+  `mac` of the previous root (`signedUnderPrevious`), and `writeBootCache` then writes the file again even when its
+  content is unchanged.
+- `observability/otlpHeaders.ts`: `headersKeys(config)` (root, then previous root; a setting that cannot be read gives
+  no key) and `openHeadersWithAny`; `Platform.ts` `#storedHeadersState`, `getStoredObservabilityHeaders` and
+  `bin/observability.js` `openedStoredHeaders` read through them (`#headersKeyOrNull` removed). The snapshot log line
+  gets a sentence while `auth.keyRootPrevious` is set.
+- `bin/access-tokens.js rekey --from-key-root-previous` (candidate `createTokenProtection(previous)`, used as is);
+  `bin/platform-config.js secrets rekey --from-key-root-previous`. `foreignKeyMessage` names the new flag.
+- Setup check `key-root` (`admin/setupChecks.ts`): `keyRootDetail` input (`previous`, `change`, `runsUnder`), passed by
+  `systemAdmin.ts`.
+- Tests: `[KRC2]`, `[KRC3d]`, `[KRC4]`, `[KRC5]`, `[KRC6]`, `[KRC7]`, `[KRCO]`, `[KRCS]` (business), `[KYT2]` extended
+  (only `bin/keys.js` declares or settles a change), `[KRCA1]`-`[KRCA3]` (api-server, both engines,
+  `keys-root-change-seq.test.js`), `[AUG8]` lists the new act.
+
 ### Key root: the previous root, link candidates, bundle v7, progress rows, the mandatory release named
 
 - `keys/keyRoot.ts`: `readKeyRootPrevious(config)` (`{ ikm }` or null; throws on a non-string); `describeKeyRoot`
