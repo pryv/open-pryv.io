@@ -119,6 +119,8 @@ export type MintRefreshedAccess = (params: {
    * the new session records it, as the first one did.
    */
   audience?: string;
+  /** The chain's launch context (registry clients): the new session records it, as the first one did. */
+  launch?: { context: unknown; reach?: { id: string } };
 }) => Promise<{
   accessId: string;
   accessToken: string;
@@ -538,6 +540,7 @@ export async function handleRefreshToken (
       // Registry clients only, as at the consent (an app-account session has
       // no exchange path).
       ...(row.kind === 'registry' && row.audience != null ? { audience: row.audience } : {}),
+      ...(row.kind === 'registry' && row.launch != null ? { launch: row.launch } : {}),
     });
   } catch (err: unknown) {
     if ((err as { code?: string } | null)?.code === 'data-grant-revoked') {
@@ -587,6 +590,7 @@ export async function handleRefreshToken (
         aliased: access.aliased === true,
         grantState: access.grantState,
         ...(row.audience != null ? { audience: row.audience } : {}),
+        ...(row.launch != null ? { launch: row.launch } : {}),
       });
     } catch (err: unknown) {
       logServerError('refresh_token: registry token response failed', err);
@@ -618,6 +622,7 @@ export async function handleRefreshToken (
         : {}),
       ...(row.audience != null ? { audience: row.audience } : {}),
       ...(row.issuer != null ? { issuer: row.issuer } : {}),
+      ...(row.kind === 'registry' && row.launch != null ? { launch: row.launch } : {}),
       accessId: access.accessId,
     });
   } catch (err: unknown) {

@@ -89,6 +89,12 @@ export type DataGrant = {
       audience?: string;
       /** A derived session (token exchange): the subject session and its client. */
       exchange?: { subjectClientId?: string; subjectAccessId?: string; subjectCreated?: number };
+      /**
+       * The launch context of the authorization a session comes from (and of
+       * an access such a session created): follows the session's authority
+       * wherever it is copied.
+       */
+      launch?: { context: unknown; reach?: { id: string } };
     };
     dpop?: { jkt?: string };
     cmc?: {

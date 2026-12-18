@@ -44,7 +44,7 @@
 import type { Request, Response } from 'express';
 import type { PlatformDB } from '../../../storages/interfaces/platformStorage/PlatformDB.ts';
 import type { OAuthClient, OAuthSessionIndex } from './storage.ts';
-import type { HookCtx, ExtPermission } from './extension.ts';
+import type { HookCtx, ExtPermission, LaunchContext } from './extension.ts';
 import * as storage from './storage.ts';
 import { getClient, isRegistryClient, clientUnavailable } from './clientRegistry.ts';
 import { authenticateClient } from './clientSecret.ts';
@@ -55,7 +55,7 @@ import { requestIssuer } from './perUserIssuer.ts';
 import { grantedScopeTokens } from './scopeGrammar.ts';
 import { clientKeyOf, publicClientId } from './clientMetadataId.ts';
 import { reportClientAuthRefusal } from './clientMetadata.ts';
-import { runHook, toClientView, EXCHANGE_RESERVED_KEYS } from './extension.ts';
+import { runHook, toClientView, frozenLaunch, EXCHANGE_RESERVED_KEYS } from './extension.ts';
 import { logServerError } from './serverLog.ts';
 import { audit } from './audit.ts';
 
@@ -76,6 +76,8 @@ export type IntrospectAccess = (params: {
   dpopJkt?: string;
   /** A derived session (token exchange): when its subject session was created (seconds). */
   subjectCreated?: number;
+  /** The launch context the session records (registry clients), if any. */
+  launch?: LaunchContext;
 } | null>;
 
 /**
@@ -216,8 +218,9 @@ async function introspectToken (deps: IntrospectDeps, token: string, issuer: str
       // Told whether the subject is an alias, as at /token and at refresh,
       // so the scope answer is the same one.
       const aliased = session.aliased === true;
+      const launch = frozenLaunch(session.launch);
       scopeTokens = grantedScopeTokens(client, row.coreTokens ?? [], row.grammarTokens ?? [], permissions,
-        { aliased, grantState: session.grantState });
+        { aliased, grantState: session.grantState, ...(launch != null ? { launch } : {}) });
       const ctx: HookCtx = {
         clientId: client.clientId,
         client: toClientView(client),
@@ -230,6 +233,8 @@ async function introspectToken (deps: IntrospectDeps, token: string, issuer: str
         issuer,
         ...(row.audience != null ? { audience: row.audience } : {}),
         ...(exchange != null ? { actor: { clientId: row.clientId } } : {}),
+        // Not a member of the answer: the hook decides what to say of it.
+        ...(launch != null ? { launch } : {}),
       };
       // A derived token's answer reserves `act` too, in that context only.
       extra = await runHook('introspectionClaims', ctx, exchange != null ? EXCHANGE_RESERVED_KEYS.introspectionClaims : []);

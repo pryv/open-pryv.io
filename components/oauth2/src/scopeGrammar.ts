@@ -36,9 +36,9 @@
 
 import crypto from 'node:crypto';
 import type { OAuthClient } from './storage.ts';
-import type { ExtPermission, SynthOffer, OAuthExtension, EntryGroup } from './extension.ts';
+import type { ExtPermission, SynthOffer, OAuthExtension, EntryGroup, LaunchContext } from './extension.ts';
 import type { Permission } from 'business/src/types/public.ts';
-import { getExtension, toClientView, extensionGeneration } from './extension.ts';
+import { getExtension, toClientView, extensionGeneration, frozenLaunch } from './extension.ts';
 import { logServerError, logServerWarning } from './serverLog.ts';
 import { offlineAccessAllowed } from './clientLifetimes.ts';
 import { normalizePermissions, isStreamPermission, levelCapabilityExcess, permissionKey } from 'business/src/accesses/permissionSet.ts';
@@ -110,7 +110,7 @@ export function splitScope (scopeString: string): string[] {
  * out of contract is logged and reported as `invalid_scope`.
  */
 export function resolveRequestedScope (
-  client: OAuthClient, scopeString: string, opts: { oidcEnabled?: boolean } = {}
+  client: OAuthClient, scopeString: string, opts: { oidcEnabled?: boolean; launch?: LaunchContext } = {}
 ): ResolveScopeResult {
   const ext: OAuthExtension | null = getExtension();
   if (ext == null) return { ok: false, description: 'no scope grammar registered on this core' };
@@ -129,7 +129,9 @@ export function resolveRequestedScope (
   }
   const rest = requested.filter((t) => !CORE_SCOPE_TOKENS.includes(t));
 
-  const parsed = callParse(ext, client, rest.join(' '), 'request');
+  // A launch is handed to the request's parse only: the maximum set below is
+  // parsed without one, so a launch never lifts the client's ceiling.
+  const parsed = callParse(ext, client, rest.join(' '), 'request', opts.launch);
   if (!parsed.ok) return parsed;
   const offer = parsed.offer;
   // A pseudonymous subject (an offer asking for one, a pairwise client) is the
@@ -178,11 +180,13 @@ export function checkMaxSet (client: OAuthClient): { ok: true; permissions: ExtP
 }
 
 function callParse (
-  ext: OAuthExtension, client: OAuthClient, scopeString: string, purpose: 'request' | 'max'
+  ext: OAuthExtension, client: OAuthClient, scopeString: string, purpose: 'request' | 'max', launch?: LaunchContext
 ): { ok: true; tokens: string[]; offer: SynthOffer } | { ok: false; description: string } {
   let out: unknown;
+  // `launch` only with a request, never with the maximum set.
+  const frozen = purpose === 'request' ? frozenLaunch(launch) : undefined;
   try {
-    out = ext.scopeGrammar.parse(scopeString, { client: toClientView(client), purpose });
+    out = ext.scopeGrammar.parse(scopeString, { client: toClientView(client), purpose, ...(frozen != null ? { launch: frozen } : {}) });
   } catch (err: unknown) {
     logServerError(`oauth extension ${ext.name}: scopeGrammar.parse threw`, err);
     return { ok: false, description: 'scope could not be parsed' };
@@ -413,20 +417,29 @@ export function canonicalJson (v: unknown): string {
  * `opts.grantState`: the grant's state (see the extension contract), handed
  * to the echo as context only; the bound above is checked against
  * `permissions`, never against the state.
+ *
+ * `opts.launch`: the session's launch context, handed to the echo and to the
+ * echo's own parse (as at /authorize); the bound is still `permissions`.
  */
 export function grantedScopeTokens (
   client: OAuthClient,
   coreTokens: string[],
   grammarTokens: string[],
   permissions: ExtPermission[],
-  opts: { aliased?: boolean; grantState?: unknown } = {}
+  opts: { aliased?: boolean; grantState?: unknown; launch?: LaunchContext } = {}
 ): string[] {
   const ext: OAuthExtension | null = getExtension();
   if (ext == null) throw new Error('no scope grammar registered on this core');
+  const launch = frozenLaunch(opts.launch);
   // `aliased`: the subject is the grant's alias (a pseudonymous grant), so a
   // grammar can name its pseudonym marker for a client that did not ask for one.
   const answer = ext.scopeGrammar.echo({
-    permissions, requestedTokens: grammarTokens, client: toClientView(client), aliased: opts.aliased === true, grantState: opts.grantState,
+    permissions,
+    requestedTokens: grammarTokens,
+    client: toClientView(client),
+    aliased: opts.aliased === true,
+    grantState: opts.grantState,
+    ...(launch != null ? { launch } : {}),
   });
   if (!Array.isArray(answer) || answer.some((t) => typeof t !== 'string')) {
     throw new Error(`oauth extension ${ext.name}: scopeGrammar.echo must return an array of strings`);
@@ -443,7 +456,7 @@ export function grantedScopeTokens (
     throw new Error(`oauth extension ${ext.name}: scopeGrammar.echo answered a token the core owns: ${core.join(' ')}`);
   }
 
-  const claimed: ExtPermission[] = echoed.length === 0 ? [] : echoClaims(ext, client, echoed.join(' '));
+  const claimed: ExtPermission[] = echoed.length === 0 ? [] : echoClaims(ext, client, echoed.join(' '), launch);
   for (const p of claimed) {
     if (coveredBy(p, permissions)) continue;
     throw new Error(`oauth extension ${ext.name}: scopeGrammar.echo claims reach the session does not have: ${describeClaim(p, permissions)}`);
@@ -461,21 +474,28 @@ export function grantedScopeTokens (
 
 /**
  * The permissions an echoed scope string claims: the grammar's own parse of
- * it as a request, memoised per (extension, client row, string). `parse` is
- * pure in (scope string, client) by contract. Throws on any parse refusal or
- * contract failure.
+ * it as a request, memoised per (extension, client row, launch, string).
+ * `parse` is pure in (scope string, client, launch) by contract. Throws on
+ * any parse refusal or contract failure.
  */
-function echoClaims (ext: OAuthExtension, client: OAuthClient, echoedString: string): ExtPermission[] {
-  const key = String(extensionGeneration()) + '|' + client.clientId + '|' + String(client.updatedAt) + '|' + echoedString;
+function echoClaims (ext: OAuthExtension, client: OAuthClient, echoedString: string, launch?: LaunchContext): ExtPermission[] {
+  const key = String(extensionGeneration()) + '|' + client.clientId + '|' + String(client.updatedAt) + '|' +
+    (launch != null ? launchKey(launch) + '|' : '') + echoedString;
   const cached = echoParseCache.get(key);
   if (cached != null) return cached;
-  const parsed = callParse(ext, client, echoedString, 'request');
+  const parsed = callParse(ext, client, echoedString, 'request', launch);
   if (!parsed.ok) {
     throw new Error(`oauth extension ${ext.name}: scopeGrammar.echo answered a scope its parse refuses: ${parsed.description}`);
   }
   if (echoParseCache.size >= MAX_SET_CACHE_SIZE) echoParseCache.clear();
   echoParseCache.set(key, parsed.offer.permissions);
   return parsed.offer.permissions;
+}
+
+/** A memoisation key for a launch context: the digest of its canonical JSON; empty without one. */
+export function launchKey (launch: LaunchContext | null | undefined): string {
+  if (launch == null) return '';
+  return crypto.createHash('sha256').update(canonicalJson(launch)).digest('base64url');
 }
 
 /** A refused echo claim and what the session holds, for the server trail. */

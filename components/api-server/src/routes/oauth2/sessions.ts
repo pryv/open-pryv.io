@@ -57,6 +57,14 @@ import { isDeepStrictEqual } from 'node:util';
 
 /** What a derived session (token exchange) is derived from (`subjectCreated`: seconds). */
 type DerivedFrom = { subjectClientId: string; subjectAccessId: string; subjectCreated?: number };
+/** The launch context of an authorization, as a session records it. */
+type SessionLaunch = { context: unknown; reach?: { id: string } };
+
+/** The launch context a stored session row records, or undefined. */
+function launchOfRow (access: DataGrant | null | undefined): SessionLaunch | undefined {
+  const launch = access?.clientData?.oauth?.launch;
+  return launch != null && typeof launch === 'object' ? launch : undefined;
+}
 
 export function createSessions (env: GlueEnv) {
   const { storageLayer } = env;
@@ -92,14 +100,19 @@ export function createSessions (env: GlueEnv) {
   // change it. A session minted for a resource server records it
   // (`audience`: the data API refuses such a session while
   // `oauth:audienceBoundSessions` is on); a derived session records the
-  // subject session it was exchanged for (`exchange`).
+  // subject session it was exchanged for (`exchange`). A session of an
+  // authorization that carried a verified launch records its context
+  // (`launch`), as every session minted from it (refresh, exchange) does.
   function sessionClientData (dataGrantAccessId: string, chainPermissions: Array<Record<string, unknown>>, dpopJkt?: string,
-    more: { audience?: string; exchange?: DerivedFrom; client?: ClientStamp | null } = {}): Record<string, unknown> {
+    more: { audience?: string; exchange?: DerivedFrom; client?: ClientStamp | null; launch?: SessionLaunch } = {}): Record<string, unknown> {
     return {
       oauth: {
         dataGrantId: parseAccessRef(dataGrantAccessId).base,
         chain: chainOf(chainPermissions),
         ...(typeof more.audience === 'string' && more.audience.length > 0 ? { audience: more.audience } : {}),
+        ...(more.launch != null
+          ? { launch: { context: more.launch.context ?? null, ...(more.launch.reach != null ? { reach: { id: more.launch.reach.id } } : {}) } }
+          : {}),
         ...(more.client != null ? { client: more.client } : {}),
         ...(more.exchange != null
           ? {
@@ -140,7 +153,7 @@ export function createSessions (env: GlueEnv) {
     return canonicalPermissions((permissions ?? []).filter((p) => p?.feature !== 'selfRevoke'));
   }
 
-  async function mintAccessDirect ({ userId, username, clientId, permissions: rawPermissions, expiresAt, dpopJkt, dataGrantAccessId, chainPermissions, alias, audience, deviceName, exchange }: {
+  async function mintAccessDirect ({ userId, username, clientId, permissions: rawPermissions, expiresAt, dpopJkt, dataGrantAccessId, chainPermissions, alias, audience, deviceName, exchange, launch }: {
     userId: string;
     username: string;
     clientId: string;
@@ -163,6 +176,8 @@ export function createSessions (env: GlueEnv) {
     deviceName?: string;
     /** A session of a grant: the subject session it is derived from (token exchange). */
     exchange?: DerivedFrom;
+    /** A session of a grant: the launch context of its authorization. */
+    launch?: SessionLaunch;
   }): Promise<{ accessId: string; accessToken: string; apiEndpoint: string }> {
     if (typeof username !== 'string' || username.length === 0) {
       throw new Error('mintAccessDirect: username required');
@@ -170,8 +185,8 @@ export function createSessions (env: GlueEnv) {
     if (dataGrantAccessId != null && !Array.isArray(chainPermissions)) {
       throw new Error('mintAccessDirect: a session of a grant needs its chain permissions');
     }
-    if (dataGrantAccessId == null && (audience != null || exchange != null)) {
-      throw new Error('mintAccessDirect: an audience or an exchange belongs to a session of a grant');
+    if (dataGrantAccessId == null && (audience != null || exchange != null || launch != null)) {
+      throw new Error('mintAccessDirect: an audience, an exchange or a launch belongs to a session of a grant');
     }
     const permissions = canonicalPermissions(rawPermissions);
     // A session of a grant (not a derived one) is stamped with the client's
@@ -203,6 +218,7 @@ export function createSessions (env: GlueEnv) {
             clientData: sessionClientData(dataGrantAccessId, chainPermissions!, dpopJkt, {
               ...(audience != null ? { audience } : {}),
               ...(exchange != null ? { exchange } : {}),
+              ...(launch != null ? { launch } : {}),
               client,
             }),
           }
@@ -380,7 +396,7 @@ export function createSessions (env: GlueEnv) {
   // (revoked → typed throw the grant maps to invalid_grant) and mint from
   // its CURRENT permissions (scope-updates propagate).
   // ---------------------------------------------------------------------
-  async function mintRefreshedAccess ({ userId, username, clientId, expiresAt, dataGrantAccessId, permissions, jkt, audience }: {
+  async function mintRefreshedAccess ({ userId, username, clientId, expiresAt, dataGrantAccessId, permissions, jkt, audience, launch }: {
     userId: string;
     username: string;
     clientId: string;
@@ -390,6 +406,7 @@ export function createSessions (env: GlueEnv) {
     permissions?: Array<Record<string, unknown>>;
     jkt?: string;
     audience?: string;
+    launch?: SessionLaunch;
   }): Promise<{ accessId: string; accessToken: string; apiEndpoint: string; permissions: Array<Record<string, unknown>>; subject: string; aliased: boolean; grantState?: unknown }> {
     if (dataGrantAccessId == null || !Array.isArray(permissions) || permissions.length === 0) {
       const revoked = new Error('refresh chain carries no consent data-grant binding') as Error & { code: string };
@@ -423,6 +440,8 @@ export function createSessions (env: GlueEnv) {
       alias: dataGrant.alias,
       ...(jkt != null ? { dpopJkt: jkt } : {}),
       ...(audience != null ? { audience } : {}),
+      // The chain's launch (from its refresh row: the session it backed may be gone).
+      ...(launch != null ? { launch } : {}),
     });
     // The scope echo reads what the session row stores (minus the override).
     return { ...minted, ...grantSubject(dataGrant, userId), permissions: storedSessionPermissions(effective) };
@@ -495,15 +514,17 @@ export function createSessions (env: GlueEnv) {
 
   async function resolveAccess ({ userId, username, accessId, clientId }: {
     userId: string; username: string; accessId: string; clientId: string;
-  }): Promise<{ accessToken: string; apiEndpoint: string; permissions: Array<Record<string, unknown>> } | null> {
+  }): Promise<{ accessToken: string; apiEndpoint: string; permissions: Array<Record<string, unknown>>; launch?: SessionLaunch } | null> {
     const access = await findOAuthSessionAccess(userId, username, accessId, clientId);
     if (access == null || access.deleted != null || typeof access.token !== 'string') return null;
     if (typeof access.expires === 'number' && access.expires <= Date.now() / 1000) return null;
+    const launch = launchOfRow(access);
     // Same builder accesses.create uses, so the exchange returns what /accept minted.
     return {
       accessToken: access.token,
       apiEndpoint: ApiEndpoint.buildForAccess(access as { alias?: string | null; token?: string }, username),
       permissions: storedSessionPermissions(access.permissions),
+      ...(launch != null ? { launch } : {}),
     };
   }
 
@@ -576,6 +597,7 @@ export function createSessions (env: GlueEnv) {
     apiBase: string;
     addressAliases: string[];
     formerUsernames: string[];
+    launch?: SessionLaunch;
   } | null> {
     const username = await resolveUsername(userId);
     if (username == null) return null;
@@ -590,7 +612,9 @@ export function createSessions (env: GlueEnv) {
       throw err;
     }
     const s = grantSubject(grant, userId);
+    const launch = launchOfRow(access);
     return {
+      ...(launch != null ? { launch } : {}),
       username,
       created: typeof access.created === 'number' ? access.created : 0,
       expires: access.expires as number,
@@ -680,6 +704,7 @@ export function createSessions (env: GlueEnv) {
     }
     if (row == null) {
       const oauth = subject.clientData!.oauth!;
+      const launch = launchOfRow(subject);
       let minted: { accessId: string; accessToken: string } | null = null;
       try {
         // The subject's reach exactly (its stored permissions, the session
@@ -698,6 +723,8 @@ export function createSessions (env: GlueEnv) {
           alias: subject.alias,
           deviceName: DERIVED_DEVICE_PREFIX + subjectAccessId,
           exchange: { subjectClientId, subjectAccessId, ...(typeof subject.created === 'number' ? { subjectCreated: subject.created } : {}) },
+          // The subject's launch: the derived session carries its authority.
+          ...(launch != null ? { launch } : {}),
         });
       } catch (err: unknown) {
         // A concurrent first exchange won the slot: reuse its row.

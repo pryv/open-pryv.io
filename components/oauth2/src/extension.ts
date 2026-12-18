@@ -52,9 +52,9 @@
  *
  * Grammar rules the core enforces (a violation is a contract error: the
  * request answers `invalid_scope` and the server logs it):
- *   - `parse` must be pure and deterministic in (scope string, client): the
- *     consent offer is not carried in the signed state but re-derived at
- *     /accept and pinned by a digest.
+ *   - `parse` must be pure and deterministic in (scope string, client,
+ *     launch): the consent offer is not carried in the signed state but
+ *     re-derived at /accept and pinned by a digest.
  *   - at most one permission entry per stream (after canonicalisation:
  *     `a` and `:local:a` are the same stream);
  *   - no `defaultName` / `name` on a permission (consent must never create
@@ -111,13 +111,46 @@
  * `max` offer is never shown and is the largest: emit no display members
  * (labels, groups, texts) for `purpose: 'max'`.
  *
+ * `verifyLaunch` (optional): verifies the `launch` parameter of a registry
+ * client's authorization request. Without it the parameter is ignored. It
+ * answers `{ ok: true, context, burnId, exp, subjectBinding?, reach?,
+ * display? }` or `{ ok: false, description }`:
+ *   - `context`: any JSON value, at most `MAX_LAUNCH_CONTEXT_BYTES` (2048)
+ *     bytes of JSON; stored on the sessions of the authorization (and on
+ *     their refresh rows) and handed back to `parse`, `echo` and every
+ *     response hook as `launch.context`;
+ *   - `burnId`: 1 to 256 characters, the launch's one-use key: one consent
+ *     per `burnId`, platform-wide;
+ *   - `exp`: Unix seconds (an integer), after now and at most a day ahead;
+ *     the consent is refused from then on;
+ *   - `subjectBinding` (`{ salt, digest }`, salt 16 to 128 characters,
+ *     digest = base64url(SHA-256(salt || internal user id))): only that
+ *     account may consent with the launch;
+ *   - `reach` (`{ id }`, 1 to 128 characters of `[A-Za-z0-9_-]`): stored
+ *     with the context, not read by this release;
+ *   - `display`: texts by language for the consent screen (at most 8
+ *     languages, 300 characters each), given to a signed-in, bound account
+ *     only.
+ * The whole answer is at most `MAX_LAUNCH_BLOCK_BYTES` (4096) bytes of JSON.
+ * A refusal's description reaches the app (cut to 200 characters): keep it
+ * generic. A hook that throws, does not settle in time or answers out of
+ * these bounds fails the request (`server_error`): a bound is never
+ * truncated.
+ *
  * Hooks that may be asynchronous are bounded by
  * `oauth:extensionHookTimeoutMs` (default 5000): a hook that does not settle
  * in time is a hook failure.
  */
 
 import type { OAuthClient } from './storage.ts';
+import type { LaunchContext, VerifiedLaunch } from './launchState.ts';
+import {
+  MAX_LAUNCH_CONTEXT_BYTES, MAX_LAUNCH_BLOCK_BYTES, MAX_BURN_ID_LENGTH, MAX_LAUNCH_LIFETIME_SECONDS,
+  LAUNCH_DISPLAY_BOUNDS, LAUNCH_REACH_ID_RE, SUBJECT_BINDING_SALT_BOUNDS, SUBJECT_BINDING_DIGEST_RE,
+} from './launchState.ts';
 import { logServerError } from './serverLog.ts';
+
+export type { LaunchContext, VerifiedLaunch } from './launchState.ts';
 
 /** Contract versions this core supports. */
 export const SUPPORTED_API_VERSIONS = [1];
@@ -201,13 +234,28 @@ export type HookCtx = {
    * subject token's client and grant.
    */
   actor?: { clientId: string };
+  /**
+   * The launch context of the authorization the session comes from, as
+   * `verifyLaunch` answered it (optional context field; deeply frozen;
+   * absent when the authorization carried none).
+   */
+  launch?: LaunchContext;
 };
+
+/** What `verifyLaunch` answers (see the contract above). */
+export type VerifyLaunchResult =
+  | ({ ok: true } & VerifiedLaunch)
+  | { ok: false; description: string };
 
 export type OAuthExtension = {
   apiVersion: number;
   name: string;
   scopeGrammar: {
-    parse (scopeString: string, ctx: { client: ClientView; purpose: 'request' | 'max' }): ParseResult;
+    /**
+     * `launch` (optional context field): the verified launch context of the
+     * request, with `purpose: 'request'` only (never for `'max'`).
+     */
+    parse (scopeString: string, ctx: { client: ClientView; purpose: 'request' | 'max'; launch?: LaunchContext }): ParseResult;
     /**
      * The scope tokens naming what `permissions` (the minted session's)
      * hold, `requestedTokens` being the grammar tokens of the request. Parsed
@@ -217,7 +265,7 @@ export type OAuthExtension = {
      * subject is the grant's alias, so the echo may name the grammar's
      * pseudonym marker, e.g. for a `pairwise` client that did not ask for one.
      */
-    echo (ctx: { permissions: ExtPermission[]; requestedTokens: string[]; client: ClientView; aliased?: boolean; grantState?: unknown }): string[];
+    echo (ctx: { permissions: ExtPermission[]; requestedTokens: string[]; client: ClientView; aliased?: boolean; grantState?: unknown; launch?: LaunchContext }): string[];
     supported? (): string[];
     /**
      * The grant's state after a consent: `permissions` are the grant's final
@@ -229,6 +277,8 @@ export type OAuthExtension = {
   tokenResponse? (ctx: HookCtx): object | Promise<object>;
   idTokenClaims? (ctx: HookCtx): object | Promise<object>;
   introspectionClaims? (ctx: HookCtx): object | Promise<object>;
+  /** Verifies a registry client's `launch` parameter (see the contract above). */
+  verifyLaunch? (ctx: { launch: string; client: ClientView; issuer: string }): VerifyLaunchResult | Promise<VerifyLaunchResult>;
   claimsSupported?: string[];
 };
 
@@ -282,6 +332,7 @@ export function validateExtension (ext: unknown): OAuthExtension {
   for (const h of HOOK_NAMES) {
     if (e[h] != null && typeof e[h] !== 'function') throw new Error(`oauth extension: ${h} must be a function`);
   }
+  if (e.verifyLaunch != null && typeof e.verifyLaunch !== 'function') throw new Error('oauth extension: verifyLaunch must be a function');
   if (e.claimsSupported != null &&
       (!Array.isArray(e.claimsSupported) || e.claimsSupported.some((c) => typeof c !== 'string'))) {
     throw new Error('oauth extension: claimsSupported must be an array of strings');
@@ -453,4 +504,114 @@ export function frozenGrantState<T> (value: T): T {
     Object.freeze(value);
   }
   return value;
+}
+
+/** Whether the installed extension verifies launches (without it, `launch` is ignored). */
+export function hasVerifyLaunch (): boolean {
+  return typeof current?.verifyLaunch === 'function';
+}
+
+/**
+ * A launch context as the grammar and the hooks get it: a deeply frozen copy
+ * (the stored value is never handed out, so no hook can change what the next
+ * one reads). Undefined when there is none.
+ */
+export function frozenLaunch (launch: LaunchContext | null | undefined): LaunchContext | undefined {
+  if (launch == null || typeof launch !== 'object') return undefined;
+  const copy = JSON.parse(JSON.stringify({
+    context: launch.context ?? null,
+    ...(launch.reach != null && typeof launch.reach.id === 'string' ? { reach: { id: launch.reach.id } } : {}),
+  })) as LaunchContext;
+  return frozenGrantState(copy);
+}
+
+/**
+ * Run `verifyLaunch` on a `launch` request parameter. Answers the verified
+ * block (its JSON round trip, deeply frozen; members outside the contract
+ * dropped) or the extension's refusal. Throws (the caller answers
+ * `server_error`) when there is no such hook, when it throws or does not
+ * settle within the hook timeout, or when its answer is out of contract
+ * (shape, a bound, not JSON); the violation is logged.
+ */
+export async function runVerifyLaunch (
+  ctx: { launch: string; client: ClientView; issuer: string },
+  nowSeconds: number = Math.floor(Date.now() / 1000)
+): Promise<{ ok: true; launch: VerifiedLaunch } | { ok: false; description: string }> {
+  const ext = current;
+  const hook = ext?.verifyLaunch;
+  if (ext == null || typeof hook !== 'function') throw new Error('oauth extension: no verifyLaunch hook installed');
+  let out: unknown;
+  try {
+    out = await withHookTimeout('verifyLaunch', hook.call(ext, ctx));
+  } catch (err: unknown) {
+    logServerError(`oauth extension ${ext.name}: verifyLaunch failed`, err);
+    throw new Error('oauth extension hook verifyLaunch failed');
+  }
+  const refuse = (why: string): never => {
+    const e = new Error('oauth extension hook verifyLaunch answered out of contract: ' + why);
+    logServerError(`oauth extension ${ext.name}: verifyLaunch refused`, e);
+    throw e;
+  };
+  if (out == null || typeof out !== 'object' || Array.isArray(out)) return refuse('not an object');
+  const r = out as Record<string, unknown>;
+  if (r.ok === false) {
+    if (typeof r.description !== 'string') return refuse('a refusal needs a description string');
+    return { ok: false, description: r.description };
+  }
+  if (r.ok !== true) return refuse('ok must be true or false');
+  const jsonSize = (v: unknown, what: string): number => {
+    let json: string | undefined;
+    try {
+      json = JSON.stringify(v);
+    } catch (err: unknown) {
+      return refuse(`${what} is not JSON: ${(err as Error)?.message ?? String(err)}`);
+    }
+    if (typeof json !== 'string') return refuse(`${what} is not JSON`);
+    return Buffer.byteLength(json);
+  };
+  if (r.context === undefined) return refuse('context is required');
+  const contextSize = jsonSize(r.context, 'context');
+  if (contextSize > MAX_LAUNCH_CONTEXT_BYTES) return refuse(`context is ${contextSize} bytes of JSON, over ${MAX_LAUNCH_CONTEXT_BYTES}`);
+  if (typeof r.burnId !== 'string' || r.burnId.length === 0 || r.burnId.length > MAX_BURN_ID_LENGTH) {
+    return refuse(`burnId must be a string of 1 to ${MAX_BURN_ID_LENGTH} characters`);
+  }
+  if (!Number.isInteger(r.exp)) return refuse('exp must be an integer (Unix seconds)');
+  const exp = r.exp as number;
+  if (exp <= nowSeconds) return refuse('exp is not in the future');
+  if (exp > nowSeconds + MAX_LAUNCH_LIFETIME_SECONDS) return refuse(`exp is more than ${MAX_LAUNCH_LIFETIME_SECONDS} seconds ahead`);
+  const block: VerifiedLaunch = { context: r.context, burnId: r.burnId, exp };
+  if (r.subjectBinding !== undefined) {
+    const b = r.subjectBinding as Record<string, unknown> | null;
+    if (b == null || typeof b !== 'object' || Array.isArray(b)) return refuse('subjectBinding must be an object');
+    const S = SUBJECT_BINDING_SALT_BOUNDS;
+    if (typeof b.salt !== 'string' || b.salt.length < S.min || b.salt.length > S.max) {
+      return refuse(`subjectBinding.salt must be a string of ${S.min} to ${S.max} characters`);
+    }
+    if (typeof b.digest !== 'string' || !SUBJECT_BINDING_DIGEST_RE.test(b.digest)) {
+      return refuse('subjectBinding.digest must be 43 base64url characters');
+    }
+    block.subjectBinding = { salt: b.salt, digest: b.digest };
+  }
+  if (r.reach !== undefined) {
+    const reach = r.reach as Record<string, unknown> | null;
+    if (reach == null || typeof reach !== 'object' || Array.isArray(reach) ||
+        typeof reach.id !== 'string' || !LAUNCH_REACH_ID_RE.test(reach.id)) {
+      return refuse('reach must be { id } with 1 to 128 characters of [A-Za-z0-9_-]');
+    }
+    block.reach = { id: reach.id };
+  }
+  if (r.display !== undefined) {
+    const d = r.display as Record<string, unknown> | null;
+    const B = LAUNCH_DISPLAY_BOUNDS;
+    if (d == null || typeof d !== 'object' || Array.isArray(d)) return refuse('display must be an object');
+    const entries = Object.entries(d);
+    if (entries.length > B.languages) return refuse(`display has more than ${B.languages} languages`);
+    if (entries.some(([, text]) => typeof text !== 'string' || text.length > B.length)) {
+      return refuse(`display texts must be strings of at most ${B.length} characters`);
+    }
+    block.display = Object.fromEntries(entries) as Record<string, string>;
+  }
+  const blockSize = jsonSize(block, 'the answer');
+  if (blockSize > MAX_LAUNCH_BLOCK_BYTES) return refuse(`the answer is ${blockSize} bytes of JSON, over ${MAX_LAUNCH_BLOCK_BYTES}`);
+  return { ok: true, launch: frozenGrantState(JSON.parse(JSON.stringify(block)) as VerifiedLaunch) };
 }

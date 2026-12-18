@@ -81,6 +81,7 @@ type SessionHelpers = {
     chainPermissions?: Array<Record<string, unknown>>;
     alias?: string | null;
     audience?: string;
+    launch?: { context: unknown; reach?: { id: string } };
   }) => Promise<{ accessId: string; accessToken: string; apiEndpoint: string }>;
   setGrantOf: (userId: string, username: string, grantId: string, clientId: string) => Promise<void>;
   setGrantState: (userId: string, username: string, grantId: string, name: string, value: unknown) => Promise<void>;
@@ -503,7 +504,7 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
   // grant now bounds it (see below), never more; the data-grant is the
   // consent ceiling that revocation and scope-update govern.
   // ---------------------------------------------------------------------
-  async function createAccess ({ session, clientId, expiresAt, offer, grantedPermissions, grantPermissions, subjectChange, grantState, audience }: {
+  async function createAccess ({ session, clientId, expiresAt, offer, grantedPermissions, grantPermissions, subjectChange, grantState, audience, launch }: {
     session: { userId: string; username: string; _context?: Ctx };
     clientId: string;
     scope: string[];
@@ -515,6 +516,8 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
     grantState?: { name: string | null; value: unknown };
     /** The resource server the authorization names, recorded on the session. */
     audience?: string;
+    /** A registry client's verified launch context, recorded on the session. */
+    launch?: { context: unknown; reach?: { id: string } };
   }): Promise<{
     accessId: string;
     accessToken: string;
@@ -617,6 +620,8 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
       // An aliased (pseudonymous) grant: the session carries the same alias.
       alias: dataGrant.alias,
       ...(audience != null ? { audience } : {}),
+      // A registry client only (the CMC path has no launch).
+      ...(registry && launch != null ? { launch } : {}),
     });
     return {
       ...minted,

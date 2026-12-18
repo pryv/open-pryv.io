@@ -725,7 +725,8 @@ export default async function produceAccessesApiMethods (api: { register (...arg
       return next(errors.forbidden('clientData.dpop is reserved for the OAuth token-issuance path and cannot be set through accesses.create.'));
     }
     // `clientData.oauth` (a session's link to its consent grant, a grant's
-    // client) is written by the OAuth flow only, storage-direct.
+    // client, a session's launch context) is written by the OAuth flow only,
+    // storage-direct.
     if (cd != null && cd.oauth !== undefined) {
       return next(errors.forbidden('clientData.oauth is reserved for the OAuth authorization flow and cannot be set through accesses.create.'));
     }
@@ -947,6 +948,13 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     return typeof oauth?.dataGrantId === 'string' && oauth.dataGrantId.length > 0 ? oauth.dataGrantId : null;
   }
 
+  /** The launch context an OAuth session access records (with its grant), or null. */
+  function oauthLaunchOfSession (creator: { type?: unknown; clientData?: unknown } | null | undefined): Record<string, unknown> | null {
+    if (oauthGrantOfSession(creator) == null) return null;
+    const launch = (creator!.clientData as { oauth?: { launch?: unknown } }).oauth?.launch;
+    return launch != null && typeof launch === 'object' && !Array.isArray(launch) ? launch as Record<string, unknown> : null;
+  }
+
   async function createAccess (context: MethodContext, params: AccessesCreateParams, result: AccessesCreateResult, next: MethodNext) {
     const accessesRepository = storageLayer.accesses;
     if (params.type === 'shared') params.deviceName = null;
@@ -1000,10 +1008,16 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     // (`clientData.oauth.dataGrantId`, server-owned, refused from the body
     // above), so a later change of the grant narrows it, and the grant's
     // withdrawal deletes it, whichever session created it and whether that
-    // session still exists. `createdBy` stays the session.
+    // session still exists. `createdBy` stays the session. It inherits the
+    // session's launch context too: the launch follows the session's
+    // authority wherever it goes.
     const grantOfCreator = oauthGrantOfSession(context.access);
     if (grantOfCreator != null) {
-      params.clientData = { ...(params.clientData ?? {}), oauth: { dataGrantId: grantOfCreator } };
+      const launchOfCreator = oauthLaunchOfSession(context.access);
+      params.clientData = {
+        ...(params.clientData ?? {}),
+        oauth: { dataGrantId: grantOfCreator, ...(launchOfCreator != null ? { launch: launchOfCreator } : {}) },
+      };
     }
     accessesRepository.insertOne(context.user, params, async function (err: (Error & { isDuplicateIndex: (k: string) => boolean }) | null, newAccess: { id: string; [k: string]: unknown } | undefined) {
       if (err != null && usersRepository != null && params.alias != null) {
@@ -1206,7 +1220,8 @@ export default async function produceAccessesApiMethods (api: { register (...arg
    * a stolen bound token cannot reach this method in the first place.
    * The whole `clientData.oauth` sub-object is server-owned the same way
    * (a session's link to its consent grant: removing or changing it would let
-   * the session outlive a withdrawn grant; a grant's client): when the update
+   * the session outlive a withdrawn grant; a grant's client; a session's
+   * launch context, which the extension's hooks trust): when the update
    * touches `oauth`, it must come through unchanged (present or absent).
    * `clientData` is the app's own free-form data otherwise.
    */

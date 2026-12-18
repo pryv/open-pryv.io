@@ -17,7 +17,8 @@
  * Payload shape (JSON before base64url):
  *   { clientId, redirectUri, state, codeChallenge, codeChallengeMethod,
  *     scope: string[], userIdHint?, offer?, offerRef?, audience?, nonce?,
- *     issuer?, iat, exp }  (see `SignedStatePayload`)
+ *     issuer?, launch?, iat, exp }  (see `SignedStatePayload`; `launch` is
+ *     sealed, see launchState.ts)
  *
  * Wire format:  `<base64url(JSON)>.<base64url(HMAC-SHA256)>`
  *
@@ -86,6 +87,12 @@ export type SignedStatePayload = {
    * absent: the configured issuer. The consent steps must reach the same one.
    */
   issuer?: string;
+  /**
+   * Registry clients: the launch the extension verified (see launchState.ts),
+   * sealed: `enc` is unreadable without the state key, and bound to this
+   * authorization (client id and PKCE challenge).
+   */
+  launch?: { enc: string };
   iat: number;
   exp: number;
 };

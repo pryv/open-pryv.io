@@ -80,6 +80,8 @@ export type SubjectSession = {
    * index): an authorization made at a former address keeps exchanging.
    */
   formerUsernames?: string[];
+  /** The launch context the subject session records (handed to the hooks; the derived session copies it). */
+  launch?: { context: unknown; reach?: { id: string } };
 };
 
 export type ReadSubjectSession = (params: {
@@ -356,6 +358,7 @@ export async function handleTokenExchange (deps: TokenExchangeDeps, params: Toke
       subject: subject.subject,
       aliased: subject.aliased,
       grantState: subject.grantState,
+      ...(subject.launch != null ? { launch: subject.launch } : {}),
     });
   } catch (err: unknown) {
     logServerError('token exchange: registry token response failed', err);

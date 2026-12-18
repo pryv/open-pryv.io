@@ -41,6 +41,7 @@ import type { PlatformDB } from '../../../../storages/interfaces/platformStorage
 import { generateToken } from '../secureToken.ts';
 import * as storage from '../storage.ts';
 import type { OAuthCode, LegacyOAuthCode } from '../storage.ts';
+import type { LaunchContext } from '../launchState.ts';
 import { audit } from '../audit.ts';
 import { getClient, isRegistryClient, clientUnavailable } from '../clientRegistry.ts';
 import { authenticateClient } from '../clientSecret.ts';
@@ -67,6 +68,8 @@ export type AuthCodeAccessResolver = (params: {
   apiEndpoint: string;
   /** What the session row stores, without its selfRevoke override (the scope echo input). */
   permissions?: Array<Record<string, unknown>>;
+  /** The launch context the session records (registry clients), if any. */
+  launch?: LaunchContext;
 } | null>;
 
 /** Delete an access from this core's storage (best-effort orphan cleanup); false when there was none to delete. */
@@ -323,6 +326,9 @@ export async function handleAuthorizationCode (
     // not the consent on the code row: a grant narrowed since, or a feature
     // its defaults forbid, would make this answer and the refresh disagree.
     const sessionPermissions = issued.permissions ?? ((row.permissions ?? []) as unknown as Array<Record<string, unknown>>);
+    // The launch the session minted at /accept records (the code row carries
+    // none): handed to the hooks and kept on the refresh chain.
+    const launch: LaunchContext | undefined = issued.launch;
 
     // DPoP binding (RFC 9449 §5): stamp the pre-minted access with the
     // proof key's thumbprint BEFORE issuing any credential: a binding
@@ -384,6 +390,7 @@ export async function handleAuthorizationCode (
           ...(row.nonce != null ? { nonce: row.nonce } : {}),
           ...(row.authTime != null ? { authTime: row.authTime } : {}),
           ...(row.audience != null ? { audience: row.audience } : {}),
+          ...(launch != null ? { launch } : {}),
         });
       } catch (err) {
         logServerError('authorization_code: registry token response failed', err);
@@ -443,6 +450,8 @@ export async function handleAuthorizationCode (
           : {}),
         ...(row.audience != null ? { audience: row.audience } : {}),
         ...(row.issuer != null ? { issuer: row.issuer } : {}),
+        // The chain keeps the launch even once the session it backs is gone.
+        ...(row.kind === 'registry' && launch != null ? { launch } : {}),
         // The session this chain backs: retired at its first rotation.
         accessId: row.accessId,
       });
@@ -506,7 +515,7 @@ export async function handleAuthorizationCode (
    * issuing core can read the token from its own storage.
    */
   async function resolveIssuedAccess (row: OAuthCode | LegacyOAuthCode, accessId: string): Promise<
-    | { ok: true; accessToken: string; apiEndpoint: string; permissions?: Array<Record<string, unknown>> }
+    | { ok: true; accessToken: string; apiEndpoint: string; permissions?: Array<Record<string, unknown>>; launch?: LaunchContext }
     | { ok: false; status: number; error: string; description?: string }
   > {
     if (isLegacy(row)) {
@@ -546,6 +555,7 @@ export async function handleAuthorizationCode (
       accessToken: resolved.accessToken,
       apiEndpoint: resolved.apiEndpoint,
       ...(Array.isArray(resolved.permissions) ? { permissions: resolved.permissions } : {}),
+      ...(resolved.launch != null ? { launch: resolved.launch } : {}),
     };
   }
 }

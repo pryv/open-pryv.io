@@ -30,6 +30,12 @@
  * request alone, plus `authenticated: false`; an account the platform places
  * on another core answers 421 `wrong_core` with that core's URL, as /accept
  * does (see wrongCore.ts).
+ *
+ * A state carrying a verified launch (see launchState.ts): the offer is
+ * re-derived with it; signed in, an account the launch is not bound to is
+ * refused (403 `access_denied`, `reason: 'launch-wrong-account'`), and the
+ * bound one gets `launch: { display? }`. Signed out, nothing of the launch
+ * is answered.
  */
 
 import crypto from 'node:crypto';
@@ -42,8 +48,11 @@ import type { ResolvedScope } from '../scopeGrammar.ts';
 import { verifyState, stateKeyFromConfig } from '../signedState.ts';
 import { hasSigningKeys } from '../signingKeys.ts';
 import { getClient, isRegistryClient, clientUnavailable, servedLogoUri } from '../clientRegistry.ts';
-import { resolveRequestedScope, entryCeiling, grantTooLarge } from '../scopeGrammar.ts';
+import { resolveRequestedScope, entryCeiling, grantTooLarge, launchKey } from '../scopeGrammar.ts';
 import { extensionGeneration } from '../extension.ts';
+import type { VerifiedLaunch } from '../launchState.ts';
+import { openLaunch, launchAad, launchContextOf, subjectBindingMatches, launchIdOf } from '../launchState.ts';
+import { audit } from '../audit.ts';
 import type { CurrentGrant } from '../consentComposition.ts';
 import { composeShownOffer, subjectModeOf, streamIdsOf } from '../consentComposition.ts';
 import type { WrongCoreSession } from '../wrongCore.ts';
@@ -84,7 +93,8 @@ export type OfferDeps = {
 };
 
 export type StateOffer =
-  | { ok: true; client: OAuthClient; resolved: ResolvedScope }
+  /** `launch`: the verified launch the state carries, opened (absent: none). */
+  | { ok: true; client: OAuthClient; resolved: ResolvedScope; launch?: VerifiedLaunch }
   | { ok: false; status: number; error: string; description: string };
 
 /** Bound on the memoised re-derivations (one per live state). */
@@ -93,13 +103,13 @@ export const OFFER_CACHE_SIZE = 1000;
 type CacheEntry = { resolved: ResolvedScope; expiresAt: number };
 const offerCache = new Map<string, CacheEntry>();
 
-function cacheKey (payload: SignedStatePayload, client: OAuthClient, oidcEnabled: boolean): string {
-  // The installed grammar, the digest, the scope and the client version
-  // together name one re-derivation; a client edit (new `updatedAt`) or
-  // another grammar never hits an old entry.
-  return crypto.createHash('sha256')
-    .update(JSON.stringify([extensionGeneration(), oidcEnabled, payload.clientId, String(client.updatedAt), payload.scope, payload.offerRef?.digest]))
-    .digest('base64url');
+function cacheKey (payload: SignedStatePayload, client: OAuthClient, oidcEnabled: boolean, launch: VerifiedLaunch | null): string {
+  // The installed grammar, the digest, the scope, the client version and the
+  // launch together name one re-derivation; a client edit (new `updatedAt`)
+  // or another grammar never hits an old entry.
+  const parts: unknown[] = [extensionGeneration(), oidcEnabled, payload.clientId, String(client.updatedAt), payload.scope, payload.offerRef?.digest];
+  if (launch != null) parts.push(launchKey(launchContextOf(launch)));
+  return crypto.createHash('sha256').update(JSON.stringify(parts)).digest('base64url');
 }
 
 function cacheGet (key: string): ResolvedScope | null {
@@ -145,11 +155,21 @@ export async function resolveStateOffer (
   if (unavailable != null) {
     return { ok: false, status: 403, error: 'access_denied', description: unavailable.description };
   }
+  // The verified launch, sealed in the state: opened with this authorization
+  // (client id and PKCE challenge); a block that does not open is a state
+  // that was not issued as such.
+  let launch: VerifiedLaunch | null = null;
+  if (payload.launch != null) {
+    launch = openLaunch(stateKeyFromConfig(deps.config), launchAad(payload.clientId, payload.codeChallenge), payload.launch.enc);
+    if (launch == null) return { ok: false, status: 400, error: 'invalid_request', description: 'signed state malformed' };
+  }
+  const withLaunch = launch != null ? { launch } : {};
   const oidcEnabled = hasSigningKeys(deps.config);
-  const key = cacheKey(payload, client, oidcEnabled);
+  const key = cacheKey(payload, client, oidcEnabled, launch);
   const cached = cacheGet(key);
-  if (cached != null) return { ok: true, client, resolved: cached };
-  const resolved = resolveRequestedScope(client, payload.scope.join(' '), { oidcEnabled });
+  if (cached != null) return { ok: true, client, resolved: cached, ...withLaunch };
+  const resolved = resolveRequestedScope(client, payload.scope.join(' '),
+    { oidcEnabled, ...(launch != null ? { launch: launchContextOf(launch) } : {}) });
   if (!resolved.ok) {
     return { ok: false, status: 400, error: 'invalid_scope', description: resolved.description };
   }
@@ -163,8 +183,15 @@ export async function resolveStateOffer (
   }
   // `exp` is in seconds (the state's own lifetime).
   cacheSet(key, resolved, payload.exp * 1000);
-  return { ok: true, client, resolved };
+  return { ok: true, client, resolved, ...withLaunch };
 }
+
+/** The refusal of an account a launch is not bound to (`/offer`, `/accept`). */
+export const LAUNCH_WRONG_ACCOUNT = {
+  error: 'access_denied',
+  error_description: 'this authorization was started for another account',
+  reason: 'launch-wrong-account',
+};
 
 /**
  * The signed-in user behind an optional `username` + `userToken` pair: the
@@ -262,6 +289,14 @@ export function handleOffer (deps: OfferDeps) {
       const refusal = consentAudienceAnswer('mismatch');
       return sendJson(res, refusal.status, refusal.body);
     }
+    // A launch bound to one account: told here, to the signed-in account
+    // about itself only, before the screen (and the launch's texts) is shown.
+    if (r.launch != null && !subjectBindingMatches(r.launch.subjectBinding, session.userId)) {
+      await audit('oauth.consent.refused', {
+        clientId: c.clientId, requestedScope: verified.payload.scope, reason: LAUNCH_WRONG_ACCOUNT.reason, launchId: launchIdOf(r.launch.burnId),
+      });
+      return sendJson(res, 403, LAUNCH_WRONG_ACCOUNT);
+    }
     const currentGrant = deps.readRegistryGrant != null
       ? await deps.readRegistryGrant({ session, clientId: c.clientId, streamIds: streamIdsOf(r.resolved.offer.permissions) })
       : null;
@@ -287,6 +322,8 @@ export function handleOffer (deps: OfferDeps) {
       currentGrant: currentGrant == null ? null : { subjectMode: subjectModeOf(currentGrant.aliased) },
       subjectChange: composition.subjectChange,
       ...(adopt != null ? { addressAlias: adopt } : {}),
+      // The launch's texts, for the bound account only (never signed out).
+      ...(r.launch != null ? { launch: { ...(r.launch.display != null ? { display: r.launch.display } : {}) } } : {}),
     });
   };
 }

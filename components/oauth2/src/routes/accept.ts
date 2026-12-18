@@ -58,6 +58,12 @@
  * An account the platform places on another core answers 421 `wrong_core`
  * with that core's URL instead of the uniform 401 (see wrongCore.ts).
  *
+ * A state carrying a verified launch (see launchState.ts): a launch past its
+ * expiry is refused (`launch-expired`), an account it is not bound to too
+ * (403, `launch-wrong-account`), both before anything is written; once every
+ * other check passed, the launch is burnt (one consent per launch; already
+ * burnt: `launch-used`) and the session records its context.
+ *
  * Refuse path: when the user declines, the consent UI does NOT call
  * this endpoint: it calls `POST /oauth2/authorize/refuse` (see
  * refuse.ts), which verifies the signed state and returns the
@@ -78,16 +84,18 @@ import type { PlatformRoutedLabel } from '../audienceAccount.ts';
 import { consentAudienceRefusal, consentAudienceAnswer, auditAudienceRefusal, addressAliasOfAudience, audienceNamesUsername, issuerAccountRefusal, AUDIENCE_ACCOUNT_MISMATCH } from '../audienceAccount.ts';
 import type { PerUserIssuerOf } from '../perUserIssuer.ts';
 import { requestIssuer, stateIssuerRefusal } from '../perUserIssuer.ts';
+import type { LaunchContext, VerifiedLaunch } from '../launchState.ts';
+import { launchContextOf, launchIdOf, subjectBindingMatches } from '../launchState.ts';
 const require = createRequire(import.meta.url);
 
-const { resolveStateOffer } = require('./offer.ts');
+const { resolveStateOffer, LAUNCH_WRONG_ACCOUNT } = require('./offer.ts');
 const { composeShownOffer, nextGrantPermissions, grantEntryCount, REQUEST_NO_REACH, streamIdsOf } = require('../consentComposition.ts');
 const { getClient, clientUnavailable } = require('../clientRegistry.ts');
 const { clientLifetimes } = require('../clientLifetimes.ts');
 
 const { generateToken } = require('../secureToken.ts');
 const { verifyState, stateKeyFromConfig } = require('../signedState.ts');
-const { setCode, CODE_TTL_SECONDS: STORED_CODE_TTL_SECONDS } = require('../storage.ts');
+const { setCode, markLaunchUsed, CODE_TTL_SECONDS: STORED_CODE_TTL_SECONDS } = require('../storage.ts');
 const { recordFirstConsent, METADATA_STALE } = require('../clientMetadata.ts');
 const { grantedScopeTokens, entryCeiling, grantTooLarge } = require('../scopeGrammar.ts');
 const { computeGrantState, toClientView } = require('../extension.ts');
@@ -201,6 +209,11 @@ export type CreateAccess = (params: {
    * refuse the token when `oauth:audienceBoundSessions` is on.
    */
   audience?: string;
+  /**
+   * A registry client's authorization carrying a verified launch: the
+   * session records it (`clientData.oauth.launch`, server-owned).
+   */
+  launch?: LaunchContext;
 }) => Promise<{
   accessId: string;
   accessToken: string;
@@ -344,11 +357,24 @@ export function handleAccept (deps: AcceptDeps) {
     // it (digest-checked) instead of reading it from the state.
     let synthesised: ResolvedScope | null = null;
     let registryClient: OAuthClient | null = null;
+    // The verified launch the state carries (registry clients), opened.
+    let launch: VerifiedLaunch | null = null;
     if (payload.offer == null && payload.offerRef != null) {
       const r = await resolveStateOffer({ config: deps.config, platform: deps.platform }, payload);
       if (!r.ok) return sendJson(res, r.status, { error: r.error, error_description: r.description });
       synthesised = r.resolved;
       registryClient = r.client;
+      launch = r.launch ?? null;
+      // A launch past its own expiry consents to nothing (the state may live
+      // longer than the launch).
+      if (launch != null && Date.now() / 1000 >= launch.exp) {
+        await audit('oauth.consent.refused', {
+          clientId: payload.clientId, requestedScope: payload.scope, reason: 'launch-expired', launchId: launchIdOf(launch.burnId),
+        });
+        return sendJson(res, 400, {
+          error: 'invalid_request', error_description: 'the launch has expired, restart the authorization flow', reason: 'launch-expired',
+        });
+      }
     } else if (payload.offer == null) {
       // Every authorize-issued state carries the resolved offer; a
       // state without one is stale or foreign.
@@ -471,6 +497,14 @@ export function handleAccept (deps: AcceptDeps) {
       const s = await resolveSession();
       if (isRefusal(s)) return sendJson(res, s.status, s.body);
       session = s;
+      // A launch bound to another account: refused before anything is
+      // written (the launch is not burnt).
+      if (launch != null && !subjectBindingMatches(launch.subjectBinding, session.userId)) {
+        await audit('oauth.consent.refused', {
+          clientId: payload.clientId, requestedScope: payload.scope, reason: LAUNCH_WRONG_ACCOUNT.reason, launchId: launchIdOf(launch.burnId),
+        });
+        return sendJson(res, 403, LAUNCH_WRONG_ACCOUNT);
+      }
       const current: CurrentGrant | null = deps.readRegistryGrant != null
         ? await deps.readRegistryGrant({
           session,
@@ -585,6 +619,28 @@ export function handleAccept (deps: AcceptDeps) {
       }
     };
 
+    // One consent per launch: burnt last, once every check passed and just
+    // before the consent is written (atomic: of two concurrent consents of one
+    // launch, one gets here). A failure from here on leaves it burnt: the app
+    // starts a new launch.
+    if (launch != null) {
+      let fresh: boolean;
+      try {
+        fresh = await markLaunchUsed(deps.platform, launch.burnId, launch.exp * 1000);
+      } catch (err: unknown) {
+        await releaseUnit();
+        logServerError('accept: the launch could not be marked used', err);
+        return sendJson(res, 500, { error: 'server_error', error_description: 'failed to record the launch' });
+      }
+      if (!fresh) {
+        await releaseUnit();
+        await audit('oauth.consent.refused', {
+          clientId: payload.clientId, requestedScope: payload.scope, reason: 'launch-used', launchId: launchIdOf(launch.burnId),
+        });
+        return sendJson(res, 400, { error: 'invalid_request', error_description: 'launch already used', reason: 'launch-used' });
+      }
+    }
+
     // Mint the app access under the resolved user. The durable consent
     // record (CMC data-grant, or the registry client's grant) is created or
     // updated first through the API on the user's behalf; the session is
@@ -614,6 +670,9 @@ export function handleAccept (deps: AcceptDeps) {
         // can exchange; an app-account session keeps no audience (it would be
         // refused at the data API with no exchange to replace it).
         ...(synthesised != null && payload.audience != null ? { audience: payload.audience } : {}),
+        // The session carries the launch (server-owned), as every session of
+        // this authorization will.
+        ...(launch != null ? { launch: launchContextOf(launch) } : {}),
       });
     } catch (err: unknown) {
       await releaseUnit();
@@ -699,7 +758,7 @@ export function handleAccept (deps: AcceptDeps) {
       try {
         grantedTokens = grantedScopeTokens(registryClient!, synthesised.coreTokens, synthesised.grammarTokens,
           access.sessionPermissions ?? access.permissions ?? grantedPermissions,
-          { aliased: access.aliased === true, grantState: grantState?.value });
+          { aliased: access.aliased === true, grantState: grantState?.value, ...(launch != null ? { launch: launchContextOf(launch) } : {}) });
       } catch (err: unknown) {
         logServerError('accept: granted scope of a registry consent could not be computed (the request is recorded)', err);
       }
@@ -772,6 +831,8 @@ export function handleAccept (deps: AcceptDeps) {
       ...(access.dataGrantAccessId != null ? { dataGrantAccessId: access.dataGrantAccessId } : {}),
       ...(subjectChange != null ? { subjectChange } : {}),
       ...(validationLevel != null ? { validationLevel } : {}),
+      // Never the context nor the burn id.
+      ...(launch != null ? { launch: true, launchId: launchIdOf(launch.burnId), ...(launch.reach != null ? { launchReach: true } : {}) } : {}),
     });
 
     const sep = payload.redirectUri.indexOf('?') >= 0 ? '&' : '?';
