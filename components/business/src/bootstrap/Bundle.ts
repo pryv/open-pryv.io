@@ -18,7 +18,8 @@ import type {} from 'node:fs';
  *
  * The schema is versioned. Consumers accept any bundle whose version is in
  * 1..BUNDLE_VERSION (forward-compat is rejected loudly so a downgrade can't
- * silently strip a field). Producers always emit the latest version.
+ * silently strip a field). Producers emit version 6, or 7 when the bundle
+ * carries a field of v7 (see below).
  *
  * v1: original shape.
  * v2: optional `platformSecrets.letsEncrypt.atRestKey`: base64 32-byte
@@ -58,9 +59,25 @@ import type {} from 'node:fs';
  *     (`host:port`) of the issuing core, sent by an issuer without
  *     `dns.domain` (DNSless multi-core): its joiner has no DNS discovery and
  *     joins the platform's Raft cluster through them.
+ * v7: optional `platformSecrets.auth.keyRootPrevious` (the root the platform
+ *     ran under before `auth.keyRoot`, a string used as is),
+ *     `platformSecrets.mfa.totpSecretsKey` (`services.mfa.methods.totp.secretsKey`)
+ *     and `platformSecrets.account.transferIdentitySecretsKey`
+ *     (`account.autoDeletion.transfer.identitySecretsKey`), the two keys base64
+ *     of 32 bytes: the keys pinned on the platform, so a core joined later
+ *     reads the same TOTP secrets and transfer identities. Each is embedded
+ *     when the issuing core has it set; the joiner copies it into its
+ *     bootstrap config.
+ *
+ * Since v7 the issuer stamps the lowest version that carries what the bundle
+ * holds (6 when none of the v7 fields is present), so a platform without them
+ * keeps joining cores of the release before; a joiner still refuses a version
+ * it does not know, and a bundle carrying a field its version does not have.
  */
 
-const BUNDLE_VERSION = 6;
+const BUNDLE_VERSION = 7;
+/** The version stamped on a bundle without any field of v7. */
+const BASE_VERSION = 6;
 
 // The values of `cluster.peerAuth` and the rule of `storages.engines.rqlite.auth.username`
 // (kept here so this module stays free of dependencies).
@@ -81,23 +98,27 @@ type AssembleInput = {
   cluster: { domain: string; ackUrl: string; joinToken: string; caCertPem: string };
   node: { id: string; ip?: string | null; hosting?: string | null; url?: string | null; certPem: string; keyPem: string };
   platformSecrets: {
-    auth: { adminAccessKey: string; filesReadTokenSecret: string; keyRoot?: string | null };
+    auth: { adminAccessKey: string; filesReadTokenSecret: string; keyRoot?: string | null; keyRootPrevious?: string | null };
     letsEncrypt?: { atRestKey?: string };
     platform?: { piiHmacKey?: string };
     cluster?: PeerSecrets | null;
     rqlite?: { auth?: RqliteAuthSecrets | null } | null;
     accountErasure?: { ledger?: { hmacKey?: string | null } | null } | null;
+    mfa?: { totpSecretsKey?: string | null } | null;
+    account?: { transferIdentitySecretsKey?: string | null } | null;
   };
   rqlite?: { raftPort?: number; httpPort?: number; joinAddresses?: string[] | null };
 };
 
 type PlatformSecretsAssembled = {
-  auth: { adminAccessKey: string; filesReadTokenSecret: string; keyRoot?: string };
+  auth: { adminAccessKey: string; filesReadTokenSecret: string; keyRoot?: string; keyRootPrevious?: string };
   letsEncrypt?: { atRestKey: string };
   platform?: { piiHmacKey: string };
   cluster?: PeerSecrets;
   rqlite?: { auth: RqliteAuthSecrets };
   accountErasure?: { ledger: { hmacKey: string } };
+  mfa?: { totpSecretsKey: string };
+  account?: { transferIdentitySecretsKey: string };
 };
 
 type BundleShape = {
@@ -186,6 +207,13 @@ function assemble (input: AssembleInput): BundleShape {
   if (ledgerHmacKey != null) {
     platformSecrets.accountErasure = { ledger: { hmacKey: ledgerHmacKey } };
   }
+  const keyRootPrevious = input.platformSecrets.auth.keyRootPrevious;
+  if (keyRootPrevious != null) platformSecrets.auth.keyRootPrevious = keyRootPrevious;
+  const totpSecretsKey = input.platformSecrets.mfa?.totpSecretsKey;
+  if (totpSecretsKey != null) platformSecrets.mfa = { totpSecretsKey };
+  const transferIdentitySecretsKey = input.platformSecrets.account?.transferIdentitySecretsKey;
+  if (transferIdentitySecretsKey != null) platformSecrets.account = { transferIdentitySecretsKey };
+  validateV7Secrets(platformSecrets, 'Bundle.assemble');
   const rqliteOut: BundleShape['rqlite'] = {
     raftPort: rqlite.raftPort ?? 4002,
     httpPort: rqlite.httpPort ?? 4001
@@ -195,7 +223,7 @@ function assemble (input: AssembleInput): BundleShape {
     rqliteOut.joinAddresses = [...rqlite.joinAddresses];
   }
   return {
-    version: BUNDLE_VERSION,
+    version: lowestVersion(platformSecrets),
     issuedAt: new Date().toISOString(),
     cluster: {
       domain: input.cluster.domain,
@@ -214,6 +242,51 @@ function assemble (input: AssembleInput): BundleShape {
     platformSecrets,
     rqlite: rqliteOut
   };
+}
+
+/** Whether the platform secrets hold a field of v7. */
+function hasV7Fields (platformSecrets: Record<string, unknown>): boolean {
+  const auth = platformSecrets.auth as Record<string, unknown> | undefined;
+  return (auth != null && auth.keyRootPrevious !== undefined) || platformSecrets.mfa !== undefined || platformSecrets.account !== undefined;
+}
+
+/** The lowest version that carries these platform secrets. */
+function lowestVersion (platformSecrets: PlatformSecretsAssembled): number {
+  return hasV7Fields(platformSecrets) ? 7 : BASE_VERSION;
+}
+
+/** A base64 value of exactly 32 bytes. */
+function isKey32 (value: unknown): boolean {
+  return typeof value === 'string' && value.length > 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(value.trim()) && Buffer.from(value, 'base64').length === 32;
+}
+
+/**
+ * v7 fields, when present: `auth.keyRootPrevious` a non-empty string differing
+ * from `auth.keyRoot`; `mfa.totpSecretsKey` and
+ * `account.transferIdentitySecretsKey` base64 of 32 bytes.
+ */
+function validateV7Secrets (platformSecrets: unknown, context: string): void {
+  const isMap = (v: unknown): v is Record<string, unknown> => v != null && typeof v === 'object' && !Array.isArray(v);
+  if (!isMap(platformSecrets)) return;
+  const auth = isMap(platformSecrets.auth) ? platformSecrets.auth : {};
+  const previous = auth.keyRootPrevious;
+  if (previous !== undefined) {
+    if (typeof previous !== 'string' || previous.length === 0) {
+      throw new Error(`${context}: platformSecrets.auth.keyRootPrevious must be a non-empty string`);
+    }
+    if (auth.keyRoot == null) throw new Error(`${context}: platformSecrets.auth.keyRootPrevious comes with platformSecrets.auth.keyRoot only`);
+    if (previous === auth.keyRoot) throw new Error(`${context}: platformSecrets.auth.keyRootPrevious must differ from platformSecrets.auth.keyRoot`);
+  }
+  if (platformSecrets.mfa !== undefined) {
+    if (!isMap(platformSecrets.mfa) || !isKey32(platformSecrets.mfa.totpSecretsKey)) {
+      throw new Error(`${context}: platformSecrets.mfa must be { totpSecretsKey } with a base64 32-byte key`);
+    }
+  }
+  if (platformSecrets.account !== undefined) {
+    if (!isMap(platformSecrets.account) || !isKey32(platformSecrets.account.transferIdentitySecretsKey)) {
+      throw new Error(`${context}: platformSecrets.account must be { transferIdentitySecretsKey } with a base64 32-byte key`);
+    }
+  }
 }
 
 /** v6 `rqlite.joinAddresses`, when present: 1 to 16 Raft addresses (`host:port`). */
@@ -278,6 +351,10 @@ function validate (bundleIn: unknown): BundleShape {
   validatePeerSecrets(bundle.platformSecrets.cluster);
   validateRqliteAuthSecrets(bundle.platformSecrets.rqlite);
   validateLedgerSecrets(bundle.platformSecrets.accountErasure);
+  if (hasV7Fields(bundle.platformSecrets as unknown as Record<string, unknown>) && bundle.version < 7) {
+    throw new Error(`Bundle.validate: a version ${bundle.version} bundle carries a field of version 7 (keyRootPrevious, mfa, account)`);
+  }
+  validateV7Secrets(bundle.platformSecrets, 'Bundle.validate');
   requireAll(bundle.rqlite, REQUIRED_RQLITE, 'bundle.rqlite');
   if (bundle.rqlite.joinAddresses !== undefined) validateJoinAddresses(bundle.rqlite.joinAddresses, 'Bundle.validate');
   return bundle;
@@ -345,4 +422,4 @@ function requireAll (obj: unknown, keys: readonly string[], context: string): vo
   }
 }
 
-export { BUNDLE_VERSION, assemble, validate };
+export { BUNDLE_VERSION, BASE_VERSION, assemble, validate };

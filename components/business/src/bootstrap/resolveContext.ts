@@ -35,6 +35,12 @@ export interface BootstrapContext {
     peer: { peerKey: string; peerAuth: string } | null;
     rqliteAuth: { username: string; password: string; enforce: boolean } | null;
     ledgerHmacKey: string | null;
+    /** Bundle v7: `auth.keyRootPrevious` (only with `auth.keyRoot`). */
+    keyRootPrevious: string | null;
+    /** Bundle v7: `services.mfa.methods.totp.secretsKey`. */
+    totpSecretsKey: string | null;
+    /** Bundle v7: `account.autoDeletion.transfer.identitySecretsKey`. */
+    transferIdentitySecretsKey: string | null;
   };
   /**
    * `joinAddresses`: this core's Raft address (`core.ip:raftPort`) when it has
@@ -108,6 +114,15 @@ export function resolveContext (config: ConfigReader, args: CliArgs): BootstrapC
   const rawLedgerKey = config.get('accountErasure:ledger:hmacKey');
   const ledgerHmacKey = isUsableSecret(rawLedgerKey) && explicitKeyBytes(rawLedgerKey) != null ? rawLedgerKey.trim() : null;
 
+  // Bundle v7: the previous key root and the pinned TOTP and transfer-identity
+  // keys, when this core has them set: a joiner without them would read
+  // neither the TOTP secrets nor the transfer identities. A set but unusable
+  // value is refused (the joiner would derive other keys).
+  const keyRootPrevious = optionalSecret(config.get('auth:keyRootPrevious'), 'auth.keyRootPrevious', isUsableSecret);
+  const totpSecretsKey = optionalSecret(config.get('services:mfa:methods:totp:secretsKey'), 'services.mfa.methods.totp.secretsKey', isKey32Secret);
+  const transferIdentitySecretsKey = optionalSecret(config.get('account:autoDeletion:transfer:identitySecretsKey'),
+    'account.autoDeletion.transfer.identitySecretsKey', isKey32Secret);
+
   const rawRaftPort = config.get('storages:engines:rqlite:raftPort');
   // A number, or the digits of an environment override.
   const raftPort = typeof rawRaftPort === 'number'
@@ -126,7 +141,19 @@ export function resolveContext (config: ConfigReader, args: CliArgs): BootstrapC
     tokensPath,
     dnsDomain,
     ackUrlBase,
-    secrets: { adminAccessKey, filesReadTokenSecret, keyRoot, letsEncryptAtRestKey, piiHmacKey, peer, rqliteAuth, ledgerHmacKey },
+    secrets: {
+      adminAccessKey,
+      filesReadTokenSecret,
+      keyRoot,
+      letsEncryptAtRestKey,
+      piiHmacKey,
+      peer,
+      rqliteAuth,
+      ledgerHmacKey,
+      keyRootPrevious: keyRoot == null ? null : keyRootPrevious,
+      totpSecretsKey,
+      transferIdentitySecretsKey
+    },
     rqlite: { raftPort, httpPort, joinAddresses },
     trustedCaFile: trustedCaFileOf(config.get('storages:engines:rqlite:tls'))
   };
@@ -146,6 +173,18 @@ export function raftAddress (host: string, port: number): string {
 /** A set, non-placeholder secret value. */
 export function isUsableSecret (v: unknown): v is string {
   return typeof v === 'string' && v.length > 0 && !v.includes('REPLACE') && weakSecretReason(v) == null;
+}
+
+/** A usable secret that is base64 of 32 bytes (the TOTP and transfer-identity keys). */
+function isKey32Secret (v: unknown): v is string {
+  return isUsableSecret(v) && Buffer.from(v, 'base64').length === 32;
+}
+
+/** An optional secret: null when unset, the value when usable, else refused. */
+function optionalSecret (raw: unknown, name: string, usable: (v: unknown) => v is string): string | null {
+  if (raw == null || raw === '') return null;
+  if (!usable(raw)) throw new Error(name + ' is set but is not a usable value (placeholder, not a string, or not the expected key); cannot ship a bundle.');
+  return raw;
 }
 
 /** The port of an rqlite HTTP URL (explicit, or the scheme's default), or null. */
