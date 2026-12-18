@@ -123,9 +123,12 @@
  *     per `burnId`, platform-wide;
  *   - `exp`: Unix seconds (an integer), after now and at most a day ahead;
  *     the consent is refused from then on;
- *   - `subjectBinding` (`{ salt, digest }`, salt 16 to 128 characters,
- *     digest = base64url(SHA-256(salt || internal user id))): only that
- *     account may consent with the launch;
+ *   - `subjectBinding`: only that account may consent with the launch, in
+ *     one of two forms: `{ salt, digest }` (salt 16 to 128 characters,
+ *     digest = base64url(SHA-256(salt || internal user id))), or
+ *     `{ account }` (1 to 100 characters of `[A-Za-z0-9-]`, any case: a name
+ *     of the account's address, its username or an alias, as in its API
+ *     endpoint; resolved by the core at each check);
  *   - `reach` (`{ id }`, 1 to 128 characters of `[A-Za-z0-9_-]`): stored
  *     with the context, not read by this release;
  *   - `display`: texts by language for the consent screen (at most 8
@@ -146,7 +149,7 @@ import type { OAuthClient } from './storage.ts';
 import type { LaunchContext, VerifiedLaunch } from './launchState.ts';
 import {
   MAX_LAUNCH_CONTEXT_BYTES, MAX_LAUNCH_BLOCK_BYTES, MAX_BURN_ID_LENGTH, MAX_LAUNCH_LIFETIME_SECONDS,
-  LAUNCH_DISPLAY_BOUNDS, LAUNCH_REACH_ID_RE, SUBJECT_BINDING_SALT_BOUNDS, SUBJECT_BINDING_DIGEST_RE,
+  LAUNCH_DISPLAY_BOUNDS, LAUNCH_REACH_ID_RE, SUBJECT_BINDING_SALT_BOUNDS, SUBJECT_BINDING_DIGEST_RE, SUBJECT_BINDING_ACCOUNT_RE,
 } from './launchState.ts';
 import { logServerError } from './serverLog.ts';
 
@@ -583,14 +586,23 @@ export async function runVerifyLaunch (
   if (r.subjectBinding !== undefined) {
     const b = r.subjectBinding as Record<string, unknown> | null;
     if (b == null || typeof b !== 'object' || Array.isArray(b)) return refuse('subjectBinding must be an object');
-    const S = SUBJECT_BINDING_SALT_BOUNDS;
-    if (typeof b.salt !== 'string' || b.salt.length < S.min || b.salt.length > S.max) {
-      return refuse(`subjectBinding.salt must be a string of ${S.min} to ${S.max} characters`);
+    // One form only: `{ account }`, or `{ salt, digest }`.
+    if ('account' in b) {
+      if ('salt' in b || 'digest' in b) return refuse('subjectBinding must be { account } or { salt, digest }, not both');
+      if (typeof b.account !== 'string' || !SUBJECT_BINDING_ACCOUNT_RE.test(b.account)) {
+        return refuse('subjectBinding.account must be 1 to 100 characters of [A-Za-z0-9-]');
+      }
+      block.subjectBinding = { account: b.account.toLowerCase() };
+    } else {
+      const S = SUBJECT_BINDING_SALT_BOUNDS;
+      if (typeof b.salt !== 'string' || b.salt.length < S.min || b.salt.length > S.max) {
+        return refuse(`subjectBinding.salt must be a string of ${S.min} to ${S.max} characters`);
+      }
+      if (typeof b.digest !== 'string' || !SUBJECT_BINDING_DIGEST_RE.test(b.digest)) {
+        return refuse('subjectBinding.digest must be 43 base64url characters');
+      }
+      block.subjectBinding = { salt: b.salt, digest: b.digest };
     }
-    if (typeof b.digest !== 'string' || !SUBJECT_BINDING_DIGEST_RE.test(b.digest)) {
-      return refuse('subjectBinding.digest must be 43 base64url characters');
-    }
-    block.subjectBinding = { salt: b.salt, digest: b.digest };
   }
   if (r.reach !== undefined) {
     const reach = r.reach as Record<string, unknown> | null;

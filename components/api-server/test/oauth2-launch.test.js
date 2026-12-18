@@ -596,4 +596,133 @@ describe('[OLNC] OAuth launch context end to end', function () {
     assert.equal(e.error, 'invalid_scope', JSON.stringify(e));
     assert.equal(seen.verify.length, 0);
   });
+
+  // --- Binding by account name (`subjectBinding: { account }`) ---
+
+  const WRONG_ACCOUNT = { error: 'access_denied', error_description: 'this authorization was started for another account', reason: 'launch-wrong-account' };
+
+  /** A launch bound by account name. */
+  function namedLaunch (name) {
+    return newLaunch({ subjectBinding: { account: name } });
+  }
+
+  async function aliasedAccess (who) {
+    const res = await coreRequest.post('/' + who.username + '/accesses').set('Authorization', who.token)
+      .send({ name: 'shared-' + cuid(), type: 'shared', randomAlias: true, permissions: [{ streamId: 'a', level: 'read' }] });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    return res.body.access;
+  }
+
+  async function addressAlias (who) {
+    const res = await coreRequest.post('/' + who.username + '/account/address-aliases').set('Authorization', who.token).send({});
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    return res.body.addressAlias.alias;
+  }
+
+  /** `who` consents with a launch bound to `name`: /offer answers its texts, /accept passes, the launch is burnt. */
+  async function passesAt (name, who) {
+    const l = namedLaunch(name);
+    const state = consentState(await authorize({ launch: l.value }));
+    const o = await offer(state, who);
+    assert.equal(o.status, 200, JSON.stringify(o.body));
+    assert.deepEqual(o.body.launch, { display: l.answer.display });
+    const a = await accept(state, who);
+    assert.equal(a.status, 200, JSON.stringify(a.body));
+    assert.equal(await storage.isLaunchUsed(platformDB, l.burnId), true);
+  }
+
+  /** `who` is refused at /offer and /accept as for a digest mismatch; the launch is not burnt. */
+  async function refusedAt (state, l, who) {
+    const o = await offer(state, who);
+    const a = await coreRequest.post('/oauth2/authorize/accept')
+      .send({ state, username: who.username, userToken: who.token, grantedPermissions: [{ streamId: 'a', level: 'contribute' }] });
+    for (const r of [o, a]) {
+      assert.equal(r.status, 403, JSON.stringify(r.body));
+      assert.deepEqual(r.body, WRONG_ACCOUNT);
+    }
+    assert.equal(await storage.isLaunchUsed(platformDB, l.burnId), false);
+  }
+
+  it('[OLNC20] binding by name: the current username, in any letter case, passes at /offer and /accept', async () => {
+    const who = await newUser();
+    await passesAt(who.username, who);
+    await passesAt(who.username.toUpperCase(), who);
+  });
+
+  it('[OLNC21] binding by name: an access\'s alias and an address alias of the account pass', async () => {
+    const who = await newUser();
+    await passesAt((await aliasedAccess(who)).alias, who);
+    await passesAt(await addressAlias(who), who);
+  });
+
+  it('[OLNC22] binding by name: a former username passes after a rename made between /authorize and /accept', async () => {
+    const who = await newUser();
+    const l = namedLaunch(who.username);
+    const state = consentState(await authorize({ launch: l.value }));
+    const newName = cuid();
+    const renamed = await coreRequest.post('/' + who.username + '/account/change-username').set('Authorization', who.token).send({ newUsername: newName });
+    assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+    const after = { ...who, username: newName };
+    const o = await offer(state, after);
+    assert.equal(o.status, 200, JSON.stringify(o.body));
+    const a = await accept(state, after);
+    assert.equal(a.status, 200, JSON.stringify(a.body));
+  });
+
+  it('[OLNC23] binding by name: an unknown name, another account\'s username or alias get the digest mismatch\'s 403; nothing written, the launch not burnt', async () => {
+    const owner = await newUser();
+    const other = await newUser();
+    const othersAlias = (await aliasedAccess(other)).alias;
+    const rows = await auditRows(async () => {
+      for (const name of ['nobody-' + cuid(), other.username, othersAlias]) {
+        const l = namedLaunch(name);
+        await refusedAt(consentState(await authorize({ launch: l.value })), l, owner);
+      }
+    });
+    assert.equal(rows.filter((r) => r.event === 'oauth.consent.refused' && r.record.reason === 'launch-wrong-account').length, 6);
+    assert.ok(!(await accesses(owner)).some((x) => x.name === 'oauth-grant:' + connId || x.name === 'oauth:' + connId));
+    // The same answer as a digest naming another account.
+    const salt = 'salt-' + cuid();
+    const d = newLaunch({ subjectBinding: { salt, digest: subjectDigest(salt, other.userId) } });
+    await refusedAt(consentState(await authorize({ launch: d.value })), d, owner);
+  });
+
+  it('[OLNC24] binding by name: the name is in no state in clear, no session row, no refresh row, no audit row, no token answer', async () => {
+    const who = await newUser();
+    const name = await addressAlias(who);
+    const l = namedLaunch(name.toUpperCase());
+    const { verifier, challenge } = pkce();
+    let state, t;
+    const rows = await auditRows(async () => {
+      state = consentState(await authorize({ launch: l.value, challenge }));
+      const a = await accept(state, who);
+      assert.equal(a.status, 200, JSON.stringify(a.body));
+      const code = new URL(a.body.redirectTo).searchParams.get('code');
+      const res = await coreRequest.post('/oauth2/token').type('form').send({
+        grant_type: 'authorization_code', code, code_verifier: verifier, client_id: connId, redirect_uri: REDIRECT_URI, resource: RS_AUD,
+      });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      t = res.body;
+    });
+    const decoded = Buffer.from(state.split('.')[0], 'base64url').toString('utf8');
+    const session = await rowOf(who, t.access_token);
+    const refreshRow = await storage.getRefresh(platformDB, coreId(), t.refresh_token);
+    assert.deepEqual(session.clientData.oauth.launch, l.stored);
+    for (const [where, text] of [['state', state + decoded], ['session', JSON.stringify(session)], ['refresh row', JSON.stringify(refreshRow)],
+      ['audit', JSON.stringify(rows)], ['token answer', JSON.stringify(t)]]) {
+      assert.ok(!text.toLowerCase().includes(name), where);
+    }
+  });
+
+  it('[OLNC25] binding by name: an alias released between /authorize and /accept is refused', async () => {
+    const who = await newUser();
+    const access = await aliasedAccess(who);
+    const l = namedLaunch(access.alias);
+    const state = consentState(await authorize({ launch: l.value }));
+    // Bound while the alias is held (the name is resolved, so cached, once).
+    assert.equal((await offer(state, who)).status, 200);
+    const del = await coreRequest.delete('/' + who.username + '/accesses/' + access.id).set('Authorization', who.token);
+    assert.equal(del.status, 200, JSON.stringify(del.body));
+    await refusedAt(state, l, who);
+  });
 });

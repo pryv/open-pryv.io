@@ -67,16 +67,32 @@ describe('[OLNU] OAuth2: launch context (unit)', () => {
     assert.equal(openLaunch(STATE_KEY, aad, undefined), null);
   });
 
-  it('[OLNU2] the subject binding matches the right account only', () => {
+  it('[OLNU2] the subject binding matches the right account only', async () => {
     const salt = 's'.repeat(16);
     const binding = { salt, digest: subjectDigest(salt, 'user-1') };
     assert.match(binding.digest, /^[A-Za-z0-9_-]{43}$/);
-    assert.equal(subjectBindingMatches(binding, 'user-1'), true);
-    assert.equal(subjectBindingMatches(binding, 'user-2'), false);
-    assert.equal(subjectBindingMatches({ salt, digest: binding.digest.slice(1) }, 'user-1'), false, 'length mismatch');
-    assert.equal(subjectBindingMatches({ salt: 't'.repeat(16), digest: binding.digest }, 'user-1'), false);
-    assert.equal(subjectBindingMatches(undefined, 'anyone'), true, 'no binding: any account');
+    assert.equal(await subjectBindingMatches(binding, 'user-1'), true);
+    assert.equal(await subjectBindingMatches(binding, 'user-2'), false);
+    assert.equal(await subjectBindingMatches({ salt, digest: binding.digest.slice(1) }, 'user-1'), false, 'length mismatch');
+    assert.equal(await subjectBindingMatches({ salt: 't'.repeat(16), digest: binding.digest }, 'user-1'), false);
+    assert.equal(await subjectBindingMatches(undefined, 'anyone'), true, 'no binding: any account');
     assert.match(launchIdOf('b-1'), /^[0-9a-f]{16}$/);
+  });
+
+  it('[OLNU7] a binding by account name matches when the resolver answers the signed-in account only', async () => {
+    const names = { alice: 'user-1', 'r-abcdefgh': 'user-1', bob: 'user-2' };
+    const asked = [];
+    const resolver = async (name) => { asked.push(name); return names[name] ?? null; };
+    assert.equal(await subjectBindingMatches({ account: 'alice' }, 'user-1', resolver), true);
+    assert.equal(await subjectBindingMatches({ account: 'ALICE' }, 'user-1', resolver), true, 'any letter case');
+    assert.equal(await subjectBindingMatches({ account: 'r-abcdefgh' }, 'user-1', resolver), true, 'an alias');
+    assert.equal(await subjectBindingMatches({ account: 'bob' }, 'user-1', resolver), false, 'another account');
+    assert.equal(await subjectBindingMatches({ account: 'nobody' }, 'user-1', resolver), false, 'unknown name');
+    assert.ok(asked.every((n) => n === n.toLowerCase()), 'the resolver is asked lowercased names');
+    await assert.rejects(subjectBindingMatches({ account: 'alice' }, 'user-1', async () => { throw new Error('index down'); }), /index down/,
+      'a resolver that fails is never a pass');
+    await assert.rejects(subjectBindingMatches({ account: 'alice' }, 'user-1'), /no account-name resolver/, 'no resolver: fails closed');
+    await assert.rejects(subjectBindingMatches({ account: 'alice' }, 'user-1', null), /no account-name resolver/);
   });
 
   describe('[OLNU3] the verifyLaunch contract', () => {
@@ -133,6 +149,30 @@ describe('[OLNU] OAuth2: launch context (unit)', () => {
       // At the bounds exactly: accepted.
       answer = { ...valid(), exp: NOW + MAX_LAUNCH_LIFETIME_SECONDS, burnId: 'b'.repeat(256), reach: { id: 'r'.repeat(128) } };
       assert.equal((await run()).ok, true);
+    });
+
+    it('[OLNU8] a binding by account name: one form only, its name bounded; kept lowercased', async () => {
+      const cases = [
+        ['both forms', { ...valid(), subjectBinding: { account: 'alice', salt: 's'.repeat(16), digest: 'd'.repeat(43) } }],
+        ['account and salt', { ...valid(), subjectBinding: { account: 'alice', salt: 's'.repeat(16) } }],
+        ['empty account', { ...valid(), subjectBinding: { account: '' } }],
+        ['account too long', { ...valid(), subjectBinding: { account: 'a'.repeat(101) } }],
+        ['account out of set', { ...valid(), subjectBinding: { account: 'alice.example' } }],
+        ['account underscore', { ...valid(), subjectBinding: { account: 'al_ice' } }],
+        ['account not a string', { ...valid(), subjectBinding: { account: 42 } }],
+        ['neither form complete', { ...valid(), subjectBinding: { salt: 's'.repeat(16) } }],
+        ['empty binding', { ...valid(), subjectBinding: {} }],
+      ];
+      for (const [name, a] of cases) {
+        answer = a;
+        await assert.rejects(run(), /out of contract/, name);
+      }
+      answer = { ...valid(), subjectBinding: { account: 'Alice-01', extra: 1 } };
+      const r = await run();
+      assert.equal(r.ok, true);
+      assert.deepEqual(r.launch.subjectBinding, { account: 'alice-01' });
+      answer = { ...valid(), subjectBinding: { account: 'a'.repeat(100) } };
+      assert.equal((await run()).ok, true, 'at the bound exactly');
     });
   });
 

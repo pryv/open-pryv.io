@@ -388,7 +388,7 @@ it generic, it reaches the app) or:
 | `context` | any JSON value, at most 2048 bytes of JSON: what the sessions of this authorization record, and what the grammar and the hooks get back |
 | `burnId` | 1 to 256 characters: the launch's one-use key; one consent per `burnId`, platform-wide, whatever the client |
 | `exp` | Unix seconds (an integer), after now and at most 24 hours ahead: the consent is refused from then on (`launch-expired`) |
-| `subjectBinding` | optional, `{ salt, digest }`: salt 16 to 128 characters, digest = base64url(SHA-256(salt \|\| internal user id)), 43 characters; only that account may consent with the launch |
+| `subjectBinding` | optional, only that account may consent with the launch, one of two forms: `{ salt, digest }` (salt 16 to 128 characters, digest = base64url(SHA-256(salt \|\| internal user id)), 43 characters), or `{ account }` (1 to 100 characters of `[A-Za-z0-9-]`, any letter case: a name of the account's address, as in its API endpoint) |
 | `reach` | optional, `{ id }`, 1 to 128 characters of `[A-Za-z0-9_-]`: stored with the context; this release does not act on it |
 | `display` | optional, texts by language for the consent screen (at most 8 languages, 300 characters each) |
 
@@ -413,7 +413,17 @@ contract are dropped.
   `reason: "launch-wrong-account"`), before anything is written; the launch
   stays usable by the right account. The core recomputes the digest from the
   signed-in account's internal id: the extension never learns who signed in.
-  Bind whenever the context names a subject.
+  With `{ account }`, the core resolves the name with its own users index at
+  each check, as it routes a request: it passes when the name designates the
+  signed-in account now (its username, an alias of one of its accesses, one of
+  its address aliases, or a former username it still holds). An unknown name,
+  another account's name and an alias released meanwhile all get the same
+  refusal; a lookup that fails answers `server_error`, never a pass. The name
+  stays in the sealed state: it is not stored on the session, the refresh row
+  or the audit. Use the digest form whenever the launch's issuer holds the
+  account id; with the name form, keep `exp` to minutes (a username freed by
+  an account deletion may be registered again by someone else). Bind whenever
+  the context names a subject.
 - **One consent.** `/authorize` refuses a launch already used
   (`invalid_request`, "launch already used"); `/accept` burns it last, once
   every other check passed and just before the consent is written (two
@@ -3139,4 +3149,6 @@ single-use, so a reuse means either a broken client or a stolen code.
   platform store (on refresh rows, as a chain's permissions already are). An
   extension should put no direct identifier in it beyond what it needs back,
   bind the launch to its subject (`subjectBinding`) whenever the context names
-  one, give `exp` the launch's own expiry, and keep its refusal texts generic.
+  one (by the account id's digest when it holds the id, else by the account's
+  name with an `exp` of minutes), give `exp` the launch's own expiry, and keep
+  its refusal texts generic.

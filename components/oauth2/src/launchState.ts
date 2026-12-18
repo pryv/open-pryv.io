@@ -20,10 +20,18 @@
  * additional data is the client id and the PKCE challenge, so a sealed block
  * cannot be moved to another authorization.
  *
- * Subject binding: `digest` is base64url(SHA-256(salt || internal user id)).
- * The core recomputes it with the signed-in account's id and compares in
- * constant time: the extension never learns who signed in, the id never
- * leaves the core.
+ * Subject binding, one of two forms:
+ *   - `{ salt, digest }`: `digest` is base64url(SHA-256(salt || internal user
+ *     id)). The core recomputes it with the signed-in account's id and
+ *     compares in constant time: the extension never learns who signed in,
+ *     the id never leaves the core.
+ *   - `{ account }`: a name of the account's address (its username, an alias
+ *     of one of its accesses, an address alias, a former username it still
+ *     holds), as the issuer of the launch read it in the account's API
+ *     endpoint. The core resolves it with its own users index, as the request
+ *     router does, at each check: the binding passes when the name designates
+ *     the signed-in account now. Every failure (unknown name, another
+ *     account's name, a released alias) is the same refusal.
  */
 
 import crypto from 'node:crypto';
@@ -46,6 +54,8 @@ export const LAUNCH_REACH_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 export const SUBJECT_BINDING_SALT_BOUNDS = { min: 16, max: 128 };
 /** Shape of `subjectBinding.digest`: base64url SHA-256, unpadded. */
 export const SUBJECT_BINDING_DIGEST_RE = /^[A-Za-z0-9_-]{43}$/;
+/** Shape of `subjectBinding.account` (any letter case; lowercased by the core). */
+export const SUBJECT_BINDING_ACCOUNT_RE = /^[A-Za-z0-9-]{1,100}$/;
 /** A refusal's description, as the app receives it, is cut to this length. */
 export const LAUNCH_DESCRIPTION_LENGTH = 200;
 
@@ -62,10 +72,19 @@ export type VerifiedLaunch = {
   burnId: string;
   /** Unix seconds: the launch is refused at /accept from then on. */
   exp: number;
-  subjectBinding?: { salt: string; digest: string };
+  subjectBinding?: SubjectBinding;
   reach?: { id: string };
   display?: Record<string, string>;
 };
+
+/** Who may consent with a launch: a salted digest of the account id, or a name of its address. */
+export type SubjectBinding = { salt: string; digest: string } | { account: string };
+
+/**
+ * The account a name designates on this core now (username, alias, former
+ * username), as its users index resolves it: the user id, or null.
+ */
+export type ResolveAccountName = (name: string) => Promise<string | null>;
 
 const SEALING_LABEL = Buffer.from('pryv-oauth2-launch-state-v1');
 const IV_BYTES = 12;
@@ -115,9 +134,23 @@ export function subjectDigest (salt: string, userId: string): string {
   return crypto.createHash('sha256').update(Buffer.from(String(salt), 'utf8')).update(Buffer.from(String(userId), 'utf8')).digest('base64url');
 }
 
-/** Whether `userId` is the account the binding names; true when there is no binding. Constant time. */
-export function subjectBindingMatches (binding: { salt: string; digest: string } | null | undefined, userId: string): boolean {
+/**
+ * Whether `userId` is the account the binding names; true when there is no
+ * binding. The digest form compares in constant time. The name form asks
+ * `resolveAccountName`; without it, or when it fails, this rejects (the
+ * caller answers `server_error`: never a pass).
+ */
+export async function subjectBindingMatches (
+  binding: SubjectBinding | null | undefined, userId: string, resolveAccountName?: ResolveAccountName | null
+): Promise<boolean> {
   if (binding == null) return true;
+  if ('account' in binding) {
+    if (typeof resolveAccountName !== 'function') {
+      throw new Error('launch: a binding by account name, and no account-name resolver is wired');
+    }
+    const resolved = await resolveAccountName(String(binding.account).toLowerCase());
+    return typeof resolved === 'string' && resolved.length > 0 && resolved === userId;
+  }
   const expected = Buffer.from(subjectDigest(binding.salt, userId), 'utf8');
   const presented = Buffer.from(String(binding.digest), 'utf8');
   if (presented.length !== expected.length) return false;

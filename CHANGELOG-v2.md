@@ -8,7 +8,9 @@
   optional hook `verifyLaunch`. The verified context is stored on the sessions of that authorization
   (`clientData.oauth.launch`, written by the server only), kept through refresh and token exchange, and handed to
   the extension's hooks and grammar as `launch`. A launch value is used for one consent; the hook may bind it to one
-  account. Without the hook the parameter is ignored as before. No configuration key. New `reason` values on
+  account, by a salted digest of the account id (`subjectBinding: { salt, digest }`) or by a name of the account's
+  address (`subjectBinding: { account }`: its username or an alias, resolved by the core at each consent step).
+  Without the hook the parameter is ignored as before. No configuration key. New `reason` values on
   `/oauth2/authorize/*`: `launch-wrong-account`, `launch-expired`, `launch-used`.
 
 ### Key root: `bin/keys.js`, the command-line tools check the root

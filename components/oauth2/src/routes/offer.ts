@@ -50,9 +50,10 @@ import { hasSigningKeys } from '../signingKeys.ts';
 import { getClient, isRegistryClient, clientUnavailable, servedLogoUri } from '../clientRegistry.ts';
 import { resolveRequestedScope, entryCeiling, grantTooLarge, launchKey } from '../scopeGrammar.ts';
 import { extensionGeneration } from '../extension.ts';
-import type { VerifiedLaunch } from '../launchState.ts';
+import type { VerifiedLaunch, ResolveAccountName } from '../launchState.ts';
 import { openLaunch, launchAad, launchContextOf, subjectBindingMatches, launchIdOf } from '../launchState.ts';
 import { audit } from '../audit.ts';
+import { logServerError } from '../serverLog.ts';
 import type { CurrentGrant } from '../consentComposition.ts';
 import { composeShownOffer, subjectModeOf, streamIdsOf } from '../consentComposition.ts';
 import type { WrongCoreSession } from '../wrongCore.ts';
@@ -90,6 +91,8 @@ export type OfferDeps = {
   isPlatformRoutedLabel?: PlatformRoutedLabel;
   /** The per-user issuer of a request on an account's host (`oauth:perUserIssuer`). */
   perUserIssuerOf?: PerUserIssuerOf;
+  /** A launch bound by account name: the account the name designates (absent: such a launch fails closed). */
+  resolveAccountName?: ResolveAccountName;
 };
 
 export type StateOffer =
@@ -194,6 +197,28 @@ export const LAUNCH_WRONG_ACCOUNT = {
 };
 
 /**
+ * The refusal of a signed-in account a launch is not bound to (`/offer`,
+ * `/accept`), audited; null when the launch binds no account or this one. A
+ * binding that cannot be checked (resolver missing or failing) is a server
+ * error, never a pass.
+ */
+export async function launchBindingRefusal (
+  launch: VerifiedLaunch, userId: string, resolveAccountName: ResolveAccountName | undefined,
+  auditFields: { clientId: string; requestedScope: string[] }
+): Promise<{ status: number; body: Record<string, string> } | null> {
+  let bound: boolean;
+  try {
+    bound = await subjectBindingMatches(launch.subjectBinding, userId, resolveAccountName);
+  } catch (err: unknown) {
+    logServerError('launch: the subject binding could not be checked', err);
+    return { status: 500, body: { error: 'server_error', error_description: 'failed to check the launch binding' } };
+  }
+  if (bound) return null;
+  await audit('oauth.consent.refused', { ...auditFields, reason: LAUNCH_WRONG_ACCOUNT.reason, launchId: launchIdOf(launch.burnId) });
+  return { status: 403, body: LAUNCH_WRONG_ACCOUNT };
+}
+
+/**
  * The signed-in user behind an optional `username` + `userToken` pair: the
  * session of a valid PERSONAL token, else null (any failure, a refused or a
  * non-personal token alike: no oracle beyond what /accept already gives).
@@ -291,11 +316,10 @@ export function handleOffer (deps: OfferDeps) {
     }
     // A launch bound to one account: told here, to the signed-in account
     // about itself only, before the screen (and the launch's texts) is shown.
-    if (r.launch != null && !subjectBindingMatches(r.launch.subjectBinding, session.userId)) {
-      await audit('oauth.consent.refused', {
-        clientId: c.clientId, requestedScope: verified.payload.scope, reason: LAUNCH_WRONG_ACCOUNT.reason, launchId: launchIdOf(r.launch.burnId),
-      });
-      return sendJson(res, 403, LAUNCH_WRONG_ACCOUNT);
+    if (r.launch != null) {
+      const refused = await launchBindingRefusal(r.launch, session.userId, deps.resolveAccountName,
+        { clientId: c.clientId, requestedScope: verified.payload.scope });
+      if (refused != null) return sendJson(res, refused.status, refused.body);
     }
     const currentGrant = deps.readRegistryGrant != null
       ? await deps.readRegistryGrant({ session, clientId: c.clientId, streamIds: streamIdsOf(r.resolved.offer.permissions) })

@@ -340,6 +340,20 @@ export function createSessions (env: GlueEnv) {
   }
 
   // ---------------------------------------------------------------------
+  // resolveAccountName: a launch bound by account name. The account the name
+  // designates on this core now, as the request router resolves it from the
+  // local users index: the current username, an alias of an access, an
+  // address alias (held or not), a former username the account still holds.
+  // Null for an unknown name; a lookup failure rejects (never a pass).
+  // ---------------------------------------------------------------------
+  async function resolveAccountName (name: string): Promise<string | null> {
+    if (typeof name !== 'string' || name.length === 0) return null;
+    const usersIndex = await getUsersLocalIndex();
+    const id = (await usersIndex.resolveName(name.toLowerCase()))?.userId;
+    return typeof id === 'string' && id.length > 0 ? id : null;
+  }
+
+  // ---------------------------------------------------------------------
   // resolveUsername: userId → canonical username, from this core's local
   // index. OAuth2 code / refresh rows carry the user id only (PlatformDB is
   // replicated and must not hold usernames); null when the user is gone.
@@ -792,6 +806,7 @@ export function createSessions (env: GlueEnv) {
     setGrantClient,
     setGrantState,
     resolveAccountUserId,
+    resolveAccountName,
     resolveUsername,
     addressAliasesOf,
     consentAddressAliasesOf,

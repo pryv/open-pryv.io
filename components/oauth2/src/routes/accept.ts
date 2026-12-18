@@ -84,11 +84,11 @@ import type { PlatformRoutedLabel } from '../audienceAccount.ts';
 import { consentAudienceRefusal, consentAudienceAnswer, auditAudienceRefusal, addressAliasOfAudience, audienceNamesUsername, issuerAccountRefusal, AUDIENCE_ACCOUNT_MISMATCH } from '../audienceAccount.ts';
 import type { PerUserIssuerOf } from '../perUserIssuer.ts';
 import { requestIssuer, stateIssuerRefusal } from '../perUserIssuer.ts';
-import type { LaunchContext, VerifiedLaunch } from '../launchState.ts';
-import { launchContextOf, launchIdOf, subjectBindingMatches } from '../launchState.ts';
+import type { LaunchContext, VerifiedLaunch, ResolveAccountName } from '../launchState.ts';
+import { launchContextOf, launchIdOf } from '../launchState.ts';
 const require = createRequire(import.meta.url);
 
-const { resolveStateOffer, LAUNCH_WRONG_ACCOUNT } = require('./offer.ts');
+const { resolveStateOffer, launchBindingRefusal } = require('./offer.ts');
 const { composeShownOffer, nextGrantPermissions, grantEntryCount, REQUEST_NO_REACH, streamIdsOf } = require('../consentComposition.ts');
 const { getClient, clientUnavailable } = require('../clientRegistry.ts');
 const { clientLifetimes } = require('../clientLifetimes.ts');
@@ -245,6 +245,8 @@ export type AcceptDeps = {
   isPlatformRoutedLabel?: PlatformRoutedLabel;
   /** The per-user issuer of a request on an account's host (`oauth:perUserIssuer`). */
   perUserIssuerOf?: PerUserIssuerOf;
+  /** A launch bound by account name: the account the name designates (absent: such a launch fails closed). */
+  resolveAccountName?: ResolveAccountName;
 };
 
 type Refusal = { status: number; body: { error: string; error_description: string; reason?: string; coreUrl?: string } };
@@ -499,11 +501,10 @@ export function handleAccept (deps: AcceptDeps) {
       session = s;
       // A launch bound to another account: refused before anything is
       // written (the launch is not burnt).
-      if (launch != null && !subjectBindingMatches(launch.subjectBinding, session.userId)) {
-        await audit('oauth.consent.refused', {
-          clientId: payload.clientId, requestedScope: payload.scope, reason: LAUNCH_WRONG_ACCOUNT.reason, launchId: launchIdOf(launch.burnId),
-        });
-        return sendJson(res, 403, LAUNCH_WRONG_ACCOUNT);
+      if (launch != null) {
+        const refused = await launchBindingRefusal(launch, session.userId, deps.resolveAccountName,
+          { clientId: payload.clientId, requestedScope: payload.scope });
+        if (refused != null) return sendJson(res, refused.status, refused.body);
       }
       const current: CurrentGrant | null = deps.readRegistryGrant != null
         ? await deps.readRegistryGrant({
