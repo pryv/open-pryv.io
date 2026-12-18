@@ -21,8 +21,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { describeKeys, pinSettings, pinFragment, PINNABLE_IDS } = require('../../src/keys/keyStatus.ts');
-const { keyRootBeforeTool, keyRootAtBoot, KEY_ROOT_CHECK_ROW, KEY_ROOT_MISMATCH_ERROR_NAME } = require('../../src/keys/keyRootGuard.ts');
+const { describeKeys, pinSettings, pinFragment, pinFileCheckLine, pinFileReport, PINNABLE_IDS, DEFAULT_PIN_IDS } = require('../../src/keys/keyStatus.ts');
+const { keyRootBeforeTool, keyRootAtBoot, recordedKeyRootChecks, KEY_ROOT_CHECK_ROW, KEY_ROOT_MISMATCH_ERROR_NAME } = require('../../src/keys/keyRootGuard.ts');
 const { keyRootCheck } = require('../../src/keys/keyRoot.ts');
 const { deriveKey, encryptJson, decryptJson } = require('../../src/acme/AtRestEncryption.ts');
 const { resolveIdentityKey, resolveLinkKey, IDENTITY_KEY_PURPOSE } = require('../../src/autoDeletion/state.ts');
@@ -117,7 +117,9 @@ describe('[KYS] the derived keys of a configuration', () => {
 describe('[KYP] the pin of ledger, TOTP and identity keys', () => {
   it('[KYP1] a pinned dedicated key is the same key: same ledger keyId and rows, the TOTP and identity envelopes open, after the root changed', async () => {
     const before = configOf({ 'auth:keyRoot': ROOT, 'auth:adminAccessKey': ADMIN });
-    const { settings, skipped } = pinSettings(before);
+    assert.deepEqual(pinSettings(before).settings.map((s) => s.id), DEFAULT_PIN_IDS, 'by default: TOTP and ledger');
+    assert.deepEqual(DEFAULT_PIN_IDS, ['totp', 'erasure-ledger']);
+    const { settings, skipped } = pinSettings(before, PINNABLE_IDS);
     assert.deepEqual(settings.map((s) => s.id).sort(), [...PINNABLE_IDS].sort());
     assert.deepEqual(skipped, []);
 
@@ -150,7 +152,8 @@ describe('[KYP] the pin of ledger, TOTP and identity keys', () => {
     restore = injectTestConfigSnapshot({ auth: { keyRoot: OTHER_ROOT } });
     try {
       const code = totpCode(base32Decode(secret));
-      await assert.rejects(new TotpService({}).verify('alice', profile, { body: { code } }), 'unpinned: the root change breaks it');
+      // unpinned: the root change breaks it (the envelope does not open, not a configuration error)
+      await assert.rejects(new TotpService({}).verify('alice', profile, { body: { code } }), /AtRestEncryption\.decrypt: authentication failed/);
       await new TotpService({ secretsKey: totpSetting }).verify('alice', profile, { body: { code } });
     } finally { restore(); }
 
@@ -173,15 +176,19 @@ describe('[KYP] the pin of ledger, TOTP and identity keys', () => {
 
   it('[KYP2] a purpose with its dedicated key is left out; no root, an unknown purpose: refused; the fragment nests the settings', () => {
     const own = Buffer.alloc(32, 5).toString('base64');
-    const { settings, skipped } = pinSettings(configOf({ 'auth:adminAccessKey': ADMIN, 'services:mfa:methods:totp:secretsKey': own }));
+    const { settings, skipped } = pinSettings(configOf({ 'auth:adminAccessKey': ADMIN, 'services:mfa:methods:totp:secretsKey': own }), PINNABLE_IDS);
     assert.deepEqual(skipped, [{ id: 'totp', setting: 'services.mfa.methods.totp.secretsKey' }]);
     assert.deepEqual(settings.map((s) => s.id), ['transfer-identity', 'erasure-ledger']);
     // from the legacy root (the admin key) too: the keys in effect
     assert.equal(settings[1].value, deriveKey(ADMIN, LEDGER_KEY_PURPOSE).toString('base64'));
+    // a value its resolver does not use (not a string) is not a dedicated key: pinned, and shown as from the root
+    const numeric = configOf({ 'auth:keyRoot': ROOT, 'services:mfa:methods:totp:secretsKey': 12345 });
+    assert.deepEqual(pinSettings(numeric).settings.map((s) => s.id), ['totp', 'erasure-ledger']);
+    assert.equal(describeKeys(numeric).purposes.find((p) => p.id === 'totp').source, 'keyRoot');
     assert.deepEqual(pinSettings(configOf({ 'auth:keyRoot': ROOT }), ['erasure-ledger']).settings.map((s) => s.id), ['erasure-ledger']);
     assert.throws(() => pinSettings(configOf({})), /no key root is set/);
     assert.throws(() => pinSettings(configOf({ 'auth:keyRoot': ROOT }), ['access-tokens']), /not a purpose that can be pinned/);
-    const fragment = pinFragment(pinSettings(configOf({ 'auth:keyRoot': ROOT })).settings);
+    const fragment = pinFragment(pinSettings(configOf({ 'auth:keyRoot': ROOT }), PINNABLE_IDS).settings);
     assert.equal(fragment.services.mfa.methods.totp.secretsKey, deriveKey(ROOT, TOTP_KEY_PURPOSE).toString('base64'));
     assert.equal(fragment.account.autoDeletion.transfer.identitySecretsKey, deriveKey(ROOT, IDENTITY_KEY_PURPOSE).toString('base64'));
     assert.equal(fragment.accountErasure.ledger.hmacKey, deriveKey(ROOT, LEDGER_KEY_PURPOSE).toString('base64'));
@@ -193,6 +200,37 @@ describe('[KYP] the pin of ledger, TOTP and identity keys', () => {
     const links = describeKeys(pinnedUnder(ROOT, settings)).purposes.find((p) => p.id === 'transfer-links');
     assert.equal(links.source, 'dedicated');
     assert.match(links.note, /pinning the identity key changes them/);
+  });
+
+  it('[KYP4] a pin file names its root by check value: compared with the platform row and the root in effect, booleans only', () => {
+    const yaml = require('js-yaml');
+    const made = configOf({ 'auth:keyRoot': ROOT });
+    const { settings } = pinSettings(made);
+    const text = pinFileCheckLine(keyRootCheck(ROOT)) + '\n' + yaml.dump(pinFragment(settings));
+    assert.ok(text.includes(keyRootCheck(ROOT)));
+    for (const s of settings) assert.ok(!pinFileCheckLine(keyRootCheck(ROOT)).includes(s.value));
+
+    const applied = pinnedUnder(ROOT, settings);
+    const here = pinFileReport(applied, text, yaml.load(text), [keyRootCheck(ROOT)]);
+    assert.deepEqual(here, {
+      check: keyRootCheck(ROOT),
+      platformRoot: true,
+      rootInEffect: true,
+      settings: [
+        { setting: 'services.mfa.methods.totp.secretsKey', applied: true },
+        { setting: 'accountErasure.ledger.hmacKey', applied: true }
+      ]
+    });
+    // another platform: its row records another root; nothing applied there
+    const elsewhere = pinFileReport(configOf({ 'auth:keyRoot': OTHER_ROOT }), text, yaml.load(text), [keyRootCheck(OTHER_ROOT)]);
+    assert.equal(elsewhere.platformRoot, false);
+    assert.equal(elsewhere.rootInEffect, false);
+    assert.ok(elsewhere.settings.every((s) => !s.applied));
+    // no row read; a file naming no root
+    assert.equal(pinFileReport(made, text, yaml.load(text), null).platformRoot, null);
+    assert.equal(pinFileReport(made, yaml.dump(pinFragment(settings)), pinFragment(settings), [keyRootCheck(ROOT)]).check, null);
+    const json = JSON.stringify(here);
+    for (const s of [ROOT, ...settings.map((x) => x.value)]) assert.ok(!json.includes(s), 'the report holds a secret');
   });
 });
 
@@ -210,6 +248,10 @@ describe('[KYT] the key-root check of the command-line tools', () => {
     assert.equal(absent.state, 'absent');
     assert.equal(kv.counts.writes, 0, 'a tool never writes the row');
     assert.ok(kv.counts.strong > 0, 'read at the strongest consistency');
+    assert.match(warnings.join('\n'), /bin\/x\.js: the platform has not recorded its key root yet/, 'said, not silent');
+    // no root at all and no row: warned, runs
+    assert.equal((await keyRootBeforeTool({ kv, config: configOf({}), tool: 'bin/x.js', warn })).state, 'no-root');
+    assert.match(warnings.join('\n'), /bin\/x\.js: no key root is set \(auth\.keyRoot, auth\.adminAccessKey\): not checked/);
 
     await keyRootAtBoot({ kv, config: configOf({ 'auth:keyRoot': ROOT }), coreId: 'core-a', log: () => {}, warn: () => {} });
     const stored = kv.rows.get(KEY_ROOT_CHECK_ROW);
@@ -227,31 +269,71 @@ describe('[KYT] the key-root check of the command-line tools', () => {
       assert.match(err.message, /bin\/keys\.js status/);
       for (const s of [ROOT, OTHER_ROOT, ADMIN]) assert.ok(!err.message.includes(s));
     }
+    // no root at all while the platform has recorded one: refused
+    const noRoot = await refusal(keyRootBeforeTool({ kv, config: configOf({ 'auth:accessTokensKey': Buffer.alloc(32, 1).toString('base64') }), tool: 'bin/x.js', warn }));
+    assert.equal(noRoot.name, KEY_ROOT_MISMATCH_ERROR_NAME);
+    assert.match(noRoot.message, /^bin\/x\.js: no key root is set \(neither auth\.keyRoot nor auth\.adminAccessKey\) while this platform has recorded one/);
+    assert.deepEqual(await recordedKeyRootChecks(kv), [keyRootCheck(ROOT)]);
     assert.equal(kv.rows.get(KEY_ROOT_CHECK_ROW), stored, 'never rewritten');
 
     kv.rows.set(KEY_ROOT_CHECK_ROW, '{"v":9}');
+    assert.equal(await recordedKeyRootChecks(kv), null);
     assert.equal((await keyRootBeforeTool({ kv, config: configOf({ 'auth:keyRoot': OTHER_ROOT }), tool: 'bin/x.js', warn })).state, 'unreadable');
     assert.match(warnings.join('\n'), /bin\/x\.js: the platform store row key-root\/check is not readable/);
     assert.equal(kv.rows.get(KEY_ROOT_CHECK_ROW), '{"v":9}');
     await assert.rejects(keyRootBeforeTool({ kv: null, config: configOf({ 'auth:keyRoot': ROOT }), tool: 'bin/x.js' }), /platform store is not initialised/);
   });
 
-  it('[KYT2] every command-line tool that derives keys from the root runs the check after opening the storages, and none writes the row', () => {
-    const bin = path.resolve(__dirname, '../../../../bin');
+  it('[KYT2] every tool that opens the storages runs the check after opening them, or is exempt with its reason; none writes the row', () => {
+    const repo = path.resolve(__dirname, '../../../..');
+    // Read or write data under keys derived from the root (tokens and sessions through the storages included).
     const checked = [
-      'access-tokens.js', 'admin.js', 'erasures.js', 'observability.js', 'backup.js', 'migrate.js', 'platform-config.js',
-      'breach-scope.js', 'integrity-check.js', 'access-scope-audit.js', 'backfill-access-index.js', 'hfs-author-scrub.js',
-      'cmc-scrub-credentials.js', 'keys.js'
+      'bin/access-tokens.js', 'bin/admin.js', 'bin/erasures.js', 'bin/observability.js', 'bin/backup.js', 'bin/migrate.js',
+      'bin/platform-config.js', 'bin/breach-scope.js', 'bin/integrity-check.js', 'bin/access-scope-audit.js',
+      'bin/backfill-access-index.js', 'bin/hfs-author-scrub.js', 'bin/cmc-scrub-credentials.js', 'bin/keys.js',
+      'bin/reconcile-user-cores.js', 'bin/oauth-client.js', 'bin/mail.js'
     ];
-    for (const file of checked) {
-      const src = fs.readFileSync(path.join(bin, file), 'utf8');
-      assert.match(src, /keyRootBeforeTool\(\{ kv: /, file);
-      if (file !== 'keys.js') {
-        assert.ok(src.indexOf('keyRootBeforeTool') > src.indexOf('init(config)'), file + ': the check runs once the storages are open');
-      }
+    const exempt = {
+      'bin/master.js': 'the server: its start runs the writing check (keyRootAtBoot) before any worker serves',
+      'bin/bootstrap.js': 'issues and applies join bundles: carries the root, derives no key from it; the joiner\'s own start checks it',
+      'bin/audit-chain.js': 'verifies the audit chain with its own Ed25519 keys',
+      'bin/dns-records.js': 'DNS records and their platform trail: no name hashed, no sealed value',
+      'bin/emails-unproved-report.js': 'reads the emails containers as stored: no key derived from the root',
+      'bin/events-stamp-backfill.js': 'stamps events through the mall: sealed record values are written back as stored',
+      'bin/gather-former-series.js': 'series data only',
+      'bin/hfs-duration-repair.js': 'series data only',
+      'bin/platform-backloop-cleanup.js': 'removes platform rows of one reserved username: no key derived from the root',
+      'bin/platform-pii-migrate.js': 'platform PII hashes, keyed by platform.piiHmacKey, not the root',
+      'bin/platform-pii-rotate.js': 'platform PII hashes, keyed by platform.piiHmacKey, not the root',
+      'bin/sso-link.js': 'external-id links, keyed by platform.piiHmacKey, not the root',
+      'tools/backup-roundtrip/seed-managed-retained.js': 'test tooling: seeds the managed store of a disposable test platform',
+      'tools/coverage/pg-early-init.js': 'coverage hook: names storages.init in a comment, opens nothing'
+    };
+    const STORAGES_INIT = /storages(?:\/index\.ts)?'\)\.init\(|storages\.init\(/;
+    const files = [];
+    for (const dir of ['bin', 'tools']) {
+      const walk = (rel) => {
+        for (const e of fs.readdirSync(path.join(repo, rel), { withFileTypes: true })) {
+          const p = rel + '/' + e.name;
+          if (e.isDirectory()) walk(p);
+          else if (e.name.endsWith('.js')) files.push(p);
+        }
+      };
+      walk(dir);
     }
-    for (const file of fs.readdirSync(bin).filter((f) => f.endsWith('.js') && f !== 'master.js')) {
-      const src = fs.readFileSync(path.join(bin, file), 'utf8');
+    const opening = files.filter((f) => STORAGES_INIT.test(fs.readFileSync(path.join(repo, f), 'utf8')));
+    assert.ok(opening.length >= 30, opening.length + ' tools open the storages');
+    const unclassified = opening.filter((f) => !checked.includes(f) && exempt[f] == null);
+    assert.deepEqual(unclassified, [], 'a tool that opens the storages must run the key-root check or be exempt with its reason');
+    for (const f of [...checked, ...Object.keys(exempt)]) assert.ok(opening.includes(f), f + ' is listed but does not open the storages');
+    for (const f of checked) assert.ok(exempt[f] == null, f + ' is both checked and exempt');
+    for (const file of checked) {
+      const src = fs.readFileSync(path.join(repo, file), 'utf8');
+      assert.match(src, /keyRootBeforeTool\(\{ kv: /, file);
+      assert.ok(src.indexOf('keyRootBeforeTool') > src.search(STORAGES_INIT), file + ': the check runs once the storages are open');
+    }
+    for (const file of files.filter((f) => f !== 'bin/master.js')) {
+      const src = fs.readFileSync(path.join(repo, file), 'utf8');
       assert.doesNotMatch(src, /keyRootAtBoot|defaultKeyRootGuard|KEY_ROOT_CHECK_ROW/, file + ' must not write the key-root row');
     }
   });

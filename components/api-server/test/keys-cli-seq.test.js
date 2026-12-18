@@ -72,7 +72,7 @@ describe('[KYA] bin/keys.js and the key-root check of the tools', function () {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keys-cli-'));
     secrets = [adminKey, OTHER_ROOT];
     for (const label of [LEDGER_KEY_PURPOSE, TOTP_KEY_PURPOSE, IDENTITY_KEY_PURPOSE, 'access-token-hash-v1', 'store-key-hash-v1']) {
-      secrets.push(...forms(deriveKey(adminKey, label)));
+      secrets.push(...forms(deriveKey(adminKey, label)), ...forms(deriveKey(OTHER_ROOT, label)));
     }
   });
 
@@ -103,27 +103,59 @@ describe('[KYA] bin/keys.js and the key-root check of the tools', function () {
     assertNoSecret(json.stdout, 'status --json');
     assert.equal(runCli('keys.js', ['status'], { auth__keyRoot: OTHER_ROOT }).status, 2, 'exit 2 on a mismatch');
     assert.equal(runCli('keys.js', ['bogus']).status, 1);
+    // a store that cannot be reached: exit 1, the row not read, the purposes still listed
+    const down = runCli('keys.js', ['status', '--json'], { storages__engines__rqlite__url: 'http://127.0.0.1:9' });
+    assert.equal(down.status, 1, down.stdout + down.stderr);
+    const downParsed = JSON.parse(down.stdout);
+    assert.equal(downParsed.platformRow, 'not-read');
+    assert.ok(downParsed.purposes.length > 5);
+    assertNoSecret(down.stdout + down.stderr, 'status, store down');
   });
 
-  it('[KYA2] `pin`: the dedicated keys in a new 0600 file only; the pinned purposes keep their key ids once the root changes; refused on a mismatch', () => {
+  it('[KYA2] `pin`: the dedicated keys in a new 0600 file only; the pinned purposes keep their key ids once the root changes; refused unless the row matches', async () => {
     const out = path.join(tmp, 'pin.yml');
     const res = runCli('keys.js', ['pin', '--out', out]);
     assert.equal(res.status, 0, res.stdout + res.stderr);
     assert.equal(fs.statSync(out).mode & 0o777, 0o600);
-    const fragment = yaml.load(fs.readFileSync(out, 'utf8'));
+    const text = fs.readFileSync(out, 'utf8');
+    assert.ok(text.includes('check value is ' + keyRootCheck(adminKey)), 'the file names its root by check value');
+    const fragment = yaml.load(text);
     const totp = fragment.services.mfa.methods.totp.secretsKey;
-    const identity = fragment.account.autoDeletion.transfer.identitySecretsKey;
     const ledger = fragment.accountErasure.ledger.hmacKey;
+    assert.equal(fragment.account, undefined, 'the identity key only with --include-identity');
     assert.equal(totp, deriveKey(adminKey, TOTP_KEY_PURPOSE).toString('base64'));
-    assert.equal(identity, deriveKey(adminKey, IDENTITY_KEY_PURPOSE).toString('base64'));
     assert.equal(ledger, deriveKey(adminKey, LEDGER_KEY_PURPOSE).toString('base64'));
     assertNoSecret(res.stdout + res.stderr, 'pin');
-    assert.match(res.stdout, /claim and decline links/);
+    assert.doesNotMatch(res.stdout, /claim and decline links/);
+    assert.match(res.stdout, /a core joined later too/);
+    // the identity key on request, with the warning
+    const outId = path.join(tmp, 'pin-identity.yml');
+    const withId = runCli('keys.js', ['pin', '--out', outId, '--purposes', 'erasure-ledger', '--include-identity']);
+    assert.equal(withId.status, 0, withId.stdout + withId.stderr);
+    const identity = yaml.load(fs.readFileSync(outId, 'utf8')).account.autoDeletion.transfer.identitySecretsKey;
+    assert.equal(identity, deriveKey(adminKey, IDENTITY_KEY_PURPOSE).toString('base64'));
+    assert.match(withId.stdout, /claim and decline links/);
+    assertNoSecret(withId.stdout + withId.stderr, 'pin --include-identity');
+    const viaPurposes = runCli('keys.js', ['pin', '--out', path.join(tmp, 'pin-x.yml'), '--purposes', 'transfer-identity']);
+    assert.equal(viaPurposes.status, 1);
+    assert.match(viaPurposes.stderr, /--include-identity only/);
     // never overwritten
     const again = runCli('keys.js', ['pin', '--out', out]);
     assert.equal(again.status, 1);
     assert.match(again.stderr, /exists/);
     assert.equal(runCli('keys.js', ['pin']).status, 1, '--out is required');
+
+    // status --pin-file: made from the platform's root; a file naming another root is flagged (exit 2)
+    const checked = runCli('keys.js', ['status', '--pin-file', out]);
+    assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+    assert.match(checked.stdout, /made from the root with check value [0-9a-f]{16}, the root this platform recorded/);
+    assert.match(checked.stdout, /services\.mfa\.methods\.totp\.secretsKey: not in effect here/);
+    const foreign = path.join(tmp, 'pin-foreign.yml');
+    fs.writeFileSync(foreign, text.replace(keyRootCheck(adminKey), keyRootCheck(OTHER_ROOT)), { mode: 0o600 });
+    const flagged = runCli('keys.js', ['status', '--pin-file', foreign]);
+    assert.equal(flagged.status, 2, flagged.stdout + flagged.stderr);
+    assert.match(flagged.stdout, /NOT the root this platform recorded: do not apply it here/);
+    assertNoSecret(checked.stdout + flagged.stdout, 'status --pin-file');
 
     // The pinned settings, then another root: the ledger keeps its key id, the pinned purposes are dedicated.
     const pinnedEnv = {
@@ -135,9 +167,10 @@ describe('[KYA] bin/keys.js and the key-root check of the tools', function () {
     assert.equal(status.status, 2, 'the root is not the platform\'s');
     assert.ok(status.stdout.includes('key id ' + ledgerKey(getConfigSync()).keyId), status.stdout);
     for (const id of ['totp', 'transfer-identity', 'erasure-ledger']) assert.match(status.stdout, new RegExp('^  ' + id + ': dedicated key', 'm'), id);
-    const pinnedHere = runCli('keys.js', ['status'], pinnedEnv);
+    const pinnedHere = runCli('keys.js', ['status', '--pin-file', out], pinnedEnv);
     assert.equal(pinnedHere.status, 0);
     assert.match(pinnedHere.stdout, /erasure-ledger: dedicated key \(accountErasure\.ledger\.hmacKey\), pinned/);
+    assert.match(pinnedHere.stdout, /accountErasure\.ledger\.hmacKey: in effect here/);
     // a pinned purpose is left out of the next pin
     const out2 = path.join(tmp, 'pin2.yml');
     const skipped = runCli('keys.js', ['pin', '--out', out2, '--purposes', 'erasure-ledger'], pinnedEnv);
@@ -149,6 +182,26 @@ describe('[KYA] bin/keys.js and the key-root check of the tools', function () {
     assert.equal(refused.status, 1);
     assert.match(refused.stderr, /bin\/keys\.js pin: the key root of this configuration is not the one/);
     assert.ok(!fs.existsSync(path.join(tmp, 'pin3.yml')), 'nothing written');
+
+    // No row yet: refused unless --unverified-root; an unreadable row: refused.
+    await platformDB.deletePlatformKv(KEY_ROOT_CHECK_ROW);
+    try {
+      const absent = runCli('keys.js', ['pin', '--out', path.join(tmp, 'pin4.yml')]);
+      assert.equal(absent.status, 1);
+      assert.match(absent.stderr, /has not recorded its key root yet/);
+      assert.ok(!fs.existsSync(path.join(tmp, 'pin4.yml')));
+      const unverified = runCli('keys.js', ['pin', '--out', path.join(tmp, 'pin5.yml'), '--unverified-root']);
+      assert.equal(unverified.status, 0, unverified.stdout + unverified.stderr);
+      assert.match(unverified.stdout, /checked against nothing/);
+      assert.equal(await platformDB.getPlatformKv(KEY_ROOT_CHECK_ROW), null, 'pin wrote the row');
+      await platformDB.setPlatformKv(KEY_ROOT_CHECK_ROW, 'not json');
+      const unreadable = runCli('keys.js', ['pin', '--out', path.join(tmp, 'pin6.yml'), '--unverified-root']);
+      assert.equal(unreadable.status, 1);
+      assert.match(unreadable.stderr, /cannot be checked against the platform row \(unreadable\)/);
+      assert.ok(!fs.existsSync(path.join(tmp, 'pin6.yml')));
+    } finally {
+      await platformDB.setPlatformKv(KEY_ROOT_CHECK_ROW, row);
+    }
   });
 
   it('[KYA3] the tools that derive keys from the root refuse a root that is not the platform\'s, and never write the row', async () => {
@@ -159,7 +212,10 @@ describe('[KYA] bin/keys.js and the key-root check of the tools', function () {
       ['migrate.js', ['status']],
       ['platform-config.js', ['list']],
       ['observability.js', ['show']],
-      ['integrity-check.js', ['--platform']]
+      ['integrity-check.js', ['--platform']],
+      ['reconcile-user-cores.js', ['--registrations']],
+      ['oauth-client.js', ['purge-grants', 'some-client', '--yes']],
+      ['mail.js', ['templates', 'list']]
     ];
     for (const [file, args] of cases) {
       const res = runCli(file, args, env);

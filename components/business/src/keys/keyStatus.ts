@@ -64,6 +64,11 @@ export const PINNABLE = {
 } as const;
 export type PinnableId = keyof typeof PINNABLE;
 export const PINNABLE_IDS = Object.keys(PINNABLE) as PinnableId[];
+/**
+ * What `pin` freezes unless told otherwise: the identity key only on request,
+ * since pinning it changes the key of the transfer links already mailed.
+ */
+export const DEFAULT_PIN_IDS: PinnableId[] = ['totp', 'erasure-ledger'];
 
 /** The root-only purposes: no dedicated setting, derived from the root in effect. */
 const ROOT_ONLY: Array<{ id: string; title: string }> = [
@@ -80,7 +85,14 @@ function dotted (config: ConfigReader, setting: string): unknown {
   return config.get(setting.replace(/\./g, ':'));
 }
 
-function isSet (value: unknown): boolean {
+/**
+ * Whether the resolver of a purpose uses its dedicated setting, as the
+ * resolver decides it: the TOTP and identity resolvers take a non-empty
+ * string only (anything else falls back to the root); the token and ledger
+ * resolvers take any non-empty value (and refuse one that is not a key).
+ */
+function isSet (value: unknown, id?: string): boolean {
+  if (id === 'totp' || id === 'transfer-identity') return typeof value === 'string' && value.length > 0;
   return value != null && value !== '';
 }
 
@@ -118,15 +130,16 @@ export function describeKeys (config: ConfigReader): KeysStatus {
   for (const id of PINNABLE_IDS) {
     const { setting, label, title } = PINNABLE[id];
     const value = dotted(config, setting);
+    const dedicated = isSet(value, id);
     const status: PurposeStatus = {
       id,
       title,
       setting,
-      source: isSet(value) ? 'dedicated' : rootSource,
-      from: isSet(value) ? setting : rootFrom,
+      source: dedicated ? 'dedicated' : rootSource,
+      from: dedicated ? setting : rootFrom,
       pinnable: true
     };
-    if (isSet(value)) {
+    if (dedicated) {
       const bytes = dedicatedBytes(id, value);
       status.pinned = root == null || bytes == null ? null : timingSafeEqual(bytes, deriveFromRoot(root.ikm, label));
     }
@@ -137,8 +150,8 @@ export function describeKeys (config: ConfigReader): KeysStatus {
         id: 'transfer-links',
         title: 'account-transfer claim and decline links',
         setting: null,
-        source: isSet(value) ? 'dedicated' : rootSource,
-        from: isSet(value) ? setting : rootFrom,
+        source: dedicated ? 'dedicated' : rootSource,
+        from: dedicated ? setting : rootFrom,
         pinnable: false,
         note: 'derived from the identity key when it is set, else from the root: pinning the identity key changes them (links mailed before stop verifying until the next reminder)'
       });
@@ -162,7 +175,7 @@ export type PinSetting = { id: PinnableId; setting: string; value: string };
  * as it is). Throws without a root. The values are secrets: write them to a
  * protected file, never to the output.
  */
-export function pinSettings (config: ConfigReader, ids: PinnableId[] = PINNABLE_IDS): { settings: PinSetting[]; skipped: Array<{ id: PinnableId; setting: string }> } {
+export function pinSettings (config: ConfigReader, ids: PinnableId[] = DEFAULT_PIN_IDS): { settings: PinSetting[]; skipped: Array<{ id: PinnableId; setting: string }> } {
   const root = readKeyRoot(config);
   if (root == null) throw new Error('no key root is set (auth.keyRoot, auth.adminAccessKey): nothing to pin');
   const settings: PinSetting[] = [];
@@ -170,13 +183,56 @@ export function pinSettings (config: ConfigReader, ids: PinnableId[] = PINNABLE_
   for (const id of ids) {
     const spec = PINNABLE[id];
     if (spec == null) throw new Error('not a purpose that can be pinned: ' + String(id) + ' (one of ' + PINNABLE_IDS.join(', ') + ')');
-    if (isSet(dotted(config, spec.setting))) {
+    if (isSet(dotted(config, spec.setting), id)) {
       skipped.push({ id, setting: spec.setting });
       continue;
     }
     settings.push({ id, setting: spec.setting, value: deriveFromRoot(root.ikm, spec.label).toString('base64') });
   }
   return { settings, skipped };
+}
+
+/** The comment line of a pin file naming the root it was made from (its check value: not a key). */
+export function pinFileCheckLine (check: string): string {
+  return '# Made from the key root whose check value is ' + check + ' (not a key: the platform store row key-root/check records it).';
+}
+
+const PIN_FILE_CHECK_RE = /^# Made from the key root whose check value is ([0-9a-f]{16})\b/m;
+
+export type PinFileReport = {
+  /** The check value of the root the file was made from, null when the file names none. */
+  check: string | null;
+  /** That root is the one the platform recorded (null: the row was not read). */
+  platformRoot: boolean | null;
+  /** That root is the root in effect in this configuration. */
+  rootInEffect: boolean;
+  /** Per setting of the file: whether this configuration holds the same value (never the value). */
+  settings: Array<{ setting: string; applied: boolean }>;
+};
+
+/**
+ * What a pin file says against this configuration and the platform row, for
+ * `status --pin-file`: whether it was made from the platform's root, and
+ * whether its settings are the ones in effect. Returns booleans only.
+ */
+export function pinFileReport (config: ConfigReader, text: string, fragment: unknown, recordedChecks: string[] | null): PinFileReport {
+  const check = PIN_FILE_CHECK_RE.exec(text)?.[1] ?? null;
+  const root = readKeyRoot(config);
+  const settings: PinFileReport['settings'] = [];
+  for (const id of PINNABLE_IDS) {
+    const { setting } = PINNABLE[id];
+    let node: unknown = fragment;
+    for (const part of setting.split('.')) node = node != null && typeof node === 'object' ? (node as Record<string, unknown>)[part] : undefined;
+    if (typeof node !== 'string') continue;
+    const current = dotted(config, setting);
+    settings.push({ setting, applied: typeof current === 'string' && current.trim() === node.trim() });
+  }
+  return {
+    check,
+    platformRoot: check == null || recordedChecks == null ? null : recordedChecks.includes(check),
+    rootInEffect: check != null && root != null && keyRootCheck(root.ikm) === check,
+    settings
+  };
 }
 
 /** The settings as a nested configuration object (to merge into a core's configuration). */
