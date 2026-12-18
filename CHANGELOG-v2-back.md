@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+### Secrets in the platform store: early secrets, sealed updates, the generic guard, sign-in, telemetry headers, re-key
+
+- Early secrets: a secret key may be `early` (read before the store answers, through the boot cache) when it applies
+  at a restart and its only local check is `earlyLocalCheck` (exported from `platformConfig/schema.ts`);
+  `rowNotApplied` runs that check alone for such a key (it takes no value). Units `[PSECM]`, `[PSBK4]`; `[PSEC2]` and
+  `[PLCS5]` assert the rule.
+- `platformConfig/sealedUpdate.ts` `updateSealedEntry(db, family, coreId, key, config, mutate, by, opts)`: the row
+  read and opened with this core's keys (`openWith`), the clear value handed to `mutate` (undefined: no row; answering
+  undefined removes the row), the result checked (schema, value check, cross-check: `InvalidValueError`,
+  `SealedCrossCheckError`; `checks: false` for a re-key), sealed with a new time (`sealWith`, `keepDestination`) and
+  written by compare-and-set on the row read (at most 3 tries, `ConcurrentChangeError`; with `ifRev`,
+  `RevisionMovedError`), then the revision, history and restart revision as any write. A row that does not open
+  throws `SealedRowUnreadableError` and is left as it is. `secrets.ts` gains `keyMaterial(family, ikm)`,
+  `openingKeys(family, config)` and `openWithAny(...)`: a second opening key is added in `openingKeys` without
+  changing the callers. `index.ts` exports `afterChange`, `coreRows.ts` `afterCoreChange` (for this module only).
+  Unit `[PSECL]`.
+- Destination guard made family-generic: `boundSecretKeys(family, destKey)` and `platformSecretsBoundTo(destKey)`
+  (`platformConfig/index.ts`); `destinationGuard`, `clearBoundSecrets`, `clearedFields`, `guardDryRun`,
+  `clearSecretsParam` in `api-server/src/methods/helpers/platformConfigShared.ts`, used by the platform and the
+  per-core writes. A platform secret bound to a destination is judged again at load on the destination this core reads
+  in the end (its own rows over the platform's). The audit record of such a write carries `leftSecrets` and
+  `notAppliedSecrets`. `[PSEC8]` checks that the guard lists every bound secret; tests `[PSDG1]`-`[PSDG5]` on a test
+  schema.
+- Sign-in: `components/sso/src/configCheck.ts` (`ssoConfigProblems`, `describeSsoConfig`) shared by the boot plugin,
+  `bin/check-config.js` and the cross-check of the `sso.*` rows (`CORE_SCHEMA`); messages no longer quote a provider's
+  issuer or the callback base. `api-server/src/methods/systemSsoProviders.ts` (`system.ssoProviders.get` / `.set` /
+  `.delete`). Tests `[PSSO1]`-`[PSSO4]`.
+- Telemetry headers: `business/src/observability/otlpHeaders.ts` (v2 envelope `{ v: 2, endpoint, headers, pad }`,
+  context `observability:otlp-headers:v2`, read before the v1 form; `resealHeaders`, `resealOtlpHeadersRow`);
+  `Platform.setObservabilityHeaders(headers, endpoint)`, `getObservabilityResolution().storedHeaders`; methods
+  `system.observability.setHeaders` / `.clearHeaders`. `NOT_IN_STORE`: `observability.otlp.headers` moves from the
+  secret group to its own rows. Tests `[PSOH1]`-`[PSOH5]`.
+- Re-key: `platformConfig/rekey.ts` `rekeyPlatformSecretRows(db, config, oldRootIkm, { dryRun, by })` and
+  `rekeyCoreSecretRows(db, config, coreId, oldCoreKey, { dryRun, by })`, built on `updateSealedEntry`. Tests
+  `[PSRK1]`-`[PSRK4]`.
+- In-process mail: a start of the component in progress (`mailStarting`) is neither adopted as "started elsewhere"
+  nor used; a sender queues behind it (`[PSRWF]`). `sameStored(current, next, rowAt)`: the very same sealed object is
+  written again when the row's time is not its sealing time (`[PSCL7]`). The shared-key warning of `core.secretsKey`
+  says the other core may be a former one still listed (`[PSCL5]`); `sealedForText` prints a URL as origin and path
+  (`[PSCL8]`).
+
 ### Key root: status and pin, the tools' check, the row in the setup check
 
 - `components/business/src/keys/keyStatus.ts`: `describeKeys(config)` (per purpose: `dedicated` / `keyRoot` /
