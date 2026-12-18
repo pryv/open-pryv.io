@@ -6,7 +6,7 @@
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { encrypt, decrypt } from '../acme/AtRestEncryption.ts';
-import { readKeyRoot, deriveFromRoot } from '../keys/keyRoot.ts';
+import { readKeyRoot, readKeyRootPrevious, deriveFromRoot } from '../keys/keyRoot.ts';
 import { stableStringify } from '../effectiveConfig/redact.ts';
 import { weakSecretReason } from '../secretValues.ts';
 
@@ -105,7 +105,8 @@ export function coreSecretsKey (config: Reader): string | null {
  * Problems of `core.secretsKey` (the boot refuses them), when it is set: a
  * string of at least CORE_SECRETS_KEY_MIN_LENGTH characters, not a
  * placeholder (in production not a published value either), distinct from
- * `auth.keyRoot` and `auth.adminAccessKey`. No message carries a value.
+ * `auth.keyRoot`, `auth.keyRootPrevious` and `auth.adminAccessKey`. No
+ * message carries a value.
  */
 export function describeCoreSecretsKey (config: Reader, options: { production?: boolean } = {}): { problems: string[]; warnings: string[] } {
   const problems: string[] = [];
@@ -119,7 +120,7 @@ export function describeCoreSecretsKey (config: Reader, options: { production?: 
   const weak = weakSecretReason(v, { production: options.production === true });
   if (weak != null) problems.push(`core.secretsKey ${weak}: set a random value (e.g. \`openssl rand -base64 48\`)`);
   if (v.length < CORE_SECRETS_KEY_MIN_LENGTH) problems.push(`core.secretsKey is shorter than ${CORE_SECRETS_KEY_MIN_LENGTH} characters: set a random value (e.g. \`openssl rand -base64 48\`)`);
-  for (const [name, other] of [['auth.keyRoot', readLocal(config, 'auth:keyRoot')], ['auth.adminAccessKey', readLocal(config, 'auth:adminAccessKey')]] as const) {
+  for (const [name, other] of [['auth.keyRoot', readLocal(config, 'auth:keyRoot')], ['auth.keyRootPrevious', readLocal(config, 'auth:keyRootPrevious')], ['auth.adminAccessKey', readLocal(config, 'auth:adminAccessKey')]] as const) {
     if (typeof other === 'string' && other !== '' && other === v) problems.push(`core.secretsKey must differ from ${name}`);
   }
   return { problems, warnings };
@@ -158,14 +159,32 @@ export function keyMaterial (family: Family, ikm: string): SecretKeyMaterial | n
 }
 
 /**
- * The keys that may open the rows of `family` on this core, in order: today
- * `openingKey` alone (none when it is null). A later key (a former root kept
- * while a change of root is in progress) is added here, the callers of
- * `openWithAny` stay as they are.
+ * The keys that may open the rows of `family` on this core, in order:
+ * `openingKey`, then for the platform rows the key of the previous root
+ * (`auth.keyRootPrevious`, while a declared change of root is in progress),
+ * so a row sealed under it still applies until `secrets rekey` seals it
+ * again. `open` picks by the row's key check (`openWithAny`), never by trial.
+ * Sealing always uses the current key (`sealingKey`).
  */
 export function openingKeys (family: Family, config: Reader): SecretKeyMaterial[] {
   const k = openingKey(family, config);
-  return k == null ? [] : [k];
+  const out = k == null ? [] : [k];
+  if (family === 'platform') {
+    let previous: { ikm: string } | null = null;
+    try {
+      previous = readKeyRootPrevious({ get: (p: string) => readLocal(config, p) });
+    } catch {
+      previous = null;
+    }
+    const m = previous == null ? null : keyMaterial('platform', previous.ikm);
+    if (m != null && !out.some((o) => o.check === m.check)) out.push(m);
+  }
+  return out;
+}
+
+/** The key of `family` among `materials` whose check is `kc` (a sealed row's), else the first; null when there is none. */
+export function materialFor (materials: readonly SecretKeyMaterial[], kc: unknown): SecretKeyMaterial | null {
+  return materials.find((m) => m.check === kc) ?? materials[0] ?? null;
 }
 
 /**
@@ -176,8 +195,7 @@ export function openingKeys (family: Family, config: Reader): SecretKeyMaterial[
 export function openWithAny (family: Family, coreId: string, key: string, sealed: unknown, rowAt: number | null,
   materials: ReadonlyArray<SecretKeyMaterial | null>): Opened & { material?: SecretKeyMaterial } {
   const keys = materials.filter((m): m is SecretKeyMaterial => m != null);
-  const kc = isSealed(sealed) ? sealed.kc : null;
-  const material = keys.find((m) => m.check === kc) ?? keys[0] ?? null;
+  const material = materialFor(keys, isSealed(sealed) ? sealed.kc : null);
   const opened = open(family, coreId, key, sealed, rowAt, material);
   return 'refused' in opened || material == null ? opened : { ...opened, material };
 }

@@ -18,6 +18,7 @@
 //   node bin/platform-config.js set --secret <key>    # a secret: the value from stdin or --value-file, sealed
 //   node bin/platform-config.js secrets status        # every secret row: set, opens here, applied or why not
 //   node bin/platform-config.js secrets rekey --old-root-file <file> [--dry-run]   # seal again under the current key root
+//   node bin/platform-config.js secrets rekey --from-key-root-previous [--dry-run] # the same, from auth.keyRootPrevious
 //   node bin/platform-config.js unset <key>           # the key reads the files again
 //   node bin/platform-config.js seed [--keys a,b]     # copy this core's values where no row exists
 //   node bin/platform-config.js export                # JSON of the rows
@@ -1119,8 +1120,8 @@ function sealedText (pc, value) {
 
 /** Whether this core holds the key that opens a sealed value of the family. */
 function opensHere ({ config, pc }, family, value) {
-  const material = pc.openingKey(family, config);
-  return pc.isSealed(value) && material != null && material.check === value.kc;
+  // Under the root in effect, or the previous one while a change of root is in progress.
+  return pc.isSealed(value) && pc.openingKeys(family, config).some((m) => m.check === value.kc);
 }
 
 /** What this core's files give for a secret key, by fingerprint. */
@@ -1347,7 +1348,13 @@ function readKeyFile (option, file) {
 async function secretsRekeyCommand (ctx, family, args) {
   const { config, db, pc } = ctx;
   const rekey = require('../components/business/src/platformConfig/rekey.ts');
-  const former = family === 'core' ? readKeyFile('--old-key-file', args.oldKeyFile) : readKeyFile('--old-root-file', args.oldRootFile);
+  const former = family === 'core'
+    ? readKeyFile('--old-key-file', args.oldKeyFile)
+    : args.fromKeyRootPrevious ? previousRootOf(config) : readKeyFile('--old-root-file', args.oldRootFile);
+  if (former == null) {
+    console.error('platform-config: refused: --from-key-root-previous: auth.keyRootPrevious is not set in this configuration.');
+    return 1;
+  }
   const opts = { dryRun: args.dryRun, by: by(config) };
   let done;
   try {
@@ -1394,6 +1401,11 @@ async function secretsRekeyCommand (ctx, family, args) {
   }
   if (done.unopened.length > 0 || done.telemetry === 'unopened') return EXIT_REKEY_LEFT;
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
+}
+
+/** `auth.keyRootPrevious` of this configuration (a declared change of root), or null when it is not set. */
+function previousRootOf (config) {
+  return require('../components/business/src/keys/keyRoot.ts').readKeyRootPrevious(config)?.ikm ?? null;
 }
 
 /** The platform-trail record of a re-key (best-effort: a failure is counted, exit 3). */
@@ -1562,6 +1574,7 @@ function parseArgs (list) {
     else if (a === '--no-secrets') out.noSecrets = true;
     else if (a === '--with-secrets') out.withSecrets = true;
     else if (a === '--old-root-file') out.oldRootFile = value();
+    else if (a === '--from-key-root-previous') out.fromKeyRootPrevious = true;
     else if (a === '--old-key-file') out.oldKeyFile = value();
     else if (a === '--dry-run') out.dryRun = true;
     else if (a.startsWith('--')) throw new Error('unknown option ' + a);
@@ -1583,7 +1596,9 @@ function parseArgs (list) {
       out.sub = rest.shift() ?? null;
       if (out.sub !== 'status' && out.sub !== 'rekey') throw new Error('unknown secrets command ' + JSON.stringify(out.sub) + ' (status, rekey)');
       exactly(0, 'secrets ' + out.sub + ' takes no argument');
-      if (out.sub === 'rekey' && out.oldRootFile == null) throw new Error('secrets rekey --old-root-file <file> [--dry-run]');
+      if (out.sub === 'rekey' && (out.oldRootFile == null) === (out.fromKeyRootPrevious !== true)) {
+        throw new Error('secrets rekey --old-root-file <file> | --from-key-root-previous [--dry-run] (one of the two)');
+      }
       break;
     }
     case 'cache': {
@@ -1631,6 +1646,7 @@ function parseArgs (list) {
   if (out.withSecrets && out.command !== 'seed') throw new Error('--with-secrets goes with seed');
   const rekey = (out.command === 'secrets' && out.sub === 'rekey') || (out.command === 'core' && out.sub === 'secrets-rekey');
   if (out.oldRootFile != null && !(out.command === 'secrets' && out.sub === 'rekey')) throw new Error('--old-root-file goes with secrets rekey');
+  if (out.fromKeyRootPrevious && !(out.command === 'secrets' && out.sub === 'rekey')) throw new Error('--from-key-root-previous goes with secrets rekey');
   if (out.oldKeyFile != null && !(out.command === 'core' && out.sub === 'secrets-rekey')) throw new Error('--old-key-file goes with core secrets rekey');
   if (out.dryRun && !rekey) throw new Error('--dry-run goes with secrets rekey or core secrets rekey');
   return out;
@@ -1652,9 +1668,11 @@ function printUsage (stream) {
     '  node bin/platform-config.js secrets status      every secret of the store: set, fingerprint, whether this core',
     '                                                opens and applies it (or why not), this core\'s file line',
     '  node bin/platform-config.js secrets rekey --old-root-file <file> [--dry-run]',
+    '  node bin/platform-config.js secrets rekey --from-key-root-previous [--dry-run]',
     '                                                after a change of auth.keyRoot: seal again under it the platform',
     '                                                secret rows (and the stored telemetry headers) that open under',
-    '                                                the former root read from <file> (mode 600, never an argument);',
+    '                                                the former root read from <file> (mode 600, never an argument),',
+    '                                                or from auth.keyRootPrevious (a declared change of root);',
     '                                                rows under neither key are listed and left (exit 2); restart',
     '                                                nothing: the cores follow at their next poll',
     '  node bin/platform-config.js unset <key>         remove the row: the key reads the files again',
@@ -1693,7 +1711,8 @@ function printUsage (stream) {
     '                                                last load, read by its processes when they start): file,',
     '                                                revision, age, keys and values (works while the store is down;',
     '                                                not checked against the key root: with a root that is not the',
-    '                                                platform\'s, the cache reads as not matching its mac)',
+    '                                                platform\'s, the cache reads as not matching its mac; a file',
+    '                                                signed under auth.keyRootPrevious, while it is set, is used)',
     '  node bin/platform-config.js cache clear         remove it: the processes started next take their files\'',
     '                                                values until the store answers (says which values the boot',
     '                                                checks require that the files do not hold)',

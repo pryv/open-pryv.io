@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { STORE_SCOPES } from '@pryv/boiler';
 import { keyDef, coreKeyDef, isCoreKey, valueErrors, rowNotApplied, rowLoadable, configStoreSettings, isPinnedLocal, NOT_IN_STORE, BOOT_REQUIRED_KEYS, secretOf } from './index.ts';
 import type { Entry, NotApplied, LocalConfig } from './index.ts';
-import { isSealed, openingKey, fingerprintWith } from './secrets.ts';
+import { isSealed, openingKeys, materialFor, fingerprintWith } from './secrets.ts';
 import { EXTRA_TOP_LEVEL_KEYS, findRule, matchScore } from '../effectiveConfig/classification.ts';
 import { encodePath } from '../effectiveConfig/snapshot.ts';
 import type { ConfigScope } from '../effectiveConfig/snapshot.ts';
@@ -224,8 +224,9 @@ export function filesReport ({ scopes, rows, config, notApplied: rowsNotApplied,
 const SECRET_ROLLBACK = 'a release before secrets in the platform store does not read the row: keep the line until this core cannot be rolled back to one';
 
 /** Whether the line's value of a secret equals the sealed row (by fingerprint, under this core's key of the family). */
-function equalSecret (config: LocalConfig, family: 'platform' | 'core', key: string, sealed: { fp: string }, value: unknown): boolean {
-  const material = openingKey(family, config);
+function equalSecret (config: LocalConfig, family: 'platform' | 'core', key: string, sealed: { fp: string; kc?: string }, value: unknown): boolean {
+  // Under the key that sealed the row (the previous root's while a change of root is in progress).
+  const material = materialFor(openingKeys(family, config), sealed.kc);
   return material != null && fingerprintWith(material, key, value) === sealed.fp;
 }
 

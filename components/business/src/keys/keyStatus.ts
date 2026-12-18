@@ -20,7 +20,7 @@
  */
 
 import { timingSafeEqual } from 'node:crypto';
-import { readKeyRoot, deriveFromRoot, keyRootCheck } from './keyRoot.ts';
+import { readKeyRoot, readKeyRootPrevious, deriveFromRoot, keyRootCheck } from './keyRoot.ts';
 import type { KeyRootSource } from './keyRoot.ts';
 import { TOTP_KEY_PURPOSE } from '../mfa/totpKeys.ts';
 import { IDENTITY_KEY_PURPOSE } from '../autoDeletion/state.ts';
@@ -46,13 +46,23 @@ export type PurposeStatus = {
   pinnable: boolean;
   /** A dedicated key equal to the key the root in effect derives for it (null: no root to compare with). */
   pinned?: boolean | null;
+  /**
+   * A dedicated key compared with both roots: equal to the key the root in
+   * effect derives (`root`), the one `auth.keyRootPrevious` derives
+   * (`previous-root`), or neither (`independent`); null: not readable.
+   */
+  pinnedTo?: PinnedTo | null;
   /** The key id stored with the rows of this purpose (never the key). */
   keyId?: string | null;
   note?: string;
 };
 
+export type PinnedTo = 'root' | 'previous-root' | 'independent';
+
 export type KeysStatus = {
   root: { source: KeyRootSource | null; setting: string | null; check: string | null };
+  /** `auth.keyRootPrevious`: whether it is set, and its check value (not a key). */
+  previousRoot: { set: boolean; check: string | null };
   purposes: PurposeStatus[];
 };
 
@@ -73,13 +83,17 @@ export const PINNABLE_IDS = Object.keys(PINNABLE) as PinnableId[];
  */
 export const DEFAULT_PIN_IDS: PinnableId[] = [...PINNABLE_IDS];
 
+/** What moves a stored root-only purpose to a new key root (a change of root). */
+const MOVED_BY_SECRETS_REKEY = 'read under auth.keyRootPrevious too while it is set; moved to a new key root by ' +
+  '`node bin/platform-config.js secrets rekey --from-key-root-previous` once every core runs it';
+
 /** The root-only purposes: no dedicated setting, derived from the root in effect. */
-const ROOT_ONLY: Array<{ id: string; title: string }> = [
-  { id: 'store-key-hashes', title: 'store-key hashes (password and reset budgets, email challenges, verification codes)' },
-  { id: 'observability', title: 'observability credentials (OTLP headers)' },
-  { id: 'sms-destinations', title: 'SMS destination counters' },
-  { id: 'platform-config-secrets', title: 'secrets of the platform configuration in the platform store' },
-  { id: 'boot-cache', title: 'mac of the platform configuration boot cache' }
+const ROOT_ONLY: Array<{ id: string; title: string; note?: string }> = [
+  { id: 'store-key-hashes', title: 'store-key hashes (password and reset budgets, email challenges, verification codes)', note: 'nothing stored to move: the budgets and codes start again under a new root' },
+  { id: 'observability', title: 'observability credentials (OTLP headers)', note: MOVED_BY_SECRETS_REKEY },
+  { id: 'sms-destinations', title: 'SMS destination counters', note: 'nothing stored to move: the counters start again under a new root' },
+  { id: 'platform-config-secrets', title: 'secrets of the platform configuration in the platform store', note: MOVED_BY_SECRETS_REKEY },
+  { id: 'boot-cache', title: 'mac of the platform configuration boot cache', note: 'a file signed under auth.keyRootPrevious is accepted while it is set, and signed again at the next load' }
 ];
 
 const ROOT_SETTING: Record<KeyRootSource, string> = { keyRoot: 'auth.keyRoot', adminAccessKey: 'auth.adminAccessKey' };
@@ -111,9 +125,50 @@ function safely<T> (fn: () => T): T | null {
   try { return fn(); } catch { return null; }
 }
 
+function equalBytes (a: Buffer, b: Buffer): boolean {
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** A dedicated key of `id` compared with the keys the two roots derive (null: not readable). */
+function pinnedToOf (id: PinnableId, value: unknown, rootIkm: string | null, previousIkm: string | null): PinnedTo | null {
+  const bytes = dedicatedBytes(id, value);
+  if (bytes == null) return null;
+  const { label } = PINNABLE[id];
+  if (rootIkm != null && equalBytes(bytes, deriveFromRoot(rootIkm, label))) return 'root';
+  if (previousIkm != null && equalBytes(bytes, deriveFromRoot(previousIkm, label))) return 'previous-root';
+  return 'independent';
+}
+
+/**
+ * The pinnable purposes that a configuration under the new root of a change
+ * cannot run without: a purpose with no dedicated key (`not-dedicated`: its
+ * key would be derived from the new root while its data is under the
+ * previous one), or one whose dedicated key is the key `newRootIkm` derives
+ * (`pinned-from-new-root`: a pin made after the change). Settings only.
+ */
+export function changePinProblems (config: ConfigReader, newRootIkm: string): Array<{ id: PinnableId; setting: string; problem: 'not-dedicated' | 'pinned-from-new-root' }> {
+  const out: Array<{ id: PinnableId; setting: string; problem: 'not-dedicated' | 'pinned-from-new-root' }> = [];
+  for (const id of PINNABLE_IDS) {
+    const { setting, label } = PINNABLE[id];
+    const value = dotted(config, setting);
+    if (!isSet(value, id)) {
+      out.push({ id, setting, problem: 'not-dedicated' });
+      continue;
+    }
+    const bytes = dedicatedBytes(id, value);
+    if (bytes != null && equalBytes(bytes, deriveFromRoot(newRootIkm, label))) out.push({ id, setting, problem: 'pinned-from-new-root' });
+  }
+  return out;
+}
+
+function previousIkmOf (config: ConfigReader): string | null {
+  return safely(() => readKeyRootPrevious(config)?.ikm ?? null);
+}
+
 /** Where each derived key comes from. No key value in the result. */
 export function describeKeys (config: ConfigReader): KeysStatus {
   const root = readKeyRoot(config);
+  const previousIkm = previousIkmOf(config);
   const rootFrom = root == null ? null : ROOT_SETTING[root.source];
   const rootSource: PurposeSource = root == null ? 'none' : root.source;
   const purposes: PurposeStatus[] = [];
@@ -145,6 +200,7 @@ export function describeKeys (config: ConfigReader): KeysStatus {
     if (dedicated) {
       const bytes = dedicatedBytes(id, value);
       status.pinned = root == null || bytes == null ? null : timingSafeEqual(bytes, deriveFromRoot(root.ikm, label));
+      if (previousIkm != null) status.pinnedTo = pinnedToOf(id, value, root?.ikm ?? null, previousIkm);
     }
     if (id === 'erasure-ledger') status.keyId = safely(() => ledgerKey(config).keyId);
     purposes.push(status);
@@ -161,11 +217,14 @@ export function describeKeys (config: ConfigReader): KeysStatus {
     }
   }
 
-  for (const { id, title } of ROOT_ONLY) {
-    purposes.push({ id, title, setting: null, source: rootSource, from: rootFrom, pinnable: false });
+  for (const { id, title, note } of ROOT_ONLY) {
+    const p: PurposeStatus = { id, title, setting: null, source: rootSource, from: rootFrom, pinnable: false };
+    if (note != null) p.note = note;
+    purposes.push(p);
   }
   return {
     root: { source: root?.source ?? null, setting: rootFrom, check: root == null ? null : keyRootCheck(root.ikm) },
+    previousRoot: { set: previousIkm != null, check: previousIkm == null ? null : keyRootCheck(previousIkm) },
     purposes
   };
 }
@@ -175,12 +234,18 @@ export type PinSetting = { id: PinnableId; setting: string; value: string };
 /**
  * The dedicated settings that freeze `ids` at the keys the root in effect
  * derives today; a purpose that already has its dedicated key is skipped (left
- * as it is). Throws without a root. The values are secrets: write them to a
+ * as it is). Throws without a root. `fromPrevious`: the keys
+ * `auth.keyRootPrevious` derives instead (a pin made during a change of root,
+ * for the data written before it). The values are secrets: write them to a
  * protected file, never to the output.
  */
-export function pinSettings (config: ConfigReader, ids: PinnableId[] = DEFAULT_PIN_IDS): { settings: PinSetting[]; skipped: Array<{ id: PinnableId; setting: string }> } {
-  const root = readKeyRoot(config);
-  if (root == null) throw new Error('no key root is set (auth.keyRoot, auth.adminAccessKey): nothing to pin');
+export function pinSettings (config: ConfigReader, ids: PinnableId[] = DEFAULT_PIN_IDS, opts: { fromPrevious?: boolean } = {}): { settings: PinSetting[]; skipped: Array<{ id: PinnableId; setting: string }> } {
+  const root = opts.fromPrevious === true ? readKeyRootPrevious(config) : readKeyRoot(config);
+  if (root == null) {
+    throw new Error(opts.fromPrevious === true
+      ? 'auth.keyRootPrevious is not set: nothing to pin from it'
+      : 'no key root is set (auth.keyRoot, auth.adminAccessKey): nothing to pin');
+  }
   const settings: PinSetting[] = [];
   const skipped: Array<{ id: PinnableId; setting: string }> = [];
   for (const id of ids) {

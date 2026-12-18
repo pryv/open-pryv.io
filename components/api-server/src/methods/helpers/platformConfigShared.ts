@@ -7,7 +7,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import {
-  RevisionMovedError, secretOf, isSealed, secretView, localSecretView, openingKey, sealingKey, sameShown, configStoreSettings, secretErrorPaths,
+  RevisionMovedError, secretOf, isSealed, secretView, localSecretView, openingKeys, sealingKey, sameShown, configStoreSettings, secretErrorPaths,
   boundSecretKeys, platformSecretsBoundTo, getEntry, getCoreEntry, readerWith, configPath, unsetEntry
 } from 'business/src/platformConfig/index.ts';
 import type { Entry, KeyDef, UpdatedBy, WriteOptions, Family, NotApplied, SecretKeyError, KvStore, LocalConfig } from 'business/src/platformConfig/index.ts';
@@ -147,8 +147,8 @@ export function secretEntryView (config: ConfigReader & { getLocal: (key: string
     out.fingerprint = isSealed(entry.value) ? entry.value.fp : null;
     out.updatedAt = entry.updatedAt;
     out.updatedBy = entry.updatedBy;
-    const material = openingKey(family, config);
-    out.opensHere = loadable && material != null && material.check === (entry.value as { kc: string }).kc;
+    // Under the root in effect, or the previous one while a change of root is in progress.
+    out.opensHere = loadable && openingKeys(family, config).some((m) => m.check === (entry.value as { kc: string }).kc);
     if (notApplied != null) {
       out.notApplied = notApplied.detail;
       out.notAppliedReason = notApplied.reason;

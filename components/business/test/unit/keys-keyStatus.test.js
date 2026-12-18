@@ -285,7 +285,7 @@ describe('[KYT] the key-root check of the command-line tools', () => {
     await assert.rejects(keyRootBeforeTool({ kv: null, config: configOf({ 'auth:keyRoot': ROOT }), tool: 'bin/x.js' }), /platform store is not initialised/);
   });
 
-  it('[KYT2] every tool that opens the storages runs the check after opening them, or is exempt with its reason; none writes the row', () => {
+  it('[KYT2] every tool that opens the storages runs the check after opening them, or is exempt with its reason; none writes the row; only bin/keys.js declares or settles a change', () => {
     const repo = path.resolve(__dirname, '../../../..');
     // Read or write data under keys derived from the root (tokens and sessions through the storages included).
     const checked = [
@@ -349,6 +349,14 @@ describe('[KYT] the key-root check of the command-line tools', () => {
       assert.doesNotMatch(src, /keyRootAtBoot|defaultKeyRootGuard|KEY_ROOT_CHECK_ROW|KEY_ROOT_PROGRESS_PREFIX|keyRootProgressRowKey|key-root\/core\//,
         file + ' must not write the key-root row nor a progress row');
     }
+    // The two writers of a declared change: `bin/keys.js change-root` only.
+    for (const file of files.filter((f) => f !== 'bin/keys.js')) {
+      const src = fs.readFileSync(path.join(repo, file), 'utf8');
+      assert.doesNotMatch(src, /declareKeyRootChange|settleKeyRootChange/, file + ' must not declare nor settle a change of the key root');
+    }
+    const keysSrc = fs.readFileSync(path.join(repo, 'bin/keys.js'), 'utf8');
+    assert.match(keysSrc, /declareKeyRootChange\(/);
+    assert.match(keysSrc, /settleKeyRootChange\(/);
   });
 });
 

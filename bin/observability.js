@@ -371,14 +371,12 @@ async function runSetHeader (platform, args) {
  */
 async function openedStoredHeaders () {
   const { getConfig } = require('@pryv/boiler');
-  const { readKeyRoot } = require('business/src/keys/keyRoot.ts');
-  const { headersKey, openHeaders } = require('business/src/observability/otlpHeaders.ts');
+  const { headersKeys, openHeadersWithAny } = require('business/src/observability/otlpHeaders.ts');
   const stored = await require('storages').platformDB.getObservabilityValue('otlp-headers');
   const set = typeof stored === 'string' && stored !== '';
   if (!set) return { set, opened: null };
-  let root = null;
-  try { root = readKeyRoot(await getConfig()); } catch (_e) { root = null; }
-  return { set, opened: root == null ? null : openHeaders(headersKey(root.ikm), stored) };
+  // Under this core's root, or its previous one while a change of root is in progress.
+  return { set, opened: openHeadersWithAny(headersKeys(await getConfig()), stored)?.opened ?? null };
 }
 
 /** The origin of a URL (no user-info, path, query), as printed. */

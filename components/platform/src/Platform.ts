@@ -15,7 +15,7 @@ const crypto = require('crypto');
 const { getLogger, getConfig } = require('@pryv/boiler');
 const logger = getLogger('platform');
 const AtRestEncryption = require('business/src/acme/AtRestEncryption.ts');
-const { OTLP_HEADERS_ROW, headersKey, openHeaders, sealHeaders, headersApply, headersFingerprint } = require('business/src/observability/otlpHeaders.ts') as typeof import('../../business/src/observability/otlpHeaders.ts');
+const { OTLP_HEADERS_ROW, headersKey, headersKeys, openHeadersWithAny, sealHeaders, headersApply, headersFingerprint } = require('business/src/observability/otlpHeaders.ts') as typeof import('../../business/src/observability/otlpHeaders.ts');
 const { readKeyRoot } = require('business/src/keys/keyRoot.ts') as typeof import('../../business/src/keys/keyRoot.ts');
 const { closedOf } = require('business/src/admin/coreAvailability.ts') as typeof import('../../business/src/admin/coreAvailability.ts');
 
@@ -1207,7 +1207,7 @@ class Platform {
       ' hash=' + hash + ' ' +
       JSON.stringify(snapshot) +
       ' — these values MUST be identical across cores in a multi-core deployment. ' +
-      'Compare hashes across core logs to detect drift.');
+      'Compare hashes across core logs to detect drift.' + keyRootChangeSnapshotNote(this.#config.get('auth:keyRootPrevious')));
     await this.#warnPlatformConfigOverrides();
   }
 
@@ -2425,16 +2425,6 @@ class Platform {
   /** Whether "failed to decrypt otlp-headers" was logged by this process (once). */
   #headersUnopenedWarned = false;
 
-  /** The key of the headers row from this core's key root; null when none, or when it cannot be read (a broken credential never stops a core). */
-  #headersKeyOrNull (): Buffer | null {
-    try {
-      const root = readKeyRoot(this.#config);
-      return root == null ? null : headersKey(root.ikm);
-    } catch {
-      return null;
-    }
-  }
-
   #warnHeadersUnopened (): void {
     if (this.#headersUnopenedWarned) return;
     this.#headersUnopenedWarned = true;
@@ -2453,12 +2443,13 @@ class Platform {
   } {
     const none = { applied: {}, view: { set: false, count: 0, fingerprint: null, bound: false, endpointMatches: null, opens: true } };
     if (stored == null || stored === '') return none;
-    const key = this.#headersKeyOrNull();
-    const opened = key == null ? null : openHeaders(key, stored);
-    if (opened == null || key == null) {
+    // Under this core's root, or its previous one while a change of root is in progress.
+    const found = openHeadersWithAny(headersKeys(this.#config), stored);
+    if (found == null) {
       this.#warnHeadersUnopened();
       return { applied: {}, view: { ...none.view, set: true, opens: false } };
     }
+    const { opened, key } = found;
     const count = Object.keys(opened.headers).length;
     const bound = opened.form === 'v2' && opened.endpoint !== null;
     const matches = headersApply(opened, endpoint);
@@ -2514,10 +2505,9 @@ class Platform {
   async getStoredObservabilityHeaders (): Promise<Record<string, string>> {
     const row = (await this.#db.getAllObservabilityValues()).find((r) => r.key === OTLP_HEADERS_ROW);
     if (row?.value == null || row.value === '') return {};
-    const key = this.#headersKeyOrNull();
-    const opened = key == null ? null : openHeaders(key, row.value);
-    if (opened == null) this.#warnHeadersUnopened();
-    return opened?.headers ?? {};
+    const found = openHeadersWithAny(headersKeys(this.#config), row.value);
+    if (found == null) this.#warnHeadersUnopened();
+    return found?.opened.headers ?? {};
   }
 
   /**
@@ -2563,6 +2553,18 @@ const ADMIN_KEY_FINGERPRINT_LABEL = 'pryv.io admin access key fingerprint v2';
 const RQLITE_AUTH_FINGERPRINT_LABEL = 'pryv.io rqlite credentials fingerprint v1';
 const PEER_KEY_FINGERPRINT_LABEL = 'pryv.io core-to-core key fingerprint v1';
 const KEY_ROOT_FINGERPRINT_LABEL = 'pryv.io key root fingerprint v1';
+/**
+ * Added to the snapshot line while `auth.keyRootPrevious` is set: during a
+ * declared change of root the cores differ on `auth.keyRoot.fingerprint` by
+ * construction (the ones switched carry the new root's), so that drift is
+ * expected until every core runs the new root; `bin/keys.js change-root
+ * status` tells which core runs which. Any other key that differs is drift.
+ */
+function keyRootChangeSnapshotNote (previous: unknown): string {
+  return typeof previous === 'string' && previous !== ''
+    ? ' auth.keyRootPrevious is set (a change of the key root): auth.keyRoot.fingerprint differs from the cores still under the previous root until every core runs the new one (`node bin/keys.js change-root status`).'
+    : '';
+}
 function secretFingerprint (label: string, secret: string, secondSecret: string): string {
   return crypto.createHmac('sha256', secondSecret).update(label + '\n' + secret).digest('hex').slice(0, 16);
 }

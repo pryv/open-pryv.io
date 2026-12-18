@@ -198,12 +198,14 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         logger.warn('setup checks: migration status not readable: ' + (err as Error).message);
       }
       let keyRootRow: KeyRootStatus['state'] | null = null;
+      let keyRootDetail: KeyRootStatus | null = null;
       try {
-        keyRootRow = (await verifyKeyRoot(storages.platformDB as unknown as KeyRootKv, config, { strong: true })).state;
+        keyRootDetail = await verifyKeyRoot(storages.platformDB as unknown as KeyRootKv, config, { strong: true });
+        keyRootRow = keyRootDetail.state;
       } catch (err) {
         logger.warn('setup checks: the key-root row is not readable: ' + (err as Error).message);
       }
-      result.checks = setupChecks({ config, certificates, pendingMigrations, keyRootRow, now: Date.now() });
+      result.checks = setupChecks({ config, certificates, pendingMigrations, keyRootRow, keyRootDetail, now: Date.now() });
     }));
 
   systemAPI.register('system.setup.createSession',

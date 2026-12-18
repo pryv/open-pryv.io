@@ -38,8 +38,32 @@ export type SetupChecksInput = {
    * row could not be read; not given: the row is not part of the check.
    */
   keyRootRow?: KeyRootStatus['state'] | null;
+  /** The rest of that comparison (`verifyKeyRoot`): the previous root, a declared change, the side this core runs under. */
+  keyRootDetail?: Pick<KeyRootStatus, 'previous' | 'change' | 'runsUnder'> | null;
   now: number;
 };
+
+/** The parts of the `key-root` check that a declared change and `auth.keyRootPrevious` give. */
+function keyRootChangeParts (detail: SetupChecksInput['keyRootDetail']): Array<{ status: SetupCheckStatus; detail: string }> {
+  const out: Array<{ status: SetupCheckStatus; detail: string }> = [];
+  if (detail == null) return out;
+  if (detail.change != null) {
+    const side = detail.runsUnder === 'to' ? 'the new root' : detail.runsUnder === 'from' ? 'the previous root' : 'neither root of the change';
+    out.push({
+      status: 'warn',
+      detail: `A change of the key root is declared: this core runs under ${side}. Finish it with \`node bin/keys.js change-root finish\` once ` +
+        'every core runs under the new root and `node bin/platform-config.js secrets rekey --from-key-root-previous` has sealed the platform rows again (`node bin/keys.js change-root status` shows where it stands).'
+    });
+  }
+  if (detail.previous === 'not-recorded') {
+    out.push({
+      status: 'warn',
+      detail: 'auth.keyRootPrevious is not a key root this platform records (the change is finished, or the value is wrong): remove it ' +
+        'once the account-transfer links made under it are no longer needed.'
+    });
+  }
+  return out;
+}
 
 const SEVERITY: Record<SetupCheckStatus, number> = { ok: 0, info: 1, warn: 2, blocking: 3 };
 
@@ -194,6 +218,7 @@ export function setupChecks (input: SetupChecksInput): SetupCheck[] {
   if (parts.length > 0 && input.keyRootRow !== undefined) {
     const row = keyRootRowPart(input.keyRootRow);
     if (row != null) parts.push(row);
+    parts.push(...keyRootChangeParts(input.keyRootDetail));
   }
   if (parts.length > 0) {
     const status = parts.reduce((worst, p) => SEVERITY[p.status] > SEVERITY[worst] ? p.status : worst, 'ok' as SetupCheckStatus);

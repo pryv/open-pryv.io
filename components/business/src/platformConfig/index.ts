@@ -13,11 +13,11 @@ import { SCHEMA, CORE_SCHEMA, isValidKeyName, floorRank, operatorValue, secretOf
 import type { KeyDef, SchemaMap } from './schema.ts';
 import { configStoreSettings, isPinnedLocal, setSwitchSchemasForTests } from './localSwitch.ts';
 import type { ConfigStoreSettings } from './localSwitch.ts';
-import { isSealed, open as openSealed, openingKey, sealingKey, seal, destinationOf, sameDestination, fingerprintWith, SecretKeyError } from './secrets.ts';
+import { isSealed, openWithAny, openingKeys, materialFor, sealingKey, seal, destinationOf, sameDestination, fingerprintWith, SecretKeyError } from './secrets.ts';
 import type { SealedValue } from './secrets.ts';
 
 export { SCHEMA, CORE_SCHEMA, NOT_IN_STORE, NEVER_IN_STORE, APPLIES_AT, BOOT_REQUIRED_KEYS, SHIPPED_POLICY_DEFAULTS, isValidKeyName, floorRank, operatorValue, nearAnyOriginProblem, secretOf } from './schema.ts';
-export { isSealed, secretView, localSecretView, openingKey, sealingKey, coreSecretsKey, destinationOf, sharedSecretsKeyCores, SecretKeyError } from './secrets.ts';
+export { isSealed, secretView, localSecretView, openingKey, openingKeys, materialFor, sealingKey, coreSecretsKey, destinationOf, sharedSecretsKeyCores, SecretKeyError } from './secrets.ts';
 export type { SealedValue, KeyProblem } from './secrets.ts';
 export type { KeyDef, SchemaMap, AppliesAt, FloorOrder } from './schema.ts';
 export { configStoreSettings, isPinnedLocal } from './localSwitch.ts';
@@ -1201,7 +1201,8 @@ function openRow (config: LocalConfig, entry: Entry, family: Family, coreId: str
   if (!settings.secrets) {
     return { notApplied: { reason: 'secrets-off', detail: 'this core takes no secret from the platform store (platform.configStore.secrets: false): the local value stays' } };
   }
-  const opened = openSealed(family, coreId, entry.key, entry.value, entry.updatedAt, openingKey(family, config));
+  // Under the root in effect, or the previous one while a change of root is in progress (`openingKeys`).
+  const opened = openWithAny(family, coreId, entry.key, entry.value, entry.updatedAt, openingKeys(family, config));
   if ('refused' in opened) return { notApplied: { reason: opened.refused, detail: opened.detail } };
   if (valueErrors(entry.key, opened.value, family) != null) {
     return { notApplied: { reason: 'secret-damaged', detail: 'the opened value is refused by the key\'s schema in this release: the local value stays' } };
@@ -1618,8 +1619,8 @@ export async function localOverrides (config: ScopedConfig, db: KvStore): Promis
     const local = config.getLocal(configPath(entry.key));
     if (local === undefined) continue;
     if (isSealed(entry.stored)) {
-      // A secret: compared, and shown, by fingerprint only.
-      const material = openingKey('platform', config);
+      // A secret: compared, and shown, by fingerprint only (under the key that sealed the row).
+      const material = materialFor(openingKeys('platform', config), entry.stored.kc);
       const fingerprint = material == null ? undefined : fingerprintWith(material, entry.key, local);
       if (fingerprint !== entry.stored.fp) out.push({ key: entry.key, local: fingerprint == null ? { set: true } : { set: true, fingerprint } });
     } else if (!isDeepStrictEqual(local, entry.value)) {

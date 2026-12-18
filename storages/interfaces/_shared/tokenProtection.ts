@@ -118,9 +118,10 @@ export const FOREIGN_KEY_ERROR_NAME = 'ForeignTokenKeyError';
 export function foreignKeyMessage (where: string): string {
   return 'access tokens at rest: ' + where + ' are protected under another key than the configured one ' +
     '(auth.accessTokensKey changed, or, without it, the key root: auth.keyRoot, else auth.adminAccessKey). Refusing to ' +
-    'start: every token would be rejected. Restore the previous key; after a change of auth.accessTokensKey (or an admin ' +
-    'key changed before auth.keyRoot was set), run `node bin/access-tokens.js rekey --previous-key-file <path>` with the ' +
-    'core stopped. A change of the key root itself is not supported in this release.';
+    'start: every token would be rejected. After a declared change of the key root (auth.keyRootPrevious set), run ' +
+    '`node bin/access-tokens.js rekey --from-key-root-previous` with the core stopped; after a change of ' +
+    'auth.accessTokensKey (or an admin key changed before auth.keyRoot was set), run ' +
+    '`node bin/access-tokens.js rekey --previous-key-file <path>` with the core stopped; otherwise restore the previous key.';
 }
 
 /** An Error named `ForeignTokenKeyError`. */
