@@ -70,6 +70,11 @@ function mismatchReason (source: KeyRootSource): string {
       'other cores hold (on an upgraded platform, the former value of auth.adminAccessKey).';
 }
 
+/** The check values the platform row records (read-only, strong read); null when there is no readable row. */
+export async function recordedKeyRootChecks (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getCoreRow'>): Promise<string[] | null> {
+  return parseCheckRow(await readCheckRow(kv, true))?.checks ?? null;
+}
+
 /** The operator message of a root that is not the platform's. */
 export function keyRootMismatchMessage (source: KeyRootSource): string {
   return 'key root: the key root of this core is not the one this platform\'s data was written under. ' + mismatchReason(source) +
@@ -146,9 +151,12 @@ export async function keyRootAtBoot (opts: {
  * The check of a command-line tool that derives keys from the root, before it
  * acts: read-only, it never writes the row (the first core start does).
  * Throws (`name === 'KeyRootMismatchError'`) when the root of this
- * configuration is not the recorded one. A missing row (no core of this
- * release has started yet) lets the tool run; a row that is not one is
- * reported and lets it run, as at a core start.
+ * configuration is not the recorded one, and when this configuration has no
+ * root at all while the platform has recorded one (a core without a root does
+ * not start either: its configuration validation refuses a missing admin
+ * key). A missing row (no core of this release has started yet) lets the tool
+ * run, with a note; a row that is not one is reported and lets it run, as at a
+ * core start.
  */
 export async function keyRootBeforeTool (opts: {
   kv: Pick<KeyRootKv, 'getPlatformKv' | 'getCoreRow'>;
@@ -164,6 +172,16 @@ export async function keyRootBeforeTool (opts: {
     err.name = KEY_ROOT_MISMATCH_ERROR_NAME;
     throw err;
   }
+  if (status.state === 'no-root') {
+    if (await readCheckRow(opts.kv, true) != null) {
+      const err = new Error(opts.tool + ': no key root is set (neither auth.keyRoot nor auth.adminAccessKey) while this platform ' +
+        'has recorded one. Refusing to run: run the tool with the configuration of a core of this platform.');
+      err.name = KEY_ROOT_MISMATCH_ERROR_NAME;
+      throw err;
+    }
+    warn(`${opts.tool}: no key root is set (auth.keyRoot, auth.adminAccessKey): not checked.`);
+  }
+  if (status.state === 'absent') warn(`${opts.tool}: the platform has not recorded its key root yet (no core of this release has started): the key root is not checked.`);
   if (status.state === 'unreadable') warn(`${opts.tool}: the platform store row ${KEY_ROOT_CHECK_ROW} is not readable: the key root is not checked.`);
   return status;
 }

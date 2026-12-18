@@ -170,6 +170,9 @@ require('@pryv/boiler').init({
     // audit when active).
     if (args.registrations) await require('storage').userLocalDirectory.init();
     await require('storages').init(config);
+    // An erasure records the account in the erasure ledger under a key derived
+    // from the key root: refused when it is not the platform's (never writes the row).
+    await require('../components/business/src/keys/keyRootGuard.ts').keyRootBeforeTool({ kv: require('storages').platformDB, config, tool: 'bin/reconcile-user-cores.js' });
     if (args.registrations && config.get('audit:active')) await require('audit').default.init();
     const { getPlatform } = require('platform');
     const platform = await getPlatform();

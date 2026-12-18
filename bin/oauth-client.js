@@ -1635,6 +1635,9 @@ async function initPlatform () {
   const config = await getConfig();
   const storages = require('storages');
   await storages.init(config);
+  // purge-grants reads and deletes accesses, sealed under the key root:
+  // refused when it is not the platform's (never writes the row).
+  await require('../components/business/src/keys/keyRootGuard.ts').keyRootBeforeTool({ kv: storages.platformDB, config, tool: 'bin/oauth-client.js' });
   // Use the raw PlatformDB directly: the Platform.ts wrapper exposes only a
   // curated subset of methods.
   return storages.platformDB;
