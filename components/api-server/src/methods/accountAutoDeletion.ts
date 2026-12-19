@@ -43,7 +43,7 @@ import * as methodsSchema from '../schema/accountAutoDeletionMethods.ts';
 import { createPasswordStepUp } from './helpers/passwordStepUp.ts';
 import { getState, loadAccountFacts, computeSchedule, buildView, sendConfirmation, sendTransferMail } from './helpers/autoDeletion.ts';
 import type { AccountFacts } from './helpers/autoDeletion.ts';
-import { autoDeletionConfig, availableActions, availableTriggers, transferLinkKeys, transferIdentityKey } from './helpers/autoDeletionPolicy.ts';
+import { autoDeletionConfig, availableActions, availableTriggers, transferLinkKeys, transferLinkKeyId, transferIdentityKey } from './helpers/autoDeletionPolicy.ts';
 import { isMailKindSwitchedOnInConfig } from 'business/src/emails/mailCapability.ts';
 import { getTransferDelegation } from './helpers/transferDelegation.ts';
 import { erasureStarted, erasureInProgress } from './helpers/autoDeletionAdminReset.ts';
@@ -474,7 +474,9 @@ export default async function (api: Api) {
       await state.saveTransfer(user.id, record);
       const outcome = await sendTransferMail(config, user, facts, { kind: 'named', to: 'beneficiary', record, setting, now });
       if (outcome === 'sent') {
-        record = { ...record, namedAt: now };
+        // The link key its decline link was made with: mailed once more after a change of the key root otherwise.
+        const keyId = transferLinkKeyId(config);
+        record = { ...record, namedAt: now, ...(keyId != null ? { namedKeyId: keyId } : {}) };
         await state.saveTransfer(user.id, record);
       }
     }

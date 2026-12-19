@@ -355,13 +355,14 @@ telemetry credentials and the `mac` of the platform configuration's boot cache. 
   warning (rotate it). A core whose `auth.keyRoot` is not a root the platform records refuses to start; when
   `auth.keyRootPrevious` holds the recorded root the message says to run `node bin/keys.js change-root begin` (or to
   put that value back in `auth.keyRoot`). One the platform does not record is warned about at start, by the tools,
-  by `bin/keys.js status` and by the `key-root` setup check (remove it once the transfer links made under it are no
-  longer needed). A core start on a platform that has not recorded its key root yet (no `key-root/check` row) is
+  by `bin/keys.js status` and by the `key-root` setup check (remove it once `bin/keys.js change-root status` shows no
+  account transfer waiting for its links mailed again). A core start on a platform that has not recorded its key root yet (no `key-root/check` row) is
   refused while `auth.keyRootPrevious` is set: start once without it, `auth.keyRoot` set to the root the data is under.
 - Each core start also writes a progress row, `key-root/core/<core id>` (`single` on a single core): the check value
   of the root it runs under, that of its `auth.keyRootPrevious` when the platform row records it (else none), its
   release and the time. Tools never write it. `bin/keys.js change-root` reads these rows to follow a change of root
-  core by core.
+  core by core. During a change (and after it while the core holds `auth.keyRootPrevious`) its auto-deletion sweep
+  also writes `key-root/links/<core id>`: the account transfers still waiting for their links mailed again.
 - If the root value is believed known to someone else, give each purpose kept at rest its own new dedicated key
   (`auth.accessTokensKey` with `bin/access-tokens.js rekey`, `services.mfa.methods.totp.secretsKey`,
   `account.autoDeletion.transfer.identitySecretsKey`, `accountErasure.ledger.hmacKey`, and the telemetry credential
@@ -426,12 +427,18 @@ The change (a single core is the same with one core):
    while a platform secret row or the telemetry headers are still under R1.
 5. From `finish` on, the cores no longer read platform secret rows, telemetry headers nor their boot cache under
    R1 (from their next load of the platform configuration, at the latest their next start): a row someone seals
-   under R1 afterwards is not applied. On every core: keep `auth.keyRootPrevious` only until no transfer link made
-   under it is needed any more (a transfer opened before the pins whose last claim mail came before them: the
-   reminders of day 30 and 60 are made under the pinned key), then remove it and restart when convenient. Rotate
-   `auth.adminAccessKey` if it held R1. Archive R1
-   offline with the backups made under it: a restore of the platform store from before the change needs it (then
-   configuration with `auth.keyRootPrevious`, `begin`, `secrets rekey`, `finish` again).
+   under R1 afterwards is not applied. `auth.keyRootPrevious` then only verifies the account-transfer links made
+   under R1. From `begin` on, each core's auto-deletion sweep mails once more, under the link key in effect (the one
+   the pinned identity key derives), the beneficiary mail of every open transfer whose links were made under another
+   key: the claim mail of an open or claimed transfer, the notice at setup of one not open yet (a record written by an
+   earlier release counts as made under R1). Once per transfer: the re-sends of day 30 and 60 and the claim window
+   are unchanged. It goes on after `finish` while the core still holds `auth.keyRootPrevious`, and `change-root
+   status` shows, per core, the transfers still waiting for it (from its last sweep pass). On every core: remove
+   `auth.keyRootPrevious` once `change-root status` shows no transfer waiting, then restart when convenient
+   (`finish` does not wait for it). A core without the pinned identity key cannot mail them (its link key comes from
+   the root): status says so. Rotate `auth.adminAccessKey` if it held R1. Archive R1 offline with the backups made
+   under it: a restore of the platform store from before the change needs it (then configuration with
+   `auth.keyRootPrevious`, `begin`, `secrets rekey`, `finish` again).
 
 `node bin/keys.js change-root abort`, run with `auth.keyRoot: R1` and `auth.keyRootPrevious: R2`, abandons a change:
 the same conditions mirrored (every core back under R1: a switched core is stopped, given that configuration, its

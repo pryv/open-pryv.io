@@ -50,6 +50,19 @@
 - `core.secretsKey` must also differ from `auth.keyRootPrevious` (the boot refuses it). The
   `[platform-config-snapshot]` line says the `auth.keyRoot.fingerprint` drift between cores is expected while a change
   is in progress.
+- **Account-transfer links survive the removal of `auth.keyRootPrevious`.** While a change is declared, and after
+  `finish` while a core still holds `auth.keyRootPrevious`, its auto-deletion sweep mails once more, under the link
+  key in effect, the beneficiary mail of every open transfer whose links were made under another key (the claim mail
+  of an open or claimed transfer, the notice at setup of one not open yet; a record of an earlier release counts as
+  made under the previous root). Once per transfer, the re-sends of day 30 and 60 and the claim window unchanged; a
+  refused mail is tried again a day later; a core whose transfer identity key is not pinned cannot (its link key
+  comes from the root) and says so. Each core reports at each pass how many transfers still wait:
+  `bin/keys.js change-root status` shows it per core, and **`auth.keyRootPrevious` can be removed once it shows none
+  waiting** (`finish` does not wait for it). Transfer records now keep the id of the link key of their last mail (a
+  short check value, never the key).
+- `bin/keys.js status --pin-file` on a pin file not made from the root the pinned data was written under (after a
+  change of root: for example one made from the new root) says so and exits with code 2, as a start refuses those
+  pins.
 
 ### Key root: the previous root, transfer links, pins in the bootstrap bundle, per-core progress rows
 

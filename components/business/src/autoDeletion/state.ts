@@ -71,6 +71,20 @@ export type TransferRecord = {
   claimSalt?: string;
   /** Send times of the claim mail (the first, then the re-sends). */
   claimMailsSent?: number[];
+  /**
+   * Id of the link key the last claim mail was made with (`linkKeyId`, never
+   * the key); absent on records written before it was kept.
+   */
+  claimMailKeyId?: string;
+  /** Id of the link key the notice at setup was made with (`linkKeyId`). */
+  namedKeyId?: string;
+  /**
+   * The beneficiary's mail sent once more after a change of the key root
+   * (`linkRenewalDue`): to the link key `keyId`, marked at `at` before the
+   * send, `doneAt` once sent (or the mail is switched off). Not a claim
+   * mail: the re-sends of day 30 and 60 and the window are not moved.
+   */
+  linkRenewal?: { keyId: string; at: number; doneAt?: number };
   /** The owner was told the window opened. */
   ownerToldAt?: number;
   claimedBy?: { username: string; hostSlug?: string; relId?: string; at: number };

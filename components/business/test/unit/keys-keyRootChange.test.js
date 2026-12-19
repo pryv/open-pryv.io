@@ -473,6 +473,9 @@ describe('[KRC] a declared change of the key root', () => {
     assert.equal((await boot(kv3, T1(), 'core-b')).status.runsUnder, 'to');
     for (const pinned of [pinsOf(R2), pinsOf(R3)]) await refusal(boot(kv3, T1(pinned), 'core-c'));
     assert.equal(kv3.rows.has('key-root/core/core-c'), false);
+    // each refusal names the root its pins come from: auth.keyRootPrevious, or the new root
+    assert.match((await refusal(boot(kv3, T1(pinsOf(R2)), 'core-c'))).message, /secretsKey is derived from auth\.keyRootPrevious, which is not the root its data was written under/);
+    assert.match((await refusal(boot(kv3, T1(pinsOf(R3)), 'core-c'))).message, /secretsKey is derived from the new root/);
     // abort: the history stays, and so does the rule
     await guard.settleKeyRootChange({ kv: kv3, config: T1back(), keep: 'from', coreIds: ['core-a'], coreId: 'core-a', platformRows: clean, now: 6000 });
     assert.deepEqual(JSON.parse(kv3.rows.get(KEY_ROOT_CHECK_ROW)), { v: 1, checks: [c2()], writtenAt: 6000, coreId: 'core-a', changed: { from: c1(), at: 4500 } });
@@ -493,6 +496,44 @@ describe('[KRC] a declared change of the key root', () => {
     const forgottenMsg = (await refusal(boot(kv3, configOf({ 'auth:keyRoot': R2, 'auth:keyRootPrevious': R3, ...pinsOf(R1) }), 'core-c'))).message;
     assert.match(forgottenMsg, /This platform changed its key root/);
     assert.doesNotMatch(forgottenMsg, /run `node bin\/keys\.js change-root begin`/);
+    // a core left under the root before the first of the two changes (`origin`) is told the same, at start and by a tool
+    const originCore = configOf({ 'auth:keyRoot': R1, ...pinsOf(R1) });
+    assert.match((await refusal(boot(kv3, originCore, 'core-c'))).message, /This platform changed its key root .* still runs under a former one/);
+    assert.match((await refusal(keyRootBeforeTool({ kv: kv3, config: originCore, tool: 'bin/x.js', warn: () => {} }))).message, /This platform changed its key root/);
+  });
+
+  it('[KRLR2] the transfer links are mailed again while a change is declared (either side), and after it while auth.keyRootPrevious is set; the transfer-links rows and their state per core', async () => {
+    const { guard } = changeModules();
+    const kv = await recorded(['core-a', 'core-b']);
+    // no change: nothing to mail again (a previous root that is not recorded changes nothing)
+    assert.equal(await guard.transferLinksToRenew(kv, S0()), false);
+    assert.equal(await guard.transferLinksToRenew(kv, S0({ 'auth:keyRootPrevious': 'a-stray-root-0123456789abcdef0123456' })), false);
+    await guard.declareKeyRootChange({ kv, config: S1(), coreIds: ['core-a', 'core-b'], coreId: 'core-a', now: 2000 });
+    for (const cfg of [S0(), S1(), S2()]) assert.equal(await guard.transferLinksToRenew(kv, cfg), true);
+    // a root that is not the platform's: never
+    assert.equal(await guard.transferLinksToRenew(kv, configOf({ 'auth:keyRoot': 'a-root-of-another-platform-0123456789abc' })), false);
+    for (const id of ['core-a', 'core-b']) await boot(kv, S1(), id);
+    await guard.settleKeyRootChange({ kv, config: S1(), keep: 'to', coreIds: ['core-a', 'core-b'], coreId: 'core-a', platformRows: { resealable: 0, unopened: [], telemetry: 'none' }, now: 3000 });
+    assert.equal(await guard.transferLinksToRenew(kv, S1()), true, 'finished, auth.keyRootPrevious still set');
+    assert.equal(await guard.transferLinksToRenew(kv, S2()), false, 'finished, auth.keyRootPrevious removed');
+
+    // the rows: one per core, plain writes; the state keeps the reports since a time, sums them, says when a core is missing
+    await guard.writeTransferLinksRow(kv, 'core-a', { waiting: 2, renewed: 1, renews: true, at: 2500 });
+    await guard.writeTransferLinksRow(kv, 'core-b', { waiting: 0, renewed: 0, renews: false, off: true, at: 1500 });
+    await guard.writeTransferLinksRow(kv, null, { waiting: 1, renewed: 0, renews: true, at: 2600 });
+    assert.deepEqual(guard.parseTransferLinksRow(kv.rows.get(guard.transferLinksRowKey('core-a'))), { v: 1, waiting: 2, renewed: 1, renews: true, at: 2500 });
+    assert.equal(guard.transferLinksRowKey(''), 'key-root/links/single');
+    assert.equal(guard.parseTransferLinksRow('{"v":2,"waiting":1,"at":1}'), null);
+    assert.equal(guard.parseTransferLinksRow('not json'), null);
+    const since = await guard.transferLinksState(kv, ['core-a', 'core-b'], 2000);
+    assert.deepEqual(since.cores.map((c) => [c.id, c.report?.waiting ?? null]), [['core-a', 2], ['core-b', null], ['single', 1]]);
+    assert.deepEqual([since.waiting, since.complete], [3, false], 'core-b reported before the change: not counted');
+    const any = await guard.transferLinksState(kv, ['core-a', 'core-b'], 0);
+    assert.deepEqual([any.waiting, any.complete, any.cores.find((c) => c.id === 'core-b').report.off], [3, true, true]);
+    // the state view gives the time of the finish (the reports after it)
+    assert.equal((await guard.keyRootChangeState(kv, S2(), ['core-a', 'core-b'])).changedAt, 3000);
+    // the progress rows are not mistaken for transfer-links rows, nor the reverse
+    assert.deepEqual((await guard.keyRootChangeState(kv, S2(), ['core-a', 'core-b'])).cores.map((c) => c.id), ['core-a', 'core-b']);
   });
 
   it('[KRC5] pin from the previous root equals a pin made before the change; status says where each dedicated key comes from (root, previous root, independent)', () => {

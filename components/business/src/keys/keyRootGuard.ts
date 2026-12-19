@@ -32,6 +32,11 @@
  * Each read of the row also notes, for this process, the check values it
  * records (`noteRecordedKeyRoots`): the platform rows are read under
  * `auth.keyRootPrevious` only while it is one of them.
+ *
+ * During a change, and after it while `auth.keyRootPrevious` is still set,
+ * each core's auto-deletion sweep mails once more the transfer links made
+ * under another link key, and reports in its transfer-links row
+ * (`key-root/links/<coreId>`) how many transfers still wait for theirs.
  */
 
 import { readKeyRoot, readKeyRootPrevious, keyRootCheck, describeKeyRoot, noteRecordedKeyRoots } from './keyRoot.ts';
@@ -139,6 +144,11 @@ function pinsFromOf (row: KeyRootCheckRow | null): string | null {
  * for this process (see `noteRecordedKeyRoots`); nothing noted when the store
  * does not answer or the row is absent or not one. For the loads of the
  * platform configuration, before they open the platform rows.
+ *
+ * A failed read keeps the view noted before (and a process whose reads all
+ * failed keeps the setting as it is). The read is at the default consistency:
+ * a follower may answer the row from before a `finish` for one load. Both
+ * are bounded by the next load, which reads the row again.
  */
 export async function noteKeyRootRow (kv: Pick<KeyRootKv, 'getPlatformKv'>): Promise<void> {
   let row: KeyRootCheckRow | null = null;
@@ -176,13 +186,14 @@ export const KEY_ROOT_CHANGE_NOT_DECLARED = 'auth.keyRootPrevious holds the root
 
 /** Added to a mismatch when this core runs under the root a finished change left (a core forgotten by the change). */
 export const KEY_ROOT_CHANGED_FROM_THIS_ROOT = 'This platform changed its key root (`node bin/keys.js change-root finish`) and ' +
-  'this core still runs under the former one: set auth.keyRoot to the new root and auth.keyRootPrevious to the current ' +
+  'this core still runs under a former one: set auth.keyRoot to the new root and auth.keyRootPrevious to the current ' +
   'value, run `node bin/access-tokens.js rekey --from-key-root-previous` with the core stopped, then start.';
 
 /** The warning of an `auth.keyRootPrevious` that the platform row does not record. */
 export const KEY_ROOT_PREVIOUS_NOT_RECORDED = 'auth.keyRootPrevious is not a key root this platform records (the change of ' +
   'root is finished, or the value is wrong): no platform secret row, telemetry header nor boot cache is read under it ' +
-  'any more; remove it once the transfer links made under it are no longer needed (while it is set, they are still accepted).';
+  'any more; remove it once `node bin/keys.js change-root status` shows no account transfer waiting for its links ' +
+  'mailed again (while it is set, the links made under it are still accepted).';
 
 /** The log line of a core still under the former root while a change is declared. */
 export const KEY_ROOT_CHANGE_FROM_INFO = 'a change of the key root is declared; this core still runs under the previous root.';
@@ -210,23 +221,26 @@ export const KEY_ROOT_PREVIOUS_BEFORE_RECORDING = 'key root: the platform has no
   'auth.keyRootPrevious is set. Refusing to start: start once without auth.keyRootPrevious, with auth.keyRoot set to the ' +
   'root the data is under.';
 
-function previousSentence (status: Pick<KeyRootStatus, 'previous' | 'changedFrom' | 'check'> | KeyRootPrevious | undefined): string {
-  const s = typeof status === 'string' || status == null ? { previous: status } : status;
-  // First: a core under the root a finished change left (its previous root may be the new one, recorded).
-  if ('changedFrom' in s && s.changedFrom != null && s.changedFrom === s.check) return ' ' + KEY_ROOT_CHANGED_FROM_THIS_ROOT;
+type MismatchFacts = Pick<KeyRootStatus, 'previous' | 'changedFrom' | 'pinsFrom' | 'check'>;
+
+function previousSentence (status: MismatchFacts | KeyRootPrevious | undefined): string {
+  const s: Partial<MismatchFacts> = typeof status === 'string' || status == null ? { previous: status } : status;
+  // First: a core under a root a finished change left, the last one or the one before the first of
+  // several changes (its previous root may be the new one, recorded).
+  if (s.check != null && (s.changedFrom === s.check || s.pinsFrom === s.check)) return ' ' + KEY_ROOT_CHANGED_FROM_THIS_ROOT;
   if (s.previous === 'recorded') return ' ' + KEY_ROOT_CHANGE_NOT_DECLARED;
   return '';
 }
 
 /** The operator message of a root that is not the platform's. */
-export function keyRootMismatchMessage (source: KeyRootSource, previous?: KeyRootPrevious | Pick<KeyRootStatus, 'previous' | 'changedFrom' | 'check'>): string {
+export function keyRootMismatchMessage (source: KeyRootSource, previous?: KeyRootPrevious | MismatchFacts): string {
   return 'key root: the key root of this core is not the one this platform\'s data was written under. ' + mismatchReason(source) +
     previousSentence(previous) +
     ' Refusing to start: stored tokens, TOTP secrets, the erasure ledger and other keys derived from it would not match.';
 }
 
 /** The message of a command-line tool refused on a root that is not the platform's. */
-export function keyRootToolMessage (tool: string, source: KeyRootSource, previous?: KeyRootPrevious | Pick<KeyRootStatus, 'previous' | 'changedFrom' | 'check'>): string {
+export function keyRootToolMessage (tool: string, source: KeyRootSource, previous?: KeyRootPrevious | MismatchFacts): string {
   return tool + ': the key root of this configuration is not the one this platform\'s data was written under. ' +
     mismatchReason(source) + previousSentence(previous) + ' Refusing to run: stored tokens, TOTP secrets, the erasure ledger and ' +
     'other keys derived from it would be read or written under the wrong keys. `node bin/keys.js status` shows the key root and the platform row.';
@@ -305,12 +319,16 @@ async function changePinRefusal (config: ConfigReader, status: KeyRootStatus): P
   // Loaded here: keyStatus.ts reaches the purpose modules (TOTP, identities, ledger).
   const { changePinProblems } = await import('./keyStatus.ts');
   const out = new Map<string, string>();
+  const rootIkm = readKeyRoot(config)?.ikm;
   for (const ikm of forbidden) {
     for (const p of changePinProblems(config, ikm)) {
       if (out.has(p.setting)) continue;
       out.set(p.setting, p.problem === 'not-dedicated'
         ? p.setting + ' is not set (its data is under the key the previous root derives)'
-        : p.setting + ' is derived from the new root (pinned after the change: its data is under the key the previous root derives)');
+        : ikm === rootIkm
+          ? p.setting + ' is derived from the new root (pinned after the change: its data is under the key the previous root derives)'
+          : p.setting + ' is derived from auth.keyRootPrevious, which is not the root its data was written under (an earlier ' +
+            'change of root: its data is under the key of the pin file made before the first change)');
     }
   }
   return [...out.values()];
@@ -492,6 +510,8 @@ export type KeyRootChangeState = {
   change: KeyRootChange | null;
   /** After a finished change (also while a later one is declared), the former root's check value. */
   changedFrom: string | null;
+  /** When that change was finished (ms), or null. */
+  changedAt: number | null;
   cores: CoreProgress[];
 };
 
@@ -534,7 +554,85 @@ export async function keyRootChangeState (kv: Pick<KeyRootKv, 'getPlatformKv' | 
     status,
     change: changeOf(row),
     changedFrom: changedOf(row)?.from ?? null,
+    changedAt: changedOf(row)?.at ?? null,
     cores: coresOf(coreIds, await progressRows(kv), row)
+  };
+}
+
+// ------------------------------------------------------------ transfer links mailed again
+
+/**
+ * The transfer-links rows, one per core: `key-root/links/<coreId>`, written by
+ * that core's auto-deletion sweep at each pass while links are to be mailed
+ * again (`transferLinksToRenew`): how many open transfers still wait for a
+ * beneficiary mail with links under the link key in effect. A release without
+ * them ignores them.
+ */
+export const KEY_ROOT_LINKS_PREFIX = KEY_ROOT_CHECK_PREFIX + 'links/';
+
+/**
+ * A transfer-links row: the transfers waiting at the end of the pass, those
+ * mailed by it, whether this core can mail them (`renews`), `off` when the
+ * auto-deletion is off there (no transfer runs), the time of the pass (ms).
+ */
+export type TransferLinksRow = { v: number; waiting: number; renewed: number; renews: boolean; off?: boolean; at: number };
+
+/** The key of the transfer-links row of a core (`single` for a single core). */
+export function transferLinksRowKey (coreId: string | null): string {
+  return KEY_ROOT_LINKS_PREFIX + (coreId == null || coreId === '' ? 'single' : coreId);
+}
+
+/** A stored transfer-links row, or null when the value is not one. */
+export function parseTransferLinksRow (value: unknown): TransferLinksRow | null {
+  if (typeof value !== 'string') return null;
+  let row: Record<string, unknown>;
+  try { row = JSON.parse(value); } catch { return null; }
+  if (row == null || typeof row !== 'object' || row.v !== ROW_VERSION || typeof row.waiting !== 'number' || typeof row.at !== 'number') return null;
+  return row as unknown as TransferLinksRow;
+}
+
+/**
+ * Whether the transfer links mailed under another link key are to be mailed
+ * again on this core: a change of the key root is declared, or one is
+ * finished while this configuration still holds `auth.keyRootPrevious` (links
+ * made under the former root still verify, until it is removed). Never while
+ * this root is not the platform's.
+ */
+export async function transferLinksToRenew (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getCoreRow'>, config: ConfigReader): Promise<boolean> {
+  const status = await verifyKeyRoot(kv, config);
+  if (status.state !== 'match') return false;
+  return status.change != null || (status.changedFrom != null && readKeyRootPrevious(config) != null);
+}
+
+/** Writes this core's transfer-links row (plain write: one sweep per core writes it). */
+export async function writeTransferLinksRow (kv: Pick<KeyRootKv, 'setPlatformKv'>, coreId: string | null,
+  report: { waiting: number; renewed: number; renews: boolean; off?: boolean; at: number }): Promise<void> {
+  if (typeof kv.setPlatformKv !== 'function') return;
+  const row: TransferLinksRow = { v: ROW_VERSION, waiting: report.waiting, renewed: report.renewed, renews: report.renews, ...(report.off === true ? { off: true } : {}), at: report.at };
+  await kv.setPlatformKv(transferLinksRowKey(coreId), JSON.stringify(row));
+}
+
+export type TransferLinksState = { cores: Array<{ id: string; report: TransferLinksRow | null }>; waiting: number; complete: boolean };
+
+/**
+ * Per core (`coreIds`, and any core with a row), what its sweep last reported,
+ * or null when it has not reported since `since` (ms; 0: any report): no
+ * pass yet, or its row is older. `waiting` sums the cores that reported;
+ * `complete` when every listed core reported.
+ */
+export async function transferLinksState (kv: Pick<KeyRootKv, 'listPlatformKvEntries'>, coreIds: readonly string[], since: number): Promise<TransferLinksState> {
+  if (typeof kv.listPlatformKvEntries !== 'function') throw new Error('key root: this platform store cannot list the transfer-links rows');
+  const rows = new Map<string, TransferLinksRow>();
+  for (const { key, value } of await kv.listPlatformKvEntries(KEY_ROOT_LINKS_PREFIX)) {
+    const row = parseTransferLinksRow(value);
+    if (row != null && row.at >= since) rows.set(key.slice(KEY_ROOT_LINKS_PREFIX.length), row);
+  }
+  const ids = [...new Set([...coreIds, ...rows.keys()])].sort();
+  const cores = ids.map((id) => ({ id, report: rows.get(id) ?? null }));
+  return {
+    cores,
+    waiting: cores.reduce((n, c) => n + (c.report?.waiting ?? 0), 0),
+    complete: coreIds.every((id) => rows.has(id))
   };
 }
 

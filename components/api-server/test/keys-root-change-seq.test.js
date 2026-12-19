@@ -69,6 +69,10 @@ describe('[KRCA] a declared change of the key root, through the tools', function
 
   const reader = (values) => ({ get: (p) => values[p], getLocal: (p) => values[p] });
 
+  // The roots noted by an earlier suite's read of the row never decide what this suite reads under the previous root.
+  const forgetRecorded = () => require('business/src/keys/keyRoot.ts').forgetRecordedKeyRootsForTests();
+  beforeEach(forgetRecorded);
+
   before(async function () {
     await initTests();
     await initCore();
@@ -106,6 +110,7 @@ describe('[KRCA] a declared change of the key root, through the tools', function
 
   after(async () => {
     await restore();
+    forgetRecorded();
     fs.rmSync(tmp, { recursive: true, force: true });
     // No output holds a root, a pinned key or the canary.
     const secrets = [adminKey, NEW_ROOT, ...Object.values(pins ?? {}), CANARY];
@@ -314,6 +319,19 @@ describe('[KRCA] a declared change of the key root, through the tools', function
       const checked = runCli('keys.js', ['status', '--pin-file', path.join(tmp, 'pins.yml')], { auth__keyRoot: NEW_ROOT, ...pins });
       assert.equal(checked.status, 0, checked.stdout + checked.stderr);
       assert.match(checked.stdout, /the root the pinned data was written under, before the change of root/);
+      // a pin file made from the new root (the one the platform records now): refused as the start refuses it
+      const { pinFileCheckLine } = require('business/src/keys/keyStatus.ts');
+      const { deriveFromRoot } = require('business/src/keys/keyRoot.ts');
+      const newPins = path.join(tmp, 'pins-new-root.yml');
+      fs.writeFileSync(newPins, pinFileCheckLine(c2) + '\n' + yaml.dump({
+        services: { mfa: { methods: { totp: { secretsKey: deriveFromRoot(NEW_ROOT, require('business/src/mfa/totpKeys.ts').TOTP_KEY_PURPOSE).toString('base64') } } } }
+      }), { mode: 0o600 });
+      const wrong = runCli('keys.js', ['status', '--pin-file', newPins], { auth__keyRoot: NEW_ROOT, ...pins });
+      assert.equal(wrong.status, 2, wrong.stdout + wrong.stderr);
+      assert.match(wrong.stdout, /NOT the root the pinned data was written under .*use the pin file made before the change/);
+      const json = runCli('keys.js', ['status', '--json', '--pin-file', newPins], { auth__keyRoot: NEW_ROOT, ...pins });
+      assert.equal(json.status, 2);
+      assert.equal(JSON.parse(json.stdout).pinFile.pinnedDataRoot, false);
     } finally {
       await restore();
     }
@@ -358,6 +376,48 @@ describe('[KRCA] a declared change of the key root, through the tools', function
         assert.ok(records.some((r) => r.includes('"step":"abort"') && r.includes('"forced":true') && r.includes('"rowsChecked":false') &&
           r.includes('"to":"' + c2 + '"')), JSON.stringify(records));
       }
+    } finally {
+      await restore();
+    }
+  });
+
+  it('[KRCA8] a step applied whose row cannot be read back: exit 4, recorded with readBack false, the row changed', async () => {
+    const c1 = keyRootCheck(adminKey);
+    const c2 = keyRootCheck(NEW_ROOT);
+    // The child's platform store: the strong read of the row fails once the row was replaced (a leader change).
+    const preload = path.join(tmp, 'read-back-fails.cjs');
+    fs.writeFileSync(preload, `const { DBrqlite } = require(${JSON.stringify(path.join(REPO_ROOT, 'storages/engines/rqlite/src/DBrqlite.ts'))});
+      const replace = DBrqlite.prototype.replacePlatformKvIfValue;
+      const read = DBrqlite.prototype.getCoreRow;
+      let written = false;
+      DBrqlite.prototype.replacePlatformKvIfValue = async function (key, ...rest) {
+        const ok = await replace.call(this, key, ...rest);
+        if (ok && key === ${JSON.stringify(KEY_ROOT_CHECK_ROW)}) written = true;
+        return ok;
+      };
+      DBrqlite.prototype.getCoreRow = async function (prefix, key) {
+        if (written && prefix + key === ${JSON.stringify(KEY_ROOT_CHECK_ROW)}) throw new Error('krca8 leader changed');
+        return await read.call(this, prefix, key);
+      };`);
+    try {
+      const begun = runCli('keys.js', ['change-root', 'begin', ...ignoring(false)], { ...S1(), NODE_OPTIONS: ((process.env.NODE_OPTIONS ?? '') + ' --require ' + preload).trim() });
+      assert.equal(begun.status, 4, begun.stdout + begun.stderr);
+      assert.match(begun.stdout, /Declared a change of the key root/);
+      assert.match(begun.stderr, /the platform row was written \(this step is applied\) but reading it back failed: the read failed \(krca8 leader changed\)\. The step is recorded in the platform trail\./);
+      const declared = JSON.parse(await platformDB.getPlatformKv(KEY_ROOT_CHECK_ROW));
+      assert.deepEqual([declared.checks, declared.change.to], [[c1, c2], c2], 'the change is declared');
+      const storage = require('storages').auditStorage;
+      if (config.get('audit:active') === true && storage?.acceptsPlatformTrail?.() === true) {
+        const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+        const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+        const records = (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-admin.cli.keyRoot.change'] }]] }] }))
+          .map((e) => JSON.stringify(e.content));
+        assert.ok(records.some((r) => r.includes('"step":"begin"') && r.includes('"readBack":false') && r.includes('"to":"' + c2 + '"')), JSON.stringify(records));
+      }
+      // without the failure, the next step reads the row back: exit 0
+      const status = runCli('keys.js', ['change-root', 'status', '--json'], S1());
+      assert.equal(status.status, 0, status.stderr);
+      assert.equal(JSON.parse(status.stdout).declared, true);
     } finally {
       await restore();
     }

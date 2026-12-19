@@ -46,7 +46,9 @@ Commands:
            (recorded by the next core start), unreadable. With --pin-file, also
            whether that pin file was made from the platform's root and whether
            its settings are the ones in effect. Prints no key. Exit code 2 on a
-           mismatch (of the root, or of the pin file's root).
+           mismatch (of the root, or of the pin file's root: once a change of
+           root is declared or finished, the root the pinned data was written
+           under, before the change).
   pin      Writes to <file> (created, mode 0600, never overwritten) the
            dedicated settings that freeze these purposes at the keys the root in
            effect derives today: services.mfa.methods.totp.secretsKey (TOTP
@@ -89,7 +91,11 @@ Commands:
            (from its progress row: the root that passed the key-root check at
            its last start, which is not proof that the core serves) and its
            release; the platform secret rows and the telemetry headers still
-           under the previous root.
+           under the previous root; per core, the open account transfers
+           still waiting for their beneficiary mail sent once more with links
+           under the link key in effect (from its auto-deletion sweep, while a
+           change is declared and after it while auth.keyRootPrevious is set
+           there).
     finish With the configuration of a core under the new root (auth.keyRoot
            the new root, auth.keyRootPrevious the former one): the row records
            the new root only. Refused unless every core runs under the new root
@@ -97,7 +103,9 @@ Commands:
            secret row nor the telemetry headers are left under the previous root
            (\`node bin/platform-config.js secrets rekey --from-key-root-previous\`).
            From then on the platform rows are no longer read under
-           auth.keyRootPrevious; it only verifies the transfer links.
+           auth.keyRootPrevious; it only verifies the transfer links. Remove it
+           once \`change-root status\` shows no transfer waiting for its links
+           (finish does not wait for them).
     abort  With auth.keyRoot the previous root and auth.keyRootPrevious the new
            one: the row records the previous root only, under the same
            conditions mirrored (every core back under the previous root, no row
@@ -237,7 +245,7 @@ async function platformRowsUnder (kv, config, otherRootIkm) {
 
 const PREVIOUS_MEANING = {
   recorded: 'a root this platform records',
-  'not-recorded': 'NOT a root this platform records (the change is finished, or the value is wrong): the platform rows are no longer read under it; remove it once the transfer links made under it are no longer needed'
+  'not-recorded': 'NOT a root this platform records (the change is finished, or the value is wrong): the platform rows are no longer read under it; remove it once `change-root status` shows no account transfer waiting for its links'
 };
 
 async function statusCommand (config, args) {
@@ -278,8 +286,9 @@ async function statusCommand (config, args) {
         ': its content is not shown, as it holds keys');
     }
     pinFile = keyStatus.pinFileReport(config, text, parsed, recorded);
-    // After a change of root: the file made before it names the root the pinned data is under (no longer recorded).
-    if (pinFile.check != null && verified?.pinsFrom === pinFile.check) pinFile.pinnedDataRoot = true;
+    // After a change of root: the file made before it names the root the pinned data is under (no longer recorded);
+    // a file made from any other root, the recorded one included, holds keys the data is not under (a start refuses it).
+    if (pinFile.check != null && verified?.pinsFrom != null) pinFile.pinnedDataRoot = verified.pinsFrom === pinFile.check;
   }
   const previous = verified?.previous ?? (status.previousRoot.set ? 'not-read' : null);
   if (args.json) {
@@ -327,13 +336,16 @@ async function statusCommand (config, args) {
       console.log('Pin file ' + args.pinFile + ': ' + (pinFile.check == null
         ? 'names no key root (not written by `bin/keys.js pin` of this release)'
         : 'made from the root with check value ' + pinFile.check + ', ' +
-          (pinFile.platformRoot === true
-            ? 'the root this platform recorded'
-            : pinFile.pinnedDataRoot === true
-              ? 'the root the pinned data was written under, before the change of root (the pins to keep)'
-              : pinFile.platformRoot === false
-                ? 'NOT the root this platform recorded: do not apply it here (another platform, or another root)'
-                : 'not compared with the platform row (no readable row)') +
+          (pinFile.pinnedDataRoot === false
+            ? 'NOT the root the pinned data was written under (this platform changed its key root since: those keys are not ' +
+              'the ones its TOTP secrets, transfer identities and ledger rows are under, a start refuses them): use the pin file made before the change'
+            : pinFile.platformRoot === true
+              ? 'the root this platform recorded'
+              : pinFile.pinnedDataRoot === true
+                ? 'the root the pinned data was written under, before the change of root (the pins to keep)'
+                : pinFile.platformRoot === false
+                  ? 'NOT the root this platform recorded: do not apply it here (another platform, or another root)'
+                  : 'not compared with the platform row (no readable row)') +
           (pinFile.rootInEffect
             ? ''
             : pinFile.previousRoot === true
@@ -342,7 +354,7 @@ async function statusCommand (config, args) {
       for (const s of pinFile.settings) console.log('  ' + s.setting + ': ' + (s.applied ? 'in effect here' : 'not in effect here'));
     }
   }
-  if (row === 'mismatch' || (pinFile?.platformRoot === false && pinFile?.pinnedDataRoot !== true)) return 2;
+  if (row === 'mismatch' || pinFile?.pinnedDataRoot === false || (pinFile?.platformRoot === false && pinFile?.pinnedDataRoot !== true)) return 2;
   return row == null ? 1 : 0;
 }
 
@@ -469,7 +481,8 @@ async function recordStep (plan, record) {
 
 /** The change block of `status` and `change-root status`: the declared change, per core where it runs, the rows left. */
 async function changeBlock (kv, config) {
-  const state = await keyRootGuard.keyRootChangeState(kv, config, await coreIdsOf(kv, config));
+  const coreIds = await coreIdsOf(kv, config);
+  const state = await keyRootGuard.keyRootChangeState(kv, config, coreIds);
   const out = {
     declared: state.change != null,
     from: state.change?.from ?? null,
@@ -491,7 +504,48 @@ async function changeBlock (kv, config) {
       out.platformRowsError = err?.message ?? String(err);
     }
   }
+  // The transfers waiting for their links mailed again, from each core's sweep: while a change is declared, the
+  // reports since its start; once finished, the last report of each core (with its time).
+  if (state.change != null || state.changedFrom != null) {
+    try {
+      const links = await keyRootGuard.transferLinksState(kv, coreIds, state.change != null ? state.change.startedAt : 0);
+      out.transferLinks = {
+        waiting: links.waiting,
+        complete: links.complete,
+        cores: links.cores.map((c) => c.report == null
+          ? { id: c.id, reported: false }
+          : { id: c.id, waiting: c.report.waiting, renews: c.report.renews, ...(c.report.off === true ? { off: true } : {}), at: c.report.at })
+      };
+    } catch (err) {
+      out.transferLinksError = err?.message ?? String(err);
+    }
+  }
   return out;
+}
+
+function printTransferLinks (c) {
+  if (c.transferLinksError != null) {
+    console.log('Transfer links mailed again: not read (' + c.transferLinksError + ')');
+    return;
+  }
+  const t = c.transferLinks;
+  if (t == null) return;
+  console.log('Open transfers waiting for their links mailed again under the link key in effect (from each core\'s auto-deletion sweep): ' +
+    t.waiting + (t.complete ? '' : ', not every core reported'));
+  for (const core of t.cores) {
+    let line = '  ' + core.id + ': ';
+    if (core.reported === false) line += c.declared ? 'not reported since the change was declared (no sweep pass yet)' : 'never reported';
+    else if (core.off === true) line += 'auto-deletion off there (no transfer runs)';
+    else {
+      line += core.waiting + ' waiting, last pass at ' + new Date(core.at).toISOString();
+      if (core.renews === false && core.waiting > 0) {
+        line += ' (its link key comes from the key root: set account.autoDeletion.transfer.identitySecretsKey from the pin file so that it can mail them)';
+      }
+    }
+    console.log(line);
+  }
+  console.log('auth.keyRootPrevious can be removed from every core ' + (c.declared ? 'after `change-root finish`, ' : '') +
+    'once every core reports 0 waiting (no link a beneficiary holds then depends on it).');
 }
 
 const RUNS_UNDER = {
@@ -525,6 +579,7 @@ function printChange (c) {
   } else if (c.declared) {
     console.log('Platform secret rows: not checked (set auth.keyRootPrevious to the other root of the change to check them)');
   }
+  printTransferLinks(c);
 }
 
 async function changeRootCommand (config, args) {
@@ -549,6 +604,8 @@ async function changeRootCommand (config, args) {
     console.log('No platform secret nor telemetry header write until the re-key of step 4. Once every core runs under the new root:');
     console.log('  4. node bin/platform-config.js secrets rekey --from-key-root-previous (a dry run first, --dry-run);');
     console.log('  5. node bin/keys.js change-root finish.');
+    console.log('Meanwhile each core\'s auto-deletion sweep mails once more the beneficiary mail of every open account transfer');
+    console.log('whose links were made under another link key (`change-root status` counts those waiting).');
     const recorded = await recordStep(plan, {
       target: {},
       step: 'begin',
@@ -575,11 +632,12 @@ async function changeRootCommand (config, args) {
     console.log('Finished the change of the key root: the platform records the new root (check value ' + res.change.to + ') only.');
     console.log('From now on no core reads a platform secret row, the telemetry headers nor its boot cache under');
     console.log('auth.keyRootPrevious (from its next load of the platform configuration, at the latest its next start):');
-    console.log('it only still verifies the account-transfer links made under it. Next, on every core: keep it until those');
-    console.log('links are no longer needed (an open transfer whose last claim mail predates the pins), then remove it and');
-    console.log('restart when convenient; rotate auth.adminAccessKey if it held the previous root; archive the previous root');
-    console.log('offline with the backups made under it (a restore of the platform store from before the change needs it).');
-    console.log('The pins stay: never remove them.');
+    console.log('it only still verifies the account-transfer links made under it. Each core\'s auto-deletion sweep mails once');
+    console.log('more, under the link key in effect, the beneficiary mail of every open transfer whose links were made under');
+    console.log('another key, while auth.keyRootPrevious is set there. Next, on every core: remove auth.keyRootPrevious once');
+    console.log('`node bin/keys.js change-root status` shows no transfer waiting for its links, and restart when convenient;');
+    console.log('rotate auth.adminAccessKey if it held the previous root; archive the previous root offline with the backups');
+    console.log('made under it (a restore of the platform store from before the change needs it). The pins stay: never remove them.');
   } else {
     console.log('Aborted the change of the key root: the platform records the previous root (check value ' + res.change.from + ') only.');
     if (!res.rowsChecked) {

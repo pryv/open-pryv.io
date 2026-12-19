@@ -68,6 +68,27 @@
   (business), `[PCB23]` (the boot cache signed again), `[KYT2]` extended (only `bin/keys.js` declares or settles a
   change), `[KRCA1]`-`[KRCA3]`, `[KRCA6]`, `[KRCA7]` (api-server, both engines, `keys-root-change-seq.test.js`),
   `[AUG8]` lists the new act.
+- Transfer links mailed again after a change: `autoDeletion/transfer.ts` `linkKeyId(key)` (HMAC under the link key,
+  16 hex), `linkRenewalDue` / `linkRenewalWaiting`, `LINK_RENEWAL_RETRY_SECONDS`; `TransferRecord` gains
+  `claimMailKeyId`, `namedKeyId` and `linkRenewal { keyId, at, doneAt? }`. `sweep.ts`: deps `linkKeyId`,
+  `linkRenewal` (read once per pass), `reportLinkRenewal`; every claim mail and notice at setup records its key id;
+  `renewLinks` reads the record again (changed meanwhile: next pass), marks it, then sends (`claim` or `named`, not
+  counted in `claimMailsSent`); `PassResult` gains `linksRenewed`, `linksWaiting`. `keys/keyRootGuard.ts`:
+  `transferLinksToRenew` (a change declared, or finished with `auth.keyRootPrevious` set), transfer-links rows
+  `key-root/links/<coreId>` (`writeTransferLinksRow`, `parseTransferLinksRow`, `transferLinksState`),
+  `keyRootChangeState.changedAt`. `autoDeletionPolicy.ts` `transferLinkKeyId`, `transferLinksOutliveRoot`;
+  `autoDeletionSweep.ts` wires them (`storages.platformDB`); `account.setAutoDeletion` records `namedKeyId`.
+  `bin/keys.js change-root status` adds `transferLinks` (per core, since the change was declared; after it, the last
+  report); `finish` output and INSTALL step 5 rewritten.
+- `bin/keys.js status --pin-file`: `pinnedDataRoot: false` (exit 2) for a file whose root is not `pinsFrom`.
+  `keyRootGuard.ts`: the mismatch of a core under `pinsFrom` (the root before the first of several changes) gets
+  `KEY_ROOT_CHANGED_FROM_THIS_ROOT`; a pin derived from `auth.keyRootPrevious` is named so in the start refusal; a
+  comment on the follower read of `noteKeyRootRow`.
+- Tests: `[KRLR1]` (business, `autoDeletion-transfer.test.js`), `[KRLR2]` (business), `[KRC4]` extended (the two
+  wordings), `[KRLS1]`-`[KRLS5]` (api-server, both engines, `transfer-link-renewal-seq.test.js`), `[ACTR3A]` (the
+  key id of the notice at setup), `[KRCA6]` extended (a pin file from the new root, exit 2), `[KRCA8]` (exit 4, the
+  record with `readBack: false`, through a preload that fails the read back); the `[KRCA]` suite forgets the noted
+  roots before each test.
 
 ### Key root: the previous root, link candidates, bundle v7, progress rows, the mandatory release named
 
