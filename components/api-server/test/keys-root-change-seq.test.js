@@ -195,7 +195,8 @@ describe('[KRCA] a declared change of the key root, through the tools', function
       const dry = runCli('platform-config.js', ['secrets', 'rekey', '--from-key-root-previous', '--dry-run'], S1());
       assert.equal(dry.status, 0, dry.stdout + dry.stderr);
       assert.match(dry.stdout, /platform rows: 1 would be sealed again/);
-      const sealed = runCli('platform-config.js', ['secrets', 'rekey', '--from-key-root-previous'], S1());
+      // (--force: the other cores a former test registered never report)
+      const sealed = runCli('platform-config.js', ['secrets', 'rekey', '--from-key-root-previous', ...(others.length > 0 ? ['--force'] : [])], S1());
       assert.equal(sealed.status, 0, sealed.stdout + sealed.stderr);
       assert.match(sealed.stdout, /telemetry headers: sealed again/);
 
@@ -237,14 +238,45 @@ describe('[KRCA] a declared change of the key root, through the tools', function
     assert.equal(Object.keys(yaml.load(tokens.stdout).accesses?.sealedOtherKeys ?? {}).includes(createTokenProtection(NEW_ROOT).kid), false, 'the tokens are back under the suite\'s root');
   });
 
-  it('[KRCA3] abort: declared, then abandoned from the previous root with the new one as previous; the row records the previous root only', async () => {
+  it('[KRCA3] abort: declared, then abandoned from the previous root with the new one as previous; the row records the previous root only; the platform re-key refused while a core does not report the root in effect, --force recorded', async () => {
+    const smsValue = { single: { url: 'https://sms.example.com/send', method: 'POST', headers: { authorization: 'Bearer ' + CANARY } } };
+    await restore();
     try {
+      await pc.setEntry(platformDB, SMS_KEY, smsValue, { kind: 'cli', coreId }, { seal: pc.writeSealer('platform', coreId, reader({ 'auth:keyRoot': adminKey, 'core:id': coreId })) });
       const begun = runCli('keys.js', ['change-root', 'begin', ...ignoring(false)], S1());
       assert.equal(begun.status, 0, begun.stdout + begun.stderr);
+      // The platform re-key from S1 while this core still reports the previous root: refused, nothing sealed; a dry run says why.
+      const early = runCli('platform-config.js', ['secrets', 'rekey', '--from-key-root-previous'], S1());
+      assert.equal(early.status, 1, early.stdout + early.stderr);
+      assert.ok(early.stderr.includes('core(s) not reporting the root in effect here: ') && early.stderr.includes(coreId + ' (from)'), early.stderr);
+      const dry = runCli('platform-config.js', ['secrets', 'rekey', '--from-key-root-previous', '--dry-run'], S1());
+      assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+      assert.match(dry.stdout, /Note: core\(s\) not reporting the root in effect here: .*the re-key is refused until they do/);
+      assert.match(dry.stdout, /platform rows: 1 would be sealed again/);
+      // --force: sealed under the new root, with a warning, recorded as forced
+      const forced = runCli('platform-config.js', ['secrets', 'rekey', '--from-key-root-previous', '--force'], S1());
+      assert.equal(forced.status, 0, forced.stdout + forced.stderr);
+      assert.match(forced.stderr, /warning: --force: re-keying while core\(s\) do not report the root in effect here/);
+      assert.match(forced.stdout, /platform rows: 1 sealed again/);
+      const storage = require('storages').auditStorage;
+      if (config.get('audit:active') === true && storage?.acceptsPlatformTrail?.() === true) {
+        const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+        const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+        const records = (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-admin.cli.platformConfig.rekey'] }]] }] }))
+          .map((e) => JSON.stringify(e.content));
+        assert.ok(records.some((r) => r.includes('"forced":true') && r.includes('"coresNotUnderRoot"')), JSON.stringify(records));
+      }
       // from S1 (the new root in effect): refused
       const wrongSide = runCli('keys.js', ['change-root', 'abort', ...ignoring(true)], S1());
       assert.equal(wrongSide.status, 2);
       assert.match(wrongSide.stderr, /does not run under the previous root/);
+      // from S1': refused while the row is under the new root; the re-key from S1' (every core under its root) seals it back
+      const left = runCli('keys.js', ['change-root', 'abort', ...ignoring(true)], S1back());
+      assert.equal(left.status, 2, left.stdout + left.stderr);
+      assert.match(left.stderr, /1 platform secret row\(s\) are still sealed under the new root/);
+      const back = runCli('platform-config.js', ['secrets', 'rekey', '--from-key-root-previous', ...(others.length > 0 ? ['--force'] : [])], S1back());
+      assert.equal(back.status, 0, back.stdout + back.stderr);
+      assert.match(back.stdout, /platform rows: 1 sealed again/);
       const aborted = runCli('keys.js', ['change-root', 'abort', ...ignoring(true)], S1back());
       assert.equal(aborted.status, 0, aborted.stdout + aborted.stderr);
       assert.match(aborted.stdout, /Aborted the change of the key root/);
@@ -252,6 +284,80 @@ describe('[KRCA] a declared change of the key root, through the tools', function
       assert.deepEqual([now.checks, now.change, now.changed], [[keyRootCheck(adminKey)], undefined, undefined]);
       // the suite's own configuration matches again
       assert.equal(runCli('access-tokens.js', ['status']).status, 0);
+    } finally {
+      await restore();
+    }
+  });
+
+  it('[KRCA6] pin after a finished change: refused from the new root, accepted from the previous root that the history names; the pin file made before the change is the one to keep', async () => {
+    const c1 = keyRootCheck(adminKey);
+    const c2 = keyRootCheck(NEW_ROOT);
+    try {
+      await platformDB.setPlatformKv(KEY_ROOT_CHECK_ROW, JSON.stringify({ v: 1, checks: [c2], writtenAt: 1, coreId, changed: { from: c1, at: 1 } }));
+      // S2 (the new root, no previous): a pin from it would hold the new root's keys
+      const fromNew = runCli('keys.js', ['pin', '--out', path.join(tmp, 'pin-s2.yml')], { auth__keyRoot: NEW_ROOT, ...pins });
+      assert.equal(fromNew.status, 1, fromNew.stdout + fromNew.stderr);
+      assert.match(fromNew.stderr, /a change of the key root is declared or finished on this platform and the root in effect is not the one/);
+      assert.ok(!fs.existsSync(path.join(tmp, 'pin-s2.yml')));
+      // auth.keyRootPrevious set to the former root (no longer recorded, but the one the history names): accepted
+      const out = path.join(tmp, 'pin-previous.yml');
+      const { services__mfa__methods__totp__secretsKey: totp, ...otherPins } = pins;
+      const fromPrevious = runCli('keys.js', ['pin', '--from-previous-root', '--purposes', 'totp', '--out', out], { auth__keyRoot: NEW_ROOT, auth__keyRootPrevious: adminKey, ...otherPins });
+      assert.equal(fromPrevious.status, 0, fromPrevious.stdout + fromPrevious.stderr);
+      assert.equal(yaml.load(fs.readFileSync(out, 'utf8')).services.mfa.methods.totp.secretsKey, totp, 'the key made before the change');
+      // a previous root that is neither: refused
+      const stray = runCli('keys.js', ['pin', '--from-previous-root', '--purposes', 'totp', '--out', path.join(tmp, 'pin-stray.yml')],
+        { auth__keyRoot: NEW_ROOT, auth__keyRootPrevious: 'krca-a-stray-root-' + 's7r'.repeat(10), ...otherPins });
+      assert.equal(stray.status, 1, stray.stdout + stray.stderr);
+      assert.match(stray.stderr, /--from-previous-root: auth\.keyRootPrevious is not the root the pinned data was written under/);
+      // status --pin-file with the file made before the change: the pins to keep, not a refusal
+      const checked = runCli('keys.js', ['status', '--pin-file', path.join(tmp, 'pins.yml')], { auth__keyRoot: NEW_ROOT, ...pins });
+      assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+      assert.match(checked.stdout, /the root the pinned data was written under, before the change of root/);
+    } finally {
+      await restore();
+    }
+  });
+
+  it('[KRCA7] abort --force without the new root\'s value: refused while this core reports the new root, then done, recorded as forced with the rows not checked', async () => {
+    const c1 = keyRootCheck(adminKey);
+    const c2 = keyRootCheck(NEW_ROOT);
+    const lost = () => ({ auth__keyRoot: adminKey, ...pins });
+    const s1 = {
+      'auth:keyRoot': NEW_ROOT,
+      'auth:keyRootPrevious': adminKey,
+      'core:id': coreId,
+      'services:mfa:methods:totp:secretsKey': pins.services__mfa__methods__totp__secretsKey,
+      'account:autoDeletion:transfer:identitySecretsKey': pins.account__autoDeletion__transfer__identitySecretsKey,
+      'accountErasure:ledger:hmacKey': pins.accountErasure__ledger__hmacKey
+    };
+    try {
+      const begun = runCli('keys.js', ['change-root', 'begin', ...ignoring(false)], S1());
+      assert.equal(begun.status, 0, begun.stdout + begun.stderr);
+      const plain = runCli('keys.js', ['change-root', 'abort', ...ignoring(true)], lost());
+      assert.equal(plain.status, 2, plain.stdout + plain.stderr);
+      assert.match(plain.stderr, /auth\.keyRootPrevious is not the new root here/);
+      // this core started under the new root: refused
+      await keyRootAtBoot({ kv: platformDB, config: reader(s1), coreId, log: () => {}, warn: () => {} });
+      const early = runCli('keys.js', ['change-root', 'abort', '--force', ...ignoring(true)], lost());
+      assert.equal(early.status, 2, early.stdout + early.stderr);
+      assert.ok(early.stderr.includes('refused while a core reports the new root (' + coreId), early.stderr);
+      // back under the previous root: done
+      await keyRootAtBoot({ kv: platformDB, config, coreId, log: () => {}, warn: () => {} });
+      const aborted = runCli('keys.js', ['change-root', 'abort', '--force', ...ignoring(true)], lost());
+      assert.equal(aborted.status, 0, aborted.stdout + aborted.stderr);
+      assert.match(aborted.stdout, /Forced without the new root's value: the platform rows were not checked/);
+      const now = JSON.parse(await platformDB.getPlatformKv(KEY_ROOT_CHECK_ROW));
+      assert.deepEqual([now.checks, now.change], [[c1], undefined]);
+      const storage = require('storages').auditStorage;
+      if (config.get('audit:active') === true && storage?.acceptsPlatformTrail?.() === true) {
+        const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+        const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+        const records = (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-admin.cli.keyRoot.change'] }]] }] }))
+          .map((e) => JSON.stringify(e.content));
+        assert.ok(records.some((r) => r.includes('"step":"abort"') && r.includes('"forced":true') && r.includes('"rowsChecked":false') &&
+          r.includes('"to":"' + c2 + '"')), JSON.stringify(records));
+      }
     } finally {
       await restore();
     }

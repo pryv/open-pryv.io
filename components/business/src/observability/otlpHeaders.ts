@@ -7,7 +7,7 @@
 import { createHmac } from 'node:crypto';
 import { deriveKey, encrypt, decrypt } from '../acme/AtRestEncryption.ts';
 import { stableStringify } from '../effectiveConfig/redact.ts';
-import { readKeyRoot, readKeyRootPrevious } from '../keys/keyRoot.ts';
+import { readKeyRoot, readKeyRootPreviousForPlatformRows } from '../keys/keyRoot.ts';
 
 /**
  * The OTLP headers of the telemetry backend (its credential), stored in their
@@ -87,8 +87,9 @@ export function openHeaders (key: Buffer, stored: string | null | undefined): Op
 /**
  * The keys that may open the row on a core: its key root's, then, while a
  * declared change of root is in progress, its previous root's
- * (`auth.keyRootPrevious`), so the headers keep applying on a core switched
- * to the new root until `secrets rekey` seals them again. A setting that
+ * (`auth.keyRootPrevious`, while the platform row records it), so the headers
+ * keep applying on a core switched to the new root until `secrets rekey`
+ * seals them again; once the change is finished, no longer. A setting that
  * cannot be read gives no key (a broken credential never stops a core).
  */
 export function headersKeys (config: { get: (key: string) => unknown }): Buffer[] {
@@ -98,7 +99,7 @@ export function headersKeys (config: { get: (key: string) => unknown }): Buffer[
     if (root != null) out.push(headersKey(root.ikm));
   } catch { /* no key from it */ }
   try {
-    const previous = readKeyRootPrevious(config);
+    const previous = readKeyRootPreviousForPlatformRows(config);
     if (previous != null) out.push(headersKey(previous.ikm));
   } catch { /* no key from it */ }
   return out;

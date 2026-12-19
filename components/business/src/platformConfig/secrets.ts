@@ -6,7 +6,7 @@
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { encrypt, decrypt } from '../acme/AtRestEncryption.ts';
-import { readKeyRoot, readKeyRootPrevious, deriveFromRoot } from '../keys/keyRoot.ts';
+import { readKeyRoot, readKeyRootPreviousForPlatformRows, deriveFromRoot } from '../keys/keyRoot.ts';
 import { stableStringify } from '../effectiveConfig/redact.ts';
 import { weakSecretReason } from '../secretValues.ts';
 
@@ -161,9 +161,10 @@ export function keyMaterial (family: Family, ikm: string): SecretKeyMaterial | n
 /**
  * The keys that may open the rows of `family` on this core, in order:
  * `openingKey`, then for the platform rows the key of the previous root
- * (`auth.keyRootPrevious`, while a declared change of root is in progress),
- * so a row sealed under it still applies until `secrets rekey` seals it
- * again. `open` picks by the row's key check (`openWithAny`), never by trial.
+ * (`auth.keyRootPrevious`, while the platform row records it: a declared
+ * change of root in progress), so a row sealed under it still applies until
+ * `secrets rekey` seals it again; once the change is finished, no longer.
+ * `open` picks by the row's key check (`openWithAny`), never by trial.
  * Sealing always uses the current key (`sealingKey`).
  */
 export function openingKeys (family: Family, config: Reader): SecretKeyMaterial[] {
@@ -172,7 +173,7 @@ export function openingKeys (family: Family, config: Reader): SecretKeyMaterial[
   if (family === 'platform') {
     let previous: { ikm: string } | null = null;
     try {
-      previous = readKeyRootPrevious({ get: (p: string) => readLocal(config, p) });
+      previous = readKeyRootPreviousForPlatformRows({ get: (p: string) => readLocal(config, p) });
     } catch {
       previous = null;
     }

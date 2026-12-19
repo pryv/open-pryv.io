@@ -13,7 +13,7 @@ import type { ScopedConfig, Entry, Family, LocalConfig } from './index.ts';
 import { DATA_STORE_NOT_STARTED, secretOf } from './schema.ts';
 import { isSealed, openWithAny, openingKeys, secretView, destinationOf, sameDestination } from './secrets.ts';
 import { cacheFilePath, CACHE_FILE_NAME } from './cachePath.ts';
-import { readKeyRoot, readKeyRootPrevious, deriveFromRoot } from '../keys/keyRoot.ts';
+import { readKeyRoot, readKeyRootPreviousForPlatformRows, deriveFromRoot } from '../keys/keyRoot.ts';
 import { ProjectVersion } from 'middleware/src/project_version.ts';
 
 export { cacheFilePath, CACHE_FILE_NAME };
@@ -63,8 +63,10 @@ export { cacheFilePath, CACHE_FILE_NAME };
  *   so a rotation of the admin key keeps the file valid once `auth.keyRoot`
  *   is set. A file an earlier release keyed from the admin key directly is
  *   ignored once (`[platform-config-cache-invalid]`), then written again at
- *   the next load. While `auth.keyRootPrevious` is set (a declared change of
- *   root), a file signed under that root is used, and signed again under the
+ *   the next load. While `auth.keyRootPrevious` is set and the platform row
+ *   records it (a declared change of root; before this process read the row,
+ *   as at the master's first read, set is enough), a file signed under that
+ *   root is used, and signed again under the
  *   current one at the next load; its sealed entries open under either root
  *   (`openingKeys`). It detects a truncated or hand-edited file, or
  *   one copied from another core or platform. It is not a security boundary:
@@ -181,13 +183,14 @@ function macKey (config: Pick<LocalConfig, 'get' | 'getLocal'>): Buffer | null {
 
 /**
  * The key of a `mac` the previous root signed (`auth.keyRootPrevious`, while
- * a change of root is in progress), or null: a file written before this core
- * switched to the new root is still used, and signed again at the next load.
+ * the platform row records it: a change of root in progress), or null: a
+ * file written before this core switched to the new root is still used, and
+ * signed again at the next load.
  */
 function previousMacKey (config: Pick<LocalConfig, 'get' | 'getLocal'>): Buffer | null {
   let previous;
   try {
-    previous = readKeyRootPrevious({ get: (p: string) => readLocal(config, p) });
+    previous = readKeyRootPreviousForPlatformRows({ get: (p: string) => readLocal(config, p) });
   } catch {
     return null;
   }

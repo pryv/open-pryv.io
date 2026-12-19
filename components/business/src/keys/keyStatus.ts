@@ -274,6 +274,8 @@ export type PinFileReport = {
   platformRoot: boolean | null;
   /** That root is the root in effect in this configuration. */
   rootInEffect: boolean;
+  /** Only when true: that root is `auth.keyRootPrevious` of this configuration (a pin made with `--from-previous-root`). */
+  previousRoot?: true;
   /** Per setting of the file: whether this configuration holds the same value (never the value). */
   settings: Array<{ setting: string; applied: boolean }>;
 };
@@ -295,10 +297,12 @@ export function pinFileReport (config: ConfigReader, text: string, fragment: unk
     const current = dotted(config, setting);
     settings.push({ setting, applied: typeof current === 'string' && current.trim() === node.trim() });
   }
+  const previousIkm = previousIkmOf(config);
   return {
     check,
     platformRoot: check == null || recordedChecks == null ? null : recordedChecks.includes(check),
     rootInEffect: check != null && root != null && keyRootCheck(root.ikm) === check,
+    ...(check != null && previousIkm != null && keyRootCheck(previousIkm) === check ? { previousRoot: true as const } : {}),
     settings
   };
 }

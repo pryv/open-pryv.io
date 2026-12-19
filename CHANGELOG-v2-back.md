@@ -40,9 +40,34 @@
   `bin/platform-config.js secrets rekey --from-key-root-previous`. `foreignKeyMessage` names the new flag.
 - Setup check `key-root` (`admin/setupChecks.ts`): `keyRootDetail` input (`previous`, `change`, `runsUnder`), passed by
   `systemAdmin.ts`.
-- Tests: `[KRC2]`, `[KRC3d]`, `[KRC4]`, `[KRC5]`, `[KRC6]`, `[KRC7]`, `[KRCO]`, `[KRCS]` (business), `[KYT2]` extended
-  (only `bin/keys.js` declares or settles a change), `[KRCA1]`-`[KRCA3]` (api-server, both engines,
-  `keys-root-change-seq.test.js`), `[AUG8]` lists the new act.
+- The history of a change: `begin` and `abort` keep the row's `changed`; `finish` replaces it, with `origin` (the root
+  before the first change) when it differs from `from`. `verifyKeyRoot` sets `changedFrom` whenever the row has it
+  and `pinsFrom` (the root whose derived keys the pins hold). `changePinRefusal` forbids pins derived from any root
+  the configuration holds but `pinsFrom`, and requires them dedicated on both sides of a later change; `begin`
+  refuses pins derived from `auth.keyRootPrevious` when it is not `pinsFrom`. The mismatch text of a core under
+  `changedFrom` is tested before the "not declared" one.
+- `replaceRow` answers `{ row, readBack, readBackProblem }` once the compare-and-set is applied (never throws after
+  the write); `declareKeyRootChange` and `settleKeyRootChange` return it; `bin/keys.js` records the step with
+  `readBack: false` and exits 4 (3 when the record failed too). `trailPlanOrRefuse` refuses as a `KeyRootChangeError`.
+- `settleKeyRootChange` with `keep: 'from'`, `force` and no `auth.keyRootPrevious` equal to the new root: settles
+  without the platform-row check (`rowsChecked: false`, recorded), refused while any progress row reports the new root.
+- `keys/keyRoot.ts`: `KEY_ROOT_RECORDED_ENV` (`PRYV_KEY_ROOT_RECORDED_CHECKS`), `noteRecordedKeyRoots`,
+  `readKeyRootPreviousForPlatformRows` (the setting, unless this process last read a row that does not record it);
+  `verifyKeyRoot` and `noteKeyRootRow` (called by `platformConfig/index.ts` `loadScope` before it opens rows) note
+  the row's checks; workers inherit them from the master's environment. `secrets.ts` `openingKeys`,
+  `otlpHeaders.ts` `headersKeys` and `bootCache.ts` `previousMacKey` read through it; the transfer links keep
+  `readKeyRootPrevious`.
+- `bin/platform-config.js secrets rekey --from-key-root-previous`: `coresNotUnderThisRoot` (from
+  `keyRootChangeState`); refused while a listed core does not report the root in effect, `--force` (now accepted
+  there) warns and records `forced` and `coresNotUnderRoot`; the dry run names them.
+- `bin/keys.js pin`: refused without `--from-previous-root` when `pinsFrom` is set and the root in effect is not it;
+  `--from-previous-root` needs `auth.keyRootPrevious` to be `pinsFrom` when set (else recorded, as before).
+  `status`: a change block failure is `changeError` (the row stays shown); `--pin-file` says `pinnedDataRoot` for a
+  file made from `pinsFrom` (not a mismatch, exit 0); `keyStatus.ts` `pinFileReport` adds `previousRoot: true`.
+- Tests: `[KRC2]`, `[KRC3d]`, `[KRC4]`, `[KRC5]`, `[KRC6]`, `[KRC7]`, `[KRCO]`, `[KRCS]`, `[KRCR]`, `[KRCX]`, `[KRCW]`
+  (business), `[PCB23]` (the boot cache signed again), `[KYT2]` extended (only `bin/keys.js` declares or settles a
+  change), `[KRCA1]`-`[KRCA3]`, `[KRCA6]`, `[KRCA7]` (api-server, both engines, `keys-root-change-seq.test.js`),
+  `[AUG8]` lists the new act.
 
 ### Key root: the previous root, link candidates, bundle v7, progress rows, the mandatory release named
 

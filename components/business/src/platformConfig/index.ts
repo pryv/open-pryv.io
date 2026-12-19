@@ -15,6 +15,8 @@ import { configStoreSettings, isPinnedLocal, setSwitchSchemasForTests } from './
 import type { ConfigStoreSettings } from './localSwitch.ts';
 import { isSealed, openWithAny, openingKeys, materialFor, sealingKey, seal, destinationOf, sameDestination, fingerprintWith, SecretKeyError } from './secrets.ts';
 import type { SealedValue } from './secrets.ts';
+import { noteKeyRootRow } from '../keys/keyRootGuard.ts';
+import type { KeyRootKv } from '../keys/keyRootGuard.ts';
 
 export { SCHEMA, CORE_SCHEMA, NOT_IN_STORE, NEVER_IN_STORE, APPLIES_AT, BOOT_REQUIRED_KEYS, SHIPPED_POLICY_DEFAULTS, isValidKeyName, floorRank, operatorValue, nearAnyOriginProblem, secretOf } from './schema.ts';
 export { isSealed, secretView, localSecretView, openingKey, openingKeys, materialFor, sealingKey, coreSecretsKey, destinationOf, sharedSecretsKeyCores, SecretKeyError } from './secrets.ts';
@@ -1518,6 +1520,8 @@ export function scopeTree (entries: Array<Pick<Entry, 'key' | 'value'>>, family:
  */
 export async function loadScope (config: ScopedConfig, db: KvStore, coreId: string): Promise<LoadState> {
   const run = reloadChain.then(async () => {
+    // The roots the platform records, before a row is opened: the previous root opens rows only while recorded.
+    await noteKeyRootRow(db as unknown as Pick<KeyRootKv, 'getPlatformKv'>);
     // The revision first: a change landing during the read bumps it after, so the next poll reloads.
     const rev = await currentRev(db);
     const applied = await appliedEntries(config, db, coreId, true);

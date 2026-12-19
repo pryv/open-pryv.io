@@ -24,12 +24,17 @@
  * `declareKeyRootChange` and `settleKeyRootChange`): the row keeps `v: 1`
  * and holds both check values, `checks: [from, to]`, plus a `change` object
  * an earlier release ignores; a core of either root matches. `finish` writes
- * `[to]` back (with one line of history, `changed`), `abort` `[from]`. Each
- * write is a compare-and-set on the row as read, read back at the strongest
- * consistency.
+ * `[to]` back (with one line of history, `changed`), `abort` `[from]`; the
+ * history of an earlier change is kept through a later `begin` and `abort`
+ * (the pins stay required). Each write is a compare-and-set on the row as
+ * read, read back at the strongest consistency.
+ *
+ * Each read of the row also notes, for this process, the check values it
+ * records (`noteRecordedKeyRoots`): the platform rows are read under
+ * `auth.keyRootPrevious` only while it is one of them.
  */
 
-import { readKeyRoot, readKeyRootPrevious, keyRootCheck, describeKeyRoot } from './keyRoot.ts';
+import { readKeyRoot, readKeyRootPrevious, keyRootCheck, describeKeyRoot, noteRecordedKeyRoots } from './keyRoot.ts';
 import type { KeyRootSource } from './keyRoot.ts';
 
 type ConfigReader = { get: (key: string) => unknown };
@@ -54,8 +59,13 @@ export type KeyRootCheckRow = {
   coreId: string | null;
   /** While a change is declared (both values in `checks`). */
   change?: KeyRootChange;
-  /** After a finished change: the root the platform ran under before (history only). */
-  changed?: { from: string; at: number };
+  /**
+   * After a finished change: the root the platform ran under before; kept
+   * through a later `begin` and its `abort`, replaced by a later `finish`.
+   * `origin` (only when it differs from `from`): the root before the first
+   * change, whose derived keys the pins hold.
+   */
+  changed?: { from: string; at: number; origin?: string };
 };
 /** A progress row: this core's check value, its previous root's (null: none), its release, the time of the start. */
 export type KeyRootProgressRow = { v: number; check: string; previous: string | null; release: string | null; at: number };
@@ -106,6 +116,40 @@ export function changeOf (row: KeyRootCheckRow | null): KeyRootChange | null {
   return { from: c.from, to: c.to, startedAt: typeof c.startedAt === 'number' ? c.startedAt : 0, by: typeof c.by === 'string' ? c.by : null };
 }
 
+/** The history line of a row (a finished change), or null. */
+function changedOf (row: KeyRootCheckRow | null): { from: string; at: number; origin?: string } | null {
+  const c = row?.changed as Partial<NonNullable<KeyRootCheckRow['changed']>> | undefined;
+  if (c == null || typeof c !== 'object' || typeof c.from !== 'string') return null;
+  return { from: c.from, at: typeof c.at === 'number' ? c.at : 0, ...(typeof c.origin === 'string' ? { origin: c.origin } : {}) };
+}
+
+/**
+ * The check value of the root whose derived keys the pins hold: the root
+ * before the first change of the row's history, else the `from` of the
+ * declared change; null when the row has neither.
+ */
+function pinsFromOf (row: KeyRootCheckRow | null): string | null {
+  const changed = changedOf(row);
+  if (changed != null) return changed.origin ?? changed.from;
+  return changeOf(row)?.from ?? null;
+}
+
+/**
+ * Reads the row (default consistency) and notes the check values it records
+ * for this process (see `noteRecordedKeyRoots`); nothing noted when the store
+ * does not answer or the row is absent or not one. For the loads of the
+ * platform configuration, before they open the platform rows.
+ */
+export async function noteKeyRootRow (kv: Pick<KeyRootKv, 'getPlatformKv'>): Promise<void> {
+  let row: KeyRootCheckRow | null = null;
+  try {
+    row = parseCheckRow(await kv.getPlatformKv(KEY_ROOT_CHECK_ROW));
+  } catch {
+    return;
+  }
+  if (row != null) noteRecordedKeyRoots(row.checks);
+}
+
 /** The name of the error of a root that is not the platform's. */
 export const KEY_ROOT_MISMATCH_ERROR_NAME = 'KeyRootMismatchError';
 
@@ -137,8 +181,8 @@ export const KEY_ROOT_CHANGED_FROM_THIS_ROOT = 'This platform changed its key ro
 
 /** The warning of an `auth.keyRootPrevious` that the platform row does not record. */
 export const KEY_ROOT_PREVIOUS_NOT_RECORDED = 'auth.keyRootPrevious is not a key root this platform records (the change of ' +
-  'root is finished, or the value is wrong): remove it once the transfer links made under it are no longer needed ' +
-  '(while it is set, they are still accepted).';
+  'root is finished, or the value is wrong): no platform secret row, telemetry header nor boot cache is read under it ' +
+  'any more; remove it once the transfer links made under it are no longer needed (while it is set, they are still accepted).';
 
 /** The log line of a core still under the former root while a change is declared. */
 export const KEY_ROOT_CHANGE_FROM_INFO = 'a change of the key root is declared; this core still runs under the previous root.';
@@ -168,8 +212,9 @@ export const KEY_ROOT_PREVIOUS_BEFORE_RECORDING = 'key root: the platform has no
 
 function previousSentence (status: Pick<KeyRootStatus, 'previous' | 'changedFrom' | 'check'> | KeyRootPrevious | undefined): string {
   const s = typeof status === 'string' || status == null ? { previous: status } : status;
-  if (s.previous === 'recorded') return ' ' + KEY_ROOT_CHANGE_NOT_DECLARED;
+  // First: a core under the root a finished change left (its previous root may be the new one, recorded).
   if ('changedFrom' in s && s.changedFrom != null && s.changedFrom === s.check) return ' ' + KEY_ROOT_CHANGED_FROM_THIS_ROOT;
+  if (s.previous === 'recorded') return ' ' + KEY_ROOT_CHANGE_NOT_DECLARED;
   return '';
 }
 
@@ -201,8 +246,10 @@ export type KeyRootStatus = {
   change?: KeyRootChange;
   /** Only while a change is declared and this root is one of its two: the side this configuration runs under. */
   runsUnder?: 'from' | 'to';
-  /** Only after a finished change: the check value of the root the platform ran under before. */
+  /** Only after a finished change (also while a later one is declared): the check value of the root the platform ran under before it. */
   changedFrom?: string;
+  /** Only while a change is declared or after one: the check value of the root whose derived keys the pins hold. */
+  pinsFrom?: string;
 };
 
 /** Read-only: how this configuration's root compares with the row (`strong`: read at the strongest consistency). */
@@ -214,6 +261,7 @@ export async function verifyKeyRoot (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getC
   if (stored == null) return { state: 'absent', source: root.source, check };
   const row = parseCheckRow(stored);
   if (row == null) return { state: 'unreadable', source: root.source, check };
+  noteRecordedKeyRoots(row.checks);
   const status: KeyRootStatus = { state: row.checks.includes(check) ? 'match' : 'mismatch', source: root.source, check };
   const previous = readKeyRootPrevious(config);
   if (previous != null) status.previous = row.checks.includes(keyRootCheck(previous.ikm)) ? 'recorded' : 'not-recorded';
@@ -223,42 +271,54 @@ export async function verifyKeyRoot (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getC
     if (check === change.from) status.runsUnder = 'from';
     if (check === change.to) status.runsUnder = 'to';
   }
-  if (change == null && typeof row.changed?.from === 'string') status.changedFrom = row.changed.from;
+  const changed = changedOf(row);
+  if (changed != null) status.changedFrom = changed.from;
+  const pinsFrom = pinsFromOf(row);
+  if (pinsFrom != null) status.pinsFrom = pinsFrom;
   return status;
 }
 
 /**
  * Why this configuration cannot run while a change is declared (or after
- * one): the TOTP, erasure-ledger and transfer-identity keys must be
- * dedicated, and not derived from the new root (their data is under the keys
- * the former root derived: the pins carry them over). Empty when nothing is
- * wrong, or when the rule does not apply (no change, or this core runs under
- * the former root). Names settings only.
+ * one, for good, through later changes and their abort): the TOTP,
+ * erasure-ledger and transfer-identity keys must be dedicated, and not
+ * derived from a root this configuration holds other than the one the pinned
+ * data was written under (`pinsFrom`). During a first change that is the new
+ * root (either side of the change: S1, S2, or the way back); once the row
+ * records a finished change, every root but the one before the first change,
+ * on both sides of a later change. Empty when nothing is wrong, or when the
+ * rule does not apply (no change and no history, or a core under the root
+ * before the first change during that change). Names settings only.
  */
 async function changePinRefusal (config: ConfigReader, status: KeyRootStatus): Promise<string[]> {
-  if (status.state !== 'match' || status.check == null) return [];
-  let newRootIkm: string | null = null;
-  const root = readKeyRoot(config);
-  const previous = readKeyRootPrevious(config);
-  if (status.change != null) {
-    // The new root of the change, whichever setting holds it here (none: an S0 core, nothing to check).
-    if (root != null && keyRootCheck(root.ikm) === status.change.to) newRootIkm = root.ikm;
-    else if (previous != null && keyRootCheck(previous.ikm) === status.change.to) newRootIkm = previous.ikm;
-    else return [];
-  } else if (status.changedFrom != null && root != null && status.check !== status.changedFrom) {
-    newRootIkm = root.ikm;
-  } else {
-    return [];
+  if (status.state !== 'match' || status.check == null || status.pinsFrom == null) return [];
+  const held: string[] = [];
+  for (const read of [() => readKeyRoot(config)?.ikm, () => readKeyRootPrevious(config)?.ikm]) {
+    const ikm = read();
+    if (ikm != null && !held.includes(ikm)) held.push(ikm);
   }
+  const forbidden = held.filter((ikm) => {
+    const c = keyRootCheck(ikm);
+    return c !== status.pinsFrom && (status.changedFrom != null || c === status.change?.to);
+  });
+  if (forbidden.length === 0) return [];
   // Loaded here: keyStatus.ts reaches the purpose modules (TOTP, identities, ledger).
   const { changePinProblems } = await import('./keyStatus.ts');
-  return changePinProblems(config, newRootIkm).map((p) => p.problem === 'not-dedicated'
-    ? p.setting + ' is not set (its data is under the key the previous root derives)'
-    : p.setting + ' is derived from the new root (pinned after the change: its data is under the key the previous root derives)');
+  const out = new Map<string, string>();
+  for (const ikm of forbidden) {
+    for (const p of changePinProblems(config, ikm)) {
+      if (out.has(p.setting)) continue;
+      out.set(p.setting, p.problem === 'not-dedicated'
+        ? p.setting + ' is not set (its data is under the key the previous root derives)'
+        : p.setting + ' is derived from the new root (pinned after the change: its data is under the key the previous root derives)');
+    }
+  }
+  return [...out.values()];
 }
 
 function pinRefusalMessage (who: string, problems: string[]): string {
-  return who + ': a change of the key root is declared (or finished) and this configuration runs under the new root, but ' +
+  return who + ': a change of the key root is declared (or finished) and this configuration runs under the new root ' +
+    '(or under the root of an earlier change), but ' +
     problems.join('; ') + '. Pin them from the previous root first (the pin file made before `change-root begin`, or ' +
     '`node bin/keys.js pin --from-previous-root --out <file>` with auth.keyRootPrevious set), copy the settings into this ' +
     'configuration, then try again.';
@@ -430,7 +490,7 @@ export type KeyRootChangeState = {
   status: KeyRootStatus;
   /** The declared change, or null. */
   change: KeyRootChange | null;
-  /** After a finished change, the former root's check value. */
+  /** After a finished change (also while a later one is declared), the former root's check value. */
   changedFrom: string | null;
   cores: CoreProgress[];
 };
@@ -473,7 +533,7 @@ export async function keyRootChangeState (kv: Pick<KeyRootKv, 'getPlatformKv' | 
   return {
     status,
     change: changeOf(row),
-    changedFrom: changeOf(row) == null && typeof row?.changed?.from === 'string' ? row.changed.from : null,
+    changedFrom: changedOf(row)?.from ?? null,
     cores: coresOf(coreIds, await progressRows(kv), row)
   };
 }
@@ -494,17 +554,31 @@ function unknownIgnored (coreIds: readonly string[], ignore: ReadonlySet<string>
   return [...ignore].filter((id) => !coreIds.includes(id)).map((id) => `--ignore-core ${id}: not a core of this platform.`);
 }
 
-/** Writes `next` over the raw row `expected` (compare-and-set), then reads it back at the strongest consistency. */
-async function replaceRow (kv: ChangeKv, expected: string, next: KeyRootCheckRow): Promise<KeyRootCheckRow> {
+/**
+ * What a step wrote: the row, and whether reading it back confirmed it
+ * (`readBack: false`: the compare-and-set was applied, the read after it
+ * failed or returned another row; `readBackProblem` says which, no value).
+ */
+export type WrittenRow = { row: KeyRootCheckRow; readBack: boolean; readBackProblem?: string };
+
+/**
+ * Writes `next` over the raw row `expected` (compare-and-set), then reads it
+ * back at the strongest consistency. A lost compare-and-set is a refusal
+ * (nothing written); once written, a failed read back is answered, never
+ * thrown, so the caller still records the step.
+ */
+async function replaceRow (kv: ChangeKv, expected: string, next: KeyRootCheckRow): Promise<WrittenRow> {
   const text = JSON.stringify(next);
   if (!await kv.replacePlatformKvIfValue(KEY_ROOT_CHECK_ROW, expected, text)) {
     throw changeError(['the row moved meanwhile (another change step, or another core): run `node bin/keys.js change-root status` and repeat.']);
   }
-  const back = parseCheckRow(await readCheckRow(kv, true));
-  if (back == null || JSON.stringify(back.checks) !== JSON.stringify(next.checks)) {
-    throw new Error('key root: the platform store did not return the row just written; run `node bin/keys.js change-root status`.');
+  try {
+    const back = parseCheckRow(await readCheckRow(kv, true));
+    if (back != null && JSON.stringify(back.checks) === JSON.stringify(next.checks)) return { row: back, readBack: true };
+    return { row: next, readBack: false, readBackProblem: back == null ? 'the platform store returned no readable row' : 'the platform store returned another row' };
+  } catch (err) {
+    return { row: next, readBack: false, readBackProblem: 'the read failed (' + ((err as Error)?.message ?? String(err)) + ')' };
   }
-  return back;
 }
 
 function requireChangeKv (kv: KeyRootKv): ChangeKv {
@@ -522,7 +596,8 @@ function requireChangeKv (kv: KeyRootKv): ChangeKv {
  * differs from the admin key; the TOTP, erasure-ledger and transfer-identity
  * keys are dedicated here and not derived from the new root; every core of
  * `coreIds` (but `ignoreCores`) reports the previous root on this release.
- * Writes `{ v: 1, checks: [from, to], ..., change }`. No value in a message.
+ * Writes `{ v: 1, checks: [from, to], ..., change }`, keeping the history of
+ * an earlier change (`changed`). No value in a message.
  */
 export async function declareKeyRootChange (opts: {
   kv: KeyRootKv;
@@ -531,7 +606,7 @@ export async function declareKeyRootChange (opts: {
   ignoreCores?: readonly string[];
   coreId: string | null;
   now?: number;
-}): Promise<{ row: KeyRootCheckRow; change: KeyRootChange; cores: CoreProgress[] }> {
+}): Promise<WrittenRow & { change: KeyRootChange; cores: CoreProgress[] }> {
   const kv = requireChangeKv(opts.kv);
   const { config } = opts;
   const problems: string[] = [];
@@ -564,6 +639,15 @@ export async function declareKeyRootChange (opts: {
       ? `${p.setting} is not set: pin it first (\`node bin/keys.js pin\` with the current configuration, before the change), on every core.`
       : `${p.setting} is derived from the new root: it must hold the key the previous root derives (\`node bin/keys.js pin --from-previous-root\`).`);
   }
+  // After an earlier change, the pinned data is under the root before the first change, not under the previous root.
+  const pinsFrom = pinsFromOf(row);
+  if (pinsFrom != null && keyRootCheck((previous as { ikm: string }).ikm) !== pinsFrom) {
+    for (const p of changePinProblems(config, (previous as { ikm: string }).ikm)) {
+      if (p.problem === 'pinned-from-new-root') {
+        problems.push(`${p.setting} is derived from auth.keyRootPrevious, which is not the root its data was written under (an earlier change of root): it must hold the key of the pin file made before the first change.`);
+      }
+    }
+  }
 
   const ignore = new Set(opts.ignoreCores ?? []);
   problems.push(...unknownIgnored(opts.coreIds, ignore));
@@ -574,9 +658,9 @@ export async function declareKeyRootChange (opts: {
 
   const now = opts.now ?? Date.now();
   const change: KeyRootChange = { from, to, startedAt: now, by: opts.coreId };
-  const next: KeyRootCheckRow = { v: ROW_VERSION, checks: [from, to], writtenAt: now, coreId: opts.coreId, change };
-  const back = await replaceRow(kv, raw, next);
-  return { row: back, change, cores };
+  const changed = changedOf(row);
+  const next: KeyRootCheckRow = { v: ROW_VERSION, checks: [from, to], writtenAt: now, coreId: opts.coreId, change, ...(changed != null ? { changed } : {}) };
+  return { ...await replaceRow(kv, raw, next), change, cores };
 }
 
 /**
@@ -598,7 +682,12 @@ export type PlatformRowsLeft = {
  * core of `coreIds` reports it (`ignoreCores` passes named cores, only with
  * `force`); `platformRows` (the dry run from the other root) leaves nothing:
  * no row under the other root, none that opens under neither, the telemetry
- * headers current or none. `finish` keeps one line of history (`changed`).
+ * headers current or none. `finish` keeps one line of history (`changed`,
+ * with the root before the first change as `origin` when it differs);
+ * `abort` keeps the history the row had. `abort` with `force` and without
+ * the new root's value (`auth.keyRootPrevious` unset or another root): the
+ * platform rows are not checked (they cannot be: `rowsChecked: false`), and
+ * only while no core at all reports the new root.
  */
 export async function settleKeyRootChange (opts: {
   kv: KeyRootKv;
@@ -611,7 +700,7 @@ export async function settleKeyRootChange (opts: {
   platformRows: PlatformRowsLeft | null;
   coreId: string | null;
   now?: number;
-}): Promise<{ row: KeyRootCheckRow; change: KeyRootChange; cores: CoreProgress[] }> {
+}): Promise<WrittenRow & { change: KeyRootChange; cores: CoreProgress[]; rowsChecked: boolean }> {
   const kv = requireChangeKv(opts.kv);
   const raw = await readCheckRow(kv, true);
   const row = parseCheckRow(raw);
@@ -627,18 +716,30 @@ export async function settleKeyRootChange (opts: {
   }
   const otherRoot = opts.keep === 'to' ? change.from : change.to;
   const previous = readKeyRootPrevious(opts.config);
-  if (previous == null || keyRootCheck(previous.ikm) !== otherRoot) {
-    problems.push(`auth.keyRootPrevious is not ${otherLabel} here: the platform rows under it cannot be checked.`);
+  const holdsOther = previous != null && keyRootCheck(previous.ikm) === otherRoot;
+  // An abort when the new root's value is lost: forced, the platform rows unchecked.
+  const blind = !holdsOther && opts.keep === 'from' && opts.force === true;
+  if (!holdsOther && !blind) {
+    problems.push(`auth.keyRootPrevious is not ${otherLabel} here: the platform rows under it cannot be checked` +
+      (opts.keep === 'from' ? ' (when the new root\'s value is lost and no core runs under it: --force).' : '.'));
   }
   const ignore = new Set(opts.ignoreCores ?? []);
   if (ignore.size > 0 && opts.force !== true) problems.push('--ignore-core needs --force here (a core left out keeps running under the other root, and is refused at its next start).');
   problems.push(...unknownIgnored(opts.coreIds, ignore));
   const cores = coresOf(opts.coreIds, await progressRows(kv), row);
   problems.push(...coresNotUnder(cores, opts.keep, opts.force === true ? ignore : new Set(), keepLabel));
-  const left = opts.platformRows;
-  if (left == null) {
+  if (blind) {
+    // Every progress row counts here, ignored and former cores included.
+    const underNew = cores.filter((c) => c.runsUnder === 'to').map((c) => c.id);
+    if (underNew.length > 0) {
+      problems.push(`an abort without the new root's value (auth.keyRootPrevious) is refused while a core reports the new root (${underNew.join(', ')}): set auth.keyRootPrevious to the new root, or switch those cores back first.`);
+    }
+  }
+  // Blind: not checked (rows sealed under the lost root open nowhere, and `secrets status` lists them).
+  const left = blind ? undefined : opts.platformRows;
+  if (left === null) {
     if (problems.length === 0) problems.push('the platform rows were not checked.');
-  } else {
+  } else if (left !== undefined) {
     if (left.resealable > 0) problems.push(`${left.resealable} platform secret row(s) are still sealed under ${otherLabel}: run \`node bin/platform-config.js secrets rekey --from-key-root-previous\` (a dry run first).`);
     if (left.unopened.length > 0) problems.push(`${left.unopened.length} platform secret row(s) open under neither root (${left.unopened.join(', ')}): set them again, or remove them.`);
     if (left.telemetry === 'resealed') problems.push(`the stored telemetry headers are still sealed under ${otherLabel}: \`secrets rekey\` seals them again.`);
@@ -648,9 +749,13 @@ export async function settleKeyRootChange (opts: {
   if (problems.length > 0) throw changeError(problems);
 
   const now = opts.now ?? Date.now();
-  const next: KeyRootCheckRow = opts.keep === 'to'
-    ? { v: ROW_VERSION, checks: [change.to], writtenAt: now, coreId: opts.coreId, changed: { from: change.from, at: now } }
-    : { v: ROW_VERSION, checks: [change.from], writtenAt: now, coreId: opts.coreId };
-  const back = await replaceRow(kv, raw, next);
-  return { row: back, change, cores };
+  const earlier = changedOf(row);
+  let next: KeyRootCheckRow;
+  if (opts.keep === 'to') {
+    const origin = earlier?.origin ?? earlier?.from ?? change.from;
+    next = { v: ROW_VERSION, checks: [change.to], writtenAt: now, coreId: opts.coreId, changed: { from: change.from, at: now, ...(origin !== change.from ? { origin } : {}) } };
+  } else {
+    next = { v: ROW_VERSION, checks: [change.from], writtenAt: now, coreId: opts.coreId, ...(earlier != null ? { changed: earlier } : {}) };
+  }
+  return { ...await replaceRow(kv, raw, next), change, cores, rowsChecked: !blind };
 }

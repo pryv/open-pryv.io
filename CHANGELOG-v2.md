@@ -23,18 +23,25 @@
   every core reports the previous root on this release; `finish` while a core still runs under the previous root
   (`--force --ignore-core <id>` passes a named core) or a platform secret row or the telemetry headers are still
   sealed under it. Each step is recorded in the platform trail (`admin.cli.keyRoot.change`: the step and the check
-  values of the two roots, never a key); a refused step exits with code 2.
+  values of the two roots, never a key); a refused step exits with code 2 (nothing written), a step applied whose
+  record failed with code 3, a step applied and recorded whose row could not be read back with code 4. `abort
+  --force` without `auth.keyRootPrevious` settles a change whose new root was lost, only while no core reports it
+  (the platform rows are then not checked; recorded as forced).
 - **The pinned keys stay those of the previous root**: after the change, stored tokens, platform secrets, the
   telemetry credentials and the ephemeral keys are off it; TOTP secrets, transfer identities and erasure-ledger hashes
   are not.
-- A core under the new root (during a change, and after it) refuses to start without the three pins, or with pins
-  made from the new root; a core left under the previous root after `finish` is refused with the way out.
-- While `auth.keyRootPrevious` is set, a core reads under it what is not sealed again yet: the platform secret rows
-  (picked by their key check), the telemetry headers, its boot cache (signed again at the next load).
+- A core under the new root (during a change, and after it, for good: through a later change and its abort, on both
+  sides of it) refuses to start without the three pins, or with pins made from a root its data was not written
+  under; a core left under the previous root after `finish` is refused with the way out.
+- While `auth.keyRootPrevious` is set and the platform row records it (during the change), a core reads under it
+  what is not sealed again yet: the platform secret rows (picked by their key check), the telemetry headers, its boot
+  cache (signed again at the next load). After `finish` it no longer does (from its next load of the platform
+  configuration, at the latest its next start): `auth.keyRootPrevious` then only verifies the transfer links.
 - New flags: `bin/access-tokens.js rekey --from-key-root-previous`, `bin/platform-config.js secrets rekey
-  --from-key-root-previous` (the former root from the configuration instead of a file), `bin/keys.js pin
+  --from-key-root-previous` (the former root from the configuration instead of a file; **refused while a core does
+  not report the root in effect**, `--force` for a core that is gone, recorded), `bin/keys.js pin
   --from-previous-root`. **`bin/keys.js pin` is refused while `auth.keyRootPrevious` is set without that flag** (its
-  keys would be the new root's).
+  keys would be the new root's), and on a configuration under the new root once a change is declared or finished.
 - `bin/keys.js status` shows the previous root (recorded or not), a declared change (where each core runs, on which
   release, the platform rows still under the previous root), and for each pin whether it equals the key of the root
   in effect, of the previous root, or neither; it notes that the platform secrets and the telemetry headers move with
@@ -49,7 +56,8 @@
 - New setting `auth.keyRootPrevious` (SECRET, YAML only, platform-wide, empty by default): the root the platform ran
   under before `auth.keyRoot`, a string used as is, set during a declared change of the key root (above). A core
   whose `auth.keyRoot` is not a root the platform records refuses to start, and when `auth.keyRootPrevious` holds the
-  recorded root the message names `node bin/keys.js change-root begin`. The boot refuses it without `auth.keyRoot`, equal to it, not a string, or a placeholder
+  recorded root the message names `node bin/keys.js change-root begin`. The boot refuses it without `auth.keyRoot`,
+  equal to it, not a string, or a placeholder
   (no length rule: it may be a short legacy admin key); `auth.adminAccessKey` equal to it is a warning. One the
   platform does not record is warned about at start and by the tools (remove it). The first start of a platform
   that has not recorded its key root yet is refused while `auth.keyRootPrevious` is set (start once without it).

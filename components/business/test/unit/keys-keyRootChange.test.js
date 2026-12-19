@@ -84,7 +84,13 @@ async function refusal (promise) {
   assert.fail('should have been refused');
 }
 
+// Each read of the key-root row notes, for this process, the roots it records (the platform rows read under the previous root only while recorded).
+const forgetRecorded = () => require('../../src/keys/keyRoot.ts').forgetRecordedKeyRootsForTests();
+
 describe('[KRC] the previous key root and the progress rows', () => {
+  beforeEach(forgetRecorded);
+  after(forgetRecorded);
+
   it('[KRC1] readKeyRootPrevious; describeKeyRoot problems and warnings of auth.keyRootPrevious (no length rule), no value in a message', () => {
     assert.equal(readKeyRootPrevious(configOf({})), null);
     assert.equal(readKeyRootPrevious(configOf({ 'auth:keyRootPrevious': '' })), null);
@@ -226,6 +232,9 @@ describe('[KRC] the previous key root and the progress rows', () => {
 });
 
 describe('[KRC] a declared change of the key root', () => {
+  beforeEach(forgetRecorded);
+  after(forgetRecorded);
+
   /** A store with the compare-and-set and the listing a change needs (as the platform store has them). */
   function changeKv (rows = new Map()) {
     const kv = memoryKv(rows);
@@ -338,7 +347,7 @@ describe('[KRC] a declared change of the key root', () => {
     for (const config of [configOf({ 'auth:keyRoot': R2, 'auth:keyRootPrevious': R1 }), configOf({ 'auth:keyRoot': R2, 'auth:keyRootPrevious': R1, ...pinsOf(R2) })]) {
       const err = await refusal(boot(kv, config, 'core-c'));
       assert.equal(err.name, KEY_ROOT_MISMATCH_ERROR_NAME);
-      assert.match(err.message, /runs under the new root, but .*(is not set|is derived from the new root)/);
+      assert.match(err.message, /runs under the new root \(or under the root of an earlier change\), but .*(is not set|is derived from the new root)/);
       assert.match(err.message, /pin --from-previous-root/);
       noSecretIn(err.message);
       assert.equal(kv.rows.has('key-root/core/core-c'), false);
@@ -433,6 +442,57 @@ describe('[KRC] a declared change of the key root', () => {
     assert.equal(state.change, null);
     assert.equal(state.changedFrom, c1());
     assert.deepEqual(state.cores.map((c) => [c.id, c.runsUnder]), [['core-a', 'recorded'], ['core-b', 'recorded']]);
+
+    // The history of a finished change is kept through a later begin and its abort: the pins stay required, on both
+    // sides of the later change (finish R1 -> R2, begin R2 -> R3, a start under R2 without the pins, abort, the same start).
+    const R3 = 'a-third-key-root-0123456789abcdef012345678';
+    const c3 = keyRootCheck(R3);
+    const kv3 = await recorded(['core-a']);
+    await guard.declareKeyRootChange({ kv: kv3, config: S1(), coreIds: ['core-a'], coreId: 'core-a' });
+    await boot(kv3, S1(), 'core-a');
+    await guard.settleKeyRootChange({ kv: kv3, config: S1(), keep: 'to', coreIds: ['core-a'], coreId: 'core-a', platformRows: clean, now: 4500 });
+    const T1 = (extra = {}) => configOf({ 'auth:keyRoot': R3, 'auth:keyRootPrevious': R2, ...pinsOf(R1), ...extra });
+    const T1back = () => configOf({ 'auth:keyRoot': R2, 'auth:keyRootPrevious': R3, ...pinsOf(R1) });
+    await guard.declareKeyRootChange({ kv: kv3, config: T1(), coreIds: ['core-a'], coreId: 'core-a', now: 5000 });
+    const during = JSON.parse(kv3.rows.get(KEY_ROOT_CHECK_ROW));
+    assert.deepEqual([during.checks, during.change.from, during.change.to, during.changed], [[c2(), c3], c2(), c3, { from: c1(), at: 4500 }]);
+    const middle = configOf({ 'auth:keyRoot': R2 });
+    const startedMiddle = async () => {
+      const err = await refusal(boot(kv3, middle, 'core-z'));
+      assert.match(err.message, /services\.mfa\.methods\.totp\.secretsKey is not set/);
+      noSecretIn(err.message);
+      const tool = await refusal(keyRootBeforeTool({ kv: kv3, config: middle, tool: 'bin/x.js', warn: () => {} }));
+      assert.match(tool.message, /is not set/);
+      assert.equal(kv3.rows.has('key-root/core/core-z'), false);
+    };
+    await startedMiddle();
+    // the middle root pinned from itself: refused; with the pins of R1: runs (the from side of the change)
+    assert.match((await refusal(boot(kv3, configOf({ 'auth:keyRoot': R2, ...pinsOf(R2) }), 'core-z'))).message, /is derived from the new root/);
+    assert.equal((await boot(kv3, S2(), 'core-a')).status.runsUnder, 'from');
+    // the new side: the pins of R1 run; pins derived from R2 (the previous root here) or from R3 are refused
+    assert.equal((await boot(kv3, T1(), 'core-b')).status.runsUnder, 'to');
+    for (const pinned of [pinsOf(R2), pinsOf(R3)]) await refusal(boot(kv3, T1(pinned), 'core-c'));
+    assert.equal(kv3.rows.has('key-root/core/core-c'), false);
+    // abort: the history stays, and so does the rule
+    await guard.settleKeyRootChange({ kv: kv3, config: T1back(), keep: 'from', coreIds: ['core-a'], coreId: 'core-a', platformRows: clean, now: 6000 });
+    assert.deepEqual(JSON.parse(kv3.rows.get(KEY_ROOT_CHECK_ROW)), { v: 1, checks: [c2()], writtenAt: 6000, coreId: 'core-a', changed: { from: c1(), at: 4500 } });
+    await startedMiddle();
+    // begin again with pins derived from R2 (the previous root, not the root the pinned data was written under): refused
+    const fromMiddle = await refusal(guard.declareKeyRootChange({ kv: kv3, config: T1(pinsOf(R2)), coreIds: ['core-a'], coreId: 'core-a' }));
+    assert.match(fromMiddle.message, /derived from auth\.keyRootPrevious, which is not the root its data was written under/);
+    noSecretIn(fromMiddle.message);
+    // a second finish keeps the root before the first change (`origin`): the pins are still those of R1
+    await guard.declareKeyRootChange({ kv: kv3, config: T1(), coreIds: ['core-a'], coreId: 'core-a' });
+    await boot(kv3, T1(), 'core-a');
+    await guard.settleKeyRootChange({ kv: kv3, config: T1(), keep: 'to', coreIds: ['core-a'], coreId: 'core-a', platformRows: clean, now: 7000 });
+    assert.deepEqual(JSON.parse(kv3.rows.get(KEY_ROOT_CHECK_ROW)).changed, { from: c2(), at: 7000, origin: c1() });
+    const after2 = await verifyKeyRoot(kv3, configOf({ 'auth:keyRoot': R3, ...pinsOf(R1) }));
+    assert.deepEqual([after2.state, after2.changedFrom, after2.pinsFrom], ['match', c2(), c1()]);
+    assert.match((await refusal(boot(kv3, configOf({ 'auth:keyRoot': R3, ...pinsOf(R3) }), 'core-c'))).message, /is derived from the new root/);
+    // nit: a former root with the new one as previous after finish is told it is a forgotten core, not to run begin
+    const forgottenMsg = (await refusal(boot(kv3, configOf({ 'auth:keyRoot': R2, 'auth:keyRootPrevious': R3, ...pinsOf(R1) }), 'core-c'))).message;
+    assert.match(forgottenMsg, /This platform changed its key root/);
+    assert.doesNotMatch(forgottenMsg, /run `node bin\/keys\.js change-root begin`/);
   });
 
   it('[KRC5] pin from the previous root equals a pin made before the change; status says where each dedicated key comes from (root, previous root, independent)', () => {
@@ -539,5 +599,136 @@ describe('[KRC] a declared change of the key root', () => {
     assert.equal(run(null).status, 'ok');
     noSecretIn(JSON.stringify([declared, stray]));
     assert.ok(guard.KEY_ROOT_CHANGED_FROM_THIS_ROOT.includes('change-root finish'));
+  });
+
+  it('[KRCR] a step whose write is applied and whose read back fails: answered (readBack false, why), never thrown, the row changed', async () => {
+    const { guard } = changeModules();
+    const kv = await recorded(['core-a']);
+    const read = kv.getPlatformKv;
+    const replace = kv.replacePlatformKvIfValue;
+    let after = null;
+    kv.getPlatformKv = async (key) => {
+      if (after === 'throw') throw new Error('leader changed');
+      if (after === 'garbage' && key === KEY_ROOT_CHECK_ROW) return 'not json';
+      return await read(key);
+    };
+    const failingAfterWrite = (mode) => async (...args) => {
+      const ok = await replace(...args);
+      after = mode;
+      return ok;
+    };
+    kv.replacePlatformKvIfValue = failingAfterWrite('throw');
+    const begun = await guard.declareKeyRootChange({ kv, config: S1(), coreIds: ['core-a'], coreId: 'core-a' });
+    assert.equal(begun.readBack, false);
+    assert.match(begun.readBackProblem, /the read failed \(leader changed\)/);
+    assert.deepEqual(begun.change, { from: c1(), to: c2(), startedAt: begun.change.startedAt, by: 'core-a' });
+    after = null;
+    assert.deepEqual(JSON.parse(kv.rows.get(KEY_ROOT_CHECK_ROW)).checks, [c1(), c2()], 'the change is declared');
+    await boot(kv, S1(), 'core-a');
+    kv.replacePlatformKvIfValue = failingAfterWrite('garbage');
+    const finished = await guard.settleKeyRootChange({ kv, config: S1(), keep: 'to', coreIds: ['core-a'], coreId: 'core-a', platformRows: { resealable: 0, unopened: [], telemetry: 'none' } });
+    assert.deepEqual([finished.readBack, finished.readBackProblem, finished.rowsChecked], [false, 'the platform store returned no readable row', true]);
+    after = null;
+    assert.deepEqual(JSON.parse(kv.rows.get(KEY_ROOT_CHECK_ROW)).checks, [c2()], 'the change is finished');
+    // a lost compare-and-set is still a refusal, nothing written
+    kv.replacePlatformKvIfValue = async () => false;
+    await boot(kv, S2(), 'core-a');
+    const T = configOf({ 'auth:keyRoot': 'a-third-root-for-the-read-back-0123456789', 'auth:keyRootPrevious': R2, ...pinsOf(R1) });
+    assert.match((await refusal(guard.declareKeyRootChange({ kv, config: T, coreIds: ['core-a'], coreId: 'core-a' }))).message, /the row moved meanwhile/);
+    // a step read back: readBack true
+    kv.replacePlatformKvIfValue = replace;
+    assert.equal((await guard.declareKeyRootChange({ kv, config: T, coreIds: ['core-a'], coreId: 'core-a' })).readBack, true);
+  });
+
+  it('[KRCX] abort --force without the new root\'s value: only while no core at all reports the new root; the platform rows not checked', async () => {
+    const { guard } = changeModules();
+    const kv = await recorded(['core-a', 'core-b']);
+    await guard.declareKeyRootChange({ kv, config: S1(), coreIds: ['core-a', 'core-b'], coreId: 'core-a' });
+    const declared = kv.rows.get(KEY_ROOT_CHECK_ROW);
+    const lost = configOf({ 'auth:keyRoot': R1, ...pinsOf(R1) });
+    const abort = (opts = {}) => guard.settleKeyRootChange({ kv, config: lost, keep: 'from', coreIds: ['core-a', 'core-b'], coreId: 'core-a', platformRows: null, ...opts });
+    const refusedWith = async (opts, re) => {
+      const err = await refusal(abort(opts));
+      assert.equal(err.name, guard.KEY_ROOT_CHANGE_ERROR_NAME);
+      assert.match(err.message, re);
+      noSecretIn(err.message);
+      assert.equal(kv.rows.get(KEY_ROOT_CHECK_ROW), declared, 'nothing written');
+    };
+    await refusedWith({}, /auth\.keyRootPrevious is not the new root here: .*--force/);
+    // a core under the new root, listed, ignored, or a former core: refused
+    await boot(kv, S1(), 'core-b');
+    await refusedWith({ force: true }, /refused while a core reports the new root \(core-b\)/);
+    await refusedWith({ force: true, ignoreCores: ['core-b'] }, /refused while a core reports the new root \(core-b\)/);
+    await boot(kv, S0(), 'core-b');
+    await boot(kv, S1(), 'core-gone');
+    await refusedWith({ force: true }, /refused while a core reports the new root \(core-gone\)/);
+    await boot(kv, S0(), 'core-gone');
+    // finish never goes blind
+    const finishLost = await refusal(guard.settleKeyRootChange({ kv, config: S2(), keep: 'to', coreIds: ['core-a', 'core-b'], coreId: 'core-a', force: true, platformRows: null }));
+    assert.match(finishLost.message, /auth\.keyRootPrevious is not the previous root here/);
+    // every core under the previous root: the forced abort passes, whatever the rows (not checked)
+    const res = await abort({ force: true, platformRows: { resealable: 3, unopened: ['x'], telemetry: 'resealed' }, now: 9000 });
+    assert.equal(res.rowsChecked, false);
+    assert.deepEqual(JSON.parse(kv.rows.get(KEY_ROOT_CHECK_ROW)), { v: 1, checks: [c1()], writtenAt: 9000, coreId: 'core-a' });
+    // with the new root's value, an abort checks the rows as before
+    const kv2 = await recorded(['core-a']);
+    await guard.declareKeyRootChange({ kv: kv2, config: S1(), coreIds: ['core-a'], coreId: 'core-a' });
+    const checked = await guard.settleKeyRootChange({ kv: kv2, config: S1back(), keep: 'from', coreIds: ['core-a'], coreId: 'core-a', force: true, platformRows: { resealable: 0, unopened: [], telemetry: 'none' } });
+    assert.equal(checked.rowsChecked, true);
+  });
+
+  it('[KRCW] once the platform row no longer records auth.keyRootPrevious, the platform rows, the telemetry headers and the boot cache are not read under it (the transfer links still read it)', async () => {
+    const { guard, keyRoot, secrets, otlp, bootCache } = changeModules();
+    const os = require('node:os');
+    const crypto = require('node:crypto');
+    const reader = (cfg) => ({ get: cfg.get, getLocal: cfg.get });
+    const sealed = secrets.seal('platform', 'single', 'services.x', { token: 'v-1' }, 5, secrets.keyMaterial('platform', R1));
+    const headers = otlp.sealHeaders(otlp.headersKey(R1), { 'x-api-key': 'h-1' }, 'https://otlp.example.com');
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'krcw-')), 'cache.json');
+    const body = { v: bootCache.CACHE_VERSION, coreId: 'single', release: 'test', rev: 3, writtenAt: 1, platform: {}, core: {} };
+    const mac = crypto.createHmac('sha256', keyRoot.deriveFromRoot(R1, bootCache.BOOT_CACHE_KEY_PURPOSE + ':single')).update(bootCache.canonical(body)).digest('hex');
+    fs.writeFileSync(file, JSON.stringify({ ...body, mac }), { mode: 0o600 });
+    const underR1 = () => ({
+      row: secrets.openWithAny('platform', 'single', 'services.x', sealed, 5, secrets.openingKeys('platform', reader(S1()))).value?.token ?? null,
+      headers: otlp.openHeadersWithAny(otlp.headersKeys(S1()), headers)?.opened.headers['x-api-key'] ?? null,
+      cache: bootCache.readCacheFile(reader(S1()), file).signedUnderPrevious === true
+    });
+    const opened = { row: 'v-1', headers: 'h-1', cache: true };
+    const closed = { row: null, headers: null, cache: false };
+    try {
+      // before any read of the row in this process (the boot cache is read before the store): the setting as is
+      assert.equal(process.env[keyRoot.KEY_ROOT_RECORDED_ENV], undefined);
+      assert.deepEqual(underR1(), opened);
+      // during the change: both roots recorded
+      const kv = changeKv();
+      for (const id of ['core-a']) await boot(kv, S0(), id);
+      await guard.declareKeyRootChange({ kv, config: S1(), coreIds: ['core-a'], coreId: 'core-a' });
+      await verifyKeyRoot(kv, S1());
+      assert.equal(process.env[keyRoot.KEY_ROOT_RECORDED_ENV], c1() + ',' + c2());
+      assert.deepEqual(underR1(), opened);
+      // after finish: the row records the new root only
+      await boot(kv, S1(), 'core-a');
+      await guard.settleKeyRootChange({ kv, config: S1(), keep: 'to', coreIds: ['core-a'], coreId: 'core-a', platformRows: { resealable: 0, unopened: [], telemetry: 'none' } });
+      forgetRecorded();
+      await guard.noteKeyRootRow(kv);
+      assert.equal(process.env[keyRoot.KEY_ROOT_RECORDED_ENV], c2());
+      assert.deepEqual(underR1(), closed);
+      assert.equal(secrets.openWithAny('platform', 'single', 'services.x', sealed, 5, secrets.openingKeys('platform', reader(S1()))).refused, 'secret-key');
+      assert.match(bootCache.readCacheFile(reader(S1()), file).problem, /its mac does not match/);
+      // the transfer links read the setting itself: still there
+      assert.deepEqual(keyRoot.readKeyRootPrevious(S1()), { ikm: R1 });
+      assert.deepEqual(keyRoot.readKeyRootPreviousForPlatformRows(S1()), null);
+      // the root in effect is unaffected
+      assert.equal(secrets.openingKeys('platform', reader(S1())).length, 1);
+      // a store that does not answer, or no row: nothing noted, the last view stays
+      await guard.noteKeyRootRow({ getPlatformKv: async () => { throw new Error('store down'); } });
+      await guard.noteKeyRootRow({ getPlatformKv: async () => null });
+      assert.equal(process.env[keyRoot.KEY_ROOT_RECORDED_ENV], c2());
+      // an abort direction: R2 as previous while the row records R1 only is not read either
+      keyRoot.noteRecordedKeyRoots([c1()]);
+      assert.equal(keyRoot.readKeyRootPreviousForPlatformRows(S1back()), null);
+    } finally {
+      fs.rmSync(path.dirname(file), { recursive: true, force: true });
+    }
   });
 });

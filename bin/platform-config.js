@@ -18,7 +18,7 @@
 //   node bin/platform-config.js set --secret <key>    # a secret: the value from stdin or --value-file, sealed
 //   node bin/platform-config.js secrets status        # every secret row: set, opens here, applied or why not
 //   node bin/platform-config.js secrets rekey --old-root-file <file> [--dry-run]   # seal again under the current key root
-//   node bin/platform-config.js secrets rekey --from-key-root-previous [--dry-run] # the same, from auth.keyRootPrevious
+//   node bin/platform-config.js secrets rekey --from-key-root-previous [--dry-run] [--force] # the same, from auth.keyRootPrevious
 //   node bin/platform-config.js unset <key>           # the key reads the files again
 //   node bin/platform-config.js seed [--keys a,b]     # copy this core's values where no row exists
 //   node bin/platform-config.js export                # JSON of the rows
@@ -1355,6 +1355,22 @@ async function secretsRekeyCommand (ctx, family, args) {
     console.error('platform-config: refused: --from-key-root-previous: auth.keyRootPrevious is not set in this configuration.');
     return 1;
   }
+  // The rows move to the root in effect: a core still under the previous root stops applying them.
+  let lagging = [];
+  if (family === 'platform' && args.fromKeyRootPrevious) {
+    lagging = await coresNotUnderThisRoot(ctx);
+    const list = lagging.map((c) => c.id + ' (' + c.runsUnder + ')').join(', ');
+    if (lagging.length > 0 && args.dryRun) {
+      console.log('Note: core(s) not reporting the root in effect here: ' + list + '; the re-key is refused until they do (or --force).');
+    } else if (lagging.length > 0 && !args.force) {
+      console.error('platform-config: refused: --from-key-root-previous: core(s) not reporting the root in effect here: ' + list +
+        '. Each one would stop applying the platform secrets and the telemetry headers until switched. Switch them first ' +
+        '(`node bin/keys.js change-root status`), or pass --force for a core that is gone.');
+      return 1;
+    } else if (lagging.length > 0) {
+      console.error('platform-config: warning: --force: re-keying while core(s) do not report the root in effect here: ' + list + '.');
+    }
+  }
   const opts = { dryRun: args.dryRun, by: by(config) };
   let done;
   try {
@@ -1388,6 +1404,10 @@ async function secretsRekeyCommand (ctx, family, args) {
   if (!args.dryRun && (done.resealed > 0 || done.telemetry === 'resealed')) {
     const record = { rekey: true, keys: done.changes.map((c) => ({ key: c.key, before: { set: true, fingerprint: c.before }, after: { set: true, fingerprint: c.after } })), left: done.unopened };
     if (family === 'platform') record.telemetry = done.telemetry;
+    if (lagging.length > 0) {
+      record.forced = true;
+      record.coresNotUnderRoot = lagging.map((c) => c.id);
+    }
     if (done.failed.length > 0) record.failed = done.failed;
     await recordRekey(config, family === 'core' ? 'admin.cli.coreConfig.rekey' : 'admin.cli.platformConfig.rekey', family === 'core' ? { coreId: thisCoreId(config) } : {}, record);
     log(config, (family === 'core' ? 'core secrets rekey' : 'secrets rekey') + ' ' + done.changes.map((c) => c.key).join(','));
@@ -1401,6 +1421,19 @@ async function secretsRekeyCommand (ctx, family, args) {
   }
   if (done.unopened.length > 0 || done.telemetry === 'unopened') return EXIT_REKEY_LEFT;
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
+}
+
+/**
+ * The cores of the platform (their core-info rows, and this core) whose
+ * progress row does not report the root this configuration runs under (a
+ * change declared: its side; else the root the platform records).
+ */
+async function coresNotUnderThisRoot ({ config, db }) {
+  const own = thisCoreId(config);
+  const ids = [...new Set([...(await db.getAllCoreInfos()).map((c) => c?.id).filter((id) => typeof id === 'string' && id !== ''), own])].sort();
+  const state = await require('../components/business/src/keys/keyRootGuard.ts').keyRootChangeState(db, config, ids);
+  const want = state.status.runsUnder ?? (state.status.state === 'match' ? 'recorded' : null);
+  return state.cores.filter((c) => c.listed && c.runsUnder !== want).map((c) => ({ id: c.id, runsUnder: c.runsUnder }));
 }
 
 /** `auth.keyRootPrevious` of this configuration (a declared change of root), or null when it is not set. */
@@ -1630,8 +1663,9 @@ function parseArgs (list) {
   }
   if (out.withCoreRows && out.command !== 'import') throw new Error('--with-core-rows goes with import');
   if (out.keys != null && out.command !== 'seed') throw new Error('--keys goes with seed');
-  if (out.force && !['set', 'unset', 'import', 'revert'].includes(out.command) && !(out.command === 'core' && (out.sub === 'set' || out.sub === 'unset'))) {
-    throw new Error('--force goes with set, unset, import, revert, core set or core unset');
+  if (out.force && !['set', 'unset', 'import', 'revert'].includes(out.command) && !(out.command === 'core' && (out.sub === 'set' || out.sub === 'unset')) &&
+    !(out.command === 'secrets' && out.sub === 'rekey' && out.fromKeyRootPrevious)) {
+    throw new Error('--force goes with set, unset, import, revert, core set, core unset or secrets rekey --from-key-root-previous');
   }
   if (out.shortenLedgerRetention && (!['set', 'unset'].includes(out.command) || out.key !== SHORTEN_KEY)) {
     throw new Error('--shorten-ledger-retention goes with set or unset of ' + SHORTEN_KEY + ' only');
@@ -1668,11 +1702,13 @@ function printUsage (stream) {
     '  node bin/platform-config.js secrets status      every secret of the store: set, fingerprint, whether this core',
     '                                                opens and applies it (or why not), this core\'s file line',
     '  node bin/platform-config.js secrets rekey --old-root-file <file> [--dry-run]',
-    '  node bin/platform-config.js secrets rekey --from-key-root-previous [--dry-run]',
+    '  node bin/platform-config.js secrets rekey --from-key-root-previous [--dry-run] [--force]',
     '                                                after a change of auth.keyRoot: seal again under it the platform',
     '                                                secret rows (and the stored telemetry headers) that open under',
     '                                                the former root read from <file> (mode 600, never an argument),',
-    '                                                or from auth.keyRootPrevious (a declared change of root);',
+    '                                                or from auth.keyRootPrevious (a declared change of root:',
+    '                                                refused while a core does not report the root in effect here,',
+    '                                                --force for a core that is gone, recorded);',
     '                                                rows under neither key are listed and left (exit 2); restart',
     '                                                nothing: the cores follow at their next poll',
     '  node bin/platform-config.js unset <key>         remove the row: the key reads the files again',
@@ -1712,7 +1748,8 @@ function printUsage (stream) {
     '                                                revision, age, keys and values (works while the store is down;',
     '                                                not checked against the key root: with a root that is not the',
     '                                                platform\'s, the cache reads as not matching its mac; a file',
-    '                                                signed under auth.keyRootPrevious, while it is set, is used)',
+    '                                                signed under auth.keyRootPrevious, while it is set, is used:',
+    '                                                this command does not read the platform row)',
     '  node bin/platform-config.js cache clear         remove it: the processes started next take their files\'',
     '                                                values until the store answers (says which values the boot',
     '                                                checks require that the files do not hold)',
