@@ -95,7 +95,12 @@ Commands:
            still waiting for their beneficiary mail sent once more with links
            under the link key in effect (from its auto-deletion sweep, while a
            change is declared and after it while auth.keyRootPrevious is set
-           there).
+           there). A count is that of the core's last sweep pass (the first
+           about 10 minutes after a start, then every
+           account.autoDeletion.sweepIntervalMs) and counts only when made
+           after the core's last start; a core with no such pass, in a dry run,
+           unable to mail links again, with accounts not processed or a mail
+           kind off is named as such and leaves the count not done.
     finish With the configuration of a core under the new root (auth.keyRoot
            the new root, auth.keyRootPrevious the former one): the row records
            the new root only. Refused unless every core runs under the new root
@@ -105,7 +110,8 @@ Commands:
            From then on the platform rows are no longer read under
            auth.keyRootPrevious; it only verifies the transfer links. Remove it
            once \`change-root status\` shows no transfer waiting for its links
-           (finish does not wait for them).
+           from a sweep pass of every core made after its last start (finish
+           does not wait for them; it prints the same count).
     abort  With auth.keyRoot the previous root and auth.keyRootPrevious the new
            one: the row records the previous root only, under the same
            conditions mirrored (every core back under the previous root, no row
@@ -337,7 +343,7 @@ async function statusCommand (config, args) {
         ? 'names no key root (not written by `bin/keys.js pin` of this release)'
         : 'made from the root with check value ' + pinFile.check + ', ' +
           (pinFile.pinnedDataRoot === false
-            ? 'NOT the root the pinned data was written under (this platform changed its key root since: those keys are not ' +
+            ? 'NOT the root the pinned data was written under (this platform changed, or is changing, its key root since: those keys are not ' +
               'the ones its TOTP secrets, transfer identities and ledger rows are under, a start refuses them): use the pin file made before the change'
             : pinFile.platformRoot === true
               ? 'the root this platform recorded'
@@ -504,24 +510,59 @@ async function changeBlock (kv, config) {
       out.platformRowsError = err?.message ?? String(err);
     }
   }
-  // The transfers waiting for their links mailed again, from each core's sweep: while a change is declared, the
-  // reports since its start; once finished, the last report of each core (with its time).
-  if (state.change != null || state.changedFrom != null) {
-    try {
-      const links = await keyRootGuard.transferLinksState(kv, coreIds, state.change != null ? state.change.startedAt : 0);
-      out.transferLinks = {
-        waiting: links.waiting,
-        complete: links.complete,
-        cores: links.cores.map((c) => c.report == null
-          ? { id: c.id, reported: false }
-          : { id: c.id, waiting: c.report.waiting, renews: c.report.renews, ...(c.report.off === true ? { off: true } : {}), at: c.report.at })
-      };
-    } catch (err) {
-      out.transferLinksError = err?.message ?? String(err);
-    }
-  }
+  Object.assign(out, await transferLinksBlock(kv, coreIds, state.change, state.changedFrom));
   return out;
 }
+
+/**
+ * The transfers waiting for their links mailed again, from each core's sweep (a report counts only when made after
+ * the core's last start, and while a change is declared after its start): `{ transferLinks }`, `{ transferLinksError }`,
+ * or nothing (no change, or a finished one every core has released).
+ */
+async function transferLinksBlock (kv, coreIds, change, changedFrom) {
+  if (change == null && changedFrom == null) return {};
+  try {
+    const links = await keyRootGuard.transferLinksState(kv, coreIds, change != null ? change.startedAt : 0);
+    if (change == null && links.released) return {};
+    return {
+      transferLinks: {
+        waiting: links.waiting,
+        complete: links.complete,
+        done: links.done,
+        cores: links.cores.map((c) => {
+          const listed = c.listed ? {} : { listed: false };
+          if (c.report == null) {
+            return { id: c.id, reported: false, reason: c.missing, ...(c.last != null ? { lastAt: c.last.at } : {}), startedAt: c.startedAt, ...listed };
+          }
+          const r = c.report;
+          return {
+            id: c.id,
+            reported: true,
+            waiting: r.waiting,
+            renews: r.renews,
+            ...(r.off === true ? { off: true } : {}),
+            ...(r.dryRun === true ? { dryRun: true } : {}),
+            ...(r.unprocessed > 0 ? { unprocessed: r.unprocessed } : {}),
+            ...(r.mailOff > 0 ? { mailOff: r.mailOff } : {}),
+            ...(r.released === true ? { released: true } : {}),
+            at: r.at,
+            startedAt: c.startedAt,
+            ...listed
+          };
+        })
+      }
+    };
+  } catch (err) {
+    return { transferLinksError: err?.message ?? String(err) };
+  }
+}
+
+const iso = (ms) => new Date(ms).toISOString();
+
+/** The cadence of the counts, said wherever they are. */
+const TRANSFER_LINKS_CADENCE = 'Each count is that of the core\'s last auto-deletion sweep pass: the first pass comes about 10 minutes ' +
+  'after the core starts, then one every account.autoDeletion.sweepIntervalMs (6 hours by default); only a pass made after the ' +
+  'core\'s last start counts.';
 
 function printTransferLinks (c) {
   if (c.transferLinksError != null) {
@@ -531,21 +572,46 @@ function printTransferLinks (c) {
   const t = c.transferLinks;
   if (t == null) return;
   console.log('Open transfers waiting for their links mailed again under the link key in effect (from each core\'s auto-deletion sweep): ' +
-    t.waiting + (t.complete ? '' : ', not every core reported'));
+    t.waiting + (t.complete ? '' : ', not every core counted'));
+  let notCounted = 0;
   for (const core of t.cores) {
     let line = '  ' + core.id + ': ';
-    if (core.reported === false) line += c.declared ? 'not reported since the change was declared (no sweep pass yet)' : 'never reported';
-    else if (core.off === true) line += 'auto-deletion off there (no transfer runs)';
-    else {
-      line += core.waiting + ' waiting, last pass at ' + new Date(core.at).toISOString();
-      if (core.renews === false && core.waiting > 0) {
-        line += ' (its link key comes from the key root: set account.autoDeletion.transfer.identitySecretsKey from the pin file so that it can mail them)';
-      }
+    if (core.reported === false) {
+      if (core.listed !== false) notCounted++;
+      line += core.reason === 'before-start'
+        ? 'no sweep pass since its last start at ' + iso(core.startedAt) + ' (its last report, at ' + iso(core.lastAt) + ', is not counted)'
+        : c.declared
+          ? 'no sweep pass since the change was declared'
+          : 'no report since the change (no sweep pass yet)';
+    } else if (core.released === true) {
+      line += 'auth.keyRootPrevious no longer set there (nothing mailed again), since ' + iso(core.at);
+    } else if (core.off === true) {
+      line += 'auto-deletion off there (no transfer runs, and a claim is refused while it is off), last pass at ' + iso(core.at);
+    } else if (core.renews === false) {
+      line += 'CANNOT mail links again: its transfer link key comes from the key root (set ' +
+        'account.autoDeletion.transfer.identitySecretsKey from the pin file); ' + core.waiting + ' transfer(s) holding live links ' +
+        'that depend on that root, last pass at ' + iso(core.at);
+    } else {
+      line += core.waiting + ' waiting, last pass at ' + iso(core.at);
+      if (core.dryRun === true) line += ' (DRY RUN there, account.autoDeletion.dryRun: nothing is mailed, the transfers are only counted)';
     }
+    if (core.reported === true && core.unprocessed > 0) {
+      line += '; ' + core.unprocessed + ' account(s) not processed in that pass (an error, or a change meanwhile: retried at the next pass), their transfers not counted';
+    }
+    if (core.reported === true && core.mailOff > 0) {
+      line += '; ' + core.mailOff + ' transfer(s) cannot be mailed: the mail kind is off (services.email.sendAccountTransferClaim, sendAccountTransferNamed)';
+    }
+    if (core.listed === false) line += ' (no core-info row: a former core, not counted)';
     console.log(line);
   }
+  if (notCounted > 0) {
+    console.log('WARNING: ' + notCounted + ' core(s) have no sweep pass since their last start' + (c.declared ? ' or since the change was declared' : '') +
+      ': the count is not complete, do not remove auth.keyRootPrevious yet.');
+  }
+  console.log(TRANSFER_LINKS_CADENCE);
   console.log('auth.keyRootPrevious can be removed from every core ' + (c.declared ? 'after `change-root finish`, ' : '') +
-    'once every core reports 0 waiting (no link a beneficiary holds then depends on it).');
+    'once every core reports 0 waiting, all accounts processed and links mailed again (no link a beneficiary holds then depends on it): ' +
+    (t.done ? 'the case now.' : 'not yet.'));
 }
 
 const RUNS_UNDER = {
@@ -635,9 +701,17 @@ async function changeRootCommand (config, args) {
     console.log('it only still verifies the account-transfer links made under it. Each core\'s auto-deletion sweep mails once');
     console.log('more, under the link key in effect, the beneficiary mail of every open transfer whose links were made under');
     console.log('another key, while auth.keyRootPrevious is set there. Next, on every core: remove auth.keyRootPrevious once');
-    console.log('`node bin/keys.js change-root status` shows no transfer waiting for its links, and restart when convenient;');
-    console.log('rotate auth.adminAccessKey if it held the previous root; archive the previous root offline with the backups');
-    console.log('made under it (a restore of the platform store from before the change needs it). The pins stay: never remove them.');
+    console.log('`node bin/keys.js change-root status` shows every core with 0 transfers waiting from a sweep pass made after its');
+    console.log('last start (the first pass comes about 10 minutes after a start, then one every account.autoDeletion.sweepIntervalMs,');
+    console.log('6 hours by default), and restart when convenient; rotate auth.adminAccessKey if it held the previous root; archive');
+    console.log('the previous root offline with the backups made under it (a restore of the platform store from before the change');
+    console.log('needs it). The pins stay: never remove them.');
+    // The instruction and the state together (this does not refuse the step: it is done).
+    const links = await transferLinksBlock(kv, coreIds, null, res.change.from);
+    if (links.transferLinks != null || links.transferLinksError != null) {
+      console.log('');
+      printTransferLinks({ declared: false, ...links });
+    }
   } else {
     console.log('Aborted the change of the key root: the platform records the previous root (check value ' + res.change.from + ') only.');
     if (!res.rowsChecked) {

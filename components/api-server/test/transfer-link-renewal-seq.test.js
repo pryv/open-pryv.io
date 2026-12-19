@@ -126,6 +126,18 @@ describe('[KRLS] transfer links mailed again after a change of the key root', fu
 
   const claims = (s) => s.sent.filter((m) => m.kind === 'claim' && m.to === 'beneficiary' && m.outcome === 'sent');
 
+  /** `bin/keys.js change-root status`, as JSON and as text. */
+  function statusOf (coreId) {
+    const run = (extra) => spawnSync('node', [path.join(REPO_ROOT, 'bin', 'keys.js'), 'change-root', 'status', ...extra], {
+      cwd: REPO_ROOT, env: { ...process.env, ...childStorageEngineEnv(), core__id: coreId }, encoding: 'utf8', timeout: 600000
+    });
+    const json = run(['--json']);
+    assert.equal(json.status, 0, json.stdout + json.stderr);
+    const text = run([]);
+    assert.equal(text.status, 0, text.stdout + text.stderr);
+    return { json: JSON.parse(json.stdout), text: text.stdout };
+  }
+
   /** Opens the claim window on day 21 (the first claim mail goes out). */
   async function openWindow (u, s) {
     await armTransfer(u);
@@ -162,21 +174,35 @@ describe('[KRLS] transfer links mailed again after a change of the key root', fu
     // once: a later pass sends nothing more
     await s.run(T0 + 26 * DAY);
     assert.equal(claims(s).length, 2);
-    // the re-send of day 30 still goes out
+    // the re-send of day 30 still goes out; on a record made under another key it renews the links by itself: one mail
+    const { claimMailKeyId: _id2, linkRenewal: _mark, ...legacyAgain } = await state.getTransfer(u.id);
+    await state.saveTransfer(u.id, legacyAgain);
+    const resent = await s.run(T0 + 51 * DAY);
+    assert.equal(claims(s).length, 3, 're-sent at +30 days, and only that mail');
+    assert.deepEqual([resent.linksRenewed, resent.linksWaiting, resent.unprocessed], [0, 0, 0]);
+    const afterResend = await state.getTransfer(u.id);
+    assert.equal(afterResend.claimMailsSent.length, 2);
+    assert.equal(afterResend.claimMailKeyId, transferLinkKeyId(config), 'the re-send records the key in effect');
+    assert.equal(afterResend.linkRenewal, undefined, 'no renewal mark: the claim mail was the renewal');
     await s.run(T0 + 52 * DAY);
-    assert.equal(claims(s).length, 3, 're-sent at +30 days');
-    assert.equal((await state.getTransfer(u.id)).claimMailsSent.length, 2);
+    assert.equal(claims(s).length, 3);
     // a second sweep (another process, a later start) finds nothing to do
     const other = await sweepFor([u], { renewal: { value: { renews: true } } });
     const again = await other.run(T0 + 53 * DAY);
     assert.deepEqual([again.linksRenewed, claims(other).length], [0, 0]);
   });
 
-  it('[KRLS2] a core whose link key comes from the root sends nothing again, reports the transfers waiting and says why', async function () {
+  it('[KRLS2] a core whose link key comes from the root sends nothing again, reports every transfer holding a live link as waiting (also one mailed under the key in effect there) and says why', async function () {
     const u = await freshUser();
     const renewal = { value: null };
     const s = await sweepFor([u], { renewal });
     await openWindow(u, s);
+    // the claim mail made under the key in effect there, which comes from the root: its links die with that root
+    renewal.value = { renews: false };
+    const live = await s.run(T0 + 24 * DAY);
+    assert.deepEqual([live.linksRenewed, live.linksWaiting, claims(s).length], [0, 1, 1], 'never 0 waiting on such a core');
+    assert.deepEqual(s.reports.at(-1), { waiting: 1, renewed: 0, renews: false, at: T0 + 24 * DAY });
+    renewal.value = null;
     const { claimMailKeyId: _id, ...legacy } = await state.getTransfer(u.id);
     await state.saveTransfer(u.id, legacy);
     renewal.value = { renews: false };
@@ -192,7 +218,7 @@ describe('[KRLS] transfer links mailed again after a change of the key root', fu
     assert.deepEqual(s.reports.at(-1), { waiting: 0, renewed: 0, renews: false, off: true, at: T0 + 26 * DAY });
   });
 
-  it('[KRLS3] a mail refused: marked, waiting, not tried again the same day, sent once a day later; the transport down holds it', async function () {
+  it('[KRLS3] a mail refused: marked, waiting, not tried again the same day, sent once a day later; the transport down unmarks it, tried at the next pass', async function () {
     const u = await freshUser();
     const renewal = { value: null };
     const answer = { claim: 'sent' };
@@ -211,10 +237,14 @@ describe('[KRLS] transfer links mailed again after a change of the key root', fu
     assert.equal(marked.claimMailKeyId, undefined);
     assert.equal((await s.run(T0 + 25 * DAY + 3600)).linksWaiting, 1);
     assert.equal(tries(), before + 1, 'not tried again within the day');
-    // the transport down: held, still waiting
+    // the transport down: nothing went out, the mark is taken back (the earlier one stays), tried at the next pass
     answer.claim = 'failed';
     const down = await s.run(T0 + 26 * DAY + 60);
     assert.deepEqual([down.linksWaiting, down.linksRenewed], [1, 0]);
+    assert.deepEqual((await state.getTransfer(u.id)).linkRenewal, { keyId: transferLinkKeyId(config), at: T0 + 25 * DAY });
+    const triesDown = tries();
+    await s.run(T0 + 26 * DAY + 120);
+    assert.equal(tries(), triesDown + 1, 'tried again at the next pass');
     answer.claim = 'sent';
     const done = await s.run(T0 + 28 * DAY);
     assert.deepEqual([done.linksRenewed, done.linksWaiting], [1, 0]);
@@ -256,12 +286,65 @@ describe('[KRLS] transfer links mailed again after a change of the key root', fu
     assert.equal(s.sent.filter((m) => m.to === 'beneficiary').length, 2, 'once each');
   });
 
+  it('[KRLS6] after a failed send in the same pass a renewal is held, not marked; a mail without template or switched off is unmarked and tried at the next pass (the kind off reported); a dry run counts and mails nothing; accounts not processed are reported', async function () {
+    const u1 = await freshUser();
+    const u2 = await freshUser();
+    const renewal = { value: null };
+    let queue = [];
+    const s = await sweepFor([u1, u2], { renewal, outcome: (n) => (n.kind === 'claim' && queue.length > 0 ? queue.shift() : 'sent') });
+    await armTransfer(u1);
+    await armTransfer(u2);
+    for (const d of [0, 13, 19]) await s.run(T0 + d * DAY);
+    assert.equal((await s.run(T0 + 21 * DAY)).transfersOpened, 2);
+    for (const u of [u1, u2]) {
+      const { claimMailKeyId: _id, ...legacy } = await state.getTransfer(u.id);
+      await state.saveTransfer(u.id, legacy);
+    }
+    renewal.value = { renews: true };
+    const tries = () => s.sent.filter((m) => m.kind === 'claim').length;
+    const before = tries();
+    const unmarked = async () => { for (const u of [u1, u2]) assert.equal((await state.getTransfer(u.id)).linkRenewal, undefined, u.username); };
+    // the first renewal fails at the transport: the second is held, not even marked
+    queue = ['failed'];
+    const down = await s.run(T0 + 22 * DAY);
+    assert.equal(tries(), before + 1, 'one attempt, the other held');
+    assert.deepEqual([down.linksWaiting, down.linksRenewed, down.mailHeld], [2, 0, 2]);
+    await unmarked();
+    // no template, then the kind off: nothing went out, unmarked, tried at each pass; the kind off is reported
+    queue = ['no-template', 'no-template'];
+    const noTemplate = await s.run(T0 + 22 * DAY + 60);
+    assert.deepEqual([noTemplate.linksWaiting, noTemplate.mailNoTemplate, tries()], [2, 2, before + 3]);
+    queue = ['off', 'off'];
+    const off = await s.run(T0 + 22 * DAY + 120);
+    assert.deepEqual([off.linksWaiting, off.linksMailOff, tries()], [2, 2, before + 5]);
+    assert.deepEqual(s.reports.at(-1), { waiting: 2, renewed: 0, renews: true, mailOff: 2, at: T0 + 22 * DAY + 120 });
+    await unmarked();
+    // a dry run: counted and reported as such, nothing mailed nor marked
+    await withInjectedConfig({ account: { autoDeletion: { dryRun: true } } }, async () => {
+      const dry = await s.run(T0 + 23 * DAY);
+      assert.deepEqual([dry.linksWaiting, dry.linksRenewed, tries()], [2, 0, before + 5]);
+    });
+    assert.deepEqual(s.reports.at(-1), { waiting: 2, renewed: 0, renews: true, dryRun: true, at: T0 + 23 * DAY });
+    await unmarked();
+    // accounts a pass does not get through: reported, so that 0 waiting is never claimed for them
+    const failing = await sweepFor([u1, u2], { renewal, loadFacts: async () => { throw new Error('krls6 storage down'); } });
+    const failed = await failing.run(T0 + 23 * DAY + 60);
+    assert.deepEqual([failed.unprocessed, failed.linksWaiting], [2, 0]);
+    assert.deepEqual(failing.reports.at(-1), { waiting: 0, renewed: 0, renews: true, unprocessed: 2, at: T0 + 23 * DAY + 60 });
+    // the mail switched on again: sent, once each
+    const done = await s.run(T0 + 24 * DAY);
+    assert.deepEqual([done.linksRenewed, done.linksWaiting], [2, 0]);
+    await s.run(T0 + 25 * DAY);
+    assert.equal(tries(), before + 7);
+  });
+
   it('[KRLS5] the real wiring: links mailed again while the platform row declares a change, only with the identity key pinned; the report is in the platform store and in `bin/keys.js change-root status`', async function () {
     const platformDB = require('storages').platformDB;
     const coreId = require('platform').platform.coreId;
     await keyRootAtBoot({ kv: platformDB, config, coreId, log: () => {}, warn: () => {} });
     const row = await platformDB.getPlatformKv(KEY_ROOT_CHECK_ROW);
     const linksKey = transferLinksRowKey(String(config.get('core:id') ?? 'single'));
+    const mineId = linksKey.slice('key-root/links/'.length);
     const c1 = keyRootCheck(readKeyRoot(config).ikm);
     const c2 = keyRootCheck('krls-a-new-root-' + 'n3w'.repeat(10));
     const startedAt = Date.now();
@@ -302,9 +385,42 @@ describe('[KRLS] transfer links mailed again after a change of the key root', fu
       assert.equal(text.status, 0, text.stdout + text.stderr);
       assert.match(text.stdout, /Open transfers waiting for their links mailed again under the link key in effect/);
       assert.match(text.stdout, /auth\.keyRootPrevious can be removed from every core after `change-root finish`, once every core reports 0 waiting/);
+      assert.match(text.stdout, /the first pass comes about 10 minutes after the core starts/);
+
+      // the core restarts: its report, made before, is not counted (no pass since its last start), status warns
+      await keyRootAtBoot({ kv: platformDB, config, coreId, now: (T0 + 30 * DAY) * 1000, log: () => {}, warn: () => {} });
+      const stale = statusOf(coreId);
+      const staleMine = stale.json.transferLinks.cores.find((x) => x.id === mineId);
+      assert.deepEqual([staleMine.reported, staleMine.reason, staleMine.lastAt, stale.json.transferLinks.done], [false, 'before-start', (T0 + 24 * DAY) * 1000, false], JSON.stringify(stale.json));
+      assert.match(stale.text, new RegExp(mineId + ': no sweep pass since its last start'));
+      assert.match(stale.text, /WARNING: \d+ core\(s\) have no sweep pass since their last start or since the change was declared: the count is not complete, do not remove auth\.keyRootPrevious yet/);
+
+      // finished, this core still holding auth.keyRootPrevious: it still reports, status shows it (no `finish` step left)
+      await platformDB.setPlatformKv(KEY_ROOT_CHECK_ROW, JSON.stringify({ v: 1, checks: [c1], writtenAt: startedAt + 1, coreId, changed: { from: c2, at: startedAt + 1 } }));
+      const previous = 'krls-a-previous-root-' + 'p'.repeat(24);
+      await withInjectedConfig({ auth: { keyRootPrevious: previous }, account: { autoDeletion: { transfer: { identitySecretsKey: pin } } } }, async () => {
+        const after = await (await sweepFor([u])).run(T0 + 31 * DAY);
+        assert.deepEqual([after.linksRenewed, after.linksWaiting], [0, 0]);
+      });
+      assert.deepEqual(parseTransferLinksRow(await platformDB.getPlatformKv(linksKey)), { v: 1, waiting: 0, renewed: 0, renews: true, at: (T0 + 31 * DAY) * 1000 });
+      const finished = statusOf(coreId);
+      assert.equal(finished.json.declared, false);
+      const finishedMine = finished.json.transferLinks.cores.find((x) => x.id === mineId);
+      assert.deepEqual([finishedMine.reported, finishedMine.waiting], [true, 0], JSON.stringify(finished.json));
+      assert.match(finished.text, /auth\.keyRootPrevious can be removed from every core once every core reports 0 waiting/);
+      assert.doesNotMatch(finished.text, /after `change-root finish`/);
+      // auth.keyRootPrevious removed: the row says released, and status no longer counts this core as waiting
+      await (await sweepFor([u])).run(T0 + 32 * DAY);
+      assert.deepEqual(parseTransferLinksRow(await platformDB.getPlatformKv(linksKey)), { v: 1, waiting: 0, renewed: 0, renews: false, released: true, at: (T0 + 32 * DAY) * 1000 });
+      const released = statusOf(coreId);
+      const releasedMine = released.json.transferLinks?.cores.find((x) => x.id === mineId);
+      assert.ok(releasedMine == null || releasedMine.released === true, JSON.stringify(released.json));
     } finally {
       await platformDB.setPlatformKv(KEY_ROOT_CHECK_ROW, row);
       await platformDB.deletePlatformKv(linksKey);
+      forgetRecordedKeyRootsForTests();
+      // the progress row back to a start of now
+      await keyRootAtBoot({ kv: platformDB, config, coreId, log: () => {}, warn: () => {} });
       forgetRecordedKeyRootsForTests();
     }
   });

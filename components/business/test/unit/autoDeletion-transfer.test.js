@@ -99,12 +99,34 @@ describe('[ATRU] account transfer (pure)', function () {
     assert.equal(linkRenewalDue({ ...open, linkRenewal: { keyId: id, at: now - 5 } }, id, now), null);
     assert.equal(linkRenewalDue({ ...open, linkRenewal: { keyId: id, at: now - LINK_RENEWAL_RETRY_SECONDS } }, id, now), 'claim');
     assert.equal(linkRenewalDue({ ...open, linkRenewal: { keyId: 'another-key-id00', at: now, doneAt: now } }, id, now), 'claim');
-    // waiting: due, or marked and not done; not once done (a mail switched off included) or made under the key in effect
+    // waiting: due, or marked and not done; not once done or made under the key in effect
     assert.equal(linkRenewalWaiting(open, id, now), true);
     assert.equal(linkRenewalWaiting({ ...open, linkRenewal: { keyId: id, at: now - 5 } }, id, now), true);
     assert.equal(linkRenewalWaiting({ ...open, linkRenewal: { keyId: id, at: now - 5, doneAt: now - 5 } }, id, now), false);
     assert.equal(linkRenewalWaiting({ ...open, claimMailKeyId: id }, id, now), false);
     assert.equal(linkRenewalWaiting({ ...open, status: 'completed' }, id, now), false);
+    // open, its first claim mail not out yet, its notice at setup out under another key: waiting (the decline link of
+    // the notice), not due (the first claim mail goes out as a claim mail and renews it)
+    const firstPending = { ...open, claimMailsSent: [], namedAt: T0 - DAY };
+    assert.equal(linkRenewalWaiting(firstPending, id, now), true);
+    assert.equal(linkRenewalDue(firstPending, id, now), null);
+    assert.equal(linkRenewalWaiting({ ...firstPending, namedKeyId: id }, id, now), false);
+  });
+
+  it('[KRLR3] the live link mail, whatever its key: what a core that cannot mail links again counts as waiting', function () {
+    const { liveLinkMail } = require('../../src/autoDeletion/transfer.ts');
+    const open = { email: 'b@x.example', status: 'open', createdAt: T0, openedAt: T0, endsAt: T0 + 90 * DAY, claimSalt: 's', declineSalt: 'd', claimMailsSent: [T0], claimMailKeyId: 'the-key-in-effe0' };
+    const now = T0 + 10 * DAY;
+    // a mail made under the key in effect is live all the same (on such a core that key comes from the root)
+    assert.deepEqual(liveLinkMail(open, now), { kind: 'claim', keyId: 'the-key-in-effe0' });
+    assert.deepEqual(liveLinkMail({ ...open, status: 'claimed' }, now), { kind: 'claim', keyId: 'the-key-in-effe0' });
+    assert.equal(liveLinkMail(open, T0 + 90 * DAY), null, 'the window ended');
+    assert.equal(liveLinkMail({ ...open, claimMailsSent: [] }, now), null, 'nothing mailed yet');
+    assert.deepEqual(liveLinkMail({ ...open, claimMailsSent: [], namedAt: T0, namedKeyId: 'k' }, now), { kind: 'claim', keyId: 'k', first: true });
+    const named = { email: 'b@x.example', status: 'named', createdAt: T0, declineSalt: 'd', namedAt: T0 };
+    assert.deepEqual(liveLinkMail(named, now), { kind: 'named', keyId: undefined });
+    assert.equal(liveLinkMail({ ...named, namedAt: undefined }, now), null);
+    for (const status of ['completed', 'lapsed', 'cancelled', 'declined', 'fallback-delete']) assert.equal(liveLinkMail({ ...open, status }, now), null, status);
   });
 
   it('[ATRU5] account-app links keep the query the operator configured', function () {

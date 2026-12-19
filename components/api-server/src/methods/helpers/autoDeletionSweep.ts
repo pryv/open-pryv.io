@@ -24,7 +24,7 @@ import { getState, loadAccountFacts, confirmationSubstitutions, sendAutoDeletion
 import { getTransferDelegation } from './transferDelegation.ts';
 import type { AccountFacts } from './autoDeletion.ts';
 import { autoDeletionConfig, transferLinkKeyId, transferLinksOutliveRoot } from './autoDeletionPolicy.ts';
-import { transferLinksToRenew, writeTransferLinksRow } from 'business/src/keys/keyRootGuard.ts';
+import { transferLinksRenewal, writeTransferLinksRow, releaseTransferLinksRow } from 'business/src/keys/keyRootGuard.ts';
 import type { KeyRootKv } from 'business/src/keys/keyRootGuard.ts';
 import { Deletion } from 'business/src/auth/deletion.ts';
 import { erasureRecordWait } from 'business/src/auth/accountAudit.ts';
@@ -285,10 +285,14 @@ export async function createAccountAutoDeletionSweep (config: ConfigLike, overri
     lockSettleSeconds: () => Math.max(LOCK_SETTLE_SECONDS, platformConfigPollSeconds(config)),
     recordSuspension: (account, act, record) => auditSuspension(config, account, act, record),
     linkKeyId: () => transferLinkKeyId(config),
-    // After a change of the key root: the platform row says whether links are to be mailed again here.
+    // After a change of the key root: the platform row says whether links are to be mailed again here. Once a
+    // change is finished and this core no longer holds auth.keyRootPrevious, its row says so (`released`).
     linkRenewal: async () => {
       const kv = storages.platformDB as unknown as KeyRootKv | null | undefined;
-      if (kv == null || !(await transferLinksToRenew(kv, config))) return null;
+      if (kv == null) return null;
+      const renewal = await transferLinksRenewal(kv, config);
+      if (renewal === 'released') await releaseTransferLinksRow(kv, String(config.get('core:id') ?? 'single'), Math.round(now() * 1000));
+      if (renewal !== 'renew') return null;
       return { renews: transferLinksOutliveRoot(config) };
     },
     reportLinkRenewal: async (report) => {

@@ -208,6 +208,10 @@ describe('[KRCA] a declared change of the key root, through the tools', function
       const finished = runCli('keys.js', ['change-root', 'finish', ...ignoring(true)], S1());
       assert.equal(finished.status, 0, finished.stdout + finished.stderr);
       assert.match(finished.stdout, /Finished the change of the key root/);
+      // the instruction and the state together: the transfer-links count (no sweep pass yet here), and its cadence
+      assert.match(finished.stdout, /Open transfers waiting for their links mailed again under the link key in effect/);
+      assert.match(finished.stdout, /WARNING: \d+ core\(s\) have no sweep pass since their last start: the count is not complete/);
+      assert.match(finished.stdout, /then one every account\.autoDeletion\.sweepIntervalMs/);
       const after = JSON.parse(await platformDB.getPlatformKv(KEY_ROOT_CHECK_ROW));
       assert.deepEqual([after.checks, after.changed.from, after.change], [[c2], c1, undefined]);
 
@@ -413,6 +417,8 @@ describe('[KRCA] a declared change of the key root, through the tools', function
         const records = (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-admin.cli.keyRoot.change'] }]] }] }))
           .map((e) => JSON.stringify(e.content));
         assert.ok(records.some((r) => r.includes('"step":"begin"') && r.includes('"readBack":false') && r.includes('"to":"' + c2 + '"')), JSON.stringify(records));
+      } else {
+        console.log('      [KRCA8] the platform trail is off in this test configuration: the record with readBack false is not asserted');
       }
       // without the failure, the next step reads the row back: exit 0
       const status = runCli('keys.js', ['change-root', 'status', '--json'], S1());
