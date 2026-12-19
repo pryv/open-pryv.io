@@ -55,11 +55,14 @@
   key in effect, the beneficiary mail of every open transfer whose links were made under another key (the claim mail
   of an open or claimed transfer, the notice at setup of one not open yet; a record of an earlier release counts as
   made under the previous root). Once per transfer, the re-sends of day 30 and 60 and the claim window unchanged; a
-  refused mail is tried again a day later; a core whose transfer identity key is not pinned cannot (its link key
-  comes from the root) and says so. Each core reports at each pass how many transfers still wait:
-  `bin/keys.js change-root status` shows it per core, and **`auth.keyRootPrevious` can be removed once it shows none
-  waiting** (`finish` does not wait for it). Transfer records now keep the id of the link key of their last mail (a
-  short check value, never the key).
+  refused recipient is tried again a day later, a mail that did not go out at the next pass; a core whose transfer
+  identity key is not pinned cannot (its link key comes from the root) and says so. Each core reports at each pass
+  how many transfers still wait: `bin/keys.js change-root status` (and the output of `finish`) shows it per core,
+  counting only a pass made after the core's last start (the first about 10 minutes after a start, then every
+  `account.autoDeletion.sweepIntervalMs`), and names a core with no such pass, one that cannot mail links again,
+  one in a dry run, accounts a pass did not get through and mail kinds switched off; **`auth.keyRootPrevious` can be
+  removed once it shows every core with none waiting** (`finish` does not wait for it). Transfer records now keep
+  the id of the link key of their last mail (a short check value, never the key).
 - `bin/keys.js status --pin-file` on a pin file not made from the root the pinned data was written under (after a
   change of root: for example one made from the new root) says so and exits with code 2, as a start refuses those
   pins.

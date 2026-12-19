@@ -356,13 +356,15 @@ telemetry credentials and the `mac` of the platform configuration's boot cache. 
   `auth.keyRootPrevious` holds the recorded root the message says to run `node bin/keys.js change-root begin` (or to
   put that value back in `auth.keyRoot`). One the platform does not record is warned about at start, by the tools,
   by `bin/keys.js status` and by the `key-root` setup check (remove it once `bin/keys.js change-root status` shows no
-  account transfer waiting for its links mailed again). A core start on a platform that has not recorded its key root yet (no `key-root/check` row) is
-  refused while `auth.keyRootPrevious` is set: start once without it, `auth.keyRoot` set to the root the data is under.
+  account transfer waiting for its links mailed again). A core start on a platform that has not recorded its key root
+  yet (no `key-root/check` row) is refused while `auth.keyRootPrevious` is set: start once without it, `auth.keyRoot`
+  set to the root the data is under.
 - Each core start also writes a progress row, `key-root/core/<core id>` (`single` on a single core): the check value
   of the root it runs under, that of its `auth.keyRootPrevious` when the platform row records it (else none), its
   release and the time. Tools never write it. `bin/keys.js change-root` reads these rows to follow a change of root
   core by core. During a change (and after it while the core holds `auth.keyRootPrevious`) its auto-deletion sweep
-  also writes `key-root/links/<core id>`: the account transfers still waiting for their links mailed again.
+  also writes `key-root/links/<core id>`: the account transfers still waiting for their links mailed again (once the
+  change is finished and the core no longer holds `auth.keyRootPrevious`, it marks that row as released).
 - If the root value is believed known to someone else, give each purpose kept at rest its own new dedicated key
   (`auth.accessTokensKey` with `bin/access-tokens.js rekey`, `services.mfa.methods.totp.secretsKey`,
   `account.autoDeletion.transfer.identitySecretsKey`, `accountErasure.ledger.hmacKey`, and the telemetry credential
@@ -433,10 +435,22 @@ The change (a single core is the same with one core):
    key: the claim mail of an open or claimed transfer, the notice at setup of one not open yet (a record written by an
    earlier release counts as made under R1). Once per transfer: the re-sends of day 30 and 60 and the claim window
    are unchanged. It goes on after `finish` while the core still holds `auth.keyRootPrevious`, and `change-root
-   status` shows, per core, the transfers still waiting for it (from its last sweep pass). On every core: remove
-   `auth.keyRootPrevious` once `change-root status` shows no transfer waiting, then restart when convenient
-   (`finish` does not wait for it). A core without the pinned identity key cannot mail them (its link key comes from
-   the root): status says so. Rotate `auth.adminAccessKey` if it held R1. Archive R1 offline with the backups made
+   status` (and the output of `finish`) shows, per core, the transfers still waiting for it. Each count is that of
+   the core's last sweep pass: the first pass comes about 10 minutes after the core starts, then one every
+   `account.autoDeletion.sweepIntervalMs` (6 hours by default); a count made before the core's last start (under
+   its former configuration, or during an earlier change) is not counted: status shows "no sweep pass since its
+   last start". Wait for a pass made after each core's last restart. On every core: remove `auth.keyRootPrevious`
+   once `change-root status` shows every core with 0 waiting and says "the case now", then restart when convenient
+   (`finish` does not wait for it). Status names what keeps that from being true: a core with no pass since its
+   last start (a warning), a core without the pinned identity key (it cannot mail links again: its link key comes
+   from the root, so every live link there depends on R1), a core in a dry run (`account.autoDeletion.dryRun`:
+   it counts, mails nothing), accounts a pass did not get through (an error, or a change meanwhile: retried at the
+   next pass), and transfers whose mail kind is switched off (`services.email.sendAccountTransferClaim`,
+   `sendAccountTransferNamed`: switch it on for the renewal). A core with the auto-deletion off counts as done (no
+   transfer runs and a claim is refused while it is off); a transfer still open there when the feature is switched
+   on again after `auth.keyRootPrevious` was removed holds links that no longer verify. A recipient the mail server
+   refuses is tried again a day later; a mail that did not go out (transport down, no template, kind off) at the
+   next pass. Rotate `auth.adminAccessKey` if it held R1. Archive R1 offline with the backups made
    under it: a restore of the platform store from before the change needs it (then configuration with
    `auth.keyRootPrevious`, `begin`, `secrets rekey`, `finish` again).
 

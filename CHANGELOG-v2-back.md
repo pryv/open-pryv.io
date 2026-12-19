@@ -79,7 +79,16 @@
   `keyRootChangeState.changedAt`. `autoDeletionPolicy.ts` `transferLinkKeyId`, `transferLinksOutliveRoot`;
   `autoDeletionSweep.ts` wires them (`storages.platformDB`); `account.setAutoDeletion` records `namedKeyId`.
   `bin/keys.js change-root status` adds `transferLinks` (per core, since the change was declared; after it, the last
-  report); `finish` output and INSTALL step 5 rewritten.
+  report); `finish` output and INSTALL step 5 rewritten. A report counts only when made after the core's last start
+  (`transferLinksState` reads the progress rows: `missing: 'before-start'`), and `done` only when every listed core
+  is `released`, `off`, or a real pass that renews, processed every account and found nothing waiting; a core whose
+  link key comes from the root counts every transfer holding a live link (`liveLinkMail`); a dry run counts and
+  reports (`dryRun`); the row gains `unprocessed` (accounts failed or changed meanwhile, `PassResult.unprocessed`)
+  and `mailOff` (`PassResult.linksMailOff`: a mail kind off keeps the transfer waiting, no `doneAt`); after a
+  finished change a core without `auth.keyRootPrevious` marks its row `released` (`transferLinksRenewal`,
+  `releaseTransferLinksRow`). A renewal not sent for its transport, template or kind is unmarked (next pass), a
+  refused one stays marked (a day); the write after the send goes onto the record read again
+  (`settleRenewal`). `finish` prints the transfer-links block; status warns on a core with no pass since its start.
 - `bin/keys.js status --pin-file`: `pinnedDataRoot: false` (exit 2) for a file whose root is not `pinsFrom`.
   `keyRootGuard.ts`: the mismatch of a core under `pinsFrom` (the root before the first of several changes) gets
   `KEY_ROOT_CHANGED_FROM_THIS_ROOT`; a pin derived from `auth.keyRootPrevious` is named so in the start refusal; a
