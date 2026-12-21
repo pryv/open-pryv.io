@@ -19,6 +19,10 @@
 - `cmc/src/reachStamp.ts` (new): the accepting core's verdict on a reach stamp, called by the access-create forge
   hook beside the member stamp; the same hook refuses an unstamped create through a reach grant. api-server
   `methods/helpers/cmcReachSettings.ts` reads `cmc:reach:*` at each call.
+- `cmc/src/reachIds.ts` (new): the per-account key and the `p` / `g` ids; `cmc/src/reachRoster.ts` (new): anchors,
+  principal (`reachAuthorityOf`, the grant read live), the roster. api-server `methods/cmcReach.ts`,
+  `routes/cmcReach.ts`, `schema/cmcReachMethods.ts` (new, the layout of the group settings methods); the audit
+  method list names `cmc.reachRoster`, `cmc.reachAccess` and the `cmc.reach.*` outcome rows.
 
 ### Relationship reach: the feature permission and the anchor region
 

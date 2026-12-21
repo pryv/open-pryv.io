@@ -32,6 +32,7 @@ const Service = makePath(username, 'service');
 const Webhooks = makePath(username, 'webhooks');
 const SharedSecrets = makePath(username, 'shared-secrets');
 const MFA = makePath(username, 'mfa');
+const CmcReach = makePath(username, 'cmc', 'reach');
 const SocketIO = makePath('socket.io');
 const SocketIO2 = makePath('socket.io2');
 const Favicon = makePath('favicon.ico');
@@ -54,6 +55,7 @@ export {
   Webhooks,
   SharedSecrets,
   MFA,
+  CmcReach,
   SocketIO,
   SocketIO2,
   Favicon

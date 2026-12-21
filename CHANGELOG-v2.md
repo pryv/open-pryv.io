@@ -40,6 +40,11 @@
   (`clientData.cmc.role: 'reach-child'`) is admitted only with this core's own `cmc.reach.enabled`, read-only, on
   named data streams, expiring within `cmc.reach.maxTtl`; it carries `accessCreation`, `webhooks` and `secretSharing`
   forbidden (`cmc-reach-stamp-refused`, `cmc-reach-stamp-invalid`).
+- New method `cmc.reachRoster` (`GET /{username}/cmc/reach/roster`, batch included) on the requesting account: its
+  relationships by ids that carry no identity (`id` per counterparty, `scope` per scope stream), with `state`,
+  `delegable`, `reach`, `sameCore` and `since`, paged (`limit`, `after`, `scope`). It needs
+  `cmc.reach.enabled: true` (`cmc-reach-disabled`) and `relationshipReach: allowed` on the calling access, and on its
+  consent grant for an access of OAuth lineage (`cmc-reach-forbidden`); the caller sees the scopes it anchors.
 
 ### OAuth: registry clients and relationship reach
 

@@ -299,6 +299,7 @@ class Server {
     await require('./methods/externalIds.ts').default(app.api);
     await require('./methods/accountAutoDeletion.ts').default(app.api);
     await require('./methods/accountGroupSettings.ts').default(app.api);
+    await require('./methods/cmcReach.ts').default(app.api);
     await require('./methods/addressAliases.ts').default(app.api);
     await require('./methods/profile.ts').default(app.api);
     await require('./methods/streams.ts').default(app.api);

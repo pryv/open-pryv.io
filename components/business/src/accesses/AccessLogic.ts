@@ -427,6 +427,12 @@ class AccessLogic {
       case 'accesses.update':
         return !this.isShared();
 
+      // -- Relationship reach: judged by the methods (canReachRelationships
+      // on the caller and its principal), for their own refusal ids.
+      case 'cmc.reachRoster':
+      case 'cmc.reachAccess':
+        return true;
+
       // -- Profile
       case 'profile.get':
       case 'profile.update':

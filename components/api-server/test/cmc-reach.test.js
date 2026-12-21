@@ -59,6 +59,9 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
   before(async function () {
     await initTests();
     await initCore();
+    // The shared in-process core registers a fixed method-family list: the
+    // reach methods are registered here (api.register overwrites idempotently).
+    await require('api-server/src/methods/cmcReach.ts').default(global.app.api);
     originalFetch = globalThis.fetch;
     globalThis.fetch = buildFetchShim(originalFetch, global.coreServer);
     restoreConfig = injectTestConfigSnapshot({ cmc: { reach: { enabled: true } } });
@@ -258,6 +261,76 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
       const again = await createThroughGrant(rel, REACH_BODY());
       assert.strictEqual(again.status, 403, JSON.stringify(again.body));
       assert.deepStrictEqual(again.body.error.data, { id: 'cmc-reach-stamp-refused', reason: 'reach-off' });
+    });
+  });
+
+  function roster (token, query = {}) {
+    return coreRequest.get('/' + practice.username + '/cmc/reach/roster').set('Authorization', token).query(query);
+  }
+
+  async function appAccess (permissions) {
+    const res = await coreRequest.post(practice.accessesPath).set('Authorization', practice.token)
+      .send({ type: 'app', name: 'reach-app-' + cuid().slice(-8), permissions });
+    assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+    return res.body.access;
+  }
+
+  describe('[CMCRCH-ROSTER] the roster', function () {
+    let relA, relB;
+    before(async function () {
+      relA = await relate('roster-a');
+      relB = await relate('roster-b', { acceptReach: null });
+    });
+
+    it('[RAS12] a personal token lists every relationship; an app access without the feature is refused 403', async function () {
+      const res = await roster(practice.token);
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      const scopes = new Set(res.body.entries.map((e) => e.scope));
+      assert.ok(res.body.entries.length >= 2, JSON.stringify(res.body));
+      assert.ok(scopes.size >= 2);
+      const text = JSON.stringify(res.body);
+      assert.ok(!text.includes(patient.username) && !text.includes(relA.inviteStream), 'no identity nor stream id');
+      const entryA = res.body.entries.find((e) => e.reach === true && e.state === 'active');
+      assert.ok(entryA != null, text);
+      assert.match(entryA.id, /^p[a-z2-7]{26}$/);
+      assert.strictEqual(entryA.delegable, true);
+      assert.strictEqual(entryA.sameCore, true);
+      const noFeature = await appAccess([{ streamId: relA.inviteStream, level: 'read' }]);
+      const refused = await roster(noFeature.token);
+      assert.strictEqual(refused.status, 403, JSON.stringify(refused.body));
+      assert.strictEqual(refused.body.error.data?.id, 'cmc-reach-forbidden');
+    });
+
+    it('[RRO1A] an app access with the feature sees the scopes it anchors only; a scope it does not anchor answers an empty page', async function () {
+      const app = await appAccess([{ streamId: relA.inviteStream, level: 'read' }, { feature: 'relationshipReach', setting: 'allowed' }]);
+      const res = await roster(app.token);
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      assert.strictEqual(res.body.entries.length, 1, JSON.stringify(res.body));
+      assert.strictEqual(res.body.entries[0].reach, true);
+      const all = (await roster(practice.token)).body;
+      const otherScope = all.entries.find((e) => e.scope !== res.body.entries[0].scope).scope;
+      const empty = await roster(app.token, { scope: otherScope });
+      assert.deepStrictEqual(empty.body.entries, []);
+      assert.ok(relB != null);
+    });
+
+    it('[RAS11] the roster in a batch call', async function () {
+      const res = await coreRequest.post('/' + practice.username).set('Authorization', practice.token)
+        .send([{ method: 'cmc.reachRoster', params: { limit: 1 } }]);
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      assert.strictEqual(res.body.results[0].entries.length, 1, JSON.stringify(res.body));
+      assert.ok(typeof res.body.results[0].next === 'string');
+    });
+
+    it('[RAS8A] cmc:reach:enabled false: the roster is refused 400', async function () {
+      const restore = injectTestConfigSnapshot({ cmc: { reach: { enabled: false } } });
+      try {
+        const res = await roster(practice.token);
+        assert.strictEqual(res.status, 400, JSON.stringify(res.body));
+        assert.strictEqual(res.body.error.data?.id ?? res.body.error.id, 'cmc-reach-disabled');
+      } finally {
+        restore();
+      }
     });
   });
 
