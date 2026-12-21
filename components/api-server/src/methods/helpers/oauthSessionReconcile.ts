@@ -329,6 +329,9 @@ export async function reconcileSessionsOfGrant (user: SessionUser, grantId: stri
       await fromCallback((cb: NodeCallback) =>
         accessesRepository.updateOne(user, { id: child.id }, { permissions: eff.permissions, modified }, cb));
       await afterRewrite(child, eff.permissions, modified);
+      // Any session obtained by exchanging it ends (none today: such an
+      // access carries the grant's stamp and is never exchanged).
+      await deleteAccessExchangeSessionsOf(user, child.id);
       updated++;
     } catch (err) {
       // It has no refresh: it keeps its reach until the grant's next change

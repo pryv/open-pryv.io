@@ -70,7 +70,24 @@ function fakePlatform () {
     async listPlatformKvKeys (p) { return [...kv.keys()].filter((k) => k.startsWith(p)); },
     async listPlatformKvEntries (p) { return [...kv.entries()].filter(([k]) => k.startsWith(p)).map(([key, value]) => ({ key, value })); },
     async getAllCoreInfos () { return [{ id: CORE_ID }]; },
+    _kv: kv,
   };
+}
+
+/**
+ * `live` whose node-local reads (a read mode given) answer from a snapshot
+ * taken at creation, as a lagging replica: a `localHit` miss falls through to
+ * the live store. Writes go to `live`.
+ */
+function lagging (live) {
+  const kv = new Map(live._kv);
+  return Object.assign(Object.create(live), {
+    async getPlatformKv (k, read) {
+      if (read == null) return await live.getPlatformKv(k);
+      if (kv.has(k)) return kv.get(k);
+      return read === 'localHit' ? await live.getPlatformKv(k) : null;
+    },
+  });
 }
 
 function fakeRes () {
@@ -119,6 +136,7 @@ function sharedAccess (overrides = {}) {
     markers: [],
     formerUsernames: [],
     apiBase: 'https://alice.example.com/',
+    version: 'v1',
     ...overrides,
   };
 }
@@ -249,6 +267,8 @@ describe('[OAXU] OAuth2: token exchange of a shared access', () => {
     const issued = g.calls.issue[0];
     assert.equal(issued.audience, AUD);
     assert.equal(issued.subjectAccessId, 'shared-1');
+    // The access's version the permissions were computed from goes with them.
+    assert.equal(issued.subjectVersion, 'v1');
     assert.equal(issued.clientId, 'ax-one');
     assert.deepEqual(issued.permissions, [
       { streamId: 'a', level: 'read' },
@@ -397,6 +417,43 @@ describe('[OAXU] OAuth2: token exchange of a shared access', () => {
     assert.deepEqual([noAccess.statusCode, noAccess.body.error_description], [500, 'access exchange is not wired on this deployment']);
   });
 
+  it('[OAXU8] a caller ever revoked is decided on its row at the leader: role or audience lost there, refused, nothing minted; a per-user resource names an aliased access\'s alias only', async () => {
+    const live = await seeded();
+    const platform = lagging(live);
+    const row = await getClient(live, 'ax-one');
+    await live.setPlatformKv('oauth-client-revoked/ax-one', JSON.stringify({ revokedAt: Date.now() - 60e3 }));
+    // This core's copy still holds the role and the audience; the leader does not.
+    await setClient(live, { ...row, canExchangeAccess: undefined, updatedAt: Date.now() });
+    const g = glue();
+    let res = await exchange(platform, { g });
+    assert.deepEqual([res.statusCode, res.body.error], [400, 'unauthorized_client'], res.raw);
+    await setClient(live, { ...row, allowedAudiences: [OTHER_AUD], updatedAt: Date.now() });
+    res = await exchange(platform, { g });
+    assert.deepEqual([res.statusCode, res.body.error], [400, 'invalid_target'], res.raw);
+    assert.equal(g.calls.issue.length, 0);
+    // Back as it was at the leader: minted.
+    await setClient(live, { ...row, updatedAt: Date.now() });
+    assert.equal((await exchange(platform, { g })).statusCode, 200);
+
+    // Per-user resource: an aliased access is named by its alias only.
+    const perUser = fakePlatform();
+    await persistClient(perUser, { ...BASE, clientId: 'ax-user', clientSecretHash: secret.hash, canExchangeAccess: true, allowedAudiences: ['https://{username}.example.com/api'] });
+    const aliased = glue({ access: sharedAccess({ alias: 'r-abcd1234', apiBase: 'https://r-abcd1234.example.com/' }) });
+    const at = (label) => ({ resource: 'https://' + label + '.example.com/api', subject_account: 'alice' });
+    const auth = basic('ax-user', secret.plaintext);
+    for (const label of ['alice', 'former-alice']) {
+      res = await exchange(perUser, { auth, g: aliased, body: at(label) });
+      assert.deepEqual(res.body, { error: 'invalid_grant', error_description: 'subject token is not active' }, label);
+    }
+    res = await exchange(perUser, { auth, g: aliased, body: at('r-abcd1234') });
+    assert.equal(res.statusCode, 200, res.raw);
+    // A plain access: the username and a former username.
+    const plain = glue({ access: sharedAccess({ formerUsernames: ['former-alice'] }) });
+    for (const label of ['alice', 'former-alice']) assert.equal((await exchange(perUser, { auth, g: plain, body: at(label) })).statusCode, 200, label);
+    res = await exchange(perUser, { auth, g: plain, body: at('r-abcd1234') });
+    assert.deepEqual(res.body, { error: 'invalid_grant', error_description: 'subject token is not active' });
+  });
+
   it('[OAXU7] registry: the role needs a confidential registry client with an audience list; the lifetime needs the role and stays within 90 days; both are vetted', async () => {
     const platform = fakePlatform();
     const ok = { ...BASE, clientId: 'reg-ok', clientSecretHash: secret.hash, canExchangeAccess: true, accessExchangeTTL: 30 * 24 * 3600 };
@@ -429,10 +486,11 @@ describe('[OAXU] OAuth2: token exchange of a shared access', () => {
       { streamId: 'a', level: 'read' }, { streamId: 'b', level: 'read' }, { streamId: 'c', level: 'read' },
       { streamId: 'd', level: 'none' }, { streamId: 'e', level: 'none' }, { feature: 'selfRevoke', setting: 'forbidden' },
     ]);
+    // A level that cannot read (a write-only scope token) asks for no reach.
     assert.deepEqual(requestedPermissions([
-      { streamId: 'a', level: 'manage' }, { streamId: 'b', level: 'none' },
+      { streamId: 'a', level: 'manage' }, { streamId: 'b', level: 'none' }, { streamId: 'c', level: 'create-only' },
       { feature: 'webhooks', setting: 'allowed' }, { feature: 'selfAudit', setting: 'forbidden' },
-    ]), [{ streamId: 'a', level: 'read' }, { streamId: 'b', level: 'none' }, { feature: 'selfAudit', setting: 'forbidden' }]);
+    ]), [{ streamId: 'a', level: 'read' }, { streamId: 'b', level: 'none' }, { streamId: 'c', level: 'none' }, { feature: 'selfAudit', setting: 'forbidden' }]);
     assert.deepEqual(withForbiddenFeatures([{ streamId: 'a', level: 'read' }, { feature: 'webhooks', setting: 'allowed' }]), [
       { streamId: 'a', level: 'read' },
       { feature: 'webhooks', setting: 'forbidden' },

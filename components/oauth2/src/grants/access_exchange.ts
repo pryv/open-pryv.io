@@ -103,6 +103,12 @@ export type SubjectAccess = {
   formerUsernames?: string[];
   /** The account's API base URL, no credential in it (the alias when aliased). */
   apiBase: string;
+  /**
+   * The version of the access this view was read at (opaque: its permissions
+   * and own expiry). The session is minted only while the access is still at
+   * it, so a change made meanwhile never leaves a session wider than the access.
+   */
+  version: string;
 };
 
 /**
@@ -125,15 +131,18 @@ export type MeetWithSubject = (params: {
  * Find or mint the session of (access, resource, scope) for the caller: a
  * live one, created after `notBefore`, is reused (its expiry moved forward,
  * never earlier); an expired one, or one created at or before `notBefore`,
- * is replaced. Throws with `code: 'subject-inactive'` when the access is gone
- * or changed meanwhile, `code: 'too-many-sessions'` when it already backs
- * `maxSessions` live sessions.
+ * is replaced. Throws with `code: 'subject-inactive'` when the access is gone,
+ * or no longer at `subjectVersion` (before or right after the insert),
+ * `code: 'too-many-sessions'` when it already backs `maxSessions` live
+ * sessions (counted again after the insert).
  */
 export type IssueAccessSession = (params: {
   userId: string;
   username: string;
   clientId: string;
   subjectAccessId: string;
+  /** The access's version the permissions were computed from (`SubjectAccess.version`). */
+  subjectVersion: string;
   audience: string;
   grammarTokens: string[];
   /** The session's permissions (without the session's own selfRevoke). */
@@ -245,7 +254,13 @@ export async function handleAccessExchange (deps: AccessExchangeDeps, params: Ac
   if (caller.subjectType === 'pairwise' && !aliased) {
     return await refuse('subject-not-aliased', { ok: false, status: 400, error: 'invalid_grant', description: NOT_EXCHANGEABLE });
   }
-  const names = { username: subject.username, ...(aliased ? { addressAliases: [subject.alias as string] } : {}), formerUsernames: subject.formerUsernames ?? [] };
+  // The names a per-user `resource` may name: those the access is used at.
+  // An aliased access: its alias only (its holder knows the account by that
+  // name alone; accepting the username would let it confirm a guess). A plain
+  // one: the username and the former usernames the account still holds.
+  const names = aliased
+    ? { username: subject.alias as string }
+    : { username: subject.username, formerUsernames: subject.formerUsernames ?? [] };
   if (matched.label != null && !labelNamesAccount(matched.label, names, deps.isPlatformRoutedLabel)) {
     return await inactive(AUDIENCE_ACCOUNT_MISMATCH);
   }
@@ -333,6 +348,7 @@ export async function handleAccessExchange (deps: AccessExchangeDeps, params: Ac
       username: subject.username,
       clientId,
       subjectAccessId: subject.accessId,
+      subjectVersion: subject.version,
       audience,
       grammarTokens: resolved.grammarTokens,
       permissions: minted,
@@ -362,12 +378,17 @@ export async function handleAccessExchange (deps: AccessExchangeDeps, params: Ac
     grammarTokens: resolved.grammarTokens,
     audience,
   });
+  // A per-user resource names the account: the audit row records the
+  // caller's list entry it matched (the `{username}` template) instead.
+  const auditedAudience = matched.label == null
+    ? audience
+    : ((caller.allowedAudiences ?? []).find((e) => matchAudience(resource, [e])?.label != null) ?? null);
   await audit('oauth.token.access_exchanged', {
     clientId,
     userId,
     subjectAccessId: subject.accessId,
     accessId: issued.accessId,
-    audience,
+    ...(auditedAudience != null ? { audience: auditedAudience } : {}),
     grantedScope: parts.scopeTokens,
     reused: issued.reused,
   });
@@ -441,14 +462,16 @@ export function heldPermissions (permissions: ExtPermission[]): ExtPermission[] 
 }
 
 /**
- * What the scope asks, as a request to meet: each stream at `read` (`none`
- * kept), no feature allowed (a `forbidden` one kept).
+ * What the scope asks, as a request to meet: each stream it may read at
+ * `read`; a level that cannot read (`create-only`, `none`, any other) as a
+ * `none` mask, so a write-only scope never mints reach; no feature allowed
+ * (a `forbidden` one kept).
  */
 export function requestedPermissions (permissions: ExtPermission[]): ExtPermission[] {
   const out: ExtPermission[] = [];
   for (const p of permissions ?? []) {
     if (typeof p?.streamId === 'string') {
-      out.push({ streamId: p.streamId, level: p.level === 'none' ? 'none' : 'read' });
+      out.push({ streamId: p.streamId, level: READING_LEVELS.includes(p.level as string) ? 'read' : 'none' });
     } else if (typeof p?.feature === 'string' && p.setting === 'forbidden') {
       out.push({ feature: p.feature, setting: 'forbidden' });
     }

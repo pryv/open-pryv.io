@@ -1484,7 +1484,8 @@ export default async function produceAccessesApiMethods (api: { register (...arg
       try {
         await deleteAccessExchangeSessionsOf(context.user, params.targetBase!);
       } catch (err) {
-        getLogger('accesses').warn(`sessions of access ${params.targetBase} not deleted after its update: ${(err as Error).message}`);
+        getLogger('accesses').error(`sessions obtained by exchanging access ${params.targetBase} not deleted after its update ` +
+          `(they keep the previous reach until the access changes again or they expire): ${(err as Error).message}`);
       }
     }
     const updated = params.update?.permissions;

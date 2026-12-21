@@ -1163,7 +1163,7 @@ request:
 | `subject_token_type` | required: `urn:pryv:params:oauth:token-type:access` (with `...:access_token`, the exchange above runs, unchanged) |
 | `subject_token` | required: the token of the shared access |
 | `subject_account` | required: the name the access is used at, as in its API endpoint: the account's username (a former username it still holds works too), or the access's alias when it has one (a token alone does not name its account) |
-| `resource` | required, one value: the resource the new session is issued for (RFC 8693's target), one of the caller's audiences (an exact entry, or a per-user entry whose address names the subject account) |
+| `resource` | required, one value: the resource the new session is issued for (RFC 8693's target), one of the caller's audiences: an exact entry, or a per-user entry whose address is a name the access is used at (its alias for an aliased access, never the username; else the username or a former username it still holds) |
 | `scope` | required, in the extension's grammar, within the caller's registered scope; no `openid` nor `offline_access` (`invalid_scope`) |
 | `requested_token_type` | optional; if given, `urn:ietf:params:oauth:token-type:access_token` |
 | `actor_token`, `actor_token_type`, `audience`, `subject_token_resource` | refused (`invalid_request`) |
@@ -1173,7 +1173,8 @@ holds through the stream tree (a requested stream below one the access holds
 is kept; a narrower entry of the access below it, a `none` mask included, is
 kept too), every level capped at `read`; a `create-only` entry of the access
 gives nothing (it cannot read, and the stream tree never lends it a parent's
-reach). No feature is ever allowed on it: `webhooks`, `secretSharing` and
+reach), nor does a scope token that asks for `create-only` (a write-only
+scope mints no reach on its stream). No feature is ever allowed on it: `webhooks`, `secretSharing` and
 `accessCreation` are always forbidden, whatever the caller's
 `--allow-feature`. Nothing in common: `invalid_scope`.
 
@@ -1199,9 +1200,18 @@ left: `invalid_grant`.
 
 **Reuse.** One session per access, caller, resource and scope: the same
 request answers **the same token** while it lives (its expiry moved forward,
-never earlier); another scope is another session; at most 16 live sessions per
-access (`invalid_request` "too many sessions for this access"). A session made
-before the caller's id was revoked is replaced, never answered again.
+never earlier, its permissions brought to what this exchange computes);
+another scope is another session; at most 16 live sessions per access
+(`invalid_request` "too many sessions for this access"). A session made
+before the caller's id was revoked is replaced, never answered again. An
+exchange that races a change of the access (the owner narrowing it while the
+session is being minted) answers `invalid_grant` and leaves no session; the
+next exchange gets one cut to the access as it now stands.
+
+A session minted for a requested stream below one the access holds keeps
+that stream if it is later moved elsewhere in the tree, until the session's
+next exchange of the same scope, an update of the access, or its expiry: move
+streams out of a shared access's reach knowing that, or update the access.
 
 **Response** (`Cache-Control: no-store`): `access_token`, `issued_token_type`,
 `token_type: Bearer`, `expires_in`, `scope` (the extension's echo over what the
@@ -1227,13 +1237,17 @@ stable id. It ends:
   re-cut; the caller exchanges again for a session cut to the access as it now
   stands (another change, its name for instance, leaves it);
 - when the caller is revoked (introspection inactive, the next exchange answers
-  a new token), suspended or under review (introspection inactive);
+  a new token), suspended, under review, or no longer registered with
+  `--can-exchange-access` (introspection inactive, and a resource server's
+  exchange of it is refused, "the subject token's client is not available";
+  given back, the sessions work again until they expire);
 - `purge-grants <caller>` deletes the caller's sessions and leaves the shared
   accesses alone.
 
-Withdrawing `--can-exchange-access` stops new exchanges; the sessions already
-issued live out their lifetime (up to `--access-exchange-ttl`): to end them at
-once, run `purge-grants` for the caller or revoke it.
+Withdrawing `--can-exchange-access` stops new exchanges and makes the sessions
+already issued inactive at once (read from the client row at each use); the
+sessions a resource server already derived from them live out their own short
+lifetime. `purge-grants` deletes them.
 
 ## 1f. Client metadata documents (an https URL as `client_id`)
 
@@ -2309,8 +2323,8 @@ before: they keep the permissions and audience stored for them until they end
 their lifetime, at most the subject token's; `purge-grants` ends them, and,
 for a resource server that is also a client with users' grants of its own,
 those grants too; a withdrawn `--can-exchange-access`: the sessions already
-issued live out theirs, at most `--access-exchange-ttl`; `purge-grants` ends
-them and leaves the shared accesses).
+issued are inactive from then on (§ 1e), and `purge-grants` deletes them and
+leaves the shared accesses).
 `update` says so and prints the step that ends them, `purge-grants <clientId>
 --yes` (run on each core). Withdrawing refresh is applied at once: with
 `--offline-access false`, or `refresh_token` removed from the grant types, a
@@ -3173,7 +3187,7 @@ Collect these for security monitoring and incident response.
 | `oauth.token.introspected` | a resource server introspected a token (caller, `active`; `actorClientId` for a derived token; never the token; syslog only) |
 | `oauth.token.exchanged` | a resource server exchanged a client's token (§ 1e): `clientId` the resource server, `subjectClientId`, `accessId` (the derived session), `subjectAccessId`, `dataGrantAccessId`, `reused`, `grantedScope`; never a token |
 | `oauth.token.exchange_refused` | an authenticated exchange was refused (`reason`: `not-entitled`, `request-shape`, `subject-inactive`, `subject-client-unavailable`, `foreign-audience`, `subject-resource-mismatch`, `wrong-core`, `audience-account-mismatch`; syslog only) |
-| `oauth.token.access_exchanged` | a shared access was exchanged (§ 1e): `clientId` the caller, `userId`, `subjectAccessId` (the shared access), `accessId` (the session), `audience` (the resource), `grantedScope`, `reused`; never a token nor the account's name |
+| `oauth.token.access_exchanged` | a shared access was exchanged (§ 1e): `clientId` the caller, `userId`, `subjectAccessId` (the shared access), `accessId` (the session), `audience` (the resource; for a per-user one, the caller's `{username}` entry it matched), `grantedScope`, `reused`; never a token nor the account's name |
 | `oauth.token.access_exchange_refused` | an authenticated exchange of a shared access was refused (`reason`: `not-entitled`, `request-shape`, `foreign-audience`, `subject-inactive`, `wrong-core`, `account-suspended`, `subject-kind`, `subject-not-aliased`, `audience-account-mismatch`, `scope-refused`, `no-reach`, `too-many-sessions`; syslog only, never the token nor `subject_account`) |
 | `oauth.client.metadata_fetched` | a client metadata document was fetched (§ 1f): `clientId` (the row key), `metadataUrl`, `host`, `outcome` (`created`, `refreshed`, `unchanged`), `changedFields`; syslog only |
 | `oauth.client.metadata_refused` | a client metadata document URL was refused or its document unusable, or such a client was refused `invalid_client` at `/oauth2/token`, `/revoke` or `/introspect`: `metadataUrl`, `host`, `reason` (`url`, `host-policy`, `unreachable`, `invalid`, `budget`, `client-auth` with the endpoint and grant type in `detail`), `detail` (the server-side reason, never the document), `suppressed`, `dropped`; syslog only. Sampled: at most one row (and one warning line) per host, reason and minute on each core, carrying in `suppressed` the count of refusals of that host not emitted in its minute before; and at most 60 refusal records per reason and minute per core over every host, the first record after a capped minute carrying in `dropped` the count the cap dropped in it (a storm that stops leaves its last count unreported; its evidence is the 60 records); `metadataUrl`, `host` and `detail` cut to 256 characters; a `client-auth` grant type outside the known ones reads `other` |

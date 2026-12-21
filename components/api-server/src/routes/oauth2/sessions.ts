@@ -36,6 +36,8 @@ import type { DataGrant, GlueEnv } from './types.ts';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import { parseAccessRef, managingAccessBase } from 'business/src/accesses/refs.ts';
 import { accessMayBeAddressedAs } from 'business/src/accesses/aliasAddressing.ts';
+import { permissionKey } from 'business/src/accesses/permissionSet.ts';
+import type { Permission } from 'business/src/types/public.ts';
 import { getPlatform } from 'platform';
 import { createHash } from 'node:crypto';
 import cache from 'cache';
@@ -622,6 +624,7 @@ export function createSessions (env: GlueEnv) {
     addressAliases: string[];
     formerUsernames: string[];
     launch?: SessionLaunch;
+    accessExchange?: boolean;
   } | null> {
     const username = await resolveUsername(userId);
     if (username == null) return null;
@@ -637,8 +640,13 @@ export function createSessions (env: GlueEnv) {
     }
     const s = grantSubject(grant, userId);
     const launch = launchOfRow(access);
+    // A session from a shared-access exchange: its client's role is checked
+    // by the exchange, and an aliased access is addressed by its alias,
+    // whatever its shape (a per-user resource was bound to it at the mint).
+    const accessExchange = access.clientData?.oauth?.accessExchange === true;
     return {
       ...(launch != null ? { launch } : {}),
+      ...(accessExchange ? { accessExchange: true } : {}),
       username,
       created: typeof access.created === 'number' ? access.created : 0,
       expires: access.expires as number,
@@ -647,7 +655,7 @@ export function createSessions (env: GlueEnv) {
       // No credential in it; the alias when the grant is aliased.
       apiBase: ApiEndpoint.build(s.aliased ? s.subject : username, undefined),
       // The address alias the grant adopted, if any: its sessions' address.
-      addressAliases: s.aliased && isAddressAliasShape(s.subject) ? [s.subject] : [],
+      addressAliases: s.aliased && (isAddressAliasShape(s.subject) || accessExchange) ? [s.subject] : [],
       formerUsernames: await formerUsernamesOf(userId, username),
     };
   }
@@ -820,6 +828,7 @@ export function createSessions (env: GlueEnv) {
     markers: string[];
     formerUsernames: string[];
     apiBase: string;
+    version: string;
   } | null> {
     const username = await resolveUsername(userId);
     if (username == null || typeof token !== 'string' || token.length === 0) return null;
@@ -857,7 +866,18 @@ export function createSessions (env: GlueEnv) {
       formerUsernames: await formerUsernamesOf(userId, username),
       // No credential in it; the alias when the access is aliased.
       apiBase: ApiEndpoint.build(alias ?? username, undefined),
+      version: accessVersion(access),
     };
+  }
+
+  /**
+   * What a session minted from a shared access depends on: its permissions
+   * (levels included) and its own expiry, as one comparable string (not
+   * `modified`: a write that changes neither must not refuse an exchange).
+   */
+  function accessVersion (access: DataGrant): string {
+    const keys = canonicalPermissions(access.permissions ?? []).map((p) => permissionKey(p as unknown as Permission)).sort();
+    return JSON.stringify({ permissions: keys, expires: typeof access.expires === 'number' ? access.expires : null });
   }
 
   function managingBaseOf (createdBy: string): string | null {
@@ -879,7 +899,12 @@ export function createSessions (env: GlueEnv) {
       canonicalPermissions(requested));
   }
 
-  /** The live (not deleted, not expired) shared access `accessId`, or null. */
+  /**
+   * The live (not deleted, not expired) shared access `accessId`, or null. Its
+   * managing access's expiry is not read again here: `accesses.update` refuses
+   * to bring a managing access's expiry before its children's, so it cannot
+   * move below what `readSubjectAccess` folded in.
+   */
   async function liveSharedAccess (user: { id: string; username: string }, accessId: string): Promise<DataGrant | null> {
     const accessesRepository = accessesRepo(storageLayer, 'oauth2.liveSharedAccess');
     const access = await fromCallback((cb: (e: unknown, r: DataGrant | null) => void) =>
@@ -900,11 +925,12 @@ export function createSessions (env: GlueEnv) {
     return row?.type === 'app' && oauth?.accessExchange === true && oauth.dataGrantId === subjectAccessId;
   }
 
-  async function issueAccessSession ({ userId, username, clientId, subjectAccessId, audience, grammarTokens, permissions, expiresAt, notBefore, maxSessions }: {
+  async function issueAccessSession ({ userId, username, clientId, subjectAccessId, subjectVersion, audience, grammarTokens, permissions, expiresAt, notBefore, maxSessions }: {
     userId: string;
     username: string;
     clientId: string;
     subjectAccessId: string;
+    subjectVersion: string;
     audience: string;
     grammarTokens: string[];
     permissions: Array<Record<string, unknown>>;
@@ -914,8 +940,12 @@ export function createSessions (env: GlueEnv) {
   }): Promise<{ accessId: string; accessToken: string; expires: number; reused: boolean }> {
     const user = { id: userId, username };
     const accessesRepository = accessesRepo(storageLayer, 'oauth2.issueAccessSession');
+    // The access must still be at the version the permissions were computed
+    // from: a change since (an owner narrowing, a managed one) is refused,
+    // and the caller's next exchange is cut to the access as it now stands.
+    const atVersion = (access: DataGrant | null): access is DataGrant => access != null && accessVersion(access) === subjectVersion;
     const subject = await liveSharedAccess(user, subjectAccessId);
-    if (subject == null) throw subjectInactive();
+    if (!atVersion(subject)) throw subjectInactive();
     const deviceName = accessExchangeDevice(subjectAccessId, audience, grammarTokens);
     const find = async (): Promise<DataGrant | null> => {
       const row = await fromCallback((cb: (e: unknown, r: DataGrant | null) => void) =>
@@ -932,14 +962,15 @@ export function createSessions (env: GlueEnv) {
       row = null;
     }
     if (row == null) {
-      const all = await fromCallback((cb: (e: unknown, r: DataGrant[] | null) => void) => accessesRepository.find(user, {}, null, cb));
-      const now = Date.now() / 1000;
-      const live = (all ?? []).filter((a) => isAccessExchangeOf(a, subjectAccessId) && !(typeof a.expires === 'number' && a.expires <= now));
-      if (live.length >= maxSessions) {
-        const tooMany = new Error('too many sessions for this access') as Error & { code: string };
-        tooMany.code = 'too-many-sessions';
-        throw tooMany;
-      }
+      // The live sessions of the access, oldest first.
+      const liveSessions = async (): Promise<DataGrant[]> => {
+        const all = await fromCallback((cb: (e: unknown, r: DataGrant[] | null) => void) => accessesRepository.find(user, {}, null, cb));
+        const now = Date.now() / 1000;
+        return (all ?? []).filter((a) => isAccessExchangeOf(a, subjectAccessId) && !(typeof a.expires === 'number' && a.expires <= now))
+          .sort((a, b) => ((a.created ?? 0) - (b.created ?? 0)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      };
+      const tooMany = (): Error => Object.assign(new Error('too many sessions for this access'), { code: 'too-many-sessions' });
+      if ((await liveSessions()).length >= maxSessions) throw tooMany();
       let minted: { accessId: string; accessToken: string } | null = null;
       try {
         // Read-only, issued for the resource, with the access's alias; the
@@ -967,19 +998,37 @@ export function createSessions (env: GlueEnv) {
         // The access read again: deleted, expired or changed between the check
         // above and the insert, the new session goes (the deletion or the
         // owner's update has not seen it).
-        const after = await liveSharedAccess(user, subjectAccessId);
-        if (after == null || after.expires !== subject.expires ||
-            !samePermissionKeys(after.permissions ?? [], subject.permissions ?? [])) {
+        if (!atVersion(await liveSharedAccess(user, subjectAccessId))) {
           await deleteAccessChainRecorded(user, { id: minted.accessId }, { source: 'oauth2', cause: 'subject-access-changed' });
           throw subjectInactive();
+        }
+        // Counted again: of concurrent first exchanges of other scopes, the
+        // sessions past the bound (the newest) go.
+        const rank = (await liveSessions()).findIndex((a) => a.id === minted!.accessId);
+        if (rank >= maxSessions) {
+          await deleteAccessChainRecorded(user, { id: minted.accessId }, { source: 'oauth2', cause: 'access-exchange-replaced' });
+          throw tooMany();
         }
         return { accessId: minted.accessId, accessToken: minted.accessToken, expires: Math.floor(expiresAt / 1000), reused: false };
       }
     }
     // Reused: the permissions of this exchange (the stream tree may have moved
-    // since), a later expiry (never an earlier one).
+    // since), a later expiry (never an earlier one), and the chain with the
+    // permissions (a derived session copies it).
     const expires = await touchDerivedSession(userId, username, row!, { id: subjectAccessId, permissions: rowPermissions }, expiresAt);
+    await refreshChain(user, row!, permissions);
     return { accessId: row!.id, accessToken: row!.token as string, expires, reused: true };
+  }
+
+  /** The stored `clientData.oauth.chain` of a session brought to `permissions`, when it differs. */
+  async function refreshChain (user: { id: string; username: string }, row: DataGrant, permissions: Array<Record<string, unknown>>): Promise<void> {
+    const chain = chainOf(permissions);
+    const current = Array.isArray(row.clientData?.oauth?.chain) ? row.clientData!.oauth!.chain! : [];
+    if (samePermissionKeys(current, chain)) return;
+    const clientData = { ...(row.clientData ?? {}), oauth: { ...(row.clientData?.oauth ?? {}), chain } };
+    await fromCallback((cb: (e: unknown, r?: unknown) => void) =>
+      accessesRepo(storageLayer, 'oauth2.refreshChain').updateOne(user, { id: row.id }, { clientData, modified: Date.now() / 1000 }, cb));
+    cache.unsetUserData(user.id);
   }
 
   async function mintClientAccess ({ userId, username, clientId, expiresAt }: {

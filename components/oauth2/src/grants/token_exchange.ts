@@ -87,6 +87,8 @@ export type SubjectSession = {
   formerUsernames?: string[];
   /** The launch context the subject session records (handed to the hooks; the derived session copies it). */
   launch?: { context: unknown; reach?: { id: string } };
+  /** A session obtained by exchanging a shared access: exchanged only while its client holds the role. */
+  accessExchange?: boolean;
 };
 
 export type ReadSubjectSession = (params: {
@@ -299,8 +301,10 @@ export async function handleTokenExchange (deps: TokenExchangeDeps, params: Toke
     storage.getRevokedAt(deps.platform, row.clientId),
     storage.getRevokedAt(deps.platform, clientId),
   ]);
+  // A session from a shared-access exchange: its client must still hold the role.
   if (subjectClient == null || storage.issuedBeforeClientRevoke(subject.created * 1000, revokedAt) ||
-      clientUnavailable(subjectClient, deps.config) != null) {
+      clientUnavailable(subjectClient, deps.config) != null ||
+      (subject.accessExchange === true && subjectClient.canExchangeAccess !== true)) {
     return await refuse('subject-client-unavailable', { ok: false, status: 400, error: 'invalid_grant', description: CLIENT_NOT_AVAILABLE });
   }
   // A caller that was ever revoked: decided on its row as the leader holds it,

@@ -11,7 +11,10 @@
 - api-server `routes/oauth2/sessions.ts`: `resolveSubjectAccount` (platform core row, then the local users index),
   `readSubjectAccess` (by token, data API expiry and alias-bound addressing rules, managing access expiry),
   `meetWithSubject` (`effectiveChildPermissions` with the access as the grant) and `issueAccessSession` (slot
-  `oauth-access-exchange:<access>:<digest of resource and scope>`, reuse, cap, re-read after insert).
+  `oauth-access-exchange:<access>:<digest of resource and scope>`, reuse refreshing permissions and `chain`, cap
+  counted before and after the insert, the access's version from the handler's read checked before and after the
+  insert). `readSubjectSession` and `introspectAccess` tell an `accessExchange` session (its client's role is
+  checked there); `readSubjectSession` names such a session's alias whatever its shape.
 - The session names the shared access as `dataGrantId`, marked `clientData.oauth.accessExchange`. Where that
   marker is read: `deleteAccessExchangeSessionsOf` (`oauthSessionReconcile.ts`) from the `accesses.update` chain on a
   permissions or expiry change, inside `reconcileSessionsOfGrant` and after a managed narrowing (delete, never

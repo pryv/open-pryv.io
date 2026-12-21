@@ -78,6 +78,8 @@ export type IntrospectAccess = (params: {
   subjectCreated?: number;
   /** The launch context the session records (registry clients), if any. */
   launch?: LaunchContext;
+  /** A session obtained by exchanging a shared access: active only while its client holds the role. */
+  accessExchange?: boolean;
 } | null>;
 
 /**
@@ -205,6 +207,9 @@ async function introspectToken (deps: IntrospectDeps, token: string, issuer: str
   if (await revokedSince(deps, tokenClientId, authorizedAt)) return { status: 200, body: INACTIVE };
   const client = await getClient(deps.platform, tokenClientId, 'localHit');
   if (client == null || clientUnavailable(client, deps.config) != null) return { status: 200, body: INACTIVE };
+  // A session obtained by exchanging a shared access lives as long as its
+  // client keeps the role: withdrawing it ends every such session here.
+  if (session.accessExchange === true && client.canExchangeAccess !== true) return { status: 200, body: INACTIVE };
 
   // The stored session permissions without the session-only selfRevoke
   // override (the glue strips it): the scope answer is computed over them, as

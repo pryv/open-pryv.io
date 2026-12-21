@@ -730,8 +730,9 @@ export function vettedValue (v: unknown): unknown {
 const GRANT_LIST_FIELDS = ['scope', 'allowedAudiences', 'allowFeatures', 'launchTypes'] as const;
 // `canExchange` withdrawn: the derived sessions already issued live out their
 // (short) lifetime, as a narrowed grant's sessions do. `canExchangeAccess`
-// withdrawn: the sessions already issued live out theirs too (see the
-// shared-access exchange: a purge of the client ends them at once).
+// withdrawn: the sessions already issued (up to 90 days) are answered
+// inactive at introspection and refused as a subject of the token exchange
+// from then on (the row is read at each use); a purge deletes them.
 const GRANT_FLAG_FIELDS = ['anyAudience', 'canExchange', 'canExchangeAccess'] as const;
 
 /**
