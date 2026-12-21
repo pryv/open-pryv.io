@@ -187,6 +187,10 @@ describe('[KRAC] the key root on a running core', function () {
     const progressKey = keyRootProgressRowKey(String(config.get('core:id') ?? 'single'));
     const checkBefore = await platformDB.getPlatformKv(KEY_ROOT_CHECK_ROW);
     const progressBefore = await platformDB.getPlatformKv(progressKey);
+    // The TOTP key moves with this root (no pin in this test): this core's record of it starts afresh.
+    const envelopesKey = require('business/src/keys/envelopeKeys.ts').envelopesRowKey(String(config.get('core:id') ?? 'single'));
+    const envelopesBefore = await platformDB.getPlatformKv(envelopesKey);
+    await platformDB.deletePlatformKv(envelopesKey);
     const loadedBefore = pc.loadedState();
     const restore = injectTestConfigSnapshot({ auth: { keyRoot: NEW_ROOT, keyRootPrevious: formerAdminKey } });
     try {
@@ -216,6 +220,8 @@ describe('[KRAC] the key root on a running core', function () {
       else await platformDB.setPlatformKv(KEY_ROOT_CHECK_ROW, checkBefore);
       if (progressBefore == null) await platformDB.deletePlatformKv(progressKey);
       else await platformDB.setPlatformKv(progressKey, progressBefore);
+      if (envelopesBefore == null) await platformDB.deletePlatformKv(envelopesKey);
+      else await platformDB.setPlatformKv(envelopesKey, envelopesBefore);
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

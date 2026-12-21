@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### Key root: re-key of stored envelopes (TOTP secrets)
+
+- `keys/envelopeKeys.ts` (new): the purposes whose envelopes are re-keyed (`ENVELOPE_PURPOSES`, TOTP only so far),
+  `envelopeKeysOf` (key in effect, its source, previous key), `envelopeKeyProblems` (wired into
+  `config/plugins/config-validation.js` and `bin/check-config.js`), `openWithKeys`, `envelopeKeyCheck` (16 hex of an
+  HMAC under HKDF(key, `envelope-key-check-v1`)), the per-core row `key-root/envelopes/<coreId>` (`v: 1`, per purpose
+  the check value of the key in effect at the last start and the re-key `{ from, to, startedAt, resealed, current,
+  left, unopened, runAt, doneAt, acceptedUnopened, lossAccepted }`), the pure start rule `envelopeStartRule`,
+  `envelopesAtBoot` (called by `keyRootAtBoot` after the key-root check and the progress row: refusals thrown as
+  `KeyRootMismatchError`, the row written with an insert-if-absent or a compare-and-set, read or write failures warn)
+  and `envelopesBeforeTool` (read-only warnings from `keyRootBeforeTool`, `envelopes: false` for `bin/keys.js`). A row
+  missing at a start while a previous key is set opens a re-key from it.
+- `keys/envelopeRekey.ts` (new): `classifyEnvelope`, `resealEnvelope` (round trip checked before returning),
+  `walkTotpSecrets` (`count` / `dry-run` / `run`; one `compareAndSetJson` per row guarded by the stored envelope, a
+  lost condition read once more; `beforeWrite` and `stopAfter` hooks for tests).
+- `mfa/totpKeys.ts`: `resolveTotpKeyPrevious`, `resolveTotpKeys`, `TOTP_KEY_SETTING`, `TOTP_KEY_PREVIOUS_SETTING`;
+  `TotpService.verify` opens under the key in effect then the previous one (no re-seal at use).
+- `backup/RestoreOrchestrator.ts`: `_resealTotpSecret` before the profile import, `totpKeys` override for tests.
+- `bin/keys.js`: `rekey-envelopes` (the only writer of the row with the core start), `envelopes` block of `status`;
+  `admin/setupChecks.ts` input `envelopesRekeyOpen`; audit act `admin.cli.keys.envelopesRekeyed` (`adminOps.ts`
+  `CLI_ACTS`); classification and schema entries for `services.mfa.methods.totp.secretsKeyPrevious` (secret,
+  platform-wide, YAML only, fingerprinted like its sibling).
+- Tests: `[KRE1]`-`[KRE4]` (business unit), `[KRE5]`, `[KREA1]`-`[KREA3]`, `[KREA5]`, `[KREA6]`, `[KRER1]` (api-server,
+  both engines), `[KYT2]` extended (only `bin/keys.js` writes `key-root/envelopes/*`), `[KRBC2]` starts with no
+  envelopes row (its root moves the TOTP key).
+
 ### Key root: a declared change (row with two roots, change-root, reads under the previous root)
 
 - `keys/keyRootGuard.ts`: `keyRootChangeDeclared(kv)` (strong read), `KEY_ROOT_CHANGE_WRITE_REFUSED_ID`

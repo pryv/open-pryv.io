@@ -205,7 +205,16 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       } catch (err) {
         logger.warn('setup checks: the key-root row is not readable: ' + (err as Error).message);
       }
-      result.checks = setupChecks({ config, certificates, pendingMigrations, keyRootRow, keyRootDetail, now: Date.now() });
+      let envelopesRekeyOpen: string[] | null = null;
+      try {
+        const ek = await import('business/src/keys/envelopeKeys.ts');
+        const row = ek.parseEnvelopesRow(await (storages.platformDB as unknown as { getPlatformKv: (k: string) => Promise<string | null> })
+          .getPlatformKv(ek.envelopesRowKey(String(config.get('core:id') || 'single'))));
+        envelopesRekeyOpen = row == null ? [] : ek.ENVELOPE_PURPOSE_IDS.filter((id) => ek.openRekeyOf(row.purposes[id]) != null).map((id) => ek.ENVELOPE_PURPOSES[id].title);
+      } catch (err) {
+        logger.warn('setup checks: the key-root envelopes row is not readable: ' + (err as Error).message);
+      }
+      result.checks = setupChecks({ config, certificates, pendingMigrations, keyRootRow, keyRootDetail, envelopesRekeyOpen, now: Date.now() });
     }));
 
   systemAPI.register('system.setup.createSession',

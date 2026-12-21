@@ -964,6 +964,7 @@ function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite'
 # #         periodSeconds: 30
 # #         driftSteps: 1
 # #         secretsKey: ''         # base64 32-byte; '' => derive from auth.keyRoot
+# #         secretsKeyPrevious: '' # the former key during bin/keys.js rekey-envelopes
 # #       sms:
 # #         active: false
 # #         mode: single           # single | challenge-verify

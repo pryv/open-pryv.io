@@ -36,6 +36,25 @@
   written, then refused by every accept (`cmc-offer-invalid-permissions`). It is now refused at write (HTTP 400):
   an offer grants positive access only. The patient can still mask a stream of the grant after accepting.
 
+### Key root: the TOTP secrets moved to a key of their own without loss
+
+- New: `node bin/keys.js rekey-envelopes prepare | status | run | forget` moves the stored TOTP secrets to a new
+  random key of their own, core running, without losing an enrolment (INSTALL.md, "Moving the TOTP secrets to a key
+  of their own"). Done before a change of the key root, TOTP needs no pin and leaves the former root for good; after
+  one, it takes TOTP off the pin. `run` and `forget` are recorded in the platform trail
+  (`admin.cli.keys.envelopesRekeyed`: check values and counts only).
+- New setting `services.mfa.methods.totp.secretsKeyPrevious` (SECRET, YAML only, platform-wide): the former TOTP key
+  while the secrets move; read only, never written under. Refused without `secretsKey`, equal to it, or not 32 bytes.
+- **Operator action may be needed.** Changed: a core refuses to start when its TOTP key changed (the dedicated key
+  edited, or the key the root derives moved) and the former value is not in `secretsKeyPrevious`, and when
+  `secretsKeyPrevious` is removed before the re-key of that core is recorded done. Before, such a core started and
+  every enrolled user's codes failed silently. `node bin/keys.js rekey-envelopes forget --purpose totp --yes`
+  records an intended loss. The first start on this release records the key in effect (no refusal).
+- `bin/backup.js --restore` with `secretsKeyPrevious` set seals a TOTP secret found under the previous key under the
+  key in effect; one that opens under neither key is restored as it is and named in the log.
+- `bin/keys.js status` and the `key-root` setup check show an open re-key; `change-root begin` accepts a TOTP key of
+  its own as it accepts a pin.
+
 ### Upcoming BREAKING: `auth.keyRoot` mandatory from 2.0.0-rc.112
 
 - **From 2.0.0-rc.112 (at the latest 2.0.0) a core without `auth.keyRoot` refuses to start.** Before upgrading to

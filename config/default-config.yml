@@ -508,6 +508,11 @@ services:
         secretsKey: ''        # SECRET: base64 32-byte at-rest key for TOTP
                               # secrets; '' => derive from auth.keyRoot (else
                               # auth.adminAccessKey)
+        secretsKeyPrevious: '' # SECRET: the former TOTP key while
+                              # `bin/keys.js rekey-envelopes` moves the stored
+                              # secrets to secretsKey (read only, never written
+                              # under); remove it once `rekey-envelopes status`
+                              # shows every core done
       sms:
         active: false
         mode: single          # single | challenge-verify

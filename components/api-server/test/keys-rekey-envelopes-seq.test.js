@@ -1,0 +1,432 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { dirname } from 'node:path';
+const require = createRequire(import.meta.url);
+const __dirname = dirname(fileURLToPath(import.meta.url));
+/* global initTests, initCore, getNewFixture, assert */
+
+/**
+ * `bin/keys.js rekey-envelopes` on this engine's stores: the stored TOTP
+ * secrets moved to a new key of their own with the core running, without
+ * losing an enrolment; the start rule of the per-core row; the refusals; the
+ * restore of a backup made before the re-key. Other accounts of the suite may
+ * hold TOTP secrets under keys of their own (tests that set one): they open
+ * under neither key here, and are counted as such.
+ */
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { spawnSync } = require('node:child_process');
+const yaml = require('js-yaml');
+const cuid = require('cuid');
+const { getConfigSync } = require('@pryv/boiler');
+const { childStorageEngineEnv } = require('test-helpers');
+const { keyRootAtBoot, KEY_ROOT_CHECK_ROW } = require('business/src/keys/keyRootGuard.ts');
+const { envelopeKeysOf, envelopeKeyCheck, envelopesRowKey, parseEnvelopesRow } = require('business/src/keys/envelopeKeys.ts');
+const { walkTotpSecrets, classifyEnvelope } = require('business/src/keys/envelopeRekey.ts');
+const { encrypt, decrypt } = require('business/src/acme/AtRestEncryption.ts');
+const TotpService = require('business/src/mfa/TotpService.ts').default;
+const Profile = require('business/src/mfa/Profile.ts').default;
+const { base32Decode, totpCode } = require('business/src/mfa/totp.ts');
+
+const REPO_ROOT = path.resolve(__dirname, '../../../');
+const ENV_KEY = 'services__mfa__methods__totp__secretsKey';
+const ENV_PREV = 'services__mfa__methods__totp__secretsKeyPrevious';
+
+function runCli (args, env = {}) {
+  const res = spawnSync('node', [path.join(REPO_ROOT, 'bin', 'keys.js'), ...args], {
+    cwd: REPO_ROOT,
+    env: { ...process.env, ...childStorageEngineEnv(), ...env },
+    encoding: 'utf8',
+    timeout: 120000,
+    maxBuffer: 1e8
+  });
+  return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };
+}
+
+function call (fn) {
+  return new Promise((resolve, reject) => fn((err, res) => err != null ? reject(err) : resolve(res)));
+}
+
+describe('[KREA] bin/keys.js rekey-envelopes: the TOTP secrets moved to a new key', function () {
+  this.timeout(0);
+
+  let platformDB, config, coreId, rowKey, savedRow, profiles, tmp, K_DEF, K_NEW, K_OTHER, secrets, users, foreign;
+  const b64 = (k) => k.toString('base64');
+
+  /** A core start's key checks with this configuration plus `overrides` (colon paths). */
+  async function boot (overrides = {}) {
+    const reader = { get: (k) => (Object.prototype.hasOwnProperty.call(overrides, k) ? overrides[k] : config.get(k)) };
+    const out = { log: [], warn: [] };
+    await keyRootAtBoot({ kv: platformDB, config: reader, coreId, log: (m) => out.log.push(m), warn: (m) => out.warn.push(m) });
+    return out;
+  }
+  async function refused (promise) {
+    try { await promise; } catch (err) { return err; }
+    assert.fail('the start should have been refused');
+  }
+  const totpOf = (k, p = null) => ({ 'services:mfa:methods:totp:secretsKey': k == null ? '' : b64(k), 'services:mfa:methods:totp:secretsKeyPrevious': p == null ? '' : b64(p) });
+  const envOf = (k, p = null) => ({ [ENV_KEY]: k == null ? '' : b64(k), [ENV_PREV]: p == null ? '' : b64(p) });
+  const entry = async () => parseEnvelopesRow(await platformDB.getPlatformKv(rowKey))?.purposes?.totp ?? null;
+  const readProfile = async (u) => call((cb) => profiles.findOne({ id: u.id }, { id: 'private' }, null, cb));
+  const writeMfa = async (u, mfa) => {
+    const existing = await readProfile(u);
+    if (existing == null) await call((cb) => profiles.insertOne({ id: u.id }, { id: 'private', data: { mfa } }, cb));
+    else await call((cb) => profiles.updateOne({ id: u.id }, { id: 'private' }, { data: { mfa } }, cb));
+  };
+  function assertNoSecret (text, what) {
+    for (const s of secrets) assert.ok(!text.includes(s), what + ' prints a secret');
+  }
+  /** A code of the user's authenticator, accepted by a TOTP method under `cfg` from the stored enrolment. */
+  async function codeAccepted (u, cfg) {
+    const stored = (await readProfile(u)).data.mfa;
+    const profile = new Profile(stored.content, stored.recoveryCodes, stored.method, stored.totp);
+    const code = totpCode(base32Decode(u.secret), { digits: 6, periodSeconds: 30 });
+    const svc = new TotpService(cfg);
+    await svc.verify(u.username, profile, { headers: {}, body: { code } });
+    // the same code again: refused by the replay guard
+    await assert.rejects(svc.verify(u.username, profile, { headers: {}, body: { code } }), /invalid/i);
+  }
+
+  before(async function () {
+    await initTests();
+    await initCore();
+    platformDB = require('storages').platformDB;
+    config = getConfigSync();
+    coreId = String(config.get('core:id') || 'single');
+    rowKey = envelopesRowKey(coreId);
+    profiles = (await require('storage').getStorageLayer()).profile;
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keys-rekey-'));
+    K_DEF = envelopeKeysOf(config, 'totp').current;
+    assert.ok(K_DEF != null, 'the test configuration has a TOTP key (derived from its root)');
+    K_NEW = crypto.randomBytes(32);
+    K_OTHER = crypto.randomBytes(32);
+    // This core's row as this suite starts: the key in effect only.
+    savedRow = await platformDB.getPlatformKv(rowKey);
+    await platformDB.deletePlatformKv(rowKey);
+    await boot();
+    assert.deepEqual(await entry(), { key: envelopeKeyCheck(K_DEF) });
+
+    // Accounts: a confirmed TOTP enrolment, a pending one, an SMS enrolment, none.
+    const fixtures = getNewFixture();
+    users = [];
+    for (const kind of ['totp', 'pending', 'sms', 'none']) {
+      const username = 'krea' + kind + cuid().slice(-8).toLowerCase();
+      const user = await fixtures.user(username);
+      const u = { id: user.attrs.id, username, kind };
+      if (kind === 'totp' || kind === 'pending') {
+        const profile = new Profile();
+        const extra = await new TotpService({}).enroll(username, profile, {});
+        u.secret = extra.secret;
+        await writeMfa(u, { content: {}, recoveryCodes: ['digest-a', 'digest-b'], method: 'totp', totp: { ...profile.totp, confirmedAt: kind === 'totp' ? Date.now() : null } });
+      } else if (kind === 'sms') {
+        await writeMfa(u, { content: { phone: '+41000000000' }, recoveryCodes: ['digest-c'], method: 'sms' });
+      }
+      users.push(u);
+    }
+    // The accounts of other tests whose secrets are under keys of their own.
+    const { getUsersLocalIndex } = require('storage');
+    const all = Object.entries(await (await getUsersLocalIndex()).getAllByUsername()).map(([username, id]) => ({ id, username }));
+    foreign = (await walkTotpSecrets({ profileStorage: profiles, users: all, keys: { current: K_DEF, previous: null }, mode: 'count' })).unopened;
+    secrets = [];
+    for (const k of [K_DEF, K_NEW, K_OTHER]) secrets.push(b64(k), k.toString('hex'), k.toString('base64url'));
+    for (const u of users) if (u.secret != null) secrets.push(u.secret, (await readProfile(u)).data.mfa.totp.secret);
+  });
+
+  after(async () => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    if (savedRow == null) await platformDB.deletePlatformKv(rowKey);
+    else await platformDB.setPlatformKv(rowKey, savedRow);
+  });
+
+  let fragment;
+
+  it('[KRE5] `prepare`: a new random key and the key in effect as previous, in a new 0600 file only; refused while a previous key is set or without the recorded root', async () => {
+    const out = path.join(tmp, 'rekey.yml');
+    const res = runCli(['rekey-envelopes', 'prepare', '--out', out]);
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.equal(fs.statSync(out).mode & 0o777, 0o600);
+    const text = fs.readFileSync(out, 'utf8');
+    fragment = yaml.load(text).services.mfa.methods.totp;
+    assert.equal(Buffer.from(fragment.secretsKey, 'base64').length, 32);
+    assert.equal(fragment.secretsKeyPrevious, b64(K_DEF), 'the previous key is the key the rows are under (derived from the root here)');
+    assert.ok(text.includes(envelopeKeyCheck(Buffer.from(fragment.secretsKey, 'base64'))) && text.includes(envelopeKeyCheck(K_DEF)), 'the check values');
+    assert.ok(res.stdout.includes(envelopeKeyCheck(K_DEF)));
+    secrets.push(fragment.secretsKey);
+    assertNoSecret(res.stdout + res.stderr, 'prepare');
+    // never overwritten; refused while a previous key is set
+    assert.match(runCli(['rekey-envelopes', 'prepare', '--out', out]).stderr, /exists/);
+    const twice = runCli(['rekey-envelopes', 'prepare', '--out', path.join(tmp, 'rekey2.yml')], envOf(K_NEW, K_DEF));
+    assert.equal(twice.status, 2, twice.stdout + twice.stderr);
+    assert.match(twice.stderr, /secretsKeyPrevious is already set: one re-key at a time/);
+    assert.ok(!fs.existsSync(path.join(tmp, 'rekey2.yml')));
+    // without the recorded root
+    const checkRow = await platformDB.getPlatformKv(KEY_ROOT_CHECK_ROW);
+    await platformDB.deletePlatformKv(KEY_ROOT_CHECK_ROW);
+    try {
+      const absent = runCli(['rekey-envelopes', 'prepare', '--out', path.join(tmp, 'rekey3.yml')]);
+      assert.equal(absent.status, 2, absent.stdout + absent.stderr);
+      assert.match(absent.stderr, /does not record the key root in effect \(absent\)/);
+      assert.ok(!fs.existsSync(path.join(tmp, 'rekey3.yml')));
+    } finally {
+      await platformDB.setPlatformKv(KEY_ROOT_CHECK_ROW, checkRow);
+    }
+  });
+
+  it('[KREA1] the whole procedure: dual read from the restart, a dry run that changes nothing, the run, then the previous key removed: every code still verifies', async () => {
+    K_NEW = Buffer.from(fragment.secretsKey, 'base64');
+    const env = envOf(K_NEW, K_DEF);
+    // the run before this core's start recorded the re-key: refused
+    const early = runCli(['rekey-envelopes', 'run'], env);
+    assert.equal(early.status, 2, early.stdout + early.stderr);
+    assert.match(early.stderr, /no re-key of the TOTP secrets .* is recorded for this core/);
+    // the restart with the fragment: the re-key opens, the codes verify under both keys
+    const started = await boot(totpOf(K_NEW, K_DEF));
+    assert.match(started.log.join('\n'), /a re-key of the TOTP secrets is open on this core/);
+    assert.deepEqual(await entry(), { key: envelopeKeyCheck(K_NEW), rekey: { from: envelopeKeyCheck(K_DEF), to: envelopeKeyCheck(K_NEW), startedAt: (await entry()).rekey.startedAt } });
+    const totpUser = users.find((u) => u.kind === 'totp');
+    await codeAccepted(totpUser, { secretsKey: b64(K_NEW), secretsKeyPrevious: b64(K_DEF) });
+
+    // a dry run: nothing changes, byte for byte
+    const before = await Promise.all(users.map(readProfile));
+    const rowBefore = await platformDB.getPlatformKv(rowKey);
+    const dry = runCli(['rekey-envelopes', 'run', '--dry-run'], env);
+    assert.equal(dry.status, foreign.length > 0 ? 2 : 0, dry.stdout + dry.stderr);
+    assert.match(dry.stdout, /dry run, nothing written: \d+ would be sealed again/);
+    assert.deepEqual(await Promise.all(users.map(readProfile)), before);
+    assert.equal(await platformDB.getPlatformKv(rowKey), rowBefore, 'a dry run writes no row');
+
+    // the run
+    const accept = foreign.length > 0 ? ['--accept-unopened'] : [];
+    const run = runCli(['rekey-envelopes', 'run', ...accept], env);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.match(run.stdout, /sealed again (\d+)/);
+    assert.ok(Number(/sealed again (\d+)/.exec(run.stdout)[1]) >= 2);
+    assert.match(run.stdout, /left under the previous key 0/);
+    assert.match(run.stdout, /recorded done on this core/);
+    assertNoSecret(run.stdout + run.stderr, 'run');
+    for (const id of foreign) assert.ok(run.stderr.includes(id), 'the account of another test is listed as unopened');
+    for (const [i, u] of users.entries()) {
+      const after = await readProfile(u);
+      if (u.secret == null) {
+        assert.deepEqual(after, before[i], u.kind + ': untouched');
+        continue;
+      }
+      assert.equal(classifyEnvelope(after.data.mfa.totp.secret, { current: K_NEW, previous: K_DEF }), 'current', u.kind);
+      assert.equal(decrypt(after.data.mfa.totp.secret, K_NEW).toString(), u.secret);
+      assert.deepEqual({ ...after.data.mfa.totp, secret: null }, { ...before[i].data.mfa.totp, secret: null }, u.kind + ': the rest of the enrolment kept');
+      assert.deepEqual(after.data.mfa.recoveryCodes, before[i].data.mfa.recoveryCodes);
+    }
+    const done = await entry();
+    assert.ok(done.rekey.doneAt > 0, JSON.stringify(done));
+    assert.equal(done.rekey.left, 0);
+    for (const k of [K_DEF, K_NEW]) assert.ok(!(await platformDB.getPlatformKv(rowKey)).includes(b64(k)), 'no key in the row');
+
+    // the same authenticator, with the new key only
+    await codeAccepted(totpUser, { secretsKey: b64(K_NEW) });
+    // status: this core done, nothing left under the previous key
+    const status = runCli(['rekey-envelopes', 'status', '--json'], env);
+    assert.equal(status.status, foreign.length > 0 ? 2 : 0, status.stdout + status.stderr);
+    const parsed = JSON.parse(status.stdout).purposes.totp;
+    assert.equal(parsed.thisCore.underPrevious, 0);
+    assert.equal(parsed.thisCore.unopened, foreign.length);
+    assert.equal(parsed.cores.find((c) => c.id === coreId).state, 'done');
+    if (parsed.cores.filter((c) => c.listed !== false).length === 1 && foreign.length === 0) assert.equal(parsed.removable, true);
+    assertNoSecret(status.stdout + status.stderr, 'status');
+    const text = runCli(['rekey-envelopes', 'status'], env);
+    assert.match(text.stdout, new RegExp(coreId + ': done'));
+    // `bin/keys.js status` shows the state
+    const keysStatus = runCli(['status', '--json'], env);
+    assert.equal(JSON.parse(keysStatus.stdout).envelopes.totp.rekey, 'done');
+
+    // the previous key removed: the start passes, codes verify; a second run (previous set again) re-seals nothing
+    await boot(totpOf(K_NEW));
+    const again = runCli(['rekey-envelopes', 'run', ...accept], env);
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.match(again.stdout, /sealed again 0,/);
+
+    // the trail record: check values and counts only
+    const storage = require('storages').auditStorage;
+    if (config.get('audit:active') === true && storage?.acceptsPlatformTrail?.() === true) {
+      const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+      const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+      const records = (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-admin.cli.keys.envelopesRekeyed'] }]] }] }))
+        .map((e) => e.content.record);
+      assert.ok(records.length >= 2, JSON.stringify(records));
+      const rec = records.find((r) => r.purposes?.totp?.resealed >= 2);
+      assert.ok(rec != null, JSON.stringify(records));
+      assert.equal(rec.purposes.totp.from, envelopeKeyCheck(K_DEF));
+      assert.equal(rec.purposes.totp.to, envelopeKeyCheck(K_NEW));
+      assert.equal(rec.purposes.totp.left, 0);
+      const all = JSON.stringify(records);
+      assertNoSecret(all, 'the trail');
+      for (const u of users) assert.ok(!all.includes(u.id), 'no account id in the trail');
+    }
+  });
+
+  it('[KREA2] refusals and leftovers: no previous key, a wrong previous key, one damaged row (done only with --accept-unopened)', async () => {
+    const noPrev = runCli(['rekey-envelopes', 'run'], envOf(K_NEW));
+    assert.equal(noPrev.status, 2, noPrev.stdout + noPrev.stderr);
+    assert.match(noPrev.stderr, /secretsKeyPrevious is not set in this configuration: nothing to re-key from/);
+    const before = await Promise.all(users.map(readProfile));
+    const wrong = runCli(['rekey-envelopes', 'run'], envOf(K_NEW, K_OTHER));
+    assert.equal(wrong.status, 2, wrong.stdout + wrong.stderr);
+    assert.match(wrong.stderr, /no re-key of the TOTP secrets/);
+    assert.deepEqual(await Promise.all(users.map(readProfile)), before, 'no row touched');
+
+    // The way back (DEF in effect again, NEW as previous), with one damaged row on the way.
+    await boot(totpOf(K_DEF, K_NEW));
+    assert.equal((await entry()).rekey.from, envelopeKeyCheck(K_NEW));
+    const damaged = users.find((u) => u.kind === 'pending');
+    const kept = (await readProfile(damaged)).data.mfa.totp.secret;
+    await call((cb) => profiles.compareAndSetJson({ id: damaged.id }, { id: 'private' }, [{ path: ['data', 'mfa', 'totp', 'secret'], eq: kept }],
+      [{ path: ['data', 'mfa', 'totp', 'secret'], value: encrypt(damaged.secret, K_OTHER) }], cb));
+    const env = envOf(K_DEF, K_NEW);
+    const left = runCli(['rekey-envelopes', 'run'], env);
+    assert.equal(left.status, 2, left.stdout + left.stderr);
+    assert.match(left.stdout, /left under the previous key 0, opening under neither key [1-9]/);
+    assert.match(left.stdout, /is not done on this core/);
+    assert.ok(left.stderr.includes(damaged.id), 'the damaged row is listed (by account id)');
+    assert.equal((await entry()).rekey.doneAt, undefined);
+    // the previous key removed now: refused
+    const err = await refused(boot(totpOf(K_DEF)));
+    assert.match(err.message, /not recorded done/);
+    const accepted = runCli(['rekey-envelopes', 'run', '--accept-unopened'], env);
+    assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+    const e = await entry();
+    assert.ok(e.rekey.doneAt > 0);
+    assert.ok(e.rekey.acceptedUnopened >= 1);
+    assertNoSecret(left.stdout + left.stderr + accepted.stdout + accepted.stderr, 'run (damaged row)');
+    // back to the stock configuration (its key derived from the root, the same key)
+    await boot();
+    await codeAccepted(users.find((u) => u.kind === 'totp'), {});
+    // the damaged row repaired for what follows
+    const stillDamaged = (await readProfile(damaged)).data.mfa.totp.secret;
+    await call((cb) => profiles.compareAndSetJson({ id: damaged.id }, { id: 'private' }, [{ path: ['data', 'mfa', 'totp', 'secret'], eq: stillDamaged }],
+      [{ path: ['data', 'mfa', 'totp', 'secret'], value: encrypt(damaged.secret, K_DEF) }], cb));
+    assert.equal(classifyEnvelope((await readProfile(damaged)).data.mfa.totp.secret, { current: K_DEF, previous: null }), 'current');
+  });
+
+  it('[KREA3] the start guard: a key replaced without its former value is refused; `forget` records the loss and the core starts', async () => {
+    const err = await refused(boot(totpOf(K_OTHER)));
+    assert.match(err.message, /the key of the TOTP secrets changed and its former value is not in services\.mfa\.methods\.totp\.secretsKeyPrevious/);
+    assertNoSecret(err.message, 'the refusal');
+    const dry = runCli(['rekey-envelopes', 'forget', '--purpose', 'totp'], envOf(K_OTHER));
+    assert.equal(dry.status, 2, dry.stdout + dry.stderr);
+    assert.match(dry.stdout, /\d+ row\(s\) of this core do not open under the key in effect/);
+    assert.match(dry.stdout, /Nothing recorded: confirm with --yes/);
+    await refused(boot(totpOf(K_OTHER)));
+    const yes = runCli(['rekey-envelopes', 'forget', '--purpose', 'totp', '--yes'], envOf(K_OTHER));
+    assert.equal(yes.status, 0, yes.stdout + yes.stderr);
+    const e = await entry();
+    assert.equal(e.key, envelopeKeyCheck(K_OTHER));
+    assert.ok(e.rekey.lossAccepted >= 2, JSON.stringify(e));
+    await boot(totpOf(K_OTHER));
+    assertNoSecret(dry.stdout + dry.stderr + yes.stdout + yes.stderr, 'forget');
+    const storage = require('storages').auditStorage;
+    if (config.get('audit:active') === true && storage?.acceptsPlatformTrail?.() === true) {
+      const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+      const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+      const records = (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-admin.cli.keys.envelopesRekeyed'] }]] }] }))
+        .map((r) => r.content.record);
+      assert.ok(records.some((r) => r.forgotten === true && r.purposes.totp.lossAccepted === e.rekey.lossAccepted), JSON.stringify(records));
+    }
+    // back to the stock key: a re-key from OTHER (nothing under it) to the key derived from the root
+    await boot(totpOf(K_DEF, K_OTHER));
+    const back = runCli(['rekey-envelopes', 'run', '--accept-unopened'], envOf(K_DEF, K_OTHER));
+    assert.equal(back.status, 0, back.stdout + back.stderr);
+    await boot();
+    assert.equal((await entry()).key, envelopeKeyCheck(K_DEF));
+  });
+
+  it('[KREA5] races on this engine: a re-enrolment between the read and the write is kept; a code consumed with the envelope read before the re-seal is refused once', async () => {
+    const u = users.find((x) => x.kind === 'totp');
+    const keys = { current: K_NEW, previous: K_DEF };
+    const reenrolled = encrypt('REENROLLEDSECRET', K_NEW);
+    const raced = await walkTotpSecrets({
+      profileStorage: profiles,
+      users: [u],
+      keys,
+      mode: 'run',
+      beforeWrite: async () => {
+        const env = (await readProfile(u)).data.mfa.totp.secret;
+        await call((cb) => profiles.compareAndSetJson({ id: u.id }, { id: 'private' }, [{ path: ['data', 'mfa', 'totp', 'secret'], eq: env }],
+          [{ path: ['data', 'mfa', 'totp', 'secret'], value: reenrolled }], cb));
+      }
+    });
+    assert.equal(raced.resealed, 0);
+    assert.equal(raced.changedMeanwhile, 1);
+    assert.equal((await readProfile(u)).data.mfa.totp.secret, reenrolled, 'the re-enrolment kept');
+    // put the enrolment back under DEF, re-seal it, then the step write guarded by the old envelope loses
+    const old = encrypt(u.secret, K_DEF);
+    await call((cb) => profiles.compareAndSetJson({ id: u.id }, { id: 'private' }, [{ path: ['data', 'mfa', 'totp', 'secret'], eq: reenrolled }],
+      [{ path: ['data', 'mfa', 'totp', 'secret'], value: old }], cb));
+    const run = await walkTotpSecrets({ profileStorage: profiles, users: [u], keys, mode: 'run' });
+    assert.equal(run.resealed, 1);
+    const stepWrite = await call((cb) => profiles.compareAndSetJson({ id: u.id }, { id: 'private' },
+      [{ path: ['data', 'mfa', 'totp', 'secret'], eq: old }, { path: ['data', 'mfa', 'totp', 'lastUsedStep'], lt: 1e12 }],
+      [{ path: ['data', 'mfa', 'totp', 'lastUsedStep'], value: 1 }], cb));
+    assert.equal(stepWrite, false, 'the code read against the old envelope is refused');
+    await codeAccepted(u, { secretsKey: b64(K_NEW), secretsKeyPrevious: b64(K_DEF) });
+    // back under DEF for what follows
+    const now = (await readProfile(u)).data.mfa.totp.secret;
+    await call((cb) => profiles.compareAndSetJson({ id: u.id }, { id: 'private' }, [{ path: ['data', 'mfa', 'totp', 'secret'], eq: now }],
+      [{ path: ['data', 'mfa', 'totp', 'secret'], value: old }], cb));
+  });
+
+  it('[KREA6] an interrupted run: both halves verify while the previous key is set; a second run completes', async () => {
+    const mine = users.filter((u) => u.secret != null);
+    const keys = { current: K_NEW, previous: K_DEF };
+    const half = await walkTotpSecrets({ profileStorage: profiles, users: mine, keys, mode: 'run', stopAfter: 1 });
+    assert.equal(half.stopped, true);
+    assert.equal(half.resealed, 1);
+    const classes = await Promise.all(mine.map(async (u) => classifyEnvelope((await readProfile(u)).data.mfa.totp.secret, keys)));
+    assert.deepEqual(classes, ['current', 'previous']);
+    for (const u of mine) {
+      const stored = (await readProfile(u)).data.mfa.totp;
+      const clear = (classifyEnvelope(stored.secret, keys) === 'current' ? decrypt(stored.secret, K_NEW) : decrypt(stored.secret, K_DEF)).toString();
+      assert.equal(clear, u.secret);
+    }
+    await codeAccepted(mine[0], { secretsKey: b64(K_NEW), secretsKeyPrevious: b64(K_DEF) });
+    const rest = await walkTotpSecrets({ profileStorage: profiles, users: mine, keys, mode: 'run' });
+    assert.equal(rest.resealed, 1);
+    assert.equal((await walkTotpSecrets({ profileStorage: profiles, users: mine, keys, mode: 'count' })).previous, 0);
+    // back under DEF
+    await walkTotpSecrets({ profileStorage: profiles, users: mine, keys: { current: K_DEF, previous: K_NEW }, mode: 'run' });
+  });
+
+  it('[KRER1] a restore of a backup made before the re-key: sealed again under the key in effect with the previous key set, reported without it', async () => {
+    const RestoreOrchestrator = require('business/src/backup/RestoreOrchestrator.ts').default;
+    const u = users.find((x) => x.kind === 'totp');
+    const item = await readProfile(u);
+    assert.equal(classifyEnvelope(item.data.mfa.totp.secret, { current: K_DEF, previous: null }), 'current', 'the backup holds the envelope under the former key');
+    const logs = { warn: [], info: [] };
+    const orchestrator = new RestoreOrchestrator();
+    orchestrator.logger = { warn: (m) => logs.warn.push(m), info: (m) => logs.info.push(m), error: () => {}, debug: () => {} };
+    // without the previous key: kept as it is, reported
+    orchestrator.totpKeys = { current: K_NEW, previous: null };
+    const asIs = await orchestrator._resealTotpSecret([item, { id: 'public', data: {} }], u.id);
+    assert.equal(asIs[0].data.mfa.totp.secret, item.data.mfa.totp.secret);
+    assert.match(logs.warn.join('\n'), new RegExp('the TOTP secret of user ' + u.id + ' opens under neither'));
+    // with it: sealed again, the rest of the item kept
+    orchestrator.totpKeys = { current: K_NEW, previous: K_DEF };
+    const resealed = await orchestrator._resealTotpSecret([item, { id: 'public', data: {} }], u.id);
+    assert.equal(decrypt(resealed[0].data.mfa.totp.secret, K_NEW).toString(), u.secret);
+    assert.deepEqual({ ...resealed[0].data.mfa.totp, secret: null }, { ...item.data.mfa.totp, secret: null });
+    assert.deepEqual(resealed[1], { id: 'public', data: {} });
+    assert.equal(item.data.mfa.totp.secret, (await readProfile(u)).data.mfa.totp.secret, 'the input is not changed');
+    // under the key in effect already: as it is
+    orchestrator.totpKeys = { current: K_DEF, previous: null };
+    assert.equal((await orchestrator._resealTotpSecret([item], u.id))[0], item);
+    assertNoSecret(logs.warn.join('\n') + logs.info.join('\n'), 'the restore report');
+  });
+});

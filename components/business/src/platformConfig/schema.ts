@@ -1903,6 +1903,7 @@ const BEFORE_STORE = 'not in the store yet: reconciled when each process starts 
 const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [SECRET, [
     'invitationTokens', 'auth.adminAccessKey', 'auth.keyRoot', 'auth.keyRootPrevious', 'auth.filesReadTokenSecret', 'services.mfa.methods.totp.secretsKey',
+    'services.mfa.methods.totp.secretsKeyPrevious',
     'account.autoDeletion.transfer.identitySecretsKey', 'accountErasure.ledger.hmacKey', 'platform.piiHmacKey',
     'letsEncrypt.atRestKey', 'oauth.extensionOptions', 'custom.dataStores.*.settings'
   ]],
@@ -1999,6 +2000,7 @@ export const NEVER_IN_STORE: Readonly<Record<string, string>> = Object.freeze({
   'letsEncrypt.atRestKey': 'an at-rest key',
   'auth.accessTokensKey': 'an at-rest key',
   'services.mfa.methods.totp.secretsKey': 'an at-rest key',
+  'services.mfa.methods.totp.secretsKeyPrevious': 'an at-rest key (the previous one)',
   'account.autoDeletion.transfer.identitySecretsKey': 'an at-rest key',
   'accountErasure.ledger.hmacKey': 'a ledger key',
   'cluster.peerKey': 'a core-to-core key',

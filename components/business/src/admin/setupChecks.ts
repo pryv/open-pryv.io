@@ -40,6 +40,8 @@ export type SetupChecksInput = {
   keyRootRow?: KeyRootStatus['state'] | null;
   /** The rest of that comparison (`verifyKeyRoot`): the previous root, a declared change, the side this core runs under. */
   keyRootDetail?: Pick<KeyRootStatus, 'previous' | 'change' | 'runsUnder'> | null;
+  /** The purposes whose re-key of stored envelopes is open on this core (its row `key-root/envelopes/<coreId>`), by title. */
+  envelopesRekeyOpen?: string[] | null;
   now: number;
 };
 
@@ -219,6 +221,13 @@ export function setupChecks (input: SetupChecksInput): SetupCheck[] {
     const row = keyRootRowPart(input.keyRootRow);
     if (row != null) parts.push(row);
     parts.push(...keyRootChangeParts(input.keyRootDetail));
+  }
+  for (const title of input.envelopesRekeyOpen ?? []) {
+    parts.push({
+      status: 'warn',
+      detail: `A re-key of the ${title} is open on this core: run \`node bin/keys.js rekey-envelopes run\`, then remove the previous key once ` +
+        '`node bin/keys.js rekey-envelopes status` shows every core done.'
+    });
   }
   if (parts.length > 0) {
     const status = parts.reduce((worst, p) => SEVERITY[p.status] > SEVERITY[worst] ? p.status : worst, 'ok' as SetupCheckStatus);
