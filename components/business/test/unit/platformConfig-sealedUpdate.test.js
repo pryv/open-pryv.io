@@ -222,6 +222,11 @@ describe('[PSECL] updateSealedEntry', function () {
       assert.equal(equal.status, 'removable', JSON.stringify(equal));
       assert.match(equal.reason, /equal to the sealed platform store row \(compared by fingerprint\)/);
       assert.equal(report({ c: { issuer: 'https://c', secret: 'c' } }).status, 'movable');
+      // The view of the files' value beside the row (API, command line): under the key that sealed the row, the row's fingerprint.
+      const s1Reader = reader({ 'auth:keyRoot': ROOT, 'auth:keyRootPrevious': R1, 'core:id': CORE_ID });
+      assert.equal(secrets.localSecretView('platform', s1Reader, 'psecl.keys', value, entry.value.kc).fingerprint, entry.value.fp);
+      assert.notEqual(secrets.localSecretView('platform', s1Reader, 'psecl.keys', value).fingerprint, entry.value.fp, 'under the root in effect');
+      assert.notEqual(secrets.localSecretView('platform', s1Reader, 'psecl.keys', { c: { issuer: 'https://c', secret: 'c' } }, entry.value.kc).fingerprint, entry.value.fp);
     } finally {
       keyRoot.forgetRecordedKeyRootsForTests();
     }

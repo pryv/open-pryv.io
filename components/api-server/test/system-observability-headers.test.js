@@ -237,6 +237,18 @@ describe('[PSOH] the OTLP headers through the API', function () {
           assert.match(cliForced.stderr, /the OTLP headers written during a declared change of the key root \(forced\)/);
           assert.equal(otlp.openHeaders(otlp.headersKey(adminKey), await db.getObservabilityValue('otlp-headers')).headers['x-api-key'], 'cli-' + CANARY);
           for (const out of [cliRefused, cliForced]) assert.ok(!(out.stdout + out.stderr).includes(CANARY));
+          // The forced command-line write is in the platform trail: its own act, the count of headers only.
+          const storage = require('storages').auditStorage;
+          if (require('@pryv/boiler').getConfigSync().get('audit:active') === true && storage?.acceptsPlatformTrail?.() === true) {
+            const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+            const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+            const cliRecords = (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-admin.cli.observability.headersForced'] }]] }] }))
+              .map((e) => JSON.stringify(e.content));
+            assert.ok(cliRecords.some((r) => r.includes('"force":true') && r.includes('"keyRootChangeDeclared":true') && r.includes('"headers":{"count":1}')), JSON.stringify(cliRecords));
+            assert.ok(cliRecords.every((r) => !r.includes(CANARY) && !r.includes('x-api-key')));
+          } else {
+            console.log('    (no platform trail on this engine: the record of set-header --force is not asserted)');
+          }
         });
       });
     } finally {

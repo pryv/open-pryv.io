@@ -132,8 +132,11 @@ export function secretEntryView (config: ConfigReader & { getLocal: (key: string
   const applied = loadable && notApplied == null;
   const localValue = config.getLocal(path);
   // The files' value by a fingerprint comparable with the row in effect: under the key of
-  // the platform family when this core reads an inherited platform row, else of `family`.
-  const local = localSecretView(!applied && inherited != null ? 'platform' : family, config, key, localValue);
+  // the platform family when this core reads an inherited platform row, else of `family`;
+  // under the key that sealed that row when this core holds it (the previous root during a change).
+  const compared = !applied && inherited != null ? inherited.row.value : entry?.value;
+  const local = localSecretView(!applied && inherited != null ? 'platform' : family, config, key, localValue,
+    isSealed(compared) ? compared.kc : undefined);
   const out: Record<string, unknown> = { ...base, secret: true, set: entry != null, boundTo: [...(secretOf(def)?.boundTo ?? [])] };
   if (applied) {
     out.effective = { ...secretView(entry.value), source: base.source };

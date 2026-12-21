@@ -264,6 +264,16 @@ describe('[KRCA] a declared change of the key root, through the tools', function
       assert.equal(dry.status, 0, dry.stdout + dry.stderr);
       assert.match(dry.stdout, /Note: core\(s\) not reporting the root in effect here: .*the re-key is refused until they do/);
       assert.match(dry.stdout, /platform rows: 1 would be sealed again/);
+      // The same with the former root read from a file: refused while the change is declared, nothing sealed.
+      const rootFile = path.join(tmp, 'old-root.txt');
+      fs.writeFileSync(rootFile, adminKey, { mode: 0o600 });
+      const fromFile = runCli('platform-config.js', ['secrets', 'rekey', '--old-root-file', rootFile], S1());
+      assert.equal(fromFile.status, 1, fromFile.stdout + fromFile.stderr);
+      assert.ok(fromFile.stderr.includes('refused: --old-root-file: core(s) not reporting the root in effect here: ') && fromFile.stderr.includes(coreId + ' (from)'), fromFile.stderr);
+      const fromFileDry = runCli('platform-config.js', ['secrets', 'rekey', '--old-root-file', rootFile, '--dry-run'], S1());
+      assert.equal(fromFileDry.status, 0, fromFileDry.stdout + fromFileDry.stderr);
+      assert.match(fromFileDry.stdout, /Note: core\(s\) not reporting the root in effect here: .*the re-key is refused until they do/);
+      assert.match(fromFileDry.stdout, /platform rows: 1 would be sealed again/);
       // --force: sealed under the new root, with a warning, recorded as forced
       const forced = runCli('platform-config.js', ['secrets', 'rekey', '--from-key-root-previous', '--force'], S1());
       assert.equal(forced.status, 0, forced.stdout + forced.stderr);
@@ -277,6 +287,11 @@ describe('[KRCA] a declared change of the key root, through the tools', function
           .map((e) => JSON.stringify(e.content));
         assert.ok(records.some((r) => r.includes('"forced":true') && r.includes('"coresNotUnderRoot"')), JSON.stringify(records));
       }
+      // --force lifts it for the file form too (the row is under the new root already: nothing left to seal).
+      const fromFileForced = runCli('platform-config.js', ['secrets', 'rekey', '--old-root-file', rootFile, '--force'], S1());
+      assert.equal(fromFileForced.status, 0, fromFileForced.stdout + fromFileForced.stderr);
+      assert.match(fromFileForced.stderr, /warning: --force: re-keying while core\(s\) do not report the root in effect here/);
+      assert.match(fromFileForced.stdout, /platform rows: 0 sealed again, 1 already under the current key/);
       // from S1 (the new root in effect): refused
       const wrongSide = runCli('keys.js', ['change-root', 'abort', ...ignoring(true)], S1());
       assert.equal(wrongSide.status, 2);

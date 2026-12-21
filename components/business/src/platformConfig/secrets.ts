@@ -312,10 +312,16 @@ export function secretView (sealed: unknown): { set: true; fingerprint?: string 
   return isSealed(sealed) ? { set: true, fingerprint: sealed.fp } : { set: true };
 }
 
-/** What a view shows of a clear value this core holds (its files): a fingerprint under the family's key, when this core has it. */
-export function localSecretView (family: Family, config: Reader, key: string, value: unknown): { set: boolean; fingerprint?: string } {
+/**
+ * What a view shows of a clear value this core holds (its files): a
+ * fingerprint under the family's key, when this core has it. `kc`: the key
+ * check of the sealed row it is shown beside; when this core holds that key
+ * (the previous root during a change of the key root), the fingerprint is
+ * computed under it, so an equal value shows the row's fingerprint.
+ */
+export function localSecretView (family: Family, config: Reader, key: string, value: unknown, kc?: unknown): { set: boolean; fingerprint?: string } {
   if (value === undefined || value === null || value === '') return { set: false };
-  const material = openingKey(family, config);
+  const material = (kc != null ? openingKeys(family, config).find((m) => m.check === kc) : undefined) ?? openingKey(family, config);
   return material == null ? { set: true } : { set: true, fingerprint: fingerprintWith(material, key, value) };
 }
 

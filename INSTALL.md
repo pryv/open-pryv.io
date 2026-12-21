@@ -420,9 +420,10 @@ The change (a single core is the same with one core):
    under R1 read and write under R1; cores under R2 read both and write under R2. **No platform secret write and no
    telemetry header write until the change is finished**: a secret written through a core under R2 is not applied by
    the cores still under R1. While the change is declared these writes are refused (409
-   `platform-config-key-root-change-declared` on the API, an error from `bin/platform-config.js set --secret` and
-   `bin/observability.js set-header`); `force: true` (`--force`) writes one anyway, recorded in the trail. The rows of
-   a core, sealed under `core.secretsKey`, are not affected.
+   `platform-config-key-root-change-declared` on the API, an error from `bin/platform-config.js set --secret`, `import`
+   of a platform secret and `bin/observability.js set-header`); `force: true` (`--force`) writes one anyway, recorded
+   in the trail. `secrets rekey --old-root-file` is refused while a core does not report the root in effect, as
+   `--from-key-root-previous` is (step 3). The rows of a core, sealed under `core.secretsKey`, are not affected.
 3. When `change-root status` shows every core under the new root: `node bin/platform-config.js secrets rekey
    --from-key-root-previous --dry-run`, then without `--dry-run`, on one core. The fingerprints shown for the
    platform secrets change (the value is the same; the re-key is in the platform trail). Refused while a core does
@@ -444,7 +445,10 @@ The change (a single core is the same with one core):
    the core's last sweep pass: the first pass comes about 10 minutes after the core starts, then one every
    `account.autoDeletion.sweepIntervalMs` (6 hours by default); a count made before the core's last start (under
    its former configuration, or during an earlier change) is not counted: status shows "no sweep pass since its
-   last start". Wait for a pass made after each core's last restart. On every core: remove `auth.keyRootPrevious`
+   last start". Wait for a pass made after each core's last restart. A count is also judged against the times
+   `begin` and `finish` recorded, taken from the clock of the host where they ran, so keep the clocks of the cores
+   and of that host in sync (NTP): a core whose clock is behind shows no counted pass for that long. On every core:
+   remove `auth.keyRootPrevious`
    once `change-root status` shows every core with 0 waiting and says "the case now", then restart when convenient
    (`finish` does not wait for it). Status names what keeps that from being true: a core with no pass since its
    last start (a warning), a core without the pinned identity key (it cannot mail links again: its link key comes
@@ -455,7 +459,8 @@ The change (a single core is the same with one core):
    transfer runs and a claim is refused while it is off); a transfer still open there when the feature is switched
    on again after `auth.keyRootPrevious` was removed holds links that no longer verify. A core where
    `auth.keyRootPrevious` is removed while its last count still had transfers waiting keeps them in status ("were still
-   waiting when it was removed", never done) and logs a warning: their links made under it no longer verify. After a
+   waiting when it was removed", never done) and logs a warning: they are not mailed again, and a link made under the
+   removed root no longer verifies (after an aborted change, one made under the root in effect still does). After a
    later change, the release a core wrote for an earlier one is not counted. A recipient the mail server
    refuses is tried again a day later; a mail that did not go out (transport down, no template, kind off) at the
    next pass. Rotate `auth.adminAccessKey` if it held R1. Archive R1 offline with the backups made
@@ -543,7 +548,8 @@ the stored endpoint (`PUT /system/admin/observability/headers`, or `bin/observab
   their provider. After a change of a key, keep the former one in a file only its owner may read and seal the rows
   again under the new one: `node bin/platform-config.js core secrets rekey --old-key-file <file>` on the core whose
   `core.secretsKey` changed, `node bin/platform-config.js secrets rekey --old-root-file <file>` on one core once every
-  core runs the new `auth.keyRoot` (the platform rows and the telemetry headers; `--dry-run` first). Restart
+  core runs the new `auth.keyRoot` (the platform rows and the telemetry headers; `--dry-run` first; refused while a
+  declared change has a core not under the root in effect, `--force` for a core that is gone). Restart
   nothing: the cores follow at their next poll. Rows that open under neither key are listed and left (exit code 2).
 - A core that keeps its own credential pins the key (`platform.configStore.localOnly`), or takes no secret from the
   store at all with `platform.configStore.secrets: false`.
@@ -740,9 +746,11 @@ node bin/platform-config.js seed
   relative one stops the boot, `false` turns it off). Every process of the core reads it when it starts, before the
   store answers: the keys read that early follow their row (`integrity.isActive.*` from the platform store, the
   per-core `logs.console.level` / `logs.file.level`, which a row holds at `warn`, `info` or `debug` only: a level
-  that hides warnings, `error`, stays a line of the files), and a core restarted while the store does not answer runs on
-  the configuration it last applied (one warning) instead of its files alone, however old the file is (there is no
-  maximum age). A core without a cache (`cacheFile: false`) does not apply the rows of the keys read that early
+  that hides warnings, `error`, stays a line of the files), and the worker processes a master restarts while the store
+  does not answer run on the configuration the core last applied (one warning) instead of its files alone, however old
+  the file is (there is no maximum age). A full start of a core (its master) still needs the platform store: started
+  while the store does not answer, the master waits for it, then stops (the store's start and the key-root check
+  need it), and the service manager restarts it until the store answers. A core without a cache (`cacheFile: false`) does not apply the rows of the keys read that early
   (listed as not applied there). Each value is checked again against the core's files at each start (a file line
   tightened since wins); a value a boot check refuses is dropped (`[platform-config-cache-dropped]`), never stops a
   boot, and the master then writes the file again without it before it starts its workers; a file edited,
@@ -751,8 +759,8 @@ node bin/platform-config.js seed
   root: `auth.keyRoot`, else `auth.adminAccessKey`) detects accidents, it is not a security boundary. With
   `auth.keyRoot` set, a rotation of `auth.adminAccessKey` keeps the file valid. Without it, after a change of
   `auth.adminAccessKey`, and once after an upgrade from 2.0.0-rc.108 or earlier (whose files were keyed from the
-  admin key), the file is ignored until the next load rewrites it: a core started then while the store does not
-  answer runs on its files, so it needs the lines the boot requires (below). The account quotas `limits.account.maxEvents` and
+  admin key), the file is ignored until the next load rewrites it: worker processes restarted then while the store
+  does not answer run on their files, so the core needs the lines the boot requires (below). The account quotas `limits.account.maxEvents` and
   `maxAttachmentBytes` apply from the cache once the core's data store is started; while the store does not answer
   they hold the cached value. Keep the file with the data volume (it is recreated at the next load otherwise; in the
   Docker image a boot warning says when its folder is not on a mounted volume), and never copy it to another core

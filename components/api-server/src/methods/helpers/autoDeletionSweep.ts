@@ -297,7 +297,8 @@ export async function createAccountAutoDeletionSweep (config: ConfigLike, overri
         if (released != null && ((released.left ?? 0) > 0 || (released.unprocessed ?? 0) > 0)) {
           logger.warn(`key root: auth.keyRootPrevious was removed while ${released.left ?? 0} account transfer(s) still waited ` +
             `for their links mailed again (and ${released.unprocessed ?? 0} account(s) were not processed in the last pass): ` +
-            'their links made under it no longer verify, and they are not mailed again.');
+            'they are not mailed again, and a link made under the removed root no longer verifies (after an aborted change, ' +
+            'one made under the root in effect still does).');
         }
       }
       if (renewal !== 'renew') return null;

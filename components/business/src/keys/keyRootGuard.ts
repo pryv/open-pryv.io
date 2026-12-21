@@ -217,10 +217,11 @@ export const KEY_ROOT_CHANGE_WRITE_REFUSED_ID = 'platform-config-key-root-change
 /**
  * Why such a write is refused while a change is declared: `what` names the
  * row, `force` how to write it anyway (the API parameter, or the command
- * line option).
+ * line option), `sealed` how the row is sealed (an import writes objects
+ * sealed elsewhere as they are).
  */
-export function keyRootChangeWriteMessage (what: string, force: string): string {
-  return `A change of the key root is declared: ${what} would be sealed under the key root of the core that writes it, ` +
+export function keyRootChangeWriteMessage (what: string, force: string, sealed: string = 'would be sealed under the key root of the core that writes it'): string {
+  return `A change of the key root is declared: ${what} ${sealed}, ` +
     'and the cores still running under the other root cannot open it until they are switched (they keep applying their ' +
     'earlier value, or send no telemetry header). Write it once the change is finished (`node bin/keys.js change-root ' +
     `status\`), or ${force} to write it now knowingly (recorded in the trail).`;
@@ -617,7 +618,8 @@ export const KEY_ROOT_LINKS_PREFIX = KEY_ROOT_CHECK_PREFIX + 'links/';
  * `released`: a change is finished and this core no longer holds
  * `auth.keyRootPrevious` (nothing to mail again there any more); `left`, and
  * `unprocessed`, carried from its last count then: the transfers still
- * waiting when it was removed (their links made under it no longer verify).
+ * waiting when it was removed (not mailed again; a link made under the
+ * removed root no longer verifies, one made under the root in effect does).
  */
 export type TransferLinksRow = {
   v: number;

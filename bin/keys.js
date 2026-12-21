@@ -100,7 +100,10 @@ Commands:
            account.autoDeletion.sweepIntervalMs) and counts only when made
            after the core's last start; a core with no such pass, in a dry run,
            unable to mail links again, with accounts not processed or a mail
-           kind off is named as such and leaves the count not done.
+           kind off is named as such and leaves the count not done. A count
+           is also judged against the times begin and finish recorded, from
+           the clock of the host where they ran: keep the clocks of the cores
+           and of that host in sync (NTP).
     finish With the configuration of a core under the new root (auth.keyRoot
            the new root, auth.keyRootPrevious the former one): the row records
            the new root only. Refused unless every core runs under the new root
@@ -590,8 +593,8 @@ function printTransferLinks (c) {
     } else if (core.released === true) {
       line += 'auth.keyRootPrevious no longer set there (nothing mailed again), since ' + iso(core.at);
       if (core.left > 0) {
-        line += '; ' + core.left + ' transfer(s) were still waiting when it was removed: their links made under it no longer verify, ' +
-          'and they are not mailed again';
+        line += '; ' + core.left + ' transfer(s) were still waiting when it was removed: they are not mailed again, and a link ' +
+          'made under the removed root no longer verifies (after an aborted change, one made under the root in effect still does)';
       }
     } else if (core.off === true) {
       line += 'auto-deletion off there (no transfer runs, and a claim is refused while it is off), last pass at ' + iso(core.at);

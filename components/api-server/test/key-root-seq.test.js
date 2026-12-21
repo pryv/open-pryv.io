@@ -155,6 +155,71 @@ describe('[KRAC] the key root on a running core', function () {
     assert.equal(await platformDB.getPlatformKv(key), written);
   });
 
+  it('[KRBC2] the start (the master\'s key-root check, before it forks): a boot cache signed under a former root the platform row no longer records is not applied and its file removed; one under the root in effect stays', async () => {
+    const crypto = require('node:crypto');
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const bootCache = require('business/src/platformConfig/bootCache.ts');
+    const pc = require('business/src/platformConfig/index.ts');
+    const { keyRootProgressRowKey } = require('business/src/keys/keyRootGuard.ts');
+    const { forgetRecordedKeyRootsForTests } = require('business/src/keys/keyRoot.ts');
+    const NEW_ROOT = 'krbc2-the-new-key-root-of-at-least-thirty-two-chars';
+    const config = getConfigSync();
+    const localId = config.getLocal('core:id');
+    const cacheCoreId = typeof localId === 'string' && localId !== '' ? localId : 'single';
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'krbc2-'));
+    const file = path.join(dir, 'platform-config-cache.json');
+    /** A cache file as the master writes it, its mac keyed by HKDF(root, "platform-config-cache-v1:" + core id). */
+    const writeFile = (root) => {
+      const content = { v: 1, coreId: cacheCoreId, rev: 1, writtenAt: Date.now(), release: 'krbc2', platform: { 'service.name': 'KRBC2 cached name' }, core: {} };
+      const key = Buffer.from(crypto.hkdfSync('sha256', root, Buffer.alloc(0), 'platform-config-cache-v1:' + cacheCoreId, 32));
+      fs.writeFileSync(file, JSON.stringify({ ...content, mac: crypto.createHmac('sha256', key).update(bootCache.canonical(content)).digest('hex') }), { mode: 0o600 });
+    };
+    /** A master that starts: nothing noted, the store not loaded yet, the file read before the store (the boiler lateSync step of bin/master.js). */
+    const freshMaster = () => {
+      forgetRecordedKeyRootsForTests();
+      pc.setLoadedStateForTests(null);
+      const state = bootCache.loadBootCache(config, { path: file });
+      assert.equal(state.usedAtBoot, true, JSON.stringify(state));
+      assert.deepEqual(state.keys.platform, ['service.name']);
+      assert.equal(bootCache.cacheInScope(), true);
+    };
+    const progressKey = keyRootProgressRowKey(String(config.get('core:id') ?? 'single'));
+    const checkBefore = await platformDB.getPlatformKv(KEY_ROOT_CHECK_ROW);
+    const progressBefore = await platformDB.getPlatformKv(progressKey);
+    const loadedBefore = pc.loadedState();
+    const restore = injectTestConfigSnapshot({ auth: { keyRoot: NEW_ROOT, keyRootPrevious: formerAdminKey } });
+    try {
+      // A finished change: the row records the new root only.
+      await platformDB.setPlatformKv(KEY_ROOT_CHECK_ROW, JSON.stringify({ v: 1, checks: [keyRootCheck(NEW_ROOT)], writtenAt: Date.now(), coreId: cacheCoreId }));
+      writeFile(formerAdminKey);
+      freshMaster();
+      await start();
+      assert.equal(bootCache.cacheInScope(), false, 'the cached values are not applied');
+      assert.deepEqual(bootCache.bootCacheState().keys.platform, []);
+      assert.ok(bootCache.bootCacheState().dropped.includes('platform:service.name'), JSON.stringify(bootCache.bootCacheState()));
+      assert.notEqual(config.getScopeAndValue('service:name')?.scope, 'store-cache');
+      assert.equal(fs.existsSync(file), false, 'the file removed');
+      // Signed under the root in effect: kept.
+      writeFile(NEW_ROOT);
+      freshMaster();
+      await start();
+      assert.equal(bootCache.cacheInScope(), true);
+      assert.equal(fs.existsSync(file), true);
+    } finally {
+      restore();
+      bootCache.clearCacheScope(config);
+      bootCache.resetBootCacheStateForTests();
+      forgetRecordedKeyRootsForTests();
+      pc.setLoadedStateForTests(loadedBefore);
+      if (checkBefore == null) await platformDB.deletePlatformKv(KEY_ROOT_CHECK_ROW);
+      else await platformDB.setPlatformKv(KEY_ROOT_CHECK_ROW, checkBefore);
+      if (progressBefore == null) await platformDB.deletePlatformKv(progressKey);
+      else await platformDB.setPlatformKv(progressKey, progressBefore);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('[KRAC3] rollback: what is written under (root A, admin B) reads under (admin A, no root), as an earlier release sees it', async () => {
     const erasedId = 'krac3-' + cuid();
     const restore = injectTestConfigSnapshot({ auth: { keyRoot: formerAdminKey, adminAccessKey: NEW_ADMIN } });

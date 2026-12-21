@@ -10,6 +10,11 @@
   nothing stored changes. Then rotate `auth.adminAccessKey`. New installs made with `bin/init.js` already have it.
   Until then the boot warning, `bin/check-config.js` and the `key-root` setup check name that release.
 
+### Boot cache wording
+
+- Docs: the boot cache carries a core's worker processes through a platform store outage; a full start of a core (its
+  master) still needs the store (the wording since 2.0.0-rc.108 said a restarted core ran on its cache).
+
 ### Key root: a declared change of the key root, core by core
 
 - **`auth.keyRoot` can now be changed**, without stopping the platform: `node bin/keys.js change-root begin`, then
@@ -41,14 +46,19 @@
   dropped at the key-root check of the start, before the workers start, and never signed again under the new root.
 - **While a change is declared, a write of a platform secret row or of the telemetry headers is refused** (409
   `platform-config-key-root-change-declared` on `PUT /system/admin/platform-config/<key>` of a secret key, its
-  validation, and `PUT /system/admin/observability/headers`; `bin/platform-config.js set --secret` and
-  `bin/observability.js set-header` refuse it too): the cores still under the other root could not open it until
-  switched. `force: true` (`--force` on the command line) writes it anyway, recorded in the trail (`force`,
-  `keyRootChangeDeclared`; `admin.cli.observability.headersForced` for `set-header`). `seed --with-secrets` leaves the
-  platform secrets out meanwhile. The rows of a core (sealed under `core.secretsKey`) are not affected.
+  validation, and `PUT /system/admin/observability/headers`; `bin/platform-config.js set --secret`, `import` of a
+  platform secret and `bin/observability.js set-header` refuse it too): the cores still under the other root could not
+  open it until switched. `force: true` (`--force` on the command line) writes it anyway, recorded in the trail
+  (`force`, `keyRootChangeDeclared`; `admin.cli.observability.headersForced` for `set-header`). `seed --with-secrets`
+  leaves the platform secrets out meanwhile. `revert` never writes a secret back (its history keeps fingerprints). The
+  rows of a core (sealed under `core.secretsKey`) are not affected.
+- During a change, the files' value of a secret is shown (`local` in the admin API's secret view; `get`, `list` and
+  `secrets status` of `bin/platform-config.js`) by a fingerprint computed under the key that sealed the row when this
+  core holds it, so an equal value shows the row's fingerprint (it was computed under the root in effect).
 - New flags: `bin/access-tokens.js rekey --from-key-root-previous`, `bin/platform-config.js secrets rekey
   --from-key-root-previous` (the former root from the configuration instead of a file; **refused while a core does
-  not report the root in effect**, `--force` for a core that is gone, recorded), `bin/keys.js pin
+  not report the root in effect**, `--force` for a core that is gone, recorded; while a change is declared,
+  `--old-root-file` is refused the same way), `bin/keys.js pin
   --from-previous-root`. **`bin/keys.js pin` is refused while `auth.keyRootPrevious` is set without that flag** (its
   keys would be the new root's), and on a configuration under the new root once a change is declared or finished.
 - `bin/keys.js status` shows the previous root (recorded or not), a declared change (where each core runs, on which
