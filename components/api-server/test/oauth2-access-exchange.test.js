@@ -580,8 +580,12 @@ describe('[OAXE] OAuth token exchange of a shared access, end to end', function 
     assert.equal(granted[0].record.subjectAccessId, s.id.split(':')[0]);
     assert.equal(granted[0].record.audience, RS_AUD);
     assert.equal(granted[0].record.reused, false);
-    const text = JSON.stringify(rows);
-    for (const secretValue of [s.token, x.access_token, who.username]) assert.ok(!text.includes(secretValue), 'no token nor account name in the audit rows');
+    // The test fixtures give an account its username as internal id: the
+    // account name is looked for outside `userId`, which the row carries by design.
+    const text = JSON.stringify(rows.map((r) => ({ ...r, record: { ...r.record, userId: undefined } })));
+    for (const [what, value] of [['subject token', s.token], ['session token', x.access_token], ['account name', who.username]]) {
+      assert.ok(!text.includes(value), 'no ' + what + ' in the audit rows: ' + text);
+    }
     // The operator purge: the session goes, the shared access stays.
     await purgeClientGrants(purgeId);
     assert.equal(await rowByToken(who, x.access_token, { includeExpired: true }), null);
