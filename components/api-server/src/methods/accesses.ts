@@ -49,6 +49,7 @@ const { getStorageLayer } = require('storage');
 const { integrity } = require('business');
 const { parseAccessRef, serializeAccessRef, composeWireAccess, managingAccessBase, managedAccessesOf, isManagedBy } = require('business/src/accesses/refs.ts');
 const { withoutCredentialUrls } = require('business/src/accesses/credentialUrls.ts');
+const { launchForCaller } = require('business/src/accesses/oauthLaunchWire.ts');
 const AccessLogic = require('business/src/accesses/AccessLogic.ts').default;
 const { ACCESS_CREATION_FORBIDDEN_MESSAGE } = require('business/src/accesses/AccessLogic.ts');
 
@@ -209,7 +210,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
       result.accesses = accesses.map((a: AccessLike) => {
         const wire = attachUsage(withUsage, composeWireAccess(a));
         wire.apiEndpoint = ApiEndpoint.buildForAccess(wire, context.user.username);
-        return mayShowCredentials(context, a) ? wire : withoutCredentials(wire);
+        return launchForCaller(currentAccess.isPersonal(), mayShowCredentials(context, a) ? wire : withoutCredentials(wire));
       });
       next();
     } catch (err) {
@@ -235,7 +236,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
         deletions = (deletions || []).filter((d: AccessLike) => isManagedBy(d, currentAccess.id));
       }
       // A deleted access's token no longer opens anything: never returned.
-      result.accessDeletions = (deletions || []).map((d: AccessLike) => withoutCredentials(attachUsage(withUsage, composeWireAccess(d))));
+      result.accessDeletions = (deletions || []).map((d: AccessLike) => launchForCaller(currentAccess.isPersonal(), withoutCredentials(attachUsage(withUsage, composeWireAccess(d)))));
       next();
     } catch (err) {
       return next(errors.unexpectedError(err));
@@ -286,7 +287,8 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     const ownClientDataRedacted = context.access.type !== 'personal' && head.id === context.access.id;
     const forCaller = <T extends { clientData?: unknown }>(wire: T): T => {
       if (ownClientDataRedacted && wire.clientData != null) wire.clientData = withoutCredentialUrls(wire.clientData);
-      return wire;
+      // The launch context is the hooks' to tell: shown to a personal caller only.
+      return launchForCaller(context.access.isPersonal(), wire);
     };
     const currentSerial = head.serial == null ? null : head.serial;
     const wantsSpecific = ref.serial != null;
@@ -488,8 +490,20 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     cleanupPermissions,
     createAccess,
     cmcAccessProvisionAppScopeHook,
-    addIntegrityToContext
+    addIntegrityToContext,
+    createAnswerLaunchForCaller
   );
+
+  /**
+   * Last step of a create: an access a session creates inherits the
+   * session's launch (`clientData.oauth.launch`); its creator, and the holder
+   * it hands the token to, read the answer without it. After the integrity
+   * step, which checks the access as stored.
+   */
+  function createAnswerLaunchForCaller (context: MethodContext, _params: AccessesCreateParams, result: AccessesCreateResult, next: MethodNext) {
+    if (result.access != null) result.access = launchForCaller(context.access.isPersonal(), result.access);
+    next();
+  }
 
   // Size limits (limits.fields, limits.accesses), on what the call sends:
   // before the server stamps `clientData` and before the creator's
@@ -1417,7 +1431,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
       const wire = composeWireAccess(newHead);
       wire.apiEndpoint = ApiEndpoint.buildForAccess(wire, context.user.username);
       result.__updateNotification = { baseId: baseId!, serial: newSerial, compositeId: wire.id! };
-      result.access = mayShowCredentials(context, newHead) ? wire : withoutCredentials(wire);
+      result.access = launchForCaller(context.access.isPersonal(), mayShowCredentials(context, newHead) ? wire : withoutCredentials(wire));
       // Refresh the breach-scope reverse-index from the authoritative new head
       // (stateless full-row write; keyed by the base id). Non-fatal — never
       // rejects, so it cannot trip the surrounding catch.
@@ -1772,13 +1786,13 @@ export default async function produceAccessesApiMethods (api: { register (...arg
       // otherwise the flow creates its own, removed with the delegation.)
       const usable = access != null && mayShowCredentials(context, access);
       if (usable && accessMatches(access, params.requestedPermissions, params.clientData)) {
-        result.matchingAccess = composeWireAccess(access);
+        result.matchingAccess = launchForCaller(context.access.isPersonal(), composeWireAccess(access));
         return next();
       }
       // No, we don't have a match. Return other information:
       if (access != null) {
         const wire = composeWireAccess(access);
-        result.mismatchingAccess = usable ? wire : withoutCredentials(wire);
+        result.mismatchingAccess = launchForCaller(context.access.isPersonal(), usable ? wire : withoutCredentials(wire));
       }
       checkPermissions(context, params.requestedPermissions, function (err: Error | null, checkedPermissions?: StreamPermission[] | null, checkError?: unknown) {
         if (err != null) { return next(err); }

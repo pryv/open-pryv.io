@@ -386,8 +386,8 @@ it generic, it reaches the app) or:
 | Member | Rule |
 |---|---|
 | `context` | any JSON value, at most 2048 bytes of JSON: what the sessions of this authorization record, and what the grammar and the hooks get back |
-| `burnId` | 1 to 256 characters: the launch's one-use key; one consent per `burnId`, platform-wide, whatever the client |
-| `exp` | Unix seconds (an integer), after now and at most 24 hours ahead: the consent is refused from then on (`launch-expired`) |
+| `burnId` | 1 to 256 characters: the launch's one-use key; one consent per `burnId`, platform-wide, whatever the client (unique across issuers: prefix it with the issuer) |
+| `exp` | Unix seconds (an integer), after now and at most 24 hours ahead: the launch's own end, the same at every verification; the consent is refused from then on (`launch-expired`); a used `burnId` is kept until then and for 24 hours at least |
 | `subjectBinding` | optional, only that account may consent with the launch, one of two forms: `{ salt, digest }` (salt 16 to 128 characters, digest = base64url(SHA-256(salt \|\| internal user id)), 43 characters), or `{ account }` (1 to 100 characters of `[A-Za-z0-9-]`, any letter case: a name of the account's address, as in its API endpoint) |
 | `reach` | optional, `{ id }`, 1 to 128 characters of `[A-Za-z0-9_-]`: stored with the context; this release does not act on it |
 | `display` | optional, texts by language for the consent screen (at most 8 languages, 300 characters each) |
@@ -404,6 +404,10 @@ contract are dropped.
   (never for the client's maximum set, so a launch cannot lift the client's
   ceiling), at `/authorize` and when the offer is re-derived at `/offer` and
   `/accept`; `parse` must stay deterministic in (scope, client, launch).
+  The offer it derives (permissions, labels, texts) is answered by `/offer`
+  before sign-in to whoever holds the state, an account the launch is not
+  bound to included: subject-specific text belongs in `display` (bound
+  account only), and the permissions must not name the subject.
 - **Display.** The signed-in `/oauth2/authorize/offer` answers
   `launch: { display? }`, for an account the launch is bound to (or any
   account when it has no binding). Signed out, nothing of the launch is
@@ -437,7 +441,10 @@ contract are dropped.
   carries it too, so the chain keeps it after its session is gone), the
   token exchange's derived session, and any access a session creates. A
   re-authorization without `launch` makes sessions without one; earlier chains
-  keep theirs until they end.
+  keep theirs until they end. On the wire (`access-info`, `accesses.get`, the
+  create, update and `checkApp` answers) only the account's personal access
+  reads `oauth.launch`: the session, an access it created and that access's
+  holder read the access without it (the other `oauth` members kept).
 - **The hooks.** `tokenResponse`, `idTokenClaims` and `introspectionClaims`
   get `ctx.launch` (frozen), at the code exchange, at refresh, at the token
   exchange and at introspection; so do `echo` and its own re-parse. No core

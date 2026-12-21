@@ -12,6 +12,10 @@
   address (`subjectBinding: { account }`: its username or an alias, resolved by the core at each consent step).
   Without the hook the parameter is ignored as before. No configuration key. New `reason` values on
   `/oauth2/authorize/*`: `launch-wrong-account`, `launch-expired`, `launch-used`.
+- On the wire, `clientData.oauth.launch` is shown to the account's personal access only: `access-info`,
+  `accesses.get`, the create, update and `checkApp` answers give any other caller (the session, an access it
+  created) the access without it. A used launch stays used for 24 hours at least, whatever `exp` the hook
+  answered; `/offer` answers `launch-expired` as `/accept` does.
 
 ### Group accounts: a member access follows the patient's consent as it stands
 

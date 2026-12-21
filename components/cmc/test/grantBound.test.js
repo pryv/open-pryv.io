@@ -77,7 +77,7 @@ describe('[GRBD] cmc group accounts: the bound of a mint through a grant', () =>
     assert.equal(JSON.stringify(r).includes('grant-tok'), false, 'the token never leaves the read');
   });
 
-  it('[MAB2] withinBound: same id and level, or a lower level, pass; a higher level, an unknown id, a none entry and a descendant-looking id are refused with the stream and level', () => {
+  it('[MAB2] withinBound: same id and level, or a lower level, pass (in any spelling of the id); a higher level, an unknown id, a none entry, a none or unknown level and a descendant-looking id are refused with the stream and level', () => {
     const b = bound([{ streamId: 'vitals', level: 'contribute' }, { streamId: 'notes', level: 'read' }, { streamId: 'notes-private', level: 'none' }]);
     assert.deepEqual(withinBound([{ streamId: 'vitals', level: 'contribute' }, { streamId: 'notes', level: 'read' }], b), { ok: true });
     assert.deepEqual(withinBound([{ streamId: 'vitals', level: 'read' }], b), { ok: true });
@@ -87,9 +87,17 @@ describe('[GRBD] cmc group accounts: the bound of a mint through a grant', () =>
       { streamId: 'other', level: 'read' },
       { streamId: 'notes-private', level: 'read' },
       { streamId: 'vitals:sub', level: 'read' },
+      { streamId: 'notes-private', level: 'none' },
+      { streamId: 'vitals', level: 'none' },
+      { streamId: 'vitals', level: 'foo' },
     ]) {
       assert.deepEqual(withinBound([{ streamId: 'notes', level: 'read' }, p], b), { ok: false, reason: NOT_SUBSET, detail: p }, JSON.stringify(p));
     }
+    // The store prefix is one spelling of the same stream, on either side.
+    assert.deepEqual(withinBound([{ streamId: ':local:vitals', level: 'read' }], b), { ok: true });
+    assert.deepEqual(withinBound([{ streamId: 'labs', level: 'read' }], bound([{ streamId: ':local:labs', level: 'read' }])), { ok: true });
+    // A held level this core does not know grants nothing it can judge.
+    assert.equal(withinBound([{ streamId: 'odd', level: 'read' }], bound([{ streamId: 'odd', level: 'superuser' }])).ok, false);
   });
 
   it('[MAB3] a create-only stream in the bound: create-only asked passes, read and contribute are refused; its default is create-only', () => {
@@ -118,7 +126,7 @@ describe('[GRBD] cmc group accounts: the bound of a mint through a grant', () =>
     assert.equal(r.bound.accessId, 'grant-1');
   });
 
-  it('[MAB5] screenAskedPermissions: *, :local:, a :_cmc: id, a feature entry and a non-string level are refused; absent or empty means the defaults', () => {
+  it('[MAB5] screenAskedPermissions: *, :local:, a :_cmc: id, a feature entry, a non-string, none or unknown level are refused; a present non-list too; absent or empty means the defaults', () => {
     for (const p of [
       { streamId: '*', level: 'read' },
       { streamId: ':local:', level: 'read' },
@@ -126,15 +134,21 @@ describe('[GRBD] cmc group accounts: the bound of a mint through a grant', () =>
       { streamId: ':_cmc:apps:practice:team-a:collectors:x', level: 'contribute' },
       { feature: 'selfRevoke', setting: 'forbidden' },
       { streamId: 'notes', level: 3 },
+      { streamId: 'notes', level: 'none' },
+      { streamId: 'notes', level: 'superuser' },
       null,
     ]) {
       const r = screenAskedPermissions([{ streamId: 'notes', level: 'read' }, p]);
       assert.equal(r.ok, false, JSON.stringify(p));
       assert.equal(r.reason, NOT_SUBSET);
-      assert.deepEqual(r.detail, { streamId: p?.streamId }, JSON.stringify(p));
+      const detail = ['none', 'superuser'].includes(p?.level) ? { streamId: p.streamId, level: p.level } : { streamId: p?.streamId };
+      assert.deepEqual(r.detail, detail, JSON.stringify(p));
     }
-    for (const asked of [undefined, null, [], 'notes']) {
+    for (const asked of [undefined, null, []]) {
       assert.deepEqual(screenAskedPermissions(asked), { ok: true, permissions: null }, JSON.stringify(asked));
+    }
+    for (const asked of ['notes', { streamId: 'notes', level: 'read' }, 3]) {
+      assert.deepEqual(screenAskedPermissions(asked), { ok: false, reason: NOT_SUBSET, detail: { reason: 'permissions-not-a-list' } }, JSON.stringify(asked));
     }
     assert.deepEqual(screenAskedPermissions([{ streamId: 'other', level: 'read', extra: 1 }]), { ok: true, permissions: [{ streamId: 'other', level: 'read' }] }, 'outside any grant is still well formed');
   });
@@ -159,12 +173,16 @@ describe('[GRBD] cmc group accounts: the bound of a mint through a grant', () =>
     assert.equal(core.calls.length, 0);
   });
 
-  it('[MAB7] a malformed answer (no permission list, not a consent grant, no body): peer-rejected', async () => {
+  it('[MAB7] a malformed answer (no permission list, not a consent grant, no id, one stream twice, no body): peer-rejected', async () => {
     for (const body of [
       grantInfo(undefined),
       grantInfo('vitals'),
       grantInfo([{ streamId: 'vitals', level: 'read' }], { clientData: { cmc: { role: 'member' } } }),
       grantInfo([{ streamId: 'vitals', level: 'read' }], { clientData: {} }),
+      // Without its id the injected audit entry could not be told apart.
+      grantInfo([{ streamId: 'vitals', level: 'read' }, { streamId: ':_audit:access-grant-1', level: 'read' }], { id: undefined }),
+      grantInfo([{ streamId: 'vitals', level: 'read' }], { id: '' }),
+      grantInfo([{ streamId: 'vitals', level: 'read' }, { streamId: ':local:vitals', level: 'manage' }]),
       null,
     ]) {
       const r = await memberMintBound({ grantApiEndpoint: GRANT_ENDPOINT, asked: null, deps: { fetch: fakeCore([{ status: 200, body }]).fetch } });
@@ -176,6 +194,11 @@ describe('[GRBD] cmc group accounts: the bound of a mint through a grant', () =>
     for (const [status, id] of [[401, 'invalid-access-token'], [403, 'invalid-access-token'], [403, 'forbidden'], [404, 'unknown-resource']]) {
       const r = await memberMintBound({ grantApiEndpoint: GRANT_ENDPOINT, asked: [{ streamId: 'vitals', level: 'read' }], deps: { fetch: fakeCore([{ status, body: { error: { id, message: 'no' } } }]).fetch } });
       assert.deepEqual(r, { ok: false, reason: REJECTED, detail: { peerErrorId: id, httpStatus: status } }, status + ' ' + id);
+    }
+    // A peer's error id is kept only when it reads as one: it lands on a stream every member reads.
+    for (const id of ['<b>x</b>', 'a'.repeat(101), 'two words']) {
+      const r = await memberMintBound({ grantApiEndpoint: GRANT_ENDPOINT, asked: null, deps: { fetch: fakeCore([{ status: 403, body: { error: { id } } }]).fetch } });
+      assert.deepEqual(r, { ok: false, reason: REJECTED, detail: { peerErrorId: undefined, httpStatus: 403 } }, id);
     }
   });
 });

@@ -85,7 +85,7 @@ import { consentAudienceRefusal, consentAudienceAnswer, auditAudienceRefusal, ad
 import type { PerUserIssuerOf } from '../perUserIssuer.ts';
 import { requestIssuer, stateIssuerRefusal } from '../perUserIssuer.ts';
 import type { LaunchContext, VerifiedLaunch, ResolveAccountName } from '../launchState.ts';
-import { launchContextOf, launchIdOf } from '../launchState.ts';
+import { launchContextOf, launchIdOf, MAX_LAUNCH_LIFETIME_SECONDS } from '../launchState.ts';
 const require = createRequire(import.meta.url);
 
 const { resolveStateOffer, launchBindingRefusal } = require('./offer.ts');
@@ -627,7 +627,11 @@ export function handleAccept (deps: AcceptDeps) {
     if (launch != null) {
       let fresh: boolean;
       try {
-        fresh = await markLaunchUsed(deps.platform, launch.burnId, launch.exp * 1000);
+        // Kept for the longest life a launch may have, whatever `exp` the
+        // hook answered: an `exp` taken relative to the verification must not
+        // let a consumed launch be verified and consented again.
+        fresh = await markLaunchUsed(deps.platform, launch.burnId,
+          Math.max(launch.exp * 1000, Date.now() + MAX_LAUNCH_LIFETIME_SECONDS * 1000));
       } catch (err: unknown) {
         await releaseUnit();
         logServerError('accept: the launch could not be marked used', err);

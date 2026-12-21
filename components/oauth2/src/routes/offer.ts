@@ -214,7 +214,10 @@ export async function launchBindingRefusal (
     return { status: 500, body: { error: 'server_error', error_description: 'failed to check the launch binding' } };
   }
   if (bound) return null;
-  await audit('oauth.consent.refused', { ...auditFields, reason: LAUNCH_WRONG_ACCOUNT.reason, launchId: launchIdOf(launch.burnId) });
+  // The attempting account is named (`attemptedBy`, the row stays on the
+  // platform trail): the one useful field of an incident ("who tried a
+  // launch bound to someone else").
+  await audit('oauth.consent.refused', { ...auditFields, attemptedBy: userId, reason: LAUNCH_WRONG_ACCOUNT.reason, launchId: launchIdOf(launch.burnId) });
   return { status: 403, body: LAUNCH_WRONG_ACCOUNT };
 }
 
@@ -317,6 +320,12 @@ export function handleOffer (deps: OfferDeps) {
     // A launch bound to one account: told here, to the signed-in account
     // about itself only, before the screen (and the launch's texts) is shown.
     if (r.launch != null) {
+      // A launch past its own expiry: answered as /accept will answer it.
+      if (Date.now() / 1000 >= r.launch.exp) {
+        return sendJson(res, 400, {
+          error: 'invalid_request', error_description: 'the launch has expired, restart the authorization flow', reason: 'launch-expired',
+        });
+      }
       const refused = await launchBindingRefusal(r.launch, session.userId, deps.resolveAccountName,
         { clientId: c.clientId, requestedScope: verified.payload.scope });
       if (refused != null) return sendJson(res, refused.status, refused.body);

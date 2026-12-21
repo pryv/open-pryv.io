@@ -122,7 +122,9 @@
  *   - `burnId`: 1 to 256 characters, the launch's one-use key: one consent
  *     per `burnId`, platform-wide;
  *   - `exp`: Unix seconds (an integer), after now and at most a day ahead;
- *     the consent is refused from then on;
+ *     the consent is refused from then on. It is the launch's own end: the
+ *     same launch gets the same `exp`, and a launch past it is refused by
+ *     the hook (the core keeps a used `burnId` for a day at least);
  *   - `subjectBinding`: only that account may consent with the launch, in
  *     one of two forms: `{ salt, digest }` (salt 16 to 128 characters,
  *     digest = base64url(SHA-256(salt || internal user id))), or

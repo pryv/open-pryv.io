@@ -19,7 +19,7 @@
  * - No bound, no answer: a grant that cannot be read (unreachable, refused,
  *   gone, malformed answer) fails the call; nothing is cached, nothing falls
  *   back to local records.
- * - Exact stream ids: an ask names a stream id the grant holds, at a level
+ * - Exact stream ids (`:local:x` is `x`): an ask names a stream id the grant holds, at a level
  *   with no capability beyond it. A descendant of a granted stream is
  *   refused (this core does not hold the patient's stream tree).
  * - `none` entries are kept in the bound: they grant nothing, so an ask
@@ -50,6 +50,14 @@ type GrantBound = { accessId: string | null; type: string | null; expires: numbe
 
 type BoundFailure = { ok: false; reason: string; detail?: Record<string, unknown> };
 
+/** The levels an ask may name, and a held entry must have to be asked: the positive ones this core knows. */
+const POSITIVE_LEVELS: ReadonlySet<string> = new Set(['read', 'create-only', 'contribute', 'manage']);
+
+/** A stream id as the permission walk reads it (`:local:x` is `x`). */
+function canonicalId (streamId: string): string {
+  return C.canonicalLocalStreamId(streamId) as string;
+}
+
 /**
  * True when a permission streamId resolves to a store root (`*`, or the local
  * store-prefix alias `:local:` which the permission walk treats as `*`).
@@ -67,18 +75,24 @@ function isDataStreamId (streamId: unknown): streamId is string {
 
 /**
  * Local, no network: every entry is a stream permission on a named data
- * stream with a string level. Absent, not a list or empty: `null` (the
- * defaults). `*` would reach the patient's `:_cmc:` tree (the inbox holds
+ * stream at a positive level this core knows (`none` or an unknown level is
+ * refused here, never left to the patient's core). Absent or empty: `null`
+ * (the defaults); present but not a list: refused (an ask that meant to
+ * narrow never gets the defaults). `*` would reach the patient's `:_cmc:` tree (the inbox holds
  * the patient's other grant tokens), and the channel streams are never
  * delegated.
  */
 function screenAskedPermissions (asked: unknown): { ok: true; permissions: StreamPermissionLike[] | null } | BoundFailure {
-  if (!Array.isArray(asked) || asked.length === 0) return { ok: true, permissions: null };
+  if (asked == null || (Array.isArray(asked) && asked.length === 0)) return { ok: true, permissions: null };
+  if (!Array.isArray(asked)) return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET, detail: { reason: 'permissions-not-a-list' } };
   const out: StreamPermissionLike[] = [];
   for (const p of asked) {
     const { streamId, level } = (p != null && typeof p === 'object' ? p : {}) as { streamId?: unknown; level?: unknown };
     if (!isDataStreamId(streamId) || typeof level !== 'string') {
       return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET, detail: { streamId } };
+    }
+    if (!POSITIVE_LEVELS.has(level)) {
+      return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET, detail: { streamId, level: level.slice(0, 32) } };
     }
     out.push({ streamId, level });
   }
@@ -92,23 +106,32 @@ function screenAskedPermissions (asked: unknown): { ok: true; permissions: Strea
  * not the patient's consent: dropped, or every member would read the
  * grant's audit trail.
  */
-function dataPermissionsOf (permissions: unknown[], grantId: string | null): StreamPermissionLike[] {
+function dataPermissionsOf (permissions: unknown[], grantId: string): StreamPermissionLike[] | null {
   const out: StreamPermissionLike[] = [];
+  const seen = new Set<string>();
   for (const p of permissions) {
     if (p == null || typeof p !== 'object') continue;
     if (isInjectedPermission(p as Permission, grantId)) continue;
     const { streamId, level } = p as { streamId?: unknown; level?: unknown };
     if (!isDataStreamId(streamId) || typeof level !== 'string') continue;
-    out.push({ streamId, level });
+    // A grant holds one entry per stream: an answer naming one stream twice
+    // (in any spelling) is not a grant's.
+    const id = canonicalId(streamId);
+    if (seen.has(id)) return null;
+    seen.add(id);
+    out.push({ streamId: id, level });
   }
   return out;
 }
 
+/** A peer's error id, kept only when it reads as one (it lands on a stream every member reads). */
+const PEER_ERROR_ID_RE = /^[A-Za-z0-9-]{1,100}$/;
+
 function peerErrorIdOf (body: unknown): string | undefined {
   const err = (body as { error?: { id?: unknown; data?: { id?: unknown } } } | null | undefined)?.error;
   const inner = err?.data?.id;
-  if (typeof inner === 'string') return inner;
-  return typeof err?.id === 'string' ? err.id : undefined;
+  const id = typeof inner === 'string' ? inner : err?.id;
+  return typeof id === 'string' && PEER_ERROR_ID_RE.test(id) ? id : undefined;
 }
 
 /**
@@ -145,29 +168,38 @@ async function readGrantBound (params: { grantApiEndpoint: string; deps: Outboun
   }
   if (!r.ok) return readFailure(r);
   const body = r.body as { id?: unknown; type?: unknown; expires?: unknown; permissions?: unknown; clientData?: { cmc?: { role?: unknown } } } | null;
-  // The answer must be a consent grant's: a permission list, and the role
-  // the patient's core stamps on every consent grant.
-  if (body == null || typeof body !== 'object' || !Array.isArray(body.permissions) || body.clientData?.cmc?.role !== C.ROLE_COUNTERPARTY) {
+  // The answer must be a consent grant's: its id (without it the injected
+  // audit entry cannot be told apart), a permission list, and the role the
+  // patient's core stamps on every consent grant.
+  if (body == null || typeof body !== 'object' || typeof body.id !== 'string' || body.id.length === 0 ||
+      !Array.isArray(body.permissions) || body.clientData?.cmc?.role !== C.ROLE_COUNTERPARTY) {
     return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_PEER_REJECTED, detail: { httpStatus: r.status } };
   }
-  const accessId = typeof body.id === 'string' ? body.id : null;
+  const accessId = body.id;
+  // The audit entry names the base id; `access-info` reports the wire id.
+  const data = dataPermissionsOf(body.permissions, accessBaseId(accessId) ?? accessId);
+  if (data == null) return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_PEER_REJECTED, detail: { httpStatus: r.status } };
   return {
     ok: true,
     bound: {
       accessId,
       type: typeof body.type === 'string' ? body.type : null,
       expires: typeof body.expires === 'number' ? body.expires : null,
-      // The audit entry names the base id; `access-info` reports the wire id.
-      data: dataPermissionsOf(body.permissions, accessId == null ? null : (accessBaseId(accessId) ?? accessId)),
+      data,
     },
   };
 }
 
-/** Pure: each asked entry names a stream id of the bound at a level without capability excess. */
+/**
+ * Pure: each asked entry names a stream id of the bound (in any spelling),
+ * held at a positive level, at a positive level without capability excess.
+ */
 function withinBound (asked: StreamPermissionLike[], bound: GrantBound): { ok: true } | BoundFailure {
   for (const p of asked) {
-    const held = bound.data.find((o) => o.streamId === p.streamId);
-    if (held == null || levelCapabilityExcess(p.level as PermissionLevel, held.level as PermissionLevel).length > 0) {
+    const id = canonicalId(p.streamId);
+    const held = bound.data.find((o) => canonicalId(o.streamId) === id);
+    if (held == null || !POSITIVE_LEVELS.has(held.level) || !POSITIVE_LEVELS.has(p.level) ||
+        levelCapabilityExcess(p.level as PermissionLevel, held.level as PermissionLevel).length > 0) {
       return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET, detail: { streamId: p.streamId, level: p.level } };
     }
   }

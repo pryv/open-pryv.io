@@ -103,7 +103,7 @@ export type OAuthAuditPayload = {
   codeId?: string;
   oldTokenId?: string;
   newTokenId?: string;
-  attemptedBy?: string; // for oauth.code.reused: IP / fingerprint of the second attempt
+  attemptedBy?: string; // oauth.code.reused: IP / fingerprint of the second attempt; oauth.consent.refused (launch-wrong-account): the signed-in account's id
   dpopJkt?: string; // DPoP-bound issuances: RFC 7638 thumbprint of the bound key
   offerName?: string;
   offerCapabilityId?: string;

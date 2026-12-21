@@ -388,7 +388,9 @@ describe('[OLNC] OAuth launch context end to end', function () {
       assert.equal(r.status, 403, JSON.stringify(r.body));
       assert.deepEqual([r.body.error, r.body.reason], ['access_denied', 'launch-wrong-account']);
     }
-    assert.equal(rows.filter((r) => r.event === 'oauth.consent.refused' && r.record.reason === 'launch-wrong-account').length, 2);
+    const refusedRows = rows.filter((r) => r.event === 'oauth.consent.refused' && r.record.reason === 'launch-wrong-account');
+    assert.equal(refusedRows.length, 2);
+    assert.deepEqual(refusedRows.map((r) => r.record.attemptedBy), [other.userId, other.userId], 'the attempting account is named');
     assert.ok(!(await accesses(other)).some((x) => x.name === 'oauth-grant:' + connId || x.name === 'oauth:' + connId));
     assert.equal(await storage.isLaunchUsed(platformDB, l.burnId), false);
     // The bound account consents with the same state.
@@ -433,6 +435,30 @@ describe('[OLNC] OAuth launch context end to end', function () {
     assert.equal(a.status, 400, JSON.stringify(a.body));
     assert.deepEqual([a.body.error, a.body.reason], ['invalid_request', 'launch-expired']);
     assert.ok(!(await accesses(who)).some((x) => x.name === 'oauth-grant:' + connId));
+  });
+
+  it('[OLNC26] /offer signed in with a launch past its expiry: launch-expired, as /accept answers it', async () => {
+    const who = await newUser();
+    const l = newLaunch({ exp: nowSeconds() + 2 });
+    const state = consentState(await authorize({ launch: l.value }));
+    await new Promise((resolve) => setTimeout(resolve, (l.answer.exp - Date.now() / 1000) * 1000 + 100));
+    const o = await offer(state, who);
+    assert.equal(o.status, 400, JSON.stringify(o.body));
+    assert.deepEqual([o.body.error, o.body.reason], ['invalid_request', 'launch-expired']);
+    assert.equal(o.body.launch, undefined, 'no launch texts');
+  });
+
+  it('[OLNC27] a used launch stays used for a day at least, whatever exp the hook answered: a verification after that exp, with a later one, is still launch-used', async () => {
+    const who = await newUser();
+    const l = newLaunch({ exp: nowSeconds() + 2 });
+    const first = await accept(consentState(await authorize({ launch: l.value })), who);
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    await new Promise((resolve) => setTimeout(resolve, (l.answer.exp - Date.now() / 1000) * 1000 + 100));
+    // The hook now answers the same launch with a later exp (relative to the verification).
+    launches.set(l.value, { ...l.answer, exp: nowSeconds() + 600 });
+    const e = redirectedError(await authorize({ launch: l.value }));
+    assert.deepEqual(e, { error: 'invalid_request', description: 'launch already used' });
+    assert.equal(await storage.isLaunchUsed(platformDB, l.burnId), true);
   });
 
   it('[OLNC11] the code exchange: the hooks and the echo get the launch (frozen); the answer has no core launch member', async () => {
@@ -529,7 +555,7 @@ describe('[OLNC] OAuth launch context end to end', function () {
     assert.equal(created.status, 403, JSON.stringify(created.body));
   });
 
-  it('[OLNC16] an access the session creates inherits its launch', async () => {
+  it('[OLNC16] an access the session creates inherits its launch; on the wire only the personal access reads it', async () => {
     const who = await newUser();
     const l = newLaunch();
     const t = await connectorToken(who, { launch: l.value, cid: freeId, aud: null, scope: 'offline_access read/a' });
@@ -539,6 +565,26 @@ describe('[OLNC] OAuth launch context end to end', function () {
     const child = (await accesses(who)).find((x) => x.id === created.body.access.id);
     assert.deepEqual(child.clientData.oauth.launch, l.stored);
     assert.equal(child.clientData.oauth.dataGrantId, (await rowOf(who, t.access_token)).clientData.oauth.dataGrantId);
+    // On the wire, the launch is shown to the personal access only: the
+    // session's create answer, its list, and the child's own holder read the
+    // access without it (the other oauth members kept).
+    assert.equal(created.body.access.clientData?.oauth?.launch, undefined, 'create answer');
+    assert.ok(created.body.access.clientData?.oauth?.dataGrantId != null, 'create answer keeps the grant link');
+    const listed = await coreRequest.get('/' + who.username + '/accesses').set('Authorization', t.access_token);
+    assert.equal(listed.status, 200, JSON.stringify(listed.body));
+    const listedChild = listed.body.accesses.find((x) => x.id === created.body.access.id);
+    assert.ok(listedChild != null && listedChild.clientData?.oauth?.launch === undefined, 'the session\'s list');
+    const one = await coreRequest.get('/' + who.username + '/accesses/' + created.body.access.id).set('Authorization', t.access_token);
+    assert.equal(one.status, 200, JSON.stringify(one.body));
+    assert.equal(one.body.access.clientData?.oauth?.launch, undefined, 'the session\'s get');
+    for (const token of [created.body.access.token, t.access_token]) {
+      const info = await coreRequest.get('/' + who.username + '/access-info').set('Authorization', token);
+      assert.equal(info.status, 200, JSON.stringify(info.body));
+      assert.equal(info.body.clientData?.oauth?.launch, undefined, 'access-info');
+      assert.ok(info.body.clientData?.oauth?.dataGrantId != null, 'access-info keeps the grant link');
+    }
+    // The personal access sees it on the child and on the session.
+    assert.deepEqual((await accesses(who)).find((x) => x.id === created.body.access.id).clientData.oauth.launch, l.stored);
     // Created by a session without a launch: none.
     const plain = await connectorToken(who, { cid: freeId, aud: null, scope: 'offline_access read/a' });
     const c2 = await coreRequest.post('/' + who.username + '/accesses').set('Authorization', plain.access_token)

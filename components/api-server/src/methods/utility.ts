@@ -19,6 +19,7 @@ const { getPasswordRules } = require('business/src/users/index.ts');
 const updateAccessUsageStats = require('./helpers/updateAccessUsageStats.ts').default;
 const { resetAuditEnrichment } = require('./helpers/auditedCall.ts') as typeof import('./helpers/auditedCall.ts');
 const { withoutCredentialUrls } = require('business/src/accesses/credentialUrls.ts');
+const { withoutOAuthLaunch } = require('business/src/accesses/oauthLaunchWire.ts');
 const { composeWireAccess } = require('business/src/accesses/refs.ts') as typeof import('business/src/accesses/refs.ts');
 
 type AuditModule = {
@@ -95,6 +96,10 @@ export default async function (api: { register: (...args: unknown[]) => void; ca
     // As accesses.get: clientData can hold endpoints another account stamped
     // there (a peer's back-channel), whose tokens are not the holder's to read.
     if (result.clientData != null) result.clientData = withoutCredentialUrls(result.clientData);
+    // An OAuth session's launch context is the extension's hooks' to tell: a
+    // personal access sees it, any other access (the session, an access it
+    // created) does not.
+    if (result.clientData != null && context.access.isPersonal() !== true) result.clientData = withoutOAuthLaunch(result.clientData);
     result.user = {};
     // Report the access alias instead of the real username when this access
     // carries one (de-identification); otherwise the canonical primary
