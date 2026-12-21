@@ -345,19 +345,32 @@ export const DISPLAY_IDENTITY_FIELDS = ['clientName', 'name', 'description', 'lo
  * Version 2: version 1 and `regions` (the regions decide which reviewers act
  * on the client: a developer must not move its client to other reviewers
  * without a review).
+ *
+ * Version 3: version 2 and the vetted fields added since (the shared-access
+ * exchange role and its lifetime): `VETTED_FIELDS` as it
+ * stands. The lists of versions 1 and 2 are written out, never derived from
+ * `VETTED_FIELDS`: a field added there must not change the digest of a review
+ * already stored (it would stop standing).
  */
+const VETTED_FIELDS_V1: readonly string[] = Object.freeze([
+  'redirectUris', 'scope', 'jwks', 'jwksUri', 'tokenEndpointAuthMethod', 'tokenEndpointAuthSigningAlgs', 'grantTypes',
+  'allowedAudiences', 'anyAudience', 'allowFeatures', 'canIntrospect', 'canExchange', 'launchTypes',
+  'accessTokenTTL', 'refreshTokenTTL', 'refreshTokenAbsoluteTTL', 'offlineAccessAllowed',
+]);
 const DIGEST_FIELDS_V1: readonly string[] = Object.freeze([
-  ...VETTED_FIELDS, ...DISPLAY_IDENTITY_FIELDS,
+  ...VETTED_FIELDS_V1, ...DISPLAY_IDENTITY_FIELDS,
   'allowInsecureRedirect', 'subjectType', 'maxEntries', 'dpopBoundAccessTokens', 'tokenResponseExtras', 'applicationType',
   'kind', 'cmcOffers', 'owner',
 ]);
+const DIGEST_FIELDS_V2: readonly string[] = Object.freeze([...DIGEST_FIELDS_V1, 'regions']);
 const DIGEST_FIELD_LISTS: Readonly<Record<number, readonly string[]>> = Object.freeze({
   1: DIGEST_FIELDS_V1,
-  2: Object.freeze([...DIGEST_FIELDS_V1, 'regions']),
+  2: DIGEST_FIELDS_V2,
+  3: Object.freeze([...DIGEST_FIELDS_V2, ...VETTED_FIELDS.filter((f) => !VETTED_FIELDS_V1.includes(f))]),
 });
 
 /** The review version `validate` writes. */
-export const VALIDATION_DIGEST_VERSION = 2;
+export const VALIDATION_DIGEST_VERSION = 3;
 
 /** The fields the current review version covers. */
 export const VALIDATION_DIGEST_FIELDS: readonly string[] = DIGEST_FIELD_LISTS[VALIDATION_DIGEST_VERSION];

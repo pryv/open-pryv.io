@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### OAuth: app reviews stand when a vetted field is added
+
+- `components/oauth2/src/clientValidation.ts`: the field lists of review versions 1 and 2 are written out instead
+  of spreading `VETTED_FIELDS`, so a vetted field added to the registry (here `canExchangeAccess` and
+  `accessExchangeTTL`) no longer changes the digest of a review already stored, which would have taken the
+  `appValidated` level away from every reviewed client. New review version 3 covers the fields added since. Test
+  `[OCVL6]`.
+
 ### OAuth: the exchange of a shared access, bound through `dataGrantId`
 
 - `components/oauth2/src/grants/exchangeCaller.ts`: the caller authentication of the token exchange (leader fallback
