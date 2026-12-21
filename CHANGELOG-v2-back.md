@@ -1,6 +1,6 @@
 # Changelog - Internal (no API impact)
 
-## Unreleased
+## 2.0.0-rc.110 - 2026-12-21
 
 ### Group accounts: the bound of a member access is the grant as read
 

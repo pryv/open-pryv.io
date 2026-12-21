@@ -1,6 +1,46 @@
 # Changelog - API Changes
 
-## Unreleased
+## 2.0.0-rc.110 - 2026-12-21
+
+### Operator notices for this release
+
+Each point is detailed in its section below (or in CHANGELOG-v2-back).
+
+- **Upcoming BREAKING: `auth.keyRoot` mandatory from 2.0.0-rc.112** (at the latest 2.0.0): a core without it then
+  refuses to start. Before upgrading to that release, set `auth.keyRoot` to the current value of
+  `auth.adminAccessKey` on every core and restart (nothing stored changes), then rotate `auth.adminAccessKey`. This
+  release warns at boot, in `bin/check-config.js` and in the `key-root` setup check.
+- **Telemetry headers bound to their endpoint:** headers entered from now on (portal, `PUT
+  /system/admin/observability/headers`, `bin/observability.js set-header`) are sealed with the endpoint they were
+  entered for and are not sent by a core whose endpoint in effect is another one. A row written by an earlier
+  release keeps working, unbound: enter the headers again once every core runs this release. An earlier release
+  cannot read the new form and sends no header: do not set headers until every core runs this release; after a
+  rollback, run `set-header` from the rolled-back core. `show` no longer prints header names; `set-header` drops the
+  headers entered for another endpoint.
+- **Third-party sign-in in the platform store:** `sso.enabled`, `sso.landingPageURL`, `sso.callbackBaseURL` and the
+  sealed `sso.providers` can be rows of one core (owner, recent second factor), applied at the workers' next start;
+  a row replaces the core's file list; not applied where the boot would refuse it (multi-core with the embedded
+  DNS, shared secrets off, no `sso.stateKey` in the files). `sso.stateKey` stays a file line. A lockdown naming
+  these keys is refused by an earlier release: put the earlier profile back before a rollback.
+- **Re-key tools:** `bin/platform-config.js secrets rekey --old-root-file <file>` and `core secrets rekey
+  --old-key-file <file>` seal the stored secrets again after a change of the key root or of a `core.secretsKey`
+  (key file mode 600, never printed; exit 2 when a row is left unopened; restart nothing).
+- **Key root tools:** `bin/keys.js status` and `pin` (TOTP secrets and the erasure ledger by default, written to a
+  new file); the command-line tools refuse on a key-root mismatch, read-only commands included. New file-only
+  setting `auth.keyRootPrevious` (leave it empty: this release cannot declare a change of the root). The bootstrap
+  bundle may be version 7 (pinned keys, `auth.keyRootPrevious`): a core of an earlier release refuses it; join no
+  core while releases are mixed.
+- **Plugin-internal streams** (`:_cmc:_internal…`, `:_delegation:_internal…`, the shared secrets and the emails
+  container) are out of every API read and write, for every access.
+- **rqlited:** a core catching up on its Raft log no longer fails its own start.
+- **OAuth launch context and group-account member accesses:** `/oauth2/authorize` accepts `launch` when the
+  installed OAuth extension implements `verifyLaunch` (no configuration key; without the hook nothing changes). A
+  member access minted through a patient's consent is now bounded by the patient's grant as it stands, read on the
+  patient's core: an ask beyond it fails at dispatch (`cmc-member-access-permissions-not-subset`) instead of HTTP 400
+  at write, and an offer carrying a `none` mask is refused at write.
+- **Portal:** the default portal entry serves the published platform portal 0.15.0 (sign-in providers of a core,
+  telemetry headers dialog, the generic bound-secret guard).
+- No migration, no dependency change. Pull the new image, or check out the tag and run `npm install`.
 
 ### OAuth: launch context on an authorization (registry clients)
 
