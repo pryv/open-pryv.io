@@ -77,6 +77,7 @@ function relationship ({ reach = true, completed = true } = {}) {
 function fakePeer ({ bound = [{ streamId: 'notes', level: 'read' }, { streamId: 'vitals', level: 'contribute' }], grantType = 'app', create = null } = {}) {
   const calls = [];
   const children = new Map();
+  const failing = { childRead: false, childDelete: false };
   let n = 0;
   const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   const fetch = async (url, init = {}) => {
@@ -84,6 +85,9 @@ function fakePeer ({ bound = [{ streamId: 'notes', level: 'read' }, { streamId: 
     const path = new URL(url).pathname.replace(/^\//, '');
     calls.push({ method, path, body: init.body != null ? JSON.parse(init.body) : null });
     if (path === 'access-info') return json(200, { id: 'grant-1', type: grantType, permissions: bound, clientData: { cmc: { role: 'counterparty' } } });
+    if (path.startsWith('accesses/') && ((method === 'GET' && failing.childRead) || (method === 'DELETE' && failing.childDelete))) {
+      return json(500, { error: { id: 'unexpected-error' } });
+    }
     if (path === 'accesses' && method === 'POST') {
       if (create != null) return create();
       const body = JSON.parse(init.body);
@@ -96,7 +100,11 @@ function fakePeer ({ bound = [{ streamId: 'notes', level: 'read' }, { streamId: 
     if (method === 'DELETE') { children.delete(id); return json(200, { accessDeletion: { id } }); }
     return json(400, { error: { id: 'unexpected' } });
   };
-  return { fetch, calls, children };
+  return { fetch, calls, children, failing };
+}
+
+function reachRecords (mall) {
+  return [...mall._events.values()].filter((e) => e.type === 'cmc-internal/reach-cmc');
 }
 
 function fakeRegistry ({ askOk = true, mintOk = true } = {}) {
@@ -220,6 +228,42 @@ describe('[CMCRRM] cmc relationship reach: the reach access', () => {
     assert.equal(second.ok, true);
     assert.equal(second.reused, false);
     assert.notEqual(second.access.id, first.access.id);
+  });
+
+  it('[RRM7B] a child the accepting core cannot be asked about, or whose delete fails, stays in the ledger and nothing is minted', async () => {
+    const mall = fakeMall({ accesses: [relationship()] });
+    const peer = fakePeer();
+    const registry = fakeRegistry();
+    const id = await aliceId(mall);
+    const first = await run({ mall, peer, registry, input: { id } });
+    assert.equal(first.ok, true);
+    const posts = () => peer.calls.filter((x) => x.method === 'POST').length;
+    // the read fails (5xx): 503, the record kept live, no create
+    peer.failing.childRead = true;
+    const unreadable = await run({ mall, peer, registry, input: { id } });
+    assert.equal(unreadable.status, 503);
+    assert.equal(unreadable.id, 'cmc-reach-peer-unreachable');
+    assert.equal(posts(), 1);
+    assert.equal(reachRecords(mall)[0].content.state, 'live');
+    assert.equal(reachRecords(mall)[0].content.childAccessId, first.access.id);
+    // the child is stale (short of time) and its delete fails: 503, residual, no create
+    peer.failing.childRead = false;
+    peer.children.get(first.access.id).expires = Math.floor(Date.now() / 1000) + 10;
+    peer.failing.childDelete = true;
+    const undeletable = await run({ mall, peer, registry, input: { id } });
+    assert.equal(undeletable.status, 503);
+    assert.equal(posts(), 1);
+    assert.equal(reachRecords(mall)[0].content.state, 'residual');
+    assert.equal(reachRecords(mall)[0].content.childAccessId, first.access.id);
+    // a later call deletes the residual child first, then mints
+    peer.failing.childDelete = false;
+    const healed = await run({ mall, peer, registry, input: { id } });
+    assert.equal(healed.ok, true, JSON.stringify(healed));
+    assert.equal(healed.reused, false);
+    assert.ok(!peer.children.has(first.access.id), 'the residual child is deleted');
+    assert.equal(reachRecords(mall)[0].content.childAccessId, healed.access.id);
+    // every refusal gave its mint token back
+    assert.equal(registry.log.filter((l) => l[0] === 'refund' && l[1] === 'mint').length, 2);
   });
 
   it('[RRM9] the accepting core refuses: stamp refused or invalid is unavailable; another 4xx is peer-rejected with its id; 5xx is unreachable; the mint token is given back', async () => {

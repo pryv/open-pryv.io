@@ -287,12 +287,15 @@ async function handleReachAccess (params: {
       audit.expires = child.expires;
       return { ok: true, access: { id: child.id, apiEndpoint: childApiEndpoint(grantApiEndpoint, child.token), expires: child.expires }, reused, audit };
     };
-    const tryReuse = async (record: ledger.StoredReachRecord | null): Promise<{ id: string; token: string; expires: number } | 'gone' | 'stale' | null> => {
+    // The recorded child: answered again, `gone` (404), `stale` (to be
+    // replaced), or `unreachable` (the accepting core could not say: the
+    // record is kept and nothing is minted, so no child leaves the ledger).
+    const tryReuse = async (record: ledger.StoredReachRecord | null): Promise<{ id: string; token: string; expires: number } | 'gone' | 'stale' | 'unreachable' | null> => {
       if (record == null || record.state !== 'live' || record.grantKey !== grantKey) return null;
       const r = await outbound.requestPeer({ apiEndpoint: grantApiEndpoint, method: 'GET', path: 'accesses/' + encodeURIComponent(record.childAccessId), deps: peerDeps() });
       if (!r.ok) {
         if (r.reason === 'http-4xx' && r.status === 404) return 'gone';
-        return 'stale';
+        return 'unreachable';
       }
       const child = (r.body as { access?: PeerAccess } | null)?.access;
       const remaining = typeof child?.expires === 'number' ? child.expires - now() : 0;
@@ -308,9 +311,22 @@ async function handleReachAccess (params: {
       await giveBack();
       return answer(reusable, true);
     }
-    if (reusable === 'stale' && existing != null) {
+    const peerUnreachable = (): ReachAccessOutcome => refuse(503, CmcErrorIds.REACH_PEER_UNREACHABLE, 'The accepting core could not be reached.');
+    if (reusable === 'unreachable') {
+      await giveBack();
+      return peerUnreachable();
+    }
+    // A child to delete before another is minted: stale now, or left
+    // residual by an earlier call. Its delete failing keeps the record
+    // (`residual`, for the periodic pass) and mints nothing.
+    if (existing != null && existing.grantKey === grantKey && (reusable === 'stale' || existing.state === 'residual')) {
       const del = await deletePeerAccess({ apiEndpoint: grantApiEndpoint, accessId: existing.childAccessId, deps: peerDeps });
-      await ledger.setState(ledgerDeps, userId, recordId, existing.childAccessId, del.ok || (del.reason === 'http-4xx' && del.status === 404) ? 'deleted' : 'residual');
+      const deleted = del.ok || (del.reason === 'http-4xx' && del.status === 404);
+      await ledger.setState(ledgerDeps, userId, recordId, existing.childAccessId, deleted ? 'deleted' : 'residual');
+      if (!deleted) {
+        await giveBack();
+        return peerUnreachable();
+      }
     } else if (reusable === 'gone' && existing != null) {
       await ledger.setState(ledgerDeps, userId, recordId, existing.childAccessId, 'absent');
     }
