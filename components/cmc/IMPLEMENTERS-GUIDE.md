@@ -1715,6 +1715,84 @@ Configuration of the group's core (`cmc:memberAccess:*`): `defaultTtl` 86400, `m
 
 ---
 
+# Reference: Relationship reach
+
+Contract and promises: [README.md](README.md#relationship-reach); flows: [INTERNALS.md](INTERNALS.md#17-relationship-reach-key-ledger-principal-sweeps). An application the **requesting** account authorized (a practice's tool, an OAuth registry client) obtains, through the consent grant the **accepting** account gave, a short-lived read-only access on the accepting account. Off by default on every core.
+
+## Turning it on, and off
+
+Three switches, all needed:
+
+1. **The relationship.** The offer sets `content.request.features.reach: true` and the accept sets `content.features.reach: true`. Silent on either side is false; a membership never has it. The resolved value is stamped on both relationship accesses (`clientData.cmc.features.reach`), on the accept, its inbox mirror and the relationship record. The invite must ask `accessType: 'app'` (a delegable grant): the roster says so as `delegable`.
+2. **The caller.** The personal access, or an access holding `relationshipReach: allowed` (the one feature permission that is denied by default: an access without the entry does not have it, and a child gets it only from a creator that has it). Its entries at `read` or above on `:_cmc:apps:<app>[:<path>]` streams are its **anchors**: it reaches the relationships whose scope stream is an anchor or below one. An OAuth registry client gets the pair only when the operator registered it with `--allow-features relationshipReach` (see `docs/oauth2.md`).
+3. **The cores.** `cmc:reach:enabled: true` on the requesting core and on the accepting core. Every core of a platform runs a release with reach before it is set on any of them.
+
+**Turning it off (accepting account).** Write `consent/scope-update-cmc` on the relationship's collectors stream with `features: { reach: false }` (alone or with `newPermissions`). The accepting core deletes the reach children of the grant, then tells the requesting core, whose copy follows (the roster shows `reach: false`). `reach: true` or any other feature key in a scope update is refused (`cmc-scope-update-feature-refused`, 400); reach is on again only through a new accept of an offer that carries it. On the requesting side, an application loses reach when its access is deleted or updated without the feature (its children are deleted), and loses the relationships of an anchor it no longer holds.
+
+## `cmc.reachRoster`
+
+`GET /{username}/cmc/reach/roster?scope=&limit=&after=` (or `{ method: 'cmc.reachRoster', params }` in a batch call), on the requesting account.
+
+| Parameter | Meaning |
+|---|---|
+| `scope` | optional, a scope id (`g…`) from `scopes`: one scope only; a scope the caller does not anchor answers an empty page |
+| `limit` | entries per page, default 500, at most 1000 |
+| `after` | the opaque `next` of the previous page |
+
+Answer `{ scopes: [{ id, name }], entries: [...], next }`, each entry:
+
+| Field | Meaning |
+|---|---|
+| `id` | `p` + 26 characters: the counterparty, the same in every scope of this account, meaningless outside it |
+| `scope` | `g` + 26 characters: the scope stream the relationship lives on |
+| `state` | `active` (a live relationship record and a completed handshake) or not |
+| `delegable` | the invite asked `accessType: 'app'` |
+| `reach` | this side's resolved value |
+| `sameCore` | the counterparty is hosted on this core |
+| `since` | when the relationship was accepted (Unix seconds); the roster is ordered by it |
+
+Never an endpoint, a token, a username, a host, an access id or a stream id of the counterparty. A launch context's `reach.id` (OAuth) restricts the roster to that one counterparty.
+
+## `cmc.reachAccess`
+
+`POST /{username}/cmc/reach/access` (or in a batch call), on the requesting account, body `{ id, scope?, permissions?, expireAfter? }`.
+
+| Parameter | Meaning |
+|---|---|
+| `id` | a roster `id` |
+| `scope` | the roster `scope`; required when the counterparty is reached in several scopes |
+| `permissions` | optional, `[{ streamId, level: 'read' }]` on named data streams the grant reads; default: every stream the grant reads |
+| `expireAfter` | seconds, within [`minTtl`, `maxTtl`] of the requesting core (60 and 7200 by default), default `defaultTtl` (300) |
+
+Answer `{ access: { id, apiEndpoint, expires }, reused }`. The endpoint (token included) is answered once and never stored, logged or audited: keep it in memory for the time you read. The same (caller's principal, relationship, permission set) gets the same access back while it has `minTtl` left (`reused: true`).
+
+**Gate order.** Nothing leaves the core before the bound is read: an ask token of the principal; the shape of the request; the launch restriction; the relationship (anchored by the caller and by its principal, handshake completed); this side's copy (`reach` true, invite `accessType: 'app'`); `cmc:reach:sameCoreOnly` (true by default: a counterparty on another core is unavailable); the peer-host policy; the in-flight lock (a second call for the same principal and relationship waits up to `inFlightWaitMs`); a mint token; the bound, the grant read live through itself. The principal of an OAuth session is its consent grant, read at each call: it must hold the feature and anchor the scope too.
+
+## Errors
+
+| `error.data.id` (HTTP) | Side | Meaning |
+|---|---|---|
+| `cmc-reach-disabled` (400) | requesting | `cmc:reach:enabled` is off on this core |
+| `cmc-reach-forbidden` (403) | requesting | the caller may not reach relationships (no `relationshipReach: allowed`) |
+| `cmc-reach-unavailable` (400) | requesting | this caller cannot reach this entry now: unknown id, not anchored, no reach, not delegable, handshake pending, another core with `sameCoreOnly`, outside the launch restriction. One answer, no detail, on purpose |
+| `cmc-reach-scope-required` (400) | requesting | the counterparty is reached in several scopes: name one |
+| `cmc-reach-permissions-not-subset` (400) | requesting | a permission that is not `read` on a named data stream, or one the grant does not read |
+| `cmc-reach-expiry-out-of-range` (400) | requesting | `expireAfter` outside [`minTtl`, `maxTtl`] |
+| `cmc-reach-rate-limited` (429) | requesting | the principal's budget is spent: wait `Retry-After` |
+| `cmc-reach-in-flight` (429) | requesting | another call for the same principal and relationship is running: ask again shortly |
+| `cmc-reach-peer-unreachable` (503) | requesting | the accepting core cannot be reached (`Retry-After` when known) |
+| `cmc-reach-peer-rejected` (502) | requesting | the accepting core refused (`data: { peerErrorId, httpStatus }`); a refusal as `reach-off` also turns this side's copy off |
+| `cmc-stamp-required` (403) | accepting | on a relationship with reach, an access created through the grant without a stamp |
+| `cmc-reach-stamp-refused` (403) | accepting | `data.reason`: `disabled` (the accepting core has reach off) or `reach-off` (the relationship's copy says false) |
+| `cmc-reach-stamp-invalid` (400) | accepting | the stamped access is not a `shared` access of `read` entries on named data streams, carries a feature entry, or outlives the accepting core's `maxTtl` |
+| `cmc-scope-update-feature-refused` (400) | accepting | a scope update set a feature other than `reach: false` |
+
+## What the accepting account sees
+
+A reach child is a `shared` access on the accepting account, created through the consent grant, named by the requesting core, with `clientData.cmc = { role: 'reach-child', actor: { name, clientId? }, group: { username, host }, viaAccessId, scopeStreamId, appCode }`: `actor` is the requesting core's word about its application (display text), the rest is rebuilt by the accepting core from the authenticated grant. It holds `read` entries only, plus `accessCreation`, `webhooks` and `secretSharing` `forbidden`, and expires within the accepting core's `cmc:reach:maxTtl`. It is listed under the grant and in the audit like any access the grant created; it ends with the grant, is narrowed with it, and is deleted when the account turns reach off.
+
+---
+
 # Reference: Counterparty accesses (plugin-internal)
 
 After acceptance, two standard Pryv shared accesses exist (one on each side). They serve as the plugin's outbound-delivery credentials. **You generally don't interact with them from app code.**

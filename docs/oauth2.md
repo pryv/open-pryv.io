@@ -389,7 +389,7 @@ it generic, it reaches the app) or:
 | `burnId` | 1 to 256 characters: the launch's one-use key; one consent per `burnId`, platform-wide, whatever the client (unique across issuers: prefix it with the issuer) |
 | `exp` | Unix seconds (an integer), after now and at most 24 hours ahead: the launch's own end, the same at every verification; the consent is refused from then on (`launch-expired`); a used `burnId` is kept until then and for 24 hours at least |
 | `subjectBinding` | optional, only that account may consent with the launch, one of two forms: `{ salt, digest }` (salt 16 to 128 characters, digest = base64url(SHA-256(salt \|\| internal user id)), 43 characters), or `{ account }` (1 to 100 characters of `[A-Za-z0-9-]`, any letter case: a name of the account's address, as in its API endpoint) |
-| `reach` | optional, `{ id }`, 1 to 128 characters of `[A-Za-z0-9_-]`: stored with the context; this release does not act on it |
+| `reach` | optional, `{ id }`, 1 to 128 characters of `[A-Za-z0-9_-]`: stored with the context, and honoured by the relationship reach methods: the roster and the reach access of the sessions of this authorization (and of the accesses they create) are held to that one roster id (`components/cmc/README.md` § "Relationship reach") |
 | `display` | optional, texts by language for the consent screen (at most 8 languages, 300 characters each) |
 
 The whole answer is at most 4096 bytes of JSON; a bound exceeded is a
