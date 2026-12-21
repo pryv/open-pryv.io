@@ -29,7 +29,10 @@
   instance keeps its own); the reach instance is keyed by the principal.
 - `cmc/src/reachSweep.ts` (new): relationship end, peer end, principal end, periodic pass, erasure; called from the
   member sweep's entry points (a reach failure never stops a member sweep) and, for a deleted non-relationship
-  access (a principal), from the accesses delete hook.
+  access (a principal), from the accesses delete hook. `accessDeletion.deleteAccessChain` also sweeps every deleted
+  row that may be a principal (an OAuth consent grant, or an access holding the feature), so the OAuth routes, the
+  operator revoke and the plugin teardowns end its children too; the accesses update hook sweeps a principal that
+  lost the feature, or the scopes of an anchor it lost (`keepScope`).
 
 ### Relationship reach: the feature permission and the anchor region
 

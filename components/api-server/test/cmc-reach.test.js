@@ -463,6 +463,55 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
       assert.strictEqual(del.status, 200, JSON.stringify(del.body));
       await pollUntil('child deleted', async () => (await tokenLivesOn(patient, childToken)) == null);
     });
+
+    it('[RSW4B] the principal loses the feature (accesses.update): its children are deleted through the grant', async function () {
+      const rel = await relate('sweep-lost-feature');
+      const app = await appAccess([{ streamId: rel.inviteStream, level: 'read' }, { feature: 'relationshipReach', setting: 'allowed' }]);
+      const entry = await entryOf(app.token, 'sweep-lost-feature');
+      const res = await reachAccess(app.token, { id: entry.id });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      const childToken = new URL(res.body.access.apiEndpoint).username;
+      const upd = await coreRequest.put(practice.accessesPath + '/' + app.id).set('Authorization', practice.token)
+        .send({ permissions: [{ streamId: rel.inviteStream, level: 'read' }] });
+      assert.strictEqual(upd.status, 200, JSON.stringify(upd.body));
+      await pollUntil('child deleted', async () => (await tokenLivesOn(patient, childToken)) == null);
+    });
+
+    it('[RSW4C] the principal loses an anchor: the children under it are deleted, those under a kept anchor stay', async function () {
+      const relA = await relate('sweep-anchor-a');
+      const relB = await relate('sweep-anchor-b');
+      const reachPerm = { feature: 'relationshipReach', setting: 'allowed' };
+      const app = await appAccess([{ streamId: relA.inviteStream, level: 'read' }, { streamId: relB.inviteStream, level: 'read' }, reachPerm]);
+      const tokens = {};
+      for (const name of ['sweep-anchor-a', 'sweep-anchor-b']) {
+        const entry = await entryOf(app.token, name);
+        const res = await reachAccess(app.token, { id: entry.id });
+        assert.strictEqual(res.status, 200, name + ' ' + JSON.stringify(res.body));
+        tokens[name] = new URL(res.body.access.apiEndpoint).username;
+      }
+      const upd = await coreRequest.put(practice.accessesPath + '/' + app.id).set('Authorization', practice.token)
+        .send({ permissions: [{ streamId: relB.inviteStream, level: 'read' }, reachPerm] });
+      assert.strictEqual(upd.status, 200, JSON.stringify(upd.body));
+      await pollUntil('child under the lost anchor deleted', async () => (await tokenLivesOn(patient, tokens['sweep-anchor-a'])) == null);
+      assert.ok(await tokenLivesOn(patient, tokens['sweep-anchor-b']) != null, 'the child under the kept anchor stays');
+    });
+
+    it('[RSW3A] the patient narrows the grant: the reach child is narrowed with it', async function () {
+      const rel = await relate('sweep-narrow');
+      const entry = await entryOf(practice.token, 'sweep-narrow');
+      const res = await reachAccess(practice.token, { id: entry.id, scope: entry.scope });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      const childToken = new URL(res.body.access.apiEndpoint).username;
+      const streamsOf = (info) => (info?.permissions ?? []).filter((p) => p.streamId != null).map((p) => p.streamId);
+      const before = streamsOf(await tokenLivesOn(patient, childToken));
+      assert.ok(before.includes('notes') && before.includes('vitals'), JSON.stringify(before));
+      const update = await scopeUpdate(rel, { accessId: rel.grant.id, newPermissions: [{ streamId: 'vitals', level: 'contribute' }] });
+      assert.strictEqual(update.status, 201, JSON.stringify(update.body));
+      assert.strictEqual((await settled(patient, update.body.event.id)).status, 'completed');
+      const after = await tokenLivesOn(patient, childToken);
+      assert.ok(after != null, 'the child keeps what the grant still holds');
+      assert.ok(!streamsOf(after).includes('notes') && streamsOf(after).includes('vitals'), JSON.stringify(after.permissions));
+    });
   });
 
   describe('[CMCRCH-FEAT] the relationship feature', function () {
