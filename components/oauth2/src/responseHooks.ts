@@ -25,8 +25,8 @@
  */
 
 import type { OAuthClient } from './storage.ts';
-import type { HookCtx, ExtPermission } from './extension.ts';
-import { runHook, toClientView, RESERVED_KEYS, EXCHANGE_RESERVED_KEYS } from './extension.ts';
+import type { HookCtx, ExtPermission, LaunchContext } from './extension.ts';
+import { runHook, toClientView, frozenLaunch, RESERVED_KEYS, EXCHANGE_RESERVED_KEYS } from './extension.ts';
 import { grantedScopeTokens } from './scopeGrammar.ts';
 import { loadSigningKeys, signJwt } from './signingKeys.ts';
 import { publicClientId } from './clientMetadataId.ts';
@@ -62,6 +62,8 @@ export type RegistryGrant = {
   authTime?: number;
   /** The resource server the authorization named (`aud` / `resource`), if any. */
   audience?: string;
+  /** The launch context of the authorization, if it carried one. */
+  launch?: LaunchContext;
 };
 
 export type RegistryResponseParts = {
@@ -79,8 +81,9 @@ export type RegistryResponseParts = {
  * is stored: a throwing (or timed-out) hook must leave no refresh row behind.
  */
 export async function prepareRegistryResponse (g: RegistryGrant): Promise<RegistryResponseParts> {
+  const launch = frozenLaunch(g.launch);
   const scopeTokens: string[] = grantedScopeTokens(g.client, g.coreTokens, g.grammarTokens, g.permissions,
-    { aliased: g.aliased, grantState: g.grantState });
+    { aliased: g.aliased, grantState: g.grantState, ...(launch != null ? { launch } : {}) });
   const ctx: HookCtx = {
     clientId: g.client.clientId,
     client: toClientView(g.client),
@@ -93,6 +96,8 @@ export async function prepareRegistryResponse (g: RegistryGrant): Promise<Regist
     issuer: g.issuer,
     ...(g.audience != null ? { audience: g.audience } : {}),
     ...(g.actor != null ? { actor: { clientId: g.actor.clientId } } : {}),
+    // No core member of the answer carries it: the hooks decide what to say.
+    ...(launch != null ? { launch } : {}),
   };
   // The token exchange's response reserves its own members too, in that
   // context only (the other grants' contract is unchanged).

@@ -252,6 +252,12 @@ export type Deps = {
   perUserIssuerOf?: PerUserIssuerOf;
   /** Whether a consent offer's URL may be read (`cmc.allowedPeerHosts`); absent: always. */
   offerUrlAllowed?: (url: string) => boolean;
+  /**
+   * A launch bound by account name (`verifyLaunch`): the account a name
+   * (username, alias, former username) designates on this core now, or null.
+   * Absent: such a launch fails closed at /offer and /accept.
+   */
+  resolveAccountName?: (name: string) => Promise<string | null>;
 };
 
 /**
@@ -361,6 +367,8 @@ export function registerRoutes (app: { get?: Function; post?: Function; use?: Fu
   const perUser = deps.perUserIssuerOf != null ? { perUserIssuerOf: deps.perUserIssuerOf } : {};
   // The platforms a consent offer may be read from (`cmc.allowedPeerHosts`).
   const offerHosts = deps.offerUrlAllowed != null ? { offerUrlAllowed: deps.offerUrlAllowed } : {};
+  // A launch bound by account name is checked at /offer and /accept.
+  const accountNames = deps.resolveAccountName != null ? { resolveAccountName: deps.resolveAccountName } : {};
   const authorize = guardRoute(handleAuthorize({ config: deps.config, platform: deps.platform, ...perUser, ...offerHosts }));
   app.get!('/oauth2/authorize', authorize);
   app.post!('/oauth2/authorize', authorize);
@@ -373,6 +381,7 @@ export function registerRoutes (app: { get?: Function; post?: Function; use?: Fu
       ...(deps.readRegistryGrant != null ? { readRegistryGrant: deps.readRegistryGrant } : {}),
       ...(deps.isPlatformRoutedLabel != null ? { isPlatformRoutedLabel: deps.isPlatformRoutedLabel } : {}),
       ...perUser,
+      ...accountNames,
     })));
 
   // The current level of the apps an account granted (its account screens).
@@ -395,6 +404,7 @@ export function registerRoutes (app: { get?: Function; post?: Function; use?: Fu
       ...(deps.readRegistryGrant != null ? { readRegistryGrant: deps.readRegistryGrant } : {}),
       ...(deps.isPlatformRoutedLabel != null ? { isPlatformRoutedLabel: deps.isPlatformRoutedLabel } : {}),
       ...perUser,
+      ...accountNames,
     })));
 
   app.post!('/oauth2/authorize/refuse',

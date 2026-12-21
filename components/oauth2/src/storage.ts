@@ -34,6 +34,8 @@
  *   - oauth-rt-used/<coreId>/<sha256(token)>: reuse-detection marker
  *   - oauth-at/<sha256(accessToken)>: session index (introspection,
  *     revocation), TTL = the session's expiry
+ *   - oauth-launch-used/<sha256(burnId)>: a launch consented with (one
+ *     consent per launch), TTL = the launch's expiry
  *
  * PlatformDB is replicated to every core, so no credential is stored in it:
  * codes and refresh tokens appear only as SHA-256 digests in the key, rows
@@ -415,6 +417,11 @@ export interface OAuthRefresh {
    * rows written before it existed: such a rotation retires nothing.
    */
   accessId?: string;
+  /**
+   * Registry clients: the launch context of the authorization (see
+   * launchState.ts), carried to every session the chain mints.
+   */
+  launch?: { context: unknown; reach?: { id: string } };
 }
 
 /**
@@ -458,6 +465,7 @@ const LEGACY_PREFIX_REFRESH_USED = 'oauth-refresh-used/';
 const PREFIX_DPOP_JTI = 'dpop-jti/';
 const PREFIX_CASSERT_JTI = 'oauth-cassert-jti/';
 const PREFIX_OIDC_NONCE = 'oauth-nonce/';
+const PREFIX_LAUNCH_USED = 'oauth-launch-used/';
 const PREFIX_DPOP_JKT_REVOKED = 'dpop-jkt-revoked/';
 const PREFIX_DPOP_JKT_SEEN = 'dpop-jkt-seen/';
 
@@ -1050,6 +1058,26 @@ export async function isNonceUsed (platform: PlatformDB, clientId: string, nonce
 
 function nonceKey (clientId: string, nonce: string): string {
   return PREFIX_OIDC_NONCE + clientId + '/' + hashSecret(nonce);
+}
+
+/**
+ * Launch single-use marker: one consent per verified launch (its `burnId`),
+ * whatever the client and the core. Atomic first-writer-wins: true when THIS
+ * call burnt it, false when it was burnt already (two concurrent consents of
+ * one launch yield exactly one true). The id is hashed; the row lives until
+ * the launch's own expiry (at most a day, by the extension contract). Its own
+ * keyspace: a launch can never burn a client assertion's `jti` nor the
+ * reverse. Swept with the rest of the access-state keyspace.
+ */
+export async function markLaunchUsed (
+  platform: PlatformDB, burnId: string, expiresAt: number
+): Promise<boolean> {
+  return platform.setAccessStateIfAbsent(PREFIX_LAUNCH_USED + hashSecret(burnId), 1, expiresAt);
+}
+
+/** Whether a consent was already made with this launch. */
+export async function isLaunchUsed (platform: PlatformDB, burnId: string): Promise<boolean> {
+  return (await platform.getAccessState(PREFIX_LAUNCH_USED + hashSecret(burnId))) != null;
 }
 
 // --- DPoP key revoke tombstones (indefinite, cluster-wide) --- //

@@ -161,7 +161,17 @@ function validateRequest (content: unknown, opts?: ValidateOptions): ValidationR
     if (!permCheck.ok) errors.push(`content.request.permissions: ${permCheck.reason}`);
     // A membership offer is judged by its own, stricter rule (the offer hook,
     // `cmc-membership-permissions-invalid`).
-    else if (r.membership !== true) errors.push(...offerPermissionViolations(r.permissions));
+    else if (r.membership !== true) {
+      errors.push(...offerPermissionViolations(r.permissions));
+      // The accept refuses an offer carrying an exclusion mask (an offer
+      // grants positive access only): refused here too, so the requester
+      // learns it at write rather than from every accept.
+      for (const p of r.permissions as unknown[]) {
+        if (isPlainObject(p) && p.level === 'none') {
+          errors.push('content.request.permissions: ' + String(p.streamId) + ' has level none; an offer grants positive access only');
+        }
+      }
+    }
 
     if (r.features != null) {
       if (!isPlainObject(r.features)) {

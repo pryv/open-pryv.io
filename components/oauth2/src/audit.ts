@@ -103,7 +103,7 @@ export type OAuthAuditPayload = {
   codeId?: string;
   oldTokenId?: string;
   newTokenId?: string;
-  attemptedBy?: string; // for oauth.code.reused: IP / fingerprint of the second attempt
+  attemptedBy?: string; // oauth.code.reused: IP / fingerprint of the second attempt; oauth.consent.refused (launch-wrong-account): the signed-in account's id
   dpopJkt?: string; // DPoP-bound issuances: RFC 7638 thumbprint of the bound key
   offerName?: string;
   offerCapabilityId?: string;
@@ -127,6 +127,9 @@ export type OAuthAuditPayload = {
   suppressed?: number; // oauth.client.metadata_refused: refusals of the same host and reason not emitted in the minute before
   provisional?: boolean; // oauth.client.metadata_fetched: a row no consent has reached yet (a creation)
   validationLevel?: string; // oauth.consent.granted / refused: the client's validation level (its badge) at that moment
+  launch?: boolean; // oauth.consent.shown / granted: the authorization carries a verified launch
+  launchId?: string; // oauth.consent.*: the launch's id (first 16 hex of SHA-256 of its burn id; never the context nor the burn id)
+  launchReach?: boolean; // oauth.consent.granted: the launch carries a reach
 };
 
 /** The subset of AuditEventLike (components/audit/) we build here. */

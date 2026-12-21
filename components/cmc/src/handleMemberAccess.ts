@@ -15,7 +15,8 @@
  * relationship access the group keeps for that patient); when that grant is
  * delegable (`accessType: 'app'` in the group's own invite), the group's
  * core creates a `shared` child access on the patient's core through it,
- * bounded by the grant, short-lived, named and attributed by the server, and
+ * bounded by the grant as it stands (read through the grant at each ask,
+ * grantBound.ts), short-lived, named and attributed by the server, and
  * hands the child's endpoint back ONCE in the synchronous `events.create`
  * response. Nothing on the group account ever holds the child's token.
  *
@@ -33,21 +34,33 @@
  *      under that scope with a completed handshake (the grant endpoint);
  *      without a scope asked, the trigger stream's own relationship, else
  *      the newest one under it;
- *   3. the permissions asked are stream permissions, each on a data stream
- *      the group's invite to the patient offered (never a `:_cmc:*` stream)
- *      at a level not above the offered one. The accepted set may be
- *      narrower than the offer: the grant on the patient core is the real
- *      bound, and its `forbidden` answer maps to the same id;
+ *   3. the invite the relationship descends from is still there (it says
+ *      whether the grant is delegable), and the permissions asked, if any,
+ *      are stream permissions on named data streams (never `*`, the
+ *      store-root alias or a `:_cmc:*` stream). Whether they lie within the
+ *      grant is not judged here (no network call at write): the handler
+ *      reads the grant first, and an ask beyond it fails the trigger with
+ *      `cmc-member-access-permissions-not-subset`;
  *   4. `expireAfter` within the per-core bounds (default when absent).
  * The write-time hook adds the per-membership budgets and the in-flight
  * lock per (membership, relationship) (memberMintRegistry.ts), and hands
  * what it resolved to the handler, which then does not resolve it again.
  *
  * The mint itself (`handleMemberAccess`), through the grant endpoint, under
- * one timeout overall for all its peer calls (one in the common case: the
- * create for a first ask, the read by id for a reuse; a stale child, the
- * name-only retry and the duplicate-name path below each add one or two
- * reads, lists, deletes or creates, all under the same deadline):
+ * one timeout overall for all its peer calls (two in the common case: the
+ * grant read, then the create for a first ask or the read by id for a
+ * reuse; a stale child, the name-only retry and the duplicate-name path
+ * below each add one or two reads, lists, deletes or creates, all under the
+ * same deadline):
+ *   - the bound first, before the ledger and before anything is created or
+ *     deleted: the grant's data-stream permissions as the patient's core
+ *     reports them now (`access-info` through the grant, grantBound.ts).
+ *     The asked permissions must lie within it (exact stream ids, no level
+ *     above the held one); without any, each stream the grant reads is asked
+ *     at `read`, one it only lets create at `create-only`. A grant that
+ *     cannot be read fails the ask (`peer-unreachable`, `peer-rejected`);
+ *     the patient core still checks the create against the grant, and its
+ *     `forbidden` answer maps to `not-subset`;
  *   - idempotency keyed by the ledger record of (membership, relationship),
  *     never by name: the recorded child is read BY ID through the grant;
  *     live with the permissions asked, not about to expire and not outliving
@@ -99,25 +112,13 @@ import { coveredScopesOf } from './accessesUpdateHook.ts';
 import { CmcErrorIds } from './errorIds.ts';
 import { peerEndpointOf } from './peerEndpoints.ts';
 import * as peerHostGate from './peerHostGate.ts';
+import { memberMintBound, screenAskedPermissions } from './grantBound.ts';
 import { createHash } from 'node:crypto';
-import { levelCapabilityExcess } from 'business/src/accesses/permissionSet.ts';
-import type { PermissionLevel } from 'business/src/types/public.ts';
 import type { CmcAccessLike, CmcLogger, MallLike, OutboundDeps, RetryContext } from './_types.ts';
 import type { StoredLedgerRecord } from './memberLedger.ts';
-
-/**
- * True when a permission streamId resolves to a store root (`*`, or the local
- * store-prefix alias `:local:` which the permission walk treats as `*`): a
- * member child must name concrete data streams only.
- */
-function resolvesToStoreRoot (streamId: unknown): boolean {
-  if (streamId === '*') return true;
-  const canonical = C.canonicalLocalStreamId(streamId);
-  return canonical === '*' || canonical === '';
-}
+import type { StreamPermissionLike } from './grantBound.ts';
 
 type Identity = { username: string; host: string };
-type StreamPermissionLike = { streamId: string; level: string };
 
 /** Per-core settings of the mint (`cmc:memberAccess:*`). */
 type MemberAccessOptions = {
@@ -161,7 +162,9 @@ type MintTarget = {
   relationshipAccess: CmcAccessLike;
   grantApiEndpoint: string;
   grantDelegable: boolean;
-  permissions: StreamPermissionLike[];
+  // As asked (screened, not yet bounded), or null for the defaults: the
+  // handler bounds them by the grant as it reads it.
+  askedPermissions: StreamPermissionLike[] | null;
   expireAfter: number;
 };
 
@@ -283,36 +286,18 @@ async function resolveMintTarget (params: {
   const grantApiEndpoint = peerEndpointOf(relationshipAccess, 'counterparty') as string;
   const scopeStreamId = relationshipKey.scopeOfAccess(relationshipAccess) as string;
 
-  // 3. The bound: what the group offered the patient.
+  // 3. The invite the relationship descends from (whether the grant is
+  // delegable), and the shape of the permissions asked. Their bound, the
+  // grant as it stands, is read by the handler.
   const offer = await readOffer(deps.mall, userId, [relCmc.inviteEventId, relCmc.offerEventId]);
   if (offer == null) {
     // The invite the relationship descends from is gone (deleted on the
-    // team stream): no bound can be read, the group invites the patient again.
+    // team stream): the group invites the patient again.
     return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_RELATIONSHIP_NOT_FOUND, detail: { reason: 'offer-not-found', relationshipAccessId: relationshipAccess.id } };
   }
-  const bound = offeredDataPermissions(offer);
   const grantDelegable = (offer.request as { accessType?: unknown } | undefined)?.accessType === 'app';
-  const permissions: StreamPermissionLike[] = Array.isArray(content.permissions) && content.permissions.length > 0
-    ? content.permissions
-    : defaultMemberPermissions(bound);
-  if (permissions.length === 0) {
-    return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET, detail: { reason: 'offer-has-no-data-stream' } };
-  }
-  for (const p of permissions) {
-    // Named data streams only: `*` would reach the patient's `:_cmc:` tree
-    // (the inbox holds the patient's other grant tokens) and the channel
-    // streams are never delegated. `resolvesToStoreRoot` also rejects the
-    // store-prefix alias of the root (`:local:`), which the permission walk
-    // treats as `*`.
-    if (typeof p?.streamId !== 'string' || typeof p?.level !== 'string' ||
-        p.streamId === '*' || resolvesToStoreRoot(p.streamId) || C.isCmcStreamId(p.streamId)) {
-      return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET, detail: { streamId: (p as { streamId?: unknown })?.streamId } };
-    }
-    const offered = bound.find((o) => o.streamId === p.streamId);
-    if (offered == null || levelCapabilityExcess(p.level as PermissionLevel, offered.level as PermissionLevel).length > 0) {
-      return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET, detail: { streamId: p.streamId, level: p.level } };
-    }
-  }
+  const screened = screenAskedPermissions(content.permissions);
+  if (!screened.ok) return screened;
 
   // 4. Lifetime: within the per-core bounds, and never beyond the
   // membership's own expiry (a child must not outlive the membership).
@@ -337,13 +322,13 @@ async function resolveMintTarget (params: {
       relationshipAccess,
       grantApiEndpoint,
       grantDelegable,
-      permissions: permissions.map((p) => ({ streamId: p.streamId, level: p.level })),
+      askedPermissions: screened.permissions,
       expireAfter,
     },
   };
 }
 
-type OfferContent = { request?: { permissions?: unknown; accessType?: unknown } };
+type OfferContent = { request?: { accessType?: unknown } };
 
 /** The group's own invite to the patient, by the ids the relationship access carries. */
 async function readOffer (mall: MallLike, userId: string, ids: unknown[]): Promise<OfferContent | null> {
@@ -358,36 +343,6 @@ async function readOffer (mall: MallLike, userId: string, ids: unknown[]): Promi
     } catch (_e) { /* next id */ }
   }
   return null;
-}
-
-/**
- * The child's permissions when the member asks for none: each offered stream
- * at `read` where the offer reads it, at `create-only` where it only offers
- * `create-only`, and not at all where it offers nothing (`none`).
- */
-function defaultMemberPermissions (bound: StreamPermissionLike[]): StreamPermissionLike[] {
-  const out: StreamPermissionLike[] = [];
-  for (const p of bound) {
-    const offered = p.level as PermissionLevel;
-    if (levelCapabilityExcess('read', offered).length === 0) out.push({ streamId: p.streamId, level: 'read' });
-    else if (levelCapabilityExcess('create-only', offered).length === 0) out.push({ streamId: p.streamId, level: 'create-only' });
-  }
-  return out;
-}
-
-/** The offer's stream permissions outside the `:_cmc:` namespace. */
-function offeredDataPermissions (offer: OfferContent): StreamPermissionLike[] {
-  const perms = offer.request?.permissions;
-  if (!Array.isArray(perms)) return [];
-  const out: StreamPermissionLike[] = [];
-  for (const p of perms) {
-    if (p == null || typeof p !== 'object') continue;
-    const { streamId, level } = p as { streamId?: unknown; level?: unknown };
-    if (typeof streamId !== 'string' || typeof level !== 'string' ||
-        streamId === '*' || resolvesToStoreRoot(streamId) || C.isCmcStreamId(streamId)) continue;
-    out.push({ streamId, level });
-  }
-  return out;
 }
 
 // ---------------------------------------------------------------- the mint
@@ -631,6 +586,13 @@ async function handleMemberAccess (params: {
     return r.ok ? null : { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_RATE_LIMITED, detail: { retryAfterMs: r.retryAfterSeconds * 1000 } };
   };
 
+  // (0) The bound: the grant as the patient's core reports it now, read
+  // before the ledger and before anything is minted or deleted. Beyond it,
+  // or unreadable, the ask fails and the recorded child is left as it is.
+  const bounded = await memberMintBound({ grantApiEndpoint: t.grantApiEndpoint, asked: t.askedPermissions, deps: peerDeps() });
+  if (!bounded.ok) return bounded;
+  const permissions = bounded.permissions;
+
   // (1) Idempotency: the pair's record, verified by id on the patient core.
   // `grantKey` names the grant this ask goes through; `previousGone` says the
   // record's child was proved gone during this ask (then a new child may
@@ -653,7 +615,7 @@ async function handleMemberAccess (params: {
       const remaining = typeof child?.expires === 'number' ? child.expires - now() : Infinity;
       const membershipExpires = t.membershipAccess.expires;
       const withinMembership = typeof membershipExpires !== 'number' || (typeof child?.expires === 'number' && child.expires <= membershipExpires);
-      if (child?.id != null && typeof child.token === 'string' && remaining > REUSE_MIN_REMAINING_S && withinMembership && childCarries(child, t.permissions)) {
+      if (child?.id != null && typeof child.token === 'string' && remaining > REUSE_MIN_REMAINING_S && withinMembership && childCarries(child, permissions)) {
         return await finish({ id: child.id, token: child.token, name: child.name ?? record.childName, expires: typeof child.expires === 'number' ? child.expires : record.expires, attribution: record.attribution, viaAccessId: viaAccessIdOf(child) ?? record.viaAccessId ?? null }, 'reused');
       }
       // Stale: about to expire, past the membership, or not the permissions
@@ -703,7 +665,7 @@ async function handleMemberAccess (params: {
   const body: Record<string, unknown> = {
     type: 'shared',
     name,
-    permissions: t.permissions,
+    permissions,
     expireAfter: t.expireAfter,
     clientData: { cmc: { role: C.ROLE_MEMBER_CHILD, member: { username: member.username, host: member.host } } },
   };

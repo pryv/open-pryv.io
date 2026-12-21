@@ -37,6 +37,9 @@ import type { OAuthClient } from '../storage.ts';
 import { MAX_RESOURCE_BYTES, isValidResource, matchAudience, sameResource, withinResourceCap } from '../resourceIndicator.ts';
 import type { PerUserIssuerOf } from '../perUserIssuer.ts';
 import { requestIssuer, urlHost } from '../perUserIssuer.ts';
+import type { VerifiedLaunch } from '../launchState.ts';
+import { MAX_LAUNCH_BYTES, LAUNCH_DESCRIPTION_LENGTH, launchAad, sealLaunch, launchIdOf, launchContextOf } from '../launchState.ts';
+import { hasVerifyLaunch, runVerifyLaunch, toClientView } from '../extension.ts';
 const require = createRequire(import.meta.url);
 
 // Kept on the require shim: converting these to typed ESM imports surfaces
@@ -48,7 +51,7 @@ const { mapError } = require('../errorMap.ts');
 const { parseScopes, ScopeParseError } = require('../scopeRegistry.ts');
 const { signState, stateKeyFromConfig } = require('../signedState.ts');
 const { hasSigningKeys } = require('../signingKeys.ts');
-const { isNonceUsed } = require('../storage.ts');
+const { isNonceUsed, isLaunchUsed } = require('../storage.ts');
 const { audit } = require('../audit.ts');
 const { resolveOffer, OfferResolveError } = require('../offerResolver.ts');
 const { resolveMetadataClient, metadataHostOf } = require('../clientMetadata.ts');
@@ -336,8 +339,35 @@ export function handleAuthorize (deps: AuthorizeDeps) {
       if (nonce != null && (!isNonEmptyString(nonce) || nonce.length > MAX_NONCE_LENGTH)) {
         return redirectError('invalid_request', `nonce must be 1 to ${MAX_NONCE_LENGTH} characters`);
       }
+      // Launch context: only when the extension verifies launches (without
+      // the hook the parameter is ignored, as any unknown one). Verified
+      // before the scope (the grammar's parse gets the answer); the burn is
+      // read here and written at the consent.
+      let launch: VerifiedLaunch | null = null;
+      if (q.launch !== undefined && hasVerifyLaunch()) {
+        const value = String(q.launch);
+        if (value.length === 0 || Buffer.byteLength(value, 'utf8') > MAX_LAUNCH_BYTES) {
+          return redirectError('invalid_request', `launch must be 1 to ${MAX_LAUNCH_BYTES} bytes`);
+        }
+        let verified: Awaited<ReturnType<typeof runVerifyLaunch>>;
+        try {
+          verified = await runVerifyLaunch({ launch: value, client: toClientView(client), issuer });
+        } catch {
+          // Logged by runVerifyLaunch: fail closed, as the other hooks.
+          return redirectError('server_error', 'the launch could not be verified');
+        }
+        if (!verified.ok) {
+          await audit('oauth.consent.refused', { clientId: client.clientId, reason: 'launch-refused' });
+          return redirectError('invalid_request', verified.description.slice(0, LAUNCH_DESCRIPTION_LENGTH));
+        }
+        launch = verified.launch;
+        if (await isLaunchUsed(deps.platform, launch.burnId)) {
+          await audit('oauth.consent.refused', { clientId: client.clientId, reason: 'launch-used', launchId: launchIdOf(launch.burnId) });
+          return redirectError('invalid_request', 'launch already used');
+        }
+      }
       const resolved = resolveRequestedScope(client, isNonEmptyString(q.scope) ? String(q.scope) : '',
-        { oidcEnabled: hasSigningKeys(deps.config) });
+        { oidcEnabled: hasSigningKeys(deps.config), ...(launch != null ? { launch: launchContextOf(launch) } : {}) });
       if (!resolved.ok) return redirectError('invalid_scope', resolved.description);
       // The scope template of the client's level, on top of its own maximum
       // set: checked on the permissions resolved for this client.
@@ -362,6 +392,8 @@ export function handleAuthorize (deps: AuthorizeDeps) {
         ...(client.origin === 'metadata-document'
           ? { metadataUrl: client.metadataUrl, metadataHost: metadataHostOf(client.metadataUrl).metadataHost }
           : {}),
+        // Never the context nor the burn id.
+        ...(launch != null ? { launch: true, launchId: launchIdOf(launch.burnId) } : {}),
       });
       const signed = signState(stateKey, {
         clientId: client.clientId,
@@ -375,6 +407,8 @@ export function handleAuthorize (deps: AuthorizeDeps) {
         ...(audience != null ? { audience } : {}),
         ...(oidcNonce != null ? { nonce: oidcNonce } : {}),
         ...(perUser != null ? { issuer } : {}),
+        // Sealed: the state is readable by the user-agent and the app.
+        ...(launch != null ? { launch: { enc: sealLaunch(stateKey, launchAad(client.clientId, String(q.code_challenge)), launch) } } : {}),
       });
       return redirectToConsent(signed);
     }

@@ -167,6 +167,11 @@ On `/oauth2/authorize` (either method), a parameter given twice is refused
 with an HTML 400, and so is a `POST` body that is not form-encoded (JSON
 included).
 
+**Launch context** (registry clients, when the installed extension implements
+`verifyLaunch`): `/oauth2/authorize` also accepts `launch` (at most 2048
+bytes), and the signed-in `/oauth2/authorize/offer` then answers
+`launch: { display? }`. See § 1c "Launch context".
+
 The discovery document advertises:
 
 ```json
@@ -327,15 +332,16 @@ module.exports = function (host) {
     apiVersion: 1,
     name: 'my-extension',
     scopeGrammar: {
-      parse (scopeString, { client, purpose }) { /* { ok: true, tokens, offer } or { ok: false, description } */ },
-      echo ({ permissions, requestedTokens, client, grantState }) { /* scope tokens naming what permissions hold */ },
+      parse (scopeString, { client, purpose, launch }) { /* { ok: true, tokens, offer } or { ok: false, description } */ },
+      echo ({ permissions, requestedTokens, client, grantState, launch }) { /* scope tokens naming what permissions hold */ },
       supported () { /* optional */ },
       grantState ({ permissions, requestedTokens, client }) { /* optional: the grant's state, see below */ }
     },
     tokenResponse (ctx) { /* optional: extra fields of the token response */ },
     idTokenClaims (ctx) { /* optional: extra claims of the id_token */ },
     claimsSupported: [ /* optional: those claims, for the OpenID discovery document */ ],
-    introspectionClaims (ctx) { /* optional: extra members of an introspection answer */ }
+    introspectionClaims (ctx) { /* optional: extra members of an introspection answer */ },
+    verifyLaunch ({ launch, client, issuer }) { /* optional: verifies the `launch` parameter, see "Launch context" */ }
   };
 };
 ```
@@ -347,7 +353,7 @@ determinism, display labels, hook context) is documented in
 `components/oauth2/src/extension.ts` and in the implementers' guide.
 
 The extension's hooks (`tokenResponse`, `idTokenClaims`,
-`introspectionClaims`) **fail closed**: a hook that throws, does not settle
+`introspectionClaims`, `verifyLaunch`) **fail closed**: a hook that throws, does not settle
 within `oauth:extensionHookTimeoutMs` (default 5000 ms), returns a value that
 is neither an object nor nothing (an array, a string or a number; `null` /
 `undefined` add no field), or sets a key the core owns fails the request with
@@ -357,7 +363,98 @@ is neither an object nor nothing (an array, a string or a number; `null` /
 `nonce`, `auth_time` and `azp`; for `introspectionClaims`, the members the
 core answers (§ 1). A token request that fails this way stores no refresh
 token, and a refresh that fails this way does not use up the refresh token:
-the app retries with the same one.
+the app retries with the same one. A `verifyLaunch` that fails, or answers
+out of its contract (below), sends the user-agent back to the app with
+`server_error`.
+
+### Launch context
+
+An app started from another system (a record opened in a host application,
+for instance) may name that context in its authorization request: the
+`launch` parameter of `/oauth2/authorize`. It is read only for registry
+clients, and only when the installed extension implements `verifyLaunch`;
+otherwise it is ignored as before (no check at all). It is an opaque string
+of at most 2048 bytes (longer, or empty: `invalid_request`).
+
+The core hands it to `verifyLaunch({ launch, client, issuer })` (bounded by
+`oauth:extensionHookTimeoutMs`), after the client, `redirect_uri`, PKCE,
+`state` and the client's policy were checked and before the scope is parsed.
+The hook answers `{ ok: false, description }` (the user-agent goes back to the
+app with `invalid_request` and that description, cut to 200 characters: keep
+it generic, it reaches the app) or:
+
+| Member | Rule |
+|---|---|
+| `context` | any JSON value, at most 2048 bytes of JSON: what the sessions of this authorization record, and what the grammar and the hooks get back |
+| `burnId` | 1 to 256 characters: the launch's one-use key; one consent per `burnId`, platform-wide, whatever the client (unique across issuers: prefix it with the issuer) |
+| `exp` | Unix seconds (an integer), after now and at most 24 hours ahead: the launch's own end, the same at every verification; the consent is refused from then on (`launch-expired`); a used `burnId` is kept until then and for 24 hours at least |
+| `subjectBinding` | optional, only that account may consent with the launch, one of two forms: `{ salt, digest }` (salt 16 to 128 characters, digest = base64url(SHA-256(salt \|\| internal user id)), 43 characters), or `{ account }` (1 to 100 characters of `[A-Za-z0-9-]`, any letter case: a name of the account's address, as in its API endpoint) |
+| `reach` | optional, `{ id }`, 1 to 128 characters of `[A-Za-z0-9_-]`: stored with the context; this release does not act on it |
+| `display` | optional, texts by language for the consent screen (at most 8 languages, 300 characters each) |
+
+The whole answer is at most 4096 bytes of JSON; a bound exceeded is a
+contract error (`server_error`), never a truncation. Members outside the
+contract are dropped.
+
+- **Sealed in the state.** The verified answer travels to the consent steps
+  inside the signed state, encrypted (AES-256-GCM, a key derived from
+  `oauth.stateKey`, bound to the client and the PKCE challenge): the state is
+  a URL parameter the user-agent and the app can read, the launch is not.
+- **The grammar.** `parse` gets `launch: { context, reach? }` for the request
+  (never for the client's maximum set, so a launch cannot lift the client's
+  ceiling), at `/authorize` and when the offer is re-derived at `/offer` and
+  `/accept`; `parse` must stay deterministic in (scope, client, launch).
+  The offer it derives (permissions, labels, texts) is answered by `/offer`
+  before sign-in to whoever holds the state, an account the launch is not
+  bound to included: subject-specific text belongs in `display` (bound
+  account only), and the permissions must not name the subject.
+- **Display.** The signed-in `/oauth2/authorize/offer` answers
+  `launch: { display? }`, for an account the launch is bound to (or any
+  account when it has no binding). Signed out, nothing of the launch is
+  answered.
+- **Binding.** With `subjectBinding`, an account that does not match is
+  refused at the signed-in `/offer` and at `/accept` (`403 access_denied`,
+  `reason: "launch-wrong-account"`), before anything is written; the launch
+  stays usable by the right account. The core recomputes the digest from the
+  signed-in account's internal id: the extension never learns who signed in.
+  With `{ account }`, the core resolves the name with its own users index at
+  each check, as it routes a request: it passes when the name designates the
+  signed-in account now (its username, an alias of one of its accesses, one of
+  its address aliases, or a former username it still holds). An unknown name,
+  another account's name and an alias released meanwhile all get the same
+  refusal; a lookup that fails answers `server_error`, never a pass. The name
+  stays in the sealed state: it is not stored on the session, the refresh row
+  or the audit. Use the digest form whenever the launch's issuer holds the
+  account id; with the name form, keep `exp` to minutes (a username freed by
+  an account deletion may be registered again by someone else). Bind whenever
+  the context names a subject.
+- **One consent.** `/authorize` refuses a launch already used
+  (`invalid_request`, "launch already used"); `/accept` burns it last, once
+  every other check passed and just before the consent is written (two
+  concurrent consents: one wins, the other is refused with `launch-used`). A
+  consent that fails after that point leaves the launch used: the app starts a
+  new one.
+- **Where it is kept.** The session minted at the consent records
+  `clientData.oauth.launch = { context, reach? }` (server-owned: the owner's
+  `accesses.create` and `accesses.update` cannot set, change or remove it), and
+  so does every session minted from it: the refresh chain (its refresh row
+  carries it too, so the chain keeps it after its session is gone), the
+  token exchange's derived session, and any access a session creates. A
+  re-authorization without `launch` makes sessions without one; earlier chains
+  keep theirs until they end. On the wire (`access-info`, `accesses.get`, the
+  create, update and `checkApp` answers) only the account's personal access
+  reads `oauth.launch`: the session, an access it created and that access's
+  holder read the access without it (the other `oauth` members kept).
+- **The hooks.** `tokenResponse`, `idTokenClaims` and `introspectionClaims`
+  get `ctx.launch` (frozen), at the code exchange, at refresh, at the token
+  exchange and at introspection; so do `echo` and its own re-parse. No core
+  member of a token or introspection answer carries the launch: the hooks
+  decide what to say of it.
+- **Audit.** `oauth.consent.shown` and `oauth.consent.granted` record
+  `launch: true` and `launchId` (the first 16 hex characters of SHA-256 of
+  `burnId`), `granted` also `launchReach: true` when the launch has a reach;
+  the refusals record their reason (`launch-refused`, `launch-used`,
+  `launch-expired`, `launch-wrong-account`). Never the context nor `burnId`.
 
 ### The grant's state
 
@@ -792,6 +889,9 @@ never on the wording; render errors without one generically.
 | `audience-account-mismatch` | 403 `access_denied`: the requested resource is a per-user address that does not name the signed-in account (§ 1c); the signed-in `/offer` and `/accept` |
 | `address-alias-held` | 403 `access_denied`: the requested resource is one of the signed-in account's own address aliases, which another access (another app's grant) holds (§ 1c); the signed-in `/offer` and `/accept` |
 | `audience-not-listed` | 400 `invalid_target`: the client's list no longer holds the resource the authorization named, or the client is gone: restart the flow (§ 1c); the signed-in `/offer` and `/accept` |
+| `launch-wrong-account` | 403 `access_denied`: the authorization's launch is bound to another account (§ 1c "Launch context"); the signed-in `/offer` and `/accept` |
+| `launch-expired` | 400 `invalid_request`: the authorization's launch expired: the app starts a new one; `/accept` |
+| `launch-used` | 400 `invalid_request`: a consent was already made with this launch; `/accept` |
 
 ### Registry grants and their sessions
 
@@ -2928,6 +3028,12 @@ A ready-to-adapt nginx configuration — including the `limit_req_zone`
 definitions and per-location `limit_req` directives — is in
 [`docs/nginx-ingress-sample.conf`](nginx-ingress-sample.conf).
 
+The consent redirect URL carries the signed state, which holds the requested
+scope (up to 8192 bytes) and, with a launch context (§ 1c), its sealed block
+(up to about 5.5 kB more): it can exceed an 8 kB request-line limit of a proxy
+in front of the consent UI. Raise that limit there (nginx
+`large_client_header_buffers`) if your clients send long scopes or launches.
+
 ---
 
 ## 5. Audit events
@@ -2939,7 +3045,7 @@ Collect these for security monitoring and incident response.
 |---|---|
 | `oauth.consent.shown` | consent screen presented to the user |
 | `oauth.consent.granted` | user approved the authorization request |
-| `oauth.consent.refused` | user declined the authorization request, or the core refused the consent (`reason`, e.g. `user-declined`, `permission-level-conflict`, `wrong-core`, `audience-account-mismatch`, `audience-not-listed`, `issuer-account-mismatch`) |
+| `oauth.consent.refused` | user declined the authorization request, or the core refused the consent (`reason`, e.g. `user-declined`, `permission-level-conflict`, `wrong-core`, `audience-account-mismatch`, `audience-not-listed`, `issuer-account-mismatch`, `launch-refused`, `launch-used`, `launch-expired`, `launch-wrong-account`) |
 | `oauth.code.exchanged` | authorization code successfully exchanged for tokens |
 | `oauth.code.reused` | an already-consumed authorization code was presented again (attack signal) |
 | `oauth.nonce.reused` | an OpenID Connect nonce already used by the client came back at a code exchange (refused; the code by its hash, never the nonce) |
@@ -2959,6 +3065,11 @@ Collect these for security monitoring and incident response.
 metadata-document client. Registry clients emit the same events. `oauth.consent.granted` carries
 `subjectChange` when the consent switched the grant's subject mode (§ 1d), and
 `validationLevel`, the client's level at the consent (§ 2, `clientRegistration`).
+With a launch context (§ 1c), `oauth.consent.shown` and `oauth.consent.granted`
+carry `launch: true` and `launchId` (the first 16 hex characters of SHA-256 of
+the launch's `burnId`), `granted` also `launchReach: true` when the launch has
+a reach, and a launch refusal carries `launchId` when one is known; never the
+context nor the `burnId`.
 A consent refused by the policy of the client's level is an
 `oauth.consent.refused` with `validationLevel` and `reason`
 `client-not-validated`, `client-testers-only`, `client-scope-template`,
@@ -3040,3 +3151,11 @@ single-use, so a reuse means either a broken client or a stolen code.
   (avoid `--allow-insecure-redirect`), and `--allow-feature` only when the app
   needs it. Use `suspend` to stop an app quickly without losing its
   registration.
+- **Launch contexts** (§ 1c): the verified context is stored in the account
+  (on the sessions, and on accesses they create) and in the replicated
+  platform store (on refresh rows, as a chain's permissions already are). An
+  extension should put no direct identifier in it beyond what it needs back,
+  bind the launch to its subject (`subjectBinding`) whenever the context names
+  one (by the account id's digest when it holds the id, else by the account's
+  name with an `exp` of minutes), give `exp` the launch's own expiry, and keep
+  its refusal texts generic.

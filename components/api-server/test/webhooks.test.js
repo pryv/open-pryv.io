@@ -1212,13 +1212,13 @@ describe('[WH01] webhooks', () => {
   });
 
   describe('[WH07] POST /:webhookId/test', () => {
-    const port = 5553;
     const postPath = '/notifications';
 
-    let notificationsServer;
+    let notificationsServer, port;
     before(async () => {
       notificationsServer = new HttpServer(postPath, 200);
-      await notificationsServer.listen(port);
+      await notificationsServer.listen();
+      port = notificationsServer.port;
     });
 
     before(() => {

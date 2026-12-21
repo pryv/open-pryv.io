@@ -9,12 +9,6 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const express = require('express');
 const EventEmitter = require('events');
-// Worker-relative port so api-server's `webhooks.test.js` (same
-// `PORT = 6123`) running on a different mocha-parallel worker doesn't
-// collide. Workers stride by 10 starting at the base; the non-parallel
-// mode (or worker 0) keeps the historical 6123 default.
-const WORKER_ID = parseInt(process.env.MOCHA_WORKER_ID || '0', 10);
-const PORT = 6123 + WORKER_ID * 10;
 
 class HttpServer extends EventEmitter {
   app;
@@ -60,7 +54,10 @@ class HttpServer extends EventEmitter {
   }
 
   /**
-   * @param {number} port
+   * Without a port, the system picks a free one (read it with `port` or
+   * `url()` once listen() resolved): a fixed port collides with another
+   * checkout running the same suite on this machine.
+   * @param {number} [port]
    * @returns {Promise<void>}
    */
   async listen (port) {
@@ -69,12 +66,27 @@ class HttpServer extends EventEmitter {
     // (or surface 'error' like EADDRINUSE immediately) so callers can
     // POST to the URL right after listen() resolves.
     await new Promise((resolve, reject) => {
-      this.server = this.app.listen(port || PORT, (err) => {
+      this.server = this.app.listen(port ?? 0, (err) => {
         if (err) reject(err);
         else resolve();
       });
       this.server.once('error', reject);
     });
+  }
+
+  /**
+   * @returns {number} the port bound by listen()
+   */
+  get port () {
+    return this.server.address().port;
+  }
+
+  /**
+   * @param {string} path
+   * @returns {string} the local URL of `path` on this server
+   */
+  url (path) {
+    return 'http://127.0.0.1:' + this.port + path;
   }
 
   /**

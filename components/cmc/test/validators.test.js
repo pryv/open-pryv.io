@@ -101,6 +101,14 @@ describe('[CMCVAL] cmc/validators', () => {
       expectInvalid('consent/request-cmc', bad, 'level');
     });
 
+    it('[VRNM1] rejects an exclusion mask (level none) in an offer, which every accept would refuse; a membership offer keeps its own rule', () => {
+      const masked = [{ streamId: 'x', level: 'read' }, { streamId: 'x-private', level: 'none' }];
+      const bad = { ...VALID_REQUEST, request: { ...VALID_REQUEST.request, permissions: masked } };
+      expectInvalid('consent/request-cmc', bad, 'positive access only');
+      const membership = V.validateRequest({ ...VALID_REQUEST, request: { ...VALID_REQUEST.request, membership: true, permissions: masked } });
+      assert.ok(!(membership.errors ?? []).some((e) => e.includes('positive access only')), JSON.stringify(membership));
+    });
+
     it('[VR05] rejects localizable text given as plain string', () => {
       const bad = {
         ...VALID_REQUEST,

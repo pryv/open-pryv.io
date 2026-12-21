@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+### OAuth: launch context on an authorization (registry clients)
+
+- `/oauth2/authorize` accepts `launch` (at most 2048 bytes) when the installed OAuth extension implements the new
+  optional hook `verifyLaunch`. The verified context is stored on the sessions of that authorization
+  (`clientData.oauth.launch`, written by the server only), kept through refresh and token exchange, and handed to
+  the extension's hooks and grammar as `launch`. A launch value is used for one consent; the hook may bind it to one
+  account, by a salted digest of the account id (`subjectBinding: { salt, digest }`) or by a name of the account's
+  address (`subjectBinding: { account }`: its username or an alias, resolved by the core at each consent step).
+  Without the hook the parameter is ignored as before. No configuration key. New `reason` values on
+  `/oauth2/authorize/*`: `launch-wrong-account`, `launch-expired`, `launch-used`.
+- On the wire, `clientData.oauth.launch` is shown to the account's personal access only: `access-info`,
+  `accesses.get`, the create, update and `checkApp` answers give any other caller (the session, an access it
+  created) the access without it. A used launch stays used for 24 hours at least, whatever `exp` the hook
+  answered; `/offer` answers `launch-expired` as `/accept` does.
+
+### Group accounts: a member access follows the patient's consent as it stands
+
+- Fix: a `consent/member-access-cmc` ask was bounded by the group's original invite only, so a stream the patient
+  added later by a scope update was refused with `cmc-member-access-permissions-not-subset`. The bound is now the
+  patient's consent grant as it stands when the member asks, read on the patient's core through the grant: the
+  streams and levels it holds now, whether they come from the invite or from a later scope change. A stream the
+  patient withdrew is out of the bound at once; a stream the grant masks (`none`) cannot be asked; with no
+  `permissions`, the access gets `read` on each stream the grant reads and `create-only` where it only creates.
+- Changed: an ask that is well formed but beyond the bound is no longer refused when the event is written
+  (HTTP 400). The event is created and its dispatch fails: `content.status: "failed"` with
+  `failure.reason: "cmc-member-access-permissions-not-subset"`. An ask naming `*` or a `:_cmc:` stream is still
+  refused at write. When the patient's core cannot be reached the ask fails with
+  `cmc-member-access-peer-unreachable` before anything is minted; a grant the patient deleted answers
+  `cmc-member-access-peer-rejected`.
+- Each ask makes one more call to the patient's core (`access-info` through the grant).
+- Fix: a `consent/request-cmc` whose permissions carry an exclusion mask (`level: "none"`) was accepted when
+  written, then refused by every accept (`cmc-offer-invalid-permissions`). It is now refused at write (HTTP 400):
+  an offer grants positive access only. The patient can still mask a stream of the grant after accepting.
+
 ### Upcoming BREAKING: `auth.keyRoot` mandatory from 2.0.0-rc.112
 
 - **From 2.0.0-rc.112 (at the latest 2.0.0) a core without `auth.keyRoot` refuses to start.** Before upgrading to
@@ -171,6 +205,15 @@
 - `bin/platform-config.js import` of the very same sealed export now repairs a row whose time was changed in the
   store (before, it was skipped as unchanged); `seed --with-secrets` and `set --secret` print a destination URL as
   its origin and path only.
+
+### Portal: platform portal 0.15.0
+
+- The default portal entry serves the published platform portal 0.15.0
+  (https://pryv.github.io/app-web-platform-portal/0.15.0/): the third-party sign-in of each core (on or off, the
+  landing page and callback base, the providers one at a time with the client secret by fingerprint), the telemetry
+  backend headers (set, replaced or removed, shown by count and fingerprint, offered once every core runs this
+  release), and the guard of a destination of stored platform secrets (`clearSecrets`, `leftSecrets`). Contract 1,
+  unchanged.
 
 ### Key root: `bin/keys.js`, the command-line tools check the root
 

@@ -436,7 +436,9 @@ describe('[CMCSA] cmc second accept on the same scope stream', function () {
     assert.strictEqual(first.accRes.status, 201, JSON.stringify(first.accRes.body));
     const c1 = childOf(await mint(m.teamStream, m.membershipToken));
     const refused = await mint(m.teamStream, m.membershipToken, { permissions: [{ streamId: 'notes', level: 'contribute' }] });
-    assert.strictEqual(refused.body?.error?.data?.id, 'cmc-member-access-permissions-not-subset', 'beyond invite 1: ' + JSON.stringify(refused.body));
+    assert.strictEqual(refused.status, 201, JSON.stringify(refused.body));
+    assert.strictEqual(refused.body.event?.content?.status, 'failed', JSON.stringify(refused.body.event?.content));
+    assert.strictEqual(refused.body.event?.content?.failure?.reason, 'cmc-member-access-permissions-not-subset', 'beyond invite 1: ' + JSON.stringify(refused.body));
     const second = await invitePatientSettled(m.teamStream, m.membershipToken, [first.grant.id], null, { permissions: wider });
     assert.strictEqual(second.accRes.status, 201, JSON.stringify(second.accRes.body));
     await pollTokenDead(patient, c1.token, 'CSA07 member access of grant 1');

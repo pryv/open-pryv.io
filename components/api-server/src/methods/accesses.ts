@@ -49,6 +49,7 @@ const { getStorageLayer } = require('storage');
 const { integrity } = require('business');
 const { parseAccessRef, serializeAccessRef, composeWireAccess, managingAccessBase, managedAccessesOf, isManagedBy } = require('business/src/accesses/refs.ts');
 const { withoutCredentialUrls } = require('business/src/accesses/credentialUrls.ts');
+const { launchForCaller } = require('business/src/accesses/oauthLaunchWire.ts');
 const AccessLogic = require('business/src/accesses/AccessLogic.ts').default;
 const { ACCESS_CREATION_FORBIDDEN_MESSAGE } = require('business/src/accesses/AccessLogic.ts');
 
@@ -209,7 +210,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
       result.accesses = accesses.map((a: AccessLike) => {
         const wire = attachUsage(withUsage, composeWireAccess(a));
         wire.apiEndpoint = ApiEndpoint.buildForAccess(wire, context.user.username);
-        return mayShowCredentials(context, a) ? wire : withoutCredentials(wire);
+        return launchForCaller(currentAccess.isPersonal(), mayShowCredentials(context, a) ? wire : withoutCredentials(wire));
       });
       next();
     } catch (err) {
@@ -235,7 +236,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
         deletions = (deletions || []).filter((d: AccessLike) => isManagedBy(d, currentAccess.id));
       }
       // A deleted access's token no longer opens anything: never returned.
-      result.accessDeletions = (deletions || []).map((d: AccessLike) => withoutCredentials(attachUsage(withUsage, composeWireAccess(d))));
+      result.accessDeletions = (deletions || []).map((d: AccessLike) => launchForCaller(currentAccess.isPersonal(), withoutCredentials(attachUsage(withUsage, composeWireAccess(d)))));
       next();
     } catch (err) {
       return next(errors.unexpectedError(err));
@@ -286,7 +287,8 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     const ownClientDataRedacted = context.access.type !== 'personal' && head.id === context.access.id;
     const forCaller = <T extends { clientData?: unknown }>(wire: T): T => {
       if (ownClientDataRedacted && wire.clientData != null) wire.clientData = withoutCredentialUrls(wire.clientData);
-      return wire;
+      // The launch context is the hooks' to tell: shown to a personal caller only.
+      return launchForCaller(context.access.isPersonal(), wire);
     };
     const currentSerial = head.serial == null ? null : head.serial;
     const wantsSpecific = ref.serial != null;
@@ -488,8 +490,20 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     cleanupPermissions,
     createAccess,
     cmcAccessProvisionAppScopeHook,
-    addIntegrityToContext
+    addIntegrityToContext,
+    createAnswerLaunchForCaller
   );
+
+  /**
+   * Last step of a create: an access a session creates inherits the
+   * session's launch (`clientData.oauth.launch`); its creator, and the holder
+   * it hands the token to, read the answer without it. After the integrity
+   * step, which checks the access as stored.
+   */
+  function createAnswerLaunchForCaller (context: MethodContext, _params: AccessesCreateParams, result: AccessesCreateResult, next: MethodNext) {
+    if (result.access != null) result.access = launchForCaller(context.access.isPersonal(), result.access);
+    next();
+  }
 
   // Size limits (limits.fields, limits.accesses), on what the call sends:
   // before the server stamps `clientData` and before the creator's
@@ -725,7 +739,8 @@ export default async function produceAccessesApiMethods (api: { register (...arg
       return next(errors.forbidden('clientData.dpop is reserved for the OAuth token-issuance path and cannot be set through accesses.create.'));
     }
     // `clientData.oauth` (a session's link to its consent grant, a grant's
-    // client) is written by the OAuth flow only, storage-direct.
+    // client, a session's launch context) is written by the OAuth flow only,
+    // storage-direct.
     if (cd != null && cd.oauth !== undefined) {
       return next(errors.forbidden('clientData.oauth is reserved for the OAuth authorization flow and cannot be set through accesses.create.'));
     }
@@ -947,6 +962,13 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     return typeof oauth?.dataGrantId === 'string' && oauth.dataGrantId.length > 0 ? oauth.dataGrantId : null;
   }
 
+  /** The launch context an OAuth session access records (with its grant), or null. */
+  function oauthLaunchOfSession (creator: { type?: unknown; clientData?: unknown } | null | undefined): Record<string, unknown> | null {
+    if (oauthGrantOfSession(creator) == null) return null;
+    const launch = (creator!.clientData as { oauth?: { launch?: unknown } }).oauth?.launch;
+    return launch != null && typeof launch === 'object' && !Array.isArray(launch) ? launch as Record<string, unknown> : null;
+  }
+
   async function createAccess (context: MethodContext, params: AccessesCreateParams, result: AccessesCreateResult, next: MethodNext) {
     const accessesRepository = storageLayer.accesses;
     if (params.type === 'shared') params.deviceName = null;
@@ -1000,10 +1022,16 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     // (`clientData.oauth.dataGrantId`, server-owned, refused from the body
     // above), so a later change of the grant narrows it, and the grant's
     // withdrawal deletes it, whichever session created it and whether that
-    // session still exists. `createdBy` stays the session.
+    // session still exists. `createdBy` stays the session. It inherits the
+    // session's launch context too: the launch follows the session's
+    // authority wherever it goes.
     const grantOfCreator = oauthGrantOfSession(context.access);
     if (grantOfCreator != null) {
-      params.clientData = { ...(params.clientData ?? {}), oauth: { dataGrantId: grantOfCreator } };
+      const launchOfCreator = oauthLaunchOfSession(context.access);
+      params.clientData = {
+        ...(params.clientData ?? {}),
+        oauth: { dataGrantId: grantOfCreator, ...(launchOfCreator != null ? { launch: launchOfCreator } : {}) },
+      };
     }
     accessesRepository.insertOne(context.user, params, async function (err: (Error & { isDuplicateIndex: (k: string) => boolean }) | null, newAccess: { id: string; [k: string]: unknown } | undefined) {
       if (err != null && usersRepository != null && params.alias != null) {
@@ -1206,7 +1234,8 @@ export default async function produceAccessesApiMethods (api: { register (...arg
    * a stolen bound token cannot reach this method in the first place.
    * The whole `clientData.oauth` sub-object is server-owned the same way
    * (a session's link to its consent grant: removing or changing it would let
-   * the session outlive a withdrawn grant; a grant's client): when the update
+   * the session outlive a withdrawn grant; a grant's client; a session's
+   * launch context, which the extension's hooks trust): when the update
    * touches `oauth`, it must come through unchanged (present or absent).
    * `clientData` is the app's own free-form data otherwise.
    */
@@ -1402,7 +1431,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
       const wire = composeWireAccess(newHead);
       wire.apiEndpoint = ApiEndpoint.buildForAccess(wire, context.user.username);
       result.__updateNotification = { baseId: baseId!, serial: newSerial, compositeId: wire.id! };
-      result.access = mayShowCredentials(context, newHead) ? wire : withoutCredentials(wire);
+      result.access = launchForCaller(context.access.isPersonal(), mayShowCredentials(context, newHead) ? wire : withoutCredentials(wire));
       // Refresh the breach-scope reverse-index from the authoritative new head
       // (stateless full-row write; keyed by the base id). Non-fatal — never
       // rejects, so it cannot trip the surrounding catch.
@@ -1757,13 +1786,13 @@ export default async function produceAccessesApiMethods (api: { register (...arg
       // otherwise the flow creates its own, removed with the delegation.)
       const usable = access != null && mayShowCredentials(context, access);
       if (usable && accessMatches(access, params.requestedPermissions, params.clientData)) {
-        result.matchingAccess = composeWireAccess(access);
+        result.matchingAccess = launchForCaller(context.access.isPersonal(), composeWireAccess(access));
         return next();
       }
       // No, we don't have a match. Return other information:
       if (access != null) {
         const wire = composeWireAccess(access);
-        result.mismatchingAccess = usable ? wire : withoutCredentials(wire);
+        result.mismatchingAccess = launchForCaller(context.access.isPersonal(), usable ? wire : withoutCredentials(wire));
       }
       checkPermissions(context, params.requestedPermissions, function (err: Error | null, checkedPermissions?: StreamPermission[] | null, checkError?: unknown) {
         if (err != null) { return next(err); }

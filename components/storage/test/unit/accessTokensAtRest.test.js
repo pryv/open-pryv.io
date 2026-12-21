@@ -677,6 +677,10 @@ describe('[TKAR] access tokens and session ids at rest', function () {
       const b = await call(accesses, 'insertOne', userId, newAccess({ token: 'tkdl5-b-' + cuid() }));
       await call(accesses, 'snapshotHead', userId, b.id);
       const [bHist] = await accesses.findHistory(userId, b.id);
+      // A deletion takes the history of the heads marked with its own stamp
+      // (`deleted`, in milliseconds): b's deletion must not share a's.
+      const [aDeletion] = await call(accesses, 'findDeletionRecords', userId, { id: a.id }, null);
+      while (Date.now() / 1000 <= aDeletion.deleted) await new Promise((resolve) => setTimeout(resolve, 1));
       await call(accesses, 'delete', userId, { id: b.id });
       const rawB = await rawAccess(userId, bHist.id);
       assert.deepStrictEqual([rawB.token, rawB.tokenHash, rawB.tokenEnc], [null, null, null]);

@@ -41,6 +41,7 @@ export function createIntrospect (_env: GlueEnv, sessions: SessionReads) {
     apiBase: string;
     dpopJkt?: string;
     subjectCreated?: number;
+    launch?: { context: unknown; reach?: { id: string } };
   } | null> {
     const username = await sessions.resolveUsername(userId);
     if (username == null) return null;
@@ -80,6 +81,10 @@ export function createIntrospect (_env: GlueEnv, sessions: SessionReads) {
       apiBase: ApiEndpoint.build(apiBaseName, undefined),
       ...(typeof access.clientData?.dpop?.jkt === 'string' ? { dpopJkt: access.clientData.dpop.jkt } : {}),
       ...(typeof access.clientData?.oauth?.exchange?.subjectCreated === 'number' ? { subjectCreated: access.clientData.oauth.exchange.subjectCreated } : {}),
+      // The session's launch context (a derived session carries its subject's).
+      ...(access.clientData?.oauth?.launch != null && typeof access.clientData.oauth.launch === 'object'
+        ? { launch: access.clientData.oauth.launch }
+        : {}),
     };
   }
 
