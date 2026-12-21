@@ -19,7 +19,7 @@ const managedStorePolicy = require('./managedStorePolicy.ts');
 const { MANAGED_STORE_ID, MANAGED_STORE_ROOT, isManagedStream } = managedStorePolicy;
 // Named-only stream regions (the shared-secrets namespace, the emails
 // container): their per-access rules live in one table.
-const { reachesNamedStream, namedRegionGrant } = require('../streams/hiddenRegions.ts') as typeof import('../streams/hiddenRegions.ts');
+const { reachesNamedStream, namedRegionGrant, namedRegionFor } = require('../streams/hiddenRegions.ts') as typeof import('../streams/hiddenRegions.ts');
 
 const { getConfigSync } = require('@pryv/boiler');
 const { storeDataUtils, getMall } = require('mall');
@@ -743,6 +743,9 @@ class AccessLogic {
   /** @private Whether the access holds `manage` on the stream (`create-only` never does). */
   async _canManageStream (streamId: string) {
     if (this.isPersonal() && !isManagedStream(streamId)) return true;
+    // A region that holds for some accesses only (the CMC namespace for an
+    // anchored access) is managed by none of them, whatever their level.
+    if (namedRegionFor(this, streamId)?.appliesTo != null) return false;
     const level = await this._getStreamPermissionLevel(streamId || undefined);
     if (level === 'create-only') return false;
     return (level != null) && isHigherOrEqualLevel(level, 'manage');

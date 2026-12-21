@@ -86,6 +86,20 @@ describe('[RFOU] relationshipReach and the anchor region', () => {
     }
   });
 
+  it('[RFO13C] an anchored access manages no stream under :_cmc:, whatever its level; others are unchanged', async () => {
+    const managing = [{ streamId: ':_cmc:apps:study', level: 'manage' }, { feature: 'relationshipReach', setting: 'allowed' }];
+    const anchored = await app(managing, { clientData: { oauth: { dataGrantId: 'g1', lineage: 'access' } } });
+    const plain = await app(managing);
+    for (const id of [':_cmc:apps:study', ':_cmc:apps:study:x']) {
+      assert.equal(await anchored.canCreateChildOnStream(id), false, 'child ' + id);
+      assert.equal(await anchored.canUpdateStream(id), false, 'update ' + id);
+      assert.equal(await anchored.canDeleteStream(id), false, 'delete ' + id);
+    }
+    assert.equal(await plain.canCreateChildOnStream(':_cmc:apps:study'), true, 'plain child');
+    assert.equal(await plain.canUpdateStream(':_cmc:apps:study'), true, 'plain update');
+    assert.equal(await anchored.canUpdateStream('diary'), false, 'diary is read');
+  });
+
   it('[RFO13B] an anchored access reaches nothing under :_cmc:, whatever its permissions; others are unchanged', async () => {
     const anchors = [{ streamId: ':_cmc:apps:study', level: 'read' }, { feature: 'relationshipReach', setting: 'allowed' }];
     const oauth = await app(anchors, { clientData: { oauth: { dataGrantId: 'g1' } } });
