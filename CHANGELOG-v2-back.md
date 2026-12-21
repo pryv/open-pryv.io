@@ -23,6 +23,10 @@
   principal (`reachAuthorityOf`, the grant read live), the roster. api-server `methods/cmcReach.ts`,
   `routes/cmcReach.ts`, `schema/cmcReachMethods.ts` (new, the layout of the group settings methods); the audit
   method list names `cmc.reachRoster`, `cmc.reachAccess` and the `cmc.reach.*` outcome rows.
+- `cmc/src/handleReachAccess.ts` (new): the gate and the mint, sharing `grantBound.ts` (unchanged),
+  `peerHostGate`, `peerAccessDelete` and the outbound with the member mint; `cmc/src/reachLedger.ts` (new): the reach
+  record type, apart from the member ledger. `MemberMintRegistry` takes its key prefixes as an option (the member
+  instance keeps its own); the reach instance is keyed by the principal.
 
 ### Relationship reach: the feature permission and the anchor region
 

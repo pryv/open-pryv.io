@@ -45,6 +45,13 @@
   `delegable`, `reach`, `sameCore` and `since`, paged (`limit`, `after`, `scope`). It needs
   `cmc.reach.enabled: true` (`cmc-reach-disabled`) and `relationshipReach: allowed` on the calling access, and on its
   consent grant for an access of OAuth lineage (`cmc-reach-forbidden`); the caller sees the scopes it anchors.
+- New method `cmc.reachAccess` (`POST /{username}/cmc/reach/access`, batch included): a short-lived read-only access
+  on the accepting account (`{ access: { id, apiEndpoint, expires }, reused }`), within the consent grant as it
+  stands (read live), `read` only, two hours at most, one per (principal, relationship, permission set), reused while
+  it has `cmc.reach.minTtl` left. Error ids `cmc-reach-unavailable` (one answer, no detail),
+  `cmc-reach-scope-required`, `cmc-reach-permissions-not-subset`, `cmc-reach-expiry-out-of-range`,
+  `cmc-reach-rate-limited`, `cmc-reach-in-flight`, `cmc-reach-peer-unreachable`, `cmc-reach-peer-rejected`. Audit
+  rows `cmc.reach.minted`, `cmc.reach.reused`, `cmc.reach.refused`.
 
 ### OAuth: registry clients and relationship reach
 

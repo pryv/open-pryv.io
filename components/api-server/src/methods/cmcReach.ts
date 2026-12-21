@@ -31,6 +31,16 @@ import * as methodsSchema from '../schema/cmcReachMethods.ts';
 import * as reachRoster from 'cmc/src/reachRoster.ts';
 import type { ReachCaller, ReachAuthority } from 'cmc/src/reachRoster.ts';
 import { CmcErrorIds } from 'cmc/src/errorIds.ts';
+import { handleReachAccess } from 'cmc/src/handleReachAccess.ts';
+import { clientFor as clusterKvClientFor } from 'messages/src/cluster_kv.ts';
+import { cmcPeerPolicy } from './helpers/cmcCounterpartyVerifier.ts';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const cmc = require('cmc');
+const { peerFetch } = require('business/src/outbound/peerFetch.ts');
+const { getLogger } = require('@pryv/boiler');
+const { createId: cuid } = require('@paralleldrive/cuid2');
 
 type Api = { register: (...args: unknown[]) => void };
 type ConfigLike = { get: (key: string) => unknown };
@@ -88,9 +98,140 @@ async function authorityOf (context: MethodContext, config: ConfigLike, mall: Aw
 }
 
 type RosterParams = { scope?: string; limit?: number | string; after?: string };
+type AccessParams = { id: string; scope?: string; permissions?: Array<{ streamId: string; level: string }>; expireAfter?: number };
+type BudgetKv = {
+  get: (key: string) => Promise<unknown>;
+  set: (key: string, value: unknown, opts?: { ttlMs?: number; ifEquals?: unknown }) => Promise<boolean>;
+};
+
+/**
+ * The application a reach access is for, from server-owned values only: for
+ * an access of OAuth lineage the client of its consent grant and the
+ * registered display name of the client stamp; else the calling access's
+ * name, or `personal`.
+ */
+function actorOf (context: MethodContext, authority: ReachAuthority): { name: string; clientId?: string } {
+  const access = context.access as unknown as { name?: unknown; isPersonal?: () => boolean; clientData?: { oauth?: { client?: { name?: unknown } | null } | null } | null } | null;
+  if (authority.clientId != null) {
+    const stamped = access?.clientData?.oauth?.client?.name;
+    return { name: typeof stamped === 'string' && stamped.length > 0 ? stamped.slice(0, 200) : authority.clientId, clientId: authority.clientId };
+  }
+  if (access?.isPersonal?.() === true) return { name: 'personal' };
+  return { name: typeof access?.name === 'string' && access.name.length > 0 ? access.name.slice(0, 200) : 'access' };
+}
+
+/**
+ * The API error of a refused reach access: its status, `data.id` (and data),
+ * and `Retry-After` when there is one. 429 / 503 / 502 are built from the
+ * factory's 429 and 503 kinds (neither takes a `data`).
+ */
+function reachError (outcome: { status: number; id: string; message: string; data?: Record<string, unknown>; retryAfterSeconds?: number }) {
+  const data = { id: outcome.id, ...(outcome.data ?? {}) };
+  if (outcome.status === 403) return errors.forbidden(outcome.message, data);
+  if (outcome.status === 400) return errors.invalidOperation(outcome.message, data);
+  const err = outcome.status === 429
+    ? errors.tooManyRequests(outcome.message, outcome.retryAfterSeconds ?? 1)
+    : errors.apiUnavailable(outcome.message);
+  const e = err as unknown as { httpStatus: number; data?: Record<string, unknown>; httpHeaders?: Record<string, string> };
+  e.httpStatus = outcome.status;
+  e.data = { ...(e.data ?? {}), ...data };
+  if (outcome.retryAfterSeconds != null) e.httpHeaders = { ...(e.httpHeaders ?? {}), 'Retry-After': String(outcome.retryAfterSeconds) };
+  return err;
+}
+
+/** One audit row per reach access outcome (the pattern of the OAuth rows). */
+async function auditReach (config: ConfigLike, action: 'cmc.reach.minted' | 'cmc.reach.reused' | 'cmc.reach.refused', userId: string | undefined,
+  callerAccessId: string | null, record: Record<string, unknown>): Promise<void> {
+  try {
+    if (config.get('audit:active') !== true) return;
+    const auditSingleton = require('audit').default;
+    const AC = auditSingleton.CONSTANTS;
+    const time = Date.now() / 1000;
+    const streamIds: string[] = [];
+    if (callerAccessId != null) streamIds.push(AC.ACCESS_STREAM_ID_PREFIX + callerAccessId);
+    streamIds.push(AC.ACTION_STREAM_ID_PREFIX + action);
+    await auditSingleton.eventForUser(action === 'cmc.reach.refused' ? undefined : userId, {
+      id: cuid(),
+      createdBy: 'system',
+      modifiedBy: 'system',
+      streamIds,
+      time,
+      endTime: time,
+      created: time,
+      modified: time,
+      trashed: false,
+      type: 'audit-log/cmc-reach',
+      content: { action, source: { name: 'cmc' }, record: { ...record, callerAccessId } },
+    }, action);
+  } catch (_e) {
+    // An audit-backend failure must not deny the call.
+  }
+}
 
 export default async function (api: Api) {
   const config = await getConfig() as unknown as ConfigLike;
+  let kv: BudgetKv | null = null;
+  const kvOf = (): BudgetKv => (kv ??= clusterKvClientFor() as BudgetKv);
+  // A second budget registry: its own key prefixes, keyed by the principal.
+  const registry = cmc.createMemberMintRegistry({
+    limits: () => {
+      const s = cmcReachSettings(config);
+      return { mint: { burst: s.mintBurst, perMinute: s.ratePerMinute }, ask: { burst: s.askBurst, perMinute: s.askRatePerMinute } };
+    },
+    maxInFlightPerMembership: 1,
+    keyPrefixes: { mint: 'cmc-reach-mint/', ask: 'cmc-reach-ask/', chat: 'cmc-reach-chat/' },
+    store: {
+      get: (key: string) => kvOf().get(key),
+      set: (key: string, value: unknown, opts?: { ttlMs?: number; ifEquals?: unknown }) => kvOf().set(key, value, opts),
+    },
+    logger: getLogger('cmc:reach-budget'),
+  });
+
+  api.register('cmc.reachAccess',
+    basicAccessAuthorizationCheck,
+    getParamsValidation(methodsSchema.access.params),
+    async function reachAccessMethod (context: MethodContext, params: AccessParams, result: ResultBag, next: Next) {
+      const userId = context.user?.id ?? undefined;
+      const callerAccessId = typeof context.access?.id === 'string' ? context.access.id : null;
+      try {
+        const mall = await buildMallForCmc();
+        let authority: ReachAuthority;
+        try {
+          authority = await authorityOf(context, config, mall);
+        } catch (err) {
+          await auditReach(config, 'cmc.reach.refused', userId, callerAccessId, { entryId: params.id, reason: (err as { data?: { id?: unknown } })?.data?.id ?? 'refused' });
+          throw err;
+        }
+        const settings = cmcReachSettings(config);
+        const outcome = await handleReachAccess({
+          userId: userIdOf(context),
+          authority,
+          actor: actorOf(context, authority),
+          input: params,
+          deps: {
+            mall,
+            fetch: peerFetch,
+            timeoutMs: 15_000,
+            settings,
+            registry,
+            isLocalCounterparty: isLocalCounterpartyFor(config),
+            peerPolicy: cmcPeerPolicy(),
+            logger: getLogger('cmc:reach-access'),
+          } as Parameters<typeof handleReachAccess>[0]['deps'],
+        });
+        if (!outcome.ok) {
+          await auditReach(config, 'cmc.reach.refused', userId, callerAccessId, outcome.audit);
+          return next(reachError(outcome));
+        }
+        await auditReach(config, outcome.reused ? 'cmc.reach.reused' : 'cmc.reach.minted', userId, callerAccessId, outcome.audit);
+        result.access = outcome.access;
+        result.reused = outcome.reused;
+        next();
+      } catch (err) {
+        next(asApiError(err));
+      }
+    }
+  );
 
   api.register('cmc.reachRoster',
     basicAccessAuthorizationCheck,
