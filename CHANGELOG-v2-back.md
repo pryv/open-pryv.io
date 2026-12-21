@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Key root: `auth.keyRoot` mandatory
+
+- `keys/keyRoot.ts`: `KEY_ROOT_UNSET_WARNING` replaced by `KEY_ROOT_UNSET_PROBLEM`, a problem of `describeKeyRoot`
+  when `auth.keyRoot` is empty and `auth.adminAccessKey` is set (`source: 'adminAccessKey'` kept: `readKeyRoot` still
+  falls back to the admin key for the diagnosis of `bin/keys.js status`). It reaches the start through
+  `config/plugins/config-validation.js` `checkKeyRoot` (master and workers exit 1), `bin/check-config.js` (error),
+  the `key-root` setup check (`admin/setupChecks.ts`: any problem of `describeKeyRoot` is `blocking`).
+- `keys/keyRootGuard.ts` `keyRootBeforeTool`: refuses (`KeyRootMismatchError`) a configuration whose root is the admin
+  key, before the store is read. `keyRootAtBoot` is unchanged (the configuration check runs before it).
+- `bin/check-config.js`: the erasure-ledger hint about a key derived from the admin key is gone (the error covers it).
+- `config/test-config.yml` sets `auth.keyRoot` to the test admin key (every derived key unchanged); tests that relied on
+  the admin-key derivation set `auth.keyRoot: ''` explicitly where they test that path.
+
 ### Accesses: use-time limit of a shared access to its managing access (`accesses.childClip`)
 
 - `business/src/accesses/managingAccess.ts` (new): `resolveManagingAccess` (the single place that says which access

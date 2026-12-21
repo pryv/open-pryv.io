@@ -26,7 +26,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const yaml = require('js-yaml');
 const { getConfigSync } = require('@pryv/boiler');
-const { childStorageEngineEnv } = require('test-helpers');
+const { childTestEnv } = require('test-helpers');
 const { keyRootAtBoot, KEY_ROOT_CHECK_ROW } = require('business/src/keys/keyRootGuard.ts');
 const { keyRootCheck } = require('business/src/keys/keyRoot.ts');
 const { deriveKey } = require('business/src/acme/AtRestEncryption.ts');
@@ -40,7 +40,7 @@ const OTHER_ROOT = 'another-key-root-for-the-cli-' + 'kEy5'.repeat(6);
 function runCli (file, args, env = {}) {
   const res = spawnSync('node', [path.join(REPO_ROOT, 'bin', file), ...args], {
     cwd: REPO_ROOT,
-    env: { ...process.env, ...childStorageEngineEnv(), ...env },
+    env: { ...process.env, ...childTestEnv(), ...env },
     encoding: 'utf8',
     timeout: 90000,
     maxBuffer: 1e8
@@ -64,7 +64,7 @@ describe('[KYA] bin/keys.js and the key-root check of the tools', function () {
     platformDB = require('storages').platformDB;
     const config = getConfigSync();
     adminKey = config.get('auth:adminAccessKey');
-    assert.ok(config.get('auth:keyRoot') == null || config.get('auth:keyRoot') === '', 'the test configuration sets no key root');
+    assert.equal(config.get('auth:keyRoot'), adminKey, 'the test configuration sets the key root to its admin key');
     // The row, as the master's start writes it for this configuration.
     await keyRootAtBoot({ kv: platformDB, config, coreId: 'single', log: () => {}, warn: () => {} });
     row = await platformDB.getPlatformKv(KEY_ROOT_CHECK_ROW);
@@ -85,7 +85,9 @@ describe('[KYA] bin/keys.js and the key-root check of the tools', function () {
   }
 
   it('[KYA1] `status`: per purpose where the key comes from, the check value and the row state; no key printed', () => {
-    const res = runCli('keys.js', ['status']);
+    // Without auth.keyRoot (the legacy derivation, which a core refuses): status still runs, to show the state.
+    const legacy = { auth__keyRoot: '' };
+    const res = runCli('keys.js', ['status'], legacy);
     assert.equal(res.status, 0, res.stdout + res.stderr);
     assert.match(res.stdout, /Key root: auth\.adminAccessKey \(legacy: auth\.keyRoot is not set\), check value [0-9a-f]{16}/);
     assert.ok(res.stdout.includes(keyRootCheck(adminKey)));
@@ -95,11 +97,14 @@ describe('[KYA] bin/keys.js and the key-root check of the tools', function () {
     }
     assert.ok(res.stdout.includes('key id ' + ledgerKey(getConfigSync()).keyId), 'the ledger key id');
     assertNoSecret(res.stdout + res.stderr, 'status');
-    const json = runCli('keys.js', ['status', '--json']);
+    const json = runCli('keys.js', ['status', '--json'], legacy);
     assert.equal(json.status, 0, json.stderr);
     const parsed = JSON.parse(json.stdout);
     assert.equal(parsed.platformRow, 'match');
     assert.equal(parsed.root.source, 'adminAccessKey');
+    // the test configuration's root (its admin key): the same check value, from auth.keyRoot
+    const configured = JSON.parse(runCli('keys.js', ['status', '--json']).stdout);
+    assert.deepEqual([configured.root.source, configured.platformRow], ['keyRoot', 'match']);
     assertNoSecret(json.stdout, 'status --json');
     assert.equal(runCli('keys.js', ['status'], { auth__keyRoot: OTHER_ROOT }).status, 2, 'exit 2 on a mismatch');
     assert.equal(runCli('keys.js', ['bogus']).status, 1);
@@ -253,6 +258,23 @@ describe('[KYA] bin/keys.js and the key-root check of the tools', function () {
     }
   });
 
+  it('[KRM4] without auth.keyRoot the tools refuse to run (exit 1, the setting and the steps named, no value printed), bin/keys.js status still runs; the row is unchanged', async () => {
+    const env = { auth__keyRoot: '' };
+    for (const [file, args] of [['access-tokens.js', ['status']], ['erasures.js', ['--list']], ['platform-config.js', ['list']]]) {
+      const res = runCli(file, args, env);
+      assert.equal(res.status, 1, file + ': ' + res.stdout + res.stderr);
+      assert.ok(res.stderr.includes('bin/' + file + ': auth.keyRoot is not set: from '), file + ': ' + res.stderr);
+      assert.match(res.stderr, /set auth\.keyRoot to the current value of auth\.adminAccessKey on every core and restart/, file);
+      assertNoSecret(res.stdout + res.stderr, file);
+    }
+    const pin = runCli('keys.js', ['pin', '--out', path.join(tmp, 'pin-unset.yml')], env);
+    assert.equal(pin.status, 1, pin.stdout + pin.stderr);
+    assert.match(pin.stderr, /bin\/keys\.js pin: auth\.keyRoot is not set: from /);
+    assert.ok(!fs.existsSync(path.join(tmp, 'pin-unset.yml')), 'nothing written');
+    assert.equal(runCli('keys.js', ['status'], env).status, 0, 'status shows the state');
+    assert.equal(await platformDB.getPlatformKv(KEY_ROOT_CHECK_ROW), row, 'the row is unchanged');
+  });
+
   it('[KYA4] `GET /system/setup/checks`: the key-root check reports the platform row', async () => {
     const app = globalThis.app;
     if (!app.systemAPI.has('system.setup.getStatus')) await require('api-server/src/methods/systemAdmin.ts').default(app.systemAPI);
@@ -263,7 +285,7 @@ describe('[KYA] bin/keys.js and the key-root check of the tools', function () {
       return res.body.checks.find((c) => c.id === 'key-root');
     };
     const match = await keyRootCheckOf();
-    assert.equal(match.status, 'warn', 'auth.keyRoot is not set in the test configuration');
+    assert.equal(match.status, 'warn', 'auth.keyRoot equals the admin key in the test configuration');
     assert.match(match.detail, /The platform store row key-root\/check matches/);
     try {
       await platformDB.setPlatformKv(KEY_ROOT_CHECK_ROW, JSON.stringify({ v: 1, checks: [keyRootCheck(OTHER_ROOT)], writtenAt: 1, coreId: 'other' }));

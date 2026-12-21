@@ -75,6 +75,7 @@ service:
 auth:
   adminAccessKey: an-admin-key
   filesReadTokenSecret: a-files-secret
+  keyRoot: a-test-key-root-0123456789abcdef
   passwordResetPageURL: https://app.example.com/reset-password
   trustedApps: '*@https://app.example.com'
 storages:
@@ -994,12 +995,18 @@ sso:
 describe('[CKKR] bin/check-config.js auth.keyRoot', function () {
   this.timeout(0);
 
-  it('[CKKR1] unset: a warning naming the remedy; equal to the admin key: rotate it; a placeholder or the files secret: a problem; short: the production refusal warned; set apart: clean', () => {
-    const withRoot = (root) => BASE.replace('  filesReadTokenSecret: a-files-secret\n', `  filesReadTokenSecret: a-files-secret\n  keyRoot: '${root}'\n`);
-    const unset = runCheck(BASE);
-    assert.strictEqual(unset.status, 0, unset.stdout + unset.stderr);
-    assert.match(unset.stdout, /auth\.keyRoot is not set: the keys of stored tokens, TOTP secrets, the erasure ledger and others are derived from auth\.adminAccessKey/);
-    assert.match(unset.stdout, /accountErasure\.ledger\.hmacKey and auth\.keyRoot are not set/);
+  // The base configuration without its key root.
+  const NO_ROOT = BASE.replace('  keyRoot: a-test-key-root-0123456789abcdef\n', '');
+  const withRoot = (root) => NO_ROOT.replace('  filesReadTokenSecret: a-files-secret\n', `  filesReadTokenSecret: a-files-secret\n  keyRoot: '${root}'\n`);
+
+  it('[CKKR1] unset: an error naming the remedy; equal to the admin key: rotate it; a placeholder or the files secret: a problem; short: the production refusal warned; set apart: clean', () => {
+    assert.notEqual(NO_ROOT, BASE);
+    const unset = runCheck(NO_ROOT);
+    assert.strictEqual(unset.status, 1, unset.stdout + unset.stderr);
+    assert.match(unset.stderr, /auth\.keyRoot is not set: from 2\.0\.0-rc\.\d+ a core without it does not start/);
+    assert.match(unset.stderr, /set auth\.keyRoot to the current value of auth\.adminAccessKey on every core and restart/);
+    assert.doesNotMatch(unset.stdout, /accountErasure\.ledger\.hmacKey and auth\.keyRoot are not set/, 'the ledger hint is gone, the error covers it');
+    assert.ok(!(unset.stdout + unset.stderr).includes('an-admin-key'), 'no value printed');
     const same = runCheck(withRoot('an-admin-key'));
     assert.strictEqual(same.status, 0, same.stdout + same.stderr);
     assert.match(same.stdout, /auth\.keyRoot equals auth\.adminAccessKey: rotate auth\.adminAccessKey/);
@@ -1016,17 +1023,17 @@ describe('[CKKR] bin/check-config.js auth.keyRoot', function () {
     assert.doesNotMatch(good.stdout + good.stderr, /auth\.keyRoot/);
   });
 
-  it('[KRM2] unset: both warnings name the release from which a core without auth.keyRoot does not start', () => {
+  it('[KRM2] unset: the error names the release from which a core without auth.keyRoot does not start, once', () => {
     const { KEY_ROOT_MANDATORY_FROM } = require('business/src/keys/keyRoot.ts');
-    const unset = runCheck(BASE);
-    assert.strictEqual(unset.status, 0, unset.stdout + unset.stderr);
-    const named = unset.stdout.split('\n').filter((l) => l.includes('From ' + KEY_ROOT_MANDATORY_FROM + ' a core without auth.keyRoot does not start'));
-    assert.ok(named.length >= 2, 'the key-root warning and the ledger warning: ' + unset.stdout);
+    const unset = runCheck(NO_ROOT);
+    assert.strictEqual(unset.status, 1, unset.stdout + unset.stderr);
+    const named = (unset.stdout + unset.stderr).split('\n').filter((l) => l.includes('from ' + KEY_ROOT_MANDATORY_FROM + ' a core without it does not start'));
+    assert.equal(named.length, 1, unset.stdout + unset.stderr);
   });
 
   it('[KRCC] auth.keyRootPrevious: without auth.keyRoot, equal to it or a placeholder: a problem; equal to the admin key: rotate it; a short legacy value: no length rule', () => {
     const ROOT = 'a-key-root-' + 'a1B2c3D4e5'.repeat(3);
-    const withRoots = (root, previous) => BASE.replace('  filesReadTokenSecret: a-files-secret\n',
+    const withRoots = (root, previous) => NO_ROOT.replace('  filesReadTokenSecret: a-files-secret\n',
       `  filesReadTokenSecret: a-files-secret\n${root != null ? `  keyRoot: '${root}'\n` : ''}  keyRootPrevious: '${previous}'\n`);
     for (const [root, previous, re] of [
       [null, 'the-previous-root-0123456789', /auth\.keyRootPrevious is set while auth\.keyRoot is not/],
