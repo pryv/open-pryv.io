@@ -1007,7 +1007,7 @@ any token request (HTTP Basic, `client_secret_post` or `private_key_jwt`):
 | `subject_token` | required: the access token the client sent |
 | `subject_token_type` | required: `urn:ietf:params:oauth:token-type:access_token` |
 | `requested_token_type` | optional; if given, `urn:ietf:params:oauth:token-type:access_token` |
-| `resource`, `audience` | optional; if given, this server (its issuer URL), one value |
+| `resource`, `audience` | optional; if given, this server (its issuer URL), one value (in the exchange of a shared access, below, `resource` is the target of the new token instead) |
 | `subject_token_resource` | optional: the resource URL the subject token was presented at (for a per-user address, the address the request reached); if given, it must be the subject token's `aud` (compared as in § 1c), one plain URL, no `{username}` |
 | `scope` | refused (`invalid_scope`): no narrowing in this version |
 | `actor_token`, `actor_token_type` | refused (`invalid_request`) |
@@ -1140,6 +1140,114 @@ connection opened before it changed stays until it reconnects, and an HFS
 series metadata cache entry lags it by at most its lifetime (5 minutes), as for
 a client revoke.
 Accesses a session created while it was off carry no audience and stay usable.
+
+### Exchanging a shared access
+
+A service that holds the token of a user's **shared access** (a link the user
+created and gave it, with its API endpoint) can trade it for a **read-only
+session issued for one of its own resources**, then hand that session to the
+resource server, which introspects it or exchanges it as any session issued
+for it (above). The shared access itself is not changed.
+
+**Who.** A registry client registered with `--can-exchange-access` (§ 3b):
+confidential (`client_secret_basic` or `private_key_jwt`), with an audience
+list (`--audience`, never `--any-audience`), active. Like `--can-exchange`, the
+role is gated by the row flag, not by `--grant-type`.
+
+**Request.** `POST /oauth2/token`, client authentication as at any token
+request:
+
+| Parameter | Rule |
+|---|---|
+| `grant_type` | `urn:ietf:params:oauth:grant-type:token-exchange` |
+| `subject_token_type` | required: `urn:pryv:params:oauth:token-type:access` (with `...:access_token`, the exchange above runs, unchanged) |
+| `subject_token` | required: the token of the shared access |
+| `subject_account` | required: the name the access is used at, as in its API endpoint: the account's username (a former username it still holds works too), or the access's alias when it has one (a token alone does not name its account) |
+| `resource` | required, one value: the resource the new session is issued for (RFC 8693's target), one of the caller's audiences: an exact entry, or a per-user entry whose address is a name the access is used at (its alias for an aliased access, never the username; else the username or a former username it still holds) |
+| `scope` | required, in the extension's grammar, within the caller's registered scope; no `openid` nor `offline_access` (`invalid_scope`) |
+| `requested_token_type` | optional; if given, `urn:ietf:params:oauth:token-type:access_token` |
+| `actor_token`, `actor_token_type`, `audience`, `subject_token_resource` | refused (`invalid_request`) |
+
+**What the session holds.** What the scope asks, met with what the access
+holds through the stream tree (a requested stream below one the access holds
+is kept; a narrower entry of the access below it, a `none` mask included, is
+kept too), every level capped at `read`; a `create-only` entry of the access
+gives nothing (it cannot read, and the stream tree never lends it a parent's
+reach), nor does a scope token that asks for `create-only` (a write-only
+scope mints no reach on its stream). No feature is ever allowed on it: `webhooks`, `secretSharing` and
+`accessCreation` are always forbidden, whatever the caller's
+`--allow-feature`. Nothing in common: `invalid_scope`.
+
+**Which accesses.** A plain shared access only: a personal or app access, an
+access an OAuth session created, or one carrying a marker a server component
+owns (CMC, delegation, managed storage, DPoP) is refused (`invalid_grant`,
+"this access cannot be exchanged"). A `pairwise` caller needs an access with an
+alias (same refusal otherwise), so the account is known to it by that alias
+only. Unknown, expired or deleted access, an access whose managing access
+expired, an unknown account, an access presented at a name it may not be used
+at (an aliased access at the username, a plain one at another access's alias),
+a suspended account: one answer, `invalid_grant` "subject token is not active".
+The account lives on another core: `421 wrong_core` with `coreUrl` (after the
+`resource` check: a caller naming a resource outside its list,
+`invalid_target`, learns nothing about the account).
+
+**Lifetime.** The caller's `--access-exchange-ttl` (seconds, at most 90 days),
+else its access-token lifetime; never past the access's own expiry (nor its
+managing access's). Unlike the access-token lifetime it is not capped by
+`oauth.accessTokenTTL`: such a session is read-only, issued for one resource,
+never outlives the access it comes from, and ends with it. Under two seconds
+left: `invalid_grant`.
+
+**Reuse.** One session per access, caller, resource and scope: the same
+request answers **the same token** while it lives (its expiry moved forward,
+never earlier, its permissions brought to what this exchange computes);
+another scope is another session; at most 16 live sessions per access
+(`invalid_request` "too many sessions for this access"). A session made
+before the caller's id was revoked is replaced, never answered again. An
+exchange that races a change of the access (the owner narrowing it while the
+session is being minted) answers `invalid_grant` and leaves no session; the
+next exchange gets one cut to the access as it now stands.
+
+A session minted for a requested stream below one the access holds keeps
+that stream if it is later moved elsewhere in the tree, until the session's
+next exchange of the same scope, an update of the access, or its expiry: move
+streams out of a shared access's reach knowing that, or update the access.
+
+**Response** (`Cache-Control: no-store`): `access_token`, `issued_token_type`,
+`token_type: Bearer`, `expires_in`, `scope` (the extension's echo over what the
+session holds), `api_base` (built on the access's alias when it has one, no
+credential), the caller's `--extra` fields and what the `tokenResponse` hook
+adds (`ctx.grantType` is `access-exchange`, `ctx.client` the caller,
+`ctx.audience` the resource, no `ctx.actor`; it may not set `api_base` nor
+`issued_token_type`). No `refresh_token`, no `id_token`, no `apiEndpoint`.
+
+**The session.** An access of the account named `oauth:<caller id>`, issued for
+the resource (`clientData.oauth.audience`: refused at the data API while
+`oauth.audienceBoundSessions` is on), bound to the shared access
+(`clientData.oauth.dataGrantId` names it, `clientData.oauth.accessExchange` is
+`true`), carrying the access's alias. Introspection answers `client_id` = the
+caller, `aud` = the resource, `sub` = the access's alias, else the user's
+stable id. It ends:
+
+- when the shared access is deleted (by the owner, by the app that manages it,
+  with that app): at once, with the sessions a resource server derived from it;
+- when the access expires (introspection and the exchanges then answer
+  inactive);
+- when the owner changes the access's permissions or its expiry: deleted, not
+  re-cut; the caller exchanges again for a session cut to the access as it now
+  stands (another change, its name for instance, leaves it);
+- when the caller is revoked (introspection inactive, the next exchange answers
+  a new token), suspended, under review, or no longer registered with
+  `--can-exchange-access` (introspection inactive, and a resource server's
+  exchange of it is refused, "the subject token's client is not available";
+  given back, the sessions work again until they expire);
+- `purge-grants <caller>` deletes the caller's sessions and leaves the shared
+  accesses alone.
+
+Withdrawing `--can-exchange-access` stops new exchanges and makes the sessions
+already issued inactive at once (read from the client row at each use); the
+sessions a resource server already derived from them live out their own short
+lifetime. `purge-grants` deletes them.
 
 ## 1f. Client metadata documents (an https URL as `client_id`)
 
@@ -1823,7 +1931,10 @@ These three lifetimes are also **caps**: a client registered with its own
 (`--access-token-ttl`, `--refresh-token-ttl`, `--refresh-token-absolute-ttl`,
 § 3c) gets the shorter of its value and the platform's. Lowering a setting
 lowers every client at its next token, except the absolute lifetime of a
-refresh chain already started (fixed when the chain began).
+refresh chain already started (fixed when the chain began). One exception:
+the sessions a client obtains by exchanging a shared access last its
+`--access-exchange-ttl` (at most 90 days, never past the access's expiry),
+which `accessTokenTTL` does not cap (§ 1e).
 
 ### ⚑ Per-deployment config agreement (multi-core)
 
@@ -2053,6 +2164,7 @@ node bin/oauth-client.js create-registry <clientId> \
     [--jwks-file <path> | --jwks-json <json> | --jwks-uri <https-url>] [--signing-alg <alg> ...] \
     [--access-token-ttl <s>] [--refresh-token-ttl <s>] [--refresh-token-absolute-ttl <s>] \
     [--offline-access true|false] [--can-introspect] [--can-exchange] \
+    [--can-exchange-access [--access-exchange-ttl <s>]] \
     [--allow-insecure-redirect] [--allow-feature webhooks|secretSharing|accessCreation ...] \
     [--extra <key>=<value> ...] [--grant-type <name> ...] \
     [--name <s>] [--logo-uri <s>] [--client-uri <s>] [--policy-uri <s>] [--tos-uri <s>] \
@@ -2112,6 +2224,15 @@ Flags:
   audience list: refused with `--auth-method none` or `--any-audience`.
   `create-registry` echoes the audiences it covers, `show` prints
   `can exchange:   yes (audiences: …)`. A vetted field (below).
+- **`--can-exchange-access`**: the client may exchange at `/oauth2/token` the
+  token of a shared access it holds for a read-only session of that account,
+  issued for one of its `--audience` values (§ 1e, exchanging a shared
+  access). Same rules as `--can-exchange`: registry, confidential, an audience
+  list. **`--access-exchange-ttl <s>`** (with it only): the lifetime of those
+  sessions, at most `7776000` (90 days), never past the access's own expiry;
+  not capped by `oauth.accessTokenTTL`; default: the client's access-token
+  lifetime. `show` prints `can exchange access: yes (…)`. Both are vetted
+  fields (below).
 - **`--extra <key>=<value>`** (repeatable): a static field added to every
   token response of the client (`true`, `false` and numbers are stored as
   such, anything else as a string). Keys the core owns are ignored.
@@ -2125,7 +2246,7 @@ Flags:
   (below).
 
 The boolean flags (`--any-audience`, `--allow-insecure-redirect`,
-`--can-introspect`, `--can-exchange`) take no value, or `true` / `false`; anything else is
+`--can-introspect`, `--can-exchange`, `--can-exchange-access`) take no value, or `true` / `false`; anything else is
 refused. For `--contact`, `--launch-type`, `--extra`, `--policy-uri` and
 `--tos-uri`, the value `none` means empty / unset.
 
@@ -2149,7 +2270,9 @@ review is refused the same way (below).
 kinds; on an app-account client also `--application-type` and `--cmc-offer`;
 on a registry client also `--audience`, `--any-audience`,
 `--allow-insecure-redirect` (`false` withdraws it), `--can-exchange` (`false`
-withdraws it; checked against the row as written: auth method and audiences), `--subject-type`,
+withdraws it; checked against the row as written: auth method and audiences),
+`--can-exchange-access` (the same; `false` withdraws it with its lifetime) and
+`--access-exchange-ttl` (`none` clears it), `--subject-type`,
 `--allow-feature`, `--policy-uri`, `--tos-uri`, `--contact`, `--extra`,
 `--launch-type`, `--auth-method`, the profile flags (below) and `--approve`
 (all refused on app-account clients:
@@ -2189,16 +2312,19 @@ and for how long: redirect URIs, scope, key set (`--jwks-file`, `--jwks-json`,
 `--jwks-uri`), auth method, `--signing-alg`, grant types, audiences
 (`--audience`, `--any-audience`), `--allow-feature`, `--can-introspect`,
 `--can-exchange` (it decides whose authorizations the client may reach),
-`--launch-type` (the core does not act on it, an extension may grant on it),
+`--can-exchange-access` and `--access-exchange-ttl` (which shared accesses it
+may turn into sessions, and for how long), `--launch-type` (the core does not act on it, an extension may grant on it),
 the lifetimes and `--offline-access`. Any change counts, a narrowing too, compared
 as stored (the same scope tokens in another order are a change; an empty list
 is the same as none). A narrowing (a scope token, audience, feature or launch
-type removed, `--any-audience` or `--can-exchange` withdrawn) is not applied to the grants given
+type removed, `--any-audience`, `--can-exchange` or `--can-exchange-access` withdrawn) is not applied to the grants given
 before: they keep the permissions and audience stored for them until they end
 (a withdrawn `--can-exchange`: the derived sessions already issued live out
 their lifetime, at most the subject token's; `purge-grants` ends them, and,
 for a resource server that is also a client with users' grants of its own,
-those grants too).
+those grants too; a withdrawn `--can-exchange-access`: the sessions already
+issued are inactive from then on (§ 1e), and `purge-grants` deletes them and
+leaves the shared accesses).
 `update` says so and prints the step that ends them, `purge-grants <clientId>
 --yes` (run on each core). Withdrawing refresh is applied at once: with
 `--offline-access false`, or `refresh_token` removed from the grant types, a
@@ -2384,7 +2510,10 @@ The assertion: `iss` = `sub` = the client id, `aud` = the token-endpoint URL
 client's own lifetimes, each capped by the `oauth:` setting of the same name
 (§ 2): the session minted at consent, the code exchange, refresh and
 `client_credentials` use them, and `expires_in` follows. A lower absolute
-lifetime applies to chains started after the change.
+lifetime applies to chains started after the change. `--access-exchange-ttl`
+(registry clients with `--can-exchange-access`, § 3b) is the one lifetime not
+capped by the platform's: at most 90 days, never past the exchanged access's
+expiry.
 `--offline-access false` withholds refresh tokens: `offline_access` is dropped
 from a registry client's request, the code exchange issues no refresh token,
 and a refresh token issued before is refused (`unauthorized_client`) without
@@ -3058,6 +3187,8 @@ Collect these for security monitoring and incident response.
 | `oauth.token.introspected` | a resource server introspected a token (caller, `active`; `actorClientId` for a derived token; never the token; syslog only) |
 | `oauth.token.exchanged` | a resource server exchanged a client's token (§ 1e): `clientId` the resource server, `subjectClientId`, `accessId` (the derived session), `subjectAccessId`, `dataGrantAccessId`, `reused`, `grantedScope`; never a token |
 | `oauth.token.exchange_refused` | an authenticated exchange was refused (`reason`: `not-entitled`, `request-shape`, `subject-inactive`, `subject-client-unavailable`, `foreign-audience`, `subject-resource-mismatch`, `wrong-core`, `audience-account-mismatch`; syslog only) |
+| `oauth.token.access_exchanged` | a shared access was exchanged (§ 1e): `clientId` the caller, `userId`, `subjectAccessId` (the shared access), `accessId` (the session), `audience` (the resource; for a per-user one, the caller's `{username}` entry it matched), `grantedScope`, `reused`; never a token nor the account's name |
+| `oauth.token.access_exchange_refused` | an authenticated exchange of a shared access was refused (`reason`: `not-entitled`, `request-shape`, `foreign-audience`, `subject-inactive`, `wrong-core`, `account-suspended`, `subject-kind`, `subject-not-aliased`, `audience-account-mismatch`, `scope-refused`, `no-reach`, `too-many-sessions`; syslog only, never the token nor `subject_account`) |
 | `oauth.client.metadata_fetched` | a client metadata document was fetched (§ 1f): `clientId` (the row key), `metadataUrl`, `host`, `outcome` (`created`, `refreshed`, `unchanged`), `changedFields`; syslog only |
 | `oauth.client.metadata_refused` | a client metadata document URL was refused or its document unusable, or such a client was refused `invalid_client` at `/oauth2/token`, `/revoke` or `/introspect`: `metadataUrl`, `host`, `reason` (`url`, `host-policy`, `unreachable`, `invalid`, `budget`, `client-auth` with the endpoint and grant type in `detail`), `detail` (the server-side reason, never the document), `suppressed`, `dropped`; syslog only. Sampled: at most one row (and one warning line) per host, reason and minute on each core, carrying in `suppressed` the count of refusals of that host not emitted in its minute before; and at most 60 refusal records per reason and minute per core over every host, the first record after a capped minute carrying in `dropped` the count the cap dropped in it (a storm that stops leaves its last count unreported; its evidence is the 60 records); `metadataUrl`, `host` and `detail` cut to 256 characters; a `client-auth` grant type outside the known ones reads `other` |
 
@@ -3112,6 +3243,8 @@ single-use, so a reuse means either a broken client or a stolen code.
 | HTML 400, `access_denied` or `unauthorized_client` "this client is suspended"; data API 403 "The application access is suspended." | the client was suspended (`resume <clientId>`, § 3b) |
 | the same with "this client is under review" / "The application access is under review." | a vetted field of the client changed without `--approve` (`update <clientId> --approve`, § 3b) |
 | token exchange: `400 unauthorized_client` "client is not registered for token exchange" | the resource server's row has no `--can-exchange`, or it is suspended / under review (§ 1e, § 3b) |
+| exchange of a shared access: `400 unauthorized_client` "client is not registered for access exchange" | the caller's row has no `--can-exchange-access`, or it is suspended / under review (§ 1e, § 3b) |
+| exchange of a shared access: `400 invalid_grant` "subject token is not active" for a token that works at the API | `subject_account` is not the name the access is used at: the access's alias for an aliased access, else the username (§ 1e) |
 | token exchange: `400 invalid_target` "the subject token was issued for a resource this client is not registered for" | the client's authorization named an `aud` / `resource` that is not in the resource server's `--audience` list |
 | token exchange: `400 invalid_grant` for a token that works at the API | the token was issued for no resource server (no `aud` / `resource` at `/oauth2/authorize`): not exchangeable (§ 1e) |
 | data API `403` "The access token is bound to a resource server" | `oauth.audienceBoundSessions` is on (the default) and the token was issued for a resource server: call through that resource server, which exchanges it (§ 1e), or, while that resource server does not exchange yet, set `oauth.audienceBoundSessions: false` on the core |

@@ -222,6 +222,13 @@ export type HookCtx = {
    * Advisory: `permissions` is authoritative.
    */
   grantState?: unknown;
+  /**
+   * `authorization_code`, `refresh_token`, `token-exchange` (see `actor`),
+   * `access-exchange` (the token exchange of a shared access: `clientId` and
+   * `client` are the caller, `audience` the resource the session is issued
+   * for, no actor; its response reserves the exchange's keys too) or
+   * `introspection`.
+   */
   grantType: string;
   scopeTokens: string[];
   permissions: ExtPermission[];
@@ -301,7 +308,7 @@ export const RESERVED_KEYS: Record<HookName, string[]> = {
  * only (passed to `runHook` as its extra reserved list).
  */
 export const EXCHANGE_RESERVED_KEYS = {
-  /** The token exchange's response. */
+  /** The token exchange's response (of a session token or of a shared access token). */
   tokenResponse: ['api_base', 'issued_token_type'],
   /** The introspection of a derived token. */
   introspectionClaims: ['act'],

@@ -40,6 +40,12 @@
  * with the consent grant's own token; a group member's access among them) are
  * narrowed the same way, as a new version of each.
  *
+ * A session obtained by exchanging a shared access (token exchange of a
+ * shared access, `clientData.oauth.accessExchange`) names that access as its
+ * grant but is never re-cut: a change of the access's permissions or expiry
+ * deletes it (`deleteAccessExchangeSessionsOf`), here and when the access is
+ * narrowed as a managed one.
+ *
  * Every rewritten row (session or created access) also has the scopes of its
  * webhooks resolved again, as `accesses.update` does. A row that fails is
  * logged and skipped; the others are still brought within the grant.
@@ -80,7 +86,7 @@ type AccessRow = {
   serial?: number | null;
   expires?: number | null;
   permissions?: PermissionEntry[];
-  clientData?: { oauth?: { dataGrantId?: unknown; chain?: unknown } } | null;
+  clientData?: { oauth?: { dataGrantId?: unknown; chain?: unknown; accessExchange?: unknown } } | null;
 };
 type NodeCallback = (err: Error | null, result?: unknown) => void;
 
@@ -181,6 +187,43 @@ function childrenOfGrant (all: AccessRow[], grantBaseId: string, now: number): A
   });
 }
 
+/**
+ * A session obtained by exchanging the shared access `accessBaseId` (token
+ * exchange of a shared access): bound to the access through `dataGrantId`,
+ * marked `accessExchange`.
+ */
+function isAccessExchangeSessionOf (access: AccessRow, accessBaseId: string): boolean {
+  const oauth = access?.clientData?.oauth;
+  return access?.type === 'app' && oauth?.dataGrantId === accessBaseId && oauth?.accessExchange === true;
+}
+
+const SUBJECT_ACCESS_CHANGED = { source: 'oauth2', cause: 'subject-access-changed' } as const;
+
+/**
+ * Delete the sessions obtained by exchanging the shared access `accessId`
+ * (expired ones included), with what goes with a session (its derived
+ * sessions, its index row). Run when the access's permissions or expiry
+ * change: such a session is not re-cut (its permissions may name streams
+ * below the access's own, which a stream-by-stream meet would drop), it ends,
+ * and its client exchanges again for a session cut to the access as it now
+ * stands. Resolves to the number deleted; a row that fails is logged.
+ */
+export async function deleteAccessExchangeSessionsOf (user: SessionUser, accessId: string, rows?: AccessRow[]): Promise<number> {
+  const storageLayer = await getStorageLayer();
+  const base = parseAccessRef(accessId).base;
+  const all = rows ?? await fromCallback((cb: NodeCallback) => storageLayer.accesses.find(user, {}, dbFindOptions, cb)) as AccessRow[];
+  let deleted = 0;
+  for (const session of (all ?? []).filter((a) => isAccessExchangeSessionOf(a, base))) {
+    try {
+      const outcome = await deleteAccessChainRecorded(user, { id: session.id }, SUBJECT_ACCESS_CHANGED);
+      if (outcome.deleted) deleted++;
+    } catch (err) {
+      getLogger('accesses:oauth-reconcile').error(`session ${session.id} of the shared access ${base} not deleted after the access changed: ${(err as Error).message}`);
+    }
+  }
+  return deleted;
+}
+
 // The repository's `find` returns live head rows only (it adds `deleted:
 // null` and `headId: null` to every query), so a soft-deleted row never
 // reaches here; `deleted` is not even projected.
@@ -229,6 +272,13 @@ export async function reconcileSessionsOfGrant (user: SessionUser, grantId: stri
   let sessionDeleted = false;
   for (const session of sessions) {
     try {
+      // A session obtained by exchanging this (shared) access ends rather
+      // than being re-cut (see deleteAccessExchangeSessionsOf).
+      if (isAccessExchangeSessionOf(session, base)) {
+        if ((await deleteAccessChainRecorded(user, { id: session.id }, SUBJECT_ACCESS_CHANGED)).deleted) deleted++;
+        sessionDeleted = true;
+        continue;
+      }
       // The row's own permissions carry the session's selfRevoke override.
       const current = (session.permissions ?? []).filter((p) => p?.feature !== 'selfRevoke');
       // The chain's consent; a row minted before it was recorded falls back to
@@ -279,6 +329,9 @@ export async function reconcileSessionsOfGrant (user: SessionUser, grantId: stri
       await fromCallback((cb: NodeCallback) =>
         accessesRepository.updateOne(user, { id: child.id }, { permissions: eff.permissions, modified }, cb));
       await afterRewrite(child, eff.permissions, modified);
+      // Any session obtained by exchanging it ends (none today: such an
+      // access carries the grant's stamp and is never exchanged).
+      await deleteAccessExchangeSessionsOf(user, child.id);
       updated++;
     } catch (err) {
       // It has no refresh: it keeps its reach until the grant's next change
@@ -320,6 +373,8 @@ export async function reconcileSessionsOfGrant (user: SessionUser, grantId: stri
       }, cb)) as AccessRow | null;
       if (written != null) {
         await afterRewrite(access, eff.permissions, modified, write);
+        // A shared access narrowed here: the sessions obtained by exchanging it end.
+        await deleteAccessExchangeSessionsOf(user, listed.id);
         return 'updated';
       }
       access = await fromCallback((cb: NodeCallback) => accessesRepository.findOne(user, { id: listed.id }, dbFindOptions, cb)) as AccessRow | null;

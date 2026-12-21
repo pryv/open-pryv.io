@@ -158,8 +158,10 @@ class UsageCache {
 
 /**
  * Not counted: the platform's own accesses (not the account's to see nor to
- * delete) and OAuth sessions (short-lived, made at the client's pace; their
- * consent grant counts), which the server writes as `oauth:<clientId>`.
+ * delete) and OAuth sessions (made at the client's pace; their consent grant
+ * counts), which the server writes as `oauth:<clientId>`. Most are
+ * short-lived; those obtained by exchanging a shared access live up to 90
+ * days, at most 16 per shared access, which counts.
  */
 const NOT_HELD: HeldExceptions = Object.freeze({
   clientDataKey: PLATFORM_ACCESS_KEY,

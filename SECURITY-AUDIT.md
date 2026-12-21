@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 46 (2026-12-17), covering releases 2.0.0-rc.40 to 2.0.0-rc.109.
+**Report revision:** 47 (2026-12-21), covering releases 2.0.0-rc.40 to 2.0.0-rc.110.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -80,7 +80,8 @@ command-line tools against the code, with the review of its fixes, made in Decem
 two fixed in 2.0.0-rc.103, and a review of how an administrator session records a second factor, made in
 December 2026 alongside the work on the sign-in policy settings, added the one fixed in 2.0.0-rc.104, and the
 independent review of a fix to how scoped notifications follow stream changes, made in December 2026, added the
-one fixed in 2.0.0-rc.105; they were
+one fixed in 2.0.0-rc.105, and a review of the plugins' internal streams, made in December 2026 alongside the
+work on one rule for those streams on every read and write path, added the one fixed in 2.0.0-rc.110; they were
 fixed under the same rules (tests that fail without the fix, independent
 review before merge).
 
@@ -92,7 +93,7 @@ tests on both storage engines and an independent review before every merge.
 observations triaged at the end (section 4.2). Every finding has a released fix, and every fix is
 deployed on the platforms the maintainers operate.
 
-The review and its follow-ups recorded 105 findings, each rated and described individually in
+The review and its follow-ups recorded 106 findings, each rated and described individually in
 section 4 and counted below; the further lower-severity fixes listed under each release, and the
 items reported through the public issue tracker or privately, are described but not counted:
 
@@ -100,9 +101,9 @@ items reported through the public issue tracker or privately, are described but 
 |---|---|---|---|
 | Critical | 6 | 0 | 0 |
 | High | 31 | 0 | 0 |
-| Medium | 53 | 0 | 0 |
+| Medium | 54 | 0 | 0 |
 | Low | 15 | 0 | 0 |
-| **Total** | **105** | **0** | **0** |
+| **Total** | **106** | **0** | **0** |
 
 Six of the fixed findings have a second, longer-term step planned for a later major version
 (section 5); the second step of a seventh, the 2.0.0-rc.51 backup finding, shipped in
@@ -187,6 +188,7 @@ its applicability is stated with it.
 | 2.0.0-rc.107 | 2026-12-13 | no counted finding; a delegation relationship is bound to the delegate account (completion of the 2.0.0-rc.47 teardown: the delegate checked through the relationship's own credential, its credentials removed when it is gone, the cross-core teardown retried); new administration surface reviewed before release (values of one core in the platform store); mail types missing from the platform store sent from the shipped templates (stalled automatic deletions resume); functional fixes (storage figures notified, paged event reads with a stream filter on PostgreSQL); operator action: once every core runs this release, `bin/admin.js delegation audit-delegates` on each core, then with `--apply`; copy the `gitops` lockdown profile of this release again where it is used; pull the new image, or check out the tag (no migration, no dependency change) | yes (2026-12-13) |
 | 2.0.0-rc.108 | 2026-12-16 | no counted finding; the audit chain on by default (each stored audit record linked to the one before it by a hash, `bin/audit-chain.js verify`, optional signed checkpoints and an anchor copy); the root of the keys kept at rest separated from the admin key (`auth.keyRoot`, hardening; a core whose key root differs from the platform's refuses to start); new administration surface reviewed before release (hosted sites and adapter routes as platform rows, the platform configuration boot cache, keys read before the store answers, account limits in the platform store); functional fixes (joining a core on a platform without DNS, audit chain reads on PostgreSQL, platform trail retention on SQLite, `access-info` ids); operator action: upgrade every process of a core together; make `auth.adminAccessKey` the same on every core before upgrading, then set `auth.keyRoot` to its value and rotate the admin key; copy the `gitops` lockdown profile of this release again where it is used; before a rollback to an earlier release set `audit.platformTrail.retentionDays` to null; pull the new image, or check out the tag (no migration, no dependency change) | yes (2026-12-16) |
 | 2.0.0-rc.109 | 2026-12-17 | no counted finding; new administration surface reviewed before release (credentials in the platform store, sealed and never answered: the mail transport of a core and the provider of the second factor by SMS, under `auth.keyRoot` or a new per-core `core.secretsKey`, with a leak check on a running core); the boot cache keyed from the key root (hardening); an opt-in retention of the accounts' audit trails; hardening of the audit restore and of the restart of a joining core; dependency update (`semver`); operator action: give each core its own `core.secretsKey` before writing its secrets; keep the file lines of a credential set in the store until no core can be rolled back; verify the audit chain with the public keys of the checkpoints; copy the `gitops` lockdown profile of this release again where it is used; pull the new image, or check out the tag and run `npm install` (no migration, one dependency changed) | yes (2026-12-17) |
+| 2.0.0-rc.110 | 2026-12-21 | 1 Medium (account delegation records readable through a granted permission); one rule keeps the plugins' internal streams out of every read and write (hardening); new administration surface reviewed before release (a core's third-party sign-in providers in the platform store, sealed with their issuer; the telemetry headers bound to their endpoint, with an owner-only write route; tools to seal the stored secrets again under a new key); `bin/keys.js` and a key root check in the command-line tools (hardening); the change of the key root prepared (`auth.keyRootPrevious`, read only; pinned keys carried by the bootstrap bundle, version 7) (hardening); `auth.keyRoot` mandatory from 2.0.0-rc.112 announced; the OAuth `launch` parameter and the bound of group-account member mints reviewed with no defect found; operator action: set `auth.keyRoot` on every core before 2.0.0-rc.112; enter the telemetry headers again once every core runs this release; pull the new image, or check out the tag and run `npm install` (no migration, no dependency changed) | yes (2026-12-21) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -361,7 +363,8 @@ These are the main checks that held, summarised:
 - **Reads through store-prefixed stream ids** (checked again in the 2.0.0-rc.56 follow-up): query
   stream ids are resolved to their store before the query runs, so the exclusions of internal
   plugin streams and of hidden account fields apply whatever spelling is used; no read path
-  around them was found.
+  around them was found (for an access granted a permission on an internal stream of account
+  delegation, only since 2.0.0-rc.110: see that release below).
 - **The `*` scope** never reaches the account or audit stores (with a custom data store configured
   under the id of a built-in store, only since 2.0.0-rc.86: see that release below); non-personal
   tokens read only their own audit stream (for deletion records, only since 2.0.0-rc.65: see that
@@ -4572,6 +4575,88 @@ of a joining core.
 - **Dependency update:** `semver` 6.3.2 and 7.8.6 in the lockfile (GHSA-rfgr-cjwv-66j6, regular expression denial of
   service in range parsing, moderate, transitive).
 
+### Fixed in 2.0.0-rc.110 (deployed)
+
+2.0.0-rc.110 fixes one counted finding (Medium). It was found by a review of the plugins' internal streams, made in
+December 2026 alongside the work on one rule for those streams on every read and write path. The release also lets
+the platform store hold a core's third-party sign-in providers and the telemetry headers bound to their endpoint, adds
+tools to seal the stored secrets again under a new key, adds a key tool and a key root check to the command-line
+tools, prepares a change of the key root and announces `auth.keyRoot` as mandatory.
+
+#### Account delegation records readable through a granted permission
+
+- **Severity:** Medium (counted). Confidentiality of account delegation records; precondition: an app or shared
+  access of the account holding a read permission that names an internal stream of account delegation
+  (`:_delegation:_internal…`), granted by the owner or by an access able to manage accesses (for example through a
+  consent screen).
+- **What could happen:** `accesses.create` and `accesses.update` refused such a permission for app and shared
+  accesses only on the cross-account messaging streams, not on those of account delegation. An access holding one
+  read the plugin's records through `events.get` called without a `streams` parameter: who delegates to whom, and
+  the endpoints of the relationships. The credentials in those records are sealed and were not exposed.
+- **Affected:** releases up to 2.0.0-rc.109 with account delegation records.
+- **What changed:** from 2.0.0-rc.110, one rule keeps the internal streams of cross-account messaging and account
+  delegation out of every read and write, for every access, the personal one included. A permission naming one is
+  refused (`403`) on `accesses.create` / `accesses.update`, and `accesses.checkApp` answers the same; an access that
+  already holds one no longer reads through it.
+- **Operator action:** none. A stored permission of this kind grants nothing any more.
+
+#### Lower-severity fixes and hardening in this release (not counted)
+
+- **Third-party sign-in providers in the platform store** (new administration surface, reviewed before release): a
+  core's `sso.enabled`, `sso.landingPageURL`, `sso.callbackBaseURL` and `sso.providers` can be rows of that core. The
+  providers are sealed under the core's `core.secretsKey` with each client secret and its issuer in one value, never
+  answered (a keyed fingerprint only), written by owners only with a recent second factor, one provider at a time; a
+  changed issuer needs its client secret again, so a stored secret is never sent to another issuer. A row is not
+  applied where the boot would refuse it (a multi-core platform with the embedded DNS, shared secrets off, no
+  `sso.stateKey` in the core's files). **Operator action:** none; a row replaces the whole list of the core's files.
+- **Telemetry headers bound to their endpoint** (hardening, reviewed before release): the headers stored for the
+  telemetry backend (its credential) now hold, sealed with them, the endpoint they were entered for; a core whose
+  endpoint in effect is another one sends none and warns. A write route (`PUT` / `DELETE
+  /system/admin/observability/headers`) takes the whole map from owners only with a recent second factor, needs a
+  stored endpoint, and answers counts and fingerprints, never a header name or value; `bin/observability.js show`
+  no longer prints the names, and `set-header` drops the headers entered for another endpoint instead of binding them
+  to the new one. **Operator action:** enter the headers again once every core runs this release, so that they are
+  bound (a release before this one cannot read the new form and sends no header).
+- **Sealed updates, the destination guard and re-key tools** (hardening): the secret rows are changed by one
+  read-open-change-seal path that never overwrites a row it cannot open; a change of a destination under a stored
+  credential is judged for every family of keys; `bin/platform-config.js secrets rekey` and `core secrets rekey`
+  seal the stored secrets again from a former key root or `core.secretsKey` (the key file is read from a file of
+  mode 600 and never printed; every row re-sealed is recorded with its fingerprints).
+- **Key root: `bin/keys.js`, the tools check the root** (hardening): a new operator tool, `bin/keys.js` (`status`
+  shows where each key comes from without printing any key; `pin` writes the keys the root derives today to a new
+  file, mode 0600). The command-line tools that read or write data under keys derived from the root refuse to run
+  when their configuration's root is not the one the platform records. Before, such a tool read or wrote data under
+  the wrong keys: a telemetry credential sealed under another key, a restore missing erased accounts, an erasure
+  recorded under another key. **Operator action:** none required; to keep TOTP secrets and the erasure ledger through
+  a later change of the key root, run `bin/keys.js pin` and copy its settings to every core.
+- **Key root: a change prepared** (hardening, reviewed before release): a new setting `auth.keyRootPrevious`
+  (configuration files only) names the root the platform ran under before `auth.keyRoot`. It is only ever used to
+  read, never to seal, and this release cannot declare a change: a core whose root is not the one the platform
+  records still refuses to start. `bin/keys.js pin` pins TOTP secrets and the erasure ledger by default, and the
+  bootstrap bundle (version 7) carries the pinned keys and `auth.keyRootPrevious` so a joining core reads the data
+  written under them. Each core start writes a progress row holding the check values of its roots (never a root).
+  **Operator action:** a core of an earlier release refuses a version 7 bundle.
+- **`auth.keyRoot` mandatory from 2.0.0-rc.112** (announcement): from that release (at the latest 2.0.0) a core
+  without `auth.keyRoot` refuses to start; the boot warning, `bin/check-config.js` and the `key-root` setup check
+  name it. **Operator action:** before upgrading to it, set `auth.keyRoot` to the current value of
+  `auth.adminAccessKey` on every core and restart (nothing stored changes), then rotate `auth.adminAccessKey`.
+- **Plugin-internal streams: one rule on every path** (hardening, reviewed before release): the internal streams of
+  cross-account messaging and account delegation are now never listed or returned, and no write reaches them,
+  whether account delegation is on or off. Attachments, previews and series of their events answer `404` to every
+  access. Their deletion records are no longer listed to the personal access when they keep their streams. Change
+  notifications never mention them. Before, the account's personal token could rename them and, with account
+  delegation off, delete them or write events there.
+- **Shared secrets and the emails container: one rule on every read path** (hardening): an app or shared access no
+  longer sees the `:_emails:` stream at the root of `streams.get`; a `parentId` of it answers `403`. `events.get`
+  naming another access's shared-secret substream answers `403` whether it exists or not; before, the error told
+  whether that access had ever created a shared secret.
+- **OAuth authorization `launch` parameter and group-account member mints** (reviewed, no defect found in released
+  code): the new OAuth authorization `launch` parameter (the launch context sealed in the signed state, one consent
+  per launch, kept used for at least a day, the binding of a launch to one account by a salted digest of its id or by
+  the name of its address, the context shown on the wire to the account's personal access only), and the bound of an
+  access a group-account member mints through a patient's consent (now the patient's grant as read on the patient's
+  core, the entries the core injects excluded, positive levels only).
+
 ---
 
 ## 5. Known residual risks and planned work
@@ -4646,7 +4731,13 @@ copy of the store opens the secrets it seals: keep the keys apart from the store
 start and `GET /system/admin/cores` names them). Someone who can write the store can put back an earlier row whole
 (an older credential with its time) or remove a row (the core then runs on its files). The credentials kept in a
 core's files are plain lines as before, and a release before this one ignores the rows and uses them. An owner can
-give one core its own SMS provider: the codes of that core's accounts then go through it.
+give one core its own SMS provider: the codes of that core's accounts then go through it. Since 2.0.0-rc.110 the
+store also holds a core's third-party sign-in providers and the telemetry headers, bound to the endpoint they
+were entered for. A headers row written by an earlier release, or put back whole by someone who can write the
+store, is not bound until it is entered again. The headers can still be removed through the former route with
+`observability:write` and a second factor (removal discloses nothing; it stops the telemetry). The `gitops`
+lockdown profile leaves the headers' write route open unless `observability: readonly` is added. The
+command-line tools print a credential's destination URL with its path (never its user-info or query).
 
 **OAuth2 token exchange on a core that is not the leader.** Since 2.0.0-rc.104 the exchange reads the client
 records from the answering core's copy of the platform data. A change of a resource server's role or allowed
@@ -4800,3 +4891,4 @@ This report is updated with every release that carries a security fix:
 | 44 | 2026-12-13 | 2.0.0-rc.40 to 2.0.0-rc.107 | Adds 2.0.0-rc.107: no counted finding, counts unchanged (105); the delegation relationship bound to the delegate account (completion of a 2.0.0-rc.47 hardening), new administration surface reviewed before release (values of one core in the platform store), the mail template fallback and functional fixes; section 5 updates the delegation item. Deployed on the maintainers' platforms (2026-12-13). |
 | 45 | 2026-12-16 | 2.0.0-rc.40 to 2.0.0-rc.108 | Adds 2.0.0-rc.108: no counted finding, counts unchanged (105); the audit chain on by default, the key root apart from the admin key (hardening), new administration surface reviewed before release (hosted sites and adapter routes as platform rows, the platform configuration boot cache) and functional fixes; section 5 updates the platform trail item and adds the key root. Deployed on the maintainers' platforms (2026-12-16). |
 | 46 | 2026-12-17 | 2.0.0-rc.40 to 2.0.0-rc.109 | Adds 2.0.0-rc.109: no counted finding, counts unchanged (105); new administration surface reviewed before release (credentials in the platform store, sealed), the boot cache keyed from the key root (hardening), an opt-in retention of the accounts' audit trails, audit restore and joining core restart hardening, a dependency update (`semver`); section 5 adds the accounts' trails retention and the secrets in the platform store, and updates the key root item. Deployed on the maintainers' platforms (2026-12-17). |
+| 47 | 2026-12-21 | 2.0.0-rc.40 to 2.0.0-rc.110 | Adds 2.0.0-rc.110: one counted finding (Medium: account delegation records readable through a granted permission), counts 106 (54 Medium); the plugins' internal streams kept out of every read and write, new administration surface reviewed before release (sign-in providers and telemetry headers in the platform store, the headers bound to their endpoint, re-key tools), `bin/keys.js` and the key root check of the command-line tools, the change of the key root prepared, `auth.keyRoot` mandatory from 2.0.0-rc.112 announced; section 4.1 qualifies the store-prefixed reads item; section 5 extends the secrets in the platform store. Deployed on the maintainers' platforms (2026-12-21). |

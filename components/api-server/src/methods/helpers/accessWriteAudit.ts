@@ -39,6 +39,8 @@ export type AccessWriteCause =
   // OAuth sessions
   'refresh-token-reuse' | 'client-revocation' | 'derived-session-replaced' | 'subject-session-gone' | 'grant-changed' |
   'client-purged' | 'address-alias-deleted' |
+  // a session obtained by exchanging a shared access: replaced, or ended by a change of the access
+  'access-exchange-replaced' | 'subject-access-changed' |
   // an operator tool revoked it: its token was found stored where other accesses could read it
   'credential-exposed' |
   // the operator revoked it by hand from a core's shell (`bin/admin.js accesses revoke`)
