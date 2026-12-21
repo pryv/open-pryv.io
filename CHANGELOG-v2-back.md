@@ -116,6 +116,20 @@
   record with `readBack: false`, through a preload that fails the read back); the `[KRCA]` suite forgets the noted
   roots before each test.
 
+### Query parser: explicit array and parameter limits
+
+- `components/middleware/src/queryParser.ts`: `qs.parse` with `parameterLimit` and `arrayLimit` both set to
+  `QUERY_PARAMETER_LIMIT` (1000, exported) and `throwOnLimitExceeded: true`. Since qs 6.14.1 and 6.14.2 the default
+  `arrayLimit` (20) applies to bracket and repeated keys too (`utils.combine` counts values), not only to indexed
+  keys. An indexed key stays bounded (index below 1000), so no sparse array grows beyond it.
+- The parser does not throw: Express 4 runs the query parser before its own request/response setup, so an error
+  thrown there reached the error middleware with a bare `res` (no `res.status`) and answered 500. A qs `RangeError`
+  parses to no parameter, with an `invalidRequestStructure` kept under a non-enumerable symbol (`queryErrorOf`);
+  the new middleware `refuseInvalidQuery` (exported by `middleware`) passes it to the error middleware. Installed
+  after the common headers in the API server (`api-server/src/expressApp.ts`), the HFS server
+  (`hfs-server/src/server.ts`) and the previews server (`previews-server/src/expressApp.ts`).
+- Tests: `[QPR4]` to `[QPR8]` (middleware), `[QALM]` (api-server `events.get`).
+
 ### Tests: a tool started by a test reaches the test's own databases
 
 - `components/test-helpers/src/testStorageEngines.ts`: `childStorageEngineEnv()` (alias `childTestEnv()`) also

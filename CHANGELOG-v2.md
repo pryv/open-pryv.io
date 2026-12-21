@@ -79,6 +79,16 @@
 - Docs: the boot cache carries a core's worker processes through a platform store outage; a full start of a core (its
   master) still needs the store (the wording since 2.0.0-rc.108 said a restarted core ran on its cache).
 
+### Query strings: array parameters beyond 20 values
+
+- Fix: a GET with more than 20 values of an array parameter (for example `streams=a&streams=b&...` or
+  `streams[]=a&...` on `events.get`) was refused with `400 invalid-request-structure` ("Invalid \"streams\"
+  parameter"): past 20 values the query string parser (qs 6.14.1 and later) turned the array into an object. An array
+  parameter now takes up to 1000 values, the query string's parameter limit (1000 parameters in all).
+- Changed: a query string beyond that limit (more than 1000 parameters, or an array index `a[1000]` or above) is
+  refused with `400 invalid-request-structure`. It was silently cut at 1000 parameters, and a large index turned
+  the array into an object. Applies to the API, HFS and previews servers.
+
 ### OAuth: client credentials for a registry client bound to one account
 
 - `bin/oauth-client.js create-registry --account-binding` (also on `update`, a vetted field) registers a client
