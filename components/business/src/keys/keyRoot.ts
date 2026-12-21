@@ -8,7 +8,7 @@
 /**
  * The key root: the source every purpose key without a dedicated setting is
  * derived from (HKDF-SHA256, one label per purpose): stored tokens and session
- * ids, the store-key hashes, transfer identities and links, the erasure ledger,
+ * ids, the store-key hashes, the erasure ledger,
  * TOTP secrets, the observability credentials, the SMS destination counters,
  * the `mac` of the platform configuration's boot cache.
  *
@@ -27,9 +27,7 @@
  * without touching stored data.
  *
  * `auth.keyRootPrevious` names the root the platform ran under before
- * `auth.keyRoot`: what was made under it and cannot be re-keyed (the transfer
- * links already mailed) is still accepted while it is set. Nothing is derived
- * from it for new data.
+ * `auth.keyRoot`. Nothing is derived from it for new data.
  */
 
 import { createHmac } from 'node:crypto';

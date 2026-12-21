@@ -310,7 +310,7 @@ auth:
   accessTokensKey: ''
   # SECRET, PLATFORM-WIDE, YAML-only: the key root, the same on every core.
   # The keys of stored tokens and session ids, TOTP secrets, the erasure
-  # ledger, transfer identities and links, the store-key hashes and the
+  # ledger, the store-key hashes and the
   # telemetry credentials derive from it (each purpose with a dedicated key
   # set above or below uses that key instead). A string used as is (its UTF-8
   # bytes), never decoded. Empty: derived from auth.adminAccessKey, which is
@@ -328,11 +328,9 @@ auth:
   keyRoot: ''
   # SECRET, PLATFORM-WIDE, YAML-only: the key root the platform ran under
   # before auth.keyRoot, used as UTF-8 bytes, never decoded. Set only with
-  # auth.keyRoot, and different from it. While it is set, account-transfer
-  # claim and decline links made under it are still accepted. This release
-  # cannot declare a change of the key root: a core whose auth.keyRoot is not
-  # the one the platform records refuses to start, with or without this
-  # setting. Leave it empty.
+  # auth.keyRoot, and different from it. This release cannot declare a change
+  # of the key root: a core whose auth.keyRoot is not the one the platform
+  # records refuses to start, with or without this setting. Leave it empty.
   keyRootPrevious: ''
   # Failed passwords are delayed per account, never locked out. Every check of
   # the account password counts on one tally: sign-in, account.changePassword
@@ -675,24 +673,6 @@ services:
     # notice the day before the erasure. Best effort: off, the account is
     # still suspended and erased on its date (it had its reminders).
     sendAccountSuspended: true
-    # Account transfer to a beneficiary (account.autoDeletion with action
-    # transfer). Off, a transfer cannot reach its beneficiary: keep the
-    # named and claim mails on wherever transfers are offered.
-    #  - sendAccountTransferNamed: to the beneficiary when named, if the
-    #    holder chose to tell them at setup (with a decline link);
-    #  - sendAccountTransferClaim: to the beneficiary when the claim window
-    #    opens (the claim link), sent again 30 and 60 days later;
-    #  - sendAccountTransferStarted / Lapsed: to the holder when the window
-    #    opens / ends without a claim and the account is kept;
-    #  - sendAccountTransferCancelled / Completed: to the holder and the
-    #    beneficiary when the transfer is cancelled (account used, declined,
-    #    changed) / when the claimant controls the account.
-    sendAccountTransferNamed: true
-    sendAccountTransferClaim: true
-    sendAccountTransferStarted: true
-    sendAccountTransferCancelled: true
-    sendAccountTransferLapsed: true
-    sendAccountTransferCompleted: true
     # Notice to a developer's account when a reviewer decides about one of its
     # OAuth applications or about its publisher account (oauth.clientRegistration
     # mode delegated), sent by the account's home core only. Best-effort: a
@@ -722,8 +702,7 @@ services:
     # --- shared between modes ---
     # In-process mode: the templates of the mails that carry a one-time secret
     # (welcomeTemplate, resetPasswordTemplate, verifyEmailTemplate,
-    # emailChallengeTemplate, accountTransferNamedTemplate,
-    # accountTransferClaimTemplate), under these names and their default ones,
+    # emailChallengeTemplate), under these names and their default ones,
     # are written through the admin API with `config:security` (owner) and a
     # recent second factor, as is any template that prints a secret variable
     # (`*_TOKEN`, `*_CODE`, `*_LINK`, `*_SECRET`, `*_KEY`, `CODE`). See INSTALL.md.
@@ -769,23 +748,6 @@ services:
     # day before the erasure (FINAL_NOTICE 'true'). Gets the variables of the
     # reminder, ERASE_DATE, DAYS_LEFT (to the erasure) and GRACE_DAYS.
     accountSuspendedTemplate: account-suspended
-    # With a transfer (ACTION_TRANSFER 'true'), these three also get
-    # BENEFICIARY (the name the holder gave, else the address),
-    # BENEFICIARY_EMAIL, BENEFICIARY_NAME, the flags FALLBACK_DELETE,
-    # FALLBACK_KEEP, IDENTITY_GIVEN and NOTIFY_AT_SETUP. The transfer mails
-    # get those, USERNAME (the holder), OPERATOR_NAME (service.name),
-    # TO_BENEFICIARY (flag), CLAIM_LINK and DECLINE_LINK (pages of
-    # service.account, '' when not usable), WINDOW_END, WINDOW_DAYS,
-    # CLAIMANT, REASON (declined, owner-activity, delegate-activity,
-    # owner-change) with one flag each (REASON_DECLINED, ...),
-    # ACCOUNT_APP_URL and EXPORT_URL. CLAIM_LINK is set in the claim mail only,
-    # DECLINE_LINK in the named and claim mails only.
-    accountTransferNamedTemplate: account-transfer-named
-    accountTransferClaimTemplate: account-transfer-claim
-    accountTransferStartedTemplate: account-transfer-started
-    accountTransferCancelledTemplate: account-transfer-cancelled
-    accountTransferLapsedTemplate: account-transfer-lapsed
-    accountTransferCompletedTemplate: account-transfer-completed
     # Sent when a reviewer decides about a developer's application or publisher
     # account (see sendOauthReviewDecision). The template gets USERNAME,
     # SERVICE_NAME, PUBLISHER ('true' for a publisher decision, '' for an
@@ -811,8 +773,7 @@ services:
     # reset-password, verify-email, email-challenge, mfa-change,
     # external-id-released, account-deletion-scheduled,
     # account-deletion-reminder, account-deletion-blocked, account-suspended,
-    # account-transfer-named, -claim, -started, -cancelled, -lapsed,
-    # -completed, oauth-review-decision; en + fr).
+    # oauth-review-decision; en + fr).
     # A deployment seeded before a template was added to that set does not get
     # it stored: a type PlatformDB has no row for is sent from the bundled
     # templates in every bundled language; a type stored without defaultLang
@@ -1088,11 +1049,7 @@ account:
       claimWindowDays: 90
       # Key encrypting the beneficiary's name and date of birth (base64, 32
       # bytes; YAML only, like other secrets). null = derived from
-      # auth.keyRoot (else auth.adminAccessKey). The claim and decline links
-      # are derived from it too. Set to the key the root derives (a pin,
-      # `bin/keys.js pin`), the links mailed before still verify once every
-      # core runs this release; set to a new key of its own, the links mailed
-      # before stop working until the next re-send.
+      # auth.keyRoot (else auth.adminAccessKey).
       identitySecretsKey: null
     suspension:
       # Days an account stays suspended between its deadline and its erasure
@@ -1101,8 +1058,8 @@ account:
       # schedule, `account.reactivate` and signing out, which its holder (or,
       # for an inactivity schedule, a delegate) calls after signing in, and
       # the notices and tear-downs other accounts send it. The holder is
-      # mailed at the suspension and the day before the erasure. Not for
-      # transfers. 0 (default) = erased at the deadline; 30 is a sensible
+      # mailed at the suspension and the day before the erasure. 0 (default)
+      # = erased at the deadline; 30 is a sensible
       # value. State it in the privacy notice: data is kept that much longer
       # than the deadline announced. Set back to 0, accounts already
       # suspended are unlocked (every access of them works again, other
