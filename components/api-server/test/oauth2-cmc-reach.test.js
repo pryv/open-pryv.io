@@ -10,6 +10,9 @@ import crypto from 'node:crypto';
 import * as oauth2 from 'oauth2';
 import * as storage from 'oauth2/src/storage.ts';
 import * as storages from 'storages';
+import { mintSecret } from 'oauth2/src/clientSecret.ts';
+import { tokenEndpointAudiences } from 'oauth2/src/issuer.ts';
+import { getConfigUnsafe } from '@pryv/boiler';
 const require = createRequire(import.meta.url);
 
 /**
@@ -17,6 +20,8 @@ const require = createRequire(import.meta.url);
  * on one core through the fetch shim: a practice whose application is an OAuth
  * registry client holding `relationshipReach` and an anchor on the practice's
  * app scope, and a patient who accepted the practice's invites with reach.
+ * [CCG9] the same through a client bound to the practice account: its
+ * client_credentials session exchanged by a resource server.
  */
 
 /* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
@@ -305,5 +310,178 @@ describe('[OAREACH] relationship reach through an OAuth registry session', funct
     assert.strictEqual(outcome.deleted, true);
     assert.strictEqual(await tokenLivesOn(practice, token), null, 'the session went with its grant');
     await pollUntil('child deleted', async () => (await tokenLivesOn(patient, childToken)) == null);
+  });
+
+  describe('a client bound to the practice account, through client_credentials and the token exchange', function () {
+    const BOUND_AUD = 'https://rs.oareach.test/bound';
+    const ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
+    const TOKEN_EXCHANGE = 'urn:ietf:params:oauth:grant-type:token-exchange';
+    const ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token';
+    let restoreBound, key, boundId;
+    const servers = [];
+
+    before(async function () {
+      // A bound session is issued only where sessions are audience-bound.
+      restoreBound = injectTestConfigSnapshot({ oauth: { audienceBoundSessions: true } });
+      const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+      const pub = publicKey.export({ format: 'jwk' });
+      key = { privateKey, publicJwk: { kty: 'EC', crv: pub.crv, x: pub.x, y: pub.y } };
+      boundId = 'OaBound.' + cuid().slice(-10);
+      await oauth2.persistClient(platformDB, {
+        clientId: boundId,
+        kind: 'registry',
+        redirectUris: [REDIRECT_URI],
+        grantTypes: ['authorization_code', 'client_credentials'],
+        tokenEndpointAuthMethod: 'private_key_jwt',
+        jwks: { keys: [key.publicJwk] },
+        allowedAudiences: [BOUND_AUD],
+        subjectType: 'public',
+        scope: ['reach', 'anchor/' + APP],
+        allowFeatures: ['relationshipReach'],
+        accountBinding: true,
+      });
+      // Two resource servers of that audience: two derived sessions of the grant.
+      for (let i = 0; i < 2; i++) {
+        const secret = await mintSecret();
+        const id = 'OaBoundRs' + i + '.' + cuid().slice(-10);
+        await oauth2.persistClient(platformDB, {
+          clientId: id,
+          kind: 'registry',
+          redirectUris: [REDIRECT_URI],
+          grantTypes: ['authorization_code'],
+          tokenEndpointAuthMethod: 'client_secret_basic',
+          clientSecretHash: secret.hash,
+          allowedAudiences: [BOUND_AUD],
+          subjectType: 'public',
+          scope: ['reach', 'anchor/' + APP],
+          allowFeatures: ['relationshipReach'],
+          canExchange: true,
+        });
+        servers.push({ id, secret: secret.plaintext });
+      }
+    });
+
+    after(async function () {
+      if (restoreBound != null) restoreBound();
+      for (const id of [boundId, ...servers.map((s) => s.id)]) {
+        try { await storage.deleteClientBinding(platformDB, id); } catch (_e) { /* best-effort */ }
+        try { await storage.deleteClient(platformDB, id); } catch (_e) { /* best-effort */ }
+      }
+    });
+
+    function assertion () {
+      const now = Math.floor(Date.now() / 1000);
+      const [tokenEndpoint] = tokenEndpointAudiences(getConfigUnsafe(true)).slice(-1);
+      const b64url = (v) => Buffer.from(v).toString('base64url');
+      const h = b64url(JSON.stringify({ alg: 'ES256', typ: 'JWT' }));
+      const p = b64url(JSON.stringify({ iss: boundId, sub: boundId, aud: tokenEndpoint, jti: crypto.randomUUID(), iat: now, exp: now + 120 }));
+      const sig = crypto.sign('sha256', Buffer.from(h + '.' + p), { key: key.privateKey, dsaEncoding: 'ieee-p1363' });
+      return h + '.' + p + '.' + b64url(sig);
+    }
+
+    async function boundSession (extra = {}) {
+      const res = await coreRequest.post('/oauth2/token').type('form').send({
+        grant_type: 'client_credentials', client_id: boundId, client_assertion: assertion(), client_assertion_type: ASSERTION_TYPE, ...extra,
+      });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      return res.body.access_token;
+    }
+
+    async function exchanged (server, subjectToken) {
+      const res = await coreRequest.post('/oauth2/token').type('form')
+        .set('Authorization', 'Basic ' + Buffer.from(server.id + ':' + server.secret).toString('base64'))
+        .send({ grant_type: TOKEN_EXCHANGE, subject_token: subjectToken, subject_token_type: ACCESS_TOKEN_TYPE });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      return res.body.access_token;
+    }
+
+    async function rowOf (token) {
+      return (await accessesOf(practice)).find((a) => a.token === token) ?? null;
+    }
+
+    const holdsReach = (row) => row.permissions.some((p) => p.feature === 'relationshipReach' && p.setting === 'allowed');
+    const holdsAnchor = (row) => row.permissions.some((p) => p.streamId === APP_ROOT && p.level === 'read');
+
+    it('[CCG9] the derived session of a bound session lists the roster and mints; the children\'s principal is the grant, whatever session asks', async function () {
+      const verifier = crypto.randomBytes(32).toString('base64url');
+      const res = await coreRequest.get('/oauth2/authorize').query({
+        client_id: boundId,
+        redirect_uri: REDIRECT_URI,
+        response_type: 'code',
+        state: 'csrf-' + cuid(),
+        code_challenge: crypto.createHash('sha256').update(verifier).digest('base64url'),
+        code_challenge_method: 'S256',
+        scope: 'reach anchor/' + APP,
+        aud: BOUND_AUD,
+      });
+      assert.strictEqual(res.status, 302, res.text);
+      const state = new URL(res.headers.location).searchParams.get('state');
+      const o = await coreRequest.post('/oauth2/authorize/offer').send({ state, username: practice.username, userToken: practice.token });
+      assert.strictEqual(o.status, 200, JSON.stringify(o.body));
+      const granted = o.body.offer.permissions.map(({ currentlyGranted: _c, currentLevel: _l, ...p }) => p);
+      const a = await coreRequest.post('/oauth2/authorize/accept')
+        .send({ state, username: practice.username, userToken: practice.token, grantedPermissions: granted, shownDigest: o.body.shownDigest });
+      assert.strictEqual(a.status, 200, JSON.stringify(a.body));
+      const grant = (await accessesOf(practice)).find((x) => x.name === 'oauth-grant:' + boundId);
+      assert.ok(grant != null && holdsReach(grant) && holdsAnchor(grant), JSON.stringify(grant?.permissions));
+      const grantBase = grant.id.split(':')[0];
+
+      // Two bound sessions (everything the grant holds, and the same by scope).
+      const whole = await boundSession();
+      const scoped = await boundSession({ scope: 'reach anchor/' + APP });
+      assert.notStrictEqual(whole, scoped);
+      assert.strictEqual((await roster(whole)).status, 403, 'a bound session calls nothing on the data API');
+
+      // Each exchanged by a resource server: the derived sessions keep the
+      // feature, the anchor and the lineage of their subject.
+      const derived = [await exchanged(servers[0], whole), await exchanged(servers[1], scoped)];
+      const derivedRows = [];
+      for (const [i, subjectToken] of [whole, scoped].entries()) {
+        const subject = await rowOf(subjectToken);
+        const row = await rowOf(derived[i]);
+        assert.ok(subject != null && row != null);
+        assert.ok(holdsReach(subject) && holdsAnchor(subject), JSON.stringify(subject.permissions));
+        assert.ok(holdsReach(row) && holdsAnchor(row), JSON.stringify(row.permissions));
+        assert.strictEqual(row.clientData.oauth.dataGrantId.split(':')[0], grantBase);
+        assert.strictEqual(typeof subject.clientData.oauth.lineage, 'string');
+        assert.strictEqual(row.clientData.oauth.lineage, subject.clientData.oauth.lineage);
+        derivedRows.push(row);
+      }
+
+      // The roster: every relationship the grant anchors (no launch restriction).
+      const list = await roster(derived[0]);
+      assert.strictEqual(list.status, 200, JSON.stringify(list.body));
+      const ids = list.body.entries.map((e) => e.id);
+      assert.ok(ids.includes(entryA.id) && ids.includes(entryB.id), JSON.stringify(list.body.entries));
+
+      // The mint, then the same ask from the other derived session: the same
+      // principal, so the same ledger record and the same child.
+      const ask = { id: entryA.id, permissions: [{ streamId: 'notes', level: 'read' }] };
+      const first = await reachAccess(derived[0], ask);
+      assert.strictEqual(first.status, 200, JSON.stringify(first.body));
+      assert.strictEqual(first.body.reused, false);
+      const second = await reachAccess(derived[1], ask);
+      assert.strictEqual(second.status, 200, JSON.stringify(second.body));
+      assert.strictEqual(second.body.reused, true, JSON.stringify(second.body));
+      assert.strictEqual(second.body.access.id, first.body.access.id);
+      const childToken = new URL(first.body.access.apiEndpoint).username;
+      const info = await tokenLivesOn(patient, childToken);
+      assert.strictEqual(info.clientData.cmc.role, 'reach-child');
+      assert.strictEqual(info.clientData.cmc.actor.clientId, boundId);
+
+      // The audit names the grant as principal for both callers.
+      const rows = await pollUntil('reach audit rows', async () => {
+        const r = await coreRequest.get(practice.eventsPath).set('Authorization', practice.token).query({ streams: [':_audit:'], limit: 1000 });
+        assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+        const mine = r.body.events.filter((e) => ['cmc.reach.minted', 'cmc.reach.reused'].includes(e.content?.action) &&
+          e.content.record?.childAccessId === first.body.access.id);
+        return mine.length >= 2 ? mine : null;
+      });
+      const byAction = Object.fromEntries(rows.map((e) => [e.content.action, e.content.record]));
+      assert.strictEqual(byAction['cmc.reach.minted'].principal, 'grant:' + grantBase);
+      assert.strictEqual(byAction['cmc.reach.minted'].callerAccessId, derivedRows[0].id);
+      assert.strictEqual(byAction['cmc.reach.reused'].principal, 'grant:' + grantBase);
+      assert.strictEqual(byAction['cmc.reach.reused'].callerAccessId, derivedRows[1].id);
+    });
   });
 });
