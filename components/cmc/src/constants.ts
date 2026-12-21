@@ -243,6 +243,27 @@ const HIDDEN_REGION = Object.freeze({
 });
 
 /**
+ * The whole namespace as a named-only region for an access of OAuth lineage
+ * (see business/src/streams/hiddenRegions.ts): a registry grant, its
+ * sessions, a derived session, an access a session created. They all carry
+ * `clientData.oauth`, which only the authorization flow writes (refused on
+ * `accesses.create` and `accesses.update`). For such an access no stream
+ * under `:_cmc:` is read, listed, named as a parent or written, whatever its
+ * permissions: an entry on an app scope stream it holds is an anchor for the
+ * relationship reach methods, never a read of the relationship records, the
+ * invites or the channels.
+ */
+const ANCHOR_REGION = Object.freeze({
+  owner: 'cmc',
+  root: NS,
+  reach: 'none' as const,
+  appliesTo (access: { clientData?: unknown } | null | undefined): boolean {
+    const oauth = (access?.clientData as { oauth?: unknown } | null | undefined)?.oauth;
+    return oauth != null && typeof oauth === 'object';
+  },
+});
+
+/**
  * Extract the app-code segment for any `:_cmc:apps:<app-code>[:...]` id.
  * Returns null for ids that aren't under `:_cmc:apps:`.
  */
@@ -352,6 +373,31 @@ const MEMBER_ACCESS_CONFIG_DEFAULTS = {
   allowNameOnly: true,
   sweepIntervalMs: 60000,
 } as const;
+// Relationship reach (see README § "Relationship reach"): on a relationship
+// whose resolved `features.reach` is true, an application the requesting
+// account authorized obtains short-lived read-only accesses on the accepting
+// account through the consent grant. `reach-child`: such an access, stamped
+// by the accepting core from the grant that created it.
+const ROLE_REACH_CHILD = 'reach-child';
+// The requesting side's ledger of reach children (one record per principal,
+// relationship and permission set) and the per-account key of the roster ids,
+// both in the hidden members stream.
+const ET_REACH_LEDGER = 'cmc-internal/reach-cmc';
+const ET_REACH_KEY = 'cmc-internal/reach-key-cmc';
+// Config keys (`cmc:reach:*`) with the values used when unset. TTLs in
+// seconds; the budgets are per principal, for the whole core.
+const REACH_CONFIG_DEFAULTS = {
+  enabled: false,
+  sameCoreOnly: true,
+  minTtl: 60,
+  defaultTtl: 300,
+  maxTtl: 7200,
+  ratePerMinute: 1000,
+  mintBurst: 5000,
+  askRatePerMinute: 3000,
+  askBurst: 10000,
+  inFlightWaitMs: 5000,
+} as const;
 // Back-channel info delivery (requester → accepter, post-acceptance).
 // After the requester mints the back-channel access (handleIncomingAccept),
 // they POST one of these to the accepter's :_cmc:inbox via the data-grant
@@ -413,6 +459,8 @@ const ALL_EVENT_TYPES = [
   ...EVENT_TYPES_RECORD,
   ET_RETRY,
   ET_MEMBER_LEDGER,
+  ET_REACH_LEDGER,
+  ET_REACH_KEY,
 ];
 
 const ALL_EVENT_TYPES_SET = new Set(ALL_EVENT_TYPES);
@@ -463,6 +511,12 @@ export {
   MEMBER_ACCESS_CONFIG_DEFAULTS,
   EVENT_TYPES_MEMBER,
 
+  // relationship reach
+  ROLE_REACH_CHILD,
+  ET_REACH_LEDGER,
+  ET_REACH_KEY,
+  REACH_CONFIG_DEFAULTS,
+
   // stream-id builders
   chatsParentUnder,
   chatStreamUnder,
@@ -481,8 +535,9 @@ export {
   isCmcInternalStreamId,
   getAppCode,
 
-  // hidden region
+  // hidden region, anchor region (OAuth lineage)
   HIDDEN_REGION,
+  ANCHOR_REGION,
 
   // event types
   ET_REQUEST,

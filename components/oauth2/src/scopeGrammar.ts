@@ -43,9 +43,22 @@ import { logServerError, logServerWarning } from './serverLog.ts';
 import { offlineAccessAllowed } from './clientLifetimes.ts';
 import { normalizePermissions, isStreamPermission, levelCapabilityExcess, permissionKey } from 'business/src/accesses/permissionSet.ts';
 import { canonicalStreamId, parseStoreIdAndStoreItemId, AccountStoreId } from 'mall/src/helpers/storeDataUtils.ts';
+import { isUserCreatableStreamId, NS_APPS } from 'cmc/src/constants.ts';
 
 /** Scope tokens the core owns (never handed to the grammar). */
 export const CORE_SCOPE_TOKENS = ['openid', 'offline_access'];
+
+/** The default-deny feature that opens the relationship reach methods. */
+const RELATIONSHIP_REACH = 'relationshipReach';
+
+/**
+ * Features a registry client's offer may hold as `allowed` only when the
+ * client row lists them in `allowFeatures` (a vetted field). Without that
+ * registration an offer holding one is refused, request and maximum set alike.
+ */
+export const REGISTRY_OPT_IN_FEATURES: readonly string[] = Object.freeze([RELATIONSHIP_REACH]);
+
+const CMC_APPS_PREFIX = NS_APPS + ':';
 
 /** Upper bound on the entries of a synthesised offer. */
 export const MAX_SYNTH_ENTRIES = 1000;
@@ -230,9 +243,20 @@ function callParse (
     logServerError(`oauth extension ${ext.name}: scopeGrammar.parse produced invalid permissions`, err);
     return { ok: false, description: 'scope could not be parsed' };
   }
+  // An opt-in feature (`relationshipReach`) is offered only to a client
+  // registered for it (a vetted field of the row).
+  const reach = permissions.some((p) => !isStreamPermission(p) && p.feature === RELATIONSHIP_REACH && p.setting === 'allowed');
+  for (const p of permissions) {
+    if (isStreamPermission(p) || p.setting !== 'allowed' || !REGISTRY_OPT_IN_FEATURES.includes(String(p.feature))) continue;
+    if (!Array.isArray(client.allowFeatures) || !client.allowFeatures.includes(String(p.feature))) {
+      const refused = `this client may not be given ${String(p.feature)}`;
+      logServerError(`oauth extension ${ext.name}: scopeGrammar.parse offered a refused permission (${purpose})`, new Error(refused));
+      return { ok: false, description: refused };
+    }
+  }
   const seen = new Set<string>();
   for (const p of permissions) {
-    const refused = refusedPermission(p);
+    const refused = refusedPermission(p, { reach });
     if (refused != null) {
       logServerError(`oauth extension ${ext.name}: scopeGrammar.parse offered a refused permission (${purpose})`, new Error(refused));
       return { ok: false, description: refused };
@@ -334,18 +358,34 @@ function typedEntryGroups (raw: unknown): EntryGroup[] | string {
  * caught), nor every stream (`*`, `:local:`), nor the `manage` level (it
  * lets the holder create accesses and change streams). Feature permissions
  * are not concerned. Returns the refusal description, null when acceptable.
+ *
+ * One exception (`opts.reach`: the offer holds `relationshipReach: allowed`):
+ * `read`, exactly, on a stream of the account's app scope tree
+ * (`:_cmc:apps:<app>[:<path>]`, never the tree's root nor a plugin-managed
+ * `chats` / `collectors` segment). For an OAuth client such an entry gives
+ * no read: it designates the relationships it may list and reach.
  */
-export function refusedPermission (p: ExtPermission): string | null {
+export function refusedPermission (p: ExtPermission, opts: { reach?: boolean } = {}): string | null {
   if (!isStreamPermission(p)) return null;
   const raw = String(p.streamId);
   if (p.level === 'manage') return `level manage is not available to this client (stream ${raw})`;
   const id: string = canonicalStreamId(raw);
   if (id === '*') return 'a permission on every stream (' + raw + ') is not available to this client';
+  if (opts.reach === true && p.level === 'read' && isReachAnchorStreamId(id)) return null;
   if (id.startsWith(':_') || id.startsWith(':system:') ||
       parseStoreIdAndStoreItemId(id)[0] === AccountStoreId) {
     return `stream ${raw} is an account or system stream, not available to this client`;
   }
   return null;
+}
+
+/**
+ * Whether a canonical id may anchor relationship reach: a user-creatable stream
+ * of the app scope tree, every segment non-empty.
+ */
+function isReachAnchorStreamId (id: string): boolean {
+  if (!isUserCreatableStreamId(id)) return false;
+  return id.slice(CMC_APPS_PREFIX.length).split(':').every((segment) => segment.length > 0);
 }
 
 function maxSet (ext: OAuthExtension, client: OAuthClient): { ok: true; permissions: ExtPermission[] } | { ok: false; description: string } {

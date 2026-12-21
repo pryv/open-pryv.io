@@ -322,6 +322,13 @@ describe('[CMCVAL] cmc/validators', () => {
       assert.deepEqual(V.offerPermissionViolations([{ feature: 'selfRevoke', setting: 'forbidden' }, { streamId: 'x', level: 'read' }]), []);
     });
 
+    it('[RFO12] an offer may not hand relationshipReach to the requester (refused at write); forbidding it passes', () => {
+      const withPerms = (permissions) => ({ ...VALID_REQUEST, request: { ...VALID_REQUEST.request, permissions } });
+      expectInvalid('consent/request-cmc', withPerms([{ streamId: 'fertility', level: 'read' }, { feature: 'relationshipReach', setting: 'allowed' }]),
+        'relationshipReach feature cannot be offered');
+      expectValid('consent/request-cmc', withPerms([{ streamId: 'fertility', level: 'read' }, { feature: 'relationshipReach', setting: 'forbidden' }]));
+    });
+
     it('[VC10] an offer may not name one stream twice, in any spelling', () => {
       const withPerms = (permissions) => ({ ...VALID_REQUEST, request: { ...VALID_REQUEST.request, permissions } });
       for (const twice of [

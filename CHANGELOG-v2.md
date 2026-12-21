@@ -25,6 +25,33 @@
   `jwks_uri` is now refused (`invalid_client`), for every client; with an inline key set any `jku` is refused. The
   keys were and are always read from the registered set.
 
+### OAuth: registry clients and relationship reach
+
+- New feature permission `relationshipReach`, the one feature never held by default: only an explicit `allowed`
+  gives it (the personal access holds it implicitly); an access gives it to a child only when it holds it.
+- A registry client registered with `--allow-feature relationshipReach` may be offered `relationshipReach: allowed`
+  together with `read` entries on the account's `:_cmc:apps:` streams (never the tree's root, a `chats` or a
+  `collectors` segment): they designate the relationships it may list and reach, and give no read of those
+  streams. Without that registration such offers are refused as before.
+- An access of OAuth lineage (a registry grant, its sessions, a derived session, an access a session created)
+  reads, lists and writes nothing under `:_cmc:`, whatever its permissions. A consent offer of a CMC request may not
+  hold `relationshipReach: allowed` (`cmc-invalid-event-content`).
+
+### OAuth: launch context on an authorization (registry clients)
+
+- `/oauth2/authorize` accepts `launch` (at most 2048 bytes) when the installed OAuth extension implements the new
+  optional hook `verifyLaunch`. The verified context is stored on the sessions of that authorization
+  (`clientData.oauth.launch`, written by the server only), kept through refresh and token exchange, and handed to
+  the extension's hooks and grammar as `launch`. A launch value is used for one consent; the hook may bind it to one
+  account, by a salted digest of the account id (`subjectBinding: { salt, digest }`) or by a name of the account's
+  address (`subjectBinding: { account }`: its username or an alias, resolved by the core at each consent step).
+  Without the hook the parameter is ignored as before. No configuration key. New `reason` values on
+  `/oauth2/authorize/*`: `launch-wrong-account`, `launch-expired`, `launch-used`.
+- On the wire, `clientData.oauth.launch` is shown to the account's personal access only: `access-info`,
+  `accesses.get`, the create, update and `checkApp` answers give any other caller (the session, an access it
+  created) the access without it. A used launch stays used for 24 hours at least, whatever `exp` the hook
+  answered; `/offer` answers `launch-expired` as `/accept` does.
+
 ### OAuth: exchanging a shared access for a session bound to a resource server
 
 - Token exchange accepts a second subject type, `urn:pryv:params:oauth:token-type:access`: a registry client

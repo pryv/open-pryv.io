@@ -183,6 +183,9 @@ function validateRequest (content: unknown, opts?: ValidateOptions): ValidationR
         if (r.features.systemMessaging != null && typeof r.features.systemMessaging !== 'boolean') {
           errors.push('content.request.features.systemMessaging: must be a boolean if present');
         }
+        if (r.features.reach != null && typeof r.features.reach !== 'boolean') {
+          errors.push('content.request.features.reach: must be a boolean if present');
+        }
       }
     }
 
@@ -283,6 +286,9 @@ function validateAccept (content: unknown): ValidationResult {
       }
       if (content.features.systemMessaging != null && typeof content.features.systemMessaging !== 'boolean') {
         errors.push('content.features.systemMessaging: must be a boolean if present');
+      }
+      if (content.features.reach != null && typeof content.features.reach !== 'boolean') {
+        errors.push('content.features.reach: must be a boolean if present');
       }
     }
   }
@@ -455,6 +461,12 @@ function offerPermissionViolations (permissions: unknown): string[] {
   // hold two entries for one stream, so an offer cannot ask for two.
   const seen = new Set<string>();
   for (const p of permissions) {
+    // An offer hands permissions on the accepter's account to the requester;
+    // relationship reach is about the holder's own relationships.
+    if (isPlainObject(p) && p.feature === 'relationshipReach' && p.setting !== 'forbidden') {
+      errors.push('content.request.permissions: the relationshipReach feature cannot be offered');
+      continue;
+    }
     if (!isPlainObject(p) || typeof p.streamId !== 'string') continue;
     if (C.isPluginManagedStreamId(p.streamId)) {
       errors.push('content.request.permissions: ' + p.streamId + ' is managed by the plugin on the accepter\'s account and cannot be offered');

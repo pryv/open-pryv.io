@@ -149,6 +149,8 @@ The `:_cmc:` namespace has three plugin-managed regions plus user-creatable scop
 
 *State projection across all scopes (`:_cmc:state`) deferred to v2, trigger events carry their own status in `content.status`.*
 
+**OAuth clients reach nothing of the namespace.** An access of OAuth lineage (it carries `clientData.oauth`: a registry grant, its sessions, a derived session, an access a session created) reads, lists, names as a parent and writes nothing under `:_cmc:`, whatever its permissions: the namespace is a named-only region for it (`ANCHOR_REGION` in `src/constants.ts`). A registry client's entries on app scope streams (offered only with `relationshipReach: allowed`, see § "Relationship reach") are anchors for the reach methods, never a read of the relationship records, the invites or the channels. An app-account OAuth client whose consent offer names an app scope stream of the accepting account is held to the same rule.
+
 **`:_cmc:inbox` is plugin-internal-write-only.** Apps never write to it directly. The receiving plugin's outbound-call handler (server-internal) is the only writer; it validates the incoming HTTPS request bears a counterparty access token (carrying `clientData.cmc.role: 'counterparty'`, server-managed and not app-visible), stamps `content.from` from the access's stored counterparty identity, and inserts the event. Senders cannot forge `content.from`; they can only deliver via their own counterparty access tokens which encode their identity.
 
 ### Event-type families and the plugin-as-orchestrator model

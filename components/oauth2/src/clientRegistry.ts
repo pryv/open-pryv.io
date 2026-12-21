@@ -31,7 +31,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import type { PlatformDB, PlatformReadMode } from '../../../storages/interfaces/platformStorage/PlatformDB.ts';
 import type { OAuthClient, ClientStatus } from './storage.ts';
-import { MAX_SYNTH_ENTRIES, canonicalJson } from './scopeGrammar.ts';
+import { MAX_SYNTH_ENTRIES, canonicalJson, REGISTRY_OPT_IN_FEATURES } from './scopeGrammar.ts';
 import { validatePublicJwkSet, keyMatchesAlg, CLIENT_ASSERTION_ALGS } from './jwks.ts';
 import { jwksUriProblem } from './jwksUri.ts';
 import { isLifetime, MAX_ACCESS_EXCHANGE_TTL } from './clientLifetimes.ts';
@@ -537,11 +537,14 @@ function validateRegistryClient (client: OAuthClient, previous?: OAuthClient | n
   }
   if (client.allowFeatures != null) {
     if (!Array.isArray(client.allowFeatures) ||
-        client.allowFeatures.some((f) => !REGISTRY_DEFAULT_FORBIDDEN_FEATURES.includes(f))) {
-      throw new Error('registry client: allowFeatures may only list ' + REGISTRY_DEFAULT_FORBIDDEN_FEATURES.join(', '));
+        client.allowFeatures.some((f) => !registryAllowableFeatures().includes(f))) {
+      throw new Error('registry client: allowFeatures may only list ' + registryAllowableFeatures().join(', '));
     }
   }
 }
+
+// Features an offer may hold only when the row lists them (see scopeGrammar).
+export { REGISTRY_OPT_IN_FEATURES };
 
 /**
  * A registry client bound to one account (`accountBinding`): it serves the
@@ -583,6 +586,11 @@ function validateAccountBinding (client: OAuthClient): void {
  * on the consent screen; a forbid always wins over an allow).
  */
 export const REGISTRY_DEFAULT_FORBIDDEN_FEATURES: readonly string[] = Object.freeze(['webhooks', 'secretSharing', 'accessCreation']);
+
+/** What `allowFeatures` may list: the default forbids and the opt-in features. */
+function registryAllowableFeatures (): string[] {
+  return [...REGISTRY_DEFAULT_FORBIDDEN_FEATURES, ...REGISTRY_OPT_IN_FEATURES];
+}
 
 /** The default forbids that apply to this registry client. */
 export function defaultForbiddenFeatures (client: OAuthClient): string[] {

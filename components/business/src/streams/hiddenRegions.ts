@@ -57,11 +57,15 @@
  *     single reads, of the stream listing and of the stream deletion records,
  *     and refused as a `parentId`.
  * Their writes are guarded by the owning modules, with their own error ids.
+ * A named-only region may hold for some accesses only (`appliesTo`, decided on
+ * server-owned properties): the CMC namespace for an access of OAuth lineage,
+ * whose permissions there are anchors for the relationship reach methods and
+ * open no read. For those accesses such a region decides alone (see the type).
  *
  * Account fields hidden by configuration (`isShown: false`) are a different
  * mechanism (account store, exact ids), see `system-streams`.
  */
-import { HIDDEN_REGION as CMC_HIDDEN_REGION } from 'cmc/src/constants.ts';
+import { HIDDEN_REGION as CMC_HIDDEN_REGION, ANCHOR_REGION as CMC_ANCHOR_REGION } from 'cmc/src/constants.ts';
 import { HIDDEN_REGION as DELEGATION_HIDDEN_REGION } from 'delegation/src/constants.ts';
 import { NAMED_REGION as SHARED_SECRETS_NAMED_REGION } from 'shared-secrets/src/constants.ts';
 import { NAMED_REGION as EMAILS_NAMED_REGION } from '../emails/constants.ts';
@@ -105,6 +109,15 @@ type NamedRegion = {
   readonly root: string;
   /** What an access other than the personal one reaches of the region. */
   readonly reach: 'own-substream' | 'none';
+  /**
+   * When set, the region holds only for the accesses this predicate names
+   * (server-owned properties only), and for them its verdict replaces the
+   * permissions, as an `own-substream` region's does: with `none`, nothing of
+   * it is read, listed, named as a parent or written, refused on the id
+   * whether the stream exists or not. Such a region is never a wildcard
+   * exclusion for the other accesses.
+   */
+  readonly appliesTo?: (access: HiddenRegionAccessLike) => boolean;
 };
 
 const HIDDEN_REGIONS: readonly HiddenRegion[] = Object.freeze([
@@ -116,11 +129,14 @@ const HIDDEN_REGIONS: readonly HiddenRegion[] = Object.freeze([
 const NAMED_REGIONS: readonly NamedRegion[] = Object.freeze([
   SHARED_SECRETS_NAMED_REGION,
   EMAILS_NAMED_REGION,
+  CMC_ANCHOR_REGION,
 ]);
 
+// The regions that hold for every access (no `appliesTo`).
+const STATIC_NAMED_REGIONS: readonly NamedRegion[] = Object.freeze(NAMED_REGIONS.filter((r) => r.appliesTo == null));
 const ROOTS: readonly string[] = Object.freeze(HIDDEN_REGIONS.map((r) => r.root));
-const NAMED_ROOTS: readonly string[] = Object.freeze(NAMED_REGIONS.map((r) => r.root));
-const NAMED_ROOTS_OUT_OF_REACH: readonly string[] = Object.freeze(NAMED_REGIONS.filter((r) => r.reach === 'none').map((r) => r.root));
+const NAMED_ROOTS: readonly string[] = Object.freeze(STATIC_NAMED_REGIONS.map((r) => r.root));
+const NAMED_ROOTS_OUT_OF_REACH: readonly string[] = Object.freeze(STATIC_NAMED_REGIONS.filter((r) => r.reach === 'none').map((r) => r.root));
 
 // The mall addresses the local store by a `:local:` prefix: `:local:<id>` is
 // the same stream as `<id>`, so every predicate judges the id it resolves to.
@@ -201,12 +217,31 @@ function namesStreamHiddenFrom (access: HiddenRegionAccessLike, id: unknown): bo
 
 // --- Named-only regions ---
 
-/** The named-only region `id` lies in (root, its colon-less spelling, or below), or null. */
+function inNamedRegion (region: NamedRegion, canonical: string): boolean {
+  return canonical.startsWith(region.root) || canonical === region.root.slice(0, -1);
+}
+
+/**
+ * The named-only region `id` lies in (root, its colon-less spelling, or
+ * below), or null. The regions that hold for every access only (see
+ * `namedRegionFor` for those that hold for some accesses).
+ */
 function namedRegionOf (id: unknown): NamedRegion | null {
   const canonical = canonicalId(id);
   if (canonical == null) return null;
+  for (const region of STATIC_NAMED_REGIONS) {
+    if (inNamedRegion(region, canonical)) return region;
+  }
+  return null;
+}
+
+/** As `namedRegionOf`, with the regions that hold for `access` (`appliesTo`) too. */
+function namedRegionFor (access: HiddenRegionAccessLike, id: unknown): NamedRegion | null {
+  const canonical = canonicalId(id);
+  if (canonical == null) return null;
   for (const region of NAMED_REGIONS) {
-    if (canonical.startsWith(region.root) || canonical === region.root.slice(0, -1)) return region;
+    if (region.appliesTo != null && !region.appliesTo(access)) continue;
+    if (inNamedRegion(region, canonical)) return region;
   }
   return null;
 }
@@ -222,7 +257,7 @@ function isPersonalAccess (access: HiddenRegionAccessLike): boolean {
  * true only for the access's own substream of an `own-substream` region.
  */
 function reachesNamedStream (access: HiddenRegionAccessLike, id: unknown): boolean | null {
-  const region = namedRegionOf(id);
+  const region = namedRegionFor(access, id);
   if (region == null || isPersonalAccess(access)) return null;
   if (region.reach !== 'own-substream') return false;
   const accessId = access?.id;
@@ -234,10 +269,12 @@ function reachesNamedStream (access: HiddenRegionAccessLike, id: unknown): boole
  * The verdict an `own-substream` region gives in place of the access's
  * permissions (reads and event creation): true / false, or null when the
  * permissions decide (outside such a region, the personal access, or a
- * `none` region, whose streams the read paths leave out instead).
+ * `none` region, whose streams the read paths leave out instead). A region
+ * that holds for some accesses only (`appliesTo`) decides alone for them.
  */
 function namedRegionGrant (access: HiddenRegionAccessLike, id: unknown): boolean | null {
-  if (namedRegionOf(id)?.reach !== 'own-substream') return null;
+  const region = namedRegionFor(access, id);
+  if (region == null || (region.reach !== 'own-substream' && region.appliesTo == null)) return null;
   return reachesNamedStream(access, id);
 }
 
@@ -256,7 +293,9 @@ function wildcardExcludedRoots (): readonly string[] {
  * for an access other than the personal one: left out of every read it makes.
  */
 function namedRootsOutOfReach (access: HiddenRegionAccessLike): readonly string[] {
-  return isPersonalAccess(access) ? [] : NAMED_ROOTS_OUT_OF_REACH;
+  if (isPersonalAccess(access)) return [];
+  const applying = NAMED_REGIONS.filter((r) => r.appliesTo != null && r.reach === 'none' && r.appliesTo(access));
+  return applying.length === 0 ? NAMED_ROOTS_OUT_OF_REACH : [...NAMED_ROOTS_OUT_OF_REACH, ...applying.map((r) => r.root)];
 }
 
 /**
@@ -269,7 +308,7 @@ function namedRootsOutOfReach (access: HiddenRegionAccessLike): readonly string[
 function isShownInListing (access: HiddenRegionAccessLike, id: unknown): boolean {
   if (isHiddenStreamId(id)) return false;
   if (reachesNamedStream(access, id) !== false) return true;
-  const region = namedRegionOf(id)!;
+  const region = namedRegionFor(access, id)!;
   return region.reach === 'own-substream' && canonicalId(id) === region.root;
 }
 
@@ -304,6 +343,7 @@ export {
   mayWriteHidden,
   NAMED_REGIONS,
   namedRegionOf,
+  namedRegionFor,
   reachesNamedStream,
   namedRegionGrant,
   isNamedStreamWithheldFrom,

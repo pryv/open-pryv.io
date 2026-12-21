@@ -497,6 +497,21 @@ be intersected with them.
   more than 1000 permissions, an offer over 256 KiB of JSON (labels and texts
   included) and malformed `entryGroups` (below). It removes `defaultName` /
   `name` from the offer: a registry consent never creates a stream.
+- One exception to the account-stream rule: a registry client's offer may name
+  streams of the account's `:_cmc:apps:` tree at `read` (exactly), never the
+  tree's root nor a `chats` / `collectors` segment, only together with
+  `relationshipReach: allowed` in the same offer and only when the client is
+  registered for that feature (`--allow-feature relationshipReach`, § 3b). For
+  such a client the entry gives no read of those streams: it designates the
+  relationships (those whose scope stream is the named stream or below it) the
+  client may list and reach through `cmc.reachRoster` and `cmc.reachAccess`
+  (`components/cmc/README.md` § "Relationship reach"). An access of OAuth
+  lineage (a registry grant, its sessions, a derived session, an access a
+  session created) reads, lists and writes nothing under `:_cmc:`, whatever its
+  permissions. `relationshipReach: allowed` in an offer of a client not
+  registered for it is refused (`invalid_scope`), request and registered scope
+  alike. A consent that drops the feature while keeping such an entry leaves an
+  entry with no use: the extension's echo should then not name it.
 - These offer checks hold on every parse: the registered scope's (a
   registered scope over a bound refuses every request of the client, and the
   boot check warns about it) and the echo's (a failure there comes after the
@@ -2268,7 +2283,7 @@ node bin/oauth-client.js create-registry <clientId> \
     [--access-token-ttl <s>] [--refresh-token-ttl <s>] [--refresh-token-absolute-ttl <s>] \
     [--offline-access true|false] [--can-introspect] [--can-exchange] \
     [--can-exchange-access [--access-exchange-ttl <s>]] [--account-binding] \
-    [--allow-insecure-redirect] [--allow-feature webhooks|secretSharing|accessCreation ...] \
+    [--allow-insecure-redirect] [--allow-feature webhooks|secretSharing|accessCreation|relationshipReach ...] \
     [--extra <key>=<value> ...] [--grant-type <name> ...] \
     [--name <s>] [--logo-uri <s>] [--client-uri <s>] [--policy-uri <s>] [--tos-uri <s>] \
     [--contact <s> ...] [--launch-type <s> ...] \
@@ -2310,9 +2325,11 @@ Flags:
 - **`--allow-insecure-redirect`**: plain-http redirect URIs are refused unless
   their host is a loopback one (`127.0.0.1`, `[::1]`, `localhost`); this flag
   accepts them on other hosts. Such clients are reported at every core boot.
-- **`--allow-feature webhooks|secretSharing|accessCreation`** (repeatable):
-  lifts the default forbid of that feature on the client's grants (§ 1d). Only
-  these three features are accepted; `--allow-feature none` clears the list. `create-registry`
+- **`--allow-feature webhooks|secretSharing|accessCreation|relationshipReach`** (repeatable):
+  lifts the default forbid of that feature on the client's grants (§ 1d), or,
+  for `relationshipReach`, lets the client's offers hold it (§ 1c "Scope rules
+  the core enforces"; without it such an offer is refused). Only these four
+  features are accepted; `--allow-feature none` clears the list. `create-registry`
   and `show` print the features forbidden on the client's grants.
 - **`--auth-method`**: `none` (the default, a public client using PKCE only),
   `client_secret_basic` (a secret is minted and printed **once**), or

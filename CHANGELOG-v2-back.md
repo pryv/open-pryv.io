@@ -9,6 +9,17 @@
   `accessExchangeTTL`) no longer changes the digest of a review already stored, which would have taken the
   `appValidated` level away from every reviewed client. New review version 3 covers the fields added since. Test
   `[OCVL6]`.
+### Relationship reach: the feature permission and the anchor region
+
+- `business/src/accesses`: `relationshipReach` in `FEATURE_PERMISSION_NAMES`; `AccessLogic.canReachRelationships()`
+  (default deny, its own function, not `_featureAllowed`); the child rule in `_canCreateAccessWithFeaturePermission`.
+- `business/src/streams/hiddenRegions.ts`: a named-only region may carry `appliesTo(access)`; such a region holds
+  for the accesses it names only, decides alone for them (as an `own-substream` region does) and is never a
+  wildcard exclusion for the others. `namedRegionFor(access, id)` beside `namedRegionOf(id)` (static regions only).
+  The CMC namespace is declared as one (`ANCHOR_REGION`, accesses carrying `clientData.oauth`).
+- `oauth2/src/scopeGrammar.ts`: `REGISTRY_OPT_IN_FEATURES`, `refusedPermission(p, { reach })`; `clientRegistry.ts`
+  accepts the opt-in features in `allowFeatures`. The session reconcile (`oauthSessionReconcile.ts`) drops
+  `relationshipReach: allowed` from a session or a created access whose grant does not hold it.
 
 ### OAuth: client credentials of a client bound to one account
 

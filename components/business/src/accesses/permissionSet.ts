@@ -76,9 +76,12 @@ const INHERITED_RESTRICTION_FEATURES: readonly string[] = Object.freeze(['secret
  * as they are: an unknown name stored before the set was closed stays a
  * feature entry (`isFeaturePermission` checks the shape only) and has no
  * effect.
+ *
+ * `relationshipReach` is the one default-deny feature: only an explicit
+ * `allowed` gives it (see `AccessLogic.canReachRelationships`).
  */
 const FEATURE_PERMISSION_NAMES: readonly string[] =
-  Object.freeze(['selfRevoke', 'secretSharing', 'webhooks', 'accessCreation', 'selfAudit']);
+  Object.freeze(['selfRevoke', 'secretSharing', 'webhooks', 'accessCreation', 'selfAudit', 'relationshipReach']);
 
 function isKnownFeatureName (name: unknown): boolean {
   return typeof name === 'string' && FEATURE_PERMISSION_NAMES.includes(name);

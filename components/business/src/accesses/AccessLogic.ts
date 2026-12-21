@@ -1039,6 +1039,22 @@ class AccessLogic {
         featurePermission.setting === 'forbidden' ||
         featurePermission.setting === this.featurePermissionsMap.selfAudit.setting;
     }
+    if (featurePermission.feature === 'relationshipReach') {
+      // Default deny: `forbidden` only narrows the child; `allowed` needs a
+      // creator that reaches relationships itself.
+      return featurePermission.setting === 'forbidden' || this.canReachRelationships();
+    }
+  }
+
+  /**
+   * Whether this access may use the relationship reach methods (roster and
+   * reach access). Default DENY, unlike every other feature: true for the
+   * personal access, else only for an explicit `relationshipReach: allowed`.
+   * Never test this feature with `_featureAllowed`.
+   */
+  canReachRelationships (): boolean {
+    if (this.isPersonal()) return true;
+    return this._featureSetting('relationshipReach') === 'allowed';
   }
 
   /**
