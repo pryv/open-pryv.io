@@ -526,6 +526,28 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
       await pollUntil('child deleted', async () => (await tokenLivesOn(patient, childToken)) == null);
     });
 
+    it('[RSW4E] an app access loses the feature: a shared access it created with the feature loses it too, no longer reaches, and its children are deleted', async function () {
+      const rel = await relate('sweep-managed');
+      const reachPerm = { feature: 'relationshipReach', setting: 'allowed' };
+      const app = await appAccess([{ streamId: rel.inviteStream, level: 'read' }, reachPerm]);
+      const created = await coreRequest.post(practice.accessesPath).set('Authorization', app.token)
+        .send({ type: 'shared', name: 'reach-shared-' + cuid().slice(-8), permissions: [{ streamId: rel.inviteStream, level: 'read' }, reachPerm] });
+      assert.strictEqual(created.status, 201, JSON.stringify(created.body));
+      const shared = created.body.access;
+      const entry = await entryOf(shared.token, 'sweep-managed');
+      const res = await reachAccess(shared.token, { id: entry.id });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      const childToken = new URL(res.body.access.apiEndpoint).username;
+      const upd = await coreRequest.put(practice.accessesPath + '/' + app.id).set('Authorization', practice.token)
+        .send({ permissions: [{ streamId: rel.inviteStream, level: 'read' }] });
+      assert.strictEqual(upd.status, 200, JSON.stringify(upd.body));
+      const after = await accessById(practice, shared.id);
+      assert.ok(!after.permissions.some((p) => p.feature === 'relationshipReach' && p.setting === 'allowed'), JSON.stringify(after.permissions));
+      const refused = await roster(shared.token);
+      assert.strictEqual(refused.status, 403, JSON.stringify(refused.body));
+      await pollUntil('child deleted', async () => (await tokenLivesOn(patient, childToken)) == null);
+    });
+
     it('[RSW4C] the principal loses an anchor: the children under it are deleted, those under a kept anchor stay', async function () {
       const relA = await relate('sweep-anchor-a');
       const relB = await relate('sweep-anchor-b');

@@ -172,6 +172,22 @@ function withoutUnheldRelationshipReach (permissions: PermissionEntry[], grantPe
   return permissions.filter((p) => !(p.feature === 'relationshipReach' && p.setting === 'allowed'));
 }
 
+/** The reach children of `row`'s principal it no longer covers once its permissions are `permissions`, deleted. Never throws. */
+async function sweepReachOfRewrite (user: SessionUser, row: AccessRow, permissions: PermissionEntry[], logger: ReturnType<typeof getLogger>): Promise<void> {
+  const held = (row.permissions ?? []).some((p) => p?.feature === 'relationshipReach' && p.setting === 'allowed');
+  if (!held) return;
+  try {
+    const { sweepReachPrincipalOfChange } = await import('cmc/src/accessesUpdateHook.ts');
+    const { buildMemberSweep } = await import('./cmcMemberSweep.ts');
+    const sweep = await buildMemberSweep();
+    await sweepReachPrincipalOfChange((userId, principal, keepScope) => sweep.sweepReachPrincipal(userId, principal, keepScope),
+      user.id, row as unknown as Parameters<typeof sweepReachPrincipalOfChange>[2], { ...row, permissions } as unknown as Parameters<typeof sweepReachPrincipalOfChange>[3],
+      logger);
+  } catch (err) {
+    logger.warn(`the reach children of access ${row.id} not swept after its narrowing (they end at their expiry): ${(err as Error).message}`);
+  }
+}
+
 /** The grant as an access, its permissions loaded: one per reconcile, shared by its created accesses. */
 async function loadGrantLogic (userId: string, grant: { permissions?: PermissionEntry[] } & Record<string, unknown>): Promise<InstanceType<typeof AccessLogic>> {
   const logic = new AccessLogic(userId, { ...grant, permissions: grant.permissions ?? [] });
@@ -282,6 +298,10 @@ export async function reconcileSessionsOfGrant (user: SessionUser, grantId: stri
       logger.error(`webhooks of access ${row.id} not re-scoped after the change of its grant ${base}: ${(err as Error).message}`);
     }
     await recordAccessWrite(user.id, 'accesses.changed', { ...write, access: row, changed: ['permissions'] });
+    // Written storage-direct, so the update post-hook does not run: a row
+    // that lost relationshipReach or an anchor has its reach children swept
+    // here (an access a grant created is its own principal).
+    await sweepReachOfRewrite(user, row, permissions, logger);
   }
   let sessionDeleted = false;
   for (const session of sessions) {

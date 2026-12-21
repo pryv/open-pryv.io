@@ -136,7 +136,19 @@ function holdsReachFeature (access: AccessLike | undefined): boolean {
  */
 async function sweepReachPrincipalOfUpdate (deps: PostHookDeps, userId: string, before: AccessLike | undefined, after: AccessLike): Promise<void> {
   const sweep = deps.memberSweep?.sweepReachPrincipal;
-  if (sweep == null || !holdsReachFeature(before)) return;
+  if (sweep == null) return;
+  await sweepReachPrincipalOfChange(sweep.bind(deps.memberSweep), userId, before, after, deps.logger);
+}
+
+/**
+ * As the update post-hook does, for any write that changes an access's
+ * permissions (the reconcile's storage-direct narrowing of the accesses a
+ * grant created included): the principal that lost the feature or an anchor
+ * is swept. Never throws.
+ */
+async function sweepReachPrincipalOfChange (sweep: (userId: string, principal: string, keepScope?: (scopeStreamId: string) => boolean) => Promise<unknown>,
+  userId: string, before: AccessLike | undefined, after: AccessLike, logger?: OutboundDeps['logger']): Promise<void> {
+  if (!holdsReachFeature(before)) return;
   const base = typeof after?.id === 'string' ? after.id.split(':')[0] : null;
   if (base == null || base.length === 0) return;
   let keepScope: ((scopeStreamId: string) => boolean) | undefined;
@@ -150,7 +162,7 @@ async function sweepReachPrincipalOfUpdate (deps: PostHookDeps, userId: string, 
     try {
       await sweep(userId, principal, keepScope);
     } catch (err: unknown) {
-      deps.logger?.warn?.('cmc/accessesUpdateHook: the reach sweep failed (the children expire on their own)', {
+      logger?.warn?.('cmc/accessesUpdateHook: the reach sweep failed (the children expire on their own)', {
         accessId: after.id, error: String((err as Error)?.message ?? err),
       });
     }
@@ -378,4 +390,5 @@ export {
   isSuppressed,
   runWithSuppression,
   coveredScopesOf,
+  sweepReachPrincipalOfChange,
 };
