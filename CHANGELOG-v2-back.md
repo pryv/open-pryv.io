@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Tests: a tool started by a test reaches the test's own databases
+
+- `components/test-helpers/src/testStorageEngines.ts`: `childStorageEngineEnv()` (alias `childTestEnv()`) also
+  forwards the connection settings of the test process: every scalar `config/test-config.yml` sets below
+  `storages:engines` and `tcpBroker`, plus the PostgreSQL host, port, database and user, the rqlite url and Raft
+  port, the InfluxDB host and port and the broker port. Passwords and other secrets are never forwarded. A tool run
+  with `--config <file>` loads that file instead of `config/test-config.yml`, so it used to reach the default ports,
+  those of another checkout when several run side by side. `childTestEnv({ configFile })` leaves the keys the file
+  sets to the file (boiler puts the environment above a `--config` file).
+- The tests that start a `bin/` tool with `--config` (`access-tokens-cli`, `integrity-check-cli`,
+  `migrate-cli-config`, `audit-chain-cli`) pass it with their file; `key-root-seq`, `master-bootstrap-config-dir`,
+  `backup-cli-args` and `backup-restore-encryption-cli` pass it too. New test `[CTEV]` with a probe child.
+
 ### OAuth: app reviews stand when a vetted field is added
 
 - `components/oauth2/src/clientValidation.ts`: the field lists of review versions 1 and 2 are written out instead
