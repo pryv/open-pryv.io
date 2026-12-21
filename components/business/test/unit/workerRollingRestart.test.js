@@ -161,7 +161,11 @@ describe('[WRRS] rolling restart of the workers', function () {
       p.child.send({ op: 'restart', failReplacement: true });
       const done = await p.next('done');
       assert.equal(done.state.state, 'failed');
-      assert.match(done.state.error, /died before it listened/);
+      // On a loaded machine the replacement may not even reach its crash within
+      // the listen timeout: either way it is a failed replacement, and what
+      // matters is asserted below (the run stopped, the old workers serve).
+      assert.match(done.state.error, /died before it listened|did not listen within \d+s/);
+      assert.match(done.state.error, /keeps serving/);
       assert.equal(done.state.replaced, 0);
       assert.deepEqual(done.pids, p.ready.pids, 'the old workers still run');
       assert.equal(done.crashes, 0);
