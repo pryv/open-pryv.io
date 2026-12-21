@@ -94,6 +94,11 @@
   says the other core may be a former one still listed (`[PSCL5]`); `sealedForText` prints a URL as origin and path
   (`[PSCL8]`).
 
+### Portal default version 0.15.0
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.15.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
+
 ### Key root: status and pin, the tools' check, the row in the setup check
 
 - `components/business/src/keys/keyStatus.ts`: `describeKeys(config)` (per purpose: `dedicated` / `keyRoot` /
