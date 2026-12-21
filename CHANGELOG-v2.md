@@ -78,8 +78,9 @@
   under `:_cmc:`, whatever its permissions. Sessions of an app-account client are unchanged. Sessions and the accesses
   they create record their lineage (`clientData.oauth.lineage`: `registry`, `cmc` or `access`, written by the server
   only, refused on `accesses.create` and `accesses.update` like the rest of `clientData.oauth`); a registry grant
-  records `lineage: 'registry'` next to `grantOf`. A consent offer of a CMC request may not hold
-  `relationshipReach: allowed` (`cmc-invalid-event-content`).
+  records `lineage: 'registry'` next to `grantOf`. A consent offer of a CMC request, and the `newPermissions` of a
+  scope request or a scope update, may not hold `relationshipReach: allowed` (`cmc-invalid-event-content` at write;
+  a scope update that would add it to a grant is refused by the handler, `cmc-scope-update-feature-refused`).
 
 ### OAuth: launch context on an authorization (registry clients)
 

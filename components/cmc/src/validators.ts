@@ -402,6 +402,7 @@ function validateSystemScopeRequest (content: unknown, opts?: ValidateOptions): 
   const permCheck = isPermissionArray(content.newPermissions, opts);
   if (!permCheck.ok) errors.push(`content.newPermissions: ${permCheck.reason}`);
   errors.push(...hiddenPermissionErrors('content.newPermissions', content.newPermissions));
+  errors.push(...reachFeatureErrors('content.newPermissions', content.newPermissions));
 
   if (content.expires != null && typeof content.expires !== 'number') {
     errors.push('content.expires: must be a number (unix timestamp) if present');
@@ -452,9 +453,25 @@ function validateSystemScopeUpdate (content: unknown, opts?: ValidateOptions): V
     const permCheck = isPermissionArray(content.newPermissions, opts);
     if (!permCheck.ok) errors.push(`content.newPermissions: ${permCheck.reason}`);
     errors.push(...hiddenPermissionErrors('content.newPermissions', content.newPermissions));
+    errors.push(...reachFeatureErrors('content.newPermissions', content.newPermissions));
   }
 
   return errors.length === 0 ? ok() : fail(...errors);
+}
+
+/**
+ * The offer rule on relationship reach, for any permission set that ends on
+ * the accepter's consent grant (a scope request or a scope update's
+ * `newPermissions`): `relationshipReach` is about the holder's own
+ * relationships and is never handed to the requester (`forbidden` passes).
+ */
+function reachFeatureErrors (field: string, permissions: unknown): string[] {
+  return grantsRelationshipReach(permissions) ? [field + ': the relationshipReach feature cannot be granted to the requester'] : [];
+}
+
+/** Whether `permissions` holds `relationshipReach` at another setting than `forbidden`. */
+function grantsRelationshipReach (permissions: unknown): boolean {
+  return Array.isArray(permissions) && permissions.some((p) => isPlainObject(p) && p.feature === 'relationshipReach' && p.setting !== 'forbidden');
 }
 
 /**
@@ -793,6 +810,7 @@ export {
   validateRelationship,
   membershipOfferViolations,
   offerPermissionViolations,
+  grantsRelationshipReach,
   scopeUpdateFeaturesRefused,
   verifiedEmailOfferViolations,
   accountStreamPermissionsError,

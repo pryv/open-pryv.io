@@ -812,6 +812,12 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
   // are `forcedStreams` entries (the server's, kept from the grant below).
   const userFacing = newPermissions.filter((p) => !isServerOwned(p));
   const acc = accessList.find((a) => a?.id === accessId);
+  // Relationship reach is never handed to the requester by a scope change
+  // (refused at write; again here for a trigger written before the rule or
+  // replayed): only a grant that already holds it keeps it.
+  if (validators.grantsRelationshipReach(userFacing) && !validators.grantsRelationshipReach(acc?.permissions)) {
+    return { ok: false, reason: CmcErrorIds.SCOPE_UPDATE_FEATURE_REFUSED, detail: { accessId } };
+  }
   // The counterparty could not be told: the grant is not changed either (the
   // owner may still change or delete the access itself).
   const notAllowed = relationshipHostFailure(deps, userId, acc);
