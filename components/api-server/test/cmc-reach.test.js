@@ -401,6 +401,25 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
       assert.ok(off != null && shared != null && ok != null);
     });
 
+    it('[RAS3] the patient widens the grant: the added stream can be asked; [RAS4] the patient narrows it: the withdrawn stream is refused', async function () {
+      const rel = await relate('mint-widen');
+      const entry = await entryOf(practice.token, 'mint-widen');
+      const ask = () => reachAccess(practice.token, { id: entry.id, scope: entry.scope, permissions: [{ streamId: 'private', level: 'read' }] });
+      const before = await ask();
+      assert.strictEqual(before.body.error?.data?.id, 'cmc-reach-permissions-not-subset', JSON.stringify(before.body));
+      const base = [{ streamId: 'vitals', level: 'contribute' }, { streamId: 'notes', level: 'read' }];
+      const widen = await scopeUpdate(rel, { accessId: rel.grant.id, newPermissions: base.concat([{ streamId: 'private', level: 'read' }]) });
+      assert.strictEqual(widen.status, 201, JSON.stringify(widen.body));
+      assert.strictEqual((await settled(patient, widen.body.event.id)).status, 'completed');
+      const widened = await ask();
+      assert.strictEqual(widened.status, 200, JSON.stringify(widened.body));
+      const narrow = await scopeUpdate(rel, { accessId: rel.grant.id, newPermissions: base });
+      assert.strictEqual(narrow.status, 201, JSON.stringify(narrow.body));
+      assert.strictEqual((await settled(patient, narrow.body.event.id)).status, 'completed');
+      const after = await ask();
+      assert.strictEqual(after.body.error?.data?.id, 'cmc-reach-permissions-not-subset', JSON.stringify(after.body));
+    });
+
     it('[RAS6B] the patient turns reach off: the practice copy follows, the roster says so and the mint is unavailable', async function () {
       const rel = await relate('mint-off');
       const entry = await entryOf(practice.token, 'mint-off');
@@ -485,7 +504,7 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
       const tokens = {};
       for (const name of ['sweep-anchor-a', 'sweep-anchor-b']) {
         const entry = await entryOf(app.token, name);
-        const res = await reachAccess(app.token, { id: entry.id });
+        const res = await reachAccess(app.token, { id: entry.id, scope: entry.scope });
         assert.strictEqual(res.status, 200, name + ' ' + JSON.stringify(res.body));
         tokens[name] = new URL(res.body.access.apiEndpoint).username;
       }
