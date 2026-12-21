@@ -347,7 +347,7 @@ export const DISPLAY_IDENTITY_FIELDS = ['clientName', 'name', 'description', 'lo
  * without a review).
  *
  * Version 3: version 2 and the vetted fields added since (the shared-access
- * exchange role and its lifetime): `VETTED_FIELDS` as it
+ * exchange role and its lifetime, the account binding): `VETTED_FIELDS` as it
  * stands. The lists of versions 1 and 2 are written out, never derived from
  * `VETTED_FIELDS`: a field added there must not change the digest of a review
  * already stored (it would stop standing).

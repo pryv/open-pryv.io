@@ -10,6 +10,21 @@
   `appValidated` level away from every reviewed client. New review version 3 covers the fields added since. Test
   `[OCVL6]`.
 
+### OAuth: client credentials of a client bound to one account
+
+- `components/oauth2/src/grants/bound_client_credentials.ts`, chosen on the client row in `routes/token.ts`
+  (`isBoundClient`); the account-backed grant is unchanged. Glue in api-server `routes/oauth2/sessions.ts`:
+  `readBoundGrant`, `meetWithGrant` (`effectiveSessionPermissions`), `issueBoundSession` (slot
+  `oauth-client-credentials:<grant>:<digest of the grammar tokens>`, reuse with more than 60 s left and the same
+  permissions, the grant's version checked before and after the insert, 16 per grant counted before and after).
+  The session is an ordinary registry session (`dataGrantId`, `clientData.oauth.clientCredentials`). New
+  access-write cause `client-credentials-replaced`.
+- The binding keyspace `oauth-client-binding/<clientId>` (`storage.ts`: `getClientBinding`, `bindClientIfAbsent`,
+  `deleteClientBinding`), written at `/accept` (`routes/accept.ts`) and checked at `/offer` too
+  (`clientBindingRefusal`); `oauthGrantPurge.hasLiveRegistryGrant` for the CLI's `unbind`. The boot check warns
+  for a bound client on a core with `oauth.audienceBoundSessions` off.
+- App reviews: `accountBinding` is a vetted field, covered by review version 3 (as the fields added before it).
+
 ### OAuth: the exchange of a shared access, bound through `dataGrantId`
 
 - `components/oauth2/src/grants/exchangeCaller.ts`: the caller authentication of the token exchange (leader fallback

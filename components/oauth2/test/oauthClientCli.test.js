@@ -1001,4 +1001,90 @@ describe('[OCLI] operator CLI: registry clients', () => {
       assert.match(err.join('\n'), /a per-user entry \(\{username\} as the first host label\) is valid on every core/);
     });
   });
+
+  describe('[CCB8] account binding', () => {
+    const { generateKeyPairSync } = require('node:crypto');
+    const { bindClientIfAbsent, getClientBinding } = require('../src/storage.ts');
+    const jwk = () => {
+      const { kty, crv, x, y } = generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'jwk' });
+      return JSON.stringify({ keys: [{ kty, crv, x, y }] });
+    };
+    const boundArgs = (id, extra = []) => createArgs(id, ['--subject-type', 'public', '--auth-method', 'private_key_jwt', '--jwks-json', jwk(),
+      '--grant-type', 'authorization_code', '--grant-type', 'client_credentials', '--account-binding', ...extra]);
+
+    async function capture (fn) {
+      const out = [];
+      const log = console.log;
+      console.log = (...a) => { out.push(a.join(' ')); };
+      let error = null;
+      try { await fn(); } catch (err) { error = err; } finally { console.log = log; }
+      return { out: out.join('\n'), error };
+    }
+
+    it('[CCB8] --account-binding on create-registry and update, show, unbind (refused with a live grant or on another core, --force)', async () => {
+      const platform = fakePlatform();
+      const created = await run(cli.runCreateRegistry, platform, boundArgs('Cli.bound'));
+      assert.equal(created.error, null, created.error?.message);
+      assert.equal((await getClient(platform, 'Cli.bound')).accountBinding, true);
+      assert.match(created.out, /account binding: serves the first account that consents/);
+      // The registry rules apply: a secret client cannot be bound.
+      const secretOne = await run(cli.runCreateRegistry, platform, createArgs('Cli.bound2', ['--subject-type', 'public', '--auth-method', 'client_secret_basic',
+        '--grant-type', 'authorization_code', '--account-binding']));
+      assert.match(secretOne.error?.message ?? '', /an account binding needs private_key_jwt/);
+      assert.equal(await getClient(platform, 'Cli.bound2'), null);
+
+      // show: not bound yet, then the bound account (user id and core, no username).
+      const show = () => capture(() => cli.runShow(platform, cli.parseArgs(['show', 'Cli.bound']), getClient, () => 'tp'));
+      assert.match((await show()).out, /account binding: yes; not bound yet/);
+      await bindClientIfAbsent(platform, 'Cli.bound', { userId: 'u-bound', coreId: 'core-a', boundAt: Date.parse('2026-01-02T03:04:05Z') });
+      assert.match((await show()).out, /account binding: yes; bound to user id u-bound \(core core-a, since 2026-01-02T03:04:05.000Z\)/);
+
+      // unbind: refused while the account holds a live grant, or when this core cannot tell.
+      const saved = { ...cli.cliEnv };
+      const audited = [];
+      cli.cliEnv.auditUnbound = async (clientId, userId) => { audited.push([clientId, userId]); };
+      try {
+        cli.cliEnv.liveRegistryGrant = async () => true;
+        let r = await capture(() => cli.runUnbind(platform, cli.parseArgs(['unbind', 'Cli.bound'])));
+        assert.match(r.error?.message ?? '', /still holds a live grant of "Cli.bound"/);
+        cli.cliEnv.liveRegistryGrant = async () => null;
+        r = await capture(() => cli.runUnbind(platform, cli.parseArgs(['unbind', 'Cli.bound'])));
+        assert.match(r.error?.message ?? '', /not hosted on\nthis core/);
+        assert.notEqual(await getClientBinding(platform, 'Cli.bound'), null);
+        assert.deepEqual(audited, []);
+        r = await capture(() => cli.runUnbind(platform, cli.parseArgs(['unbind', 'Cli.bound', '--force'])));
+        assert.equal(r.error, null, r.error?.message);
+        assert.match(r.out, /binding released: Cli.bound \(was user id u-bound, core core-a\)/);
+        assert.match(r.out, /--force: no further client_credentials session/);
+        assert.equal(await getClientBinding(platform, 'Cli.bound'), null);
+        assert.deepEqual(audited, [['Cli.bound', 'u-bound']]);
+        // Nothing bound: said, nothing done.
+        r = await capture(() => cli.runUnbind(platform, cli.parseArgs(['unbind', 'Cli.bound'])));
+        assert.match(r.error?.message ?? '', /no account is bound to client "Cli.bound"/);
+        // No live grant on the account's home core: released without --force.
+        await bindClientIfAbsent(platform, 'Cli.bound', { userId: 'u-two', coreId: 'core-a', boundAt: 1 });
+        cli.cliEnv.liveRegistryGrant = async () => false;
+        r = await capture(() => cli.runUnbind(platform, cli.parseArgs(['unbind', 'Cli.bound'])));
+        assert.equal(r.error, null, r.error?.message);
+        assert.equal(await getClientBinding(platform, 'Cli.bound'), null);
+      } finally {
+        Object.assign(cli.cliEnv, saved);
+      }
+
+      // update: withdrawing the flag is a vetted change (review unless --approve); setting it again too.
+      const off = await run(cli.runUpdate, platform, ['update', 'Cli.bound', '--account-binding', 'false', '--grant-type', 'authorization_code']);
+      assert.equal(off.error, null, off.error?.message);
+      let row = await getClient(platform, 'Cli.bound');
+      assert.equal(row.accountBinding, undefined);
+      assert.equal(row.status, 'review');
+      assert.match(off.out, /account binding: withdrawn/);
+      assert.match(off.out, /accountBinding narrowed/);
+      const on = await run(cli.runUpdate, platform, ['update', 'Cli.bound', '--account-binding', '--grant-type', 'authorization_code',
+        '--grant-type', 'client_credentials', '--approve']);
+      assert.equal(on.error, null, on.error?.message);
+      row = await getClient(platform, 'Cli.bound');
+      assert.equal(row.accountBinding, true);
+      assert.equal(row.status, 'active');
+    });
+  });
 });

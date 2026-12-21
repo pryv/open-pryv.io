@@ -73,6 +73,13 @@ export interface ClientAssertionVerifyOptions {
    * the endpoint's own URL at introspection and revocation.
    */
   expectedAudiences: string[];
+  /**
+   * The client's registered `jwks_uri`, or null when it has none (an inline
+   * key set). An assertion whose header names a key set (`jku`) is accepted
+   * only when it names exactly this URL. The keys are always read from the
+   * registered set, never from `jku`.
+   */
+  registeredJwksUri?: string | null;
   /** Injectable clock for tests (ms since epoch). */
   now?: number;
 }
@@ -174,6 +181,11 @@ export async function verifyClientAssertion (
   if (pinned != null && !pinned.includes(alg)) fail('header.alg is not one of the client\'s algorithms');
   // No JWS extension is understood here (RFC 7515 §4.1.11).
   if ('crit' in header) fail('header.crit is not supported');
+  // A key set named in the header (RFC 7515 §4.1.2) must be the registered one.
+  if ('jku' in header) {
+    const registered = typeof opts.registeredJwksUri === 'string' && opts.registeredJwksUri.length > 0 ? opts.registeredJwksUri : null;
+    if (typeof header.jku !== 'string' || registered == null || header.jku !== registered) fail('header.jku is not the registered jwks_uri');
+  }
 
   const candidates = selectCandidateKeys(opts.jwks, header.kid, alg);
 

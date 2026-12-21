@@ -38,7 +38,7 @@ export type RegistryGrant = {
   /** The client whose authorization the token carries (the echo and the hooks are about it). */
   client: OAuthClient;
   /** `access-exchange`: the token exchange of a shared access (`client` is the caller, no actor). */
-  grantType: 'authorization_code' | 'refresh_token' | 'token-exchange' | 'access-exchange';
+  grantType: 'authorization_code' | 'refresh_token' | 'token-exchange' | 'access-exchange' | 'client_credentials';
   /**
    * Token exchange: the resource server receiving the response. Its static
    * extras are the ones added (they are about the client that receives the

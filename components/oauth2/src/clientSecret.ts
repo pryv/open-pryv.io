@@ -201,6 +201,7 @@ export async function authenticateClient (params: {
         jwks: keys,
         allowedAlgs: Array.isArray(algs) ? algs.filter((a): a is string => typeof a === 'string') : undefined,
         expectedAudiences: params.expectedAudiences ?? [],
+        registeredJwksUri: typeof params.client?.jwksUri === 'string' ? params.client.jwksUri : null,
         now: params.now,
       });
       let verified;
