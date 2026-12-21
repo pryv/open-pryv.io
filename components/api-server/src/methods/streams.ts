@@ -252,11 +252,16 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
        *  - pass a list of streamIds to store.streams.get() to get a consolidated answer
        *********************************/
       const listables = context.access.getListableStreamIds();
+      // An access limited by its managing access: each candidate (its own
+      // entries, then the managing access's) is judged, and one inside a
+      // subtree already listed is not listed twice.
+      const clipped = context.access.isClipped();
       const filteredStreams: StreamLike[] = [];
       for (const listable of listables) {
         const listableFullStreamId = storeDataUtils.getFullItemId(listable.storeId, listable.streamId);
         // An own grant on the managed store is capped by the user policy.
-        if (listable.storeId === MANAGED_STORE_ID && !(await context.access.canListStream(listableFullStreamId))) continue;
+        if ((clipped || listable.storeId === MANAGED_STORE_ID) && !(await context.access.canListStream(listableFullStreamId))) continue;
+        if (clipped && treeUtils.findById(filteredStreams, listableFullStreamId) != null) continue;
         const inResult = treeUtils.findById(streams, listableFullStreamId);
         if (inResult) {
           const copy = structuredClone(inResult);
@@ -275,7 +280,11 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
           }
         }
       }
-      streams = filteredStreams;
+      // A subtree listed before one that holds it (a managing access's entry
+      // above this access's own): only the outer one stays.
+      streams = clipped
+        ? filteredStreams.filter((s) => !filteredStreams.some((other) => other !== s && other.id !== s.id && treeUtils.findById([other], s.id) != null))
+        : filteredStreams;
     }
     // remove non visible parentIds from
     for (const rootStream of streams) {

@@ -14,6 +14,8 @@ const { fromCallback } = require('utils');
 const timestamp = require('unix-timestamp');
 const AccessLogic = require('./accesses/AccessLogic.ts').default;
 const { managingAccessBase } = require('./accesses/refs.ts');
+const { resolveManagingAccess } = require('./accesses/managingAccess.ts') as typeof import('./accesses/managingAccess.ts');
+const { childClipEnforced } = require('./accesses/childClipConfig.ts') as typeof import('./accesses/childClipConfig.ts');
 const APIError = require('errors').APIError;
 const errors = require('errors').factory;
 const { getUsersRepository } = require('business/src/users/index.ts');
@@ -357,8 +359,8 @@ class MethodContext {
 
   /**
    * Loads `this.access` from `this.accessToken` (access cache first, unless
-   * `bypassAccessCache`), then checks the addressed name, the expiry and the
-   * managing access's expiry.
+   * `bypassAccessCache`), then checks the addressed name and the expiry, and
+   * applies the managing access (`attachManagingAccess`).
    */
   async retrieveAccessFromToken (storage: StorageLike) { // storage layer
     const token = this.accessToken;
@@ -375,7 +377,7 @@ class MethodContext {
     // at must answer like an unknown token, not like an expired one.
     this.checkAddressedName();
     this.checkAccessValid(this.access);
-    await this.checkManagingAccessExpiry(storage);
+    await this.attachManagingAccess(storage);
   }
 
   /**
@@ -410,6 +412,36 @@ class MethodContext {
     }
     this.access = null;
     throw errors.invalidAccessToken('Cannot find access from token.', 403);
+  }
+
+  /**
+   * The managing access of the loaded access, at use time. With
+   * `accesses.childClip: off` (the default) only the expiry rule of
+   * `checkManagingAccessExpiry`. With `enforce`, a shared access is limited
+   * to what its managing access holds now (`accesses/managingAccess.ts`,
+   * `AccessLogic.attachManagingAccess`), and refused once that access has
+   * expired or was deleted (it was no personal access), whatever its own
+   * expiry: the same answer as an expired access, whichever the reason, so
+   * the answer tells nothing of the managing access's state. Called by
+   * `retrieveAccessFromToken` and `retrieveAccessFromId` after every load.
+   */
+  async attachManagingAccess (storage: StorageLike) {
+    const access = this.access;
+    if (access == null) return;
+    let enforced = false;
+    try {
+      enforced = childClipEnforced(require('@pryv/boiler').getConfigSync());
+    } catch { /* config not booted (unit contexts): not enforced */ }
+    if (!enforced) {
+      // Switched off while this (cached) access was limited: unlimited again.
+      if (access.isClipped()) access.attachManagingAccess(null);
+      return await this.checkManagingAccessExpiry(storage);
+    }
+    const resolution = await resolveManagingAccess(this.user, access, { storage, useCache: this.bypassAccessCache !== true });
+    if (resolution.kind === 'expired' || resolution.kind === 'orphan') {
+      throw errors.forbidden('Access has expired.');
+    }
+    access.attachManagingAccess(resolution.kind === 'managed' ? resolution.manager : null);
   }
 
   /**
@@ -697,7 +729,7 @@ class MethodContext {
     this.checkAddressedName();
     this.accessToken = this.access.token;
     this.checkAccessValid(this.access);
-    await this.checkManagingAccessExpiry(storage);
+    await this.attachManagingAccess(storage);
     return this.access;
   }
 
@@ -831,6 +863,9 @@ type UserDef = {
   username: string;
 };
 type StorageLike = {
-  accesses: { findOne: (user: UserDef, query: Record<string, unknown>, opts: unknown, cb: NodeCallback) => void };
+  accesses: {
+    findOne: (user: UserDef, query: Record<string, unknown>, opts: unknown, cb: NodeCallback) => void;
+    findDeletionRecords: (user: UserDef, query: Record<string, unknown>, opts: unknown, cb: NodeCallback) => void;
+  };
   sessions: { get: (token: string, cb: NodeCallback) => void; touch: (token: string, cb: NodeCallback) => void };
 };

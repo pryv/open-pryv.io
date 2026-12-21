@@ -65,7 +65,20 @@ const FEATURE_SETTING_VALUES: readonly string[] = Object.freeze(['forbidden', 'a
 
 /**
  * Feature permissions an access hands down to every access it creates when
- * it carries them as `forbidden` (see `AccessLogic.inheritRestrictions`).
+ * it carries them as `forbidden` (see `AccessLogic.inheritRestrictions`), and
+ * that bind the accesses it manages at use time too (`AccessLogic`
+ * `attachManagingAccess`).
+ *
+ * `selfRevoke` and `selfAudit` are absent on purpose. Each protects the access
+ * that carries it, not what it reaches: `selfRevoke: forbidden` keeps a token
+ * holder from deleting that one access (a consent record, a token shared by
+ * many), while a child deleting itself only removes a credential its creator
+ * can delete anyway, and only ever reduces access. `selfAudit: forbidden`
+ * hides an access's own audit trail from its holder; a child's trail records
+ * the child's calls only and shows nothing of its creator's. Handing
+ * `selfRevoke` down would also break integrations that end a share by having
+ * it delete itself, and an OAuth session stays self-revocable whatever its
+ * grant says.
  */
 const INHERITED_RESTRICTION_FEATURES: readonly string[] = Object.freeze(['secretSharing', 'webhooks', 'accessCreation']);
 

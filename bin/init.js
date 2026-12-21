@@ -1398,10 +1398,15 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # r- names of accesses created with randomAlias, plus its former usernames,
 # # default 1000). Past it, randomAlias is refused. An alias is held until its
 # # access is deleted: an expired access keeps it.
+# # accesses.childClip: 'off' (default) or 'enforce'. With 'enforce', a shared
+# # access created by an app access reaches, at each call, no more than that
+# # app access holds then, and stops working once it expired or was deleted.
+# # Run node bin/access-scope-audit.js (read only) before turning it on.
 # # accesses:
 # #   deletionRecords:
 # #     retentionDays: 0
 # #   maxAliasesPerAccount: 1000
+# #   childClip: 'off'
 
 # # auth.usernameChangeLimit — how many times an account may change its
 # # username (default 2; 0 disables it). Every former username stays held by

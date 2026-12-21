@@ -895,6 +895,32 @@ caching:
 Lower values shorten that bound at the cost of more storage reads (about one per
 active user per worker per period).
 
+### Shared accesses held to their managing access (`accesses.childClip`)
+
+A shared access created by an app access (or through an OAuth session: by that
+session's consent grant) can be held, at each call, to what that app access
+holds at that moment, whatever its own stored permissions say:
+
+```yaml
+accesses:
+  childClip: 'off'   # default; 'enforce' turns it on
+```
+
+With `enforce`, per stream the shared access gets the narrower of its own level
+and the app access's (`create-only` and `read` together give nothing), the app
+access's `none` and `create-only` entries and forced streams, and its
+`webhooks`, `secretSharing` and `accessCreation` restrictions; it is refused
+("Access has expired.") once the app access has expired or was deleted. This
+covers shared accesses whose stored permissions were never narrowed (created by
+earlier releases, or before a stream was moved under a shared stream). Stored
+permissions are unchanged (`accesses.get` and `access-info` return them), shared
+accesses created by the account owner are not concerned, and one whose creator
+left no trace at all keeps working unlimited (`bin/access-scope-audit.js` lists
+it). Before turning it on, run `node bin/access-scope-audit.js` (read only) on
+the core. A per-core row of the platform store may set `enforce` (applied at
+once); turning it off again stays a file line. Cost: one cached read of the
+managing access per worker per `caching.accessMaxAgeSeconds`.
+
 ### Storage used per account
 
 `account.get` answers each account's `storageUsed` (`dbDocuments`, `attachedFiles` in

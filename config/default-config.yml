@@ -1440,6 +1440,18 @@ accesses:
   # with `randomAlias` is refused (invalid-operation). An alias is held until
   # its access is deleted: an expired access keeps it.
   maxAliasesPerAccount: 1000
+  # Shared accesses held to their managing access when they are used: `off` or
+  # `enforce`. With `enforce`, a shared access created by an app access (or
+  # through an OAuth session, by that session's consent grant) reaches, at
+  # each call, no more than that app access holds at that moment: per stream
+  # the narrower of the two levels, the app access's `none` and `create-only`
+  # entries and forced streams, and its `webhooks`, `secretSharing` and
+  # `accessCreation` restrictions; it stops working once that app access has
+  # expired or was deleted. Stored permissions are unchanged. Shared accesses
+  # created by the account owner are not concerned. Before setting `enforce`,
+  # run `node bin/access-scope-audit.js` (read only). A per-core row may set
+  # `enforce` (applied at once); turning it off again stays a file line.
+  childClip: 'off'
 
 # === PER-CORE: local tracing toggle ===
 trace:

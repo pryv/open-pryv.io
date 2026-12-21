@@ -79,6 +79,12 @@ class AccessLogic {
   featurePermissionsMap!: Record<string, FeaturePermission>;
   // The one load of the maps above; shared by every caller of loadPermissions().
   _permissionsLoad: Promise<void> | null;
+  // The access this one is limited to at use time (see attachManagingAccess),
+  // null when none is attached.
+  _managing: AccessLogic | null;
+  // What the managing access resolution found for this access, when that
+  // outcome cannot change (see accesses/managingAccess.ts).
+  _managingOutcome?: 'none' | 'personal' | 'absent' | 'orphan';
   // mirrored from `access` via deepMerge() in constructor (definite-assign):
   id!: string;
   type!: AccessType;
@@ -96,6 +102,7 @@ class AccessLogic {
     this._managedLevelCache = keyedMap();
     this._managedParentsRead = null;
     this._permissionsLoad = null;
+    this._managing = null;
     deepMerge(this, access);
     this._platformAccess = !this.isPersonal() && managedStorePolicy.isPlatformAccess(access);
 
@@ -153,6 +160,49 @@ class AccessLogic {
    */
   isPlatformAccess () {
     return this._platformAccess === true;
+  }
+
+  /**
+   * Limits this access, at use time, to the access that manages it (null:
+   * none). Every judgement then takes the narrower of what this access's own
+   * permissions give and what `managing` would be given for the same question,
+   * as `managing` is now (see `_clipEntry` and the readers below); the stored
+   * permissions are unchanged. `managing` is expected loaded
+   * (`loadPermissions`).
+   *
+   * The object may be the cached one shared by every request using the
+   * token: when the managing object changes (a new copy after an update of
+   * the managing access, or none), the level caches are replaced, never
+   * emptied in place, so a computation started against the former managing
+   * object writes into a map nobody reads any more.
+   */
+  attachManagingAccess (managing: AccessLogic | null) {
+    if (managing === this) managing = null;
+    if (managing === this._managing) return;
+    this._managing = managing;
+    this._streamPermissionLevelCache = keyedMap();
+    this._managedLevelCache = keyedMap();
+  }
+
+  /** Whether a managing access is attached (see `attachManagingAccess`). */
+  isClipped (): boolean {
+    return this._managing != null;
+  }
+
+  /**
+   * The store ids this access holds stream permission entries on, with those
+   * of the attached managing access, each once: the stores whose entries
+   * `getStoresPermissions` gives as candidates.
+   */
+  getStoreIdsWithPermissions (): string[] {
+    const ids = Object.keys(this._streamByStorePermissionsMap ?? {});
+    const managing = this._managing;
+    if (managing != null) {
+      for (const id of managing.getStoreIdsWithPermissions()) {
+        if (!ids.includes(id)) ids.push(id);
+      }
+    }
+    return ids;
   }
 
   /** ---------- PERMISSION & STREAMSID LISTS --------------- */
@@ -234,7 +284,21 @@ class AccessLogic {
    * empty when none. For the managed store and a non-platform access: the
    * candidate entries of `_managedCandidateEntries`.
    */
-  getStoresPermissions (storeId: string) {
+  getStoresPermissions (storeId: string): StorePermissionEntry[] {
+    const own = this._ownStoresPermissions(storeId);
+    const managing = this._managing;
+    if (managing == null) return own;
+    // Limited by a managing access: its entries are candidates too (a `*` of
+    // this access may reach a stream only through one of them), each in-store
+    // id once. Candidates only: the callers judge each one.
+    const out = own.slice();
+    for (const entry of managing.getStoresPermissions(storeId)) {
+      if (!out.some((e) => e.streamId === entry.streamId)) out.push(entry);
+    }
+    return out;
+  }
+
+  _ownStoresPermissions (storeId: string): StorePermissionEntry[] {
     if (storeId === MANAGED_STORE_ID && !this.isPlatformAccess()) return this._managedCandidateEntries();
     const storeStreamPermissionMap = this._streamByStorePermissionsMap[storeId];
     if (storeStreamPermissionMap == null) return [];
@@ -301,6 +365,14 @@ class AccessLogic {
         }
       }
     }
+    // Limited by a managing access: its listable entries are candidates too,
+    // after this access's own; the caller judges each one (`canListStream`).
+    const managing = this._managing;
+    if (managing != null) {
+      for (const listable of managing.getListableStreamIds()) {
+        if (!res.some((r) => r.storeId === listable.storeId && r.streamId === listable.streamId)) res.push(listable);
+      }
+    }
     return res;
   }
 
@@ -310,7 +382,13 @@ class AccessLogic {
    * and for the account store (`parentId: ':_system:account'` lists through
    * the account store). Managed store: see the rule below.
    */
-  getCannotListStreamsStreamIds (storeId: string) {
+  getCannotListStreamsStreamIds (storeId: string): string[] {
+    const own = this._ownCannotListStreamsStreamIds(storeId);
+    // Limited by a managing access: what either side keeps out of listing.
+    return this._managing == null ? own : unionOf(own, this._managing.getCannotListStreamsStreamIds(storeId));
+  }
+
+  _ownCannotListStreamsStreamIds (storeId: string): string[] {
     if (storeId === MANAGED_STORE_ID && !this.isPlatformAccess()) {
       // Personal: the policy's `none` entries. Other accesses: their own and
       // the policy's `none` entries, and every `create-only` entry of either
@@ -340,7 +418,13 @@ class AccessLogic {
    * get StreamIds with explicit "no-read" permissions: "none" and "create-only"
    * (a "create-only" stream is excluded from reads even when a parent grants "read")
    */
-  getForbiddenGetEventsStreamIds (storeId: string) {
+  getForbiddenGetEventsStreamIds (storeId: string): string[] {
+    const own = this._ownForbiddenGetEventsStreamIds(storeId);
+    // Limited by a managing access: what either side withholds from reading.
+    return this._managing == null ? own : unionOf(own, this._managing.getForbiddenGetEventsStreamIds(storeId));
+  }
+
+  _ownForbiddenGetEventsStreamIds (storeId: string): string[] {
     // Managed store, non-platform access: what either side withholds (the
     // narrower of `create-only` and any level never reads).
     if (storeId === MANAGED_STORE_ID && !this.isPlatformAccess()) {
@@ -364,9 +448,16 @@ class AccessLogic {
    * events.get queries on a store: null before `loadPermissions`, undefined
    * when the access has none there.
    */
-  getForcedStreamsGetEventsStreamIds (storeId: string) {
+  getForcedStreamsGetEventsStreamIds (storeId: string): string[] | null | undefined {
     if (this._streamByStoreForced == null) return null;
-    return this._streamByStoreForced[storeId];
+    const own = this._streamByStoreForced[storeId];
+    const managing = this._managing;
+    if (managing == null) return own;
+    // Limited by a managing access: the forced streams of both sides (the
+    // readers require an event to sit in each of them, so more only narrows).
+    const theirs = managing.getForcedStreamsGetEventsStreamIds(storeId);
+    if (theirs == null || theirs.length === 0) return own;
+    return unionOf(own ?? [], theirs);
   }
 
   _loadFeaturePermission (perm: FeaturePermission, featurePermissionsMap: Record<string, FeaturePermission>, streamByStoreForced: Record<string, string[]>) {
@@ -793,6 +884,13 @@ class AccessLogic {
    * records keep none), which cannot be filtered stream by stream.
    */
   async canReadWholeStore (storeId: string): Promise<boolean> {
+    const managing = this._managing;
+    if (!(await this._ownCanReadWholeStore(storeId))) return false;
+    // Limited by a managing access: it must read the whole store too.
+    return managing == null || await managing.canReadWholeStore(storeId);
+  }
+
+  async _ownCanReadWholeStore (storeId: string): Promise<boolean> {
     const managed = storeId === MANAGED_STORE_ID;
     if (this.isPersonal() && !managed) return true;
     if (!(await this.canGetEventsOnStream('*', storeId))) return false;
@@ -837,7 +935,17 @@ class AccessLogic {
    * grant at all is not forbidden, only not readable. Same set events.get
    * excludes from its results.
    */
-  async isStreamForbiddenForReading (fullStreamId: string) {
+  async isStreamForbiddenForReading (fullStreamId: string): Promise<boolean> {
+    const managing = this._managing;
+    if (await this._ownStreamForbiddenForReading(fullStreamId)) return true;
+    // Limited by a managing access: what it is kept from reading too. (The
+    // check above is already on the narrower level; where the managing access
+    // holds no grant on a stream this access holds one on, that level is
+    // `none`: stricter than the managing access's own rule, on purpose.)
+    return managing != null && await managing.isStreamForbiddenForReading(fullStreamId);
+  }
+
+  async _ownStreamForbiddenForReading (fullStreamId: string): Promise<boolean> {
     fullStreamId = storeDataUtils.canonicalStreamId(fullStreamId);
     if (isManagedStream(fullStreamId)) {
       const entry = await this._managedStoreLevel(fullStreamId);
@@ -845,8 +953,9 @@ class AccessLogic {
       return entry.level == null || entry.level === 'none' || entry.level === 'create-only';
     }
     if (this.isPersonal()) return false;
-    await this._getStreamPermissionLevel(fullStreamId);
-    const permission = this._streamPermissionLevelCache[fullStreamId];
+    // The entry itself, not a later read of the cache: the cache may be
+    // replaced meanwhile (see attachManagingAccess).
+    const permission = await this._streamEntry(fullStreamId);
     if (permission == null) return false;
     return permission.level == null || permission.level === 'none' || permission.level === 'create-only';
   }
@@ -890,15 +999,45 @@ class AccessLogic {
     if (isManagedStream(canonicalId)) return (await this._managedStoreLevel(canonicalId))?.level ?? null;
 
     if (this.isPersonal()) return 'manage';
-    const cachedLevel = this._streamPermissionLevelCache[canonicalId];
-    if (cachedLevel != null) {
-      return cachedLevel.level;
-    }
+    return (await this._streamEntry(canonicalId))?.level;
+  }
 
-    const permissions = await this._getStreamPermissions(canonicalId);
-    this._streamPermissionLevelCache[canonicalId] = permissions;
+  /**
+   * The entry governing a stream outside the managed store (canonical id),
+   * limited by the attached managing access (see `_clipEntry`), cached.
+   * The cache and the managing access are taken before the first `await`, and
+   * the result goes into that cache: one computed against a managing access
+   * replaced meanwhile lands in a map nobody reads any more.
+   */
+  async _streamEntry (canonicalId: string): Promise<StorePermissionEntry | null | undefined> {
+    const levels = this._streamPermissionLevelCache;
+    const managing = this._managing;
+    const cached = levels[canonicalId];
+    if (cached != null) return cached;
 
-    return permissions?.level;
+    let permissions: StorePermissionEntry | null | undefined = await this._getStreamPermissions(canonicalId);
+    if (managing != null) permissions = await this._clipEntry(permissions, canonicalId, managing);
+    levels[canonicalId] = permissions;
+    return permissions;
+  }
+
+  /**
+   * The narrower of an own entry and the level the managing access holds on
+   * the same stream: unchanged when this access has no level there (nothing
+   * to narrow) or when the entry is one the server injects for this access
+   * (its own audit trail, the account lock), which its managing access has no
+   * say on. Where the managing access holds no level, `none`.
+   */
+  async _clipEntry (own: StorePermissionEntry | null | undefined, canonicalId: string, managing: AccessLogic): Promise<StorePermissionEntry | null | undefined> {
+    if (own == null || own.level == null) return own;
+    // A named-only region that decides alone for this access (its own
+    // shared-secret substream) is not its managing access's to narrow.
+    if (namedRegionGrant(this, canonicalId) != null) return own;
+    const [storeId] = storeDataUtils.parseStoreIdAndStoreItemId(canonicalId);
+    const ownFullId = storeDataUtils.getFullItemId(storeId, own.streamId);
+    if (isInjectedPermission({ streamId: ownFullId, level: own.level } as Permission, this.id)) return own;
+    const theirs = await managing._getStreamPermissionLevel(canonicalId);
+    return { streamId: own.streamId, level: narrowerLevel(theirs ?? null, own.level) };
   }
 
   async _getStreamPermissions (fullStreamId: string) {
@@ -985,7 +1124,10 @@ class AccessLogic {
    */
   async _managedStoreLevel (canonicalId: string): Promise<StorePermissionEntry | null> {
     const revision = managedStorePolicy.policyRevision();
-    const cached = this._managedLevelCache[canonicalId];
+    // Taken before the first `await` (see `_streamEntry`).
+    const levels = this._managedLevelCache;
+    const managing = this._managing;
+    const cached = levels[canonicalId];
     if (cached != null && cached.revision === revision) return cached.entry;
 
     let entry: StorePermissionEntry | null = null;
@@ -1004,9 +1146,14 @@ class AccessLogic {
         if (own != null && policy != null) {
           entry = { streamId: own.streamId, level: own.level == null ? null : narrowerLevel(policy, own.level) };
         }
+        // Limited by a managing access: met with its level here too.
+        if (entry != null && entry.level != null && managing != null) {
+          const theirs = (await managing._managedStoreLevel(canonicalId))?.level ?? null;
+          entry = { streamId: entry.streamId, level: narrowerLevel(theirs, entry.level) };
+        }
       }
     }
-    this._managedLevelCache[canonicalId] = { revision, entry };
+    levels[canonicalId] = { revision, entry };
     return entry;
   }
 
@@ -1124,7 +1271,17 @@ class AccessLogic {
     if (this.isPlatformAccess() && PLATFORM_FORBIDDEN_FEATURES.has(name)) return 'forbidden';
     // The map is absent until `loadPermissions` ran (it never runs for a
     // personal access), which reads as nothing forbidden.
-    return this.featurePermissionsMap?.[name]?.setting;
+    const own = this.featurePermissionsMap?.[name]?.setting;
+    const managing = this._managing;
+    if (managing == null || own === 'forbidden') return own;
+    // Limited by a managing access: a restriction it hands down to what it
+    // creates applies to this access too, whenever this access was created;
+    // the default-deny reach holds only while the managing access reaches
+    // relationships itself. `selfRevoke` and `selfAudit` stay this access's
+    // own (see INHERITED_RESTRICTION_FEATURES).
+    if ((INHERITED_RESTRICTION_FEATURES as readonly string[]).includes(name) && managing._featureSetting(name) === 'forbidden') return 'forbidden';
+    if (name === 'relationshipReach' && own === 'allowed' && !managing.canReachRelationships()) return undefined;
+    return own;
   }
 }
 
@@ -1134,6 +1291,14 @@ AccessLogic.PERMISSION_LEVEL_CONTRIBUTE = 'contribute';
 AccessLogic.PERMISSION_LEVEL_MANAGE = 'manage';
 AccessLogic.PERMISSION_LEVEL_READ = 'read';
 AccessLogic.PERMISSION_LEVEL_CREATE_ONLY = 'create-only';
+
+/** The ids of `a`, then those of `b` not in `a`, each once (a new array). */
+function unionOf (a: readonly string[], b: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const id of a) if (!out.includes(id)) out.push(id);
+  for (const id of b) if (!out.includes(id)) out.push(id);
+  return out;
+}
 
 /** Whether the stream id, in any spelling, routes to the account store. */
 function isAccountStream (streamId: string) {
@@ -1156,10 +1321,12 @@ function isLowerLevel (permissionLevelA: string, permissionLevelB: string) {
 /**
  * The most a child granted `childLevel` may hold where its creator holds
  * `ownLevel`. `create-only` writes without reading and `read` reads without
- * writing, so together they leave nothing.
+ * writing, so together they leave nothing. A name that is no level (a row
+ * written storage-direct) on either side leaves nothing too.
  */
 function narrowerLevel (ownLevel: string | null, childLevel: string): string {
   if (ownLevel == null || ownLevel === 'none' || childLevel === 'none') return 'none';
+  if (!Object.hasOwn(PermissionLevels, ownLevel) || !Object.hasOwn(PermissionLevels, childLevel)) return 'none';
   if (ownLevel === childLevel) return ownLevel;
   if (ownLevel === 'create-only' || childLevel === 'create-only') {
     const other = ownLevel === 'create-only' ? childLevel : ownLevel;
