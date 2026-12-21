@@ -31,6 +31,7 @@ const relationshipKey = require('./relationshipKey.ts');
 const chatOrch = require('./chatOrchestration.ts');
 const slugMod = require('./slug.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
+const reachStampMod: typeof import('./reachStamp.ts') = require('./reachStamp.ts');
 const memberPseudonym: typeof import('./memberPseudonym.ts') = require('./memberPseudonym.ts');
 
 type MallAccessesLike = import('./_types.ts').MallAccessesLike;
@@ -1316,10 +1317,48 @@ function createInternalWriteGuardHook (deps: Deps): Middleware {
  * Pair: `createAccessUpdateForgePreventionHook` does the same for the
  * `params.update.clientData.cmc` path on `accesses.update`.
  */
-function createAccessCreateForgePreventionHook (deps: Deps): Middleware {
+function createAccessCreateForgePreventionHook (deps: Deps & { reach?: () => { enabled: boolean; maxTtl: number } }): Middleware {
   return function cmcAccessCreateForgePreventionHook (context, params, result, next) {
     const clientData = params?.clientData;
-    if (clientData == null || typeof clientData !== 'object' || clientData.cmc == null) return next();
+    if (clientData == null || typeof clientData !== 'object' || clientData.cmc == null) {
+      // On a relationship with reach, every access created through the
+      // consent grant names who it is for: an unstamped create is refused,
+      // whatever this core's reach switch says (the relationship's own term
+      // decides).
+      if (reachStampMod.isReachGrant(context.access as Parameters<typeof reachStampMod.isReachGrant>[0])) {
+        return next(deps.errors.forbidden(
+          'On a relationship with reach, an access created through the consent grant must carry a stamp naming who it is for',
+          { id: CmcErrorIds.STAMP_REQUIRED }
+        ));
+      }
+      return next();
+    }
+    // A reach child: the requesting core minting an access for one of its
+    // applications (reachStamp.ts).
+    const payload = clientData.cmc as { role?: unknown } | null;
+    if (payload != null && typeof payload === 'object' && payload.role === C.ROLE_REACH_CHILD) {
+      const settings = deps.reach?.() ?? { enabled: false, maxTtl: C.REACH_CONFIG_DEFAULTS.maxTtl };
+      const createParams = (params ?? {}) as Parameters<typeof reachStampMod.reachChildStamp>[2];
+      const verdict = reachStampMod.reachChildStamp(context.access as Parameters<typeof reachStampMod.reachChildStamp>[0], payload, createParams, settings);
+      if (!verdict.ok) {
+        if (verdict.kind === 'not-admitted') {
+          return next(deps.errors.invalidOperation(
+            'clientData.cmc is reserved for the CMC plugin and may not be supplied by user code',
+            { id: CmcErrorIds.CLIENTDATA_CMC_FORBIDDEN }
+          ));
+        }
+        if (verdict.kind === 'refused') {
+          return next(deps.errors.forbidden(
+            'This core does not create a reach access through this grant (' + verdict.reason + ')',
+            { id: CmcErrorIds.REACH_STAMP_REFUSED, reason: verdict.reason }
+          ));
+        }
+        return next(deps.errors.invalidOperation(verdict.message, { id: CmcErrorIds.REACH_STAMP_INVALID }));
+      }
+      params!.clientData = { ...clientData, cmc: verdict.stamp };
+      params!.permissions = verdict.permissions;
+      return next();
+    }
     // The one admitted write: a group's core minting a member's access on
     // this account through the delegable (`app`) consent grant it holds.
     // The stamp is rebuilt field by field from the authenticated grant, never

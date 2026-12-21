@@ -10,6 +10,7 @@ import type { MethodContext as BaseMethodContext } from 'business/src/MethodCont
 import type { AccessType, Permission, StreamPermission } from 'business/src/types/public.ts';
 import type { DeletionNoticeRow } from 'storages/interfaces/baseStorage/DeletionNoticesLocalDB.ts';
 import { createStoredEventChangeNotifier } from './helpers/eventChangeNotifications.ts';
+import { cmcReachSettings } from './helpers/cmcReachSettings.ts';
 const require = createRequire(import.meta.url);
 const { isDeepStrictEqual } = require('node:util');
 const slugify = require('utils').slugify;
@@ -429,7 +430,12 @@ export default async function produceAccessesApiMethods (api: { register (...arg
 
   // CREATION
 
-  const cmcAccessCreateForgePreventionHook = cmc.createAccessCreateForgePreventionHook({ errors });
+  // The reach stamp is honoured only with this core's own `cmc:reach:enabled`,
+  // within its own `cmc:reach:maxTtl` (read at each create).
+  const cmcAccessCreateForgePreventionHook = cmc.createAccessCreateForgePreventionHook({
+    errors,
+    reach: () => cmcReachSettings(config),
+  });
   // A counterparty whose platform is not exchanged with creates no access and
   // changes none of those it made.
   const cmcPeerHostAccessGateHook = cmc.createPeerHostAccessGateHook({ errors, peerPolicy: cmcPeerPolicy(), mall: mallForCmc, logger: getLogger('cmc:peer-policy') });

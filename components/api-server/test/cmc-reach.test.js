@@ -177,6 +177,90 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
     });
   }
 
+  async function tokenLivesOn (owner, token) {
+    const res = await coreRequest.get(owner.accessInfoPath).set('Authorization', token);
+    return res.status === 200 ? res.body : null;
+  }
+
+  /** A create through the patient's consent grant, as the practice core would make it. */
+  function createThroughGrant (rel, body) {
+    return coreRequest.post(patient.accessesPath).set('Authorization', rel.grant.token).send(body);
+  }
+
+  const REACH_BODY = (extra = {}) => ({
+    type: 'shared',
+    name: 'cmc-reach--test-' + cuid().slice(-8),
+    permissions: [{ streamId: 'notes', level: 'read' }],
+    expireAfter: 300,
+    clientData: { cmc: { role: 'reach-child', actor: { name: 'Care App', clientId: 'care-app' } } },
+    ...extra,
+  });
+
+  describe('[CMCRCH-STAMP] the accepting core', function () {
+    it('[RAS2] a stamped reach child is created read-only, named after the practice and the application, and cannot write nor hand authority on', async function () {
+      const rel = await relate('stamp-ok');
+      const res = await createThroughGrant(rel, REACH_BODY());
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      const child = res.body.access;
+      assert.deepStrictEqual(child.clientData.cmc, {
+        role: 'reach-child',
+        actor: { name: 'Care App', clientId: 'care-app' },
+        group: { username: practice.username, host: rel.grant.clientData.cmc.counterparty.host },
+        viaAccessId: rel.grant.id,
+        scopeStreamId: rel.inviteStream,
+        appCode: APP,
+      });
+      const features = child.permissions.filter((p) => p.feature != null).map((p) => p.feature + ':' + p.setting).sort();
+      assert.deepStrictEqual(features, ['accessCreation:forbidden', 'secretSharing:forbidden', 'webhooks:forbidden']);
+      assert.ok(typeof child.expires === 'number' && child.expires <= Date.now() / 1000 + 301);
+      const read = await coreRequest.get(patient.eventsPath).set('Authorization', child.token).query({ streams: ['notes'] });
+      assert.strictEqual(read.status, 200, JSON.stringify(read.body));
+      const other = await coreRequest.get(patient.eventsPath).set('Authorization', child.token).query({ streams: ['private'] });
+      assert.notStrictEqual(other.status, 200);
+      const write = await coreRequest.post(patient.eventsPath).set('Authorization', child.token).send({ streamIds: ['notes'], type: 'note/txt', content: 'x' });
+      assert.strictEqual(write.status, 403, JSON.stringify(write.body));
+      const sub = await coreRequest.post(patient.accessesPath).set('Authorization', child.token).send({ type: 'shared', name: 'x', permissions: [{ streamId: 'notes', level: 'read' }] });
+      assert.strictEqual(sub.status, 403, JSON.stringify(sub.body));
+      const hook = await coreRequest.post('/' + patient.username + '/webhooks').set('Authorization', child.token).send({ url: 'https://hooks.test/x' });
+      assert.strictEqual(hook.status, 403, JSON.stringify(hook.body));
+    });
+
+    it('[RST5A] on a relationship with reach, an unstamped create through the grant is refused; a malformed stamp too; without reach it passes as today', async function () {
+      const rel = await relate('stamp-required');
+      const plain = await createThroughGrant(rel, { type: 'shared', name: 'plain-' + cuid().slice(-6), permissions: [{ streamId: 'notes', level: 'read' }] });
+      assert.strictEqual(plain.status, 403, JSON.stringify(plain.body));
+      assert.strictEqual(plain.body.error.data?.id ?? plain.body.error.id, 'cmc-stamp-required');
+      const wide = await createThroughGrant(rel, REACH_BODY({ permissions: [{ streamId: 'notes', level: 'contribute' }] }));
+      assert.strictEqual(wide.status, 400, JSON.stringify(wide.body));
+      assert.strictEqual(wide.body.error.data?.id ?? wide.body.error.id, 'cmc-reach-stamp-invalid');
+      const long = await createThroughGrant(rel, REACH_BODY({ expireAfter: 7201 }));
+      assert.strictEqual(long.status, 400, JSON.stringify(long.body));
+      const outside = await createThroughGrant(rel, REACH_BODY({ permissions: [{ streamId: 'private', level: 'read' }] }));
+      assert.strictEqual(outside.status, 403, JSON.stringify(outside.body));
+      const without = await relate('stamp-not-required', { offerReach: false, acceptReach: null });
+      const ok = await createThroughGrant(without, { type: 'shared', name: 'plain-' + cuid().slice(-6), permissions: [{ streamId: 'notes', level: 'read' }] });
+      assert.strictEqual(ok.status, 201, JSON.stringify(ok.body));
+      const refusedStamp = await createThroughGrant(without, REACH_BODY());
+      assert.strictEqual(refusedStamp.status, 403, JSON.stringify(refusedStamp.body));
+      assert.deepStrictEqual(refusedStamp.body.error.data, { id: 'cmc-reach-stamp-refused', reason: 'reach-off' });
+    });
+
+    it('[RAS6A] the patient turns reach off: its reach children are deleted at once and a new stamp is refused', async function () {
+      const rel = await relate('stamp-off');
+      const res = await createThroughGrant(rel, REACH_BODY());
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      const childToken = res.body.access.token;
+      assert.ok(await tokenLivesOn(patient, childToken));
+      const update = await scopeUpdate(rel, { features: { reach: false } });
+      assert.strictEqual(update.status, 201, JSON.stringify(update.body));
+      assert.strictEqual((await settled(patient, update.body.event.id)).status, 'completed');
+      assert.strictEqual(await tokenLivesOn(patient, childToken), null, 'the child is gone');
+      const again = await createThroughGrant(rel, REACH_BODY());
+      assert.strictEqual(again.status, 403, JSON.stringify(again.body));
+      assert.deepStrictEqual(again.body.error.data, { id: 'cmc-reach-stamp-refused', reason: 'reach-off' });
+    });
+  });
+
   describe('[CMCRCH-FEAT] the relationship feature', function () {
     it('[RCH3] both sides said true: the delivered accept, both relationship accesses and the record carry reach true; delegable on the record', async function () {
       const rel = await relate('feat-on');

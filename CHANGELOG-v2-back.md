@@ -16,6 +16,9 @@
   record; the requesting side's copy and record (`relationshipRecord.recordReachOff`), applied by the dispatch when
   the delivering relationship access is this side's requester copy.
 - `handleSystem.ts`: a scope update with `features: { reach: false }` only (`turnReachOffOnly`) or with permissions.
+- `cmc/src/reachStamp.ts` (new): the accepting core's verdict on a reach stamp, called by the access-create forge
+  hook beside the member stamp; the same hook refuses an unstamped create through a reach grant. api-server
+  `methods/helpers/cmcReachSettings.ts` reads `cmc:reach:*` at each call.
 
 ### Relationship reach: the feature permission and the anchor region
 

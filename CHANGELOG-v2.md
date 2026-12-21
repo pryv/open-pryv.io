@@ -35,6 +35,11 @@
 - The accepting account turns it off with a `consent/scope-update-cmc` carrying `features: { reach: false }` (alone
   or with `newPermissions`): its grant first, then the requesting side's copy and record. Any other `features` value
   on a scope update is refused at write (`cmc-scope-update-feature-refused`).
+- On a relationship with `reach`, the accepting core refuses an access created through the consent grant without a
+  stamp naming who it is for (`cmc-stamp-required`). Relationships without it are unchanged. A reach access
+  (`clientData.cmc.role: 'reach-child'`) is admitted only with this core's own `cmc.reach.enabled`, read-only, on
+  named data streams, expiring within `cmc.reach.maxTtl`; it carries `accessCreation`, `webhooks` and `secretSharing`
+  forbidden (`cmc-reach-stamp-refused`, `cmc-reach-stamp-invalid`).
 
 ### OAuth: registry clients and relationship reach
 

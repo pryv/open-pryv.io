@@ -341,6 +341,23 @@ A group account (a practice, a research team) is an ordinary Pryv account whose 
 
 **Trust boundary: read on `:_cmc:inbox` is holding every grant.** The accept mirrored into an account's `:_cmc:inbox` keeps the data grant's endpoint, token included (`grantedAccess.apiEndpoint`, which apps read to start using a relationship). Any access with `read` on the group's `:_cmc:inbox` therefore holds every patient grant of the group and can act with it without a member name; so do the group's owner and its delegates, whose tokens read the inbox. A membership can never be granted the inbox (offer rule above); a member access is a `shared` child that cannot call `accesses.*`. The same holds on a member's own account for the membership's endpoint. Grant `read` on `:_cmc:inbox` only to what may hold all of them.
 
+## Relationship reach
+
+A relationship can carry the feature `reach` (§ "Namespace", features): an application the requesting account authorized then obtains, through the consent grant, short-lived read-only accesses on the accepting account. Off by default on every core (`cmc:reach:enabled: false`).
+
+**What the core promises.**
+1. Reach exists on a relationship only when the offer and the accept both said `features.reach: true`; the accepting account can turn it off at any time (`consent/scope-update-cmc` with `features: { reach: false }`), and only a new accept turns it on again.
+2. An access obtained through reach is read-only, holds at most what the consent grant holds when it is asked (the grant read live, exact stream ids, `read` only), lives two hours at most (the accepting platform's own `cmc:reach:maxTtl`), names the requesting account and the application on the accepting account's access list and audit (`clientData.cmc = { role: 'reach-child', actor: { name, clientId? }, group, viaAccessId, scopeStreamId, appCode }`), and cannot create accesses, webhooks or shared secrets (the accepting core appends the three features `forbidden`).
+3. On a relationship with reach, every access created through the consent grant names who it is for; the accepting core refuses one that does not (403, `cmc-stamp-required`), whatever its own switch says.
+4. It ends with the consent, with a narrowing that leaves it nothing, with reach being turned off (the accepting core deletes the reach children of the grant before telling the requesting side), and with the application's authorization on the requesting account.
+5. The roster names relationships by ids that mean nothing outside the requesting account.
+
+**What it does not promise.** Confidentiality of the roster ids towards an application that also holds the account's personal token; stability of the ids across an erasure and re-creation of the account; reach across cores unless the operator turned `cmc:reach:sameCoreOnly` off. `actor` is the requesting core's word about its own application (display text).
+
+**The accepting core** admits the stamp `{ role: 'reach-child', actor: { name, clientId? } }` only from an `app` consent grant whose own copy carries `reach: true`, with its own `cmc:reach:enabled` (403 `cmc-reach-stamp-refused`, `data.reason`: `disabled` or `reach-off`), for a `shared` access holding `read` entries on named data streams only, no feature entry, and an expiry within its `cmc:reach:maxTtl` (else 400 `cmc-reach-stamp-invalid`). The stored stamp is rebuilt from the grant.
+
+**Rollout rule.** Every core of a platform runs a release with reach before `cmc:reach:enabled` is set on any of them. A core of an earlier release, or one where it is off, refuses the stamp: the reach access fails closed.
+
 ## Risks
 
 - **`:_cmc:inbox` is writable by counterparty accesses.** This is unusual for
