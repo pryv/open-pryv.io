@@ -23,13 +23,17 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const { spawnSync } = require('node:child_process');
+const { childTestEnv } = require('test-helpers');
 
 const ROOT = path.resolve(__dirname, '../../../');
 
 function runCli (file, args) {
+  // The stores the --config file leaves out are this process's, not the defaults.
+  const i = args.indexOf('--config');
   const res = spawnSync('node', [path.join(ROOT, 'bin', file), ...args], {
     cwd: ROOT,
     encoding: 'utf8',
+    env: { ...process.env, ...childTestEnv({ configFile: i === -1 ? undefined : args[i + 1] }) },
     timeout: 60000
   });
   return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };

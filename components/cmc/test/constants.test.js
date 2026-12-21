@@ -159,7 +159,10 @@ describe('[CMCCONST] cmc/constants', () => {
       const set = new Set(C.ALL_EVENT_TYPES);
       assert.equal(set.size, C.ALL_EVENT_TYPES.length);
       // 5 lifecycle + 1 chat + 4 system + 1 capability + 2 member + 1 record + 1 retry + 1 member ledger
-      assert.equal(set.size, 5 + 1 + 4 + 1 + 2 + 1 + 1 + 1);
+      // + 2 reach (ledger, key)
+      assert.equal(set.size, 5 + 1 + 4 + 1 + 2 + 1 + 1 + 1 + 2);
+      assert.ok(set.has('cmc-internal/reach-cmc'));
+      assert.ok(set.has('cmc-internal/reach-key-cmc'));
       assert.ok(set.has('consent/relationship-cmc'));
       assert.ok(set.has('cmc-internal/retry-cmc'));
       assert.ok(set.has('cmc-internal/member-cmc'));

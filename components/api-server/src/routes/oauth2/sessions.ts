@@ -32,7 +32,7 @@
  * username resolution and the subject a registry client sees.
  */
 
-import type { DataGrant, GlueEnv } from './types.ts';
+import type { DataGrant, GlueEnv, OAuthLineage } from './types.ts';
 // Use @paralleldrive/cuid2 (a production dependency): the codebase migrated off
 // the old `cuid`, which is a devDependency and is pruned by `--omit=dev` builds.
 import { createId as cuid } from '@paralleldrive/cuid2';
@@ -52,7 +52,7 @@ import { bindableAddressAliases, consentAddressAliases } from '../../methods/hel
 import { canonicalStreamId } from 'mall/src/helpers/storeDataUtils.ts';
 import {
   withSessionSelfRevoke, accessesRepo, samePermissionKeys, SESSION_NAME_PREFIX, DERIVED_DEVICE_PREFIX, ACCESS_EXCHANGE_DEVICE_PREFIX,
-  CLIENT_CREDENTIALS_DEVICE_PREFIX, REGISTRY_GRANT_PREFIX, REGISTRY_GRANT_DEVICE,
+  CLIENT_CREDENTIALS_DEVICE_PREFIX, REGISTRY_GRANT_PREFIX, REGISTRY_GRANT_DEVICE, validLineage, lineageOfConsentGrant,
 } from './types.ts';
 import { notifyScopedAccessChange } from '../../methods/helpers/accessDeletion.ts';
 import { findOAuthSessionAccessIn, revokeOAuthSessionLocal } from '../../methods/helpers/oauthSessionRemoval.ts';
@@ -115,12 +115,16 @@ export function createSessions (env: GlueEnv) {
   // subject session it was exchanged for (`exchange`). A session of an
   // authorization that carried a verified launch records its context
   // (`launch`), as every session minted from it (refresh, exchange) does.
-  function sessionClientData (dataGrantAccessId: string, chainPermissions: Array<Record<string, unknown>>, dpopJkt?: string,
+  // Every session records its lineage (`lineage`, required: the CMC namespace
+  // is closed to a `registry` one, see cmc ANCHOR_REGION).
+  function sessionClientData (dataGrantAccessId: string, chainPermissions: Array<Record<string, unknown>>, lineage: OAuthLineage, dpopJkt?: string,
     more: { audience?: string; exchange?: DerivedFrom; client?: ClientStamp | null; launch?: SessionLaunch; accessExchange?: boolean; clientCredentials?: boolean } = {}): Record<string, unknown> {
+    if (validLineage(lineage) == null) throw new Error('sessionClientData: a session of a grant needs its lineage');
     return {
       oauth: {
         dataGrantId: parseAccessRef(dataGrantAccessId).base,
         chain: chainOf(chainPermissions),
+        lineage,
         ...(typeof more.audience === 'string' && more.audience.length > 0 ? { audience: more.audience } : {}),
         // A session obtained by exchanging a shared access (`dataGrantId` names that access).
         ...(more.accessExchange === true ? { accessExchange: true } : {}),
@@ -142,6 +146,48 @@ export function createSessions (env: GlueEnv) {
       },
       ...(dpopJkt != null ? { dpop: { jkt: dpopJkt } } : {}),
     };
+  }
+
+  // The row `id` names (deleted or not), or null when it cannot be read.
+  async function rowForLineage (userId: string, username: string, id: unknown): Promise<DataGrant | null> {
+    if (typeof id !== 'string' || id.length === 0) return null;
+    const accessesRepository = accessesRepo(storageLayer, 'oauth2.lineage');
+    try {
+      return await fromCallback((cb: (e: unknown, r: DataGrant | null) => void) =>
+        accessesRepository.findOne({ id: userId, username }, { id: parseAccessRef(id).base }, null, cb));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The lineage of a session of an exchanged access `row`: the row's own when
+   * it records one; for a row of OAuth lineage written before the lineage
+   * existed, that of the consent grant its `dataGrantId` names (`registry`
+   * when it cannot be read); `access` for a row not of OAuth lineage.
+   */
+  async function lineageOfExchangedAccess (userId: string, username: string, row: DataGrant): Promise<OAuthLineage> {
+    const oauth = row.clientData?.oauth;
+    if (oauth == null || typeof oauth !== 'object') return 'access';
+    const own = validLineage(oauth.lineage);
+    if (own != null) return own;
+    const grant = await rowForLineage(userId, username, oauth.dataGrantId);
+    return grant == null ? 'registry' : lineageOfConsentGrant(grant);
+  }
+
+  /**
+   * The lineage of a session derived from `subject` (token exchange): the
+   * subject's own when it records one; else, for a subject written before
+   * the lineage existed, that of what its `dataGrantId` names (its consent
+   * grant, or the access it was exchanged for).
+   */
+  async function lineageOfDerivedSession (userId: string, username: string, subject: DataGrant): Promise<OAuthLineage> {
+    const oauth = subject.clientData?.oauth;
+    const own = validLineage(oauth?.lineage);
+    if (own != null) return own;
+    const named = await rowForLineage(userId, username, oauth?.dataGrantId);
+    if (named == null) return 'registry';
+    return oauth?.accessExchange === true ? await lineageOfExchangedAccess(userId, username, named) : lineageOfConsentGrant(named);
   }
 
   // The chain's consent as stored: lexicon fields only (no consent or display
@@ -169,7 +215,7 @@ export function createSessions (env: GlueEnv) {
     return canonicalPermissions((permissions ?? []).filter((p) => p?.feature !== 'selfRevoke'));
   }
 
-  async function mintAccessDirect ({ userId, username, clientId, permissions: rawPermissions, expiresAt, dpopJkt, dataGrantAccessId, chainPermissions, alias, audience, deviceName, exchange, launch, accessExchange, clientCredentials }: {
+  async function mintAccessDirect ({ userId, username, clientId, permissions: rawPermissions, expiresAt, dpopJkt, dataGrantAccessId, chainPermissions, lineage, alias, audience, deviceName, exchange, launch, accessExchange, clientCredentials }: {
     userId: string;
     username: string;
     clientId: string;
@@ -179,6 +225,8 @@ export function createSessions (env: GlueEnv) {
     dataGrantAccessId?: string;
     /** Required with `dataGrantAccessId`: the chain's consent (see sessionClientData). */
     chainPermissions?: Array<Record<string, unknown>>;
+    /** Required with `dataGrantAccessId`: the session's lineage (see sessionClientData). */
+    lineage?: OAuthLineage;
     /**
      * The grant's alias, when the grant is aliased: the session carries it
      * (its apiEndpoint, access-info and the only name it may be used at are
@@ -204,6 +252,9 @@ export function createSessions (env: GlueEnv) {
     }
     if (dataGrantAccessId != null && !Array.isArray(chainPermissions)) {
       throw new Error('mintAccessDirect: a session of a grant needs its chain permissions');
+    }
+    if (dataGrantAccessId != null && validLineage(lineage) == null) {
+      throw new Error('mintAccessDirect: a session of a grant needs its lineage');
     }
     if (dataGrantAccessId == null && (audience != null || exchange != null || launch != null || accessExchange === true || clientCredentials === true)) {
       throw new Error('mintAccessDirect: an audience, an exchange or a launch belongs to a session of a grant');
@@ -235,7 +286,7 @@ export function createSessions (env: GlueEnv) {
       // resource layer checks the per-request proof against.
       ...(dataGrantAccessId != null
         ? {
-            clientData: sessionClientData(dataGrantAccessId, chainPermissions!, dpopJkt, {
+            clientData: sessionClientData(dataGrantAccessId, chainPermissions!, lineage!, dpopJkt, {
               ...(audience != null ? { audience } : {}),
               ...(exchange != null ? { exchange } : {}),
               ...(launch != null ? { launch } : {}),
@@ -297,7 +348,7 @@ export function createSessions (env: GlueEnv) {
   // setGrantOf: stamp `clientData.oauth.grantOf` on a registry client's
   // consent grant.
   async function setGrantOf (userId: string, username: string, grantId: string, clientId: string): Promise<void> {
-    await updateGrantOauth(userId, username, grantId, 'oauth2.setGrantOf', (oauth) => ({ ...oauth, grantOf: clientId }));
+    await updateGrantOauth(userId, username, grantId, 'oauth2.setGrantOf', (oauth) => ({ ...oauth, grantOf: clientId, lineage: 'registry' }));
   }
 
   // The display stamp of the client (`clientData.oauth.client`): a
@@ -473,6 +524,7 @@ export function createSessions (env: GlueEnv) {
       expiresAt,
       dataGrantAccessId,
       chainPermissions: permissions,
+      lineage: lineageOfConsentGrant(dataGrant),
       alias: dataGrant.alias,
       ...(jkt != null ? { dpopJkt: jkt } : {}),
       ...(audience != null ? { audience } : {}),
@@ -747,6 +799,7 @@ export function createSessions (env: GlueEnv) {
     if (row == null) {
       const oauth = subject.clientData!.oauth!;
       const launch = launchOfRow(subject);
+      const lineage = await lineageOfDerivedSession(userId, username, subject);
       let minted: { accessId: string; accessToken: string } | null = null;
       try {
         // The subject's reach exactly (its stored permissions, the session
@@ -762,6 +815,7 @@ export function createSessions (env: GlueEnv) {
           expiresAt,
           dataGrantAccessId: oauth.dataGrantId!,
           chainPermissions: Array.isArray(oauth.chain) ? oauth.chain : storedSessionPermissions(subject.permissions),
+          lineage,
           alias: subject.alias,
           deviceName: DERIVED_DEVICE_PREFIX + subjectAccessId,
           exchange: { subjectClientId, subjectAccessId, ...(typeof subject.created === 'number' ? { subjectCreated: subject.created } : {}) },
@@ -981,6 +1035,7 @@ export function createSessions (env: GlueEnv) {
       };
       const tooMany = (): Error => Object.assign(new Error('too many sessions for this access'), { code: 'too-many-sessions' });
       if ((await liveSessions()).length >= maxSessions) throw tooMany();
+      const lineage = await lineageOfExchangedAccess(userId, username, subject);
       let minted: { accessId: string; accessToken: string } | null = null;
       try {
         // Read-only, issued for the resource, with the access's alias; the
@@ -993,6 +1048,7 @@ export function createSessions (env: GlueEnv) {
           expiresAt,
           dataGrantAccessId: subjectAccessId,
           chainPermissions: permissions,
+          lineage,
           alias: subject.alias,
           audience,
           deviceName,
@@ -1181,6 +1237,8 @@ export function createSessions (env: GlueEnv) {
       expiresAt,
       dataGrantAccessId: grantId,
       chainPermissions: chain,
+      // A client bound to one account is a registry client.
+      lineage: 'registry',
       alias: grant.alias,
       audience,
       deviceName: slot + ':' + cuid(),

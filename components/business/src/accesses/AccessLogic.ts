@@ -19,7 +19,7 @@ const managedStorePolicy = require('./managedStorePolicy.ts');
 const { MANAGED_STORE_ID, MANAGED_STORE_ROOT, isManagedStream } = managedStorePolicy;
 // Named-only stream regions (the shared-secrets namespace, the emails
 // container): their per-access rules live in one table.
-const { reachesNamedStream, namedRegionGrant } = require('../streams/hiddenRegions.ts') as typeof import('../streams/hiddenRegions.ts');
+const { reachesNamedStream, namedRegionGrant, namedRegionFor } = require('../streams/hiddenRegions.ts') as typeof import('../streams/hiddenRegions.ts');
 
 const { getConfigSync } = require('@pryv/boiler');
 const { storeDataUtils, getMall } = require('mall');
@@ -427,6 +427,12 @@ class AccessLogic {
       case 'accesses.update':
         return !this.isShared();
 
+      // -- Relationship reach: judged by the methods (canReachRelationships
+      // on the caller and its principal), for their own refusal ids.
+      case 'cmc.reachRoster':
+      case 'cmc.reachAccess':
+        return true;
+
       // -- Profile
       case 'profile.get':
       case 'profile.update':
@@ -737,6 +743,9 @@ class AccessLogic {
   /** @private Whether the access holds `manage` on the stream (`create-only` never does). */
   async _canManageStream (streamId: string) {
     if (this.isPersonal() && !isManagedStream(streamId)) return true;
+    // A region that holds for some accesses only (the CMC namespace for an
+    // anchored access) is managed by none of them, whatever their level.
+    if (namedRegionFor(this, streamId)?.appliesTo != null) return false;
     const level = await this._getStreamPermissionLevel(streamId || undefined);
     if (level === 'create-only') return false;
     return (level != null) && isHigherOrEqualLevel(level, 'manage');
@@ -1039,6 +1048,22 @@ class AccessLogic {
         featurePermission.setting === 'forbidden' ||
         featurePermission.setting === this.featurePermissionsMap.selfAudit.setting;
     }
+    if (featurePermission.feature === 'relationshipReach') {
+      // Default deny: `forbidden` only narrows the child; `allowed` needs a
+      // creator that reaches relationships itself.
+      return featurePermission.setting === 'forbidden' || this.canReachRelationships();
+    }
+  }
+
+  /**
+   * Whether this access may use the relationship reach methods (roster and
+   * reach access). Default DENY, unlike every other feature: true for the
+   * personal access, else only for an explicit `relationshipReach: allowed`.
+   * Never test this feature with `_featureAllowed`.
+   */
+  canReachRelationships (): boolean {
+    if (this.isPersonal()) return true;
+    return this._featureSetting('relationshipReach') === 'allowed';
   }
 
   /**

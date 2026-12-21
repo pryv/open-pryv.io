@@ -3259,7 +3259,7 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
   describe('[CMCHS-NOCHAT] a relationship offered without chat gets no chat channel', function () {
     const APP = 'nochat-app';
     let h, aliceSlug, bobSlug;
-    const NO_CHAT = { chat: false, systemMessaging: true };
+    const NO_CHAT = { chat: false, systemMessaging: true, reach: false };
 
     // The relationship access an actor holds for this relationship.
     async function relationshipAccess (actor, scope) {

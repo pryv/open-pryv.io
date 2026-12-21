@@ -939,7 +939,7 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
       assert.equal(created.type, 'shared');
       assert.equal(created.clientData.cmc.role, 'member');
       assert.deepEqual(created.clientData.cmc.membership, { approvedBy: null, requestedScopes: [TEAM_A, ':_cmc:apps:practice:team-b'] });
-      assert.deepEqual(created.clientData.cmc.features, { chat: false, systemMessaging: true });
+      assert.deepEqual(created.clientData.cmc.features, { chat: false, systemMessaging: true, reach: false });
       assert.ok(created.permissions.some((p) => p.streamId === TEAM_A && p.level === 'contribute'));
       assert.equal(created.permissions.some((p) => p.streamId === ':_cmc:apps:practice:team-b'), false, 'the administrator narrowed to team A');
       assert.equal(created.permissions.some((p) => p.streamId === ':_cmc:inbox' && p.level === 'create-only'), true);
@@ -948,7 +948,7 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
       assert.ok(mall.calls.streamsCreated.includes(':_cmc:apps:practice'));
       const delivered = JSON.parse(calls[1].init.body);
       assert.equal(delivered.content.membership, true);
-      assert.deepEqual(r.features, { chat: false, systemMessaging: true });
+      assert.deepEqual(r.features, { chat: false, systemMessaging: true, reach: false });
     });
 
     it('[MB36] the member\'s account id stamped on the offer reaches the membership record; a malformed or absent one gives none', async () => {

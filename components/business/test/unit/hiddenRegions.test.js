@@ -193,6 +193,9 @@ describe('[NMRU] named-only stream regions (shared secrets, emails)', () => {
       assert.ok(region.root.endsWith(':'), file + ': root ends with ":"');
     }
     assert.equal(new Set(NAMED_REGIONS.map((r) => r.root)).size, NAMED_REGIONS.length, 'one declaration per root');
+    // the regions that hold for some accesses only (the CMC anchor region)
+    const { ANCHOR_REGION } = require('cmc/src/constants.ts');
+    assert.ok(NAMED_REGIONS.includes(ANCHOR_REGION), 'the CMC anchor region is in the table');
   });
 
   it('[NMR9] the roots left out of reads: every named-only root from a wildcard; the emails root from every read of an access other than the personal one', () => {

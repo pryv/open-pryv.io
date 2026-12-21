@@ -183,6 +183,9 @@ function validateRequest (content: unknown, opts?: ValidateOptions): ValidationR
         if (r.features.systemMessaging != null && typeof r.features.systemMessaging !== 'boolean') {
           errors.push('content.request.features.systemMessaging: must be a boolean if present');
         }
+        if (r.features.reach != null && typeof r.features.reach !== 'boolean') {
+          errors.push('content.request.features.reach: must be a boolean if present');
+        }
       }
     }
 
@@ -283,6 +286,9 @@ function validateAccept (content: unknown): ValidationResult {
       }
       if (content.features.systemMessaging != null && typeof content.features.systemMessaging !== 'boolean') {
         errors.push('content.features.systemMessaging: must be a boolean if present');
+      }
+      if (content.features.reach != null && typeof content.features.reach !== 'boolean') {
+        errors.push('content.features.reach: must be a boolean if present');
       }
     }
   }
@@ -396,6 +402,7 @@ function validateSystemScopeRequest (content: unknown, opts?: ValidateOptions): 
   const permCheck = isPermissionArray(content.newPermissions, opts);
   if (!permCheck.ok) errors.push(`content.newPermissions: ${permCheck.reason}`);
   errors.push(...hiddenPermissionErrors('content.newPermissions', content.newPermissions));
+  errors.push(...reachFeatureErrors('content.newPermissions', content.newPermissions));
 
   if (content.expires != null && typeof content.expires !== 'number') {
     errors.push('content.expires: must be a number (unix timestamp) if present');
@@ -405,19 +412,35 @@ function validateSystemScopeRequest (content: unknown, opts?: ValidateOptions): 
   return errors.length === 0 ? ok() : fail(...errors);
 }
 
+/**
+ * Whether a scope update's `features` is refused: anything but exactly
+ * `{ reach: false }` (a feature is turned off by a scope update, never on,
+ * and only reach). False when the content carries no `features`.
+ */
+function scopeUpdateFeaturesRefused (content: unknown): boolean {
+  if (!isPlainObject(content) || content.features == null) return false;
+  const f = content.features;
+  return !isPlainObject(f) || Object.keys(f).length !== 1 || f.reach !== false;
+}
+
 function validateSystemScopeUpdate (content: unknown, opts?: ValidateOptions): ValidationResult {
   if (!isPlainObject(content)) return fail('content must be an object');
   const errors: string[] = [];
 
-  // Either responds to a request (scopeRequestEventId + accept) OR self-initiated (newPermissions).
+  // Either responds to a request (scopeRequestEventId + accept) OR self-initiated (newPermissions),
+  // or turns relationship reach off (`features: { reach: false }`, alone or with either).
   const hasRequestRef = content.scopeRequestEventId != null;
   const hasAccept = content.accept != null;
   const hasNewPerms = content.newPermissions != null;
+  const hasFeatures = content.features != null;
 
-  if (!hasRequestRef && !hasNewPerms) {
+  if (!hasRequestRef && !hasNewPerms && !hasFeatures) {
     errors.push(
       'content: must carry either scopeRequestEventId (response-to-request) or newPermissions (self-initiated)'
     );
+  }
+  if (hasFeatures && scopeUpdateFeaturesRefused(content)) {
+    errors.push('content.features: only { reach: false } may be set by a scope update');
   }
 
   if (hasRequestRef && typeof content.scopeRequestEventId !== 'string') {
@@ -430,9 +453,25 @@ function validateSystemScopeUpdate (content: unknown, opts?: ValidateOptions): V
     const permCheck = isPermissionArray(content.newPermissions, opts);
     if (!permCheck.ok) errors.push(`content.newPermissions: ${permCheck.reason}`);
     errors.push(...hiddenPermissionErrors('content.newPermissions', content.newPermissions));
+    errors.push(...reachFeatureErrors('content.newPermissions', content.newPermissions));
   }
 
   return errors.length === 0 ? ok() : fail(...errors);
+}
+
+/**
+ * The offer rule on relationship reach, for any permission set that ends on
+ * the accepter's consent grant (a scope request or a scope update's
+ * `newPermissions`): `relationshipReach` is about the holder's own
+ * relationships and is never handed to the requester (`forbidden` passes).
+ */
+function reachFeatureErrors (field: string, permissions: unknown): string[] {
+  return grantsRelationshipReach(permissions) ? [field + ': the relationshipReach feature cannot be granted to the requester'] : [];
+}
+
+/** Whether `permissions` holds `relationshipReach` at another setting than `forbidden`. */
+function grantsRelationshipReach (permissions: unknown): boolean {
+  return Array.isArray(permissions) && permissions.some((p) => isPlainObject(p) && p.feature === 'relationshipReach' && p.setting !== 'forbidden');
 }
 
 /**
@@ -455,6 +494,12 @@ function offerPermissionViolations (permissions: unknown): string[] {
   // hold two entries for one stream, so an offer cannot ask for two.
   const seen = new Set<string>();
   for (const p of permissions) {
+    // An offer hands permissions on the accepter's account to the requester;
+    // relationship reach is about the holder's own relationships.
+    if (isPlainObject(p) && p.feature === 'relationshipReach' && p.setting !== 'forbidden') {
+      errors.push('content.request.permissions: the relationshipReach feature cannot be offered');
+      continue;
+    }
     if (!isPlainObject(p) || typeof p.streamId !== 'string') continue;
     if (C.isPluginManagedStreamId(p.streamId)) {
       errors.push('content.request.permissions: ' + p.streamId + ' is managed by the plugin on the accepter\'s account and cannot be offered');
@@ -765,6 +810,8 @@ export {
   validateRelationship,
   membershipOfferViolations,
   offerPermissionViolations,
+  grantsRelationshipReach,
+  scopeUpdateFeaturesRefused,
   verifiedEmailOfferViolations,
   accountStreamPermissionsError,
 };

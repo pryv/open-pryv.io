@@ -116,6 +116,19 @@
   record with `readBack: false`, through a preload that fails the read back); the `[KRCA]` suite forgets the noted
   roots before each test.
 
+### Tests: a tool started by a test reaches the test's own databases
+
+- `components/test-helpers/src/testStorageEngines.ts`: `childStorageEngineEnv()` (alias `childTestEnv()`) also
+  forwards the connection settings of the test process: every scalar `config/test-config.yml` sets below
+  `storages:engines` and `tcpBroker`, plus the PostgreSQL host, port, database and user, the rqlite url and Raft
+  port, the InfluxDB host and port and the broker port. Passwords and other secrets are never forwarded. A tool run
+  with `--config <file>` loads that file instead of `config/test-config.yml`, so it used to reach the default ports,
+  those of another checkout when several run side by side. `childTestEnv({ configFile })` leaves the keys the file
+  sets to the file (boiler puts the environment above a `--config` file).
+- The tests that start a `bin/` tool with `--config` (`access-tokens-cli`, `integrity-check-cli`,
+  `migrate-cli-config`, `audit-chain-cli`) pass it with their file; `key-root-seq`, `master-bootstrap-config-dir`,
+  `backup-cli-args` and `backup-restore-encryption-cli` pass it too. New test `[CTEV]` with a probe child.
+
 ### OAuth: app reviews stand when a vetted field is added
 
 - `components/oauth2/src/clientValidation.ts`: the field lists of review versions 1 and 2 are written out instead
@@ -123,6 +136,42 @@
   `accessExchangeTTL`) no longer changes the digest of a review already stored, which would have taken the
   `appValidated` level away from every reviewed client. New review version 3 covers the fields added since. Test
   `[OCVL6]`.
+### Relationship reach: the relationship feature and how it is turned off
+
+- `cmc/src/features.ts`: `reach` (explicit on both sides), `hasReach`; membership accepts force it false.
+- `cmc/src/reachOff.ts` (new): the accepting side's grant flip, the deletion of its reach children and the accept's
+  record; the requesting side's copy and record (`relationshipRecord.recordReachOff`), applied by the dispatch when
+  the delivering relationship access is this side's requester copy.
+- `handleSystem.ts`: a scope update with `features: { reach: false }` only (`turnReachOffOnly`) or with permissions.
+- `cmc/src/reachStamp.ts` (new): the accepting core's verdict on a reach stamp, called by the access-create forge
+  hook beside the member stamp; the same hook refuses an unstamped create through a reach grant. api-server
+  `methods/helpers/cmcReachSettings.ts` reads `cmc:reach:*` at each call.
+- `cmc/src/reachIds.ts` (new): the per-account key and the `p` / `g` ids; `cmc/src/reachRoster.ts` (new): anchors,
+  principal (`reachAuthorityOf`, the grant read live), the roster. api-server `methods/cmcReach.ts`,
+  `routes/cmcReach.ts`, `schema/cmcReachMethods.ts` (new, the layout of the group settings methods); the audit
+  method list names `cmc.reachRoster`, `cmc.reachAccess` and the `cmc.reach.*` outcome rows.
+- `cmc/src/handleReachAccess.ts` (new): the gate and the mint, sharing `grantBound.ts` (unchanged),
+  `peerHostGate`, `peerAccessDelete` and the outbound with the member mint; `cmc/src/reachLedger.ts` (new): the reach
+  record type, apart from the member ledger. `MemberMintRegistry` takes its key prefixes as an option (the member
+  instance keeps its own); the reach instance is keyed by the principal.
+- `cmc/src/reachSweep.ts` (new): relationship end, peer end, principal end, periodic pass, erasure; called from the
+  member sweep's entry points (a reach failure never stops a member sweep) and, for a deleted non-relationship
+  access (a principal), from the accesses delete hook. `accessDeletion.deleteAccessChain` also sweeps every deleted
+  row that may be a principal (an OAuth consent grant, or an access holding the feature), so the OAuth routes, the
+  operator revoke and the plugin teardowns end its children too; the accesses update hook sweeps a principal that
+  lost the feature, or the scopes of an anchor it lost (`keepScope`).
+
+### Relationship reach: the feature permission and the anchor region
+
+- `business/src/accesses`: `relationshipReach` in `FEATURE_PERMISSION_NAMES`; `AccessLogic.canReachRelationships()`
+  (default deny, its own function, not `_featureAllowed`); the child rule in `_canCreateAccessWithFeaturePermission`.
+- `business/src/streams/hiddenRegions.ts`: a named-only region may carry `appliesTo(access)`; such a region holds
+  for the accesses it names only, decides alone for them (as an `own-substream` region does) and is never a
+  wildcard exclusion for the others. `namedRegionFor(access, id)` beside `namedRegionOf(id)` (static regions only).
+  The CMC namespace is declared as one (`ANCHOR_REGION`, accesses carrying `clientData.oauth`).
+- `oauth2/src/scopeGrammar.ts`: `REGISTRY_OPT_IN_FEATURES`, `refusedPermission(p, { reach })`; `clientRegistry.ts`
+  accepts the opt-in features in `allowFeatures`. The session reconcile (`oauthSessionReconcile.ts`) drops
+  `relationshipReach: allowed` from a session or a created access whose grant does not hold it.
 
 ### OAuth: client credentials of a client bound to one account
 

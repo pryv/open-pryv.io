@@ -79,7 +79,7 @@ import type { DeletionOutbox } from './retryQueue.ts';
 // (it runs memberSweep.sweepErasedAccount itself).
 type DeleteHookDeps = OutboundDeps & {
   mall?: MallLike;
-  memberSweep?: Pick<MemberSweep, 'sweepMembership' | 'sweepRelationship'>;
+  memberSweep?: Pick<MemberSweep, 'sweepMembership' | 'sweepRelationship'> & Partial<Pick<MemberSweep, 'sweepReachPrincipal'>>;
   sweepReason?: string;
   sweepPersist?: boolean;
   // A notice the peer could not take is queued for the retry loop (in the
@@ -142,7 +142,19 @@ function createAccessesDeletePostHook (deps: DeleteHookDeps) {
       if (cmc == null || !C.RELATIONSHIP_ROLES.includes(cmc.role as string)) {
         // Not a CMC relationship access (plain app/shared token, or a
         // CMC capability access: deleting an unconsumed invite has no
-        // counterparty to notify).
+        // counterparty to notify). A relationship reach principal may end
+        // with it (an access, or the consent grant of OAuth sessions): its
+        // reach children are deleted through their grants.
+        if (deps.memberSweep?.sweepReachPrincipal != null) {
+          const base = String(access.id).split(':')[0];
+          for (const principal of ['access:' + base, 'grant:' + base]) {
+            try {
+              await deps.memberSweep.sweepReachPrincipal(userId, principal);
+            } catch (err: unknown) {
+              deps.logger?.warn?.('cmc/accessesDeleteHook: the reach sweep failed', { accessId: access.id, error: String((err as Error)?.message ?? err) });
+            }
+          }
+        }
         results.push({ accessId: access.id, attempted: false, reason: 'not-a-cmc-relationship-access' });
         continue;
       }

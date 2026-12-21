@@ -2515,3 +2515,21 @@ cmc:
     maxInFlightPerMembership: 1    # concurrent mints per (membership, patient relationship), per worker
     allowNameOnly: true            # mint on a patient core that refuses the member stamp (older release); the access then names the member only
     sweepIntervalMs: 60000         # ledger pass: expired memberships and children, pruning (on the retry scheduler tick)
+  # Relationship reach (components/cmc/README.md § "Relationship reach"): on a
+  # relationship whose offer and accept both set `features.reach: true`, an
+  # application the requesting account authorized obtains short-lived read-only
+  # accesses on the accepting account (`cmc.reachRoster`, `cmc.reachAccess`).
+  # `enabled` covers both roles of this core: it serves the methods (requesting
+  # side) and honours a reach stamp (accepting side). Every core of a platform
+  # runs a release with reach before `enabled` is set on any of them.
+  reach:
+    enabled: false                 # off: both methods answer cmc-reach-disabled and a reach stamp is refused
+    sameCoreOnly: true             # the requesting side reaches only counterparties hosted on this core
+    minTtl: 60                     # smallest `expireAfter` accepted (seconds); a live access is reused while it has this left
+    defaultTtl: 300                # seconds a reach access lives when the call sets none
+    maxTtl: 7200                   # largest lifetime (seconds): asked on the requesting side, enforced on the accepting side
+    ratePerMinute: 1000            # NEW reach accesses per principal per minute, sustained
+    mintBurst: 5000                # same, from idle
+    askRatePerMinute: 3000         # reach access calls of any kind per principal per minute, sustained
+    askBurst: 10000                # same, from idle
+    inFlightWaitMs: 5000           # a second call for the same principal and relationship waits this long, then 429 cmc-reach-in-flight

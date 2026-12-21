@@ -477,6 +477,7 @@ async function deleteAccessChain (user: DeletionUser, params: {
   // reverse-index: the row is retained with a `deleted` timestamp so a breach
   // scoped after revocation still resolves the accessId. Non-fatal.
   await tombstoneAccessesNonFatal(user.username, rowsToTombstone, timestamp.now());
+  sweepReachPrincipals(user, rowsToScrub.concat(related.filter((a) => !rowsToScrub.some((r) => r.id === a.id))));
   // A platform access (and what it manages) is invisible to the account's
   // other accesses: no change signal tells them one was deleted.
   if (!isPlatformAccess(accessToDelete as never)) {
@@ -489,6 +490,40 @@ async function deleteAccessChain (user: DeletionUser, params: {
     relatedAccessesToDelete: related,
     relatedDeletions: related.map((a) => ({ id: a.id })),
   };
+}
+
+/**
+ * A relationship reach principal ends with its access or its consent grant
+ * (cmc/src/reachSweep.ts): the children it obtained on accepting accounts are
+ * deleted through their relationships, whichever path deleted it (the OAuth
+ * routes, an operator revoke, a plugin teardown, accesses.delete, whose own
+ * post-hook does the same: a second delete of a child answers 404, taken as
+ * done). Only rows that may be a principal are concerned: an OAuth consent
+ * grant, or an access holding `relationshipReach: allowed`. Fire and forget:
+ * a child lives two hours at most and a failed delete is retried by the
+ * periodic pass.
+ */
+function sweepReachPrincipals (user: DeletionUser, rows: AccessRow[]): void {
+  const principals: string[] = [];
+  for (const row of rows) {
+    if (typeof row?.id !== 'string' || row.type === 'personal') continue;
+    const oauth = (row.clientData as { oauth?: { grantOf?: unknown } } | null | undefined)?.oauth;
+    const isGrant = oauth?.grantOf != null;
+    const holdsReach = (row.permissions as Array<{ feature?: unknown; setting?: unknown }> | undefined ?? [])
+      .some((p) => p?.feature === 'relationshipReach' && p.setting === 'allowed');
+    if (!isGrant && !holdsReach) continue;
+    const base = parseAccessRef(row.id).base;
+    principals.push('access:' + base, 'grant:' + base);
+  }
+  if (principals.length === 0) return;
+  const sweepAll = async (): Promise<void> => {
+    const { buildMemberSweep } = await import('./cmcMemberSweep.ts');
+    const sweep = await buildMemberSweep();
+    for (const principal of principals) await sweep.sweepReachPrincipal(user.id, principal);
+  };
+  sweepAll().catch((err: unknown) => {
+    getLogger('accesses').warn('The reach children of a deleted access could not be swept (they end at their expiry)', { error: String((err as Error)?.message ?? err) });
+  });
 }
 
 export { deleteAccessChain, accessChainIds, notifyScopedAccessChange, releaseAliasesIfUnused };

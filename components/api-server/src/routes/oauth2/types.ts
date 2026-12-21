@@ -119,6 +119,13 @@ export type DataGrant = {
        * wherever it is copied.
        */
       launch?: { context: unknown; reach?: { id: string } };
+      /**
+       * The access's lineage (server-owned): `registry` (under a registry
+       * client's consent), `cmc` (under an app-account client's cmc consent)
+       * or `access` (an access-exchange session of an access not itself of
+       * OAuth lineage). Absent on a row written before it existed.
+       */
+      lineage?: string;
     };
     dpop?: { jkt?: string };
     cmc?: {
@@ -149,6 +156,28 @@ export type GlueEnv = {
   apiRead: ApiRead;
   apiWrite: ApiWrite;
 };
+
+/** The lineage an OAuth-lineage access records (`clientData.oauth.lineage`, see DataGrant). */
+export type OAuthLineage = 'registry' | 'cmc' | 'access';
+
+/** `value` when it is one of the three lineages, else null. */
+export function validLineage (value: unknown): OAuthLineage | null {
+  return value === 'registry' || value === 'cmc' || value === 'access' ? value : null;
+}
+
+/**
+ * The lineage of the sessions of a consent grant: `registry` for a registry
+ * client's grant (`clientData.oauth.grantOf`), `cmc` for an app-account
+ * client's cmc consent grant (a counterparty grant without `grantOf`), and
+ * `registry` for anything else (closed: such a session reads nothing under
+ * the CMC namespace).
+ */
+export function lineageOfConsentGrant (row: DataGrant | null | undefined): OAuthLineage {
+  const grantOf = row?.clientData?.oauth?.grantOf;
+  if (typeof grantOf === 'string') return 'registry';
+  if (row?.clientData?.cmc?.role === 'counterparty') return 'cmc';
+  return 'registry';
+}
 
 /**
  * Session-credential selfRevoke override, applied at every session-access

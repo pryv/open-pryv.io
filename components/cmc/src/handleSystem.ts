@@ -48,6 +48,7 @@ const peerHostGate: typeof import('./peerHostGate.ts') = require('./peerHostGate
 const { CmcErrorIds } = require('./errorIds.ts');
 // Loaded on use: handleRevoke's own requires reach the retry queue.
 const handleRevokeMod = (): typeof import('./handleRevoke.ts') => require('./handleRevoke.ts');
+const reachOffMod: typeof import('./reachOff.ts') = require('./reachOff.ts');
 
 // Matches the trailing :collectors:<counterparty-slug> portion of a
 // system-channel stream-id. Captures (1) the prefix (app scope), (2) the
@@ -672,6 +673,58 @@ function writerOf (createdBy: unknown, accessList: AccessLike[]): { ref: string;
 }
 
 /**
+ * A scope update that only turns relationship reach off (`features: { reach:
+ * false }`, no permission change): the relationship grant of the trigger's
+ * collectors stream (or the one `accessId` names), which must be this side's
+ * consent grant (the accepting side). Its reach children are deleted before
+ * the requesting side is told; the grant's permissions are not touched.
+ */
+async function turnReachOffOnly (args: {
+  userId: string;
+  triggerEvent: ScopeUpdateParams['triggerEvent'];
+  triggerStream: string;
+  accessList: AccessLike[];
+  params: ScopeUpdateParams;
+}): Promise<SystemHandlerResult> {
+  const { userId, triggerEvent, triggerStream, accessList, params } = args;
+  const { deps } = params;
+  const content = triggerEvent.content;
+  let chosen: AccessLike | null = null;
+  if (typeof content.accessId === 'string') {
+    const named = accessRefOf(content.accessId);
+    chosen = named == null ? null : accessList.find((a) => a?.id === named.base) ?? null;
+  } else {
+    const parsed = parseCollectorStreamId(triggerStream) as ParsedCollectorStream;
+    chosen = relationshipKey.selectRelationshipAccess({
+      accesses: accessList,
+      counterparty: parsed.counterparty,
+      scopeStreamId: parsed.scopeStreamId,
+      appCode: parsed.appCode,
+      logger: deps.logger,
+    });
+  }
+  if (chosen == null || chosen.clientData?.cmc?.role !== C.ROLE_COUNTERPARTY) {
+    return { ok: false, reason: CmcErrorIds.SYSTEM_COUNTERPARTY_ACCESS_NOT_FOUND };
+  }
+  if (!reachOffMod.isAcceptingSideGrant(chosen)) {
+    return { ok: false, reason: CmcErrorIds.SCOPE_UPDATE_FEATURE_REFUSED, detail: { accessId: chosen.id } };
+  }
+  const notAllowed = relationshipHostFailure(deps, userId, chosen);
+  if (notAllowed != null) return notAllowed;
+  const off = await reachOffMod.applyAcceptingSideReachOff(userId, chosen, accessList, deps);
+  if (off.childrenNotDeleted.length > 0) {
+    return { ok: false, reason: CmcErrorIds.SCOPE_UPDATE_REACH_CHILDREN_LEFT, detail: { accessId: chosen.id, accessIds: off.childrenNotDeleted } };
+  }
+  content.accessId = chosen.id;
+  content.features = { reach: false };
+  content.applied = true;
+  await persistTriggerOutcome(userId, triggerEvent, deps);
+  const delivered = await handleSystemEvent(params);
+  if (!delivered.ok) return delivered;
+  return { ...delivered, accessId: chosen.id as string, newPermissions: [], applied: true };
+}
+
+/**
  * Handle a `consent/scope-update-cmc` trigger.
  *
  * The local grant change is APPLIED here, before the peer is notified, and
@@ -731,9 +784,22 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
     return handleSystemEvent(params);
   }
 
+  // Relationship reach turned off (`features: { reach: false }`): only by the
+  // accepting side, on its own consent grant; never any other feature.
+  const turnsReachOff = content.features != null;
+  if (turnsReachOff && validators.scopeUpdateFeaturesRefused(content)) {
+    return { ok: false, reason: CmcErrorIds.SCOPE_UPDATE_FEATURE_REFUSED };
+  }
+  if (turnsReachOff && content.scopeRequestEventId == null && !Array.isArray(content.newPermissions)) {
+    return await turnReachOffOnly({ userId, triggerEvent, triggerStream, accessList, params });
+  }
+
   const target = await resolveScopeUpdateTarget({ userId, triggerEvent, triggerStream, accessList, deps });
   if (!target.ok) return target;
   const { accessId, newPermissions } = target;
+  if (turnsReachOff && !reachOffMod.isAcceptingSideGrant(accessList.find((a) => a?.id === accessId))) {
+    return { ok: false, reason: CmcErrorIds.SCOPE_UPDATE_FEATURE_REFUSED, detail: { accessId } };
+  }
 
   // AUTO-MERGE CMC MACHINERY: the plugin owns the `:_cmc:inbox` create-only
   // and the per-peer `:_cmc:apps:*:chats:<slug>` / `collectors:<slug>`
@@ -746,6 +812,12 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
   // are `forcedStreams` entries (the server's, kept from the grant below).
   const userFacing = newPermissions.filter((p) => !isServerOwned(p));
   const acc = accessList.find((a) => a?.id === accessId);
+  // Relationship reach is never handed to the requester by a scope change
+  // (refused at write; again here for a trigger written before the rule or
+  // replayed): only a grant that already holds it keeps it.
+  if (validators.grantsRelationshipReach(userFacing) && !validators.grantsRelationshipReach(acc?.permissions)) {
+    return { ok: false, reason: CmcErrorIds.SCOPE_UPDATE_FEATURE_REFUSED, detail: { accessId } };
+  }
   // The counterparty could not be told: the grant is not changed either (the
   // owner may still change or delete the access itself).
   const notAllowed = relationshipHostFailure(deps, userId, acc);
@@ -873,6 +945,15 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
   const narrowingFailed = (updated as { narrowingFailed?: unknown } | null | undefined)?.narrowingFailed;
   if (Array.isArray(narrowingFailed) && narrowingFailed.length > 0) {
     return { ok: false, reason: CmcErrorIds.SCOPE_UPDATE_NARROWING_INCOMPLETE, detail: { accessId, accessIds: narrowingFailed } };
+  }
+
+  // Reach off with the permission change: the grant loses the feature and its
+  // reach children are deleted before the requesting side is told.
+  if (turnsReachOff && acc != null) {
+    const off = await reachOffMod.applyAcceptingSideReachOff(userId, acc, accessList, deps);
+    if (off.childrenNotDeleted.length > 0) {
+      return { ok: false, reason: CmcErrorIds.SCOPE_UPDATE_REACH_CHILDREN_LEFT, detail: { accessId, accessIds: off.childrenNotDeleted } };
+    }
   }
 
   // Record the outcome on the trigger BEFORE delivery: the content is both

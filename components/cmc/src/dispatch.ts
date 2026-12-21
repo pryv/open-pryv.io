@@ -55,6 +55,7 @@ const outbound = require('./outbound.ts');
 const credentialScrub = require('./credentialScrub.ts');
 const { isAccountGoneError } = require('./accountWriteGuard.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
+const reachOffMod = (): typeof import('./reachOff.ts') => require('./reachOff.ts');
 
 /**
  * Log a write of this loop that failed. A write refused because the account
@@ -238,7 +239,7 @@ type HandlerResult = {
   capabilityId?: string;
   remoteEventId?: string;
   requesterIdentity?: { username: string; host: string };
-  features?: { chat: boolean; systemMessaging: boolean };
+  features?: { chat: boolean; systemMessaging: boolean; reach: boolean };
   backChannelAccessId?: string;
   anchorStreamIds?: string[];
   // Peer-delivery outcome, reported alongside a successful local action
@@ -431,6 +432,13 @@ async function dispatch (params: {
           const detail = incoming.detail != null && typeof incoming.detail === 'object' ? incoming.detail : {};
           return await markFailed(deps, userId, event, incoming.reason ?? CmcErrorIds.REVOKE_DELETE_FAILED, { ...detail, incomingRevoke: true });
         }
+      }
+      // The accepting side turned relationship reach off: this side's copy
+      // (the relationship access that delivered the notice) and its record
+      // follow. Only ever narrows; a failure is healed at the next reach mint.
+      const deliveredFeatures = (event.content as { features?: { reach?: unknown } | null } | undefined)?.features;
+      if (event.type === C.ET_SYSTEM_SCOPE_UPDATE && peerDelivered && deliveredFeatures?.reach === false) {
+        await applyIncomingReachOff(userId, event.createdBy, deps);
       }
       // Reported 'skipped' (handled, no outbound needed) and not stamped
       // 'completed': the arrival keeps the 'delivered' stamp written above. A
@@ -920,6 +928,32 @@ const OUTBOUND_LOOPABLE_TYPES = new Set<string>([
 function wasIncomingRevoke (retryContext: RetryContext | undefined): boolean {
   const detail = retryContext?.lastFailureDetail as { incomingRevoke?: unknown } | null | undefined;
   return detail?.incomingRevoke === true;
+}
+
+/**
+ * Apply a delivered `features: { reach: false }` to the relationship access
+ * that delivered it, when it is this side's requester copy (best-effort,
+ * logged).
+ */
+async function applyIncomingReachOff (userId: string, createdBy: string | undefined, deps: DispatchDeps): Promise<void> {
+  if (typeof createdBy !== 'string' || createdBy.length === 0) return;
+  const accessId = createdBy.split(' ')[0];
+  try {
+    const mallAccesses = deps.mall.accesses;
+    const access = mallAccesses.getOne != null
+      ? await mallAccesses.getOne(userId, { id: accessId })
+      : ((await mallAccesses.get(userId, {})) ?? []).find((a) => a?.id === accessId) ?? null;
+    if (access == null) return;
+    await reachOffMod().applyRequestingSideReachOff(userId, access, {
+      mall: { accesses: deps.mall.accesses, events: deps.mall.events },
+      logger: deps.logger,
+      notifyEventChanged: deps.notifyEventChanged,
+    });
+  } catch (err: unknown) {
+    deps.logger?.warn?.('cmc/dispatch: reach could not be turned off on this side\'s copy', {
+      userId, error: String((err as Error)?.message ?? err),
+    });
+  }
 }
 
 async function isPeerDeliveredEvent (

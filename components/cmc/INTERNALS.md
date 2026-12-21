@@ -923,11 +923,52 @@ The group's setting is the account field `cmcGroup` (`business/src/cmcGroupSetti
 3. a soft delete of the rows (`storage.delete`: a deletion record readable with `includeDeletions`, token never returned);
 4. the access cache dropped on every worker, after the write;
 5. a final pass for an access created through the deleted one meanwhile;
-6. aliases released, breach-scope index tombstoned, the accesses-changed and scoped notifications emitted.
+6. aliases released, breach-scope index tombstoned, the accesses-changed and scoped notifications emitted;
+7. for every deleted row that may be a relationship reach principal (an OAuth consent grant, `clientData.oauth.grantOf`, or an access holding `relationshipReach: allowed`), `sweepReachPrincipal` for `access:<base>` and `grant:<base>`, fire and forget (§ 17).
 
 The `accesses.delete` route calls it with the rows it already read for its checks and answer, then runs its post-hooks. `helpers/cmcMall.ts` wires it as the mall accesses adapter's `deleteAccess` dep, so `mallAccessesAdapter.delete` (`handleRevoke`, `handleIncomingRevoke`, the delegation detach through its store, the account-deletion teardown, `gcCapability`, the member sweep's local deletes) is the same deletion, without the route's post-hooks (no loop through `accessesDeleteHook`). The adapter's bare `removeOne` path, with its own cascade, stays only as the fallback of a wiring without the dep (unit fakes). Storage reads (`find` / `findOne`) and the uniqueness indexes see live rows only, so the heal-in-place lookups (`handleIncomingAccept` back-channel reuse, `handleAccept` data-grant reuse) and the member ledger reuse never resurrect a deleted row, and a re-accept mints a fresh access.
 
 `AccessLogic.canDeleteAccess` is aligned on `canUpdateAccess`: an app access deletes the `shared` accesses it manages only.
+
+---
+
+# 17. Relationship reach: key, ledger, principal, sweeps
+
+Contract: `README.md` § "Relationship reach"; wire shapes: `IMPLEMENTERS-GUIDE.md` § "Reference: Relationship reach". Modules: `reachIds.ts` (key and ids), `reachRoster.ts` (anchors, principal, roster), `handleReachAccess.ts` (the mint), `reachLedger.ts` (records), `reachSweep.ts` (what ends a child), `reachStamp.ts` (the accepting core), `reachOff.ts` (reach turned off), `api-server/src/methods/cmcReach.ts` (the two methods).
+
+## The key and the ids
+
+One key per account, 32 random bytes, in the event `cmcrk_v1` (type `cmc-internal/reach-key-cmc`) of the hidden stream `:_cmc:_internal:members`, made at the first roster or reach call (a create on the taken id fails, so two workers converge on one key). A counterparty id is `p` + 26 characters of lower-case base32 of HMAC-SHA256(key, `cmc-reach-id-v1\np\n` + lower(username) + `\n` + slugified host), the same in every scope; a scope id is `g` + 26 characters of HMAC-SHA256(key, `cmc-reach-id-v1\ng\n` + scope stream id). 130 bits, letters and digits only (inside the launch context's `reach.id` set). Neither is reversible without the key, and the roster never answers what they are derived from. A new key (an account erased and re-created, or restored from an export that does not carry the hidden region, below) gives new ids.
+
+## The ledger record
+
+One `cmc-internal/reach-cmc` event per (principal, relationship access, permission set) in `:_cmc:_internal:members`, at the id `cmcrh_` + 32 hex of SHA-256 of the three, so a second ask finds it without a scan and two workers converge on one record: `{ principal, relationshipAccessId, scopeStreamId, permissionDigest, childAccessId, childName, expires, grantKey, viaAccessId, state, stateChangedAt, actor }`, `state` one of `live`, `deleted`, `absent`, `residual`, updated in place, never deleted; never a token nor the counterparty's identity (the relationship access id names it for the owner). A live record with at least `minTtl` left is answered again (the token re-read through the grant, by id); otherwise the child is deleted through the grant and replaced.
+
+## The principal
+
+`reachPrincipalOf(access)`: `grant:<dataGrantId>` for an access carrying `clientData.oauth.dataGrantId` (a session, a derived session, an access a session created), `access:<base id>` for any other non-personal access, `personal` for the personal access. The principal pays the budgets (`cmc:reach:*` rate and burst, per principal for the whole core), holds the in-flight lock and owns the children. For a `grant:` principal the grant head is read at each call (`readDataGrantHead`): not deleted, not expired, holding `relationshipReach: allowed`, and its own anchors covering the relationship; the caller's own entries must pass too.
+
+## What ends a child (requesting core)
+
+| Event | Entry point | Effect |
+|---|---|---|
+| The relationship ends on this side | `memberSweep.sweepRelationship` (revoke, delete, detach, replaced grant) | the records of the relationship are deleted through the grant, before the revoke is delivered |
+| The accepting side ended it | `memberSweep.relationshipEnded` | the records become `absent` (the accepting core deleted the children with the grant) |
+| The principal's access or grant is deleted | `accessesDeleteHook` (route) and `deleteAccessChain` step 7 (every other path: the OAuth routes, an operator revoke, the plugin teardowns) | `sweepPrincipal(userId, principal)`: its open records are deleted through their grants; a second run finds the child gone (404, taken as deleted) |
+| The principal loses `relationshipReach: allowed` | `accessesUpdateHook` (an `accesses.update`, the owner's or the consent flow's) | `sweepPrincipal` for `access:<base>` and `grant:<base>` |
+| The principal loses an anchor | `accessesUpdateHook` | `sweepPrincipal` with `keepScope`: the records whose scope a remaining anchor still covers are kept |
+| Expiry, residuals | `runLedgerPass` (periodic, with the retry loop) | an expired record becomes `absent`; a `residual` is retried while its expiry is ahead |
+| The account is erased | `sweepErasedAccount` | every live child is deleted through its grant; nothing is recorded |
+
+On the accepting core, the children end with the grant (its cascade), are narrowed with it (`handleSystem.ts`, the accesses the grant created, whatever their stamp), and the reach children of a grant whose reach is turned off are deleted before the notice is sent (`reachOff.ts`).
+
+## Why the member ledger is not shared
+
+The member ledger and the reach ledger live in the same hidden stream but never mix: different event types, different id prefixes, different keys of idempotency ((membership, relationship) for a member child, (principal, relationship, permissions) for a reach child) and different sweeps. A membership's end must not touch the children an application obtained through reach, nor the reverse; one table read by both would make each sweep judge records it does not own.
+
+## Backups
+
+The key and the ledger are in the hidden region. A core's own backup (`bin/backup.js`, rows read from the storage engine) carries them with the account. An export through the API (a subject export with the personal token) does not: no API read returns a hidden stream, and such a restore replays no `:` stream. An account restored that way starts with a new key (new roster ids) and an empty reach ledger: the children minted before end at their expiry (two hours at most), unswept by principal.
 
 ---
 

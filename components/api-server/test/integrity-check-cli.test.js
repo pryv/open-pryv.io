@@ -17,14 +17,18 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { spawnSync } = require('child_process');
 const cuid = require('cuid');
+const { childTestEnv } = require('test-helpers');
 
 const CLI = path.resolve(__dirname, '../../../bin/integrity-check.js');
 const REPO_ROOT = path.resolve(__dirname, '../../../');
 
 function runCli (args) {
+  // What the --config file leaves out comes from this process, not the defaults.
+  const i = args.indexOf('--config');
   const res = spawnSync('node', [CLI, ...args], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
+    env: { ...process.env, ...childTestEnv({ configFile: i === -1 ? undefined : args[i + 1] }) },
     timeout: 30000
   });
   return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };

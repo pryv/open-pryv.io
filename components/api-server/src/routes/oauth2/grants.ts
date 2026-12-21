@@ -79,6 +79,7 @@ type SessionHelpers = {
     expiresAt: number;
     dataGrantAccessId?: string;
     chainPermissions?: Array<Record<string, unknown>>;
+    lineage?: 'registry' | 'cmc' | 'access';
     alias?: string | null;
     audience?: string;
     launch?: { context: unknown; reach?: { id: string } };
@@ -621,6 +622,8 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
       clientId,
       permissions: withSessionSelfRevoke(sessionPermissions),
       chainPermissions: permissions,
+      // A registry client's consent, or an app-account client's cmc consent.
+      lineage: registry ? 'registry' : 'cmc',
       expiresAt,
       dataGrantAccessId: dataGrant.id,
       // An aliased (pseudonymous) grant: the session carries the same alias.

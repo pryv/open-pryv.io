@@ -60,11 +60,11 @@ describe('[ACCL] bin/audit-chain.js verify', function () {
   /**
    * The child's environment: the engine settings come from the config file
    * (environment variables would override it, as CI sets the connection
-   * there).
+   * there). The settings the file leaves out are this process's.
    */
-  function childEnv () {
+  function childEnv (file) {
     const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('storages__engines__') && k !== 'DATABASE_URL'));
-    return { ...env, ...childStorageEngineEnv() };
+    return { ...env, ...childStorageEngineEnv({ configFile: file }) };
   }
 
   function runCli (args, file = configFile) {
@@ -72,14 +72,14 @@ describe('[ACCL] bin/audit-chain.js verify', function () {
       cwd: REPO_ROOT,
       encoding: 'utf8',
       timeout: 60_000,
-      env: childEnv()
+      env: childEnv(file)
     });
     return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };
   }
 
   function runCliAsync (args) {
     return new Promise((resolve, reject) => {
-      const child = spawn('node', [CLI, ...args, '--config', configFile], { cwd: REPO_ROOT, env: childEnv() });
+      const child = spawn('node', [CLI, ...args, '--config', configFile], { cwd: REPO_ROOT, env: childEnv(configFile) });
       let stdout = '';
       let stderr = '';
       child.stdout.on('data', (d) => { stdout += d; });

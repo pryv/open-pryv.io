@@ -640,7 +640,9 @@ describe('[CMCMR] cmc group accounts: offboarding', () => {
       const get = mall.events.get;
       mall.events.get = async (...a) => { reads += 1; return get.apply(mall.events, a); };
       const r = await sweep.runLedgerPass('group');
-      assert.equal(reads, 1, 'one ledger read for the pass and its prune');
+      // One read of the member ledger for the pass and its prune, one of the
+      // reach ledger (the relationship reach pass rides the same tick).
+      assert.equal(reads, 2, 'one member ledger read for the pass and its prune, one reach ledger read');
       assert.equal(r.expired, 1);
       assert.equal(r.pruned, 2, 'the records of the membership that is gone and of the expired one');
       assert.deepEqual(mall.calls.eventsDeleted.sort(), [gone, ofExpired].sort());

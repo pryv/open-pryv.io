@@ -102,6 +102,65 @@
   `jwks_uri` is now refused (`invalid_client`), for every client; with an inline key set any `jku` is refused. The
   keys were and are always read from the registered set.
 
+### Relationships: the `reach` feature (off by default)
+
+- A consent relationship can carry a new feature, `reach`, true only when the offer (`request.features.reach`) and
+  the accept (`features.reach`) both say `true` on a delegable invite (`accessType: 'app'`); absent on either side it
+  is false, and a membership or a non-delegable invite never has it.
+  The resolved value is stamped where `chat` and `systemMessaging` are (both relationship accesses, the accept, the
+  delivered accept, the inbox mirror) and on the relationship record, which also records `delegable` (the invite
+  asked `accessType: 'app'`).
+- The accepting account turns it off with a `consent/scope-update-cmc` carrying `features: { reach: false }` (alone
+  or with `newPermissions`): its grant first, then the requesting side's copy and record. Any other `features` value
+  on a scope update is refused at write (`cmc-scope-update-feature-refused`).
+- On a relationship with `reach`, the accepting core refuses an access created through the consent grant without a
+  stamp naming who it is for (`cmc-stamp-required`). Relationships without it are unchanged. A reach access
+  (`clientData.cmc.role: 'reach-child'`) is admitted only with this core's own `cmc.reach.enabled`, read-only, on
+  named data streams, expiring within `cmc.reach.maxTtl`; it carries `accessCreation`, `webhooks` and `secretSharing`
+  forbidden (`cmc-reach-stamp-refused`, `cmc-reach-stamp-invalid`). Its permissions and expiry are then changed by
+  the personal access only: an `accesses.update` changing them through another access, the consent grant included,
+  is refused (`cmc-reach-child-update-refused`).
+- New method `cmc.reachRoster` (`GET /{username}/cmc/reach/roster`, batch included) on the requesting account: its
+  relationships by ids that carry no identity (`id` per counterparty, `scope` per scope stream), with `state`,
+  `delegable`, `reach`, `sameCore` and `since`, paged (`limit`, `after`, `scope`). It needs
+  `cmc.reach.enabled: true` (`cmc-reach-disabled`) and `relationshipReach: allowed` on the calling access, and on its
+  consent grant for an OAuth session or an access it created (`cmc-reach-forbidden`); the caller sees the scopes it
+  anchors. Each call takes one ask token of the principal (`cmc-reach-rate-limited`).
+- New method `cmc.reachAccess` (`POST /{username}/cmc/reach/access`, batch included): a short-lived read-only access
+  on the accepting account (`{ access: { id, apiEndpoint, expires }, reused }`), within the consent grant as it
+  stands (read live), `read` only, two hours at most, one per (principal, relationship, permission set), reused while
+  it has `cmc.reach.minTtl` left. Error ids `cmc-reach-unavailable` (one answer, no detail),
+  `cmc-reach-scope-required`, `cmc-reach-permissions-not-subset`, `cmc-reach-expiry-out-of-range`,
+  `cmc-reach-rate-limited`, `cmc-reach-in-flight`, `cmc-reach-peer-unreachable`, `cmc-reach-peer-rejected`. Audit
+  rows `cmc.reach.minted`, `cmc.reach.reused`, `cmc.reach.refused`.
+- A reach access ends with the consent (the accepting core's cascade), with reach turned off, when the requesting
+  side ends the relationship (swept through the grant first), when the access that reached it (or the consent grant
+  of the OAuth sessions that reached it) is deleted through any path or expires, when that access or grant loses
+  `relationshipReach: allowed` or the anchor that covered the relationship, when the accepting account narrows the
+  grant (the reach access is narrowed with it), and at its expiry; a delete the accepting core did not take is
+  retried by the periodic pass.
+- New configuration keys `cmc.reach.*` (`enabled` false, `sameCoreOnly` true, `minTtl` / `defaultTtl` / `maxTtl`
+  60 / 300 / 7200 s, `ratePerMinute`, `mintBurst`, `askRatePerMinute`, `askBurst`, `inFlightWaitMs`), all listed in
+  `default-config.yml` (YAML only in this release, not in the platform store). Every core of a platform must run
+  this release before `cmc.reach.enabled` is set on any of them.
+
+### OAuth: registry clients and relationship reach
+
+- New feature permission `relationshipReach`, the one feature never held by default: only an explicit `allowed`
+  gives it (the personal access holds it implicitly); an access gives it to a child only when it holds it.
+- A registry client registered with `--allow-feature relationshipReach` may be offered `relationshipReach: allowed`
+  together with `read` entries on the account's `:_cmc:apps:` streams (never the tree's root, a `chats` or a
+  `collectors` segment): they designate the relationships it may list and reach, and give no read of those
+  streams. Without that registration such offers are refused as before.
+- An access under a registry client's consent (its grant, its sessions, the sessions derived from them and the
+  accesses they create), and any OAuth session that holds `relationshipReach`, reads, lists and writes nothing
+  under `:_cmc:`, whatever its permissions. Sessions of an app-account client are unchanged. Sessions and the accesses
+  they create record their lineage (`clientData.oauth.lineage`: `registry`, `cmc` or `access`, written by the server
+  only, refused on `accesses.create` and `accesses.update` like the rest of `clientData.oauth`); a registry grant
+  records `lineage: 'registry'` next to `grantOf`. A consent offer of a CMC request, and the `newPermissions` of a
+  scope request or a scope update, may not hold `relationshipReach: allowed` (`cmc-invalid-event-content` at write;
+  a scope update that would add it to a grant is refused by the handler, `cmc-scope-update-feature-refused`).
+
 ### OAuth: exchanging a shared access for a session bound to a resource server
 
 - Token exchange accepts a second subject type, `urn:pryv:params:oauth:token-type:access`: a registry client

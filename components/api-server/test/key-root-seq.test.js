@@ -21,6 +21,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { getConfigSync } = require('@pryv/boiler');
+const { childTestEnv } = require('test-helpers');
 const { resolveTokenProtection } = require('business/src/accesses/tokenProtection.ts');
 const { ledgerKey, writeErasureRecord, readErasureRecord, usernameHash, LEDGER_PREFIX, userIdHash } = require('business/src/erasureLedger/index.ts');
 const { transferIdentityKey, transferLinkKey } = require('api-server/src/methods/helpers/autoDeletionPolicy.ts');
@@ -106,7 +107,7 @@ describe('[KRAC] the key root on a running core', function () {
   it('[KRAC2] the start: the row is written once, never by a command-line tool; another root is refused before the token checks', async () => {
     await platformDB.deletePlatformKv(KEY_ROOT_CHECK_ROW);
     // A command-line tool reads the stores and never writes the row.
-    const cli = spawnSync('node', [path.join(REPO_ROOT, 'bin/access-tokens.js'), 'status'], { cwd: REPO_ROOT, encoding: 'utf8', timeout: 45000 });
+    const cli = spawnSync('node', [path.join(REPO_ROOT, 'bin/access-tokens.js'), 'status'], { cwd: REPO_ROOT, encoding: 'utf8', env: { ...process.env, ...childTestEnv() }, timeout: 45000 });
     assert.equal(cli.status, 0, cli.stdout + cli.stderr);
     assert.equal(await platformDB.getPlatformKv(KEY_ROOT_CHECK_ROW), null, 'bin/access-tokens.js status wrote the row');
 
@@ -138,7 +139,7 @@ describe('[KRAC] the key root on a running core', function () {
     const { getAPIVersion } = require('middleware/src/project_version.ts');
     const key = keyRootProgressRowKey(String(getConfigSync().get('core:id') ?? 'single'));
     await platformDB.deletePlatformKv(key);
-    spawnSync('node', [path.join(REPO_ROOT, 'bin/keys.js'), 'status'], { cwd: REPO_ROOT, encoding: 'utf8', timeout: 45000 });
+    spawnSync('node', [path.join(REPO_ROOT, 'bin/keys.js'), 'status'], { cwd: REPO_ROOT, encoding: 'utf8', env: { ...process.env, ...childTestEnv() }, timeout: 45000 });
     assert.equal(await platformDB.getPlatformKv(key), null, 'bin/keys.js status wrote a progress row');
     await start();
     const row = parseProgressRow(await platformDB.getPlatformKv(key));

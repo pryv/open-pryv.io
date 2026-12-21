@@ -176,7 +176,8 @@ describe('[CMCRL] cmc relationship record', () => {
         inviteEventId: 'invite-open',
         mode: 'open-link',
         membership: false,
-        features: { chat: true, systemMessaging: true },
+        features: { chat: true, systemMessaging: true, reach: false },
+        delegable: false,
         state: 'live',
         acceptedAt: rec.content.acceptedAt,
       });

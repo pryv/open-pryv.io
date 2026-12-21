@@ -174,6 +174,14 @@ const ALL_METHODS = [
   'account.addressAliases.create',
   'account.addressAliases.list',
   'account.addressAliases.delete',
+  // Relationship reach (CMC): the roster and the reach access of the
+  // requesting account, and one row per reach access outcome (emitted
+  // directly by the method; `refused` goes to syslog only).
+  'cmc.reachRoster',
+  'cmc.reachAccess',
+  'cmc.reach.minted',
+  'cmc.reach.reused',
+  'cmc.reach.refused',
   // Activity counts of the account's audit trail (personal token).
   'audit.getSummary',
   // Account transfer to a beneficiary: public, the mailed link is the
@@ -350,6 +358,8 @@ const WITHOUT_USER_METHODS = [
   'oauth.client.account_unbound',
   // SSO refusals resolve no user (no-account / unproved email).
   'sso.refused',
+  // A refused reach access: syslog only, as a refused token exchange.
+  'cmc.reach.refused',
   ...AREAS.flatMap((a) => a.withoutUser)
 ];
 

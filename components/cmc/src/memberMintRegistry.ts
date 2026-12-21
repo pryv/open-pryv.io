@@ -73,6 +73,9 @@ type RegistryOptions = {
   store?: BudgetStore;
   logger?: CmcLogger;
   now?: () => number;
+  // The key prefixes of the buckets in the store, per kind (the member mint
+  // ones when absent): a second registry (relationship reach) keeps its own.
+  keyPrefixes?: Partial<Record<BudgetKind, string>>;
 };
 
 // `via`: where the token was taken (the shared store, or this process when
@@ -185,6 +188,10 @@ class MemberMintRegistry {
     return (this.options.now ?? Date.now)();
   }
 
+  private keyPrefixOf (kind: BudgetKind): string {
+    return this.options.keyPrefixes?.[kind] ?? KEY_PREFIX[kind];
+  }
+
   private limitsOf (kind: BudgetKind): BucketLimits {
     const raw = typeof this.options.limits === 'function' ? this.options.limits() : this.options.limits;
     const d = defaultLimits()[kind];
@@ -206,7 +213,7 @@ class MemberMintRegistry {
 
   private async casReserve (store: BudgetStore, via: TokenSource, kind: BudgetKind, membershipAccessId: string): Promise<ReserveResult> {
     const limits = this.limitsOf(kind);
-    const key = KEY_PREFIX[kind] + membershipAccessId;
+    const key = this.keyPrefixOf(kind) + membershipAccessId;
     for (let tries = 0; tries < CAS_TRIES; tries++) {
       const row = await store.get(key);
       const now = this.now();
@@ -263,7 +270,7 @@ class MemberMintRegistry {
    */
   async refund (kind: BudgetKind, membershipAccessId: string, via: TokenSource = 'shared'): Promise<void> {
     const limits = this.limitsOf(kind);
-    const key = KEY_PREFIX[kind] + membershipAccessId;
+    const key = this.keyPrefixOf(kind) + membershipAccessId;
     const store = via === 'local' ? this.local : this.store;
     try {
       for (let tries = 0; tries < CAS_TRIES; tries++) {

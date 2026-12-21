@@ -568,6 +568,24 @@ describe('[CMCHS] cmc/handleSystem', () => {
       assert.equal(calls.length, 0);
     });
 
+    it('[RFO12C] a scope update that hands relationshipReach to the requester is refused by the handler (a replay), nothing applied', async () => {
+      const mall = fakeMall([CHANNEL_ACCESS]);
+      const { fetch, calls } = fakeFetch({ status: 201, body: {} });
+      const trigger = {
+        ...SCOPE_UPDATE_TRIGGER,
+        content: {
+          ...SCOPE_UPDATE_TRIGGER.content,
+          accessId: 'acc-back-channel',
+          newPermissions: [{ streamId: 'fertility', level: 'read' }, { feature: 'relationshipReach', setting: 'allowed' }],
+        },
+      };
+      const r = await handleSystemScopeUpdate({ userId: 'u1', triggerEvent: trigger, selfIdentity: SELF, deps: { mall, fetch } });
+      assert.equal(r.ok, false);
+      assert.equal(r.reason, 'cmc-scope-update-feature-refused');
+      assert.equal(mall.calls.accessesUpdated.length, 0);
+      assert.equal(calls.length, 0);
+    });
+
     it('[HS28a] auto-merges CMC-machinery permissions back when caller omits them', async () => {
       // Access with the typical CMC-machinery + one user-facing perm.
       const accessWithMachinery = {
