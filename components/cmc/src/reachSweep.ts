@@ -19,7 +19,8 @@
  * - `sweepPrincipal`: a principal ends (its access or grant deleted, it lost
  *   the feature or an anchor): its children are deleted through their grants
  *   (`keepScope`: the scopes it still anchors are kept).
- * - `runPass`: expired records become `absent`; residuals are retried.
+ * - `runPass`: expired records become `absent`; residuals are retried; the
+ *   children of a principal that expired (not deleted) are deleted.
  * - `sweepErasedAccount`: the account is erased: every live child.
  */
 
@@ -103,13 +104,25 @@ function createReachSweep (deps: ReachSweepDeps) {
     return mine.length;
   }
 
-  async function runPass (userId: string): Promise<{ expired: number; retried: number }> {
+  async function runPass (userId: string): Promise<{ expired: number; retried: number; principalsExpired: number }> {
     const all = (await records(userId)).filter(open);
     const t = now();
     let expired = 0;
     let retried = 0;
-    const residuals = all.filter((r) => r.state === 'residual' && r.expires > t);
-    const endpoints = residuals.length > 0 ? await endpointsOf(userId) : new Map<string, string>();
+    let principalsExpired = 0;
+    const pending = all.filter((r) => r.expires > t && (r.state === 'residual' || r.principal !== 'personal'));
+    const list = pending.length > 0 ? await deps.mall.accesses.get(userId, {}) : [];
+    const endpoints = new Map<string, string>();
+    // The principals that expired (not deleted: a deletion sweeps on its own).
+    const expiredPrincipals = new Set<string>();
+    for (const a of Array.isArray(list) ? list : []) {
+      const base = accessBaseId(a?.id) ?? a?.id;
+      if (typeof base !== 'string') continue;
+      const endpoint = peerEndpointOf(a, 'counterparty');
+      if (typeof endpoint === 'string') endpoints.set(base, endpoint);
+      const expires = (a as { expires?: unknown }).expires;
+      if (typeof expires === 'number' && expires <= t) expiredPrincipals.add('access:' + base).add('grant:' + base);
+    }
     for (const r of all) {
       if (r.expires <= t) {
         await ledger.setState(ledgerDeps, userId, r.eventId, r.childAccessId, 'absent');
@@ -117,9 +130,12 @@ function createReachSweep (deps: ReachSweepDeps) {
       } else if (r.state === 'residual') {
         await deleteChild(userId, r, endpoints.get(r.relationshipAccessId) ?? null);
         retried++;
+      } else if (expiredPrincipals.has(r.principal)) {
+        await deleteChild(userId, r, endpoints.get(r.relationshipAccessId) ?? null);
+        principalsExpired++;
       }
     }
-    return { expired, retried };
+    return { expired, retried, principalsExpired };
   }
 
   async function sweepErasedAccount (userId: string, accesses: CmcAccessLike[]): Promise<number> {

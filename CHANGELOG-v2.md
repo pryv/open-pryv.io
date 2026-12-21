@@ -28,7 +28,8 @@
 ### Relationships: the `reach` feature (off by default)
 
 - A consent relationship can carry a new feature, `reach`, true only when the offer (`request.features.reach`) and
-  the accept (`features.reach`) both say `true`; absent on either side it is false, and a membership never has it.
+  the accept (`features.reach`) both say `true` on a delegable invite (`accessType: 'app'`); absent on either side it
+  is false, and a membership or a non-delegable invite never has it.
   The resolved value is stamped where `chat` and `systemMessaging` are (both relationship accesses, the accept, the
   delivered accept, the inbox mirror) and on the relationship record, which also records `delegable` (the invite
   asked `accessType: 'app'`).
@@ -46,7 +47,8 @@
   relationships by ids that carry no identity (`id` per counterparty, `scope` per scope stream), with `state`,
   `delegable`, `reach`, `sameCore` and `since`, paged (`limit`, `after`, `scope`). It needs
   `cmc.reach.enabled: true` (`cmc-reach-disabled`) and `relationshipReach: allowed` on the calling access, and on its
-  consent grant for an access of OAuth lineage (`cmc-reach-forbidden`); the caller sees the scopes it anchors.
+  consent grant for an OAuth session or an access it created (`cmc-reach-forbidden`); the caller sees the scopes it
+  anchors. Each call takes one ask token of the principal (`cmc-reach-rate-limited`).
 - New method `cmc.reachAccess` (`POST /{username}/cmc/reach/access`, batch included): a short-lived read-only access
   on the accepting account (`{ access: { id, apiEndpoint, expires }, reused }`), within the consent grant as it
   stands (read live), `read` only, two hours at most, one per (principal, relationship, permission set), reused while
@@ -56,7 +58,7 @@
   rows `cmc.reach.minted`, `cmc.reach.reused`, `cmc.reach.refused`.
 - A reach access ends with the consent (the accepting core's cascade), with reach turned off, when the requesting
   side ends the relationship (swept through the grant first), when the access that reached it (or the consent grant
-  of the OAuth sessions that reached it) is deleted through any path, when that access or grant loses
+  of the OAuth sessions that reached it) is deleted through any path or expires, when that access or grant loses
   `relationshipReach: allowed` or the anchor that covered the relationship, when the accepting account narrows the
   grant (the reach access is narrowed with it), and at its expiry; a delete the accepting core did not take is
   retried by the periodic pass.

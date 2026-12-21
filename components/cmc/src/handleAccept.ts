@@ -306,6 +306,9 @@ async function handleAccept (params: {
     features.chat = false;
     features.reach = false;
   }
+  // Reach acts through a delegable grant only (an invite asking `accessType:
+  // 'app'`): recorded false on any other, so the record says what holds.
+  if ((offerRequest as { accessType?: unknown } | null | undefined)?.accessType !== 'app') features.reach = false;
 
   // The counterparty (requester): the identity the offer claims, taken only
   // once it is verified to be the one the capability URL belongs to (the

@@ -106,13 +106,18 @@ function baseOf (id: unknown): string | null {
   return typeof id === 'string' && id.length > 0 ? id.split(':')[0] : null;
 }
 
-/** The principal of a caller, before it is judged. */
-function reachPrincipalOf (caller: ReachCaller): Principal {
+/**
+ * The principal of a caller, before it is judged; null (refused) for an
+ * access of OAuth lineage that names no grant (no such row is written: a
+ * future shape fails closed).
+ */
+function reachPrincipalOf (caller: ReachCaller): Principal | null {
   if (caller.isPersonal()) return { kind: 'personal', key: 'personal' };
   const oauth = caller.clientData?.oauth;
   if (oauth != null && typeof oauth === 'object') {
     const grantId = baseOf(oauth.dataGrantId) ?? (typeof oauth.grantOf === 'string' ? baseOf(caller.id) : null);
     if (grantId != null) return { kind: 'grant', key: 'grant:' + grantId, accessId: grantId };
+    return null;
   }
   const own = baseOf(caller.id) ?? '';
   return { kind: 'access', key: 'access:' + own, accessId: own };
@@ -131,6 +136,7 @@ type AuthorityDeps = {
 async function reachAuthorityOf (caller: ReachCaller, deps: AuthorityDeps): Promise<ReachAuthority | null> {
   if (!caller.canReachRelationships()) return null;
   const principal = reachPrincipalOf(caller);
+  if (principal == null) return null;
   const launchId = caller.clientData?.oauth?.launch?.reach?.id;
   const launchReachId = typeof launchId === 'string' && launchId.length > 0 ? launchId : null;
   if (principal.kind === 'personal') return { principal, covers: () => true, launchReachId, clientId: null };

@@ -108,12 +108,15 @@ type BudgetKv = {
  */
 function actorOf (context: MethodContext, authority: ReachAuthority): { name: string; clientId?: string } {
   const access = context.access as unknown as { name?: unknown; isPersonal?: () => boolean; clientData?: { oauth?: { client?: { name?: unknown } | null } | null } | null } | null;
+  // Display text: runs of whitespace (tabs, double spaces) as one space.
+  const tidy = (value: unknown): string => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, 200).trim() : '');
   if (authority.clientId != null) {
-    const stamped = access?.clientData?.oauth?.client?.name;
-    return { name: typeof stamped === 'string' && stamped.length > 0 ? stamped.slice(0, 200) : authority.clientId, clientId: authority.clientId };
+    const stamped = tidy(access?.clientData?.oauth?.client?.name);
+    return { name: stamped.length > 0 ? stamped : authority.clientId, clientId: authority.clientId };
   }
   if (access?.isPersonal?.() === true) return { name: 'personal' };
-  return { name: typeof access?.name === 'string' && access.name.length > 0 ? access.name.slice(0, 200) : 'access' };
+  const own = tidy(access?.name);
+  return { name: own.length > 0 ? own : 'access' };
 }
 
 /**
@@ -236,6 +239,12 @@ export default async function (api: Api) {
       try {
         const mall = await buildMallForCmc();
         const authority = await authorityOf(context, config, mall);
+        // One ask token of the principal (the roster reads every relationship
+        // record and access of the account).
+        const ask = await registry.reserve('ask', userIdOf(context) + '/' + authority.principal.key);
+        if (!ask.ok) {
+          return next(reachError({ status: 429, id: CmcErrorIds.REACH_RATE_LIMITED, message: 'Too many reach requests; retry later.', retryAfterSeconds: ask.retryAfterSeconds }));
+        }
         const page = await reachRoster.buildRoster({
           mall: mall as unknown as reachRoster.RosterDeps['mall'],
           isLocalCounterparty: isLocalCounterpartyFor(config),

@@ -56,25 +56,25 @@ function fakeMall ({ accesses, inviteAccessType = 'app' }) {
   };
 }
 
-function relationship ({ reach = true, completed = true } = {}) {
+function relationship ({ reach = true, completed = true, id = 'rel-1', scope = SCOPE, endpoint = GRANT_ENDPOINT } = {}) {
   return {
-    id: 'rel-1',
+    id,
     type: 'app',
     clientData: {
       cmc: {
         role: 'counterparty',
         capabilityId: 'cap',
-        scopeStreamId: SCOPE,
+        scopeStreamId: scope,
         inviteEventId: 'inv-1',
         features: { reach },
-        counterparty: { ...ALICE, ...(completed ? { apiEndpoint: GRANT_ENDPOINT } : {}) },
+        counterparty: { ...ALICE, ...(completed ? { apiEndpoint: endpoint } : {}) },
       },
     },
   };
 }
 
 /** A fake accepting core: the grant reads `bound`; answers by path. */
-function fakePeer ({ bound = [{ streamId: 'notes', level: 'read' }, { streamId: 'vitals', level: 'contribute' }], grantType = 'app', create = null } = {}) {
+function fakePeer ({ bound = [{ streamId: 'notes', level: 'read' }, { streamId: 'vitals', level: 'contribute' }], grantType = 'app', create = null, createDelayMs = 0 } = {}) {
   const calls = [];
   const children = new Map();
   const failing = { childRead: false, childDelete: false };
@@ -82,8 +82,12 @@ function fakePeer ({ bound = [{ streamId: 'notes', level: 'read' }, { streamId: 
   const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   const fetch = async (url, init = {}) => {
     const method = init.method ?? 'GET';
-    const path = new URL(url).pathname.replace(/^\//, '');
-    calls.push({ method, path, body: init.body != null ? JSON.parse(init.body) : null });
+    const u = new URL(url);
+    const path = u.pathname.replace(/^\//, '');
+    const h = init.headers instanceof Headers ? Object.fromEntries(init.headers.entries()) : (init.headers ?? {});
+    const token = decodeURIComponent(u.username || '') || h.authorization || h.Authorization || '';
+    calls.push({ method, path, token, body: init.body != null ? JSON.parse(init.body) : null });
+    if (method === 'POST' && createDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, createDelayMs));
     if (path === 'access-info') return json(200, { id: 'grant-1', type: grantType, permissions: bound, clientData: { cmc: { role: 'counterparty' } } });
     if (path.startsWith('accesses/') && ((method === 'GET' && failing.childRead) || (method === 'DELETE' && failing.childDelete))) {
       return json(500, { error: { id: 'unexpected-error' } });
@@ -123,13 +127,13 @@ function fakeRegistry ({ askOk = true, mintOk = true } = {}) {
 const AUTHORITY = (extra = {}) => ({ principal: { key: 'access:app-1' }, covers: () => true, launchReachId: null, clientId: null, ...extra });
 const ACTOR = { name: 'Care App' };
 
-async function run ({ mall, peer, registry = fakeRegistry(), input, authority = AUTHORITY(), settings = SETTINGS, isLocalCounterparty, userId = USER }) {
+async function run ({ mall, peer, registry = fakeRegistry(), input, authority = AUTHORITY(), settings = SETTINGS, isLocalCounterparty, userId = USER, peerPolicy = { hostAllowed: () => true, urlAllowed: () => true } }) {
   return await handleReachAccess({
     userId,
     authority,
     actor: ACTOR,
     input,
-    deps: { mall, fetch: peer.fetch, timeoutMs: 2000, settings, registry, isLocalCounterparty, peerPolicy: { hostAllowed: () => true, urlAllowed: () => true } },
+    deps: { mall, fetch: peer.fetch, timeoutMs: 2000, settings, registry, isLocalCounterparty, peerPolicy },
   });
 }
 
@@ -264,6 +268,112 @@ describe('[CMCRRM] cmc relationship reach: the reach access', () => {
     assert.equal(reachRecords(mall)[0].content.childAccessId, healed.access.id);
     // every refusal gave its mint token back
     assert.equal(registry.log.filter((l) => l[0] === 'refund' && l[1] === 'mint').length, 2);
+  });
+
+  it('[RRM4] several relationships for one id: scope required; with it, the right one', async () => {
+    const SCOPE2 = ':_cmc:apps:clinic:b';
+    const mall = fakeMall({ accesses: [relationship(), relationship({ id: 'rel-2', scope: SCOPE2, endpoint: 'https://granttok2@alice.pryv.example.com/' })] });
+    const peer = fakePeer();
+    const id = await aliceId(mall);
+    const ambiguous = await run({ mall, peer, input: { id } });
+    assert.equal(ambiguous.status, 400);
+    assert.equal(ambiguous.id, 'cmc-reach-scope-required');
+    assert.equal(peer.calls.length, 0);
+    const key = await ids.reachKeyOf({ mall }, USER);
+    const chosen = await run({ mall, peer, input: { id, scope: ids.scopeIdOf(key, SCOPE2) } });
+    assert.equal(chosen.ok, true, JSON.stringify(chosen));
+    assert.equal(chosen.audit.relationshipAccessId, 'rel-2');
+    assert.equal(chosen.audit.scopeStreamId, SCOPE2);
+    assert.ok(peer.calls.length > 0 && peer.calls.every((c) => c.token === 'granttok2'), JSON.stringify(peer.calls.map((c) => c.token)));
+  });
+
+  it('[RRM8] record first: a record that cannot be written deletes the new child; a record taken by another worker answers the winner\'s child', async () => {
+    const records = (mall) => [...mall._events.values()].filter((e) => e.type === 'cmc-internal/reach-cmc');
+    // the write fails
+    {
+      const mall = fakeMall({ accesses: [relationship()] });
+      const create = mall.events.create;
+      mall.events.create = async (u, e) => {
+        if (e.type === 'cmc-internal/reach-cmc') throw new Error('storage down');
+        return create(u, e);
+      };
+      const peer = fakePeer();
+      const registry = fakeRegistry();
+      const r = await run({ mall, peer, registry, input: { id: await aliceId(mall) } });
+      assert.equal(r.status, 503, JSON.stringify(r));
+      assert.equal(r.id, 'cmc-reach-peer-unreachable');
+      assert.equal(peer.children.size, 0, 'the new child is deleted');
+      assert.ok(peer.calls.some((c) => c.method === 'DELETE'));
+      assert.equal(records(mall).length, 0);
+      assert.ok(registry.log.some((l) => l[0] === 'refund' && l[1] === 'mint'));
+    }
+    // another worker took the record first
+    {
+      const mall = fakeMall({ accesses: [relationship()] });
+      const peer = fakePeer();
+      const create = mall.events.create;
+      mall.events.create = async (u, e) => {
+        if (e.type === 'cmc-internal/reach-cmc') {
+          const ours = peer.children.get(e.content.childAccessId);
+          peer.children.set('winner', { ...ours, id: 'winner', token: 'wintok' });
+          await create(u, { ...e, content: { ...e.content, childAccessId: 'winner' } });
+          const err = new Error('exists'); err.id = 'item-already-exists'; throw err;
+        }
+        return create(u, e);
+      };
+      const r = await run({ mall, peer, input: { id: await aliceId(mall) } });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(r.reused, true);
+      assert.equal(r.access.id, 'winner');
+      assert.equal(new URL(r.access.apiEndpoint).username, 'wintok');
+      assert.deepEqual([...peer.children.keys()], ['winner'], 'our child is deleted');
+    }
+  });
+
+  it('[RRM11] in-flight: a second call waits and reuses; past the wait 429', async () => {
+    // waits, then reuses the first call's child
+    {
+      const mall = fakeMall({ accesses: [relationship()] });
+      const peer = fakePeer({ createDelayMs: 30 });
+      const id = await aliceId(mall);
+      const settings = { ...SETTINGS, inFlightWaitMs: 2000 };
+      const [a, b] = await Promise.all([run({ mall, peer, input: { id }, settings }), run({ mall, peer, input: { id }, settings })]);
+      assert.equal(a.ok && b.ok, true, JSON.stringify([a, b]));
+      assert.equal(a.access.id, b.access.id);
+      assert.deepEqual([a.reused, b.reused].sort(), [false, true]);
+      assert.equal(peer.calls.filter((c) => c.method === 'POST').length, 1);
+    }
+    // the first call outlives the wait: 429
+    {
+      const mall = fakeMall({ accesses: [relationship()] });
+      const peer = fakePeer({ createDelayMs: 300 });
+      const id = await aliceId(mall);
+      const settings = { ...SETTINGS, inFlightWaitMs: 20 };
+      const [a, b] = await Promise.all([run({ mall, peer, input: { id }, settings }), run({ mall, peer, input: { id }, settings })]);
+      const refused = [a, b].find((r) => !r.ok);
+      assert.ok(refused != null, JSON.stringify([a, b]));
+      assert.equal(refused.status, 429);
+      assert.equal(refused.id, 'cmc-reach-in-flight');
+      assert.equal(refused.retryAfterSeconds, 1);
+      assert.ok([a, b].some((r) => r.ok));
+    }
+  });
+
+  it('[RAS9] sameCoreOnly: a counterparty of another core is unavailable; with the key off it mints, through the peer-host gate', async () => {
+    const mall = fakeMall({ accesses: [relationship()] });
+    const id = await aliceId(mall);
+    const peer = fakePeer();
+    const other = await run({ mall, peer, input: { id }, settings: { ...SETTINGS, sameCoreOnly: true }, isLocalCounterparty: async () => false });
+    assert.equal(other.id, 'cmc-reach-unavailable');
+    assert.equal(peer.calls.length, 0);
+    const blocked = await run({ mall, peer, input: { id }, peerPolicy: { hostAllowed: () => false, urlAllowed: () => false } });
+    assert.equal(blocked.status, 503, JSON.stringify(blocked));
+    assert.equal(blocked.id, 'cmc-reach-peer-unreachable');
+    assert.equal(peer.calls.length, 0);
+    const local = await run({ mall, peer, input: { id }, settings: { ...SETTINGS, sameCoreOnly: true }, isLocalCounterparty: async () => true });
+    assert.equal(local.ok, true, JSON.stringify(local));
+    const allowed = await run({ mall, peer, input: { id, permissions: [{ streamId: 'notes', level: 'read' }] } });
+    assert.equal(allowed.ok, true, JSON.stringify(allowed));
   });
 
   it('[RRM9] the accepting core refuses: stamp refused or invalid is unavailable; another 4xx is peer-rejected with its id; 5xx is unreachable; the mint token is given back', async () => {

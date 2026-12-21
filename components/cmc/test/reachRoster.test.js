@@ -198,4 +198,33 @@ describe('[CMCRRO] cmc relationship reach: ids and roster', () => {
       assert.equal(await R.reachAuthorityOf(session, { readAccess: async () => row }), null, JSON.stringify(row));
     }
   });
+
+  it('[RRM3] the principal is judged: a session whose grant lost the feature, or no longer anchors the scope, is refused though its own row holds both', async () => {
+    const session = caller({ permissions: [{ streamId: SCOPE_A, level: 'read' }, REACH], clientData: { oauth: { dataGrantId: 'g1' } } });
+    const grant = (permissions) => ({ id: 'g1', permissions, clientData: { oauth: { grantOf: 'client-x' } } });
+    // both hold both: covered
+    const ok = await R.reachAuthorityOf(session, { readAccess: async () => grant([{ streamId: SCOPE_A, level: 'read' }, REACH]) });
+    assert.equal(ok.covers(SCOPE_A), true);
+    // the grant lost the feature: refused
+    assert.equal(await R.reachAuthorityOf(session, { readAccess: async () => grant([{ streamId: SCOPE_A, level: 'read' }]) }), null);
+    // the grant anchors another scope only: the session's own anchor covers nothing
+    const moved = await R.reachAuthorityOf(session, { readAccess: async () => grant([{ streamId: SCOPE_B, level: 'read' }, REACH]) });
+    assert.equal(moved.covers(SCOPE_A), false);
+    assert.equal(moved.covers(SCOPE_B), false);
+    // an access a session created is judged by the same grant
+    const child = caller({ id: 'child-1', permissions: [{ streamId: SCOPE_A, level: 'read' }, REACH], clientData: { oauth: { dataGrantId: 'g1' } } });
+    assert.equal(await R.reachAuthorityOf(child, { readAccess: async () => grant([{ streamId: SCOPE_A, level: 'read' }]) }), null);
+  });
+
+  it('[RRM3B] an access of OAuth lineage that names no grant is refused (fails closed), feature and anchor held', async () => {
+    let read = 0;
+    for (const oauth of [{}, { lineage: 'registry' }, { dataGrantId: '' }, { grantOf: 7 }]) {
+      const odd = caller({ permissions: [{ streamId: SCOPE_A, level: 'read' }, REACH], clientData: { oauth } });
+      assert.equal(await R.reachAuthorityOf(odd, { readAccess: async () => { read++; return null; } }), null, JSON.stringify(oauth));
+    }
+    assert.equal(read, 0, 'no grant read');
+    // a plain app access is its own principal, as before
+    const plain = await R.reachAuthorityOf(caller({ permissions: [{ streamId: SCOPE_A, level: 'read' }, REACH] }), { readAccess: async () => null });
+    assert.equal(plain.principal.key, 'access:caller-1');
+  });
 });

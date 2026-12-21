@@ -352,6 +352,23 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
       assert.ok(typeof res.body.results[0].next === 'string');
     });
 
+    it('[RRO8A] the roster takes one ask token of the principal: past the budget 429 with Retry-After', async function () {
+      const app = await appAccess([{ streamId: relA.inviteStream, level: 'read' }, { feature: 'relationshipReach', setting: 'allowed' }]);
+      const restore = injectTestConfigSnapshot({ cmc: { reach: { enabled: true, askBurst: 2, askRatePerMinute: 1 } } });
+      try {
+        for (let i = 0; i < 2; i++) {
+          const ok = await roster(app.token);
+          assert.strictEqual(ok.status, 200, i + ' ' + JSON.stringify(ok.body));
+        }
+        const refused = await roster(app.token);
+        assert.strictEqual(refused.status, 429, JSON.stringify(refused.body));
+        assert.strictEqual(refused.body.error.data?.id, 'cmc-reach-rate-limited');
+        assert.ok(Number(refused.headers['retry-after']) >= 1, JSON.stringify(refused.headers));
+      } finally {
+        restore();
+      }
+    });
+
     it('[RAS8A] cmc:reach:enabled false: the roster is refused 400', async function () {
       const restore = injectTestConfigSnapshot({ cmc: { reach: { enabled: false } } });
       try {
@@ -406,6 +423,56 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
       // the ledger record holds no token
       const ledger = await coreRequest.get(practice.eventsPath).set('Authorization', practice.token).query({ streams: [':_cmc:_internal:members'] });
       assert.ok(!JSON.stringify(ledger.body).includes(token));
+    });
+
+    it('[RAS2B] an access name with a tab or a run of spaces is stamped with single spaces and mints', async function () {
+      await relate('mint-name');
+      const created = await coreRequest.post(practice.accessesPath).set('Authorization', practice.token).send({
+        type: 'app',
+        name: 'Care\tApp  ' + cuid().slice(-6),
+        permissions: [{ streamId: APP_ROOT + ':mint-name', level: 'read' }, { feature: 'relationshipReach', setting: 'allowed' }],
+      });
+      assert.strictEqual(created.status, 201, JSON.stringify(created.body));
+      const app = created.body.access;
+      const entry = await entryOf(app.token, 'mint-name');
+      const res = await reachAccess(app.token, { id: entry.id });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      const child = await accessById(patient, res.body.access.id);
+      assert.strictEqual(child.clientData.cmc.actor.name, app.name.replace(/\s+/g, ' '));
+    });
+
+    it('[RAS10] audit: minted and reused rows on the requesting account; the create on the accepting account names the practice and the application; no token anywhere', async function () {
+      await relate('mint-audit');
+      const app = await appAccess([{ streamId: APP_ROOT + ':mint-audit', level: 'read' }, { feature: 'relationshipReach', setting: 'allowed' }]);
+      const entry = await entryOf(app.token, 'mint-audit');
+      const first = await reachAccess(app.token, { id: entry.id });
+      assert.strictEqual(first.status, 200, JSON.stringify(first.body));
+      const again = await reachAccess(app.token, { id: entry.id });
+      assert.strictEqual(again.body.reused, true, JSON.stringify(again.body));
+      const refused = await reachAccess(app.token, { id: 'p' + 'z'.repeat(26) });
+      assert.strictEqual(refused.status, 400, JSON.stringify(refused.body));
+      const token = new URL(first.body.access.apiEndpoint).username;
+      const auditOf = async (actor) => {
+        const res = await coreRequest.get(actor.eventsPath).set('Authorization', actor.token).query({ streams: [':_audit:'], limit: 1000 });
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        return res.body.events;
+      };
+      const rows = await pollUntil('reach audit rows', async () => {
+        const events = (await auditOf(practice)).filter((e) => typeof e.content?.action === 'string' && e.content.action.startsWith('cmc.reach.'));
+        const actions = new Set(events.map((e) => e.content.action));
+        return actions.has('cmc.reach.minted') && actions.has('cmc.reach.reused') ? events : null;
+      });
+      const minted = rows.find((e) => e.content.action === 'cmc.reach.minted' && e.content.record?.childAccessId === first.body.access.id);
+      assert.ok(minted != null, JSON.stringify(rows.map((e) => e.content)));
+      assert.strictEqual(minted.content.record.callerAccessId, app.id);
+      assert.strictEqual(minted.content.record.principal, 'access:' + app.id);
+      for (const actor of [practice, patient]) {
+        const text = JSON.stringify(await auditOf(actor));
+        assert.ok(!text.includes(token), 'no child token in the audit of ' + actor.username);
+      }
+      const child = await accessById(patient, first.body.access.id);
+      assert.strictEqual(child.clientData.cmc.group.username, practice.username);
+      assert.deepStrictEqual(child.clientData.cmc.actor, { name: app.name });
     });
 
     it('[RRM2A] one answer for an unknown id, a relationship without reach, a non-delegable one; refusals of the request itself', async function () {
@@ -586,6 +653,15 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
   });
 
   describe('[CMCRCH-FEAT] the relationship feature', function () {
+    it('[RCH3C] both sides said true on a non-delegable invite (accessType shared): reach is false on both sides and on the record', async function () {
+      const rel = await relate('feat-shared', { accessType: 'shared' });
+      assert.strictEqual(rel.grant.clientData.cmc.features.reach, false, JSON.stringify(rel.grant.clientData.cmc.features));
+      assert.strictEqual(rel.relationship.clientData.cmc.features.reach, false, JSON.stringify(rel.relationship.clientData.cmc.features));
+      const record = await recordOf(rel.inviteStream);
+      assert.strictEqual(record.content.features.reach, false);
+      assert.strictEqual(record.content.delegable, false);
+    });
+
     it('[RCH3] both sides said true: the delivered accept, both relationship accesses and the record carry reach true; delegable on the record', async function () {
       const rel = await relate('feat-on');
       assert.strictEqual(rel.relationship.clientData.cmc.features.reach, true, JSON.stringify(rel.relationship.clientData.cmc.features));
