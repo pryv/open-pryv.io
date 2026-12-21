@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### BREAKING: a core without `auth.keyRoot` refuses to start
+
+- **A core without `auth.keyRoot` refuses to start** (exit 1, its configuration check names the setting and the
+  steps), as announced with the previous release candidates. Before upgrading, on the release the platform runs: set
+  `auth.keyRoot` to the current value of `auth.adminAccessKey` on every core and restart (every derived key stays the
+  same, nothing stored changes; the `key-root` setup check turns from `warn` to "equals auth.adminAccessKey"), then
+  rotate `auth.adminAccessKey`. New installs made with `bin/init.js` already have it.
+- `bin/check-config.js` reports a missing `auth.keyRoot` as an error, the `key-root` setup check as `blocking`, and
+  the command-line tools that check the key root (`bin/access-tokens.js`, `bin/admin.js`, `bin/backup.js`,
+  `bin/platform-config.js`, `bin/keys.js pin` and the others listed in INSTALL.md "The key root") refuse to run
+  without it. `bin/keys.js status` still runs, to show the state.
+
 ### Key root: a declared change of the key root, core by core
 
 - **`auth.keyRoot` can now be changed**, without stopping the platform: `node bin/keys.js change-root begin`, then

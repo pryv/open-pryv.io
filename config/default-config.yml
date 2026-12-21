@@ -313,9 +313,10 @@ auth:
   # ledger, transfer identities and links, the store-key hashes and the
   # telemetry credentials derive from it (each purpose with a dedicated key
   # set above or below uses that key instead). A string used as is (its UTF-8
-  # bytes), never decoded. Empty: derived from auth.adminAccessKey, which is
-  # also sent as a credential (a boot warning); from 2.0.0-rc.112 a core
-  # without it does not start.
+  # bytes), never decoded. REQUIRED since 2.0.0-rc.112: a core without it does
+  # not start, and the command-line tools refuse to run (earlier releases
+  # derived the keys from auth.adminAccessKey, which is also sent as a
+  # credential).
   # Existing platform: set it to the current value of auth.adminAccessKey on
   # every core and restart (every derived key stays the same, nothing to
   # migrate), then set a new auth.adminAccessKey. New platform: a random value

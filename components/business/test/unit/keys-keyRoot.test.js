@@ -12,7 +12,7 @@ const assert = require('node:assert/strict');
 const { createHmac } = require('node:crypto');
 
 const {
-  readKeyRoot, purposeKey, keyRootCheck, describeKeyRoot, KEY_ROOT_UNSET_WARNING, KEY_ROOT_EQUALS_ADMIN_KEY_WARNING
+  readKeyRoot, purposeKey, keyRootCheck, describeKeyRoot, KEY_ROOT_UNSET_PROBLEM, KEY_ROOT_EQUALS_ADMIN_KEY_WARNING
 } = require('../../src/keys/keyRoot.ts');
 const { keyRootAtBoot, verifyKeyRoot, parseCheckRow, KEY_ROOT_CHECK_ROW } = require('../../src/keys/keyRootGuard.ts');
 const { deriveKey, encryptJson, decryptJson } = require('../../src/acme/AtRestEncryption.ts');
@@ -101,7 +101,7 @@ describe('[KRT] keys/keyRoot', () => {
     assert.ok(!createHmac('sha256', ROOT).update('check').digest('hex').startsWith(keyRootCheck(ROOT)));
   });
 
-  it('[KRT4] describeKeyRoot: refuses a bad root, warns while unset or equal to the admin key, silent otherwise', () => {
+  it('[KRT4] describeKeyRoot: refuses a bad root and an unset one, warns while equal to the admin key, silent otherwise', () => {
     const base = { 'auth:adminAccessKey': NEW_ADMIN, 'auth:filesReadTokenSecret': 'files-secret-0123456789abcdef', 'storages:engines:rqlite:auth:password': 'rqlite-password-0123456789abcdef' };
     const problemsOf = (root, production = false) => describeKeyRoot(configOf({ ...base, 'auth:keyRoot': root }), { production }).problems;
     assert.match(problemsOf(42)[0], /must be a string/);
@@ -119,13 +119,13 @@ describe('[KRT] keys/keyRoot', () => {
     const ok = describeKeyRoot(configOf({ ...base, 'auth:keyRoot': ROOT }));
     assert.deepEqual([ok.problems, ok.warnings, ok.source], [[], [], 'keyRoot']);
     const unset = describeKeyRoot(configOf(base));
-    assert.deepEqual([unset.problems, unset.warnings, unset.source], [[], [KEY_ROOT_UNSET_WARNING], 'adminAccessKey']);
+    assert.deepEqual([unset.problems, unset.warnings, unset.source], [[KEY_ROOT_UNSET_PROBLEM], [], 'adminAccessKey']);
     const same = describeKeyRoot(configOf({ ...base, 'auth:keyRoot': NEW_ADMIN }));
     assert.deepEqual([same.problems, same.warnings], [[], [KEY_ROOT_EQUALS_ADMIN_KEY_WARNING]]);
     // no admin key either: nothing is derived, nothing to say (the boot requires the admin key anyway)
     assert.deepEqual(describeKeyRoot(configOf({})).warnings, []);
     // no message carries a value
-    for (const m of [...problemsOf(base['auth:filesReadTokenSecret']), ...same.warnings, ...unset.warnings]) {
+    for (const m of [...problemsOf(base['auth:filesReadTokenSecret']), ...same.warnings, ...unset.problems]) {
       assert.ok(!m.includes(NEW_ADMIN) && !m.includes(base['auth:filesReadTokenSecret']), m);
     }
   });
@@ -197,11 +197,11 @@ describe('[KRT] keys/keyRoot', () => {
     } finally { restore(); }
   });
 
-  it('[KRT7] setup checks: key-root is warn while unset or equal to the admin key, ok once set apart', () => {
+  it('[KRT7] setup checks: key-root is blocking while unset, warn while equal to the admin key, ok once set apart', () => {
     const run = (values) => setupChecks({ config: configOf({ 'auth:adminAccessKey': NEW_ADMIN, ...values }), certificates: [], pendingMigrations: 0, now: Date.now() })
       .find((c) => c.id === 'key-root');
     const unset = run({});
-    assert.equal(unset.status, 'warn');
+    assert.equal(unset.status, 'blocking');
     assert.match(unset.detail, /auth\.keyRoot is not set/);
     const same = run({ 'auth:keyRoot': NEW_ADMIN });
     assert.equal(same.status, 'warn');
