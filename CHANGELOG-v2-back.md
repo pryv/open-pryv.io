@@ -27,6 +27,9 @@
   `peerHostGate`, `peerAccessDelete` and the outbound with the member mint; `cmc/src/reachLedger.ts` (new): the reach
   record type, apart from the member ledger. `MemberMintRegistry` takes its key prefixes as an option (the member
   instance keeps its own); the reach instance is keyed by the principal.
+- `cmc/src/reachSweep.ts` (new): relationship end, peer end, principal end, periodic pass, erasure; called from the
+  member sweep's entry points (a reach failure never stops a member sweep) and, for a deleted non-relationship
+  access (a principal), from the accesses delete hook.
 
 ### Relationship reach: the feature permission and the anchor region
 

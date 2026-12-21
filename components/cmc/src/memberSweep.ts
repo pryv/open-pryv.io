@@ -64,6 +64,7 @@ import { accessBaseId } from 'business/src/accesses/refs.ts';
 import { peerEndpointOf } from './peerEndpoints.ts';
 import type { CmcAccessLike, CmcLogger, MallLike, OutboundDeps } from './_types.ts';
 import type { StoredLedgerRecord } from './memberLedger.ts';
+import { createReachSweep } from './reachSweep.ts';
 
 type Identity = { username: string; host: string };
 
@@ -365,7 +366,40 @@ function createMemberSweep (deps: SweepDeps) {
     return { records: records.length, residuals };
   }
 
-  return { sweepMembership, sweepRelationship, relationshipEnded, runLedgerPass, sweepErasedAccount };
+  // Relationship reach rides the same entry points (its own ledger,
+  // reachSweep.ts): a failure there never stops the member sweep.
+  const reach = createReachSweep({ mall: deps.mall, fetch: deps.fetch, timeoutMs: deps.timeoutMs, logger: deps.logger, now });
+  async function quietly (label: string, userId: string, fn: () => Promise<unknown>): Promise<void> {
+    try {
+      await fn();
+    } catch (err: unknown) {
+      deps.logger?.warn?.('cmc/memberSweep: the reach sweep failed (' + label + ')', { userId, error: String((err as Error)?.message || err) });
+    }
+  }
+
+  return {
+    sweepMembership,
+    async sweepRelationship (userId: string, relationshipAccess: CmcAccessLike) {
+      await quietly('relationship', userId, () => reach.sweepRelationship(userId, relationshipAccess));
+      return await sweepRelationship(userId, relationshipAccess);
+    },
+    async relationshipEnded (userId: string, relationshipAccessId: string, endedAccess?: CmcAccessLike | null) {
+      await quietly('relationship ended', userId, () => reach.relationshipEnded(userId, relationshipAccessId));
+      return await relationshipEnded(userId, relationshipAccessId, endedAccess);
+    },
+    async runLedgerPass (userId: string) {
+      await quietly('pass', userId, () => reach.runPass(userId));
+      return await runLedgerPass(userId);
+    },
+    async sweepErasedAccount (userId: string, accesses: CmcAccessLike[]) {
+      await quietly('erasure', userId, () => reach.sweepErasedAccount(userId, accesses));
+      return await sweepErasedAccount(userId, accesses);
+    },
+    /** The reach children of a principal that ended (`keepScope`: the scopes it still anchors). */
+    sweepReachPrincipal (userId: string, principal: string, keepScope?: (scopeStreamId: string) => boolean): Promise<number> {
+      return reach.sweepPrincipal(userId, principal, keepScope);
+    },
+  };
 }
 
 const RESIDUALS_PER_PASS = 50;

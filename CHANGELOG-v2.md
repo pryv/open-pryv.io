@@ -52,6 +52,13 @@
   `cmc-reach-scope-required`, `cmc-reach-permissions-not-subset`, `cmc-reach-expiry-out-of-range`,
   `cmc-reach-rate-limited`, `cmc-reach-in-flight`, `cmc-reach-peer-unreachable`, `cmc-reach-peer-rejected`. Audit
   rows `cmc.reach.minted`, `cmc.reach.reused`, `cmc.reach.refused`.
+- A reach access ends with the consent (the accepting core's cascade), with reach turned off, when the requesting
+  side ends the relationship (swept through the grant first), when the access that reached it is deleted, and at
+  its expiry; a delete the accepting core did not take is retried by the periodic pass.
+- New configuration keys `cmc.reach.*` (`enabled` false, `sameCoreOnly` true, `minTtl` / `defaultTtl` / `maxTtl`
+  60 / 300 / 7200 s, `ratePerMinute`, `mintBurst`, `askRatePerMinute`, `askBurst`, `inFlightWaitMs`), all listed in
+  `default-config.yml` (YAML only in this release, not in the platform store). Every core of a platform must run
+  this release before `cmc.reach.enabled` is set on any of them.
 
 ### OAuth: registry clients and relationship reach
 

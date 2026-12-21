@@ -429,6 +429,42 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
     });
   });
 
+  describe('[CMCRCH-SWEEP] what ends a reach child', function () {
+    it('[RSW4A] the principal ends (the app access that reached is deleted): its children are deleted through the grant', async function () {
+      const rel = await relate('sweep-principal');
+      const app = await appAccess([{ streamId: rel.inviteStream, level: 'read' }, { feature: 'relationshipReach', setting: 'allowed' }]);
+      const entry = await entryOf(app.token, 'sweep-principal');
+      const res = await reachAccess(app.token, { id: entry.id });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      const childToken = new URL(res.body.access.apiEndpoint).username;
+      const del = await coreRequest.delete(practice.accessesPath + '/' + app.id).set('Authorization', practice.token);
+      assert.strictEqual(del.status, 200, JSON.stringify(del.body));
+      await pollUntil('child deleted', async () => (await tokenLivesOn(patient, childToken)) == null);
+    });
+
+    it('[RSW5A] the practice ends the relationship (deletes its relationship access): the children are swept through the grant first', async function () {
+      const rel = await relate('sweep-relationship');
+      const entry = await entryOf(practice.token, 'sweep-relationship');
+      const res = await reachAccess(practice.token, { id: entry.id, scope: entry.scope });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      const childToken = new URL(res.body.access.apiEndpoint).username;
+      const del = await coreRequest.delete(practice.accessesPath + '/' + rel.relationship.id).set('Authorization', practice.token);
+      assert.strictEqual(del.status, 200, JSON.stringify(del.body));
+      await pollUntil('child deleted', async () => (await tokenLivesOn(patient, childToken)) == null);
+    });
+
+    it('[RSW1A] the patient deletes the grant: the child is gone with it', async function () {
+      const rel = await relate('sweep-grant');
+      const entry = await entryOf(practice.token, 'sweep-grant');
+      const res = await reachAccess(practice.token, { id: entry.id, scope: entry.scope });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      const childToken = new URL(res.body.access.apiEndpoint).username;
+      const del = await coreRequest.delete(patient.accessesPath + '/' + rel.grant.id).set('Authorization', patient.token);
+      assert.strictEqual(del.status, 200, JSON.stringify(del.body));
+      await pollUntil('child deleted', async () => (await tokenLivesOn(patient, childToken)) == null);
+    });
+  });
+
   describe('[CMCRCH-FEAT] the relationship feature', function () {
     it('[RCH3] both sides said true: the delivered accept, both relationship accesses and the record carry reach true; delegable on the record', async function () {
       const rel = await relate('feat-on');

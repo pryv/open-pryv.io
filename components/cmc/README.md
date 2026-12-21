@@ -362,6 +362,10 @@ A relationship can carry the feature `reach` (§ "Namespace", features): an appl
 
 **The accepting core** admits the stamp `{ role: 'reach-child', actor: { name, clientId? } }` only from an `app` consent grant whose own copy carries `reach: true`, with its own `cmc:reach:enabled` (403 `cmc-reach-stamp-refused`, `data.reason`: `disabled` or `reach-off`), for a `shared` access holding `read` entries on named data streams only, no feature entry, and an expiry within its `cmc:reach:maxTtl` (else 400 `cmc-reach-stamp-invalid`). The stored stamp is rebuilt from the grant.
 
+**What ends a reach child.** The accepting core deletes it with the grant (its cascade), narrows it with the grant, and deletes the reach children of a grant whose reach is turned off. The requesting core deletes it through the grant when the relationship ends on its side (before the revoke is delivered) and when the principal ends (the access that reached it, or the consent grant of the OAuth sessions, is deleted); its record becomes `absent` when the accepting side ends the relationship or at expiry. A delete the accepting core did not take leaves the record `residual`, retried by the periodic pass. Every path only shortens a lifetime of two hours at most.
+
+**Configuration** (`cmc:reach:*`, YAML only in this release): `enabled` (false), `sameCoreOnly` (true), `minTtl` / `defaultTtl` / `maxTtl` (60 / 300 / 7200 s), `ratePerMinute` / `mintBurst` / `askRatePerMinute` / `askBurst` (per principal), `inFlightWaitMs` (5000).
+
 **Rollout rule.** Every core of a platform runs a release with reach before `cmc:reach:enabled` is set on any of them. A core of an earlier release, or one where it is off, refuses the stamp: the reach access fails closed.
 
 ## Risks
