@@ -4,11 +4,12 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
+import { timingSafeEqual } from 'node:crypto';
 import type { ConfigLike } from '@pryv/boiler';
 import { normalizeAutoDeletionConfig } from 'business/src/autoDeletion/config.ts';
 import type { AutoDeletionConfig } from 'business/src/autoDeletion/config.ts';
 import { resolveLinkKey, resolveIdentityKey } from 'business/src/autoDeletion/state.ts';
-import { readKeyRoot } from 'business/src/keys/keyRoot.ts';
+import { readKeyRoot, readKeyRootPrevious } from 'business/src/keys/keyRoot.ts';
 import { describeMailCapability, isMailKindSwitchedOnInConfig } from 'business/src/emails/mailCapability.ts';
 
 /**
@@ -49,9 +50,46 @@ export function transferAvailable (config: ConfigLike): boolean {
   return transferLinkKey(config) != null;
 }
 
-/** Key of the transfer links (null: none can be made). */
+/** Key of the transfer links (null: none can be made). Links are always made with it. */
 export function transferLinkKey (config: ConfigLike): Buffer | null {
   return resolveLinkKey(autoDeletionConfig(config).transfer.identitySecretsKey, readKeyRoot(config)?.ikm);
+}
+
+/**
+ * The keys a transfer link is checked against, in order, without repeats:
+ *   1. the key in effect (`transferLinkKey`);
+ *   2. while the identity key is a pin (a dedicated key equal to the key the
+ *      root in effect derives for it): the link key the root derives, under
+ *      which the links mailed before the pin were made (a pin moves the link
+ *      key). A dedicated key of its own (not a pin) adds nothing: setting one
+ *      takes the links already mailed off the root;
+ *   3. while `auth.keyRootPrevious` is set: the key the previous root
+ *      derives, under which the links mailed before a change of root were
+ *      made.
+ * Empty when no key is available.
+ */
+export function transferLinkKeys (config: ConfigLike): Buffer[] {
+  const keys: Buffer[] = [];
+  const add = (key: Buffer | null) => {
+    if (key != null && !keys.some((k) => k.equals(key))) keys.push(key);
+  };
+  add(transferLinkKey(config));
+  const rootIkm = readKeyRoot(config)?.ikm;
+  if (identityKeyIsPin(autoDeletionConfig(config).transfer.identitySecretsKey, rootIkm)) add(resolveLinkKey(null, rootIkm));
+  add(resolveLinkKey(null, readKeyRootPrevious(config)?.ikm));
+  return keys;
+}
+
+/**
+ * Whether a dedicated identity key is the key the root derives for it (the
+ * `pinned` comparison of `bin/keys.js status`): decoded bytes, constant time.
+ */
+function identityKeyIsPin (secretsKey: unknown, rootIkm: string | undefined): boolean {
+  if (typeof secretsKey !== 'string' || secretsKey.length === 0) return false;
+  const derived = resolveIdentityKey(null, rootIkm);
+  if (derived == null) return false;
+  const bytes = Buffer.from(secretsKey, 'base64');
+  return bytes.length === derived.length && timingSafeEqual(bytes, derived);
 }
 
 /** Key of the beneficiary identity envelopes (null: none can be stored). */

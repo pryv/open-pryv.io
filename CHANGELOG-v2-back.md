@@ -10,6 +10,93 @@
   delegable and screens the asked permissions for shape (`MintTarget.askedPermissions`); the offer bound
   (`offeredDataPermissions`) is removed.
 
+### Key root: the previous root, link candidates, bundle v7, progress rows, the mandatory release named
+
+- `keys/keyRoot.ts`: `readKeyRootPrevious(config)` (`{ ikm }` or null; throws on a non-string); `describeKeyRoot`
+  checks `auth.keyRootPrevious` (problems: without `auth.keyRoot`, equal to it, not a string, a placeholder; no
+  length rule; warning `KEY_ROOT_PREVIOUS_IS_ADMIN_KEY_WARNING`). `KEY_ROOT_MANDATORY_FROM` (`'2.0.0-rc.112'`) is
+  named in `KEY_ROOT_UNSET_WARNING`, hence in the boot warning, `bin/check-config.js` and the `key-root` setup check;
+  the ledger warning of `bin/check-config.js` names it too. No refusal yet.
+- `keys/keyRootGuard.ts`: `verifyKeyRoot` adds `previous: 'recorded' | 'not-recorded'` when `auth.keyRootPrevious`
+  is set; a mismatch with the previous root recorded adds `KEY_ROOT_CHANGE_NOT_DECLARED` to the start and tool
+  messages; an unrecorded previous root warns (`KEY_ROOT_PREVIOUS_NOT_RECORDED`). With no row yet, `keyRootAtBoot`
+  refuses to record while `auth.keyRootPrevious` is set (`KEY_ROOT_PREVIOUS_BEFORE_RECORDING`). After a match it
+  writes the progress row `key-root/core/<coreId>` (`KEY_ROOT_PROGRESS_PREFIX`, `keyRootProgressRowKey`,
+  `parseProgressRow`): `{ v: 1, check, previous, release, at }` (`previous` only when the row records it), through the optional `setPlatformKv` of `KeyRootKv`
+  (a failed write warns). `defaultKeyRootGuard` passes the release (`getAPIVersion`). The row `key-root/check` is
+  unchanged. `[KYT2]` also fails a tool naming the progress rows.
+- `api-server/src/methods/helpers/autoDeletionPolicy.ts`: `transferLinkKeys(config)` (the key in effect; with a
+  dedicated identity key equal to HKDF(root in effect, identity label), a pin, HKDF(root in effect, link label); with `auth.keyRootPrevious`, HKDF(previous root, link
+  label); without repeats). `account.transferClaim` and `account.transferDecline` accept a link under any of them;
+  links are still minted with `transferLinkKey`.
+- `keys/keyStatus.ts`: `DEFAULT_PIN_IDS` = all three pinnable purposes; the transfer-links note says the former links
+  still verify. `bin/keys.js pin`: `--purposes` takes `transfer-identity`; `--include-identity` adds it (no-op
+  without `--purposes`); the links warning is gone.
+- Bootstrap bundle v7 (`bootstrap/Bundle.ts`, `resolveContext.ts`, `cliOps.ts`, `applyBundle.ts`): optional
+  `platformSecrets.auth.keyRootPrevious`, `platformSecrets.mfa.totpSecretsKey`,
+  `platformSecrets.account.transferIdentitySecretsKey` (the two keys base64 of 32 bytes; the previous root only with
+  `keyRoot`, and different from it). `assemble` stamps the lowest sufficient version (`BASE_VERSION` 6 without any of
+  them); `validate` refuses a field of v7 in a bundle stamped below 7. The joiner writes them into its bootstrap
+  configuration. `resolveContext` refuses to ship a set but unusable value, naming the setting; both sides read the
+  two keys with `isBase64Key32` (`bootstrap/Bundle.ts`: decoded length only, as the resolvers).
+- `auth.keyRootPrevious` in `effectiveConfig/classification.ts` (secret, platform), `snapshot.ts`
+  `NO_FINGERPRINT_PATHS`, `platformConfig/schema.ts` (secret group, never in the store) and
+  `auth/peerSignature.ts` `DISTINCT_SECRETS`; `config/default-config.yml` documents it (empty).
+- Tests: `[KRC1]`, `[KRC3]`, `[KRC3a]`, `[KRC3c]`, `[KRM1]` (business), `[KRC9]`, `[KRC9a]`, `[KRCB]`, `[KRCN]`,
+  `[KRCJ]` (bundle v7), `[KRC8]`, `[KRC8a]`, `[KRCL]`, `[KRC3b]`, `[KRM2]`, `[KRCC]` (api-server, both engines); `[KRG1]`, `[KRG3]`, `[KYP*]`,
+  `[KYA2]`, `[CKKR1]`, `[BRCX1]` and the bundle version assertions adapted.
+
+### Secrets in the platform store: early secrets, sealed updates, the generic guard, sign-in, telemetry headers, re-key
+
+- Early secrets: a secret key may be `early` (read before the store answers, through the boot cache) when it applies
+  at a restart and its only local check is `earlyLocalCheck` (exported from `platformConfig/schema.ts`);
+  `rowNotApplied` runs that check alone for such a key (it takes no value). Units `[PSECM]`, `[PSBK4]`; `[PSEC2]` and
+  `[PLCS5]` assert the rule.
+- `platformConfig/sealedUpdate.ts` `updateSealedEntry(db, family, coreId, key, config, mutate, by, opts)`: the row
+  read and opened with this core's keys (`openWith`), the clear value handed to `mutate` (undefined: no row; answering
+  undefined removes the row), the result checked (schema, value check, cross-check: `InvalidValueError`,
+  `SealedCrossCheckError`; `checks: false` for a re-key), sealed with a new time (`sealWith`, `keepDestination`) and
+  written by compare-and-set on the row read (at most 3 tries, `ConcurrentChangeError`; with `ifRev`,
+  `RevisionMovedError`), then the revision, history and restart revision as any write. A row that does not open
+  throws `SealedRowUnreadableError` and is left as it is. `secrets.ts` gains `keyMaterial(family, ikm)`,
+  `openingKeys(family, config)` and `openWithAny(...)`: a second opening key is added in `openingKeys` without
+  changing the callers. `index.ts` exports `afterChange`, `coreRows.ts` `afterCoreChange` (for this module only).
+  Unit `[PSECL]`.
+- Destination guard made family-generic: `boundSecretKeys(family, destKey)` and `platformSecretsBoundTo(destKey)`
+  (`platformConfig/index.ts`); `destinationGuard`, `clearBoundSecrets`, `clearedFields`, `guardDryRun`,
+  `clearSecretsParam` in `api-server/src/methods/helpers/platformConfigShared.ts`, used by the platform and the
+  per-core writes. A platform secret bound to a destination is judged again at load on the destination this core reads
+  in the end (its own rows over the platform's). The audit record of such a write carries `leftSecrets` and
+  `notAppliedSecrets`. `[PSEC8]` checks that the guard lists every bound secret; tests `[PSDG1]`-`[PSDG6]` on a test
+  schema.
+- Sign-in: `components/sso/src/configCheck.ts` (`ssoConfigProblems`, `describeSsoConfig`) shared by the boot plugin,
+  `bin/check-config.js` and the cross-check of the `sso.*` rows (`CORE_SCHEMA`); messages no longer quote a provider's
+  issuer or the callback base. `api-server/src/methods/systemSsoProviders.ts` (`system.ssoProviders.get` / `.set` /
+  `.delete`). Tests `[PSSO1]`-`[PSSO5]`.
+- Telemetry headers: `business/src/observability/otlpHeaders.ts` (v2 envelope `{ v: 2, endpoint, headers, pad }`,
+  context `observability:otlp-headers:v2`, read before the v1 form; `resealHeaders`, `resealOtlpHeadersRow`);
+  `Platform.setObservabilityHeaders(headers, endpoint)`, `getObservabilityResolution().storedHeaders`; methods
+  `system.observability.setHeaders` / `.clearHeaders`. `NOT_IN_STORE`: `observability.otlp.headers` moves from the
+  secret group to its own rows. Tests `[PSOH1]`-`[PSOH5]`.
+- Re-key: `platformConfig/rekey.ts` `rekeyPlatformSecretRows(db, config, oldRootIkm, { dryRun, by })` and
+  `rekeyCoreSecretRows(db, config, coreId, oldCoreKey, { dryRun, by })`, built on `updateSealedEntry` with
+  `sameValue: true` (history kept, no restart revision: `afterChange` / `afterCoreChange` take `restart = false`). A
+  row whose write fails stops the run and is answered (`failed: [{ key, error }]`, `failure`) with what was sealed
+  before it, so the command records it; a row under the current key is opened, and listed in `unopened` when it does
+  not open. `resealOtlpHeadersRow` writes by compare-and-set when the store offers `replacePlatformKvIfValue`. Tests
+  `[PSRK1]`-`[PSRK4]`, `[PSECL5]`.
+- Review follow-ups: `bin/observability.js set-header` merges only headers entered for the stored endpoint
+  (`[PSOH5]`); `Platform.#storedHeadersState` and `getStoredObservabilityHeaders` treat a key root that cannot be read
+  as "does not open" and warn "failed to decrypt" once per process; `destinationGuard` guards the platform secret row
+  when the platform row of its destination changes or is removed even if this core's destination stays, and answers
+  `left` in every case (`[PSDG6]`); lockdown and `ifRev` on the provider routes, lockdown on the headers routes
+  (`[PSSO5]`, `[PSOH2]`); the provider routes answer `warnings` for the file providers the row replaces.
+- In-process mail: a start of the component in progress (`mailStarting`) is neither adopted as "started elsewhere"
+  nor used; a sender queues behind it (`[PSRWF]`). `sameStored(current, next, rowAt)`: the very same sealed object is
+  written again when the row's time is not its sealing time (`[PSCL7]`). The shared-key warning of `core.secretsKey`
+  says the other core may be a former one still listed (`[PSCL5]`); `sealedForText` prints a URL as origin and path
+  (`[PSCL8]`).
+
 ### Key root: status and pin, the tools' check, the row in the setup check
 
 - `components/business/src/keys/keyStatus.ts`: `describeKeys(config)` (per purpose: `dedicated` / `keyRoot` /

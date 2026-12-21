@@ -23,6 +23,9 @@ import { lockdownPermissionRefusal } from 'business/src/admin/lockdown.ts';
 import type { AdminPermission } from 'business/src/admin/permissions.ts';
 import { ledgerKey } from 'business/src/erasureLedger/index.ts';
 import { endpointRefusal } from 'business/src/observability/endpointPolicy.ts';
+import { readKeyRoot } from 'business/src/keys/keyRoot.ts';
+import { KEY_ROOT_UNSET_MESSAGE } from 'business/src/platformConfig/secrets.ts';
+import { holdsPlatformPermission } from './helpers/ownerGate.ts';
 import { APIError, factory as errors } from 'errors';
 import { ready } from '@pryv/boiler';
 import { getPlatform } from 'platform';
@@ -38,8 +41,11 @@ import * as storages from 'storages';
  *                                 still usable row seeded from the configuration; never a token)
  *   system.invitations.create     new tokens, answered once
  *   system.invitations.delete     remove one token by id
- *   system.observability.get      the stored telemetry settings (never the OTLP headers)
+ *   system.observability.get      the stored telemetry settings (the OTLP headers by count and fingerprint only)
  *   system.observability.set      change them (recent second factor)
+ *   system.observability.setHeaders    the OTLP headers, whole map, write-only, bound to the stored endpoint
+ *                                 (owner: `config:security`; recent second factor)
+ *   system.observability.clearHeaders  remove them (same)
  *   system.dnsRecords.list        the runtime DNS records (the bare domain's `@` row included)
  *   system.dnsRecords.set         add or replace one (recent second factor; the bare
  *                                 domain and a static entry moved to the store: `dns:zone`,
@@ -61,6 +67,7 @@ type Platform = DnsPlatform & {
   generateInvitationTokens: (count: number, createdBy: string, description: string) => Promise<Array<{ id: string; createdAt: number; createdBy: string; description: string }>>;
   getObservabilityResolution: () => Promise<ObservabilityResolution>;
   setObservabilityValue: (key: string, value: unknown) => Promise<void>;
+  setObservabilityHeaders: (headers: Record<string, string>, endpoint: string | null) => Promise<void>;
   deleteObservabilityValue: (key: string) => Promise<void>;
   isStaticEntryName: (name: string) => boolean;
   getRecordedPlatformDomain: () => Promise<string | null>;
@@ -76,6 +83,7 @@ type ObservabilityResolution = {
     otlp: { endpoint: string; headers: Record<string, string>; flushIntervalSeconds: number | null };
   };
   origins: Record<string, Origin>;
+  storedHeaders?: { set: boolean; count: number; fingerprint: string | null; bound: boolean; endpointMatches: boolean | null; opens: boolean };
 };
 type PlatformStore = { deleteInvitationToken: (id: string) => Promise<void>; getObservabilityValue: (key: string) => Promise<string | null> };
 
@@ -86,6 +94,10 @@ const INVITATION_ID_RE = /^[0-9a-f]{64}$/;
 const LOG_LEVELS = Object.freeze(['error', 'warn', 'info', 'debug']);
 const MAX_ENDPOINT_LENGTH = 2048;
 const MAX_APP_NAME_LENGTH = 128;
+/** The OTLP headers a write takes (the rules of the SMS endpoint headers). */
+const MAX_OTLP_HEADERS = 16;
+const MAX_OTLP_HEADER_VALUE = 4096;
+const OTLP_HEADER_NAME_RE = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}$/;
 
 const STEP_UP_MESSAGE = 'This act needs a recent second factor: renew it with POST /system/admin/session/step-up, then repeat the request.';
 
@@ -265,14 +277,26 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
 
   function observabilityView (resolution: ObservabilityResolution) {
     const { values, origins } = resolution;
+    const stored = resolution.storedHeaders;
     return {
       enabled: values.enabled,
       endpoint: shownEndpoint(values.otlp.endpoint),
       flushIntervalSeconds: values.otlp.flushIntervalSeconds ?? null,
       appName: values.appName,
       logLevel: values.logLevel,
-      // Whether the OTLP headers (the backend's credential) are set; never their names or values.
+      // Whether this core sends OTLP headers (the backend's credential); never their names or values.
       headersSet: Object.keys(values.otlp.headers ?? {}).length > 0,
+      // The stored headers row: set, how many, a fingerprint, bound to the endpoint it was entered for and
+      // whether that is the endpoint in effect on this core (null: unbound); never a name or a value.
+      headers: {
+        set: stored?.set ?? false,
+        count: stored?.count ?? 0,
+        fingerprint: stored?.fingerprint ?? null,
+        bound: stored?.bound ?? false,
+        endpointMatches: stored?.endpointMatches ?? null,
+        opensHere: stored?.opens ?? true,
+        origin: origins.headers
+      },
       origins: {
         enabled: origins.enabled,
         endpoint: origins.endpoint,
@@ -332,7 +356,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     auditAs('subject'),
     wrap(async (context: Context, params, result: ResultBag) => {
       if ('headers' in params || 'otlp' in params) {
-        return errors.invalidParametersFormat('The OTLP headers carry the backend\'s credential: they are set with `bin/observability.js set-header` on a core\'s shell, never through the API.');
+        return errors.invalidParametersFormat('The OTLP headers carry the backend\'s credential: they are set on their own route, ' +
+          '`PUT /system/admin/observability/headers` (owner, recent second factor; write-only), or with `bin/observability.js set-header` on a core\'s shell.');
       }
       const extra = extraParams(params, OBSERVABILITY_PARAMS);
       if (extra != null) return extra;
@@ -389,6 +414,102 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         else await p.setObservabilityValue(row, f === 'flushIntervalSeconds' ? String(value) : value);
       }
       result.observability = observabilityView(await p.getObservabilityResolution());
+    }),
+    inActorTrail());
+
+  /**
+   * The refusals of a write of the OTLP headers, in order, or null: the owner
+   * (`config:security` at scope platform), a recent second factor, a stored
+   * endpoint to bind them to (409 `observability-endpoint-unset`), the key
+   * root (409 `platform-config-key-root-unset`: the row is sealed under it),
+   * headers in this core's files (409 `observability-headers-local`: they win
+   * here). Answers the stored endpoint when none refuses.
+   */
+  async function headersWriteRefusal (context: Context): Promise<{ refusal: APIError } | { endpoint: string }> {
+    if (!holdsPlatformPermission(context.adminSubject, 'config:security')) {
+      return { refusal: errors.forbidden('The OTLP headers carry the telemetry backend\'s credential: writing them also needs the permission "config:security" (owner, scope platform).', { permission: 'config:security' }) };
+    }
+    if (stepUpMissing(context.adminSubject)) return { refusal: errors.forbidden(STEP_UP_MESSAGE, { stepUp: true }) };
+    const endpoint = storedText(await platformStore().getObservabilityValue(OBSERVABILITY_FIELDS.endpoint));
+    if (endpoint == null || endpoint === '') {
+      return {
+        refusal: new APIError('observability-endpoint-unset',
+          'The OTLP headers are bound to the endpoint they are entered for, and none is stored: set the endpoint first, then the headers.', { httpStatus: 409 })
+      };
+    }
+    let root;
+    try { root = readKeyRoot(config); } catch { root = null; }
+    if (root == null || root.source !== 'keyRoot') {
+      return { refusal: new APIError('platform-config-key-root-unset', KEY_ROOT_UNSET_MESSAGE, { httpStatus: 409 }) };
+    }
+    const yamlOtlp = ((config.get('observability') ?? {}) as ObservabilityYaml).otlp ?? {};
+    if (yamlOtlp.headers != null && typeof yamlOtlp.headers === 'object' && Object.keys(yamlOtlp.headers).length > 0) {
+      return {
+        refusal: new APIError('observability-headers-local',
+          'This core\'s configuration files set the OTLP headers: they win on this core over a stored value. Change them in those files, or write the headers through another core.',
+          { httpStatus: 409 })
+      };
+    }
+    return { endpoint };
+  }
+
+  /** Why a header map cannot be stored, or null (1 to 16 headers: names an HTTP token, values without control characters). Quotes nothing. */
+  function headersProblem (headers: unknown): string | null {
+    if (headers == null || typeof headers !== 'object' || Array.isArray(headers)) return '`headers` must be an object of header names to values.';
+    const entries = Object.entries(headers as Record<string, unknown>);
+    if (entries.length === 0 || entries.length > MAX_OTLP_HEADERS) return '`headers` must hold 1 to ' + MAX_OTLP_HEADERS + ' headers.';
+    for (const [name, value] of entries) {
+      if (!OTLP_HEADER_NAME_RE.test(name)) return 'a header name must be an HTTP token of 1 to 100 characters (the name is not quoted).';
+      // eslint-disable-next-line no-control-regex
+      if (typeof value !== 'string' || value.length === 0 || value.length > MAX_OTLP_HEADER_VALUE || /[\u0000-\u0008\u000a-\u001f\u007f]/.test(value)) {
+        return 'a header value must be a text of 1 to ' + MAX_OTLP_HEADER_VALUE + ' characters without control characters (the value is not quoted).';
+      }
+    }
+    return null;
+  }
+
+  /** What a record shows of the stored headers: set, count, fingerprint (never a name or a value). */
+  function headersRecord (resolution: ObservabilityResolution): Record<string, unknown> {
+    const s = resolution.storedHeaders;
+    return { set: s?.set ?? false, count: s?.count ?? 0, fingerprint: s?.fingerprint ?? null };
+  }
+
+  systemAPI.register('system.observability.setHeaders',
+    auditAs('subject'),
+    wrap(async (context: Context, params, result: ResultBag) => {
+      const extra = extraParams(params, ['headers']);
+      if (extra != null) return extra;
+      const problem = headersProblem(params.headers);
+      if (problem != null) return errors.invalidParametersFormat(problem);
+      const p = await platform();
+      const before = headersRecord(await p.getObservabilityResolution());
+      const checked = await headersWriteRefusal(context);
+      if ('refusal' in checked) {
+        setAuditDetails(context, { diff: { headers: { before } } });
+        return checked.refusal;
+      }
+      await p.setObservabilityHeaders(params.headers as Record<string, string>, checked.endpoint);
+      const resolution = await p.getObservabilityResolution();
+      setAuditDetails(context, { diff: { headers: { before, after: headersRecord(resolution) }, endpoint: shownEndpoint(checked.endpoint) } });
+      result.observability = observabilityView(resolution);
+    }),
+    inActorTrail());
+
+  systemAPI.register('system.observability.clearHeaders',
+    auditAs('subject'),
+    wrap(async (context: Context, params, result: ResultBag) => {
+      const extra = extraParams(params, []);
+      if (extra != null) return extra;
+      if (!holdsPlatformPermission(context.adminSubject, 'config:security')) {
+        return errors.forbidden('Removing the OTLP headers also needs the permission "config:security" (owner, scope platform).', { permission: 'config:security' });
+      }
+      if (stepUpMissing(context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
+      const p = await platform();
+      const before = headersRecord(await p.getObservabilityResolution());
+      await p.deleteObservabilityValue('otlp-headers');
+      const resolution = await p.getObservabilityResolution();
+      setAuditDetails(context, { diff: { headers: { before, after: headersRecord(resolution) } } });
+      result.observability = observabilityView(resolution);
     }),
     inActorTrail());
 

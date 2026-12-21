@@ -133,6 +133,28 @@ describe('[KRAC] the key root on a running core', function () {
     assert.equal(await platformDB.getPlatformKv(KEY_ROOT_CHECK_ROW), stored);
   });
 
+  it('[KRC3b] each start records the progress row of this core (its check value, its release); a command-line tool writes none', async () => {
+    const { keyRootProgressRowKey, parseProgressRow } = require('business/src/keys/keyRootGuard.ts');
+    const { getAPIVersion } = require('middleware/src/project_version.ts');
+    const key = keyRootProgressRowKey(String(getConfigSync().get('core:id') ?? 'single'));
+    await platformDB.deletePlatformKv(key);
+    spawnSync('node', [path.join(REPO_ROOT, 'bin/keys.js'), 'status'], { cwd: REPO_ROOT, encoding: 'utf8', timeout: 45000 });
+    assert.equal(await platformDB.getPlatformKv(key), null, 'bin/keys.js status wrote a progress row');
+    await start();
+    const row = parseProgressRow(await platformDB.getPlatformKv(key));
+    assert.ok(row != null, 'the start wrote its progress row');
+    assert.equal(row.check, keyRootCheck(formerAdminKey));
+    assert.equal(row.previous, null);
+    assert.equal(row.release, String(await getAPIVersion()));
+    // A refused start does not move it.
+    const written = await platformDB.getPlatformKv(key);
+    const restore = injectTestConfigSnapshot({ auth: { adminAccessKey: NEW_ADMIN } });
+    try {
+      await refused(start());
+    } finally { restore(); }
+    assert.equal(await platformDB.getPlatformKv(key), written);
+  });
+
   it('[KRAC3] rollback: what is written under (root A, admin B) reads under (admin A, no root), as an earlier release sees it', async () => {
     const erasedId = 'krac3-' + cuid();
     const restore = injectTestConfigSnapshot({ auth: { keyRoot: formerAdminKey, adminAccessKey: NEW_ADMIN } });

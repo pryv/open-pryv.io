@@ -460,115 +460,15 @@ function operatorLayersGet (config) {
 }
 
 // Structural validation for the third-party sign-in (OIDC relying party)
-// block. Only runs when `sso.enabled` is true (the opt-in feature). Enforces:
-//   - v1 is single-core / dnsLess only: `sso.enabled` alongside the embedded
-//     DNS (`dns.active: true`) is refused — per-core callback URIs / cross-core
-//     session handoff have no clean v1 answer (deferred to a dedicated design);
-//   - each provider id is a url-safe slug (it appears in callback paths and in
-//     platform field names);
-//   - each configured provider carries a parseable https `issuer` and a
-//     non-sentinel `clientId` / `clientSecret`.
-const SSO_PROVIDER_ID_RE = /^[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?$/;
-
+// block, while `sso.enabled` is true: components/sso/src/configCheck.ts,
+// shared with bin/check-config.js and the cross-check of the `sso.*` rows of a
+// core in the platform store (single-core / dnsLess only, shared secrets on,
+// an https callback base, no fragment in the landing page, providers as a map
+// of url-safe ids each with an https issuer, a client id and a client secret).
+// No message quotes a value of a provider.
 function checkSsoConfig (config, problems) {
-  if (config.get('sso:enabled') !== true) return;
-
-  if (config.get('dns:active') === true) {
-    problems.push({
-      message: "'sso.enabled: true' is single-core / dnsLess only in this version and cannot run with the embedded DNS ('dns.active: true'). Multi-core SSO is deferred — disable one of the two.",
-      path: ['sso', 'enabled'],
-      payload: { 'dns.active': true }
-    });
-  }
-
-  // The SSO callback hands the minted (non-MFA) session token to the auth app
-  // ONLY through a one-time shared secret, never in the redirect URL. If shared
-  // secrets are disabled the callback cannot do that and MUST NOT fall back to a
-  // token-in-URL, so it would fail every non-MFA sign-in at runtime. Refuse at
-  // boot instead: sso.enabled requires sharedSecrets.enabled (default true).
-  if (config.get('sharedSecrets:enabled') === false) {
-    problems.push({
-      message: "'sso.enabled: true' requires 'sharedSecrets.enabled: true': the sign-in callback hands the session token to the auth app via a one-time shared secret and never through the URL. Enable shared secrets, or disable SSO.",
-      path: ['sso', 'enabled'],
-      payload: { 'sharedSecrets.enabled': false }
-    });
-  }
-
-  // Optional callback base — when set it is the base of the IdP-registered
-  // redirect URI, so a non-https / unparseable value is a misconfiguration.
-  const callbackBaseURL = config.get('sso:callbackBaseURL');
-  if (typeof callbackBaseURL === 'string' && callbackBaseURL !== '') {
-    let parsed = null;
-    try { parsed = new URL(callbackBaseURL); } catch (e) { parsed = null; }
-    if (parsed == null || parsed.protocol !== 'https:') {
-      problems.push({
-        message: `sso.callbackBaseURL must be a valid https URL when set. Got: ${JSON.stringify(callbackBaseURL)}.`,
-        path: ['sso', 'callbackBaseURL'],
-        payload: { callbackBaseURL }
-      });
-    }
-  }
-
-  // The sign-in callback appends its result as a URL FRAGMENT to landingPageURL
-  // (`<landingPageURL>#ssoStatus=…`). A landingPageURL that already carries a
-  // fragment would double-hash and corrupt the hand-off, so forbid it at boot.
-  const landingPageURL = config.get('sso:landingPageURL');
-  if (typeof landingPageURL === 'string' && landingPageURL.includes('#')) {
-    problems.push({
-      message: 'sso.landingPageURL must not contain a URL fragment ("#..."): the sign-in callback appends its result as a fragment and an existing one would corrupt it.',
-      path: ['sso', 'landingPageURL'],
-      payload: { landingPageURL }
-    });
-  }
-
-  const providers = config.get('sso:providers');
-  // Empty providers is allowed: the feature soft-degrades to no routes.
-  if (providers == null || typeof providers !== 'object') return;
-  // Must be a MAP keyed by provider id, not a YAML list — array indices would
-  // pass the slug check and mount `/auth/sso/0/...`, silently wrong.
-  if (Array.isArray(providers)) {
-    problems.push({
-      message: 'sso.providers must be a map keyed by provider id (e.g. `providers:` then `  google: {...}`), not a list.',
-      path: ['sso', 'providers'],
-      payload: {}
-    });
-    return;
-  }
-
-  for (const id of Object.keys(providers)) {
-    const base = ['sso', 'providers', id];
-    if (!SSO_PROVIDER_ID_RE.test(id)) {
-      problems.push({
-        message: `sso provider id '${id}' must be a url-safe slug (lowercase letters/digits, '-' or '_') — it appears in callback paths and platform field names.`,
-        path: base,
-        payload: { id }
-      });
-    }
-    const provider = providers[id] || {};
-    const issuer = provider.issuer;
-    if (isMissingOrSentinel(issuer)) {
-      problems.push({ message: `sso.providers.${id}.issuer is missing or unset.`, path: base.concat('issuer'), payload: { id } });
-    } else {
-      let parsed = null;
-      try { parsed = new URL(issuer); } catch (e) { parsed = null; }
-      if (parsed == null || parsed.protocol !== 'https:') {
-        problems.push({
-          message: `sso.providers.${id}.issuer must be a valid https URL. Got: ${JSON.stringify(issuer)}.`,
-          path: base.concat('issuer'),
-          payload: { id, issuer }
-        });
-      }
-    }
-    for (const key of ['clientId', 'clientSecret']) {
-      if (isMissingOrSentinel(provider[key])) {
-        problems.push({
-          message: `sso.providers.${id}.${key} is missing or unset (required for a configured provider).`,
-          path: base.concat(key),
-          payload: { id }
-        });
-      }
-    }
-  }
+  const { ssoConfigProblems } = require('../../components/sso/src/configCheck.ts');
+  for (const p of ssoConfigProblems(config)) problems.push(p);
 }
 
 // Registration email gate. When `account.emailVerification.requireAtRegistration`

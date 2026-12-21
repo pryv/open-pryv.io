@@ -25,6 +25,11 @@
  * Setting `auth.keyRoot` to the value `auth.adminAccessKey` holds gives every
  * derived key unchanged, byte for byte: the admin key can then be rotated
  * without touching stored data.
+ *
+ * `auth.keyRootPrevious` names the root the platform ran under before
+ * `auth.keyRoot`: what was made under it and cannot be re-keyed (the transfer
+ * links already mailed) is still accepted while it is set. Nothing is derived
+ * from it for new data.
  */
 
 import { createHmac } from 'node:crypto';
@@ -41,10 +46,22 @@ export const KEY_ROOT_CHECK_PURPOSE = 'key-root-check-v1';
 const CHECK_HEX_LENGTH = 16;
 const CACHE_MAX_ENTRIES = 256;
 
+/**
+ * The release from which a core without `auth.keyRoot` does not start.
+ * Set when the warning that names it is merged: the second release candidate
+ * after the one that first ships the warning, and at the latest 2.0.0. Until
+ * then the warning below is all a core without it gets.
+ */
+export const KEY_ROOT_MANDATORY_FROM = '2.0.0-rc.112';
+
 /** The warning while `auth.keyRoot` is not set. */
-export const KEY_ROOT_UNSET_WARNING = 'auth.keyRoot is not set: stored tokens, TOTP secrets, the erasure ledger and other ' +
-  'keys are derived from auth.adminAccessKey, which is also sent as a credential. Set auth.keyRoot to the current value of ' +
-  'auth.adminAccessKey on every core, then rotate auth.adminAccessKey. It becomes mandatory in a later release.';
+export const KEY_ROOT_UNSET_WARNING = 'auth.keyRoot is not set: the keys of stored tokens, TOTP secrets, the erasure ledger ' +
+  'and others are derived from auth.adminAccessKey, which is also sent as a credential. Set auth.keyRoot to the current ' +
+  'value of auth.adminAccessKey on every core (no stored data changes), then rotate auth.adminAccessKey. From ' +
+  KEY_ROOT_MANDATORY_FROM + ' a core without auth.keyRoot does not start.';
+/** The warning while `auth.adminAccessKey` equals `auth.keyRootPrevious`. */
+export const KEY_ROOT_PREVIOUS_IS_ADMIN_KEY_WARNING = 'auth.adminAccessKey equals auth.keyRootPrevious: the admin key still ' +
+  'holds the previous key root: rotate it (set a new value on every core).';
 /** The warning while `auth.keyRoot` equals `auth.adminAccessKey`. */
 export const KEY_ROOT_EQUALS_ADMIN_KEY_WARNING = 'auth.keyRoot equals auth.adminAccessKey: rotate auth.adminAccessKey ' +
   '(set a new value on every core), the derived keys do not change.';
@@ -65,6 +82,20 @@ export function readKeyRoot (config: ConfigReader): KeyRoot | null {
   const adminKey = config.get('auth:adminAccessKey');
   if (typeof adminKey === 'string' && adminKey.length > 0) return { ikm: adminKey, source: 'adminAccessKey' };
   return null;
+}
+
+/**
+ * `auth.keyRootPrevious`, the root the platform ran under before
+ * `auth.keyRoot` (a string used as is, never decoded), or null when it is not
+ * set. Throws when it is set to something else than a string. Config only:
+ * the platform row decides nothing here (an unrecorded value only widens what
+ * verifies with a value the operator put in the file).
+ */
+export function readKeyRootPrevious (config: ConfigReader): { ikm: string } | null {
+  const previous = config.get('auth:keyRootPrevious');
+  if (previous == null || previous === '') return null;
+  if (typeof previous !== 'string') throw new Error('auth.keyRootPrevious must be a string');
+  return { ikm: previous };
 }
 
 /** HKDF(root, purpose) for a root string (cached). */
@@ -103,6 +134,7 @@ export function describeKeyRoot (config: ConfigReader, options: { production?: b
   const warnings: string[] = [];
   const root = config.get('auth:keyRoot');
   const adminKey = config.get('auth:adminAccessKey');
+  describePrevious(config.get('auth:keyRootPrevious'), root, adminKey, problems, warnings);
   if (root == null || root === '') {
     // Said only while the legacy derivation is in effect (no admin key: no derived key at all).
     if (typeof adminKey !== 'string' || adminKey.length === 0) return { problems, warnings, source: null };
@@ -124,4 +156,28 @@ export function describeKeyRoot (config: ConfigReader, options: { production?: b
   }
   if (root === adminKey) warnings.push(KEY_ROOT_EQUALS_ADMIN_KEY_WARNING);
   return { problems, warnings, source: 'keyRoot' };
+}
+
+/**
+ * `auth.keyRootPrevious`: only with a real `auth.keyRoot` (a change needs a
+ * root of its own, the admin key cannot be the new root), never equal to it,
+ * a string, not a placeholder. No length rule: the previous root may be a
+ * short legacy admin key.
+ */
+function describePrevious (previous: unknown, root: unknown, adminKey: unknown, problems: string[], warnings: string[]): void {
+  if (previous == null || previous === '') return;
+  if (typeof previous !== 'string') {
+    problems.push('auth.keyRootPrevious must be a string (used as is, never decoded)');
+    return;
+  }
+  if (root == null || root === '') {
+    problems.push('auth.keyRootPrevious is set while auth.keyRoot is not: a change of the key root needs auth.keyRoot set to ' +
+      'the new root (the admin key cannot be one). Remove auth.keyRootPrevious, or set auth.keyRoot.');
+  } else if (previous === root) {
+    problems.push('auth.keyRootPrevious must differ from auth.keyRoot');
+  }
+  // The placeholder rule of the bootstrap bundle (`isUsableSecret`): a value that boots is one a bundle carries.
+  const placeholder = weakSecretReason(previous) ?? (previous.includes('REPLACE') ? 'is a placeholder value' : null);
+  if (placeholder != null) problems.push('auth.keyRootPrevious ' + placeholder + ': set it to the former value of auth.keyRoot, or remove it.');
+  if (previous === adminKey) warnings.push(KEY_ROOT_PREVIOUS_IS_ADMIN_KEY_WARNING);
 }

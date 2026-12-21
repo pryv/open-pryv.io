@@ -341,10 +341,10 @@ describe('[PCK] the keys a row of a core may hold in this release', function () 
     assert.equal(pc.CORE_SCHEMA['core.hosting'].platformScope, true);
     for (const key of ['http.trustedProxies', 'oauth.audienceBoundSessions', 'accesses.deletionRecords.retentionDays']) assert.equal(pc.CORE_SCHEMA[key].ownerOnly, true, key);
     const ownerOnly = Object.entries(pc.CORE_SCHEMA).filter(([, def]) => def.ownerOnly === true).map(([key]) => key).sort();
-    // The mail transport: the credentials (secrets) and where they are sent ([PSEC8]).
+    // The mail transport: the credentials (secrets) and where they are sent ([PSEC8]); third-party sign-in.
     assert.deepEqual(ownerOnly, ['accesses.deletionRecords.retentionDays', 'http.trustedProxies', 'oauth.audienceBoundSessions',
       'services.email.key', 'services.email.smtp.auth', 'services.email.smtp.host', 'services.email.smtp.port', 'services.email.smtp.secure',
-      'services.email.url'], 'the list is frozen: a change is a decision');
+      'services.email.url', 'sso.callbackBaseURL', 'sso.enabled', 'sso.landingPageURL', 'sso.providers'], 'the list is frozen: a change is a decision');
     // Every owner-only or placement key asks a second factor too.
     for (const [key, def] of Object.entries(pc.CORE_SCHEMA)) {
       if (def.ownerOnly === true || def.platformScope === true) assert.equal(def.stepUp, true, key);

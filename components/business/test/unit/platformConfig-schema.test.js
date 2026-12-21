@@ -98,13 +98,17 @@ describe('[PLCS] platform configuration schema', function () {
   });
 
   it('[PLCS5] a schema key is public, or a sealed secret classified secret or opaque; none is under a YAML-only or secret line, nor never in the store; every secret or opaque value outside the schemas is accounted for', () => {
-    const { CORE_SCHEMA, NEVER_IN_STORE, secretOf } = require('business/src/platformConfig/schema.ts');
+    const { CORE_SCHEMA, NEVER_IN_STORE, secretOf, earlyLocalCheck } = require('business/src/platformConfig/schema.ts');
     const closed = Object.entries(NOT_IN_STORE).filter(([, reason]) => reason.startsWith('secret') || reason.startsWith('YAML-only'));
     // Classified secret or opaque, or held by leaves that all are (the SMTP user and password).
     const isHidden = (cls) => cls === 'secret' || cls === 'opaque';
+    // A secret whose other leaves are shown by the effective configuration (the issuer, client id and label of
+    // each provider), its secret leaf classified secret (the client secret): sealed whole in the store.
+    const MIXED_SECRETS = ['sso.providers'];
     const hidden = (segments) => {
       if (isHidden(findRule(segments)?.class)) return true;
       const under = RULES.filter((r) => r.pattern.length > segments.length && r.pattern.slice(0, segments.length).join('.') === segments.join('.'));
+      if (MIXED_SECRETS.includes(segments.join('.'))) return under.some((r) => r.class === 'secret');
       return under.length > 0 && under.every((r) => isHidden(r.class));
     };
     for (const [family, schema] of [['platform', SCHEMA], ['core', CORE_SCHEMA]]) {
@@ -126,27 +130,32 @@ describe('[PLCS] platform configuration schema', function () {
           assert.ok(!(p.length > segments.length && matchScore(p.slice(0, segments.length), segments) >= 0), key + ' holds ' + pattern + ', never in the store');
         }
         // (3) a secret is sensitive and owner-only; its destination keys are keys of its family, owner-only and step-up;
-        // it has no floor order nor local check (their messages and the dry run quote values).
+        // it has no floor order nor local check (their messages and the dry run quote values), but the
+        // early check on an early key (it takes no value).
         if (secretOf(def) != null) {
           assert.ok(def.sensitive === true && def.ownerOnly === true && def.stepUp === true, key);
           for (const dest of secretOf(def).boundTo) assert.ok(schema[dest]?.ownerOnly === true && schema[dest]?.stepUp === true, key + ' -> ' + dest);
-          for (const field of ['floor', 'floorRead', 'localCheck', 'lengthenOnlyLocal']) assert.equal(def[field], undefined, key + ' is a secret: no ' + field);
+          for (const field of ['floor', 'floorRead', 'lengthenOnlyLocal']) assert.equal(def[field], undefined, key + ' is a secret: no ' + field);
+          if (def.early === true) assert.equal(def.localCheck, earlyLocalCheck, key + ' is an early secret: the early check only');
+          else assert.equal(def.localCheck, undefined, key + ' is a secret: no localCheck');
         }
       }
     }
     // (4) a rule classified secret or opaque is in a schema (sealed), never in the store, or listed here as not yet.
     const NOT_YET = [
-      // Later: SSO, OpenID Connect signing keys, the OAuth extension's options, telemetry headers (own rows), invitation tokens (own rows).
-      'sso.providers.*.clientSecret', 'oauth.signingKeys', 'oauth.signingKeys.*.privateKeyPem', 'oauth.extensionOptions', 'observability.otlp.headers', 'invitationTokens',
+      // Later: OpenID Connect signing keys, the OAuth extension's options, invitation tokens (own rows).
+      'oauth.signingKeys', 'oauth.signingKeys.*.privateKeyPem', 'oauth.extensionOptions', 'invitationTokens',
       // The legacy SMS endpoints stay a file-only model.
       'services.mfa.sms.endpoints'
     ];
+    // Sealed in a row of its own, bound to its endpoint, written by a write-only API: the telemetry headers.
+    const OWN_ROWS = ['observability.otlp.headers'];
     // A key of a schema, or a leaf of one (the SMTP user and password, sealed as one object).
     const inSchema = (pattern) => [SCHEMA, CORE_SCHEMA].some((s) => Object.keys(s).some((k) => k === pattern || pattern.startsWith(k + '.')));
     const missing = [];
     for (const rule of RULES.filter((r) => r.class === 'secret' || r.class === 'opaque')) {
       const pattern = rule.pattern.join('.');
-      if (inSchema(pattern) || NOT_YET.includes(pattern)) continue;
+      if (inSchema(pattern) || NOT_YET.includes(pattern) || OWN_ROWS.includes(pattern)) continue;
       if (Object.keys(NEVER_IN_STORE).some((p) => matchScore(p.split('.'), rule.pattern) >= 0)) continue;
       missing.push(pattern);
     }

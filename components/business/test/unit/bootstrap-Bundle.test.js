@@ -39,11 +39,11 @@ function validInput (overrides = {}) {
 
 describe('[BUNDLE] Bundle assembly & validation', () => {
   describe('assemble()', () => {
-    it('produces a bundle with the current version and a current issuedAt', () => {
+    it('produces a bundle with the lowest version that carries it (6 without a field of 7) and a current issuedAt', () => {
       const before = Date.now();
       const b = Bundle.assemble(validInput());
       const after = Date.now();
-      assert.equal(b.version, Bundle.BUNDLE_VERSION);
+      assert.equal(b.version, Bundle.BASE_VERSION);
       const issued = Date.parse(b.issuedAt);
       assert(issued >= before && issued <= after, `issuedAt=${b.issuedAt}`);
     });
@@ -196,7 +196,7 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
       const input = validInput();
       input.platformSecrets.letsEncrypt = { atRestKey: 'YQ==' };
       const b = Bundle.assemble(input);
-      assert.equal(b.version, Bundle.BUNDLE_VERSION);
+      assert.equal(b.version, Bundle.BASE_VERSION);
       assert.equal(Bundle.validate(b), b);
     });
 
@@ -216,7 +216,7 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
       const input = validInput();
       input.platformSecrets.platform = { piiHmacKey: 'cGVwcGVy' };
       const b = Bundle.assemble(input);
-      assert.equal(b.version, Bundle.BUNDLE_VERSION);
+      assert.equal(b.version, Bundle.BASE_VERSION);
       assert.equal(Bundle.validate(b), b);
       assert.equal(b.platformSecrets.platform.piiHmacKey, 'cGVwcGVy');
     });
@@ -287,7 +287,7 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
       input.platformSecrets.cluster = PEER;
       input.platformSecrets.rqlite = { auth: RQLITE_AUTH };
       const b = Bundle.assemble(input);
-      assert.equal(b.version, Bundle.BUNDLE_VERSION);
+      assert.equal(b.version, Bundle.BASE_VERSION);
       assert.deepEqual(b.platformSecrets.cluster, PEER);
       assert.deepEqual(b.platformSecrets.rqlite, { auth: RQLITE_AUTH });
       assert.equal(Bundle.validate(b), b);
@@ -304,7 +304,7 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
       input.platformSecrets.cluster = null;
       input.platformSecrets.rqlite = null;
       const b = Bundle.assemble(input);
-      assert.equal(b.version, Bundle.BUNDLE_VERSION);
+      assert.equal(b.version, Bundle.BASE_VERSION);
       assert.equal('cluster' in b.platformSecrets, false);
       assert.equal('rqlite' in b.platformSecrets, false);
       assert.equal(Bundle.validate(b), b);
@@ -391,6 +391,82 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
         b.platformSecrets.auth.keyRoot = value;
         assert.throws(() => Bundle.validate(b), /platformSecrets\.auth\.keyRoot must be a non-empty string/, JSON.stringify(value));
       }
+    });
+  });
+
+  describe('[KRC9] version 7: the previous key root and the pinned TOTP and identity keys', () => {
+    const KEY_ROOT = 'the-new-key-root-0123456789abcdef0123';
+    const PREVIOUS = 'the-previous-key-root-0123456789abcd';
+    const TOTP = Buffer.alloc(32, 7).toString('base64');
+    const IDENTITY = Buffer.alloc(32, 8).toString('base64');
+    const withV7 = (fields) => {
+      const input = validInput();
+      input.platformSecrets.auth.keyRoot = KEY_ROOT;
+      if (fields.previous) input.platformSecrets.auth.keyRootPrevious = PREVIOUS;
+      if (fields.totp) input.platformSecrets.mfa = { totpSecretsKey: TOTP };
+      if (fields.identity) input.platformSecrets.account = { transferIdentitySecretsKey: IDENTITY };
+      return Bundle.assemble(input);
+    };
+
+    it('[KRC9] stamps the lowest sufficient version: 7 with any of the three fields, 6 without; a v6 bundle still validates', () => {
+      assert.equal(Bundle.BUNDLE_VERSION, 7);
+      assert.equal(withV7({}).version, 6, 'none of the three: 6, a joiner of the release before still joins');
+      for (const fields of [{ previous: true }, { totp: true }, { identity: true }, { previous: true, totp: true, identity: true }]) {
+        const b = withV7(fields);
+        assert.equal(b.version, 7, JSON.stringify(fields));
+        assert.equal(Bundle.validate(b), b);
+      }
+      const all = withV7({ previous: true, totp: true, identity: true });
+      assert.equal(all.platformSecrets.auth.keyRootPrevious, PREVIOUS);
+      assert.deepEqual(all.platformSecrets.mfa, { totpSecretsKey: TOTP });
+      assert.deepEqual(all.platformSecrets.account, { transferIdentitySecretsKey: IDENTITY });
+      const v6 = withV7({});
+      assert.equal(Bundle.validate(v6), v6);
+      // a version 6 bundle with a field of 7 is refused: a joiner of the release before would drop it
+      const stamped6 = withV7({ totp: true });
+      stamped6.version = 6;
+      assert.throws(() => Bundle.validate(stamped6), /a version 6 bundle carries a field of version 7/);
+      // a version this binary does not know
+      const v8 = withV7({});
+      v8.version = 8;
+      assert.throws(() => Bundle.validate(v8), /unsupported version 8/);
+    });
+
+    it('[KRC9a] refuses malformed fields of version 7, with no value in the message', () => {
+      const cases = [
+        [(b) => { b.platformSecrets.auth.keyRootPrevious = ''; }, /keyRootPrevious must be a non-empty string/],
+        [(b) => { b.platformSecrets.auth.keyRootPrevious = 42; }, /keyRootPrevious must be a non-empty string/],
+        [(b) => { b.platformSecrets.auth.keyRootPrevious = KEY_ROOT; }, /keyRootPrevious must differ from platformSecrets\.auth\.keyRoot/],
+        [(b) => { delete b.platformSecrets.auth.keyRoot; }, /keyRootPrevious comes with platformSecrets\.auth\.keyRoot only/],
+        [(b) => { b.platformSecrets.mfa = { totpSecretsKey: 'not-a-key' }; }, /platformSecrets\.mfa must be/],
+        [(b) => { b.platformSecrets.mfa = { totpSecretsKey: Buffer.alloc(16, 1).toString('base64') }; }, /platformSecrets\.mfa must be/],
+        [(b) => { b.platformSecrets.mfa = 'x'; }, /platformSecrets\.mfa must be/],
+        [(b) => { b.platformSecrets.account = {}; }, /platformSecrets\.account must be/]
+      ];
+      for (const [mutate, expected] of cases) {
+        const b = withV7({ previous: true, totp: true, identity: true });
+        mutate(b);
+        let err = null;
+        try { Bundle.validate(b); } catch (e) { err = e; }
+        assert.ok(err != null, String(expected));
+        assert.match(err.message, expected);
+        for (const s of [KEY_ROOT, PREVIOUS, TOTP, IDENTITY]) assert.ok(!err.message.includes(s), 'no value in the message');
+      }
+      const input = validInput();
+      input.platformSecrets.mfa = { totpSecretsKey: 'short' };
+      assert.throws(() => Bundle.assemble(input), /Bundle\.assemble: platformSecrets\.mfa must be/);
+    });
+
+    it('[KRC9b] a key in the URL-safe alphabet (accepted by the resolvers) is carried and validates', () => {
+      const urlSafe = Buffer.alloc(32, 0xfb).toString('base64url');
+      const input = validInput();
+      input.platformSecrets.auth.keyRoot = KEY_ROOT;
+      input.platformSecrets.mfa = { totpSecretsKey: urlSafe };
+      input.platformSecrets.account = { transferIdentitySecretsKey: urlSafe };
+      const b = Bundle.assemble(input);
+      assert.equal(b.version, 7);
+      assert.equal(Bundle.validate(b), b);
+      assert.equal(b.platformSecrets.mfa.totpSecretsKey, urlSafe);
     });
   });
 });

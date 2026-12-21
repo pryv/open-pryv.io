@@ -314,8 +314,8 @@ auth:
   # telemetry credentials derive from it (each purpose with a dedicated key
   # set above or below uses that key instead). A string used as is (its UTF-8
   # bytes), never decoded. Empty: derived from auth.adminAccessKey, which is
-  # also sent as a credential (a boot warning); it becomes mandatory in a
-  # later release.
+  # also sent as a credential (a boot warning); from 2.0.0-rc.112 a core
+  # without it does not start.
   # Existing platform: set it to the current value of auth.adminAccessKey on
   # every core and restart (every derived key stays the same, nothing to
   # migrate), then set a new auth.adminAccessKey. New platform: a random value
@@ -326,6 +326,14 @@ auth:
   # declared change of root comes with a later release). Back it up with the
   # other platform secrets.
   keyRoot: ''
+  # SECRET, PLATFORM-WIDE, YAML-only: the key root the platform ran under
+  # before auth.keyRoot, used as UTF-8 bytes, never decoded. Set only with
+  # auth.keyRoot, and different from it. While it is set, account-transfer
+  # claim and decline links made under it are still accepted. This release
+  # cannot declare a change of the key root: a core whose auth.keyRoot is not
+  # the one the platform records refuses to start, with or without this
+  # setting. Leave it empty.
+  keyRootPrevious: ''
   # Failed passwords are delayed per account, never locked out. Every check of
   # the account password counts on one tally: sign-in, account.changePassword
   # (old password), the MFA step-up by password, mfa.recover. After
@@ -404,7 +412,15 @@ auth:
 
 # === Third-party sign-in (Pryv as an OpenID Connect relying party) ===
 # Inert unless a provider is configured: no routes mount and no network calls
-# are made.
+# are made. Per core. `enabled`, `landingPageURL`, `callbackBaseURL` and
+# `providers` may also be rows of this core in the platform store (the
+# administration portal, `PUT /system/admin/sso/<coreId>/providers/<id>`, or
+# `bin/platform-config.js core set`): owner only, with a recent second factor;
+# the providers are sealed (client secrets never answered), a row replaces
+# this file's value, and the rows apply at the next start of the workers
+# (through the boot cache). A row is not applied where the boot would refuse
+# it (the embedded DNS, shared secrets off, no `stateKey` below). `stateKey`
+# stays a line of this file.
 sso:
   enabled: false                 # master kill-switch (opt-in)
   landingPageURL: ''             # auth-app page that receives the one-time
@@ -426,7 +442,7 @@ sso:
   #   google:
   #     issuer: https://accounts.google.com
   #     clientId: ''             # from the IdP's app registration
-  #     clientSecret: ''         # PER-CORE secret — YAML only, never PlatformDB
+  #     clientSecret: ''         # PER-CORE secret (here, or sealed in a row of this core)
   #     label: Google            # sign-in button label
 
 # === PER-CORE: local plugin code references ===
@@ -1072,7 +1088,11 @@ account:
       claimWindowDays: 90
       # Key encrypting the beneficiary's name and date of birth (base64, 32
       # bytes; YAML only, like other secrets). null = derived from
-      # auth.keyRoot (else auth.adminAccessKey).
+      # auth.keyRoot (else auth.adminAccessKey). The claim and decline links
+      # are derived from it too. Set to the key the root derives (a pin,
+      # `bin/keys.js pin`), the links mailed before still verify once every
+      # core runs this release; set to a new key of its own, the links mailed
+      # before stop working until the next re-send.
       identitySecretsKey: null
     suspension:
       # Days an account stays suspended between its deadline and its erasure
@@ -1747,8 +1767,8 @@ cluster:
   allowInsecurePeerUrl: false
   # SECRET, PLATFORM-WIDE: the core-to-core key, the same on every core (32+
   # random characters, e.g. `openssl rand -base64 32`), distinct from
-  # auth.adminAccessKey, auth.keyRoot, auth.filesReadTokenSecret and the rqlite
-  # password.
+  # auth.adminAccessKey, auth.keyRoot, auth.keyRootPrevious,
+  # auth.filesReadTokenSecret and the rqlite password.
   # '' = off. Set: this core accepts the core-to-core calls of other cores
   # signed with it (delegation invite and account creation, external-id holder
   # check), and the registration forwards signed with it. The key itself never
@@ -1931,7 +1951,10 @@ observability:
   # you run yourself, which keeps telemetry inside your trust boundary.
   otlp:
     endpoint: ''                                  # if set locally, wins over PlatformDB (emergency override)
-    # headers: { api-key: '' }                    # auth header the backend expects; prefer bin/observability.js set-header (encrypted at rest)
+    # headers: { api-key: '' }                    # auth header the backend expects; prefer the administration portal or
+    #                                             # bin/observability.js set-header: stored encrypted, bound to the stored
+    #                                             # endpoint (a core whose endpoint in effect is another one does not send
+    #                                             # them), never read back
     # flushIntervalSeconds: 300                   # 60-3600. PRIVACY control: error reports are grouped per interval and
     #                                             # stamped at its boundary, so a longer interval reduces the chance that a
     #                                             # single report on a low-traffic instance correlates to a single user.

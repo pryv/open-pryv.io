@@ -51,12 +51,14 @@ interface BundleShape {
   cluster: { ca: { certPem: string }; ackUrl: string; joinToken: string; domain?: string };
   rqlite: { raftPort: number; httpPort: number; joinAddresses?: string[] };
   platformSecrets: {
-    auth: { adminAccessKey: string; filesReadTokenSecret: string; keyRoot?: string };
+    auth: { adminAccessKey: string; filesReadTokenSecret: string; keyRoot?: string; keyRootPrevious?: string };
     letsEncrypt?: { atRestKey?: string };
     platform?: { piiHmacKey?: string };
     cluster?: { peerKey: string; peerAuth: string };
     rqlite?: { auth: { username: string; password: string; enforce: boolean } };
     accountErasure?: { ledger?: { hmacKey?: string } };
+    mfa?: { totpSecretsKey?: string };
+    account?: { transferIdentitySecretsKey?: string };
   };
   [k: string]: unknown;
 }
@@ -450,7 +452,9 @@ function bootstrapConfig (bundle: BundleShape, tlsPaths: TlsPaths, asNonVoter: b
       adminAccessKey: bundle.platformSecrets.auth.adminAccessKey,
       filesReadTokenSecret: bundle.platformSecrets.auth.filesReadTokenSecret,
       // Bundle v6: the key root of the platform, when the issuing core has one.
-      keyRoot: bundle.platformSecrets.auth.keyRoot
+      keyRoot: bundle.platformSecrets.auth.keyRoot,
+      // Bundle v7: the previous key root, while the issuing core has one.
+      keyRootPrevious: bundle.platformSecrets.auth.keyRootPrevious
     }),
     storages: {
       engines: {
@@ -511,6 +515,15 @@ function bootstrapConfig (bundle: BundleShape, tlsPaths: TlsPaths, asNonVoter: b
   // matches the same ledger rows and account-name hashes.
   if (bundle.platformSecrets?.accountErasure?.ledger?.hmacKey) {
     override.accountErasure = { ledger: { hmacKey: bundle.platformSecrets.accountErasure.ledger.hmacKey } };
+  }
+
+  // Bundle v7: the pinned TOTP and transfer-identity keys of the issuing core,
+  // so the joiner reads the same TOTP secrets and transfer identities.
+  if (bundle.platformSecrets?.mfa?.totpSecretsKey) {
+    override.services = { mfa: { methods: { totp: { secretsKey: bundle.platformSecrets.mfa.totpSecretsKey } } } };
+  }
+  if (bundle.platformSecrets?.account?.transferIdentitySecretsKey) {
+    override.account = { autoDeletion: { transfer: { identitySecretsKey: bundle.platformSecrets.account.transferIdentitySecretsKey } } };
   }
   return override;
 }

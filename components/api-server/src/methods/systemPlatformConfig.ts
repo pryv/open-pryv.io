@@ -27,8 +27,9 @@ import { holdsPlatformPermission, STEP_UP_MESSAGE } from './helpers/ownerGate.ts
 import {
   ifRevParam, validateOnlyParam, forceParam, bootRequiredRefusal, extraParams, revMoved, writeOptionsFor, updatedByOf as sharedUpdatedByOf,
   stepUpMissing as sharedStepUpMissing, auditValue as sharedAuditValue, recordAct as sharedRecordAct, valueRefusal,
-  secretWriteRefusal, secretKeyRefusal, secretEntryView
+  secretWriteRefusal, secretKeyRefusal, secretEntryView, destinationGuard, clearBoundSecrets, clearedFields, guardDryRun, clearSecretsParam
 } from './helpers/platformConfigShared.ts';
+import type { DestinationGuard } from './helpers/platformConfigShared.ts';
 import { reloadAfterWrite, coreIdOf } from 'business/src/platformConfig/boot.ts';
 import { isPermission } from 'business/src/admin/permissions.ts';
 import { PORTAL_APP_ID } from 'business/src/admin/portalDefaults.ts';
@@ -562,7 +563,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
    * live form check would fill the trail with records named like writes).
    */
   const putKey = (dryRun: boolean) => wrap(async (context: Context, params, result: ResultBag) => {
-    const extra = extraParams(params, ['key', 'value', 'ifRev', 'validateOnly']);
+    const extra = extraParams(params, ['key', 'value', 'ifRev', 'validateOnly', 'clearSecrets']);
     if (extra != null) return extra;
     const key = keyParam(params);
     const def = key == null ? null : keyDef(key);
@@ -570,6 +571,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     if (!Object.prototype.hasOwnProperty.call(params, 'value')) {
       return errors.invalidParametersFormat('The body must be `{ "value": ... }`.', { key });
     }
+    const clearSecrets = clearSecretsParam(params);
+    if (clearSecrets == null) return errors.invalidParametersFormat('`clearSecrets` must be `true` or `false`.', { key });
     const rev = ifRevParam(params);
     if (!rev.ok) return errors.invalidParametersFormat('`ifRev` must be a revision (a non-negative integer).', { key });
     const validateOnly = validateOnlyParam(params);
@@ -604,6 +607,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     if (inUse.refusal != null) return inUse.refusal;
     const siteNamesHeld = await siteNamesRefusal(key, params.value);
     if (siteNamesHeld != null) return siteNamesHeld;
+    // A destination of a stored credential (`KeyDef.secret.boundTo`): refused unless the credential goes with it.
+    const bound = await destinationGuard(config, db(), 'platform', key, params.value, clearSecrets);
+    if (bound.refusal != null) return bound.refusal;
     const warnings = [...trustedAppsWarnings(key, params.value), ...secondFactorWarnings(context.adminSubject, changes), ...(inUse.change?.warnings ?? [])];
     if (dryRun) {
       if (rev.ifRev != null) {
@@ -615,6 +621,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       result.appliesAt = def.appliesAt;
       result.stepUp = def.sensitive || def.stepUp === true;
       if (secret) result.secret = true;
+      Object.assign(result, guardDryRun(bound));
       // Whether this core would apply the value (a core's own minimum, its switch, the key's local check).
       const notHere = rowNotApplied(config, { key, value: params.value });
       result.wouldApplyHere = notHere == null;
@@ -643,14 +650,23 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       throw err;
     }
     // The row landed: record it first, nothing after this fails the call.
-    recordAct(context, key, def, written.before, written.after);
+    const cleared = clearedFields(await clearBound(bound, context), bound);
+    recordAct(context, key, def, written.before, written.after, cleared.record);
     await reloadQuietly();
     result.entry = entryView(key, def, written.after, await notAppliedQuietly());
     result.appliesAt = def.appliesAt;
-    result.rev = written.rev;
+    // The revision after the whole operation (the cleared secrets bump it again).
+    result.rev = Math.max(written.rev, cleared.rev);
+    Object.assign(result, cleared.answer);
     if (secret) Object.assign(result, secretWriteAnswer(key, written.after));
     if (warnings.length > 0) result.warnings = warnings;
   });
+
+  /** Removes the secret rows a change of their destination cleared (`clearSecrets`): the platform row and this core's override row. */
+  async function clearBound (guard: DestinationGuard, context: Context): Promise<{ cleared: string[]; notCleared: string[]; rev: number }> {
+    return await clearBoundSecrets(config, db(), guard.clear, updatedByOf(context.adminSubject), (k, err) =>
+      logger.error(`[platform-config] the bound secret "${k}" was not removed after a change of its destination: ${err.message}`));
+  }
 
   /** What the answer of a secret write adds: never the value. */
   function secretWriteAnswer (key: string, after: Entry): Record<string, unknown> {
@@ -663,7 +679,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   systemAPI.register('system.platformConfig.delete',
     auditAs('subject'),
     wrap(async (context: Context, params, result: ResultBag) => {
-      const extra = extraParams(params, ['key', 'ifRev', 'force']);
+      const extra = extraParams(params, ['key', 'ifRev', 'force', 'clearSecrets']);
       if (extra != null) return extra;
       const key = keyParam(params);
       if (key == null) return unknownKey(params.key);
@@ -672,6 +688,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (!rev.ok) return errors.invalidParametersFormat('`ifRev` must be a revision (a non-negative integer).', { key });
       const force = forceParam(params);
       if (force == null) return errors.invalidParametersFormat('`force` must be `true` or `false`.', { key });
+      const clearSecrets = clearSecretsParam(params);
+      if (clearSecrets == null) return errors.invalidParametersFormat('`clearSecrets` must be `true` or `false`.', { key });
       // A key this release does not know (a stale row, or a key of a newer
       // release during an upgrade) is treated as sensitive, under `config`
       // (its capability is unknown here, see the header). A key this core
@@ -690,6 +708,11 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (bootRequired != null) return bootRequired;
       const inUse = await hostingsInUseCheck(changes);
       if (inUse.refusal != null) return inUse.refusal;
+      // The removal of a destination's row moves the destination to each core's files.
+      const bound = def != null && await getEntry(db(), key) != null
+        ? await destinationGuard(config, db(), 'platform', key, undefined, clearSecrets)
+        : null;
+      if (bound?.refusal != null) return bound.refusal;
       if (stepUpMissing(def ?? UNKNOWN_KEY_DEF, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
       let removed;
       try {
@@ -700,15 +723,23 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         if (err instanceof LengthenOnlyError) return lengthenOnly(key, err.current, lengthenOnlyRefusal(key, err.current, undefined) ?? err.message);
         throw err;
       }
+      let answeredRev = removed.rev;
       if (removed.before != null) {
+        const cleared = bound != null ? clearedFields(await clearBound(bound, context), bound) : null;
         // A removal asked with `force=true` says so in its record (only then).
-        recordAct(context, key, def ?? UNKNOWN_KEY_DEF, removed.before, null, force ? { force: true } : undefined);
+        const extraRecord: Record<string, unknown> = { ...(force ? { force: true } : {}), ...(cleared?.record ?? {}) };
+        recordAct(context, key, def ?? UNKNOWN_KEY_DEF, removed.before, null, extraRecord);
+        if (cleared != null) {
+          answeredRev = Math.max(answeredRev, cleared.rev);
+          Object.assign(result, cleared.answer);
+        }
         await reloadQuietly();
       }
       result.key = key;
       result.deleted = removed.before != null;
       if (def != null) result.entry = entryView(key, def, null, new Map());
-      result.rev = removed.rev;
+      // The revision after the whole operation (the cleared secrets included).
+      result.rev = answeredRev;
       // A list that replaced every core's own: each one goes back to its files.
       if (key === 'auth.trustedApps' && removed.before != null) {
         result.warnings = ['each core goes back to the trusted applications of its own files (auth.trustedApps): check the portal and the sign-in pages are listed there'];

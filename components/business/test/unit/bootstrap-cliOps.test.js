@@ -187,7 +187,7 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       opts.secrets = Object.assign({}, opts.secrets, { peer, rqliteAuth, ledgerHmacKey, keyRoot });
       const result = await cliOps.newCore(opts);
       const decoded = Bundle.validate(BundleEncryption.decrypt(fs.readFileSync(opts.outPath, 'utf8'), result.passphrase));
-      assert.equal(decoded.version, Bundle.BUNDLE_VERSION);
+      assert.equal(decoded.version, Bundle.BASE_VERSION, 'no field of version 7: stamped 6');
       assert.deepEqual(decoded.platformSecrets.cluster, peer);
       assert.deepEqual(decoded.platformSecrets.rqlite, { auth: rqliteAuth });
       assert.deepEqual(decoded.platformSecrets.accountErasure, { ledger: { hmacKey: ledgerHmacKey } }, 'the erasure ledger key too');
@@ -202,6 +202,21 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.equal(decoded2.platformSecrets.rqlite, undefined);
       assert.equal(decoded2.platformSecrets.accountErasure, undefined);
       assert.equal(decoded2.platformSecrets.auth.keyRoot, undefined);
+    });
+
+    it('[KRCN] puts the issuing core\'s previous key root and pinned TOTP and identity keys in a version 7 bundle', async () => {
+      const keyRoot = 'the-key-root-of-core-a-0123456789abcdef';
+      const keyRootPrevious = 'the-previous-root-of-core-a-0123456789';
+      const totpSecretsKey = Buffer.alloc(32, 7).toString('base64');
+      const transferIdentitySecretsKey = Buffer.alloc(32, 8).toString('base64');
+      const opts = optsIn(tmp, makeFakeDB(), {});
+      opts.secrets = Object.assign({}, opts.secrets, { keyRoot, keyRootPrevious, totpSecretsKey, transferIdentitySecretsKey });
+      const result = await cliOps.newCore(opts);
+      const decoded = Bundle.validate(BundleEncryption.decrypt(fs.readFileSync(opts.outPath, 'utf8'), result.passphrase));
+      assert.equal(decoded.version, 7);
+      assert.equal(decoded.platformSecrets.auth.keyRootPrevious, keyRootPrevious);
+      assert.deepEqual(decoded.platformSecrets.mfa, { totpSecretsKey });
+      assert.deepEqual(decoded.platformSecrets.account, { transferIdentitySecretsKey });
     });
 
     it('[BNCA1] a core that does not hold the cluster CA is refused before anything is written; no CA is created', async () => {

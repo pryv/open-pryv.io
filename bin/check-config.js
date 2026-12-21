@@ -540,52 +540,12 @@ if (get('letsEncrypt.enabled') === true && typeof leEmail === 'string' && leEmai
   problems.push('letsEncrypt.email holds a placeholder: set a real address or remove the key');
 }
 
-// sso.*: third-party sign-in (OIDC relying party). Mirrors checkSsoConfig +
-// the sso.landingPageURL REQUIRED_WHEN in config/plugins/config-validation.js.
-if (get('sso.enabled') === true) {
-  if (get('dns.active') === true) {
-    problems.push('sso.enabled is true but dns.active is also true — SSO is single-core / dnsLess only in this version; disable one of the two');
-  }
-  if (get('sharedSecrets.enabled') === false) {
-    problems.push('sso.enabled is true but sharedSecrets.enabled is false — the sign-in callback hands the session token to the auth app via a one-time shared secret, never the URL; enable shared secrets or disable SSO');
-  }
-  const landingPageURL = get('sso.landingPageURL');
-  if (typeof landingPageURL === 'string' && landingPageURL.includes('#')) {
-    problems.push('sso.landingPageURL must not contain a URL fragment ("#...") — the sign-in callback appends its result as a fragment and an existing one would corrupt it');
-  }
-  const callbackBaseURL = get('sso.callbackBaseURL');
-  if (typeof callbackBaseURL === 'string' && callbackBaseURL !== '') {
-    let cbOk = false;
-    try { cbOk = new URL(callbackBaseURL).protocol === 'https:'; } catch (e) { cbOk = false; }
-    if (!cbOk) problems.push('sso.callbackBaseURL must be a valid https URL when set');
-  }
-  const providers = get('sso.providers');
-  if (Array.isArray(providers)) {
-    problems.push('sso.providers must be a map keyed by provider id, not a list');
-  }
-  const providerIds = (providers && typeof providers === 'object' && !Array.isArray(providers)) ? Object.keys(providers) : [];
-  if (providerIds.length > 0 && isMissingOrSentinel(get('sso.landingPageURL'))) {
-    problems.push('sso.landingPageURL missing or unset (required when sso.enabled is true and providers are configured)');
-  }
-  const SSO_PROVIDER_ID_RE = /^[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?$/;
-  for (const id of providerIds) {
-    if (!SSO_PROVIDER_ID_RE.test(id)) {
-      problems.push(`sso.providers.${id}: id must be a url-safe slug (lowercase letters/digits, '-' or '_')`);
-    }
-    const issuer = get(`sso.providers.${id}.issuer`);
-    if (isMissingOrSentinel(issuer)) {
-      problems.push(`sso.providers.${id}.issuer missing or unset`);
-    } else {
-      let httpsOk = false;
-      try { httpsOk = new URL(issuer).protocol === 'https:'; } catch (e) { httpsOk = false; }
-      if (!httpsOk) problems.push(`sso.providers.${id}.issuer must be a valid https URL`);
-    }
-    for (const key of ['clientId', 'clientSecret']) {
-      if (isMissingOrSentinel(get(`sso.providers.${id}.${key}`))) {
-        problems.push(`sso.providers.${id}.${key} missing or unset (required for a configured provider)`);
-      }
-    }
-  }
+// sso.*: third-party sign-in (OIDC relying party): the checks of the boot
+// (components/sso/src/configCheck.ts, with the sso.landingPageURL requirement;
+// sso.stateKey is checked above with the other state keys).
+{
+  const { describeSsoConfig } = require('../components/sso/src/configCheck.ts');
+  problems.push(...describeSsoConfig({ get: (p) => get(p.split(':').join('.')) }, { stateKey: false }));
 }
 
 // DNS topology consistency (mirrors checkDnsTopologyConsistency in
@@ -959,8 +919,10 @@ if (get('accountErasure.ledger') != null) {
     const key = get('accountErasure.ledger.hmacKey');
     const keyRoot = get('auth.keyRoot');
     if (get('accountErasure.ledger.enabled') !== false && (key == null || key === '') && (keyRoot == null || keyRoot === '')) {
+      const { KEY_ROOT_MANDATORY_FROM } = require('../components/business/src/keys/keyRoot.ts');
       warnings.push('accountErasure.ledger.hmacKey and auth.keyRoot are not set: the erasure ledger key is derived from auth.adminAccessKey. Set ' +
-        'auth.keyRoot (to the current value of auth.adminAccessKey, the same on every core) before rotating the admin key, or the records written before cannot be looked up after.');
+        'auth.keyRoot (to the current value of auth.adminAccessKey, the same on every core) before rotating the admin key, or the records written before cannot be looked up after. ' +
+        'From ' + KEY_ROOT_MANDATORY_FROM + ' a core without auth.keyRoot does not start.');
     }
   } catch (err) {
     warnings.push(`accountErasure.ledger could not be checked here (${err.message}); master.js still checks it at boot.`);

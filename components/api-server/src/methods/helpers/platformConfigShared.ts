@@ -4,11 +4,14 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
+import { isDeepStrictEqual } from 'node:util';
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import {
-  RevisionMovedError, secretOf, isSealed, secretView, localSecretView, openingKey, sealingKey, sameShown, configStoreSettings, secretErrorPaths
+  RevisionMovedError, secretOf, isSealed, secretView, localSecretView, openingKey, sealingKey, sameShown, configStoreSettings, secretErrorPaths,
+  boundSecretKeys, platformSecretsBoundTo, getEntry, getCoreEntry, readerWith, configPath, unsetEntry
 } from 'business/src/platformConfig/index.ts';
-import type { Entry, KeyDef, UpdatedBy, WriteOptions, Family, NotApplied, SecretKeyError } from 'business/src/platformConfig/index.ts';
+import type { Entry, KeyDef, UpdatedBy, WriteOptions, Family, NotApplied, SecretKeyError, KvStore, LocalConfig } from 'business/src/platformConfig/index.ts';
+import { unsetCoreEntry, coresWithRows } from 'business/src/platformConfig/coreRows.ts';
 import { coreIdOf } from 'business/src/platformConfig/boot.ts';
 import { fingerprint, fingerprintKey } from 'business/src/effectiveConfig/redact.ts';
 import { factory as errors, APIError } from 'errors';
@@ -45,6 +48,11 @@ export function validateOnlyParam (params: Record<string, unknown>): boolean | n
 /** `force` of a removal (`?force=true`): absent / false, or true; null when malformed. */
 export function forceParam (params: Record<string, unknown>): boolean | null {
   return booleanParam(params.force);
+}
+
+/** `clearSecrets` of a write of a destination key (body, or `?clearSecrets=true` on a removal): absent / false, or true; null when malformed. */
+export function clearSecretsParam (params: Record<string, unknown>): boolean | null {
+  return booleanParam(params.clearSecrets);
 }
 
 function booleanParam (raw: unknown): boolean | null {
@@ -149,6 +157,132 @@ export function secretEntryView (config: ConfigReader & { getLocal: (key: string
       out.notAppliedReason = 'secret-damaged';
     }
   }
+  return out;
+}
+
+/** A secret row a change of its destination concerns: of the platform, or of this core. */
+export type BoundRow = { family: Family; key: string };
+
+/** What the destination guard decided for a write of a destination key. */
+export type DestinationGuard = {
+  /** 409 `platform-config-secret-bound`, or null. */
+  refusal: APIError | null;
+  /** The secret rows to remove with the write (`clearSecrets: true`). */
+  clear: BoundRow[];
+  /** Override rows of other cores bound to the destination: not this core's to remove, they read `secret-destination` there. */
+  left: Array<{ coreId: string; key: string }>;
+  /** Platform secrets this core will no longer apply (a row of this core moved their destination here only). */
+  notApply: string[];
+};
+
+const NO_GUARD: DestinationGuard = Object.freeze({ refusal: null, clear: [], left: [], notApply: [] }) as DestinationGuard;
+
+/**
+ * The guard of a write of `destKey` (`value`, undefined: its row removed) in
+ * `family`, for either family: the secret rows bound to it (`boundSecretKeys`)
+ * that exist (the platform row, this core's row) and that this core would no
+ * longer apply, because its effective destination changes (read from the
+ * store before and after, `readerWith`): 409 `platform-config-secret-bound`
+ * unless `clearSecrets`, which removes them in the same call. A platform write
+ * that changes or removes the platform row of the destination guards the platform secret
+ * row even when this core's own destination stays (it pins the key, or holds
+ * its own row): the other cores read the new destination. Override rows
+ * of other cores are answered (`left`, in every case), never removed. A row of this core for
+ * a destination a platform secret is bound to refuses nothing on account of
+ * the platform row: it is answered (`notApply`).
+ */
+export async function destinationGuard (config: LocalConfig, db: KvStore, family: Family, destKey: string, value: unknown,
+  clearSecrets: boolean): Promise<DestinationGuard> {
+  const coreId = coreIdOf(config);
+  const own = boundSecretKeys(family, destKey);
+  const platformBound = family === 'core' ? platformSecretsBoundTo(destKey) : [];
+  if (own.length === 0 && platformBound.length === 0) return NO_GUARD;
+  const withRows: BoundRow[] = [];
+  for (const b of own) {
+    const row = b.family === 'platform' ? await getEntry(db, b.key) : await getCoreEntry(db, coreId, b.key);
+    if (row != null) withRows.push(b);
+  }
+  const notApply: string[] = [];
+  for (const key of platformBound) if (await getEntry(db, key) != null) notApply.push(key);
+  const left: Array<{ coreId: string; key: string }> = [];
+  for (const b of own.filter((x) => x.family === 'core' && family === 'platform')) {
+    for (const other of await coresWithRows(db)) {
+      if (other !== coreId && await getCoreEntry(db, other, b.key) != null) left.push({ coreId: other, key: b.key });
+    }
+  }
+  if (withRows.length === 0 && notApply.length === 0 && left.length === 0) return NO_GUARD;
+  const path = configPath(destKey);
+  const change = new Map([[destKey, value]]);
+  const now = (await readerWith(config, db)).get(path);
+  const after = (family === 'platform' ? await readerWith(config, db, change) : await readerWith(config, db, new Map(), change)).get(path);
+  const hereMoves = !isDeepStrictEqual(now, after);
+  // A platform write that changes or removes the platform row of the destination moves it on every core that
+  // reads that row, even when this core's own stays (it holds its own row of the destination, or pins it): the
+  // platform secret row is guarded then too.
+  const platformRow = family === 'platform' ? await getEntry(db, destKey) : null;
+  const platformMoves = platformRow != null && !isDeepStrictEqual(platformRow.value, value);
+  const guarded = withRows.filter((b) => hereMoves || (platformMoves && b.family === 'platform'));
+  // A platform secret this core stops applying: only when this core's destination moves.
+  const notApplyHere = hereMoves ? notApply : [];
+  if (guarded.length === 0 || clearSecrets) return { refusal: null, clear: clearSecrets ? guarded : [], left, notApply: notApplyHere };
+  const keys = [...new Set(guarded.map((b) => b.key))];
+  return {
+    refusal: new APIError('platform-config-secret-bound',
+      `"${destKey}" says where the stored credential of ${keys.map((k) => '"' + k + '"').join(', ')} is sent: changing it would send that credential elsewhere. ` +
+      'Repeat with `clearSecrets: true` (the stored credential is removed in the same call), then set the credential for the new destination.',
+      { httpStatus: 409, data: { key: destKey, secrets: keys, ...(left.length > 0 ? { leftSecrets: left } : {}) } }),
+    clear: [],
+    left,
+    notApply: notApplyHere
+  };
+}
+
+/**
+ * Removes the secret rows a change of their destination cleared
+ * (`clearSecrets`). A removal that fails is answered (`notCleared`): the row
+ * stays, sealed for the former destination, so it is not applied
+ * (`secret-destination`), but the caller asked for its removal. `rev`: the
+ * revision after the last removal (0: none).
+ */
+export async function clearBoundSecrets (config: LocalConfig, db: KvStore, rows: BoundRow[], by: UpdatedBy,
+  onError: (key: string, err: Error) => void): Promise<{ cleared: string[]; notCleared: string[]; rev: number }> {
+  const coreId = coreIdOf(config);
+  const cleared = new Set<string>();
+  const notCleared = new Set<string>();
+  let rev = 0;
+  for (const b of rows) {
+    try {
+      const removed = b.family === 'platform'
+        ? await unsetEntry(db, b.key, by, writeOptionsFor(config))
+        : await unsetCoreEntry(db, coreId, b.key, by, writeOptionsFor(config));
+      rev = Math.max(rev, removed.rev);
+      if (removed.before != null) cleared.add(b.key);
+    } catch (err) {
+      notCleared.add(b.key);
+      onError(b.key, err as Error);
+    }
+  }
+  return { cleared: [...cleared], notCleared: [...notCleared], rev };
+}
+
+/** The fields of the audit record and of the answer for the secrets a change of their destination removed, failed to, left or will not apply. */
+export function clearedFields (done: { cleared: string[]; notCleared: string[]; rev: number }, guard: Pick<DestinationGuard, 'left' | 'notApply'> = NO_GUARD):
+{ record: Record<string, unknown>; answer: Record<string, unknown>; rev: number } {
+  const record: Record<string, unknown> = {};
+  const answer: Record<string, unknown> = {};
+  if (done.cleared.length > 0) { record.clearSecrets = done.cleared; answer.clearedSecrets = done.cleared; }
+  if (done.notCleared.length > 0) { record.notClearedSecrets = done.notCleared; answer.notClearedSecrets = done.notCleared; }
+  if (guard.left.length > 0) { record.leftSecrets = guard.left; answer.leftSecrets = guard.left; }
+  if (guard.notApply.length > 0) { record.notAppliedSecrets = guard.notApply; answer.wouldNotApplySecrets = guard.notApply; }
+  return { record, answer, rev: done.rev };
+}
+
+/** What a dry run answers of the guard (nothing written). */
+export function guardDryRun (guard: DestinationGuard): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (guard.clear.length > 0) out.wouldClearSecrets = [...new Set(guard.clear.map((b) => b.key))];
+  if (guard.notApply.length > 0) out.wouldNotApplySecrets = guard.notApply;
+  if (guard.left.length > 0) out.leftSecrets = guard.left;
   return out;
 }
 

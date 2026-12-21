@@ -72,6 +72,12 @@ interface NewCoreOpts {
     rqliteAuth?: { username: string; password: string; enforce: boolean } | null;
     /** `accountErasure.ledger.hmacKey` of the issuing core. */
     ledgerHmacKey?: string | null;
+    /** `auth.keyRootPrevious` of the issuing core (bundle v7). */
+    keyRootPrevious?: string | null;
+    /** `services.mfa.methods.totp.secretsKey` of the issuing core (bundle v7). */
+    totpSecretsKey?: string | null;
+    /** `account.autoDeletion.transfer.identitySecretsKey` of the issuing core (bundle v7). */
+    transferIdentitySecretsKey?: string | null;
   };
   /** `joinAddresses`: the issuing core's Raft address(es), sent to a joiner without DNS discovery. */
   rqlite: { raftPort: number; httpPort: number; joinAddresses?: string[] | null };
@@ -149,6 +155,9 @@ const OVERRIDE_HEADER_SUFFIX =
  * @param [opts.secrets.peer=null] - propagated to bundle.platformSecrets.cluster when set
  * @param [opts.secrets.rqliteAuth=null] - propagated to bundle.platformSecrets.rqlite.auth when set
  * @param [opts.secrets.ledgerHmacKey=null] - propagated to bundle.platformSecrets.accountErasure.ledger.hmacKey when set
+ * @param [opts.secrets.keyRootPrevious=null] - propagated to bundle.platformSecrets.auth.keyRootPrevious when set with keyRoot (v7)
+ * @param [opts.secrets.totpSecretsKey=null] - propagated to bundle.platformSecrets.mfa.totpSecretsKey when set (v7)
+ * @param [opts.secrets.transferIdentitySecretsKey=null] - propagated to bundle.platformSecrets.account.transferIdentitySecretsKey when set (v7)
  * @param opts.rqlite
  * @param opts.rqlite.raftPort
  * @param opts.rqlite.httpPort
@@ -232,12 +241,14 @@ async function newCore (opts: NewCoreOpts) {
 
     const ackUrl = ackUrlBase.replace(/\/+$/, '') + ACK_PATH;
     const platformSecrets: {
-      auth: { adminAccessKey: string; filesReadTokenSecret: string; keyRoot?: string };
+      auth: { adminAccessKey: string; filesReadTokenSecret: string; keyRoot?: string; keyRootPrevious?: string };
       letsEncrypt?: { atRestKey: string };
       platform?: { piiHmacKey: string };
       cluster?: { peerKey: string; peerAuth: string };
       rqlite?: { auth: { username: string; password: string; enforce: boolean } };
       accountErasure?: { ledger: { hmacKey: string } };
+      mfa?: { totpSecretsKey: string };
+      account?: { transferIdentitySecretsKey: string };
     } = {
       auth: {
         adminAccessKey: secrets.adminAccessKey,
@@ -259,6 +270,12 @@ async function newCore (opts: NewCoreOpts) {
     }
     if (secrets.ledgerHmacKey != null) {
       platformSecrets.accountErasure = { ledger: { hmacKey: secrets.ledgerHmacKey } };
+    }
+    // Bundle v7 (stamped only when one of these is present).
+    if (secrets.keyRootPrevious != null && secrets.keyRoot != null) platformSecrets.auth.keyRootPrevious = secrets.keyRootPrevious;
+    if (secrets.totpSecretsKey != null) platformSecrets.mfa = { totpSecretsKey: secrets.totpSecretsKey };
+    if (secrets.transferIdentitySecretsKey != null) {
+      platformSecrets.account = { transferIdentitySecretsKey: secrets.transferIdentitySecretsKey };
     }
     const bundle = Bundle.assemble({
       cluster: {

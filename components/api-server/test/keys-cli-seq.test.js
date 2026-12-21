@@ -122,23 +122,29 @@ describe('[KYA] bin/keys.js and the key-root check of the tools', function () {
     const fragment = yaml.load(text);
     const totp = fragment.services.mfa.methods.totp.secretsKey;
     const ledger = fragment.accountErasure.ledger.hmacKey;
-    assert.equal(fragment.account, undefined, 'the identity key only with --include-identity');
+    // all three by default: the links mailed before keep verifying
+    const identity = fragment.account.autoDeletion.transfer.identitySecretsKey;
+    assert.equal(identity, deriveKey(adminKey, IDENTITY_KEY_PURPOSE).toString('base64'));
     assert.equal(totp, deriveKey(adminKey, TOTP_KEY_PURPOSE).toString('base64'));
     assert.equal(ledger, deriveKey(adminKey, LEDGER_KEY_PURPOSE).toString('base64'));
     assertNoSecret(res.stdout + res.stderr, 'pin');
-    assert.doesNotMatch(res.stdout, /claim and decline links/);
-    assert.match(res.stdout, /a core joined later too/);
-    // the identity key on request, with the warning
+    assert.doesNotMatch(res.stdout, /stop verifying/);
+    assert.match(res.stdout, /A core joined later gets them from its bootstrap bundle/);
+    // --include-identity: still accepted; with --purposes it adds the identity key
     const outId = path.join(tmp, 'pin-identity.yml');
     const withId = runCli('keys.js', ['pin', '--out', outId, '--purposes', 'erasure-ledger', '--include-identity']);
     assert.equal(withId.status, 0, withId.stdout + withId.stderr);
-    const identity = yaml.load(fs.readFileSync(outId, 'utf8')).account.autoDeletion.transfer.identitySecretsKey;
-    assert.equal(identity, deriveKey(adminKey, IDENTITY_KEY_PURPOSE).toString('base64'));
-    assert.match(withId.stdout, /claim and decline links/);
+    const withIdFragment = yaml.load(fs.readFileSync(outId, 'utf8'));
+    assert.equal(withIdFragment.account.autoDeletion.transfer.identitySecretsKey, identity);
+    assert.equal(withIdFragment.services, undefined);
     assertNoSecret(withId.stdout + withId.stderr, 'pin --include-identity');
-    const viaPurposes = runCli('keys.js', ['pin', '--out', path.join(tmp, 'pin-x.yml'), '--purposes', 'transfer-identity']);
-    assert.equal(viaPurposes.status, 1);
-    assert.match(viaPurposes.stderr, /--include-identity only/);
+    const outPurposes = path.join(tmp, 'pin-x.yml');
+    const viaPurposes = runCli('keys.js', ['pin', '--out', outPurposes, '--purposes', 'transfer-identity']);
+    assert.equal(viaPurposes.status, 0, viaPurposes.stdout + viaPurposes.stderr);
+    assert.deepEqual(Object.keys(yaml.load(fs.readFileSync(outPurposes, 'utf8'))), ['account']);
+    const unknown = runCli('keys.js', ['pin', '--out', path.join(tmp, 'pin-y.yml'), '--purposes', 'access-tokens']);
+    assert.equal(unknown.status, 1);
+    assert.match(unknown.stderr, /not a purpose that can be pinned: access-tokens/);
     // never overwritten
     const again = runCli('keys.js', ['pin', '--out', out]);
     assert.equal(again.status, 1);

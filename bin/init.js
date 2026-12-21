@@ -997,7 +997,9 @@ function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite'
 
 # # sso — third-party sign-in (Pryv as an OpenID Connect relying party).
 # # Single-core / dnsLess only in this version. clientSecret is a per-core
-# # secret — keep it YAML-only. At each IdP register the callback served by
+# # secret: here, or sealed in a row of this core set from the administration
+# # portal (owner, second factor; the rows apply at the next start of the
+# # workers; stateKey stays here). At each IdP register the callback served by
 # # THIS core's API host: <callbackBaseURL or public API URL>/auth/sso/<id>/
 # # callback (NOT the landingPageURL host). Add these keys under the sso:
 # # block above, which already holds the generated stateKey (the per-core
@@ -1203,9 +1205,10 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # observability: opt-in telemetry over OTLP/HTTP (any OTLP-ingesting
 # # backend, including a collector you host yourself). What is sent is a
 # # fixed allow-list: per-method call counts, durations, error counts and
-# # sanitized stack traces. It is managed for the whole platform with
-# # bin/observability.js (enable / disable, endpoint, auth headers stored
-# # encrypted in the platform database): nothing needs to be set here.
+# # sanitized stack traces. It is managed for the whole platform from the
+# # administration portal or with bin/observability.js (enable / disable,
+# # endpoint, auth headers stored encrypted in the platform database and
+# # bound to the stored endpoint): nothing needs to be set here.
 # # enabled: false in this file is this core's emergency kill switch: it
 # # always wins over the platform setting (restart to apply). enabled: true
 # # here counts only while the platform holds no setting, and sends nothing

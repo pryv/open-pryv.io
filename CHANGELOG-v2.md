@@ -36,6 +36,100 @@
   written, then refused by every accept (`cmc-offer-invalid-permissions`). It is now refused at write (HTTP 400):
   an offer grants positive access only. The patient can still mask a stream of the grant after accepting.
 
+### Upcoming BREAKING: `auth.keyRoot` mandatory from 2.0.0-rc.112
+
+- **From 2.0.0-rc.112 (at the latest 2.0.0) a core without `auth.keyRoot` refuses to start.** Before upgrading to
+  that release, set `auth.keyRoot` to the current value of `auth.adminAccessKey` on every core and restart on the
+  current release (the `key-root` setup check turns from `warn` to `ok`, or to "equals auth.adminAccessKey"):
+  nothing stored changes. Then rotate `auth.adminAccessKey`. New installs made with `bin/init.js` already have it.
+  Until then the boot warning, `bin/check-config.js` and the `key-root` setup check name that release.
+
+### Key root: the previous root, transfer links, pins in the bootstrap bundle, per-core progress rows
+
+- New setting `auth.keyRootPrevious` (SECRET, YAML only, platform-wide, empty by default): the root the platform ran
+  under before `auth.keyRoot`, a string used as is. It prepares a declared change of the key root, which comes with a
+  later release; this release cannot declare one: a core whose `auth.keyRoot` is not the root the platform records
+  still refuses to start, and when `auth.keyRootPrevious` holds the recorded root the message says to put that value
+  back in `auth.keyRoot`. The boot refuses it without `auth.keyRoot`, equal to it, not a string, or a placeholder
+  (no length rule: it may be a short legacy admin key); `auth.adminAccessKey` equal to it is a warning. One the
+  platform does not record is warned about at start and by the tools (remove it). The first start of a platform
+  that has not recorded its key root yet is refused while `auth.keyRootPrevious` is set (start once without it).
+- Account-transfer claim and decline links are verified under every key a mailed link may be under: the key in
+  effect, the key the root derives while the identity key is a pin of it (equal to the key the root derives), and
+  the key `auth.keyRootPrevious` derives while it is set. New links are still made with the key in effect. Once every
+  core runs this release, pinning the transfer-identity key no longer breaks the links already mailed. A new identity
+  key of its own (not a pin, as in "Taking the stored data off an exposed root" in `SINGLE-TO-MULTIPLE.md`) still
+  takes the links already mailed off the root: they stop working until the next re-send.
+- `bin/keys.js pin` pins all three purposes by default again: TOTP secrets, transfer identities and the erasure
+  ledger. `--include-identity` is still accepted (with `--purposes` it adds the identity key); `--purposes` now also
+  takes `transfer-identity`. Apply an identity pin once every core runs this release: a core of an earlier release
+  stops accepting the links mailed before it.
+- Bootstrap bundle version 7: it also carries `auth.keyRootPrevious` and the pinned TOTP and transfer-identity keys
+  (`services.mfa.methods.totp.secretsKey`, `account.autoDeletion.transfer.identitySecretsKey`) when the issuing core
+  has them, and the joining core writes them into its configuration. A bundle without them stays version 6, so a
+  platform without pins keeps joining cores of 2.0.0-rc.109; a core of an earlier release refuses a version 7 bundle.
+- Each core start writes a progress row in the platform store, `key-root/core/<core id>` (`single` on a single core):
+  the check value of its root, that of its `auth.keyRootPrevious` when the platform records it, its release and the
+  time. Tools never write it;
+  nothing reads it yet.
+
+### Secrets in the platform store: third-party sign-in, telemetry headers, re-key tools
+
+- Third-party sign-in of a core in the platform store: `sso.enabled`, `sso.landingPageURL`, `sso.callbackBaseURL`
+  and the providers (`sso.providers`, sealed under the core's `core.secretsKey`; client secrets never answered) are
+  rows of that core, owner only with a recent second factor. They apply at the next start of the workers (through the
+  boot cache); a core without a boot cache lists them as not applied. A row is not applied, and refused at write,
+  where the boot would refuse it (the embedded DNS, shared secrets off, no `sso.stateKey` in the core's files,
+  providers without a landing page). `sso.stateKey` stays a line of each core's files. The rows replace the files'
+  values; a core that keeps its own pins the keys.
+- New routes, one provider at a time: `GET /system/admin/sso/:coreId/providers` (`config:read`: the stored providers
+  with the client secret by fingerprint, those the core runs, the callback URL of each), `PUT
+  /system/admin/sso/:coreId/providers/:id` body `{ issuer, clientId, label?, clientSecret?, ifRev? }` and `DELETE
+  .../providers/:id` (`coreConfig:write` + `coreConfig:security`, recent second factor). A client secret may be left
+  out only to change a provider whose issuer stays (409 `sso-provider-secret-bound` otherwise). A stored row this
+  core cannot open is never changed partly: 409 `platform-config-secret-unreadable` (`data.reason`). Migration of a
+  core's file providers: `node bin/platform-config.js seed --with-secrets --keys sso.providers,sso.enabled,
+  sso.landingPageURL,sso.callbackBaseURL` on its shell, restart, check a sign-in; remove the file lines one release
+  later.
+- Telemetry backend headers from the API: `PUT /system/admin/observability/headers` body `{ headers }` (the whole
+  map, 1 to 16 headers) and `DELETE` (`observability:write` + `config:security`, recent second factor). Write-only:
+  `GET /system/admin/observability` answers `headers: { set, count, fingerprint, bound, endpointMatches, opensHere,
+  origin }`, never a name or a value (`headersSet` stays). Refused: no stored endpoint (409
+  `observability-endpoint-unset`), `auth.keyRoot` not set (409 `platform-config-key-root-unset`), headers in this
+  core's files (409 `observability-headers-local`).
+- **Operator notice: telemetry headers are bound to their endpoint.** Headers written by the API or by
+  `bin/observability.js set-header` carry the stored endpoint they were entered for (a new sealed form); a core whose
+  endpoint in effect (its files', else the stored one) is another one sends no stored header and warns once. Headers
+  stored by an earlier release still apply, unbound: set them again to bind them. `set-header` keeps the stored
+  headers only when they were entered for the stored endpoint (or are unbound and no endpoint is stored) and drops
+  the others, printing how many: after `set-endpoint` to another backend, set again each header that backend needs
+  (before, `set-header` carried the former backend's headers over to the new one). `set-endpoint` says when stored
+  headers were entered for another endpoint, or are unbound; `show` prints a count and a fingerprint, never a header
+  name (header names are no longer printed). Do not set
+  headers from the portal until every core runs this release (an earlier release cannot open the new form and sends
+  none); after a rollback, run `set-header` from the rolled-back core.
+- The generic platform write (`PUT` / `DELETE /system/admin/platform-config/:key`) guards a destination of a stored
+  credential as the rows of a core do: 409 `platform-config-secret-bound` unless `clearSecrets: true` (body, or
+  `?clearSecrets=true` on a removal), which removes the platform row and this core's override row in the same call;
+  the override rows of other cores are answered as `leftSecrets: [{ coreId, key }]`, never removed. A row of a core
+  for such a destination answers `wouldNotApplySecrets` (the platform credential is then not applied on that core).
+  A platform write that changes or removes the platform row of the destination is guarded even when the answering
+  core keeps its own destination (its own row of it). No platform key is bound to a destination in this release.
+- New re-key commands, for a change of key: `node bin/platform-config.js secrets rekey --old-root-file <file>
+  [--dry-run]` (the platform secret rows and the stored telemetry headers, from a former key root to `auth.keyRoot`)
+  and `node bin/platform-config.js core secrets rekey --old-key-file <file> [--dry-run]` (this core's rows, from a
+  former `core.secretsKey`). The former key is read from a file only its owner may read, never an argument nor
+  printed; rows that open under neither key, and rows under the current key that do not open (damaged), are listed
+  and left (exit code 2); recorded in the platform trail (`admin.cli.platformConfig.rekey` /
+  `admin.cli.coreConfig.rekey`, fingerprints only), also what was sealed again before a store error stopped the run
+  (exit code 1, `failed` in the record: run it again to go on). A row's fingerprint changes with the key that seals
+  it; the value is the same, so a re-key asks no restart.
+- `PUT` / `DELETE /system/admin/sso/:coreId/providers/:id` answer `warnings` naming (by id) the providers of the
+  core's files that the stored row lacks: the row replaces them at the next start of the workers.
+- `bin/platform-config.js import` of the very same sealed export now repairs a row whose time was changed in the
+  store (before, it was skipped as unchanged); `seed --with-secrets` and `set --secret` print a destination URL as
+  its origin and path only.
+
 ### Key root: `bin/keys.js`, the command-line tools check the root
 
 - New operator tool `bin/keys.js`. `status [--json] [--pin-file <file>]` shows, per purpose, where its key comes
@@ -45,14 +139,12 @@
   `key-root/check`; with `--pin-file`, whether a pin file was made from the root this platform recorded. It prints no
   key; exit code 2 when the root, or the pin file's root, is not the platform's.
   `pin --out <file>` writes to a new file (mode 0600, never printed) the dedicated settings
-  `services.mfa.methods.totp.secretsKey` and `accountErasure.ledger.hmacKey`, and with `--include-identity` also
-  `account.autoDeletion.transfer.identitySecretsKey`, set to the keys the root derives today; the file names the
-  check value of that root. Copied into the configuration of every core (a core joined later included: the bootstrap
-  bundle does not carry the TOTP and identity keys) and backed up with the other secrets, they keep these keys (and
-  every stored TOTP secret, transfer identity and ledger row) when the root changes later. `pin` is refused unless
-  the platform row records the root in effect (`--unverified-root`: also before any core of this release started).
-  Pinning the identity key changes the key of the transfer claim and decline links: links mailed before stop
-  verifying until the next reminder. See "The key root" in `INSTALL.md`.
+  `services.mfa.methods.totp.secretsKey`, `account.autoDeletion.transfer.identitySecretsKey` and
+  `accountErasure.ledger.hmacKey`, set to the keys the root derives today; the file names the check value of that
+  root. Copied into the configuration of every core (a core joined later receives them in its bootstrap bundle) and
+  backed up with the other secrets, they keep these keys (and every stored TOTP secret, transfer identity and ledger
+  row) when the root changes later. `pin` is refused unless the platform row records the root in effect
+  (`--unverified-root`: also before any core of this release started). See "The key root" in `INSTALL.md`.
 - Stricter: the command-line tools that read or write data under keys derived from the root (`access-tokens`,
   `admin`, `backup`, `erasures`, `migrate`, `observability`, `platform-config`, `integrity-check`, `breach-scope`,
   `access-scope-audit`, `backfill-access-index`, `hfs-author-scrub`, `cmc-scrub-credentials`,

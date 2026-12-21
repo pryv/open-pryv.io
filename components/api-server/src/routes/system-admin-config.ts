@@ -18,8 +18,8 @@ import { contentType, setMethodId } from 'middleware';
  *   GET    /system/admin/platform-config          config:read
  *   GET    /system/admin/platform-config/history  config:read
  *   GET    /system/admin/platform-config/:key     config:read
- *   PUT    /system/admin/platform-config/:key     config:write, body { value, ifRev?, validateOnly? } (or ?validateOnly=true)
- *   DELETE /system/admin/platform-config/:key     config:write, query ?ifRev=
+ *   PUT    /system/admin/platform-config/:key     config:write, body { value, ifRev?, validateOnly?, clearSecrets? } (or ?validateOnly=true)
+ *   DELETE /system/admin/platform-config/:key     config:write, query ?ifRev=&force=&clearSecrets=
  *   POST   /system/admin/platform-config/seed     config:write (step-up), body { keys }: copy this core's local values where no row exists
  *   GET    /system/admin/core/restart-workers     cores:read, the state of this core's last workers restart
  *   POST   /system/admin/core/restart-workers     cores:write (step-up): replace this core's workers one at a time
@@ -73,6 +73,7 @@ export default function systemAdminConfig (expressApp: Application, app: { syste
     const params: Record<string, unknown> = { key: req.params.key };
     if (query.ifRev !== undefined) params.ifRev = query.ifRev;
     if (query.force !== undefined) params.force = query.force;
+    if (query.clearSecrets !== undefined) params.clearSecrets = query.clearSecrets;
     call(req, res, next, params);
   });
   expressApp.post(base + '/seed', contentType.json, setMethodId('system.platformConfig.seed'), (req: PryvRequest, res: Response, next: NextFunction) => {

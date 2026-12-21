@@ -441,6 +441,44 @@ describe('[APPLYBUNDLE] applyBundle', function () {
     assert.equal('keyRoot' in yaml.load(fs.readFileSync(result2.configPath, 'utf8')).auth, false);
   });
 
+  it('[KRCJ] a v7 bundle: the joiner gets auth.keyRootPrevious and the pinned TOTP and identity keys, and reads what the issuer wrote under them', async () => {
+    const { resolveIdentityKey } = require('../../src/autoDeletion/state.ts');
+    const { encryptJson, decryptJson } = require('../../src/acme/AtRestEncryption.ts');
+    const KEY_ROOT = 'the-key-root-of-core-a-0123456789abcdef';
+    const PREVIOUS = 'the-previous-root-of-core-a-0123456789';
+    const TOTP = Buffer.alloc(32, 7).toString('base64');
+    const IDENTITY = Buffer.alloc(32, 8).toString('base64');
+    const auth = { adminAccessKey: 'admin-key-0123456789abcdef0123', filesReadTokenSecret: 'files-secret-0123456789abcdef0' };
+    const armored = makeArmoredBundle(path.join(tmp, 'issuer-ca-v7'), {
+      platformSecrets: {
+        auth: { ...auth, keyRoot: KEY_ROOT, keyRootPrevious: PREVIOUS },
+        mfa: { totpSecretsKey: TOTP },
+        account: { transferIdentitySecretsKey: IDENTITY }
+      }
+    });
+    const result = await applyBundleMod.applyBundle({
+      armoredBundle: armored, passphrase: PASSPHRASE, configDir: path.join(tmp, 'config-v7'), tlsDir: path.join(tmp, 'tls-v7')
+    });
+    const parsed = yaml.load(fs.readFileSync(result.configPath, 'utf8'));
+    assert.equal(parsed.auth.keyRoot, KEY_ROOT);
+    assert.equal(parsed.auth.keyRootPrevious, PREVIOUS);
+    assert.equal(parsed.services.mfa.methods.totp.secretsKey, TOTP);
+    assert.equal(parsed.account.autoDeletion.transfer.identitySecretsKey, IDENTITY);
+    // An identity sealed by the issuer under the pinned key opens on the joiner.
+    const sealed = encryptJson({ name: 'Bea' }, resolveIdentityKey(IDENTITY, KEY_ROOT), 'transfer-identity:u-1');
+    const joinerKey = resolveIdentityKey(parsed.account.autoDeletion.transfer.identitySecretsKey, parsed.auth.keyRoot);
+    assert.deepEqual(decryptJson(sealed, joinerKey, 'transfer-identity:u-1'), { name: 'Bea' });
+    // Without the fields: none of the settings.
+    const none = makeArmoredBundle(path.join(tmp, 'issuer-ca-v7-none'), { platformSecrets: { auth: { ...auth, keyRoot: KEY_ROOT } } });
+    const result2 = await applyBundleMod.applyBundle({
+      armoredBundle: none, passphrase: PASSPHRASE, configDir: path.join(tmp, 'config-v7-none'), tlsDir: path.join(tmp, 'tls-v7-none')
+    });
+    const parsed2 = yaml.load(fs.readFileSync(result2.configPath, 'utf8'));
+    assert.equal('keyRootPrevious' in parsed2.auth, false);
+    assert.equal(parsed2.services, undefined);
+    assert.equal(parsed2.account, undefined);
+  });
+
   it('omits dnsLess override when bundle has no domain (DNSless multi-core)', async () => {
     const armored = makeArmoredBundle(path.join(tmp, 'ca'), {
       cluster: {

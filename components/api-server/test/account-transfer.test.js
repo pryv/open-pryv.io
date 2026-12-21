@@ -634,6 +634,44 @@ describe('[ACTR] account transfer', function () {
       assert.notEqual((await state.getTransfer(owner.id)).claimedBy.relId, firstRel, 'read as expired: a new invite');
     });
 
+    it('[KRCL] a link mailed before an identity pin, or under the previous key root while auth.keyRootPrevious is set, still claims; a decline link mailed before the pin still declines', async function () {
+      const { resolveLinkKey } = require('business/src/autoDeletion/state.ts');
+      const { pinSettings } = require('business/src/keys/keyStatus.ts');
+      const { owner, claimant, token } = await openFor();
+      const salt = (await state.getTransfer(owner.id)).claimSalt;
+      const adminKey = config.get('auth:adminAccessKey');
+      const PREVIOUS_ROOT = 'a-previous-key-root-' + 'krcl'.repeat(6);
+      const underPrevious = deriveLinkToken(resolveLinkKey(null, PREVIOUS_ROOT), 'claim', owner.id, salt);
+      const pin = pinSettings(config, ['transfer-identity']).settings[0].value;
+      const pinned = { account: { autoDeletion: { transfer: { identitySecretsKey: pin } } } };
+      // A link under another root is refused while that root is not the previous one.
+      assert.equal(errorId(await claim(owner, underPrevious, claimant)), 'auto-deletion-transfer-invalid-link');
+      // The same root in effect (auth.keyRoot = the admin key: every derived key unchanged), the previous root set.
+      await withInjectedConfig({ auth: { keyRoot: adminKey, keyRootPrevious: PREVIOUS_ROOT } }, async () => {
+        const res = await claim(owner, underPrevious, claimant);
+        assert.equal(res.status, 200, JSON.stringify(res.body));
+        assert.equal(res.body.transfer.status, 'invited');
+      });
+      // The identity key pinned: the link mailed before still claims, and so does one made under the pinned key.
+      await withInjectedConfig(pinned, async () => {
+        assert.equal((await claim(owner, token, claimant)).status, 200);
+        const afterPin = deriveLinkToken(transferLinkKey(config), 'claim', owner.id, salt);
+        assert.notEqual(afterPin, token, 'new links are made under the pinned key');
+        assert.equal((await claim(owner, afterPin, claimant)).status, 200);
+        assert.equal(errorId(await claim(owner, underPrevious, claimant)), 'auto-deletion-transfer-invalid-link');
+      });
+      // auth.keyRootPrevious removed: the link under the previous root no longer claims.
+      assert.equal(errorId(await claim(owner, underPrevious, claimant)), 'auto-deletion-transfer-invalid-link');
+      assert.equal((await claim(owner, token, claimant)).status, 200);
+      // A decline link mailed before the pin still declines under the pin.
+      const declineBeforePin = linkOf(owner, 'decline', (await state.getTransfer(owner.id)).declineSalt);
+      await withInjectedConfig(pinned, async () => {
+        const res = await decline(owner, declineBeforePin);
+        assert.equal(res.status, 200, JSON.stringify(res.body));
+      });
+      assert.equal((await state.getTransfer(owner.id)).status, 'declined');
+    });
+
     it('[ACTR5F] refusals: a wrong token, a closed window, an unknown claimant', async function () {
       const { owner, claimant, token } = await openFor();
       assert.equal(errorId(await claim(owner, token.slice(1), claimant)), 'auto-deletion-transfer-invalid-link');

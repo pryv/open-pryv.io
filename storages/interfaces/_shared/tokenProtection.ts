@@ -167,7 +167,12 @@ export async function defaultKeyRootGuard (log: (msg: string) => void, warn: (ms
   const { platformDB } = await import('../../index.ts');
   const config = getConfigSync();
   if (platformDB == null) throw new Error('key root: the platform store is not initialised, the key root cannot be checked');
-  await keyRootAtBoot({ kv: platformDB as unknown as KeyRootKv, config, coreId: String(config.get('core:id') ?? 'single'), log, warn });
+  let release: string | null = null;
+  try {
+    const { getAPIVersion } = await import('middleware/src/project_version.ts');
+    release = String(await getAPIVersion());
+  } catch { /* the progress row then names no release */ }
+  await keyRootAtBoot({ kv: platformDB as unknown as KeyRootKv, config, coreId: String(config.get('core:id') ?? 'single'), log, warn, release });
 }
 
 /**

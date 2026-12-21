@@ -45,6 +45,9 @@ export const all: readonly string[] = Object.freeze([
   'system.invitations.delete',
   'system.observability.get',
   'system.observability.set',
+  // the OTLP headers (write-only, bound to the stored endpoint): `{ headers: { before, after: { set, count, fingerprint } }, endpoint }`
+  'system.observability.setHeaders',
+  'system.observability.clearHeaders',
   'system.dnsRecords.list',
   'system.dnsRecords.set',
   'system.dnsRecords.delete',
@@ -64,6 +67,8 @@ export const withoutUser: readonly string[] = Object.freeze([
   'system.invitations.create',
   'system.invitations.delete',
   'system.observability.set',
+  'system.observability.setHeaders',
+  'system.observability.clearHeaders',
   'system.dnsRecords.set',
   'system.dnsRecords.delete',
   ...CLI_ACTS

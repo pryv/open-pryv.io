@@ -40,8 +40,9 @@ describe('[PCK] the keys read before the store answers, and the account limits',
       assert.equal(CORE_SCHEMA[k].early, true);
     }
     const early = [...Object.entries(SCHEMA), ...Object.entries(CORE_SCHEMA)].filter(([, d]) => d.early === true).map(([k]) => k).sort();
-    assert.deepEqual(early, ['integrity.isActive.accesses', 'integrity.isActive.attachments', 'integrity.isActive.events', 'logs.console.level', 'logs.file.level'],
-      'the list is frozen: a key read before the store answers is a decision');
+    assert.deepEqual(early, ['integrity.isActive.accesses', 'integrity.isActive.attachments', 'integrity.isActive.events', 'logs.console.level', 'logs.file.level',
+      'sso.callbackBaseURL', 'sso.enabled', 'sso.landingPageURL', 'sso.providers'],
+    'the list is frozen: a key read before the store answers is a decision');
   });
 
   it('[PCK22] a core without a boot cache cannot apply a key read before the store answers: listed as not applied there', () => {

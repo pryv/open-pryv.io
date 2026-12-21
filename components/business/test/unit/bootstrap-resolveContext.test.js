@@ -16,6 +16,7 @@ const assert = require('node:assert/strict');
 
 const { resolveContext, DEFAULT_CA_DIR, DEFAULT_TOKENS_PATH, httpPortFromUrl } =
   require('../../src/bootstrap/resolveContext.ts');
+const { isBase64Key32 } = require('../../src/bootstrap/Bundle.ts');
 
 const BASE = {
   'core:url': 'https://core-a.example.com',
@@ -44,7 +45,10 @@ describe('[BRCX] bootstrap resolveContext', () => {
         piiHmacKey: null,
         peer: null,
         rqliteAuth: null,
-        ledgerHmacKey: null
+        ledgerHmacKey: null,
+        keyRootPrevious: null,
+        totpSecretsKey: null,
+        transferIdentitySecretsKey: null
       },
       rqlite: { raftPort: 4002, httpPort: 4001, joinAddresses: null },
       trustedCaFile: null
@@ -141,6 +145,42 @@ describe('[BRCX] bootstrap resolveContext', () => {
     for (const value of ['REPLACE ME', 'changeme', 42]) {
       assert.throws(() => resolveContext(configOf({ 'auth:keyRoot': value }), {}), /auth\.keyRoot is set but is not a usable secret/, String(value));
     }
+  });
+
+  it('[KRCB] bundle v7: carries auth.keyRootPrevious (with auth.keyRoot only) and the pinned TOTP and identity keys when set; an unusable one refuses the bundle', () => {
+    const KEY_ROOT = 'issuing-core-key-root-0123456789abcdef';
+    const PREVIOUS = 'issuing-core-previous-root-0123456789';
+    const TOTP = Buffer.alloc(32, 4).toString('base64');
+    const IDENTITY = Buffer.alloc(32, 5).toString('base64');
+    const full = resolveContext(configOf({
+      'auth:keyRoot': KEY_ROOT,
+      'auth:keyRootPrevious': PREVIOUS,
+      'services:mfa:methods:totp:secretsKey': TOTP,
+      'account:autoDeletion:transfer:identitySecretsKey': IDENTITY
+    }), {}).secrets;
+    assert.deepEqual([full.keyRootPrevious, full.totpSecretsKey, full.transferIdentitySecretsKey], [PREVIOUS, TOTP, IDENTITY]);
+    // no auth.keyRoot: the previous root is not sent (the joiner would refuse it)
+    assert.equal(resolveContext(configOf({ 'auth:keyRootPrevious': PREVIOUS }), {}).secrets.keyRootPrevious, null);
+    for (const value of [undefined, '']) {
+      const none = resolveContext(configOf({ 'auth:keyRoot': KEY_ROOT, 'auth:keyRootPrevious': value, 'services:mfa:methods:totp:secretsKey': value }), {}).secrets;
+      assert.deepEqual([none.keyRootPrevious, none.totpSecretsKey, none.transferIdentitySecretsKey], [null, null, null], String(value));
+    }
+    for (const [key, value] of [
+      ['auth:keyRootPrevious', 'REPLACE ME'],
+      ['services:mfa:methods:totp:secretsKey', 'not-a-key'],
+      ['services:mfa:methods:totp:secretsKey', Buffer.alloc(16, 1).toString('base64')],
+      ['account:autoDeletion:transfer:identitySecretsKey', 'changeme']
+    ]) {
+      assert.throws(() => resolveContext(configOf({ 'auth:keyRoot': KEY_ROOT, [key]: value }), {}),
+        (err) => err.message.startsWith(key.replace(/:/g, '.') + ' is set but is not a usable value') && !err.message.includes(String(value)), key);
+    }
+    // a key in the URL-safe alphabet, which the resolvers accept: carried, and the bundle validates
+    const urlSafe = Buffer.alloc(32, 0xfb).toString('base64url');
+    assert.ok(/[-_]/.test(urlSafe));
+    const ctx = resolveContext(configOf({ 'auth:keyRoot': KEY_ROOT, 'services:mfa:methods:totp:secretsKey': urlSafe, 'account:autoDeletion:transfer:identitySecretsKey': urlSafe }), {});
+    assert.deepEqual([ctx.secrets.totpSecretsKey, ctx.secrets.transferIdentitySecretsKey], [urlSafe, urlSafe]);
+    assert.equal(isBase64Key32(urlSafe), true);
+    assert.equal(isBase64Key32(Buffer.alloc(31, 1).toString('base64url')), false);
   });
 
   it('[BRCX7] flags win over config for the CA and token paths; rqlite ports follow the config', () => {

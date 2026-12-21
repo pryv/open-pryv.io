@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { getLogger, PLATFORM_STORE_SCOPE, CORE_STORE_SCOPE, STORE_CACHE_SCOPE, STORE_SCOPES, isStoreScope } from '@pryv/boiler';
 import { createValidator } from 'utils/src/jsonValidator.ts';
 import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
-import { SCHEMA, CORE_SCHEMA, isValidKeyName, floorRank, operatorValue, secretOf } from './schema.ts';
+import { SCHEMA, CORE_SCHEMA, isValidKeyName, floorRank, operatorValue, secretOf, earlyLocalCheck } from './schema.ts';
 import type { KeyDef, SchemaMap } from './schema.ts';
 import { configStoreSettings, isPinnedLocal, setSwitchSchemasForTests } from './localSwitch.ts';
 import type { ConfigStoreSettings } from './localSwitch.ts';
@@ -253,6 +253,41 @@ export function coreRowKeys (): string[] {
 
 /** The two families of rows: of the platform, of one core. */
 export type Family = 'platform' | 'core';
+
+/**
+ * The secret keys whose stored credential a write of the destination key
+ * `destKey` in `family` moves (`KeyDef.secret.boundTo`): for a platform row,
+ * the platform secrets bound to it, and for those marked `perCore` also their
+ * override rows of this core (family `core`); for a row of a core, the keys a
+ * row of a core may hold that are bound to it. Each pair names a row this
+ * core may remove; the platform secrets a row of a core moves only on this
+ * core are not listed (they are not this core's to remove).
+ */
+export function boundSecretKeys (family: Family, destKey: string): Array<{ family: Family; key: string }> {
+  const out: Array<{ family: Family; key: string }> = [];
+  if (family === 'platform') {
+    for (const [key, def] of Object.entries(activeSchema).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+      if (secretOf(def)?.boundTo.includes(destKey) !== true) continue;
+      out.push({ family: 'platform', key });
+      if (def.perCore === true) out.push({ family: 'core', key });
+    }
+    return out;
+  }
+  for (const key of coreRowKeys()) {
+    if (secretOf(coreKeyDef(key))?.boundTo.includes(destKey) === true) out.push({ family: 'core', key });
+  }
+  return out;
+}
+
+/**
+ * The platform secrets bound to `destKey` whose platform row a row of this
+ * core for `destKey` would leave unapplied on this core (`secret-destination`),
+ * without removing it: only when `destKey` may be a row of a core.
+ */
+export function platformSecretsBoundTo (destKey: string): string[] {
+  if (coreKeyDef(destKey) == null) return [];
+  return Object.keys(activeSchema).filter((key) => secretOf(activeSchema[key])?.boundTo.includes(destKey) === true).sort();
+}
 
 /** The definition of `key` in a family's rows. */
 export function defOf (family: Family, key: string): KeyDef | null {
@@ -528,7 +563,7 @@ export async function setEntry (db: KvStore, key: string, value: unknown, by: Up
   // history entry, no restart asked (the row keeps its writer and time).
   const done = await updateRow(db, ROW_PREFIX + key, (current) => {
     const row = parseRow(key, current);
-    if (row != null && sameStored(row.value, stored)) return current;
+    if (row != null && sameStored(row.value, stored, row.updatedAt)) return current;
     // Checked on the row as this compare-and-set finds it.
     if (opts.allowShortening !== true) assertLengthens(key, current, value);
     return raw;
@@ -575,9 +610,14 @@ export function storedValue (family: Family, key: string, value: unknown, at: nu
  * object (an import of the same export): a row in place may not open (damaged,
  * sealed for another row or another time), and entering the same credential
  * again is the remedy, so a fresh seal is never skipped on its fingerprint.
+ * `rowAt`: the `updatedAt` of the row holding `current`; the very same sealed
+ * object is still written again when the row's time is not the one it was
+ * sealed at (a row whose time was changed in the store reads
+ * `secret-damaged`; the import of its export repairs it).
  */
-export function sameStored (current: unknown, next: unknown): boolean {
-  return isDeepStrictEqual(current, next);
+export function sameStored (current: unknown, next: unknown, rowAt?: number): boolean {
+  if (!isDeepStrictEqual(current, next)) return false;
+  return !(isSealed(next) && rowAt !== undefined && rowAt !== next.at);
 }
 
 /**
@@ -682,17 +722,19 @@ export function parseRestartRevs (raw: string | null): { rev: number; hostRev: n
  * Once rows changed and the revision was bumped: records the change in the
  * history (the oldest beyond HISTORY_MAX removed) and, for a key read at
  * boot, the revision a restart must reach. Never throws (the change is made):
- * a failure is logged.
+ * a failure is logged. Exported for the writers of this module only
+ * (sealedUpdate.ts). `restart: false`: the value is the same (a row sealed
+ * again under another key), no restart is asked.
  */
-async function afterChange (db: KvStore, bumped: { rev: number; revBumped: boolean }, by: UpdatedBy,
-  changes: Array<{ key: string; before: Entry | null; after: Entry | null }>, opts: WriteOptions): Promise<void> {
+export async function afterChange (db: KvStore, bumped: { rev: number; revBumped: boolean }, by: UpdatedBy,
+  changes: Array<{ key: string; before: Entry | null; after: Entry | null }>, opts: WriteOptions, restart = true): Promise<void> {
   if (changes.length === 0) return;
   // Without a bump the change has no revision of its own: not in the history,
   // but a key read at boot still asks a restart (to the revision after the
   // last one read, which every core is below).
   const rev = bumped.revBumped ? bumped.rev : bumped.rev + 1;
   try {
-    const kinds = new Set(changes.map((c) => restartKind(c.key)).filter((k) => k != null));
+    const kinds = new Set(restart ? changes.map((c) => restartKind(c.key)).filter((k) => k != null) : []);
     if (kinds.size > 0) {
       await casUpdate(db, RESTART_REV_KEY, (raw) => {
         const current = parseRestartRevs(raw);
@@ -1118,7 +1160,12 @@ export function rowNotApplied (config: LocalConfig, entry: Pick<Entry, 'key' | '
   const def = defOf(family, entry.key);
   // A secret has no floor order nor local check (their messages quote values;
   // a unit test holds it): here the value may be a sealed object or a clear one.
-  if (secretOf(def) != null) return null;
+  // An early secret runs the early check only, which takes no value.
+  if (secretOf(def) != null) {
+    if (def?.early !== true) return null;
+    const why = earlyLocalCheck(config);
+    return why == null ? null : { reason: 'not-applicable', detail: why };
+  }
   const floor = floorNotApplied(config, entry.key, entry.value, def);
   if (floor != null) return floor;
   const check = def?.localCheck;
@@ -1196,7 +1243,7 @@ async function rowCrossProblem (reader: ConfigReader, entry: Entry, family: Fami
  * rows of this core, its own values with the platform rows applied).
  */
 async function applyRows (config: LocalConfig, entries: Entry[], family: Family = 'platform', base?: ConfigReader,
-  coreId: string = ownCoreId(config)): Promise<{ applied: Entry[]; notApplied: Map<string, NotApplied>; reader: ConfigReader }> {
+  coreId: string = ownCoreId(config)): Promise<{ applied: Entry[]; notApplied: Map<string, NotApplied>; reader: ConfigReader; dests: Map<string, unknown> }> {
   const settings = configStoreSettings(config);
   const applied: Entry[] = [];
   const notApplied = new Map<string, NotApplied>();
@@ -1245,7 +1292,7 @@ async function applyRows (config: LocalConfig, entries: Entry[], family: Family 
       left = refused;
     }
   }
-  return { applied: applied.sort(byKey), notApplied, reader };
+  return { applied: applied.sort(byKey), notApplied, reader, dests };
 }
 
 /** This core's id as the configuration says it (as `boot.ts` `coreIdOf`). */
@@ -1259,17 +1306,33 @@ type Judged = { applied: Entry[]; notApplied: Map<string, NotApplied>; reader: C
  * Both families judged in order: the platform rows on this core's own
  * values, then this core's rows on its own values with the platform rows
  * applied (each family on its own: a row of this core this core does not
- * apply leaves the platform row, if any, then the files).
+ * apply leaves the platform row, if any, then the files). A platform secret
+ * bound to a destination is judged again on the destination this core reads
+ * in the end (its own rows over the platform's): a row of this core that
+ * moved it leaves the platform credential unapplied here (`secret-destination`).
  */
 async function judgeRows (config: LocalConfig, platformEntries: Entry[], coreEntries: Entry[], coreId: string = ownCoreId(config)): Promise<{ platform: Judged; core: Judged }> {
   const platform = await applyRows(config, platformEntries, 'platform', undefined, coreId);
   const core = await applyRows(config, coreEntries, 'core', platform.reader, coreId);
+  if (platform.dests.size > 0 && core.applied.length > 0) {
+    platform.applied = platform.applied.filter((entry) => {
+      if (!platform.dests.has(entry.key)) return true;
+      const elsewhere = destinationProblem(core.reader, entry.key, 'platform', platform.dests.get(entry.key));
+      if (elsewhere == null) return true;
+      platform.notApplied.set(entry.key, elsewhere);
+      return false;
+    });
+  }
   return { platform, core };
 }
 
-/** The loadable rows this core does not apply, with why. */
+/**
+ * The loadable rows this core does not apply, with why (judged with this
+ * core's rows, which may move the destination of a bound platform secret).
+ */
 export async function notAppliedRows (config: LocalConfig, db: KvStore): Promise<Map<string, NotApplied>> {
-  return (await applyRows(config, await loadableEntries(db, false))).notApplied;
+  const coreId = ownCoreId(config);
+  return (await judgeRows(config, await loadableEntries(db, false), await loadableCoreEntries(db, coreId, false), coreId)).platform.notApplied;
 }
 
 /** The loadable rows of this core (`coreId`) it does not apply, with why. */

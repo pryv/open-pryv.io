@@ -36,7 +36,12 @@
 # too: their keys are read-only above (the per-core ones through coreConfig: readonly). Also
 # add `platform: { configStore: { secrets: false } }` to the same file: this core then
 # applies, writes and caches no secret row whatever another core writes (a release that
-# predates the setting ignores it).
+# predates the setting ignores it). The third-party sign-in settings and providers of a core
+# are rows of that core: coreConfig: readonly covers them too.
+# The telemetry settings, the backend's headers included (write-only, bound to the stored
+# endpoint), are written through the API with the permission observability:write: to keep
+# them to bin/observability.js on a core's shell, add `observability: readonly` under
+# `capabilities`.
 #
 # Copy the `admin.lockdown` block into this core's configuration file (override-config.yml),
 # then restart the core. Lockdown is per core and is never edited through the API.
