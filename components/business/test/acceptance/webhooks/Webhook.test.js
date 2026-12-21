@@ -16,9 +16,9 @@ const Webhook = require('../../../src/webhooks/Webhook.ts').default;
 const WebhooksRepository = require('business/src/webhooks/repository.ts').default;
 const { createId: cuid } = require('@paralleldrive/cuid2');
 
+// Each server listens on a port the system picks: URLs are built from it once
+// it listens.
 const HttpServer = require('./support/httpServer').default;
-// Keep PORT in sync with httpServer.js's worker-relative shift.
-const PORT = 6123 + parseInt(process.env.MOCHA_WORKER_ID || '0', 10) * 10;
 
 // const whStorage = require('test-helpers').dependencies.storage.user.webhooks;
 const storage = require('test-helpers').dependencies.storage.user.webhooks;
@@ -52,7 +52,7 @@ describe('[WHBK] Webhook', () => {
     const repository = new WebhooksRepository(storage, userStorage);
     let notificationsServer;
     let postPath = '/notifications';
-    let url = 'http://127.0.0.1:' + PORT + postPath;
+    let url;
     const user = {
       id: 'doesnotmatter',
       username: 'doesnotmatter'
@@ -67,6 +67,7 @@ describe('[WHBK] Webhook', () => {
         before(async () => {
           notificationsServer = new HttpServer(postPath, 200);
           await notificationsServer.listen();
+          url = notificationsServer.url(postPath);
         });
 
         let apiVersion;
@@ -130,8 +131,6 @@ describe('[WHBK] Webhook', () => {
       });
 
       describe('[WB04] when the endpoint answers with a long delay', () => {
-        postPath = '/delayed';
-        url = makeUrl(postPath);
         const minIntervalMs = 50;
         const intraCallsIntervalMs = 100;
         const delay = 500;
@@ -139,8 +138,10 @@ describe('[WHBK] Webhook', () => {
         const secondMessage = 'hi2';
 
         before(async () => {
+          postPath = '/delayed';
           notificationsServer = new HttpServer(postPath, 200);
           await notificationsServer.listen();
+          url = notificationsServer.url(postPath);
           notificationsServer.setResponseDelay(delay);
         });
 
@@ -227,9 +228,9 @@ describe('[WHBK] Webhook', () => {
       describe('[WB07] when the notifications service is down', () => {
         before(async () => {
           postPath = '/notifs2222';
-          url = 'http://127.0.0.1:' + PORT + postPath;
           notificationsServer = new HttpServer(postPath, 503);
           await notificationsServer.listen();
+          url = notificationsServer.url(postPath);
         });
 
         after(() => {
@@ -329,9 +330,9 @@ describe('[WHBK] Webhook', () => {
 
       before(async () => {
         postPath = '/notifs3';
-        url = 'http://127.0.0.1:' + PORT + postPath;
         notificationsServer = new HttpServer(postPath, 200);
         await notificationsServer.listen();
+        url = notificationsServer.url(postPath);
       });
 
       after(() => {
@@ -395,9 +396,9 @@ describe('[WHBK] Webhook', () => {
       let webhook, storedWebhook;
       before(async () => {
         postPath = '/notifs5';
-        url = 'http://127.0.0.1:' + PORT + postPath;
         notificationsServer = new HttpServer(postPath, 400);
         await notificationsServer.listen();
+        url = notificationsServer.url(postPath);
       });
 
       after(async () => {
@@ -458,9 +459,9 @@ describe('[WHBK] Webhook', () => {
       let webhook;
       before(async () => {
         postPath = '/notifs4';
-        url = 'http://127.0.0.1:' + PORT + postPath;
         notificationsServer = new HttpServer(postPath, 200);
         await notificationsServer.listen();
+        url = notificationsServer.url(postPath);
       });
 
       after(async () => {
@@ -536,7 +537,7 @@ describe('[WHBK] Webhook', () => {
       const warnings = [];
       webhook = new Webhook({
         accessId: cuid(),
-        url: 'http://localhost:' + PORT + postPath,
+        url: 'http://localhost:' + mockServer.port + postPath,
         minIntervalMs: 10,
         webhooksRepository: repo,
         user
@@ -618,7 +619,7 @@ describe('[WHBK] Webhook', () => {
       receiver = new HttpServer(postPath, 200);
       await receiver.listen();
       const { generateWebhookSecret } = require('../../../src/webhooks/destination.ts');
-      const webhook = new Webhook({ accessId: cuid(), url: 'http://127.0.0.1:' + PORT + postPath, minIntervalMs: 10, webhooksRepository: repo, user, secret: generateWebhookSecret() });
+      const webhook = new Webhook({ accessId: cuid(), url: receiver.url(postPath), minIntervalMs: 10, webhooksRepository: repo, user, secret: generateWebhookSecret() });
       await webhook.save();
       // another account's sealed value: same key, does not open for this one
       const { createTokenProtection } = require('business/src/accesses/tokenProtection.ts');
@@ -758,13 +759,13 @@ describe('[WHBK] Webhook', () => {
 
   describe('[WCAD-FIRE] fire-time access-validity check', () => {
     const postPath = '/should-not-fire';
-    const url = 'http://127.0.0.1:' + PORT + postPath;
     const user = { id: 'wcad-fire-user', username: 'wcad-fire-user' };
-    let mockServer;
+    let mockServer, url;
 
     before(async () => {
       mockServer = new HttpServer(postPath, 200);
       await mockServer.listen();
+      url = mockServer.url(postPath);
     });
 
     after(() => {
@@ -917,7 +918,3 @@ describe('[WHBK] Webhook', () => {
     });
   });
 });
-
-function makeUrl (path) {
-  return 'http://127.0.0.1:' + PORT + path;
-}

@@ -245,8 +245,10 @@ describe('[AAPU] bin/admin.js audit prune-users', function () {
     assert.strictEqual(lines.length, 1, res.stdout);
     const report = JSON.parse(lines[0]);
     const mine = report.trails.filter((t) => [a, b, c].includes(t.userId));
-    // In the order of their ids.
-    assert.deepStrictEqual(mine.map((t) => [t.userId, t.status, t.removed]), [[a, 'pruned', 2], [b, 'pruned', 1]].sort((x, y) => (x[0] < y[0] ? -1 : 1)));
+    // Visited in the database's order of text, which may differ from the
+    // code-point order: compared without depending on it.
+    const byId = (x, y) => (x[0] < y[0] ? -1 : 1);
+    assert.deepStrictEqual(mine.map((t) => [t.userId, t.status, t.removed]).sort(byId), [[a, 'pruned', 2], [b, 'pruned', 1]].sort(byId));
     assert.strictEqual(report.stopped, false);
     assert.deepStrictEqual([await older(a, T + 1.5 * DAY), await older(b, T + 1.5 * DAY), await count(c)], [0, 0, 1]);
   });

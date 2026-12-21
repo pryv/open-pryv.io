@@ -10,6 +10,11 @@
   delegable and screens the asked permissions for shape (`MintTarget.askedPermissions`); the offer bound
   (`offeredDataPermissions`) is removed.
 
+### Tests: webhook receivers on free ports, rolling restart timeout accepted
+
+- Tests only: the webhook test receivers (business and api-server `support/httpServer.js`) listen on a port the system picks (no more fixed 6123 / 5553 colliding between checkouts), and `[WRRS2]` accepts a replacement that misses the listen timeout as well as one that dies before it listens.
+- Tests only: `[AAPU5]` compares the pruned trails without depending on their order (the database's order of text may differ from the code-point order).
+
 ### Key root: the previous root, link candidates, bundle v7, progress rows, the mandatory release named
 
 - `keys/keyRoot.ts`: `readKeyRootPrevious(config)` (`{ ikm }` or null; throws on a non-string); `describeKeyRoot`
@@ -96,6 +101,11 @@
   written again when the row's time is not its sealing time (`[PSCL7]`). The shared-key warning of `core.secretsKey`
   says the other core may be a former one still listed (`[PSCL5]`); `sealedForText` prints a URL as origin and path
   (`[PSCL8]`).
+
+### Portal default version 0.15.0
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.15.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
 
 ### Key root: status and pin, the tools' check, the row in the setup check
 

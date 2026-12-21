@@ -130,6 +130,15 @@
   store (before, it was skipped as unchanged); `seed --with-secrets` and `set --secret` print a destination URL as
   its origin and path only.
 
+### Portal: platform portal 0.15.0
+
+- The default portal entry serves the published platform portal 0.15.0
+  (https://pryv.github.io/app-web-platform-portal/0.15.0/): the third-party sign-in of each core (on or off, the
+  landing page and callback base, the providers one at a time with the client secret by fingerprint), the telemetry
+  backend headers (set, replaced or removed, shown by count and fingerprint, offered once every core runs this
+  release), and the guard of a destination of stored platform secrets (`clearSecrets`, `leftSecrets`). Contract 1,
+  unchanged.
+
 ### Key root: `bin/keys.js`, the command-line tools check the root
 
 - New operator tool `bin/keys.js`. `status [--json] [--pin-file <file>]` shows, per purpose, where its key comes

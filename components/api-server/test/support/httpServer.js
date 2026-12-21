@@ -10,11 +10,6 @@ const require = createRequire(import.meta.url);
 
 const EventEmitter = require('events');
 const express = require('express');
-// Worker-relative port so business's Webhook.test.js (same PORT = 6123)
-// running on a different mocha-parallel worker doesn't collide. See
-// companion shift in business' httpServer.js.
-const WORKER_ID = parseInt(process.env.MOCHA_WORKER_ID || '0', 10);
-const PORT = 6123 + WORKER_ID * 10;
 
 /*
  * Local HTTP server answering every method on `path` with `statusCode`
@@ -46,7 +41,7 @@ class HttpServer extends EventEmitter {
   }
 
   /**
-   * @param {number} port
+   * @param {number} [port] the system picks a free one when absent
    * @returns {Promise<void>}
    */
   async listen (port) {
@@ -55,7 +50,7 @@ class HttpServer extends EventEmitter {
     // surface 'error' like EADDRINUSE) before resolving so callers can
     // POST to the URL right after.
     await new Promise((resolve, reject) => {
-      this.server = this.app.listen(port || PORT, (err) => {
+      this.server = this.app.listen(port ?? 0, (err) => {
         if (err) reject(err);
         else resolve();
       });
