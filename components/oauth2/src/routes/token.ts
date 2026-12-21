@@ -134,11 +134,13 @@ export function handleToken (deps: TokenDeps) {
     let outcome: TokenOutcome | undefined;
     // The client a client_credentials request names (Basic first, as that
     // grant reads it), to choose its branch.
+    // (cast: assigned in the closure below, which control-flow narrowing does not see)
+    let dispatchRow = null as Awaited<ReturnType<typeof getClient>>;
     const clientCredentialsClient = async (): Promise<Awaited<ReturnType<typeof getClient>>> => {
       const id = basic?.client_id ?? body.client_id;
       if (typeof id !== 'string' || id === '') return null;
-      if (assertedClient != null && assertedClient.clientId === id) return assertedClient;
-      return await getClient(deps.platform, id);
+      dispatchRow = assertedClient != null && assertedClient.clientId === id ? assertedClient : await getClient(deps.platform, id);
+      return dispatchRow;
     };
     // RFC 7521 §4.2 / RFC 7523 §3: next to a client_assertion, client_id is
     // optional; the client is then the one the assertion names (its iss, read
@@ -283,6 +285,7 @@ export function handleToken (deps: TokenDeps) {
             requestIssuer: issuer,
             glue: deps.boundClientCredentials,
             resolveUsername: deps.resolveUsername,
+            dispatchRow,
             ...(deps.coreUrlFor != null ? { coreUrlFor: deps.coreUrlFor } : {}),
             ...(deps.isAccountSuspended != null ? { isAccountSuspended: deps.isAccountSuspended } : {}),
           },

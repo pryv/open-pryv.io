@@ -751,8 +751,14 @@ export async function listRevokedClientIds (platform: PlatformDB): Promise<strin
  * set is tiny, so this is not required for correctness. Returns the count pruned.
  */
 export async function pruneRevokedClients (platform: PlatformDB, maxAgeMs: number, now: number = Date.now()): Promise<number> {
+  // A client bound to one account keeps its tombstone while the binding
+  // lives: the bound account's consent grant has no expiry, so the epoch is
+  // what keeps a grant given to a revoked registration from serving a
+  // registration made later under the same id (`unbind` makes it prunable).
+  const bound = new Set((await platform.listPlatformKvKeys(PREFIX_CLIENT_BINDING)).map((k) => k.slice(PREFIX_CLIENT_BINDING.length)));
   let pruned = 0;
   for (const { key, value } of await platform.listPlatformKvEntries(PREFIX_CLIENT_REVOKED)) {
+    if (bound.has(key.slice(PREFIX_CLIENT_REVOKED.length))) continue;
     const revokedAt = revokeEpochOf(value);
     if (revokedAt !== UNREADABLE_REVOKE_EPOCH && now - revokedAt > maxAgeMs) { await platform.deletePlatformKv(key); pruned++; }
   }

@@ -67,7 +67,9 @@
  * A client registered with `accountBinding`: an account other than the one
  * it is bound to is refused (403, `client-bound-elsewhere`) before anything
  * is written; the first consent binds it, last before the consent is
- * written, and the binding is removed again when that consent then fails.
+ * written, and the binding is removed again when that consent then fails and
+ * the account holds no live grant of the client (a concurrent consent of the
+ * same account that succeeded keeps it).
  *
  * Refuse path: when the user declines, the consent UI does NOT call
  * this endpoint: it calls `POST /oauth2/authorize/refuse` (see
@@ -679,12 +681,18 @@ export function handleAccept (deps: AcceptDeps) {
       }
       if (bound.created) boundHere = bound.binding;
     }
+    // Undone only when the account holds no live grant of the client after
+    // the failure: a concurrent consent of the same account (two tabs, a
+    // double submit) that succeeded keeps the binding its grant relies on.
+    // Without a way to read the grant, or when the read fails, the binding
+    // stays (harmless: the account tried to consent; the operator can unbind).
     const undoBinding = async (): Promise<void> => {
-      if (boundHere == null) return;
+      if (boundHere == null || deps.readRegistryGrant == null) return;
       try {
+        if (await deps.readRegistryGrant({ session, clientId: payload.clientId }) != null) return;
         await deleteClientBinding(deps.platform, payload.clientId, boundHere);
       } catch (err: unknown) {
-        logServerError('accept: the client binding of a failed consent could not be removed', err);
+        logServerError('accept: the client binding of a failed consent could not be checked or removed', err);
       }
     };
 

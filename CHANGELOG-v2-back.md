@@ -15,8 +15,10 @@
 - `components/oauth2/src/grants/bound_client_credentials.ts`, chosen on the client row in `routes/token.ts`
   (`isBoundClient`); the account-backed grant is unchanged. Glue in api-server `routes/oauth2/sessions.ts`:
   `readBoundGrant`, `meetWithGrant` (`effectiveSessionPermissions`), `issueBoundSession` (slot
-  `oauth-client-credentials:<grant>:<digest of the grammar tokens>`, reuse with more than 60 s left and the same
-  permissions, the grant's version checked before and after the insert, 16 per grant counted before and after).
+  `oauth-client-credentials:<grant>:<digest of the grammar tokens>` plus a generation, reuse with more than 60 s left
+  and the same permissions, a row short of time left to its expiry, the grant's version checked before and after the
+  insert, 16 slots per grant counted before and after). `pruneRevokedClients` keeps the tombstone of a client that
+  has a binding; the grant must be younger than the row's `registeredAt`. `bin/oauth-client.js bind`.
   The session is an ordinary registry session (`dataGrantId`, `clientData.oauth.clientCredentials`). New
   access-write cause `client-credentials-replaced`.
 - The binding keyspace `oauth-client-binding/<clientId>` (`storage.ts`: `getClientBinding`, `bindClientIfAbsent`,

@@ -27,6 +27,12 @@ import * as storages from 'storages';
 import { injectTestConfigSnapshot } from 'test-helpers';
 import { getConfigUnsafe } from '@pryv/boiler';
 import auditModule from 'audit';
+import cache from 'cache';
+import { createRequire } from 'node:module';
+import { hasLiveRegistryGrant } from '../src/methods/helpers/oauthGrantPurge.ts';
+
+const require = createRequire(import.meta.url);
+const cli = require('../../../bin/oauth-client.js');
 
 const REDIRECT_URI = 'https://app.bound.test/redirect';
 const CONSENT_URL = 'https://auth.test/oauth2-authorize';
@@ -215,6 +221,16 @@ describe('[CCG] OAuth client_credentials of a client bound to one account, end t
     return (await accesses(who)).find((a) => a.token === token) ?? null;
   }
 
+  /** Bring a row's expiry to `seconds` from now, storage-direct (as time passing would). */
+  async function shorten (who, token, seconds) {
+    const row = await rowOf(who, token);
+    const repo = storages.storageLayer.accesses;
+    await new Promise((resolve, reject) => repo.updateOne({ id: who.userId, username: who.username }, { id: row.id },
+      { expires: Math.floor(Date.now() / 1000) + seconds, modified: Date.now() / 1000 }, (err) => (err != null ? reject(err) : resolve())));
+    cache.unsetUserData(who.userId);
+    return row;
+  }
+
   async function grantOf (who, cid) {
     return (await accesses(who)).find((a) => a.name === 'oauth-grant:' + cid) ?? null;
   }
@@ -344,6 +360,13 @@ describe('[CCG] OAuth client_credentials of a client bound to one account, end t
     assert.deepEqual([seventeenth.status, seventeenth.body.error], [400, 'invalid_request'], JSON.stringify(seventeenth.body));
     // A scope already held is still answered.
     assert.equal((await issued(cid, { scope: 'read/s1' })).access_token, first.access_token);
+    // At the bound, a scope whose session runs out gets a new one beside it
+    // (one scope, two live rows); a new scope is still refused.
+    await shorten(who, first.access_token, 30);
+    const renewed = await issued(cid, { scope: 'read/s1' });
+    assert.notEqual(renewed.access_token, first.access_token);
+    assert.equal((await sessions()).length, 17);
+    assert.equal((await ccToken(cid, { scope: 'read/s17' })).body.error, 'invalid_request');
   });
 
   it('[CCG6] the grant deleted: no issuance, the live session and its derived session inactive at once', async () => {
@@ -409,12 +432,17 @@ describe('[CCG] OAuth client_credentials of a client bound to one account, end t
     // Past the revoke clock margin, then registered again under the same id.
     await new Promise((resolve) => setTimeout(resolve, 5200));
     const { updatedAt: _u, ...fields } = row;
-    await oauth2.persistClient(platformDB, fields);
+    await oauth2.persistClient(platformDB, { ...fields, registeredAt: Date.now() });
     assert.deepEqual((await introspect(t.access_token)).body, { active: false });
     assert.equal((await exchange(t.access_token)).body.error, 'invalid_grant');
     // The grant belongs to the revoked registration.
     const r = await ccToken(cid);
     assert.deepEqual([r.status, r.body.error], [400, 'invalid_grant'], JSON.stringify(r.body));
+    // (The prune keeps a bound client's tombstone, [CCB10].) Even without the tombstone (an unbound client's is pruned), the grant
+    // given before the current registration does not serve it.
+    await platformDB.deletePlatformKv('oauth-client-revoked/' + cid);
+    const stillRefused = await ccToken(cid);
+    assert.deepEqual([stillRefused.status, stillRefused.body.error], [400, 'invalid_grant'], JSON.stringify(stillRefused.body));
     // The binding was kept: the same account consents again and is served.
     assert.equal((await consent(who, cid)).status, 200);
     const fresh = await issued(cid);
@@ -454,5 +482,78 @@ describe('[CCG] OAuth client_credentials of a client bound to one account, end t
     const all = JSON.stringify(rows);
     assert.ok(!all.includes(t.access_token), 'no token in the audit rows');
     assert.ok(!all.includes('client_assertion') && !all.includes(assertions[0].split('.')[1]), 'no assertion in the audit rows');
+  });
+
+  it('[CCG12] the operator binds the account first (bind): another account is refused at /offer and /accept, the bound one consents and is served', async () => {
+    const cid = await registerBound();
+    const alice = await newUser();
+    const bob = await newUser();
+    const saved = { ...cli.cliEnv };
+    const audited = [];
+    cli.cliEnv.auditBound = async (clientId, userId) => { audited.push([clientId, userId]); };
+    const log = console.log;
+    console.log = () => {};
+    try {
+      await cli.runBind(platformDB, cli.parseArgs(['bind', cid, '--username', alice.username]), storage.getClient);
+    } finally {
+      console.log = log;
+      Object.assign(cli.cliEnv, saved);
+    }
+    assert.equal((await storage.getClientBinding(platformDB, cid)).userId, alice.userId);
+    assert.deepEqual(audited, [[cid, alice.userId]]);
+    const { state, offer } = await offerFor(bob, cid, 'read/a read/b');
+    assert.deepEqual([offer.status, offer.body.reason], [403, 'client-bound-elsewhere']);
+    const accepted = await coreRequest.post('/oauth2/authorize/accept')
+      .send({ state, username: bob.username, userToken: bob.token, grantedPermissions: [{ streamId: 'a', level: 'read' }, { streamId: 'b', level: 'read' }] });
+    assert.deepEqual([accepted.status, accepted.body.reason], [403, 'client-bound-elsewhere']);
+    assert.equal(await grantOf(bob, cid), null);
+    // Nothing to read before the bound account consents.
+    assert.equal((await ccToken(cid)).body.error, 'invalid_grant');
+    assert.equal((await consent(alice, cid)).status, 200);
+    const t = await issued(cid);
+    assert.notEqual(await rowOf(alice, t.access_token), null);
+  });
+
+  it('[CCG13] a session with a minute or less left is not ended by the next request of its scope: it runs to its expiry beside a new one', async () => {
+    const cid = await registerBound();
+    const who = await newUser();
+    assert.equal((await consent(who, cid)).status, 200);
+    const first = await issued(cid);
+    await shorten(who, first.access_token, 40);
+    const x = await exchange(first.access_token);
+    assert.equal(x.status, 200, JSON.stringify(x.body));
+    const second = await issued(cid);
+    assert.notEqual(second.access_token, first.access_token);
+    // The first one and its derived session still work until their own expiry.
+    assert.equal((await introspect(first.access_token)).body.active, true);
+    assert.equal((await readStream(who, x.body.access_token, 'a')).status, 200);
+    // The new one is answered again; a narrowing still re-cuts every live one at once.
+    assert.equal((await issued(cid)).access_token, second.access_token);
+    const grant = await grantOf(who, cid);
+    assert.equal((await coreRequest.put('/' + who.username + '/accesses/' + encodeURIComponent(grant.id)).set('Authorization', who.token)
+      .send({ permissions: [{ streamId: 'a', level: 'read' }] })).status, 200);
+    const third = await issued(cid);
+    assert.deepEqual(streamsOf(await rowOf(who, third.access_token)), ['a:read']);
+  });
+
+  it('[CCG14] the live-grant check of unbind against storage: a live grant, an expired one, a deleted one, an account of no core', async () => {
+    const cid = await registerBound();
+    const who = await newUser();
+    assert.equal(await hasLiveRegistryGrant(cid, who.userId), false);
+    assert.equal((await consent(who, cid)).status, 200);
+    assert.equal(await hasLiveRegistryGrant(cid, who.userId), true);
+    assert.equal(await hasLiveRegistryGrant(cid, 'no-such-user-id'), null);
+    const grant = await grantOf(who, cid);
+    const repo = storages.storageLayer.accesses;
+    await new Promise((resolve, reject) => repo.updateOne({ id: who.userId, username: who.username }, { id: grant.id },
+      { expires: Math.floor(Date.now() / 1000) - 10, modified: Date.now() / 1000 }, (err) => (err != null ? reject(err) : resolve())));
+    cache.unsetUserData(who.userId);
+    assert.equal(await hasLiveRegistryGrant(cid, who.userId), false);
+    // A new consent replaces the expired grant; deleting it leaves none.
+    assert.equal((await consent(who, cid)).status, 200);
+    assert.equal(await hasLiveRegistryGrant(cid, who.userId), true);
+    const current = await grantOf(who, cid);
+    assert.equal((await coreRequest.delete('/' + who.username + '/accesses/' + encodeURIComponent(current.id)).set('Authorization', who.token)).status, 200);
+    assert.equal(await hasLiveRegistryGrant(cid, who.userId), false);
   });
 });

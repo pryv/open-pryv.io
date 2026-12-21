@@ -1056,6 +1056,7 @@ describe('[OCLI] operator CLI: registry clients', () => {
         assert.equal(r.error, null, r.error?.message);
         assert.match(r.out, /binding released: Cli.bound \(was user id u-bound, core core-a\)/);
         assert.match(r.out, /--force: no further client_credentials session/);
+        assert.match(r.out, /NEXT STEP: end them on the former account's home core \(core core-a\):\n {5}node bin\/oauth-client.js purge-grants Cli.bound --yes/);
         assert.equal(await getClientBinding(platform, 'Cli.bound'), null);
         assert.deepEqual(audited, [['Cli.bound', 'u-bound']]);
         // Nothing bound: said, nothing done.
@@ -1085,6 +1086,42 @@ describe('[OCLI] operator CLI: registry clients', () => {
       row = await getClient(platform, 'Cli.bound');
       assert.equal(row.accountBinding, true);
       assert.equal(row.status, 'active');
+    });
+
+    it('[CCB13] bind names the account before any consent: first writer wins, idempotent for the same account, refused for another or an unbound row', async () => {
+      const platform = fakePlatform();
+      assert.equal((await run(cli.runCreateRegistry, platform, boundArgs('Cli.pre'))).error, null);
+      assert.match((await run(cli.runCreateRegistry, platform, boundArgs('Cli.pre2'))).out, /NOTE: name the account first with bind/);
+      await run(cli.runCreateRegistry, platform, createArgs('Cli.free', ['--subject-type', 'public']));
+      const saved = { ...cli.cliEnv };
+      const audited = [];
+      cli.cliEnv.localUserId = async (u) => ({ alice: 'u-alice', bob: 'u-bob' })[u] ?? null;
+      cli.cliEnv.hostingCoreOf = async (u) => (u === 'remote' ? 'core-b' : null);
+      cli.cliEnv.config = async () => ({ get: (k) => (k === 'core:id' ? 'core-a' : undefined) });
+      cli.cliEnv.auditBound = async (clientId, userId) => { audited.push([clientId, userId]); };
+      const bind = (argv) => capture(() => cli.runBind(platform, cli.parseArgs(argv), getClient));
+      try {
+        assert.match((await bind(['bind', 'Cli.pre'])).error?.message ?? '', /--username <name> required/);
+        assert.match((await bind(['bind', 'Cli.free', '--username', 'alice'])).error?.message ?? '', /not registered with --account-binding/);
+        assert.match((await bind(['bind', 'Cli.none', '--username', 'alice'])).error?.message ?? '', /no client "Cli.none"/);
+        assert.match((await bind(['bind', 'Cli.pre', '--username', 'remote'])).error?.message ?? '', /hosted on core "core-b": run bind on that core/);
+        assert.match((await bind(['bind', 'Cli.pre', '--username', 'ghost'])).error?.message ?? '', /not found on this core/);
+        assert.equal(await getClientBinding(platform, 'Cli.pre'), null);
+        let r = await bind(['bind', 'Cli.pre', '--username', 'alice']);
+        assert.equal(r.error, null, r.error?.message);
+        assert.match(r.out, /client bound: Cli.pre serves alice \(user id u-alice, core core-a\)/);
+        assert.equal((await getClientBinding(platform, 'Cli.pre')).userId, 'u-alice');
+        assert.deepEqual(audited, [['Cli.pre', 'u-alice']]);
+        r = await bind(['bind', 'Cli.pre', '--username', 'alice']);
+        assert.equal(r.error, null, r.error?.message);
+        assert.match(r.out, /already bound to alice/);
+        assert.equal(audited.length, 1);
+        r = await bind(['bind', 'Cli.pre', '--username', 'bob']);
+        assert.match(r.error?.message ?? '', /bound to another account \(user id u-alice, core core-a\); release it with unbind first/);
+        assert.equal((await getClientBinding(platform, 'Cli.pre')).userId, 'u-alice');
+      } finally {
+        Object.assign(cli.cliEnv, saved);
+      }
     });
   });
 });

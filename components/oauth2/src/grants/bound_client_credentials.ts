@@ -9,8 +9,8 @@
  * OAuth2: `grant_type=client_credentials` for a registry client bound to one
  * account (`accountBinding`).
  *
- * Such a client serves the first account that consented to it (the binding,
- * its own platform key). With its key (`private_key_jwt`) and no user
+ * Such a client serves the account the operator bound it to (`bind`), else
+ * the first account that consented to it (the binding, its own platform key). With its key (`private_key_jwt`) and no user
  * present, it obtains a session under that account's live registry grant:
  * what the grant holds, or less by `scope` (the installed grammar), issued
  * for the client's one resource server (audience-bound: refused at the data
@@ -18,7 +18,8 @@
  * minutes at most. The session hangs on the grant (`dataGrantId`) like every
  * registry session, so everything that ends or narrows the grant ends or
  * narrows it. One session per scope, answered again while it has more than
- * a minute left; at most `MAX_BOUND_SESSIONS` live per grant. No refresh
+ * a minute left (then a new one, the old one living out its expiry); at most
+ * `MAX_BOUND_SESSIONS` scopes with a live session per grant. No refresh
  * token, no id_token, no apiEndpoint.
  *
  * Checks, in order (nothing is written before the session): the client's
@@ -27,7 +28,7 @@
  * `invalid_grant`), the bound account on this core (another core: 421
  * `wrong_core` with its URL when known, else `invalid_grant`), its
  * suspension, the live grant (none, deleted, expired, or made before the
- * client's revoke epoch: `invalid_grant`), audience-bound sessions on this
+ * client's revoke epoch or its current registration: `invalid_grant`), audience-bound sessions on this
  * core (else `unauthorized_client`), the scope (`invalid_scope`), the
  * response parts (hooks), then the session, its index row, the audit and the
  * answer. Every refusal after authentication is audited (syslog only).
@@ -55,7 +56,7 @@ import type { UsernameResolver } from './authorization_code.ts';
 export const MAX_BOUND_SESSION_TTL = 300;
 /** A live session with more than this left (ms) is answered again for the same scope. */
 export const BOUND_SESSION_REUSE_MIN_MS = 60_000;
-/** Live sessions one grant may back through this grant type (all scopes together). */
+/** Scopes with a live session one grant may back through this grant type. */
 export const MAX_BOUND_SESSIONS = 16;
 
 /** The bound account's live registry grant for the client, as its home core reads it. */
@@ -93,11 +94,13 @@ export type MeetWithGrant = (params: {
 /**
  * Find or mint the session of (grant, scope): a live one with more than
  * `reuseMinMs` left, created after `notBefore` and holding exactly
- * `permissions`, is answered again (its expiry unchanged); otherwise it is
- * replaced. Throws with `code: 'grant-inactive'` when the grant is gone or no
- * longer at `grantVersion` (before or right after the insert), `code:
- * 'too-many-sessions'` when the grant already backs `maxSessions` live
- * sessions of this grant type (counted again after the insert).
+ * `permissions`, is answered again (its expiry unchanged); a current one with
+ * less left runs to its own expiry beside a new one; an expired one, or one
+ * of another epoch or other permissions, is deleted. Throws with `code:
+ * 'grant-inactive'` when the grant is gone or no longer at `grantVersion`
+ * (before or right after the insert), `code: 'too-many-sessions'` when the
+ * grant already backs `maxSessions` scopes with a live session of this grant
+ * type (counted again after the insert).
  */
 export type IssueBoundSession = (params: {
   userId: string;
@@ -135,6 +138,8 @@ export type BoundClientCredentialsDeps = {
   isAccountSuspended?: (userId: string) => Promise<boolean>;
   /** The issuer the token request is served by (a client assertion names it); absent: the configured issuer. */
   requestIssuer?: string;
+  /** The client row the token route read (by default read mode) to choose this branch. */
+  dispatchRow?: OAuthClient | null;
 };
 
 export type BoundClientCredentialsParams = {
@@ -176,9 +181,12 @@ export async function handleBoundClientCredentials (deps: BoundClientCredentials
   const noGrant = (reason: string): Promise<Refusal> =>
     refuse(reason, { ok: false, status: 400, error: 'invalid_grant', description: NO_GRANT });
 
-  // 2. Its role and status; a client ever revoked is decided on its row as
+  // 2. Its role and status, on this core's copy and on the row the route read
+  //    to choose this branch (a suspension or a withdrawn flag made a moment
+  //    ago elsewhere is seen); a client ever revoked is decided on its row as
   //    the leader holds it (its flag, status and audience from here on).
-  const entitlement = notEntitled(client, deps.config);
+  const entitlement = notEntitled(client, deps.config) ??
+    (deps.dispatchRow != null && deps.dispatchRow.clientId === clientId ? notEntitled(deps.dispatchRow, deps.config) : null);
   if (entitlement != null) return await refuse('not-entitled', entitlement);
   // A platform store that does not answer throws to the route (503, retry).
   const notBefore = await storage.getRevokedAt(deps.platform, clientId);
@@ -209,7 +217,10 @@ export async function handleBoundClientCredentials (deps: BoundClientCredentials
   const username = await deps.resolveUsername(userId);
   if (username == null) {
     const coreId = String(deps.config.get('core:id') ?? 'single');
-    const coreUrl = binding.coreId !== coreId && typeof deps.coreUrlFor === 'function' ? await deps.coreUrlFor(binding.coreId) : null;
+    // Bound on this core and unknown here: the account is gone (erased); the
+    // binding stays until the operator releases it.
+    if (binding.coreId === coreId) return await noGrant('account-unknown');
+    const coreUrl = typeof deps.coreUrlFor === 'function' ? await deps.coreUrlFor(binding.coreId) : null;
     if (coreUrl == null) return await noGrant('wrong-core');
     return await refuse('wrong-core', { ok: false, status: 421, error: 'wrong_core', extra: { coreUrl } });
   }
@@ -223,7 +234,9 @@ export async function handleBoundClientCredentials (deps: BoundClientCredentials
     logServerError('client_credentials: the bound grant could not be read', err);
     return { ok: false, status: 500, error: 'server_error', description: FAILED };
   }
-  if (grant == null || storage.issuedBeforeClientRevoke(grant.created * 1000, notBefore)) return await noGrant('no-grant');
+  if (grant == null || storage.issuedBeforeClientRevoke(grant.created * 1000, notBefore) || madeBeforeRegistration(grant, client)) {
+    return await noGrant('no-grant');
+  }
 
   // 7. Audience-bound sessions: without them the session would open the data
   //    API directly, which this grant never gives.
@@ -346,6 +359,21 @@ export async function handleBoundClientCredentials (deps: BoundClientCredentials
       scope: parts.scopeTokens.join(' '),
     },
   };
+}
+
+/**
+ * Whether the grant was given before the client row's current registration
+ * (`registeredAt`, set when the operator registers the id; kept by updates):
+ * a grant given to an earlier registration of the same id never serves this
+ * one, even once that registration's revoke tombstone is pruned or when the
+ * operator binds the account (`bind`) without a new consent. The revoke clock
+ * margin covers the registering host's clock. A row without `registeredAt`
+ * relies on the revoke epoch alone.
+ */
+function madeBeforeRegistration (grant: BoundGrant, client: OAuthClient): boolean {
+  const registeredAt = client.registeredAt;
+  if (typeof registeredAt !== 'number' || !Number.isFinite(registeredAt)) return false;
+  return grant.created * 1000 + storage.REVOKE_CLOCK_MARGIN_MS < registeredAt;
 }
 
 /** Why `client` may not use this grant (its role, its status), or null. */

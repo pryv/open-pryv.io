@@ -141,6 +141,9 @@ async function run () {
       case 'unbind':
         await runUnbind(platform, args);
         break;
+      case 'bind':
+        await runBind(platform, args, getClient);
+        break;
       case 'validate':
       case 'unvalidate':
         await runValidate(platform, args, getClient, persistClient);
@@ -569,16 +572,64 @@ async function runUnbind (platform, args) {
   console.log('     the next account consenting to this client is bound to it.');
   if (force) {
     console.log('     --force: no further client_credentials session is issued to the former account; those issued end');
-    console.log('     within their lifetime (five minutes at most). Its grant itself is unchanged (purge-grants ends it).');
+    console.log('     within their lifetime (five minutes at most). Its grant, sessions and refresh tokens are left as');
+    console.log('     they are: until they are ended the client holds authorizations on two accounts once another binds.');
+    console.log();
+    console.log('NEXT STEP: end them on the former account\'s home core (core ' + binding.coreId + '):');
+    console.log('     node bin/oauth-client.js purge-grants ' + clientId + ' --yes');
   }
 }
 
 const UNBIND_FLAGS = { values: [], booleans: ['force'], own: [] };
 
+// Bind a client registered with an account binding to the account the
+// operator names, before any consent: the consent then only confirms it (any
+// other account is refused). First writer wins: refused when the client is
+// bound to another account, nothing done when it is bound to this one. Runs on
+// the account's home core (the binding stores its user id).
+async function runBind (platform, args, getClient) {
+  checkFlags(args, 'bind', BIND_FLAGS);
+  if (!args.positional[0]) throw new Error('bind: <clientId> required');
+  const username = args.flagsScalar.username;
+  if (typeof username !== 'string' || username.length === 0) throw new Error('bind: --username <name> required');
+  const clientId = cliClientKey(args.positional[0]);
+  const client = await getClient(platform, clientId);
+  if (client == null) throw new Error('bind: no client "' + clientId + '" (see list); nothing done');
+  if (client.kind !== 'registry' || client.accountBinding !== true) {
+    throw new Error('bind: client "' + clientId + '" is not registered with --account-binding (update it first); nothing done');
+  }
+  const userId = await cliEnv.localUserId(username);
+  if (userId == null) {
+    const hostingCore = await cliEnv.hostingCoreOf(username);
+    throw new Error(hostingCore != null
+      ? 'bind: user "' + username + '" is hosted on core "' + hostingCore + '": run bind on that core (the binding stores the account\'s user id)'
+      : 'bind: user "' + username + '" not found on this core; nothing done');
+  }
+  const coreId = String((await cliEnv.config()).get('core:id') ?? 'single');
+  const { binding, created } = await oauthStorage().bindClientIfAbsent(platform, clientId, { userId, coreId, boundAt: Date.now() });
+  if (binding.userId !== userId) {
+    throw new Error('bind: client "' + clientId + '" is bound to another account (user id ' + binding.userId + ', core ' + binding.coreId +
+      '); release it with unbind first; nothing done');
+  }
+  if (!created) {
+    console.log('OK   client ' + clientId + ' already bound to ' + username + ' (user id ' + userId + '); nothing changed');
+    return;
+  }
+  await cliEnv.auditBound(clientId, userId);
+  console.log('OK   client bound: ' + clientId + ' serves ' + username + ' (user id ' + userId + ', core ' + coreId + ')');
+  console.log('     only this account can consent to it; its first consent gives the grant client_credentials reads.');
+}
+
+const BIND_FLAGS = { values: ['username'], booleans: [], own: [] };
+
 function printAccountBinding (row, indent = '     ') {
   console.log(indent + 'account binding: ' + (row.accountBinding === true
     ? 'serves the first account that consents (client_credentials on its grant); unbind releases it'
     : 'withdrawn'));
+  if (row.accountBinding === true) {
+    console.log(indent + 'NOTE: name the account first with bind <clientId> --username <name>, or check with show');
+    console.log(indent + '      who the first consent bound before pointing a backend at the client.');
+  }
 }
 
 async function runShow (platform, args, getClient, computeThumbprint) {
@@ -1988,6 +2039,7 @@ function printUsage (stream) {
     '  node bin/oauth-client.js suspend|resume <clientId>\n' +
     '  node bin/oauth-client.js purge-grants <clientId> --yes\n' +
     '  node bin/oauth-client.js unbind <clientId> [--force]\n' +
+    '  node bin/oauth-client.js bind <clientId> --username <name>\n' +
     '  node bin/oauth-client.js validate <clientId> --digest <review digest from show>\n' +
     '  node bin/oauth-client.js unvalidate <clientId>\n' +
     '  node bin/oauth-client.js reject-submission <clientId> --digest <submission digest from show> --reason <text>\n' +
@@ -2030,11 +2082,15 @@ function printUsage (stream) {
     'aliases and refresh chains (each user consents again); run it on each core,\n' +
     'e.g. after revoke or suspend. It reads every refresh token row of this core:\n' +
     'it may take a while on a large platform.\n' +
-    'unbind releases the account a client registered with --account-binding serves\n' +
-    '(the next account consenting is bound). Refused while that account holds a live\n' +
-    'grant of the client (checked on its home core), unless --force: no further\n' +
-    'client_credentials session is then issued to it, those issued end within five\n' +
-    'minutes. show prints the bound account (user id and core).\n\n' +
+    'bind names, on the account\'s home core, the account a client registered with\n' +
+    '--account-binding serves, before any consent (refused when it is bound to another\n' +
+    'account; nothing changes when it is bound to this one). Without it the first\n' +
+    'account consenting is bound: check show before pointing a backend at the client.\n' +
+    'unbind releases the account it serves (the next account consenting, or a bind,\n' +
+    'takes it). Refused while that account holds a live grant of the client (checked\n' +
+    'on its home core), unless --force: no further client_credentials session is then\n' +
+    'issued to it, those issued end within five minutes, and its grant is left: run\n' +
+    'purge-grants on its home core next. show prints the bound account (user id and core).\n\n' +
     'Flags (create-registry; on update too, registry clients only): a client with\n' +
     'no app account; --scope is its maximum scope set in the grammar of the\n' +
     'installed OAuth extension. On update, a repeatable flag replaces the stored\n' +
@@ -2200,20 +2256,22 @@ const cliEnv = {
   platformRegions: () => configRegions(),
   purgeClientGrants: (clientId) => purgeOnThisCore(clientId),
   liveRegistryGrant: (clientId, userId) => require('api-server/src/methods/helpers/oauthGrantPurge.ts').hasLiveRegistryGrant(clientId, userId),
-  auditUnbound: (clientId, userId) => auditUnbound(clientId, userId),
+  auditUnbound: (clientId, userId) => auditBinding('oauth.client.account_unbound', { clientId, boundUserId: userId, source: 'operator' }),
+  auditBound: (clientId, userId) => auditBinding('oauth.client.account_bound', { clientId, userId, source: 'operator' }),
   config: async () => await require('@pryv/boiler').getConfig(),
 };
 
-// An operator released an account binding: recorded on the platform trail
+// An operator bound or released an account binding: a binding is recorded in
+// the account's trail (it is on this core), a release on the platform trail
 // (user-less: the account may be another core's). Not recording it is said,
 // never fatal.
-async function auditUnbound (clientId, userId) {
+async function auditBinding (event, payload) {
   try {
     const { getConfig } = require('@pryv/boiler');
     if ((await getConfig()).get('audit:active')) await require('audit').default.init();
-    await require('oauth2/src/audit.ts').audit('oauth.client.account_unbound', { clientId, boundUserId: userId, source: 'operator' });
+    await require('oauth2/src/audit.ts').audit(event, payload);
   } catch (err) {
-    console.error('Warning: the release could not be recorded in the audit trail: ' + err.message);
+    console.error('Warning: the change could not be recorded in the audit trail: ' + err.message);
   }
 }
 
@@ -2232,6 +2290,7 @@ module.exports = {
   printUsage,
   runPurgeGrants,
   runUnbind,
+  runBind,
   runValidate,
   runRejectSubmission,
   runCheckMetadata,

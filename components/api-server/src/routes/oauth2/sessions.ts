@@ -1122,62 +1122,70 @@ export function createSessions (env: GlueEnv) {
     const atVersion = (grant: DataGrant | null): grant is DataGrant => grant != null && accessVersion(grant) === grantVersion;
     const grant = await liveRegistryGrantRow(user, { id: grantId });
     if (!atVersion(grant)) throw grantInactive();
-    const deviceName = boundSessionDevice(grantId, grammarTokens);
-    const find = async (): Promise<DataGrant | null> => {
-      const row = await fromCallback((cb: (e: unknown, r: DataGrant | null) => void) =>
-        accessesRepository.findOne(user, { type: 'app', name: SESSION_NAME_PREFIX + clientId, deviceName }, null, cb));
-      return row != null && row.deleted == null && typeof row.token === 'string' && isBoundSessionOf(row, grantId) ? row : null;
+    // The scope's slot: every row of it carries this device name plus a
+    // generation, so a row short of time runs to its own expiry while the
+    // next one is minted beside it.
+    const slot = boundSessionDevice(grantId, grammarTokens);
+    const slotOf = (row: DataGrant): string | null => {
+      const name = typeof row.deviceName === 'string' ? row.deviceName : '';
+      const end = name.lastIndexOf(':');
+      return end > 0 ? name.slice(0, end) : null;
     };
+    const byAge = (a: DataGrant, b: DataGrant): number => ((a.created ?? 0) - (b.created ?? 0)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    // The rows of this grant type under the grant, oldest first (expired ones included).
+    const rowsOfGrant = async (): Promise<DataGrant[]> => {
+      const all = await fromCallback((cb: (e: unknown, r: DataGrant[] | null) => void) => accessesRepository.find(user, {}, null, cb));
+      return (all ?? []).filter((a) => a.deleted == null && typeof a.token === 'string' && a.name === SESSION_NAME_PREFIX + clientId && isBoundSessionOf(a, grantId))
+        .sort(byAge);
+    };
+    const live = (row: DataGrant): boolean => typeof row.expires === 'number' && row.expires * 1000 > Date.now();
     // What the row holds: the session's selfRevoke override re-applied.
     const rowPermissions = withSessionSelfRevoke(permissions);
-    // Answered again: more than `reuseMinMs` left (the expiry is not moved),
-    // made after the client's revoke epoch, holding what was just computed.
-    const reusable = (row: DataGrant): boolean =>
-      typeof row.expires === 'number' && row.expires * 1000 - Date.now() > reuseMinMs &&
+    // Made after the client's revoke epoch and holding what was just computed:
+    // a row that is not (a narrowed grant, a revoked registration) is deleted.
+    const current = (row: DataGrant): boolean =>
       (notBefore == null || (typeof row.created === 'number' && !issuedBeforeClientRevoke(row.created * 1000, notBefore))) &&
       samePermissionKeys(row.permissions ?? [], canonicalPermissions(rowPermissions));
+    // Answered again: current, with more than `reuseMinMs` left (the expiry is not moved).
+    const reusable = (row: DataGrant): boolean => live(row) && current(row) && (row.expires as number) * 1000 - Date.now() > reuseMinMs;
     const answer = (row: DataGrant, reused: boolean) => ({ accessId: row.id, accessToken: row.token as string, expires: row.expires as number, reused });
-    let row = await find();
-    if (row != null && reusable(row)) return answer(row, true);
-    if (row != null) {
-      // Short of time, of another epoch or of other permissions: deleted as
-      // any session is, which frees the slot.
-      await deleteAccessChainRecorded(user, { id: row.id }, { source: 'oauth2', cause: 'client-credentials-replaced' });
-      row = null;
+    const inSlot = (await rowsOfGrant()).filter((r) => slotOf(r) === slot);
+    const found = inSlot.find(reusable);
+    if (found != null) return answer(found, true);
+    // Expired, or no longer current: deleted as any session is. A current
+    // row short of time is left to its expiry (its holder was told it lives
+    // until then).
+    for (const r of inSlot.filter((x) => !live(x) || !current(x))) {
+      await deleteAccessChainRecorded(user, { id: r.id }, { source: 'oauth2', cause: 'client-credentials-replaced' });
     }
-    // The live sessions of this grant type under the grant, oldest first.
-    const liveSessions = async (): Promise<DataGrant[]> => {
-      const all = await fromCallback((cb: (e: unknown, r: DataGrant[] | null) => void) => accessesRepository.find(user, {}, null, cb));
-      const now = Date.now() / 1000;
-      return (all ?? []).filter((a) => isBoundSessionOf(a, grantId) && !(typeof a.expires === 'number' && a.expires <= now))
-        .sort((a, b) => ((a.created ?? 0) - (b.created ?? 0)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    // The bound: at most `maxSessions` scopes with a live row per grant (a
+    // scope may hold two rows while one runs out), oldest slot first.
+    const liveSlots = async (): Promise<string[]> => {
+      const slots: string[] = [];
+      for (const r of (await rowsOfGrant()).filter(live)) {
+        const s = slotOf(r);
+        if (s != null && !slots.includes(s)) slots.push(s);
+      }
+      return slots;
     };
     const tooMany = (): Error => Object.assign(new Error('too many sessions for this client'), { code: 'too-many-sessions' });
-    if ((await liveSessions()).length >= maxSessions) throw tooMany();
-    let minted: { accessId: string; accessToken: string };
-    try {
-      // Issued for the client's one resource server, with the grant's alias;
-      // the chain is what the scope asked (a change of the grant re-cuts it).
-      minted = await mintAccessDirect({
-        userId,
-        username,
-        clientId,
-        permissions: rowPermissions,
-        expiresAt,
-        dataGrantAccessId: grantId,
-        chainPermissions: chain,
-        alias: grant.alias,
-        audience,
-        deviceName,
-        clientCredentials: true,
-      });
-    } catch (err: unknown) {
-      // A concurrent first request of the same scope won the slot: answer its row.
-      if (!isDuplicateSlot(err)) throw err;
-      const won = await find();
-      if (won == null || !reusable(won)) throw err;
-      return answer(won, true);
-    }
+    const before = await liveSlots();
+    if (!before.includes(slot) && before.length >= maxSessions) throw tooMany();
+    // Issued for the client's one resource server, with the grant's alias;
+    // the chain is what the scope asked (a change of the grant re-cuts it).
+    const minted = await mintAccessDirect({
+      userId,
+      username,
+      clientId,
+      permissions: rowPermissions,
+      expiresAt,
+      dataGrantAccessId: grantId,
+      chainPermissions: chain,
+      alias: grant.alias,
+      audience,
+      deviceName: slot + ':' + cuid(),
+      clientCredentials: true,
+    });
     // The grant read again: deleted or changed between the check above and
     // the insert, the new session goes (the deletion or the owner's update
     // has not seen it).
@@ -1185,10 +1193,17 @@ export function createSessions (env: GlueEnv) {
       await deleteAccessChainRecorded(user, { id: minted.accessId }, { source: 'oauth2', cause: 'grant-changed' });
       throw grantInactive();
     }
+    const after = await rowsOfGrant();
+    // Of concurrent first requests of the same scope, the oldest reusable
+    // row is answered to all; the others' rows go.
+    const winner = after.filter((r) => slotOf(r) === slot).find(reusable);
+    if (winner != null && winner.id !== minted.accessId) {
+      await deleteAccessChainRecorded(user, { id: minted.accessId }, { source: 'oauth2', cause: 'client-credentials-replaced' });
+      return answer(winner, true);
+    }
     // Counted again: of concurrent first requests of other scopes, the
-    // sessions past the bound (the newest) go.
-    const rank = (await liveSessions()).findIndex((a) => a.id === minted.accessId);
-    if (rank >= maxSessions) {
+    // scopes past the bound (the newest) go.
+    if ((await liveSlots()).indexOf(slot) >= maxSessions) {
       await deleteAccessChainRecorded(user, { id: minted.accessId }, { source: 'oauth2', cause: 'client-credentials-replaced' });
       throw tooMany();
     }

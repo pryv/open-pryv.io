@@ -739,7 +739,8 @@ with the grant.
 ### Client credentials for a client bound to one account
 
 A registry client registered with `--account-binding` (§ 3b) serves one
-account: the first account that consents to it. Any other account is refused.
+account: the account the operator names with `bind`, else the first account
+that consents to it. Any other account is refused.
 With its key it then obtains, without a user present, a session of at most
 five minutes holding what that account's grant holds (or less, by `scope`),
 issued for the client's single resource server and usable only through that
@@ -754,11 +755,17 @@ and `client_credentials`. Without the flag a registry client cannot list
 client under review); withdrawing it stops new sessions, those issued end
 within their five minutes.
 
-**The binding.** The first `/oauth2/authorize/accept` of the client binds it
-to the consenting account, as the last step before the consent is written
-(one atomic write: of two accounts consenting at once, one is bound and the
-other refused; if the consent then fails, the binding it wrote is removed).
-Another account is refused at `/offer` (signed in) and at `/accept`: `403
+**The binding.** The operator names the account before any consent with
+`bin/oauth-client.js bind <clientId> --username <name>` (on the account's
+home core): the consent then only confirms it. Without that, the first
+`/oauth2/authorize/accept` of the client binds it to the consenting account,
+as the last step before the consent is written (one atomic write: of two
+accounts consenting at once, one is bound and the other refused; if the
+consent then fails and the account holds no live grant of the client, the
+binding it wrote is removed). The client id is public: any account that can
+reach the consent screen may be the first. **Bind the account first, or check
+with `show` who the first consent bound, before pointing the backend at the
+client.** Another account is refused at `/offer` (signed in) and at `/accept`: `403
 access_denied` with `reason: 'client-bound-elsewhere'`, nothing written, the
 refusal audited with the attempting account on the platform trail. The bound
 account consents again as usual. The binding outlives the grant: when the
@@ -766,8 +773,14 @@ account deletes its grant, nobody else can take the client meanwhile, and
 the account's next consent is served again. It is its own platform key
 (`oauth-client-binding/<clientId>`: the account's user id and the core it
 was made on, never a username), so a client revoked and registered again
-under the same id serves the same account. The operator releases it with
-`bin/oauth-client.js unbind <clientId>` (§ 3b); `show` prints it.
+under the same id serves the same account; that account still has to consent
+to the new registration (a grant given before the registration in force,
+`registeredAt`, never serves it, and a revoke tombstone of a bound client is
+kept while the binding lives). The operator releases it with
+`bin/oauth-client.js unbind <clientId>` (§ 3b), then runs `purge-grants` when
+the former account's grant must end too; `show` prints it. An erased account
+leaves its binding in place (the client then answers `invalid_grant`): the
+operator releases it with `unbind --force`.
 
 **Request.** `POST /oauth2/token`:
 
@@ -783,9 +796,10 @@ endpoint, a `jku` header other than the registered `jwks_uri` refused); the
 client active (`unauthorized_client`; a client ever revoked is read at the
 leader); the binding (none: `invalid_grant` "no account is bound to this
 client"); the bound account on this core (another core: `421 wrong_core`
-with `coreUrl` when that core's URL is known, else `invalid_grant`); the
+with `coreUrl` when that core's URL is known, else `invalid_grant`; bound on
+this core and unknown here, an erased account: `invalid_grant`); the
 account not suspended, its live registry grant for the client, made after
-the client's last revoke (else `invalid_grant`); `oauth.audienceBoundSessions`
+the client's last revoke and its current registration (else `invalid_grant`); `oauth.audienceBoundSessions`
 on this core (else `unauthorized_client`, and a server log line: with it off
 the session would open the data API directly, which this grant never gives);
 the scope (`invalid_scope`, also when it leaves no stream of the grant).
@@ -795,12 +809,16 @@ through the stream tree, the refresh of a session's rule: never more than the
 grant, its forbidden features (a registry grant's default forbids included)
 reach the session.
 
-**Reuse.** One session per grant and scope: the same scope again answers
-**the same token** while it has more than a minute left and holds what the
-grant gives now (its expiry is not moved); otherwise a new session replaces
-it. At most 16 live sessions of this grant type per grant (`invalid_request`
-"too many sessions for this client"). A request that races a change of the
-grant answers `invalid_grant` and leaves no session.
+**Reuse.** The same scope again answers **the same token** while it has more
+than a minute left and holds what the grant gives now (its expiry is not
+moved). With a minute or less left, a new session is minted and the old one
+runs to the expiry it was issued with (a token is never ended before its
+`expires_in` by another request of the same scope); a session that no longer
+holds what the grant gives, or was made before the client's last revoke, is
+deleted. At most 16 scopes with a live session per grant (one scope holds two
+sessions while its old one runs out; `invalid_request` "too many sessions for
+this client"). A request that races a change of the grant answers
+`invalid_grant` and leaves no session.
 
 **Response** (`Cache-Control: no-store`): `access_token`, `token_type:
 Bearer`, `expires_in` (300 at most, or the client's shorter access-token
@@ -2261,6 +2279,7 @@ node bin/oauth-client.js resume  <clientId>
 node bin/oauth-client.js update  <clientId> [flags] [--approve]
 node bin/oauth-client.js purge-grants <clientId> --yes
 node bin/oauth-client.js unbind <clientId> [--force]
+node bin/oauth-client.js bind <clientId> --username <name>
 node bin/oauth-client.js validate <clientId> --digest <review digest>
 node bin/oauth-client.js unvalidate <clientId>
 ```
@@ -2329,13 +2348,23 @@ Flags:
   field (below); withdrawing it stops new sessions (those issued end within
   five minutes) and keeps the binding. `show` prints the bound account (its
   user id and the core it was bound on), or that none is bound yet.
-  **`unbind <clientId>`** releases the binding (the next account consenting is
-  bound): run it on the bound account's home core, which checks the account
-  holds no live grant of the client; `--force` releases it all the same (from
-  any core): no further session is issued to the former account, those issued
-  end within five minutes, and its grant itself is left (`purge-grants` ends
-  it). `revoke` keeps the binding (a registration under the same id serves the
-  same account) and says so.
+  **`bind <clientId> --username <name>`** names the account before any
+  consent (run it on the account's home core): only that account can then
+  consent. First writer wins: refused when the client is bound to another
+  account, nothing changed when it is bound to this one; recorded in the
+  account's trail (`oauth.client.account_bound`, `source: operator`). Without
+  it the first consenting account is bound: check `show` before the backend's
+  first use.
+  **`unbind <clientId>`** releases the binding (the next account consenting, or
+  a `bind`, takes it): run it on the bound account's home core, which checks
+  the account holds no live grant of the client; `--force` releases it all the
+  same (from any core): no further session is issued to the former account,
+  those issued end within five minutes, and its grant, sessions and refresh
+  tokens are left. **Then run `purge-grants <clientId> --yes` on that
+  account's home core**: until then the client holds authorizations on two
+  accounts once another binds (the command prints this step). `revoke` keeps
+  the binding (a registration under the same id serves the same account once
+  it consents again) and says so.
 - **`--extra <key>=<value>`** (repeatable): a static field added to every
   token response of the client (`true`, `false` and numbers are stored as
   such, anything else as a string). Keys the core owns are ignored.
@@ -3287,8 +3316,8 @@ Collect these for security monitoring and incident response.
 | `oauth.nonce.reused` | an OpenID Connect nonce already used by the client came back at a code exchange (refused; the code by its hash, never the nonce) |
 | `oauth.token.issued.authorization_code` | access token issued via the authorization-code grant |
 | `oauth.token.issued.client_credentials` | access token issued via the client-credentials grant; for a client bound to one account (§ 1c): `userId` the bound account, `accessId`, `dataGrantAccessId`, `grantedScope`, `bound: true`, `reused`; never a token |
-| `oauth.token.client_credentials_refused` | an authenticated client-credentials request of a client bound to one account was refused (`reason`: `not-entitled`, `request-shape`, `no-binding`, `wrong-core`, `account-suspended`, `no-grant`, `audience-binding-off`, `scope-refused`, `too-many-sessions`; syslog only, never the assertion) |
-| `oauth.client.account_bound` | the first consent bound a client registered with `--account-binding` to the account (`userId`) |
+| `oauth.token.client_credentials_refused` | an authenticated client-credentials request of a client bound to one account was refused (`reason`: `not-entitled`, `request-shape`, `no-binding`, `wrong-core`, `account-unknown`, `account-suspended`, `no-grant`, `audience-binding-off`, `scope-refused`, `too-many-sessions`; syslog only, never the assertion) |
+| `oauth.client.account_bound` | a client registered with `--account-binding` was bound to the account (`userId`): by its first consent, or by the operator's `bind` (`source: operator`) |
 | `oauth.client.account_unbound` | the operator released a client's binding (`unbind`): `boundUserId`, `source: operator`; syslog only |
 | `oauth.token.refreshed` | access token renewed via the refresh grant |
 | `oauth.token.reuse_detected` | a consumed or ended refresh token was presented again (`reason`: `revoked-token`, `foreign-client`, `within-grace`, or `chain-revoked`: theft signal, the chain is revoked) |
@@ -3353,7 +3382,8 @@ single-use, so a reuse means either a broken client or a stolen code.
 | HTML 400, `access_denied` or `unauthorized_client` "this client is suspended"; data API 403 "The application access is suspended." | the client was suspended (`resume <clientId>`, § 3b) |
 | the same with "this client is under review" / "The application access is under review." | a vetted field of the client changed without `--approve` (`update <clientId> --approve`, § 3b) |
 | token exchange: `400 unauthorized_client` "client is not registered for token exchange" | the resource server's row has no `--can-exchange`, or it is suspended / under review (§ 1e, § 3b) |
-| client credentials of a bound client: `400 invalid_grant` "no account is bound to this client" | no account has consented to the client yet, or the operator ran `unbind` (§ 1c) |
+| client credentials of a bound client: `400 invalid_grant` "no account is bound to this client" | no account has consented to the client yet and none was named with `bind`, or the operator ran `unbind` (§ 1c) |
+| client credentials of a bound client: `400 invalid_grant` "the bound account holds no live authorization of this client" | the account deleted its grant, has not consented to the client's current registration yet, or was erased (`account-unknown` in the refusal's audit row: `unbind --force`) (§ 1c) |
 | consent UI: `403 access_denied` with `reason: client-bound-elsewhere` | the client is registered with `--account-binding` and serves another account (§ 1c); `show` names it, `unbind` releases it |
 | exchange of a shared access: `400 unauthorized_client` "client is not registered for access exchange" | the caller's row has no `--can-exchange-access`, or it is suspended / under review (§ 1e, § 3b) |
 | exchange of a shared access: `400 invalid_grant` "subject token is not active" for a token that works at the API | `subject_account` is not the name the access is used at: the access's alias for an aliased access, else the username (§ 1e) |

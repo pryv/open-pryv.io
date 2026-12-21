@@ -96,11 +96,14 @@ export async function hasLiveRegistryGrant (clientId: string, userId: string): P
   const username = await (await getUsersLocalIndex()).getUsername(userId);
   if (typeof username !== 'string' || username.length === 0) return null;
   const storageLayer = await getStorageLayer();
+  // Its own projection (the purge's drops `deleted`): a deleted row, should
+  // the repository ever answer one, is never a live grant.
   const all = (await fromCallback((cb: NodeCallback) =>
-    storageLayer.accesses.find({ id: userId, username }, {}, dbFindOptions, cb)) as Array<AccessRow & { expires?: number | null }>) ?? [];
+    storageLayer.accesses.find({ id: userId, username }, { type: 'app', name: REGISTRY_GRANT_PREFIX + clientId }, null, cb)) as
+    Array<AccessRow & { expires?: number | null; deleted?: unknown }>) ?? [];
   const now = Date.now() / 1000;
   return all.some((a) => a?.type === 'app' && a.name === REGISTRY_GRANT_PREFIX + clientId && a.deviceName === REGISTRY_GRANT_DEVICE &&
-    !(typeof a.expires === 'number' && a.expires <= now));
+    a.deleted == null && !(typeof a.expires === 'number' && a.expires <= now));
 }
 
 /** Purge `clientId`'s grants, sessions and chains on this core. */
