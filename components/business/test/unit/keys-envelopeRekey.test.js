@@ -188,9 +188,17 @@ describe('[KRE] stored TOTP secrets moved to a new key', () => {
       assert.match(rule(done, NEW, OLD).warn, /recorded done: remove services\.mfa\.methods\.totp\.secretsKeyPrevious/);
       // the way back: the former key in effect again, the new one as previous
       assert.deepEqual(rule(open, OLD, NEW), { entry: { key: OLD, rekey: { from: NEW, to: OLD, startedAt: 1000 } }, changed: true, opened: true });
+      // a third key while a re-key is open, the key it moves to as previous: refused (the rows under OLD would not open)
+      const chained = rule(open, OTHER, NEW);
+      assert.match(chained.refuse, /not recorded done, and the key in effect is neither the key it moves to nor the one it started from/);
+      assert.match(chained.refuse, /rekey-envelopes forget --purpose totp --yes/);
+      assert.equal(chained.changed, false);
+      assert.deepEqual(chained.entry, open);
+      // the same once the re-key is done: a new re-key opens
+      assert.deepEqual(rule(done, OTHER, NEW), { entry: { key: OTHER, rekey: { from: NEW, to: OTHER, startedAt: 1000 } }, changed: true, opened: true });
       assert.equal(openRekeyOf(open), open.rekey);
       assert.equal(openRekeyOf(done), null);
-      for (const v of [stray, removed, rule({ key: OLD }, NEW, null)]) {
+      for (const v of [stray, removed, chained, rule({ key: OLD }, NEW, null)]) {
         for (const k of [K_OLD, K_NEW]) assert.ok(!JSON.stringify(v).includes(b64(k)), 'no key in a verdict');
       }
     });
@@ -317,5 +325,24 @@ describe('[KRE] stored TOTP secrets moved to a new key', () => {
     assert.equal((await walkTotpSecrets({ profileStorage: profiles, users, keys, mode: 'count' })).previous, 0);
     // nothing in the results but counts and ids
     for (const r of [count, run, raced, half, rest]) for (const k of [K_OLD, K_NEW]) assert.ok(!JSON.stringify(r).includes(b64(k)));
+  });
+
+  it('[KRE6] the round trip of the re-seal: a sealing that gives an envelope not opening to the same value under the new key throws, and the walk writes nothing', async () => {
+    const env = encrypt('JBSWY3DPEHPK3PXP', K_OLD);
+    const foreign = (clear, key, context) => encrypt(clear, K_OTHER, context);
+    const otherValue = (clear, key, context) => encrypt('ANOTHERVALUE', key, context);
+    const truncated = (clear, key, context) => encrypt(clear.subarray(0, clear.length - 1), key, context);
+    assert.throws(() => resealEnvelope(env, K_OLD, K_NEW, '', foreign), /authentication failed/);
+    assert.throws(() => resealEnvelope(env, K_OLD, K_NEW, '', otherValue), /does not open to the same value/);
+    assert.throws(() => resealEnvelope(env, K_OLD, K_NEW, '', truncated), /does not open to the same value/);
+    const profiles = memoryProfiles();
+    profiles.items.set('a', totpItem('AAAA', K_OLD));
+    const before = structuredClone(profiles.items.get('a'));
+    for (const seal of [foreign, otherValue]) {
+      const res = await walkTotpSecrets({ profileStorage: profiles, users: [{ id: 'a' }], keys: { current: K_NEW, previous: K_OLD }, mode: 'run', seal });
+      assert.equal(res.resealed, 0);
+      assert.deepEqual(res.failed.map((f) => f.userId), ['a']);
+      assert.deepEqual(profiles.items.get('a'), before, 'nothing written');
+    }
   });
 });

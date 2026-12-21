@@ -407,9 +407,9 @@ the platform. Three kinds of data, three ways:
 What it does not do: **the pinned keys stay those R1 derives**. After the change, tokens, platform secrets,
 telemetry credentials and the ephemeral keys are off R1; pinned TOTP secrets, transfer identities and ledger hashes
 are not. Whoever holds R1 and a copy of the data can still read those. TOTP secrets moved to a key of their own
-(before the change, recommended, or after it, from the pin) are off R1 too. If R1 may have leaked together with the stores,
-also rotate the credentials themselves (mail, SMS, telemetry, sign-in providers) and consider revoking tokens: a
-change of root does not undo what was read.
+(before the change, recommended, or after it, from the pin) are off R1 too. If R1 may have leaked together with the
+stores, also rotate the credentials themselves (mail, SMS, telemetry, sign-in providers) and consider revoking
+tokens: a change of root does not undo what was read.
 
 Preparation, any time before:
 
@@ -516,7 +516,8 @@ that cannot run on the platform any more.
 The TOTP secrets of enrolled users are stored sealed (AES-256-GCM) under the TOTP key: the dedicated
 `services.mfa.methods.totp.secretsKey`, else the key the root derives. `bin/keys.js rekey-envelopes` moves them to a
 new random key of their own, core running, without losing an enrolment: each secret is opened under the former key
-and sealed under the new one inside the core's process. Use it as a preparation of a change of the key root (TOTP then
+and sealed under the new one inside the tool's process, on the core's host; the clear secret is never written nor
+printed. Use it as a preparation of a change of the key root (TOTP then
 needs no pin and leaves the former root for good), on a platform that already changed its root (to take TOTP off the
 pin of the former root), or to take TOTP off a root or a key believed exposed without changing the root. It does not
 touch the erasure ledger: its rows are keyed hashes of erased accounts and cannot be moved (its pin stays for good).
@@ -531,7 +532,8 @@ of its own), equal to it, or of another length. The procedure:
    new file (mode 0600, never printed) `secretsKey` with a new random key and `secretsKeyPrevious` with the key in
    effect today (its dedicated value, or the key the root derives), and names their check values (not keys). It is
    refused while `secretsKeyPrevious` is set (one re-key at a time) and unless the platform row records the root in
-   effect.
+   effect. Do not change the TOTP key (nor the root it is derived from) in the restart that brings this release: its
+   first start records the key it finds as the one the secrets are under, and is not refused then.
 2. Copy both settings into every core's configuration, the same on every core, and restart the cores in any order.
    From its restart a core reads under both keys and writes new enrolments under the new key; its start records the
    re-key as open in `key-root/envelopes/<core id>` (`bin/keys.js status` and the `key-root` setup check show it).
@@ -539,28 +541,39 @@ of its own), equal to it, or of another length. The procedure:
    at will, the rows already moved are skipped). Each secret found under the previous key is sealed under the new one,
    opened again before it is written, and written only if the stored value is still the one read (a re-enrolment
    meanwhile is kept); only that value changes (the replay guard and the recovery codes do not). Then it counts what
-   is left and records the re-key done on that core when nothing is left. A user signing in at the very moment their
-   row moves is asked once more (one code refused, or the sign-in started again).
+   is left and records the re-key done on that core when nothing is left. A sign-in in progress when its row moves
+   (password given, code not yet) is started again ("enrolment changed", sign in again), for as long as a pending
+   sign-in lives (`services.mfa.sessions.ttlSeconds`); a code checked at that instant is refused once. Every run but a
+   dry run is recorded in the trail, also one that moved nothing.
 4. `node bin/keys.js rekey-envelopes status` on any core: this core's secrets under each key, those opening under
    neither (listed by account id, exit code 2), each core's state, and whether `secretsKeyPrevious` "can be removed
-   from every core: the case now".
+   from every core: the case now". Rows opening under neither key, once accepted with `run --accept-unopened`, are
+   still listed (exit code 2) but do not hold the removal: the previous key does not open them either.
 5. Remove `secretsKeyPrevious` from every core, restart when convenient. Back the new key up with the other secrets;
    archive the former key offline with the backups made under it, then delete the prepare file.
 
-A core start refuses `secretsKeyPrevious` removed before its re-key is recorded done ("put the former key back and run
-`rekey-envelopes run`"), and a TOTP key changed without its former value in `secretsKeyPrevious` (the secrets stored
-on that core would not open). A row that opens under neither key (damaged, or sealed under a key nobody holds) is
+A core start refuses `secretsKeyPrevious` removed before its re-key is recorded done ("put the former key back ...
+and run `rekey-envelopes run`"), a TOTP key changed without its former value in `secretsKeyPrevious` (the secrets
+stored on that core would not open), and, while a re-key is open, any key replacement but the way back to the key it
+started from (another key would leave the rows still under that one unreadable). A row that opens under neither key (damaged, or sealed under a key nobody holds) is
 left as it is and listed; `run --accept-unopened` records the re-key done with them (counted). For a key that was
 replaced and whose former value is lost, `node bin/keys.js rekey-envelopes forget --purpose totp` counts the secrets
 of that core that do not open under the key in effect and, with `--yes`, records that key as the TOTP key of the
-core: those users sign in with a recovery code and enrol again. `run` and `forget` are recorded in the platform trail
-(`admin.cli.keys.envelopesRekeyed`: the check values of the two keys and counts, never a key, a secret nor an account
+core: those users sign in with a recovery code and enrol again. With `secretsKeyPrevious` in the configuration (a
+re-key in progress), the secrets it opens are named apart, since `run` moves them without loss, and `forget` refuses
+to record them as lost unless `--lose-previous` is added. Accounts that cannot be read (a damaged account file, a
+storage error) are listed and recorded as not read, so `forget` always lets the core start. The core refused at its
+start has stopped its rqlited as it exited: on a core that spawns its own (`storages.engines.rqlite.external` not
+set), `bin/keys.js` starts it for the command when nothing answers at `storages.engines.rqlite.url`, and stops it
+after (run it with the core's configuration, the core not running). `run` and `forget` are recorded in the platform
+trail (`admin.cli.keys.envelopesRekeyed`: the check values of the two keys and counts, never a key, a secret nor an account
 id); exit code 2 when refused or not done, 3 when done but its record could not be written.
 
 A backup made before the re-key holds the secrets under the former key. `bin/backup.js --restore` run with
 `secretsKeyPrevious` set seals them under the key in effect as it imports them; without it, a secret that opens under
 neither key is restored as it is and named in the log (that user signs in with a recovery code and enrols again):
-set the former key in `secretsKeyPrevious` and restore again. Keep the former key as long as such a backup is kept.
+set the key the backup was made under in `secretsKeyPrevious` and restore again. Keep each former key as long as a
+backup made under it is kept.
 
 Before or after a change of the key root, not during one: the pins rule accepts a TOTP key of its own as it accepts a
 pin, and `pin` leaves it out ("already set"). A re-key does not undo what someone holding the former key and a copy

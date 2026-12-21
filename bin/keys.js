@@ -34,7 +34,7 @@ const USAGE = `Usage:
   node bin/keys.js rekey-envelopes prepare --out <file> [--purposes totp]
   node bin/keys.js rekey-envelopes status [--json]
   node bin/keys.js rekey-envelopes run [--dry-run] [--accept-unopened]
-  node bin/keys.js rekey-envelopes forget --purpose totp [--yes]
+  node bin/keys.js rekey-envelopes forget --purpose totp [--yes [--lose-previous]]
 
 Commands:
   status   Per purpose, where its key comes from: its dedicated setting, the key
@@ -149,7 +149,8 @@ Commands:
     status This core's accounts: secrets under the key in effect, under the
            previous key, opening under neither (user ids on stderr, exit 2);
            then each core's row key-root/envelopes/<core>, and whether
-           secretsKeyPrevious can be removed from every core.
+           secretsKeyPrevious can be removed from every core (rows opening
+           under neither key, once accepted, do not hold it).
     run    Seals again under the key in effect each secret of this core found
            under the previous key, core running: the new envelope is opened
            again before it is written, and the write is conditional on the
@@ -157,19 +158,29 @@ Commands:
            left and records the re-key done on this core when nothing is left
            (with --accept-unopened, also when rows open under neither key).
            Run again at any time: rows already moved are skipped. A sign-in in
-           progress on an account at the moment its row moves is asked again
-           (one code refused, or the sign-in started again). --dry-run writes
-           nothing. Refused unless this core's start recorded a re-key from
-           secretsKeyPrevious to the key in effect.
+           progress when its row moves (password given, code not yet) is
+           started again; a code checked at that instant is refused once.
+           --dry-run writes nothing; every other run is recorded, also one
+           that moved nothing. Refused unless this core's start recorded a
+           re-key from secretsKeyPrevious to the key in effect.
     forget For a key given without its former value: counts the rows of this
            core that do not open under the key in effect, and with --yes
            records the key in effect as the key of the purpose (those rows are
            lost: their users sign in with a recovery code and enrol again).
+           Rows that secretsKeyPrevious opens are named apart (run moves them
+           without loss) and recorded as lost only with --lose-previous;
+           accounts that cannot be read are listed and recorded as not read.
            The only way to start a core without the former key.
            run and forget are recorded in this core's platform trail
            (admin.cli.keys.envelopesRekeyed: check values and counts, never a
            key, an envelope nor an account id). Exit code 2 when refused or
            not done, 3 when done but its record could not be written.
+
+Every command reads the platform store. On a core that spawns its own
+rqlited (storages.engines.rqlite.external not set) whose rqlited does not
+answer (the core is stopped, or refused at its start), the tool starts that
+rqlited with the core's settings for the command and stops it after; its
+output goes to stderr.
 
 Flags:
   --pin-file <file>    (status) a file written by pin, to check against this core
@@ -194,6 +205,8 @@ Flags:
                        opening under neither key (listed, counted)
   --purpose <id>       (rekey-envelopes forget) totp
   --yes                (rekey-envelopes forget) record the loss
+  --lose-previous      (rekey-envelopes forget, with --yes) also the rows that
+                       secretsKeyPrevious opens
   --json               (status, change-root status, rekey-envelopes status) as JSON
   --config <file>      the configuration file the core is started with
                        (as for bin/master.js)
@@ -250,27 +263,63 @@ const keyRootGuard = require('../components/business/src/keys/keyRootGuard.ts');
     }
     const { getConfig } = require('@pryv/boiler');
     const config = await getConfig();
+    let code;
     switch (args.command) {
-      case 'status': await exitOnceWritten(await statusCommand(config, args)); break;
-      case 'pin': await exitOnceWritten(await pinCommand(config, args)); break;
-      case 'change-root': await exitOnceWritten(await changeRootCommand(config, args)); break;
-      case 'rekey-envelopes': await exitOnceWritten(await rekeyEnvelopesCommand(config, args)); break;
+      case 'status': code = await statusCommand(config, args); break;
+      case 'pin': code = await pinCommand(config, args); break;
+      case 'change-root': code = await changeRootCommand(config, args); break;
+      case 'rekey-envelopes': code = await rekeyEnvelopesCommand(config, args); break;
       default:
         process.stderr.write('Unknown command: ' + args.command + '\n' + USAGE);
-        await exitOnceWritten(1);
+        code = 1;
     }
+    await stopOwnRqlited();
+    await exitOnceWritten(code);
   } catch (err) {
     console.error('Error: ' + (err?.message ?? String(err)));
     if (process.env.DEBUG) console.error(err?.stack);
+    try { await stopOwnRqlited(); } catch { /* exit anyway */ }
     await exitOnceWritten(err?.name === keyRootGuard.KEY_ROOT_CHANGE_ERROR_NAME ? 2 : 1);
   }
 })();
 
-/** The platform store of this core (opened as a core opens it). */
+/** Whether this command started the core's rqlited (stopped before it exits). */
+let ownRqlited = false;
+
+/**
+ * The platform store of this core (opened as a core opens it). On a core that
+ * spawns its own rqlited, when nothing answers at its address (the core is
+ * stopped, or refused at its start: its master stops rqlited as it exits),
+ * that rqlited is started with the core's settings for this command.
+ */
 async function platformStore (config) {
+  await startOwnRqlitedIfDown(config);
   const storages = require('storages');
   await storages.init(config);
   return storages.platformDB;
+}
+
+async function startOwnRqlitedIfDown (config) {
+  if (ownRqlited || (config.get('storages:platform:engine') || 'rqlite') !== 'rqlite') return;
+  const rqliteConfig = config.get('storages:engines:rqlite') || {};
+  if (rqliteConfig.external === true) return;
+  const rqliteProcess = require('../storages/engines/rqlite/src/rqliteProcess.ts');
+  const url = rqliteConfig.url || 'http://localhost:4001';
+  if (await rqliteProcess.answersAt(url)) return;
+  console.error(`bin/keys.js: no platform store answers at ${url} (this core is stopped, or refused at its start): ` +
+    'starting its rqlited for this command (stopped after it).');
+  const log = (msg) => console.error('[rqlited] ' + msg);
+  await rqliteProcess.start({ ...rqliteProcess.startOptionsFromConfig(config, log, log), outputToStderr: true });
+  ownRqlited = true;
+}
+
+/** Stops the rqlited this command started, letting it take its snapshot. */
+async function stopOwnRqlited () {
+  if (!ownRqlited) return;
+  ownRqlited = false;
+  const rqliteProcess = require('../storages/engines/rqlite/src/rqliteProcess.ts');
+  const log = (msg) => console.error('[rqlited] ' + msg);
+  await rqliteProcess.stop(log, log);
 }
 
 const ROW_MEANING = {
@@ -901,19 +950,23 @@ async function readEnvelopesRow (kv, coreId) {
 
 /**
  * Applies `change(entry)` to this core's entry of `id` with a compare-and-set
- * on the row (read again on a lost race, three times at most). Returns true
- * when written.
+ * on the row (read again on a lost race, three times at most). `change`
+ * returns null when the entry is no longer the one the command worked on
+ * (nothing written). Returns 'written', 'moved' (change returned null) or
+ * 'raced' (the row kept moving).
  */
 async function updateEnvelopesEntry (kv, coreId, id, change) {
   const ek = envelopeKeys();
   for (let attempt = 0; attempt < 3; attempt++) {
     const { raw, row } = await readEnvelopesRow(kv, coreId);
     const purposes = { ...(row?.purposes ?? {}) };
-    purposes[id] = change(purposes[id] ?? null);
+    const changed = change(purposes[id] ?? null);
+    if (changed == null) return 'moved';
+    purposes[id] = changed;
     const next = { v: 1, at: Date.now(), release: row?.release ?? null, purposes };
-    if (await ek.writeEnvelopesRow(kv, coreId, raw, next)) return true;
+    if (await ek.writeEnvelopesRow(kv, coreId, raw, next)) return 'written';
   }
-  return false;
+  return 'raced';
 }
 
 /** Per listed core (and any core with a row), where the re-key of `id` stands against the key in effect here (`cur`). */
@@ -1026,8 +1079,9 @@ async function rekeyEnvelopesCommand (config, args) {
       }
       p.cores = coresEnvelopeState(rows, coreIds, id, check(k.current));
       const counted = p.cores.filter((c) => c.listed !== false);
+      // A row under neither key is not helped by the previous key: it does not hold its removal.
       p.removable = k.previous != null && counted.length > 0 && counted.every((c) => c.state === 'done') &&
-        walk.previous === 0 && walk.unopened.length === 0 && walk.failed.length === 0;
+        walk.previous === 0 && walk.failed.length === 0;
       out.purposes[id] = p;
     }
     if (args.json) {
@@ -1054,7 +1108,8 @@ async function rekeyEnvelopesCommand (config, args) {
       }
       if (p.previousSet) {
         console.log('  ' + spec(id).previousSetting + ' can be removed from every core: ' +
-          (p.removable ? 'the case now.' : 'not yet (every core done, and nothing left under the previous key on this core).'));
+          (p.removable ? 'the case now.' : 'not yet (every core done, and nothing left under the previous key on this core).') +
+          (p.removable && t.unopened > 0 ? ` (${t.unopened} row(s) of this core opening under neither key are not helped by it.)` : ''));
       }
     }
     return exit;
@@ -1101,7 +1156,10 @@ async function rekeyEnvelopesCommand (config, args) {
       const done = left === 0 && failed === 0 && (unopened === 0 || args.acceptUnopened);
       const now = Date.now();
       const written = await updateEnvelopesEntry(kv, coreId, id, (entry) => {
-        const rekey = { ...(entry?.rekey ?? {}), resealed: res.resealed, current: verify.current, left, unopened, runAt: now };
+        // Still the re-key this run walked (the core may have restarted with other keys meanwhile).
+        const r = entry?.rekey;
+        if (entry == null || entry.key !== check(k.current) || r == null || r.to !== check(k.current) || r.from !== check(k.previous)) return null;
+        const rekey = { ...r, resealed: res.resealed, current: verify.current, left, unopened, runAt: now };
         delete rekey.doneAt;
         delete rekey.acceptedUnopened;
         if (done) rekey.doneAt = now;
@@ -1120,7 +1178,11 @@ async function rekeyEnvelopesCommand (config, args) {
         unopened,
         ...(done && unopened > 0 ? { acceptedUnopened: unopened } : {})
       };
-      if (!written) {
+      if (written === 'moved') {
+        console.error('bin/keys.js: the row key-root/envelopes/' + coreId + ' no longer records the re-key this run walked (the core ' +
+          'restarted with other keys meanwhile): nothing recorded; check the configuration and run again.');
+        exit = 2;
+      } else if (written !== 'written') {
         console.error('bin/keys.js: the row key-root/envelopes/' + coreId + ' could not be written (it moved meanwhile): run again.');
         exit = 2;
       } else if (done) {
@@ -1153,28 +1215,51 @@ async function rekeyEnvelopesCommand (config, args) {
       return 0;
     }
     const accounts = await localAccounts();
-    const walk = await walkPurpose(id, accounts, { current: k.current, previous: null }, 'count');
-    const lost = walk.unopened.length;
+    // With a previous key in this configuration, the rows it opens are counted apart: `run` moves them without loss.
+    const walk = await walkPurpose(id, accounts, { current: k.current, previous: k.previous }, 'count');
+    const underPrevious = walk.previous;
+    const lost = walk.unopened.length + underPrevious;
+    const notRead = walk.failed.length;
     console.log(`${spec(id).title}: ${lost} row(s) of this core do not open under the key in effect (of ${walk.accounts} account(s)); ` +
       'their users sign in with a recovery code and enrol again.');
-    if (walk.failed.length > 0) {
+    if (underPrevious > 0) {
+      console.log(`  ${underPrevious} of them open under ${spec(id).previousSetting}: with this configuration, \`node bin/keys.js rekey-envelopes run\` ` +
+        '(once this core has started with it) moves them to the key in effect without loss. To record them as lost all the same, add --lose-previous.');
+    }
+    if (notRead > 0) {
       for (const f of walk.failed.slice(0, 100)) console.error(`  ${id}: account ${f.userId} not read (${f.error})`);
-      throw refusal(walk.failed.length + ' account(s) could not be read: nothing recorded, run again.');
+      if (walk.failed.length > 100) console.error(`  ... and ${walk.failed.length - 100} more`);
+      console.log(`  ${notRead} account(s) could not be read (listed on stderr): not counted above; with --yes they are recorded as not read.`);
     }
     if (!args.yes) {
       console.log('Nothing recorded: confirm with --yes to record the key in effect as the key of the ' + spec(id).title + ' on this core (this loss is then accepted).');
       return 2;
     }
+    if (underPrevious > 0 && !args.losePrevious) {
+      throw refusal(underPrevious + ' row(s) open under ' + spec(id).previousSetting + ': nothing recorded. Run `node bin/keys.js rekey-envelopes run` ' +
+        'to move them without loss, or add --lose-previous to record them as lost.');
+    }
     const plan = trailPlanOrRefuse(config, ACT_ENVELOPES);
     const now = Date.now();
-    const written = await updateEnvelopesEntry(kv, coreId, id, (e) => ({
-      key: cur,
-      rekey: { from, to: cur, startedAt: open?.startedAt ?? now, ...(open?.runAt != null ? { runAt: open.runAt } : {}), doneAt: now, lossAccepted: lost }
-    }));
-    if (!written) throw refusal('the row key-root/envelopes/' + coreId + ' moved meanwhile: nothing recorded, run again.');
-    console.log(`Recorded on this core: the key in effect is the key of the ${spec(id).title}, ${lost} row(s) accepted as lost. The core now starts without ` +
-      spec(id).previousSetting + '.');
-    return await recordStep(plan, { target: {}, coreId, forgotten: true, purposes: { [id]: { from, to: cur, lossAccepted: lost } } });
+    const asRead = JSON.stringify(entry);
+    const written = await updateEnvelopesEntry(kv, coreId, id, (e) => JSON.stringify(e) !== asRead
+      ? null
+      : ({
+          key: cur,
+          rekey: {
+            from,
+            to: cur,
+            startedAt: open?.startedAt ?? now,
+            ...(open?.runAt != null ? { runAt: open.runAt } : {}),
+            doneAt: now,
+            lossAccepted: lost,
+            ...(notRead > 0 ? { notRead } : {})
+          }
+        }));
+    if (written !== 'written') throw refusal('the row key-root/envelopes/' + coreId + ' moved meanwhile: nothing recorded, run again.');
+    console.log(`Recorded on this core: the key in effect is the key of the ${spec(id).title}, ${lost} row(s) accepted as lost` +
+      (notRead > 0 ? `, ${notRead} account(s) not read` : '') + '. The core now starts without ' + spec(id).previousSetting + '.');
+    return await recordStep(plan, { target: {}, coreId, forgotten: true, purposes: { [id]: { from, to: cur, lossAccepted: lost, ...(notRead > 0 ? { notRead } : {}) } } });
   }
   throw new Error('rekey-envelopes needs one of prepare, status, run, forget');
 }
@@ -1195,7 +1280,8 @@ function parseArgs (list) {
     force: false,
     dryRun: false,
     acceptUnopened: false,
-    yes: false
+    yes: false,
+    losePrevious: false
   };
   const envelopeIds = () => require('../components/business/src/keys/envelopeKeys.ts').ENVELOPE_PURPOSE_IDS;
   for (let i = 0; i < list.length; i++) {
@@ -1204,6 +1290,7 @@ function parseArgs (list) {
     else if (a === '--dry-run') out.dryRun = true;
     else if (a === '--accept-unopened') out.acceptUnopened = true;
     else if (a === '--yes') out.yes = true;
+    else if (a === '--lose-previous') out.losePrevious = true;
     else if (a === '--purpose') {
       const v = list[++i];
       if (v == null || v.startsWith('--')) throw new Error('--purpose requires a purpose');
@@ -1247,9 +1334,10 @@ function parseArgs (list) {
   if ((out.dryRun || out.acceptUnopened) && !(out.command === 'rekey-envelopes' && out.sub === 'run')) {
     throw new Error('--dry-run and --accept-unopened go with rekey-envelopes run');
   }
-  if ((out.yes || out.purpose != null) && !(out.command === 'rekey-envelopes' && out.sub === 'forget')) {
-    throw new Error('--yes and --purpose go with rekey-envelopes forget');
+  if ((out.yes || out.losePrevious || out.purpose != null) && !(out.command === 'rekey-envelopes' && out.sub === 'forget')) {
+    throw new Error('--yes, --lose-previous and --purpose go with rekey-envelopes forget');
   }
+  if (out.losePrevious && !out.yes) throw new Error('--lose-previous goes with --yes');
   if (out.command === 'rekey-envelopes' && out.sub === 'forget' && out.purpose == null && (out.purposes == null || out.purposes.length !== 1)) {
     throw new Error('rekey-envelopes forget needs --purpose <id>');
   }

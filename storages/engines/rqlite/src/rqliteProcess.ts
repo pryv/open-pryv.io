@@ -108,8 +108,79 @@ interface RqliteOpts {
    * master: rqlited must outlive the master's output handling, see `start()`.
    */
   logFile?: string | null;
+  /**
+   * Without `logFile`: rqlited writes both its streams to this process's
+   * stderr (a command-line tool whose stdout carries its own output).
+   */
+  outputToStderr?: boolean;
   log?: (msg: string) => void;
   warn?: (msg: string) => void;
+}
+
+/** The part of `storages.engines.rqlite` that `startOptionsFromConfig` reads. */
+type RqliteEngineConfig = {
+  url?: string;
+  binPath?: string;
+  dataDir?: string;
+  raftPort?: number;
+  httpBindAddr?: string | null;
+  tls?: TlsConfig | null;
+  auth?: unknown;
+  readyTimeoutMs?: number;
+  logFile?: string | null;
+};
+
+/**
+ * The options of `start()` for this core's rqlited, from its configuration:
+ * used by the master's start and by a tool that needs the platform store of
+ * a core that is not running (`bin/keys.js`).
+ */
+function startOptionsFromConfig (config: { get: (key: string) => unknown }, log: (msg: string) => void, warn: (msg: string) => void): RqliteOpts {
+  const { readAuthConfig } = require('./auth.ts');
+  const rqliteConfig = (config.get('storages:engines:rqlite') || {}) as RqliteEngineConfig;
+  const httpPort = new URL(rqliteConfig.url || 'http://localhost:4001').port || 4001;
+  return {
+    coreId: (config.get('core:id') as string) || 'single',
+    binPath: rqliteConfig.binPath || 'bin-ext/rqlited',
+    dataDir: rqliteConfig.dataDir || 'var-pryv/rqlite-data',
+    httpPort: parseInt(String(httpPort)),
+    raftPort: rqliteConfig.raftPort || 4002,
+    dnsDomain: (config.get('dns:domain') as string | null) || null,
+    // rqlited DNS-based peer discovery is opt-in. Multi-core deploys
+    // set `cluster.discoveryEnabled: true`; single-core deploys leave
+    // it false even when `dns.domain` is set, otherwise rqlited boots
+    // into a 30 s timeout looking for peers via the embedded DNS that
+    // hasn't started yet (the master starts it after rqlited).
+    discoveryEnabled: config.get('cluster:discoveryEnabled') === true,
+    // A non-voter core replicates the platform DB and forwards writes
+    // to the leader but never counts toward quorum, so it cannot stall
+    // the cluster if it goes unreachable. Recommended for the extra
+    // cores of a 2-core deployment (keeps the first core a 1-of-1
+    // quorum). Promote to voter only at >=3 cores.
+    nonVoter: config.get('core:nonVoter') === true,
+    coreIp: (config.get('core:ip') as string | null) || null,
+    // The HTTP API listens on loopback unless explicitly bound elsewhere.
+    httpBindAddr: rqliteConfig.httpBindAddr || null,
+    tls: rqliteConfig.tls || null,
+    auth: readAuthConfig(rqliteConfig.auth),
+    // How long to wait for rqlited's HTTP API at boot. Nodes with a
+    // large platform dataset or slow disks can need more than the
+    // default; the boot fails (and the supervisor restarts the
+    // container) when this budget is exceeded.
+    readyTimeoutMs: rqliteConfig.readyTimeoutMs,
+    // rqlited writes to the master's stdout / stderr, or appends to
+    // this file when set; never to pipes the master reads.
+    logFile: rqliteConfig.logFile || null,
+    log,
+    warn
+  };
+}
+
+/** Whether something accepts connections at the host and port of `url` (the rqlited HTTP API). */
+async function answersAt (url: string, timeoutMs: number = 1000): Promise<boolean> {
+  const u = new URL(url);
+  const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+  return await acceptsConnections(u.hostname, port, timeoutMs);
 }
 
 /**
@@ -732,12 +803,12 @@ async function start (opts: RqliteOpts): Promise<void> {
   // which a later restore copies into the live database. It therefore writes
   // straight to the master's own stdout / stderr (inherited file descriptors,
   // owned by whatever collects the master's output), or to `logFile`.
-  const stdio = openOutput(opts.logFile, log);
+  const stdio = openOutput(opts.logFile, log, opts.outputToStderr === true);
   try {
     rqliteChild = spawn(absBinPath, args, { stdio });
   } finally {
-    // The child holds its own copy of the descriptor.
-    if (typeof stdio[1] === 'number') fs.closeSync(stdio[1]);
+    // The child holds its own copy of the descriptor (this process's stderr is not ours to close).
+    if (typeof stdio[1] === 'number' && stdio[1] > 2) fs.closeSync(stdio[1]);
   }
 
   // The master can leave through `process.exit()` without running `stop()`: a
@@ -892,10 +963,11 @@ async function fetchStatusPid (httpUrl: string, authHeader: string | null = null
 
 /**
  * The stdio for rqlited: stdin ignored, stdout + stderr either inherited from
- * this process or appended to `logFile` (relative paths resolve against the
- * working directory, like `dataDir`).
+ * this process (both to its stderr with `toStderr`) or appended to `logFile`
+ * (relative paths resolve against the working directory, like `dataDir`).
  */
-function openOutput (logFile: string | null | undefined, log: (msg: string) => void): ['ignore', 'inherit' | number, 'inherit' | number] {
+function openOutput (logFile: string | null | undefined, log: (msg: string) => void, toStderr: boolean = false): ['ignore', 'inherit' | number, 'inherit' | number] {
+  if ((logFile == null || logFile === '') && toStderr) return ['ignore', 2, 2];
   if (logFile == null || logFile === '') return ['ignore', 'inherit', 'inherit'];
   const absLogFile = path.isAbsolute(logFile) ? logFile : path.resolve(process.cwd(), logFile);
   // Same modes as the core's own log files (applied when created).
@@ -960,4 +1032,4 @@ async function waitForExternal (url: string, timeoutMs: number | undefined, log:
   log(`External rqlited HTTP API ready in ${formatSeconds(elapsedMs)}`);
 }
 
-export { start, stop, isRunning, waitForExternal, waitForReady, resolveReadyTimeoutMs, buildArgs, bootWarnings, raftTlsProblem, joinWithoutCoreIpProblem, raftStartMode, joinAddressesFrom, joinAddressesProblem, configuredJoinTargets, hasRaftState, clearIncompleteJoin, JOIN_PENDING_FILE, DEFAULT_READY_TIMEOUT_MS, STOP_KILL_TIMEOUT_MS };
+export { start, stop, isRunning, startOptionsFromConfig, answersAt, waitForExternal, waitForReady, resolveReadyTimeoutMs, buildArgs, bootWarnings, raftTlsProblem, joinWithoutCoreIpProblem, raftStartMode, joinAddressesFrom, joinAddressesProblem, configuredJoinTargets, hasRaftState, clearIncompleteJoin, JOIN_PENDING_FILE, DEFAULT_READY_TIMEOUT_MS, STOP_KILL_TIMEOUT_MS };

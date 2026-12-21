@@ -10,13 +10,14 @@ import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 const require = createRequire(import.meta.url);
 const __dirname = dirname(fileURLToPath(import.meta.url));
-/* global initTests, initCore, getNewFixture, assert */
+/* global initTests, initCore, getNewFixture, coreRequest, assert */
 
 /**
  * `bin/keys.js rekey-envelopes` on this engine's stores: the stored TOTP
  * secrets moved to a new key of their own with the core running, without
  * losing an enrolment; the start rule of the per-core row; the refusals; the
- * restore of a backup made before the re-key. Other accounts of the suite may
+ * restore of a backup made before the re-key; the API with two keys; the
+ * platform store of a core refused at its start. Other accounts of the suite may
  * hold TOTP secrets under keys of their own (tests that set one): they open
  * under neither key here, and are counted as such.
  */
@@ -196,6 +197,15 @@ describe('[KREA] bin/keys.js rekey-envelopes: the TOTP secrets moved to a new ke
     const totpUser = users.find((u) => u.kind === 'totp');
     await codeAccepted(totpUser, { secretsKey: b64(K_NEW), secretsKeyPrevious: b64(K_DEF) });
 
+    // `forget` while the re-key is in progress: the rows the previous key opens are named, nothing recorded without --lose-previous
+    const rowOpen = await platformDB.getPlatformKv(rowKey);
+    const forgetEarly = runCli(['rekey-envelopes', 'forget', '--purpose', 'totp', '--yes'], env);
+    assert.equal(forgetEarly.status, 2, forgetEarly.stdout + forgetEarly.stderr);
+    assert.match(forgetEarly.stdout, /[1-9]\d* of them open under services\.mfa\.methods\.totp\.secretsKeyPrevious: .* moves them to the key in effect without loss/);
+    assert.match(forgetEarly.stderr, /open under services\.mfa\.methods\.totp\.secretsKeyPrevious: nothing recorded\. .*add --lose-previous to record them as lost/);
+    assert.equal(await platformDB.getPlatformKv(rowKey), rowOpen, 'nothing recorded');
+    assertNoSecret(forgetEarly.stdout + forgetEarly.stderr, 'forget during a re-key');
+
     // a dry run: nothing changes, byte for byte
     const before = await Promise.all(users.map(readProfile));
     const rowBefore = await platformDB.getPlatformKv(rowKey);
@@ -240,7 +250,8 @@ describe('[KREA] bin/keys.js rekey-envelopes: the TOTP secrets moved to a new ke
     assert.equal(parsed.thisCore.underPrevious, 0);
     assert.equal(parsed.thisCore.unopened, foreign.length);
     assert.equal(parsed.cores.find((c) => c.id === coreId).state, 'done');
-    if (parsed.cores.filter((c) => c.listed !== false).length === 1 && foreign.length === 0) assert.equal(parsed.removable, true);
+    // rows opening under neither key (accepted) do not hold the removal
+    if (parsed.cores.filter((c) => c.listed !== false).length === 1) assert.equal(parsed.removable, true);
     assertNoSecret(status.stdout + status.stderr, 'status');
     const text = runCli(['rekey-envelopes', 'status'], env);
     assert.match(text.stdout, new RegExp(coreId + ': done'));
@@ -305,6 +316,14 @@ describe('[KREA] bin/keys.js rekey-envelopes: the TOTP secrets moved to a new ke
     const e = await entry();
     assert.ok(e.rekey.doneAt > 0);
     assert.ok(e.rekey.acceptedUnopened >= 1);
+    // status: the accepted row still listed (exit 2), and the previous key can be removed
+    const st = runCli(['rekey-envelopes', 'status', '--json'], env);
+    assert.equal(st.status, 2, st.stdout + st.stderr);
+    const stTotp = JSON.parse(st.stdout).purposes.totp;
+    assert.ok(stTotp.thisCore.unopened >= 1);
+    assert.equal(stTotp.cores.find((c) => c.id === coreId).state, 'done');
+    if (stTotp.cores.filter((c) => c.listed !== false).length === 1) assert.equal(stTotp.removable, true, JSON.stringify(stTotp));
+    assert.match(runCli(['rekey-envelopes', 'status'], env).stdout, /can be removed from every core: (the case now\. \(\d+ row\(s\) of this core opening under neither key are not helped by it\.\)|not yet)/);
     assertNoSecret(left.stdout + left.stderr + accepted.stdout + accepted.stderr, 'run (damaged row)');
     // back to the stock configuration (its key derived from the root, the same key)
     await boot();
@@ -429,4 +448,173 @@ describe('[KREA] bin/keys.js rekey-envelopes: the TOTP secrets moved to a new ke
     assert.equal((await orchestrator._resealTotpSecret([item], u.id))[0], item);
     assertNoSecret(logs.warn.join('\n') + logs.info.join('\n'), 'the restore report');
   });
+
+  it('[KRER2] a restore through the orchestrator: a TOTP secret backed up under the former key is stored under the key in effect', async () => {
+    const BackupOrchestrator = require('business/src/backup/BackupOrchestrator.ts').default;
+    const RestoreOrchestrator = require('business/src/backup/RestoreOrchestrator.ts').default;
+    const backupIO = require('storages/interfaces/backup/index.ts');
+    const u = users.find((x) => x.kind === 'totp');
+    const backedUp = (await readProfile(u)).data.mfa.totp;
+    assert.equal(classifyEnvelope(backedUp.secret, { current: K_DEF, previous: null }), 'current', 'backed up under the former key');
+    const dir = fs.mkdtempSync(path.join(tmp, 'krer2-'));
+    const backup = new BackupOrchestrator();
+    await backup.init();
+    await backup.backupUser(u.id, backupIO.createFilesystemBackupWriter(dir, { maxChunkSize: 50 * 1024 * 1024, compress: true }));
+    const reader = backupIO.createFilesystemBackupReader(dir, {});
+    const restore = await new RestoreOrchestrator().init();
+    restore.totpKeys = { current: K_NEW, previous: K_DEF };
+    try {
+      await restore.restoreUser(u.id, reader, { overwrite: true, skipPlatform: true });
+    } finally {
+      await reader.close();
+    }
+    const stored = (await readProfile(u)).data.mfa.totp;
+    assert.equal(classifyEnvelope(stored.secret, { current: K_NEW, previous: null }), 'current', 'stored under the key in effect');
+    assert.equal(decrypt(stored.secret, K_NEW).toString(), u.secret);
+    assert.deepEqual({ ...stored, secret: null }, { ...backedUp, secret: null }, 'the rest of the enrolment restored as backed up');
+    // back under DEF for what follows
+    await call((cb) => profiles.compareAndSetJson({ id: u.id }, { id: 'private' }, [{ path: ['data', 'mfa', 'totp', 'secret'], eq: stored.secret }],
+      [{ path: ['data', 'mfa', 'totp', 'secret'], value: encrypt(u.secret, K_DEF) }], cb));
+  });
+
+  it('[KREA7] through the API with two keys: codes verify while the row is under the previous key and after the move; a sign-in opened before its row moves is refused as changed', async () => {
+    const { injectTestConfigSnapshot } = require('test-helpers');
+    const { _resetMFASingletons } = require('business/src/mfa/index.ts');
+    const K_A = crypto.randomBytes(32);
+    const K_B = crypto.randomBytes(32);
+    secrets.push(b64(K_A), b64(K_B));
+    const mfaConfig = (totp) => ({
+      services: { mfa: { active: true, defaultMethod: 'totp', methods: { totp: { active: true, digits: 6, periodSeconds: 30, driftSteps: 1, ...totp }, sms: { active: false } }, sessions: { ttlSeconds: 1800 } } }
+    });
+    const username = 'kreaapi' + cuid().slice(-8).toLowerCase();
+    const password = 'krea-api-pwd-123';
+    const personalToken = cuid();
+    const fixtureUser = await getNewFixture().user(username, { password });
+    await fixtureUser.access({ type: 'personal', token: personalToken, name: 'pryv-test' });
+    await fixtureUser.session(personalToken);
+    const u = { id: fixtureUser.attrs.id, username };
+    const login = () => coreRequest.post(`/${username}/auth/login`).set('Origin', 'http://test.pryv.local').send({ username, password, appId: 'pryv-test' });
+    const verify = (mfaToken, code) => coreRequest.post(`/${username}/mfa/verify`).set('Authorization', mfaToken).send({ code });
+    const codeAt = (secret, step) => totpCode(base32Decode(secret), { time: step * 30, periodSeconds: 30, digits: 6 });
+    let restoreConfig = injectTestConfigSnapshot(mfaConfig({ secretsKey: b64(K_A) }));
+    try {
+      await _resetMFASingletons();
+      // Steps S-1 (enrolment), S and S+1 (a drift of one step accepts them for the next minute).
+      const left = 30 - (Math.floor(Date.now() / 1000) % 30);
+      if (left < 10) await new Promise((resolve) => setTimeout(resolve, left * 1000 + 100));
+      const S = Math.floor(Date.now() / 1000 / 30);
+      const act = await coreRequest.post(`/${username}/mfa/activate`).set('Authorization', personalToken).send({ method: 'totp' });
+      assert.equal(act.status, 200, JSON.stringify(act.body));
+      const secret = act.body.secret;
+      secrets.push(secret);
+      const confirm = await coreRequest.post(`/${username}/mfa/confirm`).set('Authorization', act.body.mfaToken).send({ code: codeAt(secret, S - 1) });
+      assert.equal(confirm.status, 200, JSON.stringify(confirm.body));
+      assert.equal(classifyEnvelope((await readProfile(u)).data.mfa.totp.secret, { current: K_A, previous: null }), 'current');
+
+      // The restart with a new key and the former one as previous.
+      restoreConfig();
+      restoreConfig = injectTestConfigSnapshot(mfaConfig({ secretsKey: b64(K_B), secretsKeyPrevious: b64(K_A) }));
+      await _resetMFASingletons();
+      const first = await login();
+      assert.ok(first.body.mfaToken != null, JSON.stringify(first.body));
+      const underPrevious = await verify(first.body.mfaToken, codeAt(secret, S));
+      assert.equal(underPrevious.status, 200, 'a code verifies with the row under the previous key: ' + JSON.stringify(underPrevious.body));
+
+      // A sign-in whose password was given before its row moves.
+      const pending = await login();
+      assert.ok(pending.body.mfaToken != null, JSON.stringify(pending.body));
+      const moved = await walkTotpSecrets({ profileStorage: profiles, users: [u], keys: { current: K_B, previous: K_A }, mode: 'run' });
+      assert.equal(moved.resealed, 1);
+      const changed = await verify(pending.body.mfaToken, codeAt(secret, S + 1));
+      assert.equal(changed.status, 401, JSON.stringify(changed.body));
+      assert.match(changed.body.error.message, /enrolment changed since login/);
+
+      // Signed in again: the same authenticator, the row under the new key.
+      const again = await login();
+      const afterMove = await verify(again.body.mfaToken, codeAt(secret, S + 1));
+      assert.equal(afterMove.status, 200, 'a code verifies after the move: ' + JSON.stringify(afterMove.body));
+      assert.equal(classifyEnvelope((await readProfile(u)).data.mfa.totp.secret, { current: K_B, previous: null }), 'current');
+    } finally {
+      restoreConfig();
+      await _resetMFASingletons();
+    }
+  });
+
+  it('[KREA8] a core refused at its start, its own rqlited stopped: `forget` starts that rqlited for the command, records, and stops it; the core then starts', async function () {
+    const rqliteProcess = require('storages/engines/rqlite/src/rqliteProcess.ts');
+    const { DBrqlite } = require('storages/engines/rqlite/src/DBrqlite.ts');
+    const { readAuthConfig } = require('storages/engines/rqlite/src/auth.ts');
+    const { envelopesAtBoot } = require('business/src/keys/envelopeKeys.ts');
+    if (rqliteProcess.isRunning()) this.skip();
+    let bin = path.resolve(REPO_ROOT, config.get('storages:engines:rqlite:binPath') || 'bin-ext/rqlited');
+    if (!fs.existsSync(bin)) {
+      const which = spawnSync('which', ['rqlited'], { encoding: 'utf8' });
+      if (which.status !== 0 || which.stdout.trim() === '') this.skip();
+      bin = which.stdout.trim();
+    }
+    const [httpPort, raftPort] = await freePorts(2);
+    const url = `http://localhost:${httpPort}`;
+    const dataDir = fs.mkdtempSync(path.join(tmp, 'rqlite-'));
+    const engine = { ...(config.get('storages:engines:rqlite') || {}), url, raftPort, dataDir, binPath: bin, external: false, logFile: path.join(tmp, 'rqlited-krea8.log') };
+    const reader = { get: (k) => (k === 'storages:engines:rqlite' ? engine : config.get(k)) };
+    const quiet = () => {};
+    const startStore = async () => {
+      await rqliteProcess.start(rqliteProcess.startOptionsFromConfig(reader, quiet, quiet));
+      const db = new DBrqlite(url, { auth: readAuthConfig(engine.auth) });
+      await db.init();
+      return db;
+    };
+    const bootWith = (kv, k) => envelopesAtBoot({ kv, config: { get: (key) => totpOf(k)[key] ?? config.get(key) }, coreId, log: quiet, warn: quiet });
+    const cliEnv = {
+      storages__platform__engine: 'rqlite',
+      storages__engines__rqlite__url: url,
+      storages__engines__rqlite__raftPort: String(raftPort),
+      storages__engines__rqlite__dataDir: dataDir,
+      storages__engines__rqlite__binPath: bin,
+      ...envOf(K_OTHER)
+    };
+    try {
+      let db = await startStore();
+      await bootWith(db, K_DEF);
+      await assert.rejects(bootWith(db, K_OTHER), /changed and its former value is not in services\.mfa\.methods\.totp\.secretsKeyPrevious/);
+      // as the refused master does: its rqlited stopped
+      await db.close();
+      await rqliteProcess.stop(quiet, quiet);
+      assert.equal(await rqliteProcess.answersAt(url), false);
+
+      const res = runCli(['rekey-envelopes', 'forget', '--purpose', 'totp', '--yes'], cliEnv);
+      assert.equal(res.status, 0, res.stdout + res.stderr);
+      assert.match(res.stderr, /no platform store answers at http:\/\/localhost:\d+ .*starting its rqlited for this command/);
+      assert.match(res.stdout, /Recorded on this core: the key in effect is the key of the TOTP secrets/);
+      assert.ok(!res.stdout.includes('[rqlited]'), 'the output of rqlited goes to stderr');
+      assertNoSecret(res.stdout + res.stderr, 'forget with its own rqlited');
+      assert.equal(await rqliteProcess.answersAt(url), false, 'the rqlited the tool started is stopped');
+
+      db = await startStore();
+      const e = parseEnvelopesRow(await db.getPlatformKv(rowKey)).purposes.totp;
+      assert.equal(e.key, envelopeKeyCheck(K_OTHER));
+      assert.equal(e.rekey.from, envelopeKeyCheck(K_DEF));
+      assert.ok(e.rekey.doneAt > 0 && e.rekey.lossAccepted >= 0, JSON.stringify(e));
+      await bootWith(db, K_OTHER);
+      await db.close();
+    } finally {
+      if (rqliteProcess.isRunning()) await rqliteProcess.stop(quiet, quiet);
+    }
+  });
 });
+
+/** `n` TCP ports free on this host now. */
+async function freePorts (n) {
+  const net = require('node:net');
+  const servers = [];
+  try {
+    for (let i = 0; i < n; i++) {
+      const s = net.createServer();
+      await new Promise((resolve, reject) => { s.once('error', reject); s.listen(0, '127.0.0.1', resolve); });
+      servers.push(s);
+    }
+    return servers.map((s) => s.address().port);
+  } finally {
+    await Promise.all(servers.map((s) => new Promise((resolve) => s.close(resolve))));
+  }
+}

@@ -158,7 +158,8 @@ export function envelopesRowKey (coreId: string | null): string {
  * `current`, `left` under the former key, `unopened` under neither), when it
  * was recorded done, and how it was closed otherwise (`acceptedUnopened`:
  * rows under neither key accepted; `lossAccepted`: closed by `forget`, the
- * rows not opening under the key in effect then).
+ * rows not opening under the key in effect then; `notRead`: accounts
+ * `forget` could not read, recorded all the same).
  */
 export type EnvelopeRekey = {
   from: string;
@@ -172,6 +173,7 @@ export type EnvelopeRekey = {
   doneAt?: number;
   acceptedUnopened?: number;
   lossAccepted?: number;
+  notRead?: number;
 };
 
 /** A purpose in the row: the check value of its key in effect at the core's last start, and its re-key. */
@@ -221,7 +223,8 @@ export type StartVerdict = {
  * - the key in effect is the one recorded: pass; while its re-key is open,
  *   only with the previous key set to the one the re-key started from;
  * - the key changed: pass and open a re-key when the previous key is the
- *   recorded one, else refuse (the stored rows would not open).
+ *   recorded one (while a re-key is open, only back to the key it started
+ *   from), else refuse (the stored rows would not open).
  */
 export function envelopeStartRule (id: EnvelopePurposeId, entry: EnvelopePurposeEntry | null | undefined, cur: string | null, prev: string | null, now: number): StartVerdict {
   const { title, previousSetting } = ENVELOPE_PURPOSES[id];
@@ -234,18 +237,20 @@ export function envelopeStartRule (id: EnvelopePurposeId, entry: EnvelopePurpose
     return { entry: { key: cur }, changed: true };
   }
   const open = openRekeyOf(entry);
+  const notDone = (why: string): StartVerdict => {
+    const left = typeof open?.left === 'number' ? ` (${open.left} after the last run of \`node bin/keys.js rekey-envelopes run\`)` : '';
+    return {
+      ...keep,
+      refuse: `the re-key of the ${title} of this core is not recorded done, and ${why}: rows of this core may still be ` +
+        `under the former key${left} and would not open. Put the former key back in ${previousSetting}, with the key ` +
+        'it moves to in effect, and run `node bin/keys.js rekey-envelopes run`, or accept the loss with ' +
+        `\`node bin/keys.js rekey-envelopes forget --purpose ${id} --yes\`.`
+    };
+  };
   if (entry.key === cur) {
     if (open != null) {
       if (prev === open.from) return keep;
-      const left = typeof open.left === 'number' ? ` (${open.left} after the last run of \`node bin/keys.js rekey-envelopes run\`)` : '';
-      return {
-        ...keep,
-        refuse: `the re-key of the ${title} of this core is not recorded done, and ${previousSetting} ` +
-          (prev == null ? 'is not set' : 'is not the key it started from') +
-          `: rows of this core may still be under the former key${left} and would not open. Put the former key back in ` +
-          `${previousSetting} and run \`node bin/keys.js rekey-envelopes run\`, or accept the loss with ` +
-          `\`node bin/keys.js rekey-envelopes forget --purpose ${id} --yes\`.`
-      };
+      return notDone(`${previousSetting} ` + (prev == null ? 'is not set' : 'is not the key it started from'));
     }
     if (prev == null) return keep;
     const done = entry.rekey?.doneAt != null && entry.rekey.from === prev;
@@ -257,6 +262,12 @@ export function envelopeStartRule (id: EnvelopePurposeId, entry: EnvelopePurpose
     };
   }
   if (prev != null && prev === entry.key) {
+    // While a re-key is open, only the way back (its former key in effect
+    // again): another key would drop the open re-key and the rows still under
+    // its former key.
+    if (open != null && cur !== open.from) {
+      return notDone(`the key in effect is neither the key it moves to nor the one it started from (${previousSetting} holds the key it moves to)`);
+    }
     return { entry: { key: cur, rekey: { from: entry.key, to: cur, startedAt: now } }, changed: true, opened: true };
   }
   return {

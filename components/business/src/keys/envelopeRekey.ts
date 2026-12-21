@@ -57,19 +57,24 @@ export function classifyEnvelope (envelope: string, keys: { current: Buffer; pre
  * The envelope `envelope` (under `from`) sealed again under `to`, after
  * checking that the new one opens under `to` to the same clear value; throws
  * when `envelope` does not open under `from` or the check fails (nothing is
- * then to be written).
+ * then to be written). `seal` (tests) replaces the sealing.
  */
-export function resealEnvelope (envelope: string, from: Buffer, to: Buffer, context: string = ''): string {
+export function resealEnvelope (envelope: string, from: Buffer, to: Buffer, context: string = '', seal: SealFn = encrypt): string {
   const clear = decrypt(envelope, from, context);
+  let back: Buffer | null = null;
   try {
-    const next = encrypt(clear, to, context);
-    const back = decrypt(next, to, context);
+    const next = seal(clear, to, context);
+    back = decrypt(next, to, context);
     if (back.length !== clear.length || !timingSafeEqual(back, clear)) throw new Error('the re-sealed envelope does not open to the same value');
     return next;
   } finally {
     clear.fill(0);
+    back?.fill(0);
   }
 }
+
+/** The sealing of `resealEnvelope` (`encrypt`; replaced in tests). */
+export type SealFn = (clear: Buffer, key: Buffer, context: string) => string;
 
 export type TotpWalkResult = {
   /** Accounts read. */
@@ -104,7 +109,8 @@ function call<T> (fn: (cb: Cb<T>) => void): Promise<T> {
  * counts the envelopes left); `dry-run` also re-seals in memory, writes
  * nothing; `run` writes each re-sealed envelope with a compare-and-set on the
  * stored one. `beforeWrite` (tests) runs between the read and the write of a
- * row; `stopAfter` (tests) stops after that many accounts.
+ * row; `stopAfter` (tests) stops after that many accounts; `seal` (tests)
+ * replaces the sealing of `resealEnvelope`.
  */
 export async function walkTotpSecrets (opts: {
   profileStorage: TotpProfileStorage;
@@ -114,6 +120,7 @@ export async function walkTotpSecrets (opts: {
   onProgress?: (accounts: number) => void;
   beforeWrite?: (user: UserRef) => Promise<void>;
   stopAfter?: number;
+  seal?: SealFn;
 }): Promise<TotpWalkResult> {
   const { profileStorage, keys, mode } = opts;
   const res: TotpWalkResult = { accounts: 0, current: 0, previous: 0, resealed: 0, changedMeanwhile: 0, unopened: [], failed: [], stopped: false };
@@ -133,7 +140,7 @@ export async function walkTotpSecrets (opts: {
       if (cls === 'current') { res.current++; continue; }
       if (cls === 'neither') { res.unopened.push(user.id); continue; }
       if (mode === 'count') { res.previous++; continue; }
-      const next = resealEnvelope(envelope, keys.previous as Buffer, keys.current);
+      const next = resealEnvelope(envelope, keys.previous as Buffer, keys.current, '', opts.seal);
       if (mode === 'dry-run') { res.previous++; continue; }
       if (opts.beforeWrite != null) await opts.beforeWrite(user);
       const written = await call((cb: Cb<boolean>) => profileStorage.compareAndSetJson(user, { id: TOTP_PROFILE_ID },

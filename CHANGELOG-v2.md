@@ -49,7 +49,17 @@
   edited, or the key the root derives moved) and the former value is not in `secretsKeyPrevious`, and when
   `secretsKeyPrevious` is removed before the re-key of that core is recorded done. Before, such a core started and
   every enrolled user's codes failed silently. `node bin/keys.js rekey-envelopes forget --purpose totp --yes`
-  records an intended loss. The first start on this release records the key in effect (no refusal).
+  records an intended loss. The first start on this release records the key in effect (no refusal): do not change
+  the TOTP key, nor the root it is derived from, in the restart that brings this release. The refusal also applies
+  with no enrolment at all, or with MFA off: the key in effect is recorded whatever its use, so setting or editing
+  `secretsKey` for the first time is refused unless its value is the key in effect (a pin of the derived key
+  passes); `forget --purpose totp --yes` then records 0 rows lost. While a re-key is open, a start with another key
+  than the way back is refused too. On a core that spawns its own rqlited, `bin/keys.js` starts it for the command
+  when the core is stopped or refused at its start, and stops it after.
+- `rekey-envelopes status` says `secretsKeyPrevious` can be removed once every core is done and nothing is left under
+  it, also when rows opening under neither key were accepted with `run --accept-unopened` (they are still listed).
+  `forget` names apart the rows `secretsKeyPrevious` still opens (`run` moves them without loss) and records them as
+  lost only with `--lose-previous`; accounts it cannot read are recorded as not read.
 - `bin/backup.js --restore` with `secretsKeyPrevious` set seals a TOTP secret found under the previous key under the
   key in effect; one that opens under neither key is restored as it is and named in the log.
 - `bin/keys.js status` and the `key-root` setup check show an open re-key; `change-root begin` accepts a TOTP key of

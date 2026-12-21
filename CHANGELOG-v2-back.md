@@ -24,8 +24,16 @@
   `admin/setupChecks.ts` input `envelopesRekeyOpen`; audit act `admin.cli.keys.envelopesRekeyed` (`adminOps.ts`
   `CLI_ACTS`); classification and schema entries for `services.mfa.methods.totp.secretsKeyPrevious` (secret,
   platform-wide, YAML only, fingerprinted like its sibling).
-- Tests: `[KRE1]`-`[KRE4]` (business unit), `[KRE5]`, `[KREA1]`-`[KREA3]`, `[KREA5]`, `[KREA6]`, `[KRER1]` (api-server,
-  both engines), `[KYT2]` extended (only `bin/keys.js` writes `key-root/envelopes/*`), `[KRBC2]` starts with no
+- `envelopeStartRule`: while a re-key is open, a changed key passes only as the way back (`cur === open.from`).
+  `resealEnvelope` and `walkTotpSecrets` take a `seal` override (tests). `bin/keys.js rekey-envelopes run` records
+  its counts only on the re-key it walked (`updateEnvelopesEntry` answers `written` / `moved` / `raced`); `forget`
+  walks with the previous key (`--lose-previous`), records `notRead`; `status` no longer holds `removable` on rows
+  opening under neither key.
+- `rqliteProcess.ts`: `startOptionsFromConfig(config, log, warn)` (the master's start options, now shared),
+  `answersAt(url)`, `outputToStderr`. `bin/keys.js` starts the core's own rqlited when nothing answers at its url
+  (not `external`) and stops it before it exits.
+- Tests: `[KRE1]`-`[KRE4]`, `[KRE6]` (business unit), `[KRE5]`, `[KREA1]`-`[KREA3]`, `[KREA5]`-`[KREA8]`, `[KRER1]`,
+  `[KRER2]` (api-server, both engines), `[KYT2]` extended (only `bin/keys.js` writes `key-root/envelopes/*`), `[KRBC2]` starts with no
   envelopes row (its root moves the TOTP key).
 
 ### Key root: a declared change (row with two roots, change-root, reads under the previous root)
