@@ -5,6 +5,7 @@
 ### Tests: webhook receivers on free ports, rolling restart timeout accepted
 
 - Tests only: the webhook test receivers (business and api-server `support/httpServer.js`) listen on a port the system picks (no more fixed 6123 / 5553 colliding between checkouts), and `[WRRS2]` accepts a replacement that misses the listen timeout as well as one that dies before it listens.
+- Tests only: `[AAPU5]` compares the pruned trails without depending on their order (the database's order of text may differ from the code-point order).
 
 ### Key root: the previous root, link candidates, bundle v7, progress rows, the mandatory release named
 
