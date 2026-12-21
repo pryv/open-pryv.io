@@ -16,7 +16,9 @@
  *   1. `auth.keyRoot` when set: an opaque string whose UTF-8 bytes are the
  *      HKDF input (never base64-decoded);
  *   2. else `auth.adminAccessKey`, the legacy derivation (the admin key is
- *      also sent as a credential, hence the warnings);
+ *      also sent as a credential): from `KEY_ROOT_MANDATORY_FROM` a start and
+ *      a checked tool refuse it (`describeKeyRoot`, `keyRootBeforeTool`); it
+ *      is still read for the diagnosis (`bin/keys.js status`);
  *   3. else none.
  * A purpose with a dedicated key (`auth.accessTokensKey`,
  * `services.mfa.methods.totp.secretsKey`, ...) uses that key first; the
@@ -49,18 +51,18 @@ const CHECK_HEX_LENGTH = 16;
 const CACHE_MAX_ENTRIES = 256;
 
 /**
- * The release from which a core without `auth.keyRoot` does not start.
- * Set when the warning that names it is merged: the second release candidate
- * after the one that first ships the warning, and at the latest 2.0.0. Until
- * then the warning below is all a core without it gets.
+ * The release from which a core without `auth.keyRoot` does not start (this
+ * release and the later ones): `describeKeyRoot` reports it as a problem, the
+ * start and the setup check refuse it, the command-line tools refuse to run.
  */
 export const KEY_ROOT_MANDATORY_FROM = '2.0.0-rc.112';
 
-/** The warning while `auth.keyRoot` is not set. */
-export const KEY_ROOT_UNSET_WARNING = 'auth.keyRoot is not set: the keys of stored tokens, TOTP secrets, the erasure ledger ' +
-  'and others are derived from auth.adminAccessKey, which is also sent as a credential. Set auth.keyRoot to the current ' +
-  'value of auth.adminAccessKey on every core (no stored data changes), then rotate auth.adminAccessKey. From ' +
-  KEY_ROOT_MANDATORY_FROM + ' a core without auth.keyRoot does not start.';
+/** The problem while `auth.keyRoot` is not set (and `auth.adminAccessKey` is): no value in it. */
+export const KEY_ROOT_UNSET_PROBLEM = 'auth.keyRoot is not set: from ' + KEY_ROOT_MANDATORY_FROM + ' a core without it ' +
+  'does not start (the keys of stored tokens, TOTP secrets, the erasure ledger and others would be derived from ' +
+  'auth.adminAccessKey, which is also sent as a credential). Existing platform: set auth.keyRoot to the current value of ' +
+  'auth.adminAccessKey on every core and restart (every derived key stays the same, nothing stored changes), then ' +
+  'rotate auth.adminAccessKey. New platform: a random value of 32 characters or more (`openssl rand -base64 32`).';
 /** The warning while `auth.adminAccessKey` equals `auth.keyRootPrevious`. */
 export const KEY_ROOT_PREVIOUS_IS_ADMIN_KEY_WARNING = 'auth.adminAccessKey equals auth.keyRootPrevious: the admin key still ' +
   'holds the previous key root: rotate it (set a new value on every core).';
@@ -174,9 +176,9 @@ export function describeKeyRoot (config: ConfigReader, options: { production?: b
   const adminKey = config.get('auth:adminAccessKey');
   describePrevious(config.get('auth:keyRootPrevious'), root, adminKey, problems, warnings);
   if (root == null || root === '') {
-    // Said only while the legacy derivation is in effect (no admin key: no derived key at all).
+    // Said only while the legacy derivation would be in effect (no admin key: no derived key at all).
     if (typeof adminKey !== 'string' || adminKey.length === 0) return { problems, warnings, source: null };
-    warnings.push(KEY_ROOT_UNSET_WARNING);
+    problems.push(KEY_ROOT_UNSET_PROBLEM);
     return { problems, warnings, source: 'adminAccessKey' };
   }
   if (typeof root !== 'string') {

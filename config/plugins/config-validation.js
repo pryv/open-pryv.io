@@ -208,9 +208,9 @@ function checkOptionalSecrets (config, problems) {
   }
 }
 
-// `auth.keyRoot`, the root of the derived keys: once set, a real secret, used
-// for nothing else. Unset (the legacy derivation from the admin key) is a
-// warning (collectWarnings).
+// `auth.keyRoot`, the root of the derived keys: a real secret, used for nothing
+// else. Unset (the legacy derivation from the admin key) is a problem too: a
+// core without it does not start (KEY_ROOT_MANDATORY_FROM).
 function checkKeyRoot (config, problems) {
   const { describeKeyRoot } = require('../../components/business/src/keys/keyRoot.ts');
   for (const message of describeKeyRoot(config, { production: process.env.NODE_ENV === 'production' }).problems) {

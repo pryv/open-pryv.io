@@ -909,21 +909,14 @@ if (get('account.autoDeletion') != null) {
 }
 
 // accountErasure.ledger: the same check master.js runs at boot (retention
-// under a year warned), plus a hint when its key is derived from the admin key.
+// under a year warned).
 if (get('accountErasure.ledger') != null) {
   try {
     const { describeErasureLedgerConfig } = require('../components/business/src/erasureLedger/config.ts');
     const report = describeErasureLedgerConfig(get('accountErasure.ledger'));
     for (const p of report.problems) problems.push(`${p.path.join('.')} ${p.message}`);
     for (const w of report.warnings) warnings.push(w);
-    const key = get('accountErasure.ledger.hmacKey');
-    const keyRoot = get('auth.keyRoot');
-    if (get('accountErasure.ledger.enabled') !== false && (key == null || key === '') && (keyRoot == null || keyRoot === '')) {
-      const { KEY_ROOT_MANDATORY_FROM } = require('../components/business/src/keys/keyRoot.ts');
-      warnings.push('accountErasure.ledger.hmacKey and auth.keyRoot are not set: the erasure ledger key is derived from auth.adminAccessKey. Set ' +
-        'auth.keyRoot (to the current value of auth.adminAccessKey, the same on every core) before rotating the admin key, or the records written before cannot be looked up after. ' +
-        'From ' + KEY_ROOT_MANDATORY_FROM + ' a core without auth.keyRoot does not start.');
-    }
+    // Its key without accountErasure.ledger.hmacKey: from the key root, which a core must have (the auth.keyRoot error above).
   } catch (err) {
     warnings.push(`accountErasure.ledger could not be checked here (${err.message}); master.js still checks it at boot.`);
   }
