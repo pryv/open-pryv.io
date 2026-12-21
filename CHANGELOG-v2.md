@@ -106,21 +106,29 @@
   `config:security` and `oauthClients:write` at scope platform, a recent second factor, the lockdown of `oauthClients`
   and of the key). The core enforces the waits: new refusals `oauth-signing-key-not-published` (`secondsLeft`,
   `cores`: 300 s plus two polls after generate, every core on the current revision), `oauth-signing-key-in-use`
-  (`secondsLeft`, `last`: `oauth.idTokenTTL` plus two polls plus a minute after a key stopped signing; the last key),
-  `oauth-signing-keys-full` (4 keys at most), `oauth-signing-keys-cores-behind` (a core of an earlier release, which
-  would publish a JWK Set without the stored keys), `oauth-signing-keys-files-not-adopted` (the first key while this
-  core's files hold some); `force: true` lifts them (a compromised key) and is recorded. No private key is ever
-  uploaded through the API. The generic `PUT /system/admin/platform-config/oauth.signingKeys` takes a whole value
-  (write-only). New audit method ids `system.oauthSigningKeys.get` / `.generate` / `.promote` / `.retire` and the
-  platform-trail acts `admin.cli.oauthSigningKeys.generate` / `.promote` / `.retire` / `.adopt`.
+  (`secondsLeft`, `last`, `cores`: `oauth.idTokenTTL` plus two polls plus a minute after a key stopped signing, and
+  every core on the current revision; the last key), `oauth-signing-keys-full` (4 keys at most),
+  `oauth-signing-keys-cores-behind` (a core of an earlier release, which would publish a JWK Set without the stored
+  keys), `oauth-signing-keys-files-not-adopted` (the first key while this core's files hold some); `force: true` lifts
+  them but the full row (a compromised key) and is recorded.
+- **No route takes a private key.** The generic `PUT /system/admin/platform-config/oauth.signingKeys` is refused: 409
+  `oauth-signing-keys-use-acts` (`data.key`, `data.acts`: the three act paths), after the lockdown, permission and pin
+  refusals, nothing written; its `validateOnly` dry run still answers (with a warning that the write is refused). The
+  generic `DELETE` of the row stays (its audit record carries `keys.before`: the kids and thumbprints removed). A key
+  that exists already is stored from a core's shell: `signing-keys adopt` (that core's file keys) or `set --secret
+  oauth.signingKeys` (its platform-trail record carries the kids and thumbprints before and after). New audit method
+  ids `system.oauthSigningKeys.get` / `.generate` / `.promote` / `.retire` and the platform-trail acts
+  `admin.cli.oauthSigningKeys.generate` / `.promote` / `.retire` / `.adopt`.
 - `node bin/platform-config.js signing-keys status | generate | promote <kid> | retire <kid> [--force] | adopt`: the
   same from a core's shell (works while the API is down). **Moving file keys into the store:** `signing-keys adopt` on
   the shell of every core whose files hold keys, one after the other within `oauth.idTokenTTL` (or pin the key on the
-  later cores until their turn), then rotate with the wizard, then remove the file lines one release later.
+  later cores until their turn), then rotate with the wizard, then remove the file lines one release later. An
+  `adopt` that leaves a file key out because the row is full warns and exits 2.
 - Upgrade: generate and promote are refused while a core of an earlier release is listed (`force` overrides). A core
   rolled back to an earlier release uses its file keys again (OpenID Connect off without any).
 - `oauth.extensionOptions`: a sealed platform row too (owner only, a recent second factor, write-only; plain JSON, at
-  most 16 KiB and 8 levels deep, no member named `__proto__`, `constructor` or `prototype`), replacing the files'
+  most 16 KiB and 8 levels deep, no member named `__proto__`, `constructor` or `prototype`, no member name holding
+  `:`, the configuration's path separator), replacing the files'
   options whole at the next start of the workers (through the boot cache). The extension cannot check them at the
   write: a value it refuses stops the workers at their next start, so restart one core first. A core whose extension
   needs other options pins the key. Set from a shell with `set --secret oauth.extensionOptions --value-file <f>`, or

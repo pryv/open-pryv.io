@@ -366,9 +366,18 @@ describe('[PSRW] secrets in the platform store through the API', function () {
         // The OAuth extension's options (opaque): the canary as a value and as a member name, valid and refused.
         record(await putPlatform('oauth.extensionOptions', { vendor: 'xo-' + CANARY, [CANARY]: { n: 1 } }, { auth: owner }));
         record(await putPlatform('oauth.extensionOptions', { [CANARY]: { constructor: CANARY } }, { auth: owner }));
+        // The signing keys: the generic write refused whatever the value, its dry run (an invalid key), the removal.
+        const canaryPem = '-----BEGIN PRIVATE KEY-----\n' + CANARY + '\n-----END PRIVATE KEY-----\n';
+        const signingPut = record(await putPlatform('oauth.signingKeys', [{ kid: 'psrw-sk', privateKeyPem: canaryPem, createdAt: 1 }], { auth: owner }));
+        assert.equal(signingPut.status, 409, JSON.stringify(signingPut.body).replaceAll(CANARY, '<canary>'));
+        assert.equal(signingPut.body.error.id, 'oauth-signing-keys-use-acts');
+        const signingDry = record(await putPlatform('oauth.signingKeys', [{ kid: 'psrw-sk', privateKeyPem: canaryPem, createdAt: 1 }], { auth: owner, extra: { validateOnly: true } }));
+        assert.equal(signingDry.status, 400, JSON.stringify(signingDry.body).replaceAll(CANARY, '<canary>'));
+        assert.equal(await pc.getEntry(db, 'oauth.signingKeys'), null, 'nothing written');
+        record(await coreRequest.delete(platformPath('oauth.signingKeys')).set('authorization', owner));
         assert.deepEqual(config.get('services:email:smtp:auth'), { user: 'u', pass: CANARY }, 'applied');
         // Every read of the administration routes.
-        for (const p of [platformPath(), platformPath(SMS_KEY), platformPath('oauth.extensionOptions'), platformPath('history'), corePath(), corePath(AUTH_KEY), corePath(MAIL_KEY), corePath(SMS_KEY),
+        for (const p of [platformPath(), platformPath(SMS_KEY), platformPath('oauth.extensionOptions'), platformPath('oauth.signingKeys'), platformPath('history'), corePath(), corePath(AUTH_KEY), corePath(MAIL_KEY), corePath(SMS_KEY),
           corePath('sso.providers'), '/system/admin/sso/' + coreId + '/providers', corePath('history'), '/system/admin/config/effective']) {
           record(await coreRequest.get(p).set('authorization', adminKey));
         }
@@ -1084,6 +1093,38 @@ describe('[PSCL] secrets with bin/platform-config.js', function () {
       run(args, { extraEnv: fileEnv });
     }
     assert.equal(run(['unset', 'oauth.extensionOptions'], { extraEnv: fileEnv }).status, 0);
+    // The signing keys from this core's shell (the API refuses their whole value): `set --secret`, the reads, the
+    // removal; the trail names the kids and thumbprints before and after, no output holds the key.
+    const signingKeys = require('oauth2/src/signingKeys.ts');
+    const skPem = require('node:crypto').generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+    const skThumbprint = signingKeys.publicThumbprint(signingKeys.parseSigningKey('pscl-sk', skPem).key);
+    const skSince = Date.now() / 1000 - 1;
+    const skFrom = outputs.length;
+    const skSet = run(['set', '--secret', 'oauth.signingKeys'], { input: JSON.stringify([{ kid: 'pscl-sk', privateKeyPem: skPem, createdAt: Date.now() }]), extraEnv: fileEnv });
+    assert.equal(skSet.status, 0, skSet.stderr);
+    assert.equal(pc.isSealed((await pc.getEntry(db, 'oauth.signingKeys')).value), true);
+    for (const args of [['get', 'oauth.signingKeys'], ['signing-keys', 'status'], ['list'], ['secrets', 'status'], ['export'], ['history']]) {
+      const res = run(args, { extraEnv: fileEnv });
+      assert.equal(res.status, 0, args.join(' ') + ': ' + res.stderr);
+    }
+    assert.equal(run(['unset', 'oauth.signingKeys'], { extraEnv: fileEnv }).status, 0);
+    const skLines = skPem.split('\n').filter((l) => l !== '' && !l.startsWith('-----'));
+    const skSlices = [skLines.join('').slice(0, 48), skLines[Math.floor(skLines.length / 2)], skLines.join('').slice(-60, -12)];
+    for (const out of outputs.slice(skFrom)) {
+      assert.ok(!out.includes('PRIVATE KEY') && skSlices.every((s) => !out.includes(s)), 'no output holds the key: ' + out.slice(0, 200));
+    }
+    const storage = require('storages').auditStorage;
+    assert.equal(config.get('audit:active'), true, 'the test configuration audits');
+    assert.equal(storage?.acceptsPlatformTrail?.(), true, 'the audit storage keeps the platform trail (PostgreSQL and SQLite both do)');
+    const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+    const skTrail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+    const skRecords = (await skTrail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-admin.cli.platformConfig.set', 'action-admin.cli.platformConfig.unset'] }]] }] }))
+      .filter((e) => e.time >= skSince && e.content?.record?.target?.key === 'oauth.signingKeys').map((e) => e.content);
+    const setRecord = skRecords.find((c) => c.action === 'admin.cli.platformConfig.set');
+    const unsetRecord = skRecords.find((c) => c.action === 'admin.cli.platformConfig.unset');
+    assert.deepEqual(setRecord?.record?.keys, { before: null, after: [{ kid: 'pscl-sk', thumbprint: skThumbprint }] }, JSON.stringify(skRecords));
+    assert.deepEqual(unsetRecord?.record?.keys, { before: [{ kid: 'pscl-sk', thumbprint: skThumbprint }], after: null }, JSON.stringify(skRecords));
+    assert.ok(skSlices.every((s) => !JSON.stringify(skRecords).includes(s)));
     assert.equal(run(['core', 'unset', 'sso.providers'], { extraEnv: fileEnv }).status, 0);
     assert.equal(run(['core', 'unset', MAIL_KEY], { extraEnv: fileEnv }).status, 0);
     assert.equal(run(['core', 'unset', AUTH_KEY], { extraEnv: fileEnv }).status, 0);

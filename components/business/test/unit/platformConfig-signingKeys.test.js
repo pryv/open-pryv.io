@@ -128,6 +128,11 @@ describe('[PSSK] OpenID Connect signing keys of the platform (unit)', function (
     assert.equal(first.keysAfter[0].signingSince, t0, 'the only key signs at once');
     assert.match(first.kid, /^2026-12-21-[0-9a-f]{4}$/);
     assert.match(first.thumbprint, /^[A-Za-z0-9_-]{43}$/);
+    // A drawn kid a stored key holds: drawn again, same day.
+    const again = row.freshKid(first.kid, new Set([first.kid]));
+    assert.notEqual(again, first.kid);
+    assert.match(again, /^2026-12-21-[0-9a-f]{4}$/);
+    assert.equal(row.freshKid('2026-12-21-0000', new Set([first.kid])), '2026-12-21-0000', 'kept when free');
     const second = await act('generate', { now: t0 + 1000 });
     assert.deepEqual(second.keysAfter.map((k) => [k.kid, k.signing]), [[first.kid, true], [second.kid, false]]);
     // Not yet published long enough: the seconds left.
@@ -154,6 +159,10 @@ describe('[PSSK] OpenID Connect signing keys of the platform (unit)', function (
     await assert.rejects(act('retire', { kid: 'nope' }), row.SigningKeyUnknownError);
     // The former key: retired once the id_tokens it signed expired.
     await assert.rejects(act('retire', { kid: first.kid, now: tp + 1000 }), (err) => err instanceof row.SigningKeyInUseError && err.secondsLeft === 389 && !err.last);
+    // The wait over, but a core did not load the current revision: it may still sign with the former key.
+    const lagging = [...await currentCores(db), { id: 'pssk-c', release: '2.0.0-test', features: [row.PLATFORM_SIGNING_KEYS_FEATURE] }];
+    await assert.rejects(row.signingKeysAct(db, config, 'pssk-a', 'retire', BY, { kid: first.kid, now: tp + waits.retireSeconds * 1000, coreInfos: lagging }),
+      (err) => err instanceof row.SigningKeyInUseError && err.secondsLeft === 0 && err.cores.join() === 'pssk-c' && !err.last && /pssk-c/.test(err.message));
     const retired = await act('retire', { kid: first.kid, now: tp + waits.retireSeconds * 1000 });
     assert.deepEqual(retired.keysAfter.map((k) => k.kid), [second.kid]);
     // A key that never signed retires at once.
@@ -258,8 +267,11 @@ describe('[PSXO] the OAuth extension\'s options as a platform secret (unit)', fu
       [deep, /levels deep/],
       [{ [CANARY]: 'v'.repeat(EXTENSION_OPTIONS_MAX_BYTES) }, /bytes serialised/],
       [{ [CANARY]: Infinity }, /not finite/],
-      [{ [CANARY]: new Date() }, /not plain JSON/]
+      [{ [CANARY]: new Date() }, /not plain JSON/],
+      [{ [CANARY + ':x']: 1 }, /holding ":"/],
+      [{ [CANARY]: { ['a:' + CANARY]: true } }, /holding ":"/]
     ];
+    assert.equal(extensionOptionsProblem({ 'c.d': { e: 1 } }), null, 'a dot is kept as it is');
     for (const [value, re] of refused) {
       const problem = extensionOptionsProblem(value);
       assert.match(problem ?? '', re, String(problem));

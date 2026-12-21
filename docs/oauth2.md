@@ -1666,7 +1666,8 @@ be a sealed platform-store row (owner only, a recent second factor, write-only:
 `PUT /system/admin/platform-config/oauth.extensionOptions` or `node
 bin/platform-config.js set --secret oauth.extensionOptions --value-file <f>`):
 plain JSON, at most 16 KiB serialised and 8 levels deep, no member named
-`__proto__`, `constructor` or `prototype`. The row replaces the files' options
+`__proto__`, `constructor` or `prototype`, no member name holding `:` (the
+configuration's path separator). The row replaces the files' options
 whole at the next start of the workers (read when the routes mount, through the
 boot cache). The extension cannot check them at the write: a value it refuses
 stops the workers at their next start, so restart one core first. A core whose
@@ -2050,7 +2051,15 @@ an empty list keeps OpenID Connect off there.
 
 A private key is generated on a core and sealed under the key root before it is
 written; no route takes or returns one (views give the `kid` and the RFC 7638
-thumbprint). The rotation, from the portal's wizard, the administration API or
+thumbprint). The generic `PUT /system/admin/platform-config/oauth.signingKeys`
+is refused (`409 oauth-signing-keys-use-acts`, `data.acts`: the paths of the
+acts below; its `validateOnly` dry run still answers, with a warning); the
+generic `DELETE` of the row stays, and its audit record carries the kids and
+thumbprints it removed. A key that exists already is stored from a core's
+shell only: `signing-keys adopt` (that core's file keys), or `node
+bin/platform-config.js set --secret oauth.signingKeys` (the whole list, from
+stdin or `--value-file`; its platform-trail record carries the kids and
+thumbprints before and after). The rotation, from the portal's wizard, the administration API or
 a core's shell (`node bin/platform-config.js signing-keys ...`, which works
 while the API is down):
 
@@ -2066,9 +2075,11 @@ The core enforces the waits: **promote** is refused (`409
 oauth-signing-key-not-published`, `data.secondsLeft`, `data.cores`) less than
 300 s plus two polls of the platform store (`platform.configPollSeconds`) after
 the key was generated, or while a core has not loaded the current revision;
-**retire** is refused (`409 oauth-signing-key-in-use`, `data.secondsLeft`) less
-than `idTokenTTL` plus two polls plus a minute after the key stopped signing (a
-key that never signed retires at once). **generate** and **promote** are also
+**retire** is refused (`409 oauth-signing-key-in-use`, `data.secondsLeft`,
+`data.cores`) less than `idTokenTTL` plus two polls plus a minute after the key
+stopped signing, or while a core has not loaded the current revision (it may
+still sign with the key); a key that never signed retires at once. An `adopt`
+that leaves a file key out because the row is full warns and exits 2. **generate** and **promote** are also
 refused while a core runs a release that does not read the row (`409
 oauth-signing-keys-cores-behind`: it would publish a JWK Set without the stored
 keys), and the first **generate** while this core's files hold keys (`409

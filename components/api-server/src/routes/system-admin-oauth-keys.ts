@@ -16,9 +16,12 @@ import { contentType, setMethodId } from 'middleware';
  * gate authenticated the caller first.
  *
  *   GET  /system/admin/oauth/signing-keys                                   config:read
- *   POST /system/admin/oauth/signing-keys/generate { force?, ifRev? }        config:write + config:security (step-up)
+ *   POST /system/admin/oauth/signing-keys/generate { force?, ifRev? }        config:write + config:security + oauthClients:write (step-up)
  *   POST /system/admin/oauth/signing-keys/promote  { kid, force?, ifRev? }   same
  *   POST /system/admin/oauth/signing-keys/retire   { kid, force?, ifRev? }   same
+ *
+ * `config:security` and `oauthClients:write` are asked by the method, from a
+ * grant at scope platform; the route table asks `config:write`.
  */
 export default function systemAdminOauthKeys (expressApp: Application, app: { systemAPI: { call: (...args: unknown[]) => unknown } }): void {
   const systemAPI = app.systemAPI;

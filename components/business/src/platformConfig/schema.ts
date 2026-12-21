@@ -996,7 +996,9 @@ const OAUTH_REMAINDER_KEYS: Record<string, KeyDef> = {
  * (oauth2/src/signingKeys.ts), so `live`. Generated on a core and rotated by
  * the acts of `system.oauthSigningKeys.*` / `bin/platform-config.js
  * signing-keys` (platformConfig/signingKeysRow.ts), which enforce the waits;
- * never uploaded through the API. The FIRST entry signs; the times are those
+ * never uploaded through the API (its generic PUT is refused, 409
+ * `oauth-signing-keys-use-acts`; a key that exists already is stored from a
+ * core's shell: `signing-keys adopt`, `set --secret`). The FIRST entry signs; the times are those
  * of the rotation (ms). The row replaces a core's file list; a core that keeps
  * its own pins the key. The first key turns OpenID Connect on on every core
  * that applies the row.
@@ -1049,6 +1051,8 @@ export function extensionOptionsProblem (value: unknown): string | null {
     if (typeof v !== 'object' || Object.getPrototypeOf(v) !== Object.prototype) return 'not plain JSON (objects, arrays, strings, numbers, booleans, null)';
     for (const name of Object.keys(v as object)) {
       if (FORBIDDEN_MEMBERS.has(name)) return 'a member named __proto__, constructor or prototype';
+      // The configuration's path separator: the merge of the scopes would split such a member into nested ones.
+      if (name.includes(':')) return 'a member name holding ":"';
       const p = walk((v as Record<string, unknown>)[name], depth + 1);
       if (p != null) return p;
     }

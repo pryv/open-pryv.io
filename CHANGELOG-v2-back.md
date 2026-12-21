@@ -169,8 +169,15 @@
   `systemRoutes/oauthSigningKeys.ts`, audit ids `audit/src/apiMethods/oauthSigningKeys.ts`) and
   `bin/platform-config.js signing-keys`.
 - `Platform.registerSelf` writes `features: ['platform-signing-keys']` in the core-info row (`PlatformDB` `CoreInfo`).
+- Retire also waits for every core to load the current revision (a core behind may still sign with the key; `force`
+  lifts it as `in-use`). A generate checks the refusals that need no key before generating one; a generated kid a
+  stored key holds is drawn again (`freshKid`). `rowKeysRecord` / `keysRecord`: the kids and thumbprints of a row for
+  the audit of the generic DELETE and the trail of `set --secret` / `unset` of the key.
+- `api-server/src/methods/systemPlatformConfig.ts`: the generic PUT of `oauth.signingKeys` answers 409
+  `oauth-signing-keys-use-acts` (dry run: a warning).
 - Tests: `[PSSK1]`, `[PSSK1A]` (oauth2), `[PSSK10]`-`[PSSK12]`, `[PSSK5]`, `[PSXO1]` (business unit), `[PSSK2]`-`[PSSK4]`,
-  `[PSSK6]`-`[PSSK9]`, `[PSXO2]`, `[PSXO3]` (api-server); `[PSRW6]` and `[PSCL5]` cover `oauth.extensionOptions`;
+  `[PSSK6]`-`[PSSK9]`, `[PSXO2]`, `[PSXO3]` (api-server); `[PSRW6]` and `[PSCL5]` cover `oauth.extensionOptions` and
+  `oauth.signingKeys` (the refused PUT, the dry run, the DELETE, the shell's `set --secret`, `get`, `unset`);
   `[PLCS5]` names `oauth.signingKeys` a mixed secret and accepts a parent of a never-in-store leaf its closed schema
   leaves out; `[PLCS6]` names the opaque secrets; `[PSEC2]`, `[PCK19]`, `[PSV3]` follow the keys.
 

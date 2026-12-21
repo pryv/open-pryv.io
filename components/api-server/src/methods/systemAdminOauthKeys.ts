@@ -53,16 +53,20 @@ import { platform } from 'platform';
  *   the key generated on this core (never uploaded), moved first, removed.
  *   Refused (409): `oauth-signing-keys-full`, `oauth-signing-key-not-published`
  *   (`data.secondsLeft`, `data.cores`), `oauth-signing-key-in-use`
- *   (`data.secondsLeft`, `data.last`), `oauth-signing-keys-cores-behind`
+ *   (`data.secondsLeft`, `data.last`, `data.cores`: the cores that did not
+ *   load the current revision), `oauth-signing-keys-cores-behind`
  *   (`data.cores`), `oauth-signing-keys-files-not-adopted` (`data.count`); all
- *   lifted by `force: true` (recorded). And 400 `invalid-operation` (promote
+ *   but the full row lifted by `force: true` (recorded). And 400 `invalid-operation` (promote
  *   the key that signs, retire it while another exists), 404 (no such kid),
  *   409 `platform-config-secret-unreadable` (the row does not open here: never
  *   changed partly), the refusals of any secret write (pinned, switched off,
  *   no key root), `platform-config-rev-moved` (`ifRev`).
  *
- * Every answer is a public view. The generic PUT of the key stays (whole
- * value, write-only, for automation).
+ * Every answer is a public view. No route takes a private key: the generic
+ * `PUT /system/admin/platform-config/oauth.signingKeys` is refused (409
+ * `oauth-signing-keys-use-acts`, systemPlatformConfig.ts; its `validateOnly`
+ * dry run answers, nothing written), the generic DELETE stays (its audit
+ * record carries the kids and thumbprints removed).
  */
 
 const KEY = SIGNING_KEYS_KEY;
@@ -152,7 +156,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     }
     if (err instanceof SigningKeyInUseError) {
       return new APIError('oauth-signing-key-in-use', `Signing key "${err.kid}": ${err.message}.`,
-        { httpStatus: 409, data: { key: KEY, kid: err.kid, secondsLeft: err.secondsLeft, last: err.last } });
+        { httpStatus: 409, data: { key: KEY, kid: err.kid, secondsLeft: err.secondsLeft, last: err.last, cores: err.cores } });
     }
     if (err instanceof SigningKeysCoresBehindError) {
       return new APIError('oauth-signing-keys-cores-behind', `Not now: ${err.message}. Upgrade them first, or force it.`,

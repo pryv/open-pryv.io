@@ -509,7 +509,9 @@ async function unsetCommand ({ config, db, pc }, key, shorten, allowOrphans, for
   }
   if (shorten) await recordShortening(config, pc, key, before, undefined);
   await recordOrphans(config, orphans.change);
-  if (pc.isSealed(before.value) || isSecretKey(pc, 'platform', key)) await recordPlatformSecretAct(config, 'admin.cli.platformConfig.unset', key, secretShown(pc, before.value), null);
+  if (pc.isSealed(before.value) || isSecretKey(pc, 'platform', key)) {
+    await recordPlatformSecretAct(config, 'admin.cli.platformConfig.unset', key, secretShown(pc, before.value), null, signingKeysRecordOf(config, key, before, undefined));
+  }
   log(config, 'unset ' + key + (shorten ? ' --shorten-ledger-retention' : '') + (orphans.change != null ? ' --allow-orphans' : '') + (force ? ' --force' : ''));
   console.log(key + ' removed from the platform store (revision ' + rev + '): each core reads its configuration files again.');
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
@@ -1213,7 +1215,11 @@ function readStdinSecret (prompt) {
   });
 }
 
-/** The platform-trail record of a secret write of the platform rows (`before` / `after` as fingerprints; best-effort, exit 3). */
+/**
+ * The platform-trail record of a secret write of the platform rows (`before` / `after` as fingerprints; best-effort, exit 3).
+ * `extra`: more public fields (the signing keys: the kids and thumbprints before and after; a write forced during a
+ * change of the key root).
+ */
 async function recordPlatformSecretAct (config, act, key, before, after, extra = {}) {
   try {
     const plan = shellTrail().shellTrailPlan(config, act);
@@ -1283,7 +1289,10 @@ async function setSecretCommand (ctx, family, args) {
     : await pc.setEntry(db, key, value, by(config), opts);
   const view = (e) => e == null ? null : pc.secretView(e.value);
   if (family === 'core') await recordCoreAct(config, 'admin.cli.coreConfig.set', { coreId, key }, view(done.before), view(done.after), { secret: true });
-  else await recordPlatformSecretAct(config, 'admin.cli.platformConfig.set', key, view(done.before), view(done.after), duringChange ? { force: true, keyRootChangeDeclared: true } : {});
+  else {
+    await recordPlatformSecretAct(config, 'admin.cli.platformConfig.set', key, view(done.before), view(done.after),
+      { ...signingKeysRecordOf(config, key, done.before, value), ...(duringChange ? { force: true, keyRootChangeDeclared: true } : {}) });
+  }
   log(config, set + ' --secret ' + key + (args.force ? ' --force' : ''));
   if (duringChange) console.error('Warning: ' + key + ' ' + guard.KEY_ROOT_CHANGE_FORCED_WARNING);
   const where = family === 'core' ? 'the row of core ' + coreId : 'the platform store';
@@ -1489,6 +1498,18 @@ function signingKeysRow () {
   return require('../components/business/src/platformConfig/signingKeysRow.ts');
 }
 
+/**
+ * The trail fields of a whole write or a removal of the signing keys' row
+ * (`set --secret`, `unset`): the kids and thumbprints before (as this core
+ * opens the row) and after (the clear value written, `undefined`: removed).
+ * Any other key: none.
+ */
+function signingKeysRecordOf (config, key, beforeEntry, afterValue) {
+  const row = signingKeysRow();
+  if (key !== row.SIGNING_KEYS_KEY) return {};
+  return { keys: { before: row.rowKeysRecord(config, thisCoreId(config), beforeEntry ?? null), after: afterValue === undefined ? null : row.keysRecord(afterValue) } };
+}
+
 /** One stored key as a line: kid, thumbprint, state (never the key). */
 function signingKeyLine (k, waits) {
   let state = k.signing ? 'signs' : 'published';
@@ -1549,7 +1570,7 @@ async function signingKeysCommand (ctx, args) {
     if (err instanceof row.SigningKeysNothingToAdoptError) {
       for (const s of err.outcome.skipped) console.log('  ' + s.kid + ': skipped (' + { kid: 'a stored key has this kid', thumbprint: 'stored already under another kid', full: 'the row is full' }[s.why] + ')');
       console.log(err.message + '.');
-      return 0;
+      return adoptSkippedFull(row, err.outcome) ? EXIT_ADOPT_SKIPPED_FULL : 0;
     }
     const known = [row.SigningKeysFullError, row.SigningKeyUnknownError, row.SigningKeyStateError, row.SigningKeyNotPublishedError, row.SigningKeyInUseError,
       row.SigningKeysCoresBehindError, row.SigningKeysFilesNotAdoptedError, pc.SecretKeyError, pc.InvalidValueError];
@@ -1580,7 +1601,22 @@ async function signingKeysCommand (ctx, args) {
       'of the first: until its turn, a core signs with the stored first key while the id_tokens it signed itself are no longer published ' +
       '(or pin oauth.signingKeys on it until then). Then rotate (generate, promote, retire the adopted keys) and remove the file lines one release later.');
   }
-  return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
+  if (recordsMissing > 0) return EXIT_RECORD_MISSING;
+  return done.adopt != null && adoptSkippedFull(row, done.adopt) ? EXIT_ADOPT_SKIPPED_FULL : 0;
+}
+
+/** Exit code of an adopt that left a file key out because the row is full. */
+const EXIT_ADOPT_SKIPPED_FULL = 2;
+
+/** Warns for each file key `adopt` left out because the row is full (its id_tokens stop verifying on the other cores once the row applies). */
+function adoptSkippedFull (row, outcome) {
+  const full = outcome.skipped.filter((s) => s.why === 'full').map((s) => s.kid);
+  if (full.length === 0) return false;
+  console.error('platform-config: WARNING: the row holds ' + row.SIGNING_KEYS_MAX + ' keys: ' + full.join(', ') + ' of this core\'s files not adopted. ' +
+    'Once the row applies, the other cores no longer publish ' + (full.length > 1 ? 'these keys' : 'this key') + ': the id_tokens this core signed with ' +
+    (full.length > 1 ? 'them' : 'it') + ' stop verifying there. Retire a stored key that no longer signs, then run `signing-keys adopt` again (exit ' +
+    EXIT_ADOPT_SKIPPED_FULL + ').');
+  return true;
 }
 
 /** This core's file keys (`oauth.signingKeys` of its files), each with its PEM (read from `privateKeyFile` by this shell). */

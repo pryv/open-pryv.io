@@ -40,6 +40,19 @@ const XO_KEY = 'oauth.extensionOptions';
 const FEATURE = row.PLATFORM_SIGNING_KEYS_FEATURE;
 const base = '/system/admin/oauth/signing-keys';
 
+/**
+ * The audit storage that keeps the platform trail. Asserted, never a silent
+ * skip: the test configuration audits, and both engines of the gates
+ * (PostgreSQL, SQLite) keep the trail.
+ */
+function platformTrail (config) {
+  const storage = require('storages').auditStorage;
+  assert.equal(config.get('audit:active'), true, 'the test configuration audits');
+  assert.equal(storage?.acceptsPlatformTrail?.(), true, 'the audit storage keeps the platform trail (PostgreSQL and SQLite both do)');
+  const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+  return { storage, PLATFORM_TRAIL_USER_ID };
+}
+
 describe('[PSSK] OpenID Connect signing keys of the platform through the API', function () {
   this.timeout(180000);
   let db, adminKey, coreId, config, keys;
@@ -287,7 +300,7 @@ describe('[PSSK] OpenID Connect signing keys of the platform through the API', f
     });
   });
 
-  it('[PSSK8] a row put straight into the store with a bad PEM or naming a file is not applied: this core keeps its files\' keys', async () => {
+  it('[PSSK8] a row put straight into the store with a bad PEM or naming a file is not applied: this core keeps its files\' keys; a valid row sealed under another key root is not opened, served, signed with nor changed', async () => {
     await withMemoryConfig(keys, async () => {
       const material = secrets.openingKey('platform', config);
       for (const value of [[{ kid: 'k', privateKeyPem: 'garbage', createdAt: 1 }], [{ kid: 'k', privateKeyFile: '/etc/passwd', createdAt: 1 }]]) {
@@ -302,6 +315,36 @@ describe('[PSSK] OpenID Connect signing keys of the platform through the API', f
         assert.equal(view.body.applied, false);
         assert.equal(view.body.notAppliedReason, 'secret-damaged');
       }
+    });
+    // A valid list, sealed under another key root (another platform's, or this one's before a change of root).
+    let otherMaterial;
+    await withMemoryConfig({ 'auth:keyRoot': 'pssk8-another-root-' + 'r'.repeat(32) }, async () => { otherMaterial = secrets.openingKey('platform', config); });
+    const pem = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+    await withMemoryConfig(keys, async () => {
+      const at = Date.now();
+      const value = [{ kid: 'pssk8-other', privateKeyPem: pem, createdAt: at - 60 * MIN, signingSince: at - 60 * MIN }];
+      await db.setPlatformKv(pc.ROW_PREFIX + KEY, pc.serialize({ key: KEY, value: secrets.seal('platform', coreId, KEY, value, at, otherMaterial), updatedAt: at, updatedBy: { kind: 'cli', coreId } }));
+      await pc.loadScope(config, db, coreId);
+      const raw = await db.getPlatformKv(pc.ROW_PREFIX + KEY);
+      const rev = await pc.currentRev(db);
+      const view = await get();
+      assert.equal(view.status, 200, JSON.stringify(view.body));
+      assert.equal(view.body.stored, null, 'the row does not open here');
+      assert.equal(view.body.storedNotOpened?.reason, 'secret-key', JSON.stringify(view.body.storedNotOpened));
+      assert.equal(view.body.applied, false);
+      assert.deepEqual(view.body.effective, [], 'this core uses its files\' keys (none in the test configuration)');
+      assert.deepEqual(config.get('oauth:signingKeys'), [], 'the files\' value stays');
+      assert.equal(await jwksKids(), 404, 'the stored key is not published');
+      for (const [act, body] of [['generate', {}], ['generate', { force: true }], ['retire', { kid: 'pssk8-other', force: true }], ['promote', { kid: 'pssk8-other', force: true }]]) {
+        const res = await post(act, body);
+        assert.equal(res.status, 409, act + ': ' + JSON.stringify(res.body));
+        assert.equal(res.body.error.id, 'platform-config-secret-unreadable');
+        assert.equal(res.body.error.data.reason, 'secret-key');
+      }
+      assert.equal(await db.getPlatformKv(pc.ROW_PREFIX + KEY), raw, 'the row is never changed');
+      // `post` records each core's revision (not a platform-config write): the revision stays.
+      assert.equal(await pc.currentRev(db), rev, 'nothing written');
+      assert.ok(!JSON.stringify(view.body).includes(pem.split('\n')[1]));
     });
   });
 
@@ -385,17 +428,22 @@ describe('[PSSK] OpenID Connect signing keys of the platform through the API', f
       const status = run(['signing-keys', 'status']);
       assert.match(status.stdout, new RegExp(kid + ' {2}thumbprint [A-Za-z0-9_-]{43} {2}signs'));
       assert.match(status.stdout, /file-inline {2}thumbprint [A-Za-z0-9_-]{43} {2}published, signed until/);
-      const storage = require('storages').auditStorage;
-      if (config.get('audit:active') === true && storage?.acceptsPlatformTrail?.() === true) {
-        const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
-        const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
-        const acts = ['adopt', 'generate', 'promote'].map((a) => 'action-admin.cli.oauthSigningKeys.' + a);
-        const records = (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: acts }]] }] }))
-          .filter((e) => e.time >= since).map((e) => e.content);
-        assert.ok(records.length >= 3, JSON.stringify(records));
-        outputs.push(JSON.stringify(records));
-        assert.ok(records.some((r) => JSON.stringify(r).includes('"force":true')), 'the forced act says so');
+      // The generic reads of the tool, with the files' keys in the environment too.
+      for (const args of [['get', KEY], ['list'], ['secrets', 'status'], ['history'], ['files-report']]) {
+        const res = run(args, fileKeys);
+        assert.equal(res.status, 0, args.join(' ') + ': ' + res.stderr);
       }
+      const exported = run(['export'], fileKeys);
+      assert.equal(exported.status, 0, exported.stderr);
+      assert.equal(pc.isSealed(JSON.parse(exported.stdout).entries[KEY]), true, 'the export holds the sealed object');
+      const { storage, PLATFORM_TRAIL_USER_ID } = platformTrail(config);
+      const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+      const acts = ['adopt', 'generate', 'promote'].map((a) => 'action-admin.cli.oauthSigningKeys.' + a);
+      const records = (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: acts }]] }] }))
+        .filter((e) => e.time >= since).map((e) => e.content);
+      assert.ok(records.length >= 3, JSON.stringify(records));
+      outputs.push(JSON.stringify(records));
+      assert.ok(records.some((r) => JSON.stringify(r).includes('"force":true')), 'the forced act says so');
       const all = await opened();
       assert.deepEqual(pemLeaks(outputs, all.map((e) => e.privateKeyPem)), [], 'no key printed');
     } finally {
@@ -419,10 +467,27 @@ describe('[PSSK] OpenID Connect signing keys of the platform through the API', f
         record(await post('promote', { kid: list[1].kid, force: true }, owner));
         record(await post('retire', { kid: list[0].kid }, owner));
         record(await post('generate', { force: 'yes' }, owner));
-        // The generic routes of the key: a write refused (the value quotes a key), the dry run, the reads.
-        record(await coreRequest.put('/system/admin/platform-config/' + KEY).set('authorization', owner).send({ value: [{ kid: 'x', privateKeyPem: list[0].privateKeyPem, createdAt: 1, extra: 1 }] }));
-        record(await coreRequest.put('/system/admin/platform-config/' + KEY).set('authorization', owner).send({ value: list.slice(0, 1), validateOnly: true }));
-        for (const p of [base, '/system/admin/platform-config', '/system/admin/platform-config/' + KEY, '/system/admin/platform-config/history', '/system/admin/config/effective',
+        // The generic routes of the key: a write refused whatever the value (invalid, or a whole valid list), the dry run, the reads.
+        const keyPath = '/system/admin/platform-config/' + KEY;
+        const rawBefore = await db.getPlatformKv(pc.ROW_PREFIX + KEY);
+        const revBefore = await pc.currentRev(db);
+        for (const value of [[{ kid: 'x', privateKeyPem: list[0].privateKeyPem, createdAt: 1, extra: 1 }], [{ kid: 'pssk6-upload', privateKeyPem: list[0].privateKeyPem, createdAt: 1 }]]) {
+          const put = record(await coreRequest.put(keyPath).set('authorization', owner).send({ value }));
+          assert.equal(put.status, 409, JSON.stringify(put.body));
+          assert.equal(put.body.error.id, 'oauth-signing-keys-use-acts');
+          assert.deepEqual(put.body.error.data, { key: KEY, acts: ['generate', 'promote', 'retire'].map((a) => base + '/' + a) });
+        }
+        // Refused for the admin key too (it holds every permission).
+        const byAdminKey = record(await coreRequest.put(keyPath).set('authorization', adminKey).send({ value: list.slice(0, 1) }));
+        assert.equal(byAdminKey.body.error?.id, 'oauth-signing-keys-use-acts');
+        assert.equal(await db.getPlatformKv(pc.ROW_PREFIX + KEY), rawBefore, 'nothing written by a refused PUT');
+        assert.equal(await pc.currentRev(db), revBefore, 'no revision');
+        const dry = record(await coreRequest.put(keyPath).set('authorization', owner).send({ value: list.slice(0, 1), validateOnly: true }));
+        assert.equal(dry.status, 200, JSON.stringify(dry.body));
+        assert.equal(dry.body.valid, true);
+        assert.ok(dry.body.warnings?.some((w) => /oauth-signing-keys-use-acts/.test(w)), JSON.stringify(dry.body.warnings));
+        assert.equal(await db.getPlatformKv(pc.ROW_PREFIX + KEY), rawBefore, 'nothing written by the dry run');
+        for (const p of [base, '/system/admin/platform-config', keyPath, '/system/admin/platform-config/history', '/system/admin/config/effective',
           '/oauth2/jwks', '/.well-known/openid-configuration']) {
           record(await coreRequest.get(p).set('authorization', adminKey));
         }
@@ -434,24 +499,34 @@ describe('[PSSK] OpenID Connect signing keys of the platform through the API', f
         for (const c of 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') {
           for (const { key, value } of await db.listPlatformKvEntries(c)) answers.push('row ' + key + '=' + value);
         }
-        const storage = require('storages').auditStorage;
-        if (config.get('audit:active') === true && storage?.acceptsPlatformTrail?.() === true) {
-          const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
-          const deadline = Date.now() + 5000;
-          let events = [];
-          while (Date.now() < deadline) {
-            const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
-            events = (await trail.getEvents({ query: [] })).filter((e) => e.time >= since);
-            if (events.filter((e) => e.content?.record?.action != null && e.content?.record?.key === KEY).length >= 3) break;
-            await new Promise((resolve) => setTimeout(resolve, 50));
-          }
-          const acts = events.map((e) => e.content?.record).filter((r) => r?.key === KEY && r?.action != null);
-          assert.ok(acts.length >= 3, 'the acts are recorded: ' + acts.length);
-          assert.ok(acts.every((r) => typeof r.thumbprint === 'string' && Array.isArray(r.after?.kids ?? [])), JSON.stringify(acts));
-          assert.ok(acts.some((r) => r.force === true && r.overridden?.includes('not-published')), 'the forced act says what it lifted');
-          answers.push('trail ' + JSON.stringify(events));
+        // The generic removal of the row stays: accepted, its record names the keys it took away.
+        const stored = await opened();
+        const removed = record(await coreRequest.delete(keyPath).set('authorization', owner));
+        assert.equal(removed.status, 200, JSON.stringify(removed.body));
+        assert.equal(removed.body.deleted, true);
+        assert.equal(await pc.getEntry(db, KEY), null);
+        record(await coreRequest.get('/system/admin/platform-config/history').set('authorization', adminKey));
+        const { storage, PLATFORM_TRAIL_USER_ID } = platformTrail(config);
+        const deadline = Date.now() + 5000;
+        let events = [];
+        const removals = () => events.map((e) => e.content?.record).filter((r) => r?.key === KEY && r?.action == null && r?.after === null && r?.before != null);
+        while (Date.now() < deadline) {
+          const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+          events = (await trail.getEvents({ query: [] })).filter((e) => e.time >= since);
+          if (events.filter((e) => e.content?.record?.action != null && e.content?.record?.key === KEY).length >= 3 && removals().length >= 1) break;
+          await new Promise((resolve) => setTimeout(resolve, 50));
         }
-        const all = [...list, ...(await opened())];
+        const acts = events.map((e) => e.content?.record).filter((r) => r?.key === KEY && r?.action != null);
+        assert.ok(acts.length >= 3, 'the acts are recorded: ' + acts.length);
+        assert.ok(acts.every((r) => typeof r.thumbprint === 'string' && Array.isArray(r.after?.kids ?? [])), JSON.stringify(acts));
+        assert.ok(acts.some((r) => r.force === true && r.overridden?.includes('not-published')), 'the forced act says what it lifted');
+        assert.equal(removals().length, 1, 'the removal is recorded: ' + JSON.stringify(removals()));
+        assert.deepEqual(removals()[0].keys, { before: row.keysRecord(stored), after: null });
+        assert.ok(removals()[0].keys.before.length === 2 && removals()[0].keys.before.every((k) => /^[A-Za-z0-9_-]{43}$/.test(k.thumbprint)), JSON.stringify(removals()[0].keys));
+        // A refused PUT leaves no record named like a write.
+        assert.equal(events.filter((e) => JSON.stringify(e.content).includes('pssk6-upload')).length, 0);
+        answers.push('trail ' + JSON.stringify(events));
+        const all = [...list, ...stored];
         assert.deepEqual(pemLeaks([...answers, ...seen], all.map((e) => e.privateKeyPem)), [], 'a private key leaked');
         assert.ok(answers.length > 15);
       });
@@ -490,7 +565,12 @@ describe('[PSXO] the OAuth extension\'s options in the platform store', function
     const cacheFile = nodePath.join(os.tmpdir(), uniqueName('psxo-cache', 30) + '.json');
     try {
       await withMemoryConfig({ 'auth:keyRoot': adminKey, 'platform:configStore:cacheFile': cacheFile }, async () => {
-        const options = { vendor: { region: 'eu', limits: [1, 2] }, flag: true };
+        // A member name holding the configuration's path separator (`:`) is refused (the merge of the scopes
+        // would split it); one holding a dot comes through as it is.
+        const colon = await put({ 'a:b': 1 });
+        assert.equal(colon.status, 400, JSON.stringify(colon.body));
+        assert.equal(await pc.getEntry(db, XO_KEY), null);
+        const options = { vendor: { region: 'eu', limits: [1, 2] }, flag: true, 'c.d': { e: true } };
         const res = await put(options);
         assert.equal(res.status, 200, JSON.stringify(res.body));
         assert.deepEqual({ secret: res.body.secret, set: res.body.set, appliesAt: res.body.appliesAt }, { secret: true, set: true, appliesAt: 'restart' });
@@ -538,13 +618,17 @@ describe('[PSXO] the OAuth extension\'s options in the platform store', function
           record(await coreRequest.get(p).set('authorization', adminKey));
         }
         record(await coreRequest.delete('/system/admin/platform-config/' + XO_KEY).set('authorization', adminKey));
-        const storage = require('storages').auditStorage;
-        if (config.get('audit:active') === true && storage?.acceptsPlatformTrail?.() === true) {
-          const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
-          await new Promise((resolve) => setTimeout(resolve, 300));
+        const { storage, PLATFORM_TRAIL_USER_ID } = platformTrail(config);
+        const deadline = Date.now() + 5000;
+        let events = [];
+        while (Date.now() < deadline) {
           const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
-          answers.push('trail ' + JSON.stringify((await trail.getEvents({ query: [] })).filter((e) => e.time >= since)));
+          events = (await trail.getEvents({ query: [] })).filter((e) => e.time >= since);
+          if (events.filter((e) => e.content?.record?.key === XO_KEY).length >= 2) break;
+          await new Promise((resolve) => setTimeout(resolve, 50));
         }
+        assert.ok(events.filter((e) => e.content?.record?.key === XO_KEY).length >= 2, 'the write and the removal are recorded');
+        answers.push('trail ' + JSON.stringify(events));
       });
       assert.deepEqual(leaks([...answers, ...seen], CANARY), [], 'the canary leaked');
     } finally {
@@ -571,17 +655,23 @@ function leaks (texts, canary) {
 }
 
 /**
- * The leaks of private keys: three slices of each PEM's body, and of its
- * private exponent as a JWK (`d`), in each of the forms of `needles`; and
- * any PEM private key header.
+ * The leaks of private keys: three slices of each PEM's body, one whole line
+ * of it from the middle (a PEM leaked with its line breaks or `\n` escapes),
+ * and of its private exponent as a JWK (`d`), in each of the forms of
+ * `needles`; 24 bytes of `d` in hex (both cases); and any PEM private key
+ * header.
  */
 function pemLeaks (texts, pems) {
   const canaries = [];
   for (const p of pems) {
-    const body = p.split('\n').filter((l) => !l.startsWith('-----')).join('');
+    const lines = p.split('\n').filter((l) => l !== '' && !l.startsWith('-----'));
+    const body = lines.join('');
     canaries.push(body.slice(0, 48), body.slice(Math.floor(body.length / 2), Math.floor(body.length / 2) + 48), body.slice(-60, -12));
+    canaries.push(lines[Math.floor(lines.length / 2)]);
     const d = crypto.createPrivateKey(p).export({ format: 'jwk' }).d;
     canaries.push(d.slice(0, 48), d.slice(-48));
+    const dHex = Buffer.from(d, 'base64url').subarray(8, 32).toString('hex');
+    canaries.push(dHex, dHex.toUpperCase());
   }
   const found = texts.filter((t) => t.includes('PRIVATE KEY')).map((t) => 'header: ' + t.slice(0, 200));
   for (const c of canaries) found.push(...leaks(texts, c));
