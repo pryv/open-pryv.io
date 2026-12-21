@@ -510,20 +510,21 @@ async function changeBlock (kv, config) {
       out.platformRowsError = err?.message ?? String(err);
     }
   }
-  Object.assign(out, await transferLinksBlock(kv, coreIds, state.change, state.changedFrom));
+  Object.assign(out, await transferLinksBlock(kv, coreIds, state.change, state.changedFrom, state.changedAt));
   return out;
 }
 
 /**
  * The transfers waiting for their links mailed again, from each core's sweep (a report counts only when made after
- * the core's last start, and while a change is declared after its start): `{ transferLinks }`, `{ transferLinksError }`,
- * or nothing (no change, or a finished one every core has released).
+ * the core's last start, and while a change is declared after its start; a `released` one only when made after the
+ * end of the last change, `changedAt`): `{ transferLinks }`, `{ transferLinksError }`, or nothing (no change, or a
+ * finished one every core has released with nothing left waiting).
  */
-async function transferLinksBlock (kv, coreIds, change, changedFrom) {
+async function transferLinksBlock (kv, coreIds, change, changedFrom, changedAt) {
   if (change == null && changedFrom == null) return {};
   try {
-    const links = await keyRootGuard.transferLinksState(kv, coreIds, change != null ? change.startedAt : 0);
-    if (change == null && links.released) return {};
+    const links = await keyRootGuard.transferLinksState(kv, coreIds, change != null ? change.startedAt : 0, changedAt ?? 0);
+    if (change == null && links.released && links.done) return {};
     return {
       transferLinks: {
         waiting: links.waiting,
@@ -545,6 +546,7 @@ async function transferLinksBlock (kv, coreIds, change, changedFrom) {
             ...(r.unprocessed > 0 ? { unprocessed: r.unprocessed } : {}),
             ...(r.mailOff > 0 ? { mailOff: r.mailOff } : {}),
             ...(r.released === true ? { released: true } : {}),
+            ...(r.left > 0 ? { left: r.left } : {}),
             at: r.at,
             startedAt: c.startedAt,
             ...listed
@@ -578,13 +580,19 @@ function printTransferLinks (c) {
     let line = '  ' + core.id + ': ';
     if (core.reported === false) {
       if (core.listed !== false) notCounted++;
-      line += core.reason === 'before-start'
-        ? 'no sweep pass since its last start at ' + iso(core.startedAt) + ' (its last report, at ' + iso(core.lastAt) + ', is not counted)'
-        : c.declared
-          ? 'no sweep pass since the change was declared'
-          : 'no report since the change (no sweep pass yet)';
+      if (core.reason === 'before-start') {
+        line += 'no sweep pass since its last start at ' + iso(core.startedAt) + ' (its last report, at ' + iso(core.lastAt) + ', is not counted)';
+      } else if (core.reason === 'before-change') {
+        line += 'no report since the change (its last, at ' + iso(core.lastAt) + ', is the release of an earlier change: not counted)';
+      } else {
+        line += c.declared ? 'no sweep pass since the change was declared' : 'no report since the change (no sweep pass yet)';
+      }
     } else if (core.released === true) {
       line += 'auth.keyRootPrevious no longer set there (nothing mailed again), since ' + iso(core.at);
+      if (core.left > 0) {
+        line += '; ' + core.left + ' transfer(s) were still waiting when it was removed: their links made under it no longer verify, ' +
+          'and they are not mailed again';
+      }
     } else if (core.off === true) {
       line += 'auto-deletion off there (no transfer runs, and a claim is refused while it is off), last pass at ' + iso(core.at);
     } else if (core.renews === false) {
@@ -593,10 +601,13 @@ function printTransferLinks (c) {
         'that depend on that root, last pass at ' + iso(core.at);
     } else {
       line += core.waiting + ' waiting, last pass at ' + iso(core.at);
-      if (core.dryRun === true) line += ' (DRY RUN there, account.autoDeletion.dryRun: nothing is mailed, the transfers are only counted)';
+    }
+    if (core.reported === true && core.dryRun === true && core.off !== true && core.released !== true) {
+      line += ' (DRY RUN there, account.autoDeletion.dryRun: nothing is mailed, the transfers are only counted)';
     }
     if (core.reported === true && core.unprocessed > 0) {
-      line += '; ' + core.unprocessed + ' account(s) not processed in that pass (an error, or a change meanwhile: retried at the next pass), their transfers not counted';
+      line += '; ' + core.unprocessed + ' account(s) not processed in ' + (core.released === true ? 'its last pass before' : 'that pass') +
+        ' (an error, or a change meanwhile' + (core.released === true ? '' : ': retried at the next pass') + '), their transfers not counted';
     }
     if (core.reported === true && core.mailOff > 0) {
       line += '; ' + core.mailOff + ' transfer(s) cannot be mailed: the mail kind is off (services.email.sendAccountTransferClaim, sendAccountTransferNamed)';
@@ -605,7 +616,7 @@ function printTransferLinks (c) {
     console.log(line);
   }
   if (notCounted > 0) {
-    console.log('WARNING: ' + notCounted + ' core(s) have no sweep pass since their last start' + (c.declared ? ' or since the change was declared' : '') +
+    console.log('WARNING: ' + notCounted + ' core(s) have no sweep pass since their last start' + (c.declared ? ' or since the change was declared' : ' or since the change') +
       ': the count is not complete, do not remove auth.keyRootPrevious yet.');
   }
   console.log(TRANSFER_LINKS_CADENCE);
@@ -707,7 +718,7 @@ async function changeRootCommand (config, args) {
     console.log('the previous root offline with the backups made under it (a restore of the platform store from before the change');
     console.log('needs it). The pins stay: never remove them.');
     // The instruction and the state together (this does not refuse the step: it is done).
-    const links = await transferLinksBlock(kv, coreIds, null, res.change.from);
+    const links = await transferLinksBlock(kv, coreIds, null, res.change.from, res.row.changed?.at ?? 0);
     if (links.transferLinks != null || links.transferLinksError != null) {
       console.log('');
       printTransferLinks({ declared: false, ...links });

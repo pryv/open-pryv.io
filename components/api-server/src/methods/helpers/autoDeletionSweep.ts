@@ -286,12 +286,20 @@ export async function createAccountAutoDeletionSweep (config: ConfigLike, overri
     recordSuspension: (account, act, record) => auditSuspension(config, account, act, record),
     linkKeyId: () => transferLinkKeyId(config),
     // After a change of the key root: the platform row says whether links are to be mailed again here. Once a
-    // change is finished and this core no longer holds auth.keyRootPrevious, its row says so (`released`).
+    // change is finished and this core no longer holds auth.keyRootPrevious, its row says so (`released`), with
+    // what its last count still found waiting.
     linkRenewal: async () => {
       const kv = storages.platformDB as unknown as KeyRootKv | null | undefined;
       if (kv == null) return null;
-      const renewal = await transferLinksRenewal(kv, config);
-      if (renewal === 'released') await releaseTransferLinksRow(kv, String(config.get('core:id') ?? 'single'), Math.round(now() * 1000));
+      const { renewal, changedAt } = await transferLinksRenewal(kv, config);
+      if (renewal === 'released') {
+        const released = await releaseTransferLinksRow(kv, String(config.get('core:id') ?? 'single'), Math.round(now() * 1000), changedAt ?? 0);
+        if (released != null && ((released.left ?? 0) > 0 || (released.unprocessed ?? 0) > 0)) {
+          logger.warn(`key root: auth.keyRootPrevious was removed while ${released.left ?? 0} account transfer(s) still waited ` +
+            `for their links mailed again (and ${released.unprocessed ?? 0} account(s) were not processed in the last pass): ` +
+            'their links made under it no longer verify, and they are not mailed again.');
+        }
+      }
       if (renewal !== 'renew') return null;
       return { renews: transferLinksOutliveRoot(config) };
     },

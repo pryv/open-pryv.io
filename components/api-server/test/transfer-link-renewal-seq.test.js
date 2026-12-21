@@ -338,6 +338,45 @@ describe('[KRLS] transfer links mailed again after a change of the key root', fu
     assert.equal(tries(), before + 7);
   });
 
+  it('[KRLS7] the transfer changed during the send of its renewal (claimed, the same transfer): the renewal is written onto it, the rest of the account\'s pass waits for the next one, and the mail is not sent again', async function () {
+    const u = await freshUser();
+    const renewal = { value: null };
+    const mails = [];
+    let duringSend = null;
+    const s = await sweepFor([u], {
+      renewal,
+      sendTransferMail: async (account, facts, notice) => {
+        if (duringSend != null) {
+          const change = duringSend;
+          duringSend = null;
+          await change();
+        }
+        mails.push({ kind: notice.kind, to: notice.to });
+        return 'sent';
+      }
+    });
+    await openWindow(u, s);
+    const { claimMailKeyId: _id, ...legacy } = await state.getTransfer(u.id);
+    await state.saveTransfer(u.id, legacy);
+    renewal.value = { renews: true };
+    const toBeneficiary = () => mails.filter((m) => m.to === 'beneficiary').length;
+    const before = toBeneficiary();
+    // the beneficiary claims while the mail is out: same salts, another state
+    duringSend = async () => {
+      const current = await state.getTransfer(u.id);
+      await state.saveTransfer(u.id, { ...current, status: 'claimed', claimedBy: { username: 'krls7-claimant', relId: 'rel-krls7', at: T0 + 25 * DAY } });
+    };
+    const r = await s.run(T0 + 25 * DAY);
+    assert.deepEqual([r.linksRenewed, r.unprocessed, toBeneficiary()], [1, 1, before + 1]);
+    const stored = await state.getTransfer(u.id);
+    assert.deepEqual([stored.status, stored.claimedBy.username], ['claimed', 'krls7-claimant'], 'the change made during the send is kept');
+    assert.equal(stored.claimMailKeyId, transferLinkKeyId(config));
+    assert.deepEqual(stored.linkRenewal, { keyId: transferLinkKeyId(config), at: T0 + 25 * DAY, doneAt: T0 + 25 * DAY });
+    // the next pass: nothing mailed again to the beneficiary, every account processed
+    const next = await s.run(T0 + 26 * DAY);
+    assert.deepEqual([next.linksRenewed, next.unprocessed, toBeneficiary()], [0, 0, before + 1]);
+  });
+
   it('[KRLS5] the real wiring: links mailed again while the platform row declares a change, only with the identity key pinned; the report is in the platform store and in `bin/keys.js change-root status`', async function () {
     const platformDB = require('storages').platformDB;
     const coreId = require('platform').platform.coreId;
@@ -413,8 +452,16 @@ describe('[KRLS] transfer links mailed again after a change of the key root', fu
       await (await sweepFor([u])).run(T0 + 32 * DAY);
       assert.deepEqual(parseTransferLinksRow(await platformDB.getPlatformKv(linksKey)), { v: 1, waiting: 0, renewed: 0, renews: false, released: true, at: (T0 + 32 * DAY) * 1000 });
       const released = statusOf(coreId);
-      const releasedMine = released.json.transferLinks?.cores.find((x) => x.id === mineId);
-      assert.ok(releasedMine == null || releasedMine.released === true, JSON.stringify(released.json));
+      // the block is left out only when every listed core (core-info rows, and this one) has released with nothing left
+      const listedIds = new Set([...(await platformDB.getAllCoreInfos()).map((x) => x?.id).filter((id) => typeof id === 'string' && id !== ''), mineId]);
+      if (listedIds.size === 1) {
+        assert.equal(released.json.transferLinks, undefined, JSON.stringify(released.json));
+        assert.doesNotMatch(released.text, /Open transfers waiting for their links mailed again/);
+      } else {
+        const releasedMine = released.json.transferLinks.cores.find((x) => x.id === mineId);
+        assert.deepEqual([releasedMine.reported, releasedMine.released, releasedMine.waiting, releasedMine.left, releasedMine.at], [true, true, 0, undefined, (T0 + 32 * DAY) * 1000], JSON.stringify(released.json));
+        assert.match(released.text, new RegExp(mineId + ': auth\\.keyRootPrevious no longer set there \\(nothing mailed again\\), since [^;\\n]*\\n'));
+      }
     } finally {
       await platformDB.setPlatformKv(KEY_ROOT_CHECK_ROW, row);
       await platformDB.deletePlatformKv(linksKey);

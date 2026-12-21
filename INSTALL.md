@@ -448,7 +448,10 @@ The change (a single core is the same with one core):
    next pass), and transfers whose mail kind is switched off (`services.email.sendAccountTransferClaim`,
    `sendAccountTransferNamed`: switch it on for the renewal). A core with the auto-deletion off counts as done (no
    transfer runs and a claim is refused while it is off); a transfer still open there when the feature is switched
-   on again after `auth.keyRootPrevious` was removed holds links that no longer verify. A recipient the mail server
+   on again after `auth.keyRootPrevious` was removed holds links that no longer verify. A core where
+   `auth.keyRootPrevious` is removed while its last count still had transfers waiting keeps them in status ("were still
+   waiting when it was removed", never done) and logs a warning: their links made under it no longer verify. After a
+   later change, the release a core wrote for an earlier one is not counted. A recipient the mail server
    refuses is tried again a day later; a mail that did not go out (transport down, no template, kind off) at the
    next pass. Rotate `auth.adminAccessKey` if it held R1. Archive R1 offline with the backups made
    under it: a restore of the platform store from before the change needs it (then configuration with

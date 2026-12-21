@@ -60,7 +60,8 @@
   how many transfers still wait: `bin/keys.js change-root status` (and the output of `finish`) shows it per core,
   counting only a pass made after the core's last start (the first about 10 minutes after a start, then every
   `account.autoDeletion.sweepIntervalMs`), and names a core with no such pass, one that cannot mail links again,
-  one in a dry run, accounts a pass did not get through and mail kinds switched off; **`auth.keyRootPrevious` can be
+  one in a dry run, accounts a pass did not get through, mail kinds switched off, and transfers still waiting on a
+  core where it was removed; **`auth.keyRootPrevious` can be
   removed once it shows every core with none waiting** (`finish` does not wait for it). Transfer records now keep
   the id of the link key of their last mail (a short check value, never the key).
 - `bin/keys.js status --pin-file` on a pin file not made from the root the pinned data was written under (after a

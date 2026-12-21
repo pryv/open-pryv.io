@@ -38,7 +38,8 @@
  * under another link key, and reports in its transfer-links row
  * (`key-root/links/<coreId>`) how many transfers still wait for theirs; once
  * it no longer holds `auth.keyRootPrevious` after a finished change, its row
- * says `released`. A report made before the core's last start is never
+ * says `released` (with what was still waiting then). A report made before
+ * the core's last start, or a `released` row of an earlier change, is never
  * counted.
  */
 
@@ -271,13 +272,18 @@ export type KeyRootStatus = {
 
 /** Read-only: how this configuration's root compares with the row (`strong`: read at the strongest consistency). */
 export async function verifyKeyRoot (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getCoreRow'>, config: ConfigReader, options: { strong?: boolean } = {}): Promise<KeyRootStatus> {
+  return (await verifyKeyRootRow(kv, config, options)).status;
+}
+
+/** `verifyKeyRoot`, with the row it read (null when there is none, or not one). */
+async function verifyKeyRootRow (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getCoreRow'>, config: ConfigReader, options: { strong?: boolean }): Promise<{ status: KeyRootStatus; row: KeyRootCheckRow | null }> {
   const root = readKeyRoot(config);
-  if (root == null) return { state: 'no-root', source: null, check: null };
+  if (root == null) return { status: { state: 'no-root', source: null, check: null }, row: null };
   const check = keyRootCheck(root.ikm);
   const stored = await readCheckRow(kv, options.strong === true);
-  if (stored == null) return { state: 'absent', source: root.source, check };
+  if (stored == null) return { status: { state: 'absent', source: root.source, check }, row: null };
   const row = parseCheckRow(stored);
-  if (row == null) return { state: 'unreadable', source: root.source, check };
+  if (row == null) return { status: { state: 'unreadable', source: root.source, check }, row: null };
   noteRecordedKeyRoots(row.checks);
   const status: KeyRootStatus = { state: row.checks.includes(check) ? 'match' : 'mismatch', source: root.source, check };
   const previous = readKeyRootPrevious(config);
@@ -292,7 +298,7 @@ export async function verifyKeyRoot (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getC
   if (changed != null) status.changedFrom = changed.from;
   const pinsFrom = pinsFromOf(row);
   if (pinsFrom != null) status.pinsFrom = pinsFrom;
-  return status;
+  return { status, row };
 }
 
 /**
@@ -581,7 +587,9 @@ export const KEY_ROOT_LINKS_PREFIX = KEY_ROOT_CHECK_PREFIX + 'links/';
  * mailed), `unprocessed` accounts the pass did not get through, `mailOff`
  * transfers whose mail kind is switched off, the time of the pass (ms).
  * `released`: a change is finished and this core no longer holds
- * `auth.keyRootPrevious` (nothing to mail again there any more).
+ * `auth.keyRootPrevious` (nothing to mail again there any more); `left`, and
+ * `unprocessed`, carried from its last count then: the transfers still
+ * waiting when it was removed (their links made under it no longer verify).
  */
 export type TransferLinksRow = {
   v: number;
@@ -593,6 +601,7 @@ export type TransferLinksRow = {
   unprocessed?: number;
   mailOff?: number;
   released?: boolean;
+  left?: number;
   at: number;
 };
 
@@ -621,20 +630,22 @@ export function parseTransferLinksRow (value: unknown): TransferLinksRow | null 
  * this root is not the platform's.
  */
 export async function transferLinksToRenew (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getCoreRow'>, config: ConfigReader): Promise<boolean> {
-  return await transferLinksRenewal(kv, config) === 'renew';
+  return (await transferLinksRenewal(kv, config)).renewal === 'renew';
 }
 
 /**
- * `renew` as `transferLinksToRenew`; `released` once a change is finished and
- * this configuration no longer holds `auth.keyRootPrevious` (this core has
- * nothing to mail again any more); else null.
+ * `renewal`: `renew` as `transferLinksToRenew`; `released` once a change is
+ * finished and this configuration no longer holds `auth.keyRootPrevious`
+ * (this core has nothing to mail again any more); else null. `changedAt`:
+ * when the last change was finished (ms), or null.
  */
-export async function transferLinksRenewal (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getCoreRow'>, config: ConfigReader): Promise<'renew' | 'released' | null> {
-  const status = await verifyKeyRoot(kv, config);
-  if (status.state !== 'match') return null;
-  if (status.change != null) return 'renew';
-  if (status.changedFrom == null) return null;
-  return readKeyRootPrevious(config) != null ? 'renew' : 'released';
+export async function transferLinksRenewal (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getCoreRow'>, config: ConfigReader): Promise<{ renewal: 'renew' | 'released' | null; changedAt: number | null }> {
+  const { status, row } = await verifyKeyRootRow(kv, config, {});
+  const changedAt = changedOf(row)?.at ?? null;
+  if (status.state !== 'match') return { renewal: null, changedAt };
+  if (status.change != null) return { renewal: 'renew', changedAt };
+  if (status.changedFrom == null) return { renewal: null, changedAt };
+  return { renewal: readKeyRootPrevious(config) != null ? 'renew' : 'released', changedAt };
 }
 
 /** Writes this core's transfer-links row (plain write: one sweep per core writes it). */
@@ -650,33 +661,51 @@ export async function writeTransferLinksRow (kv: Pick<KeyRootKv, 'setPlatformKv'
     ...((report.unprocessed ?? 0) > 0 ? { unprocessed: report.unprocessed } : {}),
     ...((report.mailOff ?? 0) > 0 ? { mailOff: report.mailOff } : {}),
     ...(report.released === true ? { released: true } : {}),
+    ...((report.left ?? 0) > 0 ? { left: report.left } : {}),
     at: report.at
   };
   await kv.setPlatformKv(transferLinksRowKey(coreId), JSON.stringify(row));
 }
 
 /**
- * After a finished change, on a core that no longer holds
- * `auth.keyRootPrevious`: writes its row as `released` unless it already is
- * (one write, then a read per pass).
+ * After a finished change (at `changedAt`, ms), on a core that no longer
+ * holds `auth.keyRootPrevious`: writes its row as `released` unless it already
+ * is since that change (a `released` row of an earlier change is written
+ * again). What its last count still found waiting is carried (`left`,
+ * `unprocessed`), never dropped. Returns the row written, or null (one write,
+ * then a read per pass).
  */
-export async function releaseTransferLinksRow (kv: Pick<KeyRootKv, 'getPlatformKv' | 'setPlatformKv'>, coreId: string | null, at: number): Promise<void> {
-  if (typeof kv.setPlatformKv !== 'function') return;
-  if (parseTransferLinksRow(await kv.getPlatformKv(transferLinksRowKey(coreId)))?.released === true) return;
-  await writeTransferLinksRow(kv, coreId, { waiting: 0, renewed: 0, renews: false, released: true, at });
+export async function releaseTransferLinksRow (kv: Pick<KeyRootKv, 'getPlatformKv' | 'setPlatformKv'>, coreId: string | null, at: number, changedAt: number): Promise<TransferLinksRow | null> {
+  if (typeof kv.setPlatformKv !== 'function') return null;
+  const last = parseTransferLinksRow(await kv.getPlatformKv(transferLinksRowKey(coreId)));
+  if (last?.released === true && last.at > changedAt) return null;
+  const counted = last != null && last.released !== true ? last : null;
+  const report: TransferLinksReport = {
+    waiting: 0,
+    renewed: 0,
+    renews: false,
+    released: true,
+    ...((counted?.waiting ?? 0) > 0 ? { left: counted!.waiting } : {}),
+    ...((counted?.unprocessed ?? 0) > 0 ? { unprocessed: counted!.unprocessed } : {}),
+    at
+  };
+  await writeTransferLinksRow(kv, coreId, report);
+  return { v: ROW_VERSION, ...report };
 }
 
 /**
  * A core in `transferLinksState`: `report`, the report counted (made after
  * `since` and after the core's last start, from its progress row; a
- * `released` one whatever its start), else null with `missing`: `none` (no
- * report since `since`) or `before-start` (its last report, `last`, predates
- * its last start: no pass since). `listed`: one of the platform's cores.
+ * `released` one whatever its start, when made after `releasedSince`), else
+ * null with `missing`: `none` (no report since `since`), `before-start` (its
+ * last report, `last`, predates its last start: no pass since) or
+ * `before-change` (`last` is `released` from an earlier change: no report
+ * since the last one). `listed`: one of the platform's cores.
  */
 export type TransferLinksCore = {
   id: string;
   report: TransferLinksRow | null;
-  missing?: 'none' | 'before-start';
+  missing?: 'none' | 'before-start' | 'before-change';
   last?: TransferLinksRow;
   startedAt: number | null;
   listed: boolean;
@@ -685,15 +714,16 @@ export type TransferLinksCore = {
 /**
  * `waiting` sums the reports counted; `complete` when every listed core has
  * one; `done` when, besides, none of them leaves a link depending on the
- * previous root (each is `released`, `off`, or a real pass that mails links
- * again, counted every account and found nothing waiting); `released` when
- * every listed core's report is `released`.
+ * previous root (each is `released` with nothing left waiting, `off`, or a
+ * real pass that mails links again, counted every account and found nothing
+ * waiting); `released` when every listed core's report is `released`.
  */
 export type TransferLinksState = { cores: TransferLinksCore[]; waiting: number; complete: boolean; done: boolean; released: boolean };
 
 /** Whether a counted report leaves no link depending on the previous root. */
 function reportDone (r: TransferLinksRow): boolean {
-  if (r.released === true || r.off === true) return true;
+  if (r.released === true) return (r.left ?? 0) === 0 && (r.unprocessed ?? 0) === 0;
+  if (r.off === true) return true;
   return r.renews === true && r.dryRun !== true && r.waiting === 0 && (r.unprocessed ?? 0) === 0 && (r.mailOff ?? 0) === 0;
 }
 
@@ -701,9 +731,12 @@ function reportDone (r: TransferLinksRow): boolean {
  * Per core (`coreIds`, and any core with a row), the report its sweep made
  * since `since` (ms; 0: any) and since its last start (a report from before
  * its last start is the count of another configuration, or of an earlier
- * change: shown as no pass since, never counted). See `TransferLinksState`.
+ * change: shown as no pass since, never counted). A `released` row counts
+ * whatever the core's start, only when made after `releasedSince` (ms: the
+ * end of the last change; an older one is the release of an earlier change).
+ * See `TransferLinksState`.
  */
-export async function transferLinksState (kv: Pick<KeyRootKv, 'listPlatformKvEntries'>, coreIds: readonly string[], since: number): Promise<TransferLinksState> {
+export async function transferLinksState (kv: Pick<KeyRootKv, 'listPlatformKvEntries'>, coreIds: readonly string[], since: number, releasedSince: number = 0): Promise<TransferLinksState> {
   if (typeof kv.listPlatformKvEntries !== 'function') throw new Error('key root: this platform store cannot list the transfer-links rows');
   const rows = new Map<string, TransferLinksRow>();
   for (const { key, value } of await kv.listPlatformKvEntries(KEY_ROOT_LINKS_PREFIX)) {
@@ -718,7 +751,11 @@ export async function transferLinksState (kv: Pick<KeyRootKv, 'listPlatformKvEnt
     const startedAt = starts.get(id)?.at ?? null;
     const base = { id, startedAt, listed: listed.has(id) };
     if (row == null) return { ...base, report: null, missing: 'none' };
-    if (row.released !== true && startedAt != null && row.at <= startedAt) return { ...base, report: null, missing: 'before-start', last: row };
+    if (row.released === true) {
+      if (row.at <= releasedSince) return { ...base, report: null, missing: 'before-change', last: row };
+    } else if (startedAt != null && row.at <= startedAt) {
+      return { ...base, report: null, missing: 'before-start', last: row };
+    }
     return { ...base, report: row };
   });
   const counted = cores.filter((c) => c.listed);

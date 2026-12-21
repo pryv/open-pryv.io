@@ -210,7 +210,7 @@ describe('[KRCA] a declared change of the key root, through the tools', function
       assert.match(finished.stdout, /Finished the change of the key root/);
       // the instruction and the state together: the transfer-links count (no sweep pass yet here), and its cadence
       assert.match(finished.stdout, /Open transfers waiting for their links mailed again under the link key in effect/);
-      assert.match(finished.stdout, /WARNING: \d+ core\(s\) have no sweep pass since their last start: the count is not complete/);
+      assert.match(finished.stdout, /WARNING: \d+ core\(s\) have no sweep pass since their last start or since the change: the count is not complete/);
       assert.match(finished.stdout, /then one every account\.autoDeletion\.sweepIntervalMs/);
       const after = JSON.parse(await platformDB.getPlatformKv(KEY_ROOT_CHECK_ROW));
       assert.deepEqual([after.checks, after.changed.from, after.change], [[c2], c1, undefined]);

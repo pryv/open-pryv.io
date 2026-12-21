@@ -564,19 +564,56 @@ describe('[KRC] a declared change of the key root', () => {
     // finished: still to renew while auth.keyRootPrevious is set, released once it is removed (written once)
     await startAt(S1(), 'core-a', 3900);
     await guard.settleKeyRootChange({ kv, config: S1(), keep: 'to', coreIds: ids, coreId: 'core-a', platformRows: { resealable: 0, unopened: [], telemetry: 'none' }, now: 4000 });
-    assert.equal(await guard.transferLinksRenewal(kv, S1()), 'renew');
-    assert.equal(await guard.transferLinksRenewal(kv, S2()), 'released');
-    await guard.releaseTransferLinksRow(kv, 'core-a', 5000);
-    await guard.releaseTransferLinksRow(kv, 'core-a', 6000);
-    assert.deepEqual(guard.parseTransferLinksRow(kv.rows.get(guard.transferLinksRowKey('core-a'))), { v: 1, waiting: 0, renewed: 0, renews: false, released: true, at: 5000 });
-    st = await guard.transferLinksState(kv, ids, 0);
+    assert.deepEqual(await guard.transferLinksRenewal(kv, S1()), { renewal: 'renew', changedAt: 4000 });
+    assert.deepEqual(await guard.transferLinksRenewal(kv, S2()), { renewal: 'released', changedAt: 4000 });
+    const rowOf = (id) => guard.parseTransferLinksRow(kv.rows.get(guard.transferLinksRowKey(id)));
+    // core-a's last count found nothing waiting: released as is, once
+    await guard.writeTransferLinksRow(kv, 'core-a', { waiting: 0, renewed: 0, renews: true, at: 4500 });
+    assert.equal((await guard.releaseTransferLinksRow(kv, 'core-a', 5000, 4000)).released, true);
+    assert.equal(await guard.releaseTransferLinksRow(kv, 'core-a', 6000, 4000), null, 'written once');
+    assert.deepEqual(rowOf('core-a'), { v: 1, waiting: 0, renewed: 0, renews: false, released: true, at: 5000 });
+    st = await guard.transferLinksState(kv, ids, 0, 4000);
     assert.deepEqual([st.released, st.done, st.cores.find((c) => c.id === 'core-b').report.waiting], [false, false, 1]);
-    await guard.releaseTransferLinksRow(kv, 'core-b', 5000);
-    st = await guard.transferLinksState(kv, ids, 0);
+    // core-b's last count still had a transfer waiting and accounts not processed: carried, never dropped, not done
+    const left = await guard.releaseTransferLinksRow(kv, 'core-b', 5000, 4000);
+    assert.deepEqual([left.left, left.unprocessed], [1, 2]);
+    assert.deepEqual(rowOf('core-b'), { v: 1, waiting: 0, renewed: 0, renews: false, unprocessed: 2, released: true, left: 1, at: 5000 });
+    st = await guard.transferLinksState(kv, ids, 0, 4000);
+    assert.deepEqual([st.released, st.complete, st.done], [true, true, false], 'released with transfers left waiting is never done');
+    await guard.writeTransferLinksRow(kv, 'core-b', { waiting: 0, renewed: 0, renews: false, released: true, at: 5000 });
+    st = await guard.transferLinksState(kv, ids, 0, 4000);
     assert.deepEqual([st.released, st.done, st.waiting], [true, true, 0]);
     // a released row counts whatever the core's start: a later restart does not hide it
     await startAt(S2(), 'core-a', 7000);
-    assert.equal((await guard.transferLinksState(kv, ids, 0)).released, true);
+    assert.equal((await guard.transferLinksState(kv, ids, 0, 4000)).released, true);
+
+    // A second change (R2 -> R3): the released rows of the first one are not counted for it.
+    const R3 = 'a-third-key-root-0123456789abcdef012345678';
+    const T1 = () => configOf({ 'auth:keyRoot': R3, 'auth:keyRootPrevious': R2, ...pinsOf(R1) });
+    const T2 = () => configOf({ 'auth:keyRoot': R3, ...pinsOf(R1) });
+    await guard.declareKeyRootChange({ kv, config: T1(), coreIds: ids, coreId: 'core-a', now: 8000 });
+    st = await guard.transferLinksState(kv, ids, 8000, 4000);
+    assert.deepEqual([st.complete, st.done, st.released], [false, false, false], 'declared: no pass since');
+    await startAt(T1(), 'core-a', 8500);
+    await startAt(T1(), 'core-b', 8600);
+    await guard.writeTransferLinksRow(kv, 'core-a', { waiting: 0, renewed: 0, renews: true, at: 8800 });
+    // finished before core-b's first pass under the new root: its released row (5000) is the first change's
+    await guard.settleKeyRootChange({ kv, config: T1(), keep: 'to', coreIds: ids, coreId: 'core-a', platformRows: { resealable: 0, unopened: [], telemetry: 'none' }, now: 9000 });
+    const changedAt = (await guard.keyRootChangeState(kv, T2(), ids)).changedAt;
+    assert.equal(changedAt, 9000);
+    st = await guard.transferLinksState(kv, ids, 0, changedAt);
+    const b2 = st.cores.find((c) => c.id === 'core-b');
+    assert.deepEqual([b2.report, b2.missing, b2.last.at, b2.last.released], [null, 'before-change', 5000, true]);
+    assert.deepEqual([st.complete, st.done, st.released], [false, false, false], 'a release of an earlier change never reads as done');
+    // core-b without auth.keyRootPrevious: the renewal says released, with the time of the second change; its row is written again
+    assert.deepEqual(await guard.transferLinksRenewal(kv, T2()), { renewal: 'released', changedAt: 9000 });
+    assert.deepEqual(await guard.releaseTransferLinksRow(kv, 'core-b', 9500, changedAt), { v: 1, waiting: 0, renewed: 0, renews: false, released: true, at: 9500 });
+    assert.equal(await guard.releaseTransferLinksRow(kv, 'core-b', 9600, changedAt), null, 'then once');
+    st = await guard.transferLinksState(kv, ids, 0, changedAt);
+    assert.deepEqual([st.cores.find((c) => c.id === 'core-b').report.at, st.done, st.released], [9500, true, false], 'core-a: 0 waiting, still holding auth.keyRootPrevious');
+    await guard.releaseTransferLinksRow(kv, 'core-a', 9700, changedAt);
+    st = await guard.transferLinksState(kv, ids, 0, changedAt);
+    assert.deepEqual([st.complete, st.done, st.released], [true, true, true]);
   });
 
   it('[KRC5] pin from the previous root equals a pin made before the change; status says where each dedicated key comes from (root, previous root, independent)', () => {
