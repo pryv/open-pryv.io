@@ -1785,11 +1785,12 @@ Answer `{ access: { id, apiEndpoint, expires }, reused }`. The endpoint (token i
 | `cmc-stamp-required` (403) | accepting | on a relationship with reach, an access created through the grant without a stamp |
 | `cmc-reach-stamp-refused` (403) | accepting | `data.reason`: `disabled` (the accepting core has reach off) or `reach-off` (the relationship's copy says false) |
 | `cmc-reach-stamp-invalid` (400) | accepting | the stamped access is not a `shared` access of `read` entries on named data streams, carries a feature entry, or outlives the accepting core's `maxTtl` |
+| `cmc-reach-child-update-refused` (403) | accepting | an `accesses.update` of a reach child by another access than the personal one (the consent grant included) changed its permissions or its expiry |
 | `cmc-scope-update-feature-refused` (400) | accepting | a scope update set a feature other than `reach: false` |
 
 ## What the accepting account sees
 
-A reach child is a `shared` access on the accepting account, created through the consent grant, named by the requesting core, with `clientData.cmc = { role: 'reach-child', actor: { name, clientId? }, group: { username, host }, viaAccessId, scopeStreamId, appCode }`: `actor` is the requesting core's word about its application (display text), the rest is rebuilt by the accepting core from the authenticated grant. It holds `read` entries only, plus `accessCreation`, `webhooks` and `secretSharing` `forbidden`, and expires within the accepting core's `cmc:reach:maxTtl`. It is listed under the grant and in the audit like any access the grant created; it ends with the grant, is narrowed with it, and is deleted when the account turns reach off.
+A reach child is a `shared` access on the accepting account, created through the consent grant, named by the requesting core, with `clientData.cmc = { role: 'reach-child', actor: { name, clientId? }, group: { username, host }, viaAccessId, scopeStreamId, appCode }`: `actor` is the requesting core's word about its application (display text), the rest is rebuilt by the accepting core from the authenticated grant. It holds `read` entries only, plus `accessCreation`, `webhooks` and `secretSharing` `forbidden`, and expires within the accepting core's `cmc:reach:maxTtl`. It is listed under the grant and in the audit like any access the grant created; it ends with the grant, is narrowed with it, and is deleted when the account turns reach off. Its permissions and expiry are changed by the personal access only (`cmc-reach-child-update-refused` for any other caller, the grant included).
 
 ---
 

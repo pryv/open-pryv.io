@@ -1475,14 +1475,29 @@ function createAccessUpdateForgePreventionHook (deps: Deps): Middleware {
  * refused; an update of OTHER `clientData` keys leaves the namespace as
  * stored and passes (a non-null `cmc` is refused by the forge hook before
  * this). The plugin's own writes go through the mall and never reach this
- * hook. Mirrors the DPoP binding guard.
+ * hook. Mirrors the DPoP binding guard. A reach child's permissions and
+ * expiry are changed by the personal access only.
  */
 function createAccessUpdateStampGuardHook (deps: Deps): Middleware {
-  return function cmcAccessUpdateStampGuard (_context, params, _result, next) {
+  return function cmcAccessUpdateStampGuard (context, params, _result, next) {
     const update = params?.update;
-    if (update == null || update.clientData === undefined) return next();
+    if (update == null) return next();
     const stored = params?.targetAccess?.clientData;
     if (stored == null || typeof stored !== 'object' || stored.cmc == null) return next();
+    // A reach access keeps what the accepting core admitted at its creation
+    // (read only, this core's maxTtl, the three forbids): only the personal
+    // access changes its permissions or its expiry. The plugin's own
+    // narrowing goes through the mall; deletion stays allowed.
+    const role = (stored.cmc as { role?: unknown } | null)?.role;
+    const isPersonal = (context?.access as { isPersonal?: () => boolean } | null | undefined)?.isPersonal?.() === true;
+    if (role === C.ROLE_REACH_CHILD && !isPersonal &&
+        (update.permissions !== undefined || update.expires !== undefined || update.expireAfter !== undefined)) {
+      return next(deps.errors.forbidden(
+        'The permissions and the expiry of a reach access are changed by the account owner only',
+        { id: CmcErrorIds.REACH_CHILD_UPDATE_REFUSED }
+      ));
+    }
+    if (update.clientData === undefined) return next();
     const sent = update.clientData;
     const removes = sent === null || (typeof sent === 'object' && Object.prototype.hasOwnProperty.call(sent, 'cmc'));
     if (!removes) return next();

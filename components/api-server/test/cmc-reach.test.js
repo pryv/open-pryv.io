@@ -248,6 +248,36 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
       assert.deepStrictEqual(refusedStamp.body.error.data, { id: 'cmc-reach-stamp-refused', reason: 'reach-off' });
     });
 
+    it('[RST7] the grant cannot raise a level, drop a forbid nor extend the expiry of a reach child; the owner still narrows; the grant still deletes', async function () {
+      const rel = await relate('stamp-frozen');
+      const res = await createThroughGrant(rel, REACH_BODY({ permissions: [{ streamId: 'notes', level: 'read' }, { streamId: 'vitals', level: 'read' }] }));
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      const child = res.body.access;
+      const put = async (token, update) => {
+        const head = await accessById(patient, child.id);
+        return coreRequest.put(patient.accessesPath + '/' + encodeURIComponent(head.id)).set('Authorization', token).send(update);
+      };
+      const streamsOnly = child.permissions.filter((p) => p.streamId != null);
+      const forbids = child.permissions.filter((p) => p.feature != null);
+      for (const update of [
+        { permissions: [{ streamId: 'vitals', level: 'contribute' }, ...forbids] },
+        { permissions: streamsOnly },
+        { expireAfter: 7000 },
+      ]) {
+        const r = await put(rel.grant.token, update);
+        assert.strictEqual(r.status, 403, JSON.stringify(update) + ' ' + JSON.stringify(r.body));
+        assert.strictEqual(r.body.error.data?.id, 'cmc-reach-child-update-refused', JSON.stringify(r.body));
+      }
+      const stored = await accessById(patient, child.id);
+      assert.deepStrictEqual(stored.permissions, child.permissions);
+      assert.strictEqual(stored.expires, child.expires);
+      const narrowed = await put(patient.token, { permissions: [{ streamId: 'notes', level: 'read' }, ...forbids] });
+      assert.strictEqual(narrowed.status, 200, JSON.stringify(narrowed.body));
+      const head = await accessById(patient, child.id);
+      const del = await coreRequest.delete(patient.accessesPath + '/' + encodeURIComponent(head.id)).set('Authorization', rel.grant.token);
+      assert.strictEqual(del.status, 200, JSON.stringify(del.body));
+    });
+
     it('[RAS6A] the patient turns reach off: its reach children are deleted at once and a new stamp is refused', async function () {
       const rel = await relate('stamp-off');
       const res = await createThroughGrant(rel, REACH_BODY());

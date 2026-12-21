@@ -451,6 +451,9 @@ const CmcErrorIds = {
   REACH_STAMP_REFUSED: 'cmc-reach-stamp-refused',
   REACH_STAMP_INVALID: 'cmc-reach-stamp-invalid',
   STAMP_REQUIRED: 'cmc-stamp-required',
+  // Accepting core, accesses.update of a reach access by another access than
+  // the personal one, changing its permissions or its expiry (403).
+  REACH_CHILD_UPDATE_REFUSED: 'cmc-reach-child-update-refused',
 
   // --- Group accounts: membership offers (refused at write and at accept) ---
   // A `consent/request-cmc` with `request.membership: true` asked for more
