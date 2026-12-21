@@ -87,6 +87,25 @@ function grantsOf (all: AccessRow[], clientId: string): AccessRow[] {
   return all.filter((a) => a?.type !== 'personal' && (isRegistryGrantOf(a, clientId) || bound.has(parseAccessRef(a.id).base)));
 }
 
+/**
+ * Whether the account `userId` holds a live (not expired) registry grant of
+ * `clientId`; null when the account is not on this core (the operator CLI's
+ * `unbind` check: only the account's home core can tell).
+ */
+export async function hasLiveRegistryGrant (clientId: string, userId: string): Promise<boolean | null> {
+  const username = await (await getUsersLocalIndex()).getUsername(userId);
+  if (typeof username !== 'string' || username.length === 0) return null;
+  const storageLayer = await getStorageLayer();
+  // Its own projection (the purge's drops `deleted`): a deleted row, should
+  // the repository ever answer one, is never a live grant.
+  const all = (await fromCallback((cb: NodeCallback) =>
+    storageLayer.accesses.find({ id: userId, username }, { type: 'app', name: REGISTRY_GRANT_PREFIX + clientId }, null, cb)) as
+    Array<AccessRow & { expires?: number | null; deleted?: unknown }>) ?? [];
+  const now = Date.now() / 1000;
+  return all.some((a) => a?.type === 'app' && a.name === REGISTRY_GRANT_PREFIX + clientId && a.deviceName === REGISTRY_GRANT_DEVICE &&
+    a.deleted == null && !(typeof a.expires === 'number' && a.expires <= now));
+}
+
 /** Purge `clientId`'s grants, sessions and chains on this core. */
 export async function purgeClientGrants (clientId: string): Promise<PurgeCounts> {
   if (typeof clientId !== 'string' || clientId.length === 0) throw new Error('clientId required');

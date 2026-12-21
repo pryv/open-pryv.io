@@ -226,8 +226,10 @@ export type HookCtx = {
    * `authorization_code`, `refresh_token`, `token-exchange` (see `actor`),
    * `access-exchange` (the token exchange of a shared access: `clientId` and
    * `client` are the caller, `audience` the resource the session is issued
-   * for, no actor; its response reserves the exchange's keys too) or
-   * `introspection`.
+   * for, no actor; its response reserves the exchange's keys too),
+   * `client_credentials` (a client bound to one account, under that
+   * account's grant: no user present, no launch, `audience` its one resource
+   * server) or `introspection`.
    */
   grantType: string;
   scopeTokens: string[];

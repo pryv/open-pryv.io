@@ -291,6 +291,11 @@ export default function mountOAuth2 (expressApp: ExpressApp, app: AppLike): void
       meetWithSubject: sessions.meetWithSubject,
       issueAccessSession: sessions.issueAccessSession,
     },
+    boundClientCredentials: {
+      readBoundGrant: sessions.readBoundGrant,
+      meetWithGrant: sessions.meetWithGrant,
+      issueBoundSession: sessions.issueBoundSession,
+    },
     isPlatformRoutedLabel,
     resolveAccountName: sessions.resolveAccountName,
     // Asked only while `oauth:perUserIssuer` is on (see perUserIssuer.ts).

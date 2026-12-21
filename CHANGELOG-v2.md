@@ -79,6 +79,29 @@
 - Docs: the boot cache carries a core's worker processes through a platform store outage; a full start of a core (its
   master) still needs the store (the wording since 2.0.0-rc.108 said a restarted core ran on its cache).
 
+### OAuth: client credentials for a registry client bound to one account
+
+- `bin/oauth-client.js create-registry --account-binding` (also on `update`, a vetted field) registers a client
+  that serves the first account consenting to it and no other: another account is refused at
+  `/oauth2/authorize/offer` and `/accept` (`403 access_denied`, `reason: 'client-bound-elsewhere'`). With
+  `private_key_jwt` it obtains, by `grant_type=client_credentials`, a session of at most five minutes holding what
+  that account's grant holds (or less, by `scope` in the extension's grammar), issued for its single resource server
+  and usable through that server's token exchange only (refused at the data API). The session hangs on the grant:
+  it ends or narrows with it; the same scope again answers the same token while it has more than a minute left (a
+  token is never ended before its `expires_in` by another request of its scope); at most 16 scopes with a live
+  session per grant. No refresh token, `id_token` nor `apiEndpoint`. Such a client needs exactly one fixed
+  audience, `authorization_code` and `client_credentials`, and no secret. The binding outlives the grant;
+  `bin/oauth-client.js unbind <clientId>` releases it (refused while the account holds a live grant, unless
+  `--force`, then `purge-grants`), `show` prints it; `bind <clientId> --username <name>` names the account before any
+  consent (check `show` before the first use otherwise: the first consenting account is bound). A grant given to an
+  earlier registration of the same client id never serves a later one. Hooks see `grantType: 'client_credentials'`. New audit events
+  `oauth.client.account_bound`, `oauth.client.account_unbound`, `oauth.token.client_credentials_refused`; the
+  issuance row (`oauth.token.issued.client_credentials`) carries `bound: true`. Account-backed `client_credentials`
+  is unchanged. No configuration key.
+- A client assertion (`private_key_jwt`) whose header names a key set (`jku`) other than the client's registered
+  `jwks_uri` is now refused (`invalid_client`), for every client; with an inline key set any `jku` is refused. The
+  keys were and are always read from the registered set.
+
 ### OAuth: exchanging a shared access for a session bound to a resource server
 
 - Token exchange accepts a second subject type, `urn:pryv:params:oauth:token-type:access`: a registry client

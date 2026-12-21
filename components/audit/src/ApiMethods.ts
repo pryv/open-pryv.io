@@ -202,8 +202,11 @@ const ALL_METHODS = [
   'oauth.token.exchange_refused',
   'oauth.token.access_exchanged',
   'oauth.token.access_exchange_refused',
+  'oauth.token.client_credentials_refused',
   'oauth.client.metadata_fetched',
   'oauth.client.metadata_refused',
+  'oauth.client.account_bound',
+  'oauth.client.account_unbound',
   // Third-party sign-in (OIDC relying party). Emitted from routes/sso.ts's
   // onIdentity (a bare api.call bypasses the method-wrapper audit, like oauth2).
   // sso.login is user-resolved (the signed-in account's trail); sso.failed too:
@@ -341,8 +344,10 @@ const WITHOUT_USER_METHODS = [
   'oauth.token.introspected',
   'oauth.token.exchange_refused',
   'oauth.token.access_exchange_refused',
+  'oauth.token.client_credentials_refused',
   'oauth.client.metadata_fetched',
   'oauth.client.metadata_refused',
+  'oauth.client.account_unbound',
   // SSO refusals resolve no user (no-account / unproved email).
   'sso.refused',
   ...AREAS.flatMap((a) => a.withoutUser)

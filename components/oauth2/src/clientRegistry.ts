@@ -38,7 +38,7 @@ import { isLifetime, MAX_ACCESS_EXCHANGE_TTL } from './clientLifetimes.ts';
 import { hostingsOf, hostingOf, placeHosting } from 'business/src/admin/scopes.ts';
 import { MAX_PREVIOUS_SECRET_WINDOW_MS } from './clientSecret.ts';
 import { isMetadataClientKey, metadataClientKey, clientIdUrlSyntaxProblem } from './clientMetadataId.ts';
-import { audienceProbe } from './audienceTemplate.ts';
+import { audienceProbe, USERNAME_PLACEHOLDER } from './audienceTemplate.ts';
 const require = createRequire(import.meta.url);
 
 const storage = require('./storage.ts');
@@ -315,6 +315,7 @@ function validateMetadataClient (client: OAuthClient): void {
     ['canExchange', client.canExchange === true],
     ['canExchangeAccess', client.canExchangeAccess === true],
     ['accessExchangeTTL', client.accessExchangeTTL != null],
+    ['accountBinding', client.accountBinding === true],
     ['allowFeatures', Array.isArray(client.allowFeatures) && client.allowFeatures.length > 0],
     ['anyAudience', client.anyAudience === true],
     ['allowInsecureRedirect', client.allowInsecureRedirect === true],
@@ -463,9 +464,7 @@ function validateRegistryClient (client: OAuthClient, previous?: OAuthClient | n
       !sameKeySet(client, previous)) {
     throw new Error('registry client: jwks, jwksUri and tokenEndpointAuthSigningAlgs go with private_key_jwt only');
   }
-  if (client.grantTypes.includes('client_credentials')) {
-    throw new Error('registry client: client_credentials is not available (no app account)');
-  }
+  validateAccountBinding(client);
   if (client.subjectType != null && client.subjectType !== 'public' && client.subjectType !== 'pairwise') {
     throw new Error('registry client: subjectType must be public or pairwise');
   }
@@ -541,6 +540,40 @@ function validateRegistryClient (client: OAuthClient, previous?: OAuthClient | n
         client.allowFeatures.some((f) => !REGISTRY_DEFAULT_FORBIDDEN_FEATURES.includes(f))) {
       throw new Error('registry client: allowFeatures may only list ' + REGISTRY_DEFAULT_FORBIDDEN_FEATURES.join(', '));
     }
+  }
+}
+
+/**
+ * A registry client bound to one account (`accountBinding`): it serves the
+ * first account that consents to it and may then use `client_credentials`
+ * for a short session under that account's grant, issued for its one
+ * resource server. So it authenticates with its key only (no secret), names
+ * exactly one fixed audience, and keeps the consent that binds
+ * (`authorization_code`). Without the flag a registry client has no
+ * `client_credentials` grant (no app account behind it).
+ */
+function validateAccountBinding (client: OAuthClient): void {
+  if (client.accountBinding != null && typeof client.accountBinding !== 'boolean') {
+    throw new Error('registry client: accountBinding must be true or false');
+  }
+  if (client.accountBinding !== true) {
+    if (client.grantTypes.includes('client_credentials')) {
+      throw new Error('registry client: client_credentials is not available (no app account; register the client with an account binding)');
+    }
+    return;
+  }
+  if (client.tokenEndpointAuthMethod !== 'private_key_jwt') {
+    throw new Error('registry client: an account binding needs private_key_jwt');
+  }
+  if (client.clientSecretHash != null || client.previousSecretHash != null) {
+    throw new Error('registry client: an account binding takes no client secret');
+  }
+  const audiences = client.allowedAudiences ?? [];
+  if (client.anyAudience === true || audiences.length !== 1 || String(audiences[0]).includes(USERNAME_PLACEHOLDER)) {
+    throw new Error('registry client: an account binding needs exactly one fixed audience (no "any audience", no ' + USERNAME_PLACEHOLDER + ')');
+  }
+  if (!client.grantTypes.includes('authorization_code')) {
+    throw new Error('registry client: an account binding needs authorization_code (the consent that binds the account)');
   }
 }
 
@@ -706,14 +739,15 @@ export function clientUnavailable (client: OAuthClient, config?: { get (key: str
  * role too: it decides which users' authorizations the client may reach (every
  * one issued for an audience it lists), and the shared-access exchange role
  * and its lifetime (which shared accesses it may turn into sessions, and for
- * how long). Not the subject type
+ * how long). The account binding too (it opens `client_credentials` on the
+ * bound account's grant). Not the subject type
  * (its own confirmation and the user's acknowledgement), the display texts,
  * regions nor the entry ceiling.
  */
 export const VETTED_FIELDS = [
   'redirectUris', 'scope', 'jwks', 'jwksUri', 'tokenEndpointAuthMethod', 'tokenEndpointAuthSigningAlgs', 'grantTypes',
   'allowedAudiences', 'anyAudience', 'allowFeatures', 'canIntrospect', 'canExchange', 'canExchangeAccess', 'launchTypes',
-  'accessTokenTTL', 'accessExchangeTTL', 'refreshTokenTTL', 'refreshTokenAbsoluteTTL', 'offlineAccessAllowed',
+  'accessTokenTTL', 'accessExchangeTTL', 'refreshTokenTTL', 'refreshTokenAbsoluteTTL', 'offlineAccessAllowed', 'accountBinding',
 ] as const;
 
 /** The vetted fields that differ between two versions of a row. */
@@ -733,7 +767,9 @@ const GRANT_LIST_FIELDS = ['scope', 'allowedAudiences', 'allowFeatures', 'launch
 // withdrawn: the sessions already issued (up to 90 days) are answered
 // inactive at introspection and refused as a subject of the token exchange
 // from then on (the row is read at each use); a purge deletes them.
-const GRANT_FLAG_FIELDS = ['anyAudience', 'canExchange', 'canExchangeAccess'] as const;
+// `accountBinding` withdrawn: no further client_credentials session; those
+// issued end within their lifetime (five minutes at most).
+const GRANT_FLAG_FIELDS = ['anyAudience', 'canExchange', 'canExchangeAccess', 'accountBinding'] as const;
 
 /**
  * The fields of what a client may be granted that an update narrowed (an

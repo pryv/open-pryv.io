@@ -39,6 +39,8 @@ import { clientMetadataSettings } from './clientMetadataConfig.ts';
  * - `oauth:audienceBoundSessions` is false while a client may exchange
  *   tokens: the tokens issued for a resource server also work directly at
  *   the data API;
+ * - it is false while a client is bound to one account: its
+ *   client_credentials requests are refused on this core;
  * - it is true (the default) while a client may obtain tokens for a resource
  *   server and no client may exchange: those tokens are refused at the data
  *   API and no resource server can exchange them. Coarse on purpose (any
@@ -51,6 +53,7 @@ export async function checkRegistryClients (platform: PlatformDB, config?: { get
   const exchanging: string[] = [];
   const accessExchanging: string[] = [];
   const withAudience: string[] = [];
+  const accountBound: string[] = [];
   for (const id of ids) {
     let client: OAuthClient | null;
     try {
@@ -73,6 +76,7 @@ export async function checkRegistryClients (platform: PlatformDB, config?: { get
     if (client.kind !== 'registry') continue;
     if (client.canExchange === true) exchanging.push(id);
     if (client.canExchangeAccess === true) accessExchanging.push(id);
+    if (client.accountBinding === true) accountBound.push(id);
     if (client.anyAudience === true || (Array.isArray(client.allowedAudiences) && client.allowedAudiences.length > 0)) withAudience.push(id);
     const max = checkMaxSet(client);
     if (!max.ok) {
@@ -102,6 +106,11 @@ export async function checkRegistryClients (platform: PlatformDB, config?: { get
       warnings++;
       logServerWarning(`oauth registry client(s) ${accessExchanging.join(', ')} may exchange shared accesses, but oauth.audienceBoundSessions ` +
         'is false on this core: the sessions they obtain also work directly at the data API.');
+    }
+    if (!bound && accountBound.length > 0) {
+      warnings++;
+      logServerWarning(`oauth registry client(s) ${accountBound.join(', ')} are bound to one account, but oauth.audienceBoundSessions ` +
+        'is false on this core: their client_credentials requests are refused here.');
     }
     if (!bound && exchanging.length > 0) {
       warnings++;

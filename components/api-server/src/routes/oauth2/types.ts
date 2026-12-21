@@ -31,6 +31,13 @@ export const DERIVED_DEVICE_PREFIX = 'oauth-exchange:';
  * name, deviceName) is one row per access, caller, resource and scope.
  */
 export const ACCESS_EXCHANGE_DEVICE_PREFIX = 'oauth-access-exchange:';
+/**
+ * The device name of a session a client bound to one account obtained by
+ * `client_credentials`: this prefix, the grant's base id and a digest of the
+ * scope's grammar tokens, so (type, name, deviceName) is one row per grant
+ * and scope.
+ */
+export const CLIENT_CREDENTIALS_DEVICE_PREFIX = 'oauth-client-credentials:';
 
 /**
  * Structural view of the members this module touches on a business
@@ -101,6 +108,11 @@ export type DataGrant = {
        * re-cutting it, and a purge of its client leaves the access alone.
        */
       accessExchange?: boolean;
+      /**
+       * A session a client bound to one account obtained by
+       * `client_credentials`, under that account's grant (`dataGrantId`).
+       */
+      clientCredentials?: boolean;
       /**
        * The launch context of the authorization a session comes from (and of
        * an access such a session created): follows the session's authority

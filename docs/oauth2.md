@@ -508,9 +508,10 @@ be intersected with them.
   registered for the `refresh_token` grant), `openid` asks for an `id_token`
   and is refused (`invalid_scope`) unless `oauth:signingKeys` lists a key
   (§ 2).
-- `client_credentials` and DPoP-bound tokens are not available to registry
-  clients (a DPoP proof at `/oauth2/token` is refused with `invalid_request`
-  before the code or refresh token is used).
+- DPoP-bound tokens are not available to registry clients (a DPoP proof at
+  `/oauth2/token` is refused with `invalid_request` before the code or refresh
+  token is used), nor is `client_credentials`, except for a client bound to one
+  account (below, "Client credentials for a client bound to one account").
 - A client registered with audiences (`--audience`) must name one of them in
   the `aud` parameter of `/oauth2/authorize`, or in its RFC 8707 spelling
   `resource` (a trailing slash and the case of the scheme and host are
@@ -656,7 +657,8 @@ code grant the code is then used up like any other binding failure, on the
 refresh grant the refresh token stays usable. A code without an audience
 takes no `resource`. A refresh token issued without an audience (any chain
 from before this release) ignores `resource` and stays unbound until the
-user re-authorizes. `client_credentials` ignores `resource`.
+user re-authorizes. An app-account client's `client_credentials` ignores
+`resource`; a client bound to one account accepts only its own audience there.
 Nothing is added to the discovery document (RFC 8707 registers no metadata).
 On the token exchange (§ 1e), `resource` keeps its RFC 8693 meaning, the
 target of the requested token (it must name this server); where the subject
@@ -733,6 +735,107 @@ change of subject mode, a refresh-token reuse or the account's deletion
 releases it, and a later consent gets a new one. Revoking a token
 (`/oauth2/revoke`) or the retirement of a session on refresh keeps the alias
 with the grant.
+
+### Client credentials for a client bound to one account
+
+A registry client registered with `--account-binding` (§ 3b) serves one
+account: the account the operator names with `bind`, else the first account
+that consents to it. Any other account is refused.
+With its key it then obtains, without a user present, a session of at most
+five minutes holding what that account's grant holds (or less, by `scope`),
+issued for the client's single resource server and usable only through that
+resource server's token exchange (§ 1e). The session ends with the grant.
+Only the operator can release the binding.
+
+**Who.** A registry client with `--account-binding`: `private_key_jwt` only
+(no secret), exactly one `--audience` (no `{username}` entry, never
+`--any-audience`), `--grant-type authorization_code` (the consent that binds)
+and `client_credentials`. Without the flag a registry client cannot list
+`client_credentials`. The flag is a vetted field (a change puts an active
+client under review); withdrawing it stops new sessions, those issued end
+within their five minutes.
+
+**The binding.** The operator names the account before any consent with
+`bin/oauth-client.js bind <clientId> --username <name>` (on the account's
+home core): the consent then only confirms it. Without that, the first
+`/oauth2/authorize/accept` of the client binds it to the consenting account,
+as the last step before the consent is written (one atomic write: of two
+accounts consenting at once, one is bound and the other refused; if the
+consent then fails and the account holds no live grant of the client, the
+binding it wrote is removed). The client id is public: any account that can
+reach the consent screen may be the first. **Bind the account first, or check
+with `show` who the first consent bound, before pointing the backend at the
+client.** Another account is refused at `/offer` (signed in) and at `/accept`: `403
+access_denied` with `reason: 'client-bound-elsewhere'`, nothing written, the
+refusal audited with the attempting account on the platform trail. The bound
+account consents again as usual. The binding outlives the grant: when the
+account deletes its grant, nobody else can take the client meanwhile, and
+the account's next consent is served again. It is its own platform key
+(`oauth-client-binding/<clientId>`: the account's user id and the core it
+was made on, never a username), so a client revoked and registered again
+under the same id serves the same account; that account still has to consent
+to the new registration (a grant given before the registration in force,
+`registeredAt`, never serves it, and a revoke tombstone of a bound client is
+kept while the binding lives). The operator releases it with
+`bin/oauth-client.js unbind <clientId>` (§ 3b), then runs `purge-grants` when
+the former account's grant must end too; `show` prints it. An erased account
+leaves its binding in place (the client then answers `invalid_grant`): the
+operator releases it with `unbind --force`.
+
+**Request.** `POST /oauth2/token`:
+
+| Parameter | Rule |
+|---|---|
+| `grant_type` | `client_credentials` |
+| `client_assertion`, `client_assertion_type` | required: the client's `private_key_jwt` assertion (`client_id` optional next to it); a secret, or no assertion, is `401 invalid_client` |
+| `scope` | optional, in the extension's grammar, within the client's registered scope; absent: everything the grant holds; no `openid` nor `offline_access` (`invalid_scope`) |
+| `resource` / `audience` | optional; when given, the client's one audience (else `invalid_target`) |
+
+**Checks, in order.** The assertion (`jti` single use, `aud` the token
+endpoint, a `jku` header other than the registered `jwks_uri` refused); the
+client active (`unauthorized_client`; a client ever revoked is read at the
+leader); the binding (none: `invalid_grant` "no account is bound to this
+client"); the bound account on this core (another core: `421 wrong_core`
+with `coreUrl` when that core's URL is known, else `invalid_grant`; bound on
+this core and unknown here, an erased account: `invalid_grant`); the
+account not suspended, its live registry grant for the client, made after
+the client's last revoke and its current registration (else `invalid_grant`); `oauth.audienceBoundSessions`
+on this core (else `unauthorized_client`, and a server log line: with it off
+the session would open the data API directly, which this grant never gives);
+the scope (`invalid_scope`, also when it leaves no stream of the grant).
+
+**What the session holds.** The scope's permissions met with the grant
+through the stream tree, the refresh of a session's rule: never more than the
+grant, its forbidden features (a registry grant's default forbids included)
+reach the session.
+
+**Reuse.** The same scope again answers **the same token** while it has more
+than a minute left and holds what the grant gives now (its expiry is not
+moved). With a minute or less left, a new session is minted and the old one
+runs to the expiry it was issued with (a token is never ended before its
+`expires_in` by another request of the same scope); a session that no longer
+holds what the grant gives, or was made before the client's last revoke, is
+deleted. At most 16 scopes with a live session per grant (one scope holds two
+sessions while its old one runs out; `invalid_request` "too many sessions for
+this client"). A request that races a change of the grant answers
+`invalid_grant` and leaves no session.
+
+**Response** (`Cache-Control: no-store`): `access_token`, `token_type:
+Bearer`, `expires_in` (300 at most, or the client's shorter access-token
+lifetime), `scope` (the extension's echo), the client's `--extra` fields and
+what the `tokenResponse` hook adds (`ctx.grantType` is `client_credentials`,
+`ctx.audience` the client's audience, no launch). No `apiEndpoint`, no
+`api_base`, no `refresh_token`, no `id_token`.
+
+**The session.** An ordinary session of the grant: named `oauth:<clientId>`,
+`clientData.oauth.dataGrantId` the grant, `clientData.oauth.audience` the
+client's audience, `clientData.oauth.clientCredentials: true`. So everything
+that ends or narrows a grant applies: the grant deleted (the session and the
+sessions a resource server derived from it end at once), the owner narrowing
+it (re-cut at once), the client revoked, suspended or purged, the account
+suspended. Introspection and RFC 7009 revocation work as for any session; the
+resource server's token exchange takes it as any session issued for its
+audience.
 
 ---
 
@@ -2164,7 +2267,7 @@ node bin/oauth-client.js create-registry <clientId> \
     [--jwks-file <path> | --jwks-json <json> | --jwks-uri <https-url>] [--signing-alg <alg> ...] \
     [--access-token-ttl <s>] [--refresh-token-ttl <s>] [--refresh-token-absolute-ttl <s>] \
     [--offline-access true|false] [--can-introspect] [--can-exchange] \
-    [--can-exchange-access [--access-exchange-ttl <s>]] \
+    [--can-exchange-access [--access-exchange-ttl <s>]] [--account-binding] \
     [--allow-insecure-redirect] [--allow-feature webhooks|secretSharing|accessCreation ...] \
     [--extra <key>=<value> ...] [--grant-type <name> ...] \
     [--name <s>] [--logo-uri <s>] [--client-uri <s>] [--policy-uri <s>] [--tos-uri <s>] \
@@ -2175,6 +2278,8 @@ node bin/oauth-client.js suspend <clientId>
 node bin/oauth-client.js resume  <clientId>
 node bin/oauth-client.js update  <clientId> [flags] [--approve]
 node bin/oauth-client.js purge-grants <clientId> --yes
+node bin/oauth-client.js unbind <clientId> [--force]
+node bin/oauth-client.js bind <clientId> --username <name>
 node bin/oauth-client.js validate <clientId> --digest <review digest>
 node bin/oauth-client.js unvalidate <clientId>
 ```
@@ -2233,11 +2338,39 @@ Flags:
   not capped by `oauth.accessTokenTTL`; default: the client's access-token
   lifetime. `show` prints `can exchange access: yes (…)`. Both are vetted
   fields (below).
+- **`--account-binding`** (also on `update`; `false` withdraws it): the
+  client serves one account, the first that consents to it, and may then
+  obtain by `client_credentials` a session of at most five minutes under that
+  account's grant, issued for its one audience (§ 1c, client credentials for a
+  client bound to one account). Needs `--auth-method private_key_jwt`, exactly
+  one `--audience` without `{username}` (never `--any-audience`), and
+  `--grant-type authorization_code --grant-type client_credentials`. A vetted
+  field (below); withdrawing it stops new sessions (those issued end within
+  five minutes) and keeps the binding. `show` prints the bound account (its
+  user id and the core it was bound on), or that none is bound yet.
+  **`bind <clientId> --username <name>`** names the account before any
+  consent (run it on the account's home core): only that account can then
+  consent. First writer wins: refused when the client is bound to another
+  account, nothing changed when it is bound to this one; recorded in the
+  account's trail (`oauth.client.account_bound`, `source: operator`). Without
+  it the first consenting account is bound: check `show` before the backend's
+  first use.
+  **`unbind <clientId>`** releases the binding (the next account consenting, or
+  a `bind`, takes it): run it on the bound account's home core, which checks
+  the account holds no live grant of the client; `--force` releases it all the
+  same (from any core): no further session is issued to the former account,
+  those issued end within five minutes, and its grant, sessions and refresh
+  tokens are left. **Then run `purge-grants <clientId> --yes` on that
+  account's home core**: until then the client holds authorizations on two
+  accounts once another binds (the command prints this step). `revoke` keeps
+  the binding (a registration under the same id serves the same account once
+  it consents again) and says so.
 - **`--extra <key>=<value>`** (repeatable): a static field added to every
   token response of the client (`true`, `false` and numbers are stored as
   such, anything else as a string). Keys the core owns are ignored.
 - **`--grant-type`** defaults to `authorization_code` and `refresh_token`;
-  `client_credentials` is refused for registry clients.
+  `client_credentials` is refused for registry clients, except with
+  `--account-binding`.
 - `--name` (the `client_name`, default the client id), `--logo-uri`,
   `--client-uri`, `--policy-uri`, `--tos-uri` are returned to the consent UI by
   `/oauth2/authorize/offer`. `--contact` and `--launch-type` are stored on the
@@ -2465,7 +2598,10 @@ or more (RS256, RS384). A key with private members is refused; a key may carry `
 `alg` (it then verifies that algorithm only), `use` (`sig` only) and `key_ops`
 (must include `verify`). A set of more than one key needs a distinct `kid` on every key, and an assertion must
 then name its key in its `kid` header. An algorithm is verified only with a key
-of its type: an RS384 header naming an EC key is refused.
+of its type: an RS384 header naming an EC key is refused. The keys are always
+read from the registered set: an assertion whose header names a key set
+(`jku`) is refused unless it names exactly the client's `--jwks-uri` (with an
+inline set, any `jku` is refused).
 
 `--jwks-uri` is fetched by the core like any counterparty call: `https` only,
 no redirect followed, a `200` answer of at most 64 KiB (up to 100 keys), a 5
@@ -3174,12 +3310,15 @@ Collect these for security monitoring and incident response.
 |---|---|
 | `oauth.consent.shown` | consent screen presented to the user |
 | `oauth.consent.granted` | user approved the authorization request |
-| `oauth.consent.refused` | user declined the authorization request, or the core refused the consent (`reason`, e.g. `user-declined`, `permission-level-conflict`, `wrong-core`, `audience-account-mismatch`, `audience-not-listed`, `issuer-account-mismatch`, `launch-refused`, `launch-used`, `launch-expired`, `launch-wrong-account`) |
+| `oauth.consent.refused` | user declined the authorization request, or the core refused the consent (`reason`, e.g. `user-declined`, `permission-level-conflict`, `wrong-core`, `audience-account-mismatch`, `audience-not-listed`, `issuer-account-mismatch`, `launch-refused`, `launch-used`, `launch-expired`, `launch-wrong-account`, `client-bound-elsewhere` with the attempting account in `attemptedBy`) |
 | `oauth.code.exchanged` | authorization code successfully exchanged for tokens |
 | `oauth.code.reused` | an already-consumed authorization code was presented again (attack signal) |
 | `oauth.nonce.reused` | an OpenID Connect nonce already used by the client came back at a code exchange (refused; the code by its hash, never the nonce) |
 | `oauth.token.issued.authorization_code` | access token issued via the authorization-code grant |
-| `oauth.token.issued.client_credentials` | access token issued via the client-credentials grant |
+| `oauth.token.issued.client_credentials` | access token issued via the client-credentials grant; for a client bound to one account (§ 1c): `userId` the bound account, `accessId`, `dataGrantAccessId`, `grantedScope`, `bound: true`, `reused`; never a token |
+| `oauth.token.client_credentials_refused` | an authenticated client-credentials request of a client bound to one account was refused (`reason`: `not-entitled`, `request-shape`, `no-binding`, `wrong-core`, `account-unknown`, `account-suspended`, `no-grant`, `audience-binding-off`, `scope-refused`, `too-many-sessions`; syslog only, never the assertion) |
+| `oauth.client.account_bound` | a client registered with `--account-binding` was bound to the account (`userId`): by its first consent, or by the operator's `bind` (`source: operator`) |
+| `oauth.client.account_unbound` | the operator released a client's binding (`unbind`): `boundUserId`, `source: operator`; syslog only |
 | `oauth.token.refreshed` | access token renewed via the refresh grant |
 | `oauth.token.reuse_detected` | a consumed or ended refresh token was presented again (`reason`: `revoked-token`, `foreign-client`, `within-grace`, or `chain-revoked`: theft signal, the chain is revoked) |
 | `oauth.token.dpop_mismatch` | a refresh carried a DPoP proof that does not match the chain's key (refused) |
@@ -3243,6 +3382,9 @@ single-use, so a reuse means either a broken client or a stolen code.
 | HTML 400, `access_denied` or `unauthorized_client` "this client is suspended"; data API 403 "The application access is suspended." | the client was suspended (`resume <clientId>`, § 3b) |
 | the same with "this client is under review" / "The application access is under review." | a vetted field of the client changed without `--approve` (`update <clientId> --approve`, § 3b) |
 | token exchange: `400 unauthorized_client` "client is not registered for token exchange" | the resource server's row has no `--can-exchange`, or it is suspended / under review (§ 1e, § 3b) |
+| client credentials of a bound client: `400 invalid_grant` "no account is bound to this client" | no account has consented to the client yet and none was named with `bind`, or the operator ran `unbind` (§ 1c) |
+| client credentials of a bound client: `400 invalid_grant` "the bound account holds no live authorization of this client" | the account deleted its grant, has not consented to the client's current registration yet, or was erased (`account-unknown` in the refusal's audit row: `unbind --force`) (§ 1c) |
+| consent UI: `403 access_denied` with `reason: client-bound-elsewhere` | the client is registered with `--account-binding` and serves another account (§ 1c); `show` names it, `unbind` releases it |
 | exchange of a shared access: `400 unauthorized_client` "client is not registered for access exchange" | the caller's row has no `--can-exchange-access`, or it is suspended / under review (§ 1e, § 3b) |
 | exchange of a shared access: `400 invalid_grant` "subject token is not active" for a token that works at the API | `subject_account` is not the name the access is used at: the access's alias for an aliased access, else the username (§ 1e) |
 | token exchange: `400 invalid_target` "the subject token was issued for a resource this client is not registered for" | the client's authorization named an `aud` / `resource` that is not in the resource server's `--audience` list |
@@ -3292,3 +3434,9 @@ single-use, so a reuse means either a broken client or a stolen code.
   one (by the account id's digest when it holds the id, else by the account's
   name with an `exp` of minutes), give `exp` the launch's own expiry, and keep
   its refusal texts generic.
+- **A client bound to one account** (§ 1c): its key is the only credential of
+  an unattended reader of that account. Keep it in a `--jwks-uri` the
+  operator can rotate (an assertion naming another key set in `jku` is
+  refused), and watch `oauth.token.client_credentials_refused`. Its sessions
+  last five minutes at most, are usable only through its resource server's
+  token exchange, and end with the account's grant.
