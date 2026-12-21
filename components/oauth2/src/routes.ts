@@ -28,6 +28,7 @@ import type { RevokeChain, RetireSession } from './grants/refresh_token.ts';
 import type { IntrospectAccess, AccountSuspendedCheck } from './introspection.ts';
 import type { RevokeSession } from './revocation.ts';
 import type { ReadSubjectSession, IssueDerivedSession } from './grants/token_exchange.ts';
+import type { AccessExchangeGlue } from './routes/token.ts';
 import type { PlatformRoutedLabel } from './audienceAccount.ts';
 import type { PerUserIssuerOf } from './perUserIssuer.ts';
 import { perUserIssuerOn, requestIssuer } from './perUserIssuer.ts';
@@ -239,6 +240,12 @@ export type Deps = {
   /** Token exchange: find or mint the derived session on this core. */
   issueDerivedSession?: IssueDerivedSession;
   /**
+   * Token exchange of a shared access: the account a name designates, the
+   * access by token there, the permission meet on the account's stream tree,
+   * and the session. Absent: that subject type answers `server_error`.
+   */
+  accessExchange?: AccessExchangeGlue;
+  /**
    * Whether the platform answers a host label itself (a service host, a core
    * id, a static entry, a hosted site, an issuer label): such a label never
    * names an account's address in a per-user audience. Absent: none is.
@@ -426,6 +433,7 @@ export function registerRoutes (app: { get?: Function; post?: Function; use?: Fu
       ...(deps.resolveGrantSubject != null ? { resolveGrantSubject: deps.resolveGrantSubject } : {}),
       ...(deps.readSubjectSession != null ? { readSubjectSession: deps.readSubjectSession } : {}),
       ...(deps.issueDerivedSession != null ? { issueDerivedSession: deps.issueDerivedSession } : {}),
+      ...(deps.accessExchange != null ? { accessExchange: deps.accessExchange } : {}),
       ...(deps.coreUrlFor != null ? { coreUrlFor: deps.coreUrlFor } : {}),
       ...(deps.isPlatformRoutedLabel != null ? { isPlatformRoutedLabel: deps.isPlatformRoutedLabel } : {}),
       ...(deps.isAccountSuspended != null ? { isAccountSuspended: deps.isAccountSuspended } : {}),

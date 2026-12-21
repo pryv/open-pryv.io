@@ -15,7 +15,8 @@
  * existing body parser handles both that and `application/json`).
  *
  * Wired grants: authorization_code, refresh_token, client_credentials, and
- * token exchange (RFC 8693) for registry clients registered for it.
+ * token exchange (RFC 8693) for registry clients registered for it (of a
+ * session token, or of a shared access token).
  * Each grant handler returns either {ok:true, body} or {ok:false,
  * status, error, description?}; the dispatcher translates to HTTP.
  */
@@ -29,6 +30,8 @@ import type { MintRefreshedAccess, RetireSession } from '../grants/refresh_token
 import { handleClientCredentials } from '../grants/client_credentials.ts';
 import { handleTokenExchange, TOKEN_EXCHANGE } from '../grants/token_exchange.ts';
 import type { ReadSubjectSession, IssueDerivedSession } from '../grants/token_exchange.ts';
+import { ACCESS_SUBJECT_TOKEN_TYPE } from '../grants/access_exchange.ts';
+import type { ResolveSubjectAccount, ReadSubjectAccess, MeetWithSubject, IssueAccessSession } from '../grants/access_exchange.ts';
 import { verifyDPoPProof, DPoPProofError } from '../dpop.ts';
 import { externalRequestUri } from '../externalUri.ts';
 import { markDPoPJtiUsed, getDpopKeyRevokedAt, recordDpopKeySeen } from '../storage.ts';
@@ -40,6 +43,14 @@ import { reportClientAuthRefusal } from '../clientMetadata.ts';
 import type { PerUserIssuerOf } from '../perUserIssuer.ts';
 import { requestIssuer } from '../perUserIssuer.ts';
 import type { AccountSuspendedCheck } from '../introspection.ts';
+
+/** The host's side of the token exchange of a shared access (see grants/access_exchange.ts). */
+export type AccessExchangeGlue = {
+  resolveSubjectAccount: ResolveSubjectAccount;
+  readSubjectAccess: ReadSubjectAccess;
+  meetWithSubject: MeetWithSubject;
+  issueAccessSession: IssueAccessSession;
+};
 
 export type TokenDeps = {
   config: { get (key: string): unknown };
@@ -79,6 +90,8 @@ export type TokenDeps = {
   readSubjectSession?: ReadSubjectSession;
   /** Token exchange: find or mint the derived session. */
   issueDerivedSession?: IssueDerivedSession;
+  /** Token exchange of a shared access (its own subject token type). */
+  accessExchange?: AccessExchangeGlue;
   /** Public URL of a core (token exchange's wrong-core answer); null when it has no usable one. */
   coreUrlFor?: (coreId: string) => string | null | Promise<string | null>;
   /** Token exchange: the host labels the platform answers itself (never an account's address). */
@@ -264,8 +277,12 @@ export function handleToken (deps: TokenDeps) {
       }
     } else if (grantType === TOKEN_EXCHANGE) {
       // RFC 8693. A DPoP proof never reaches here: the exchanging client is a
-      // registry client, refused above.
-      if (typeof deps.readSubjectSession !== 'function' || typeof deps.issueDerivedSession !== 'function') {
+      // registry client, refused above. Each subject token type needs its own
+      // glue; the other one may be missing.
+      const accessSubject = body.subject_token_type === ACCESS_SUBJECT_TOKEN_TYPE;
+      if (accessSubject && deps.accessExchange == null) {
+        outcome = { ok: false, status: 500, error: 'server_error', description: 'access exchange is not wired on this deployment' };
+      } else if (!accessSubject && (typeof deps.readSubjectSession !== 'function' || typeof deps.issueDerivedSession !== 'function')) {
         outcome = { ok: false, status: 500, error: 'server_error', description: 'token exchange is not wired on this deployment' };
       } else {
         outcome = await handleTokenExchange(
@@ -273,8 +290,9 @@ export function handleToken (deps: TokenDeps) {
             config: deps.config,
             platform: deps.platform,
             requestIssuer: issuer,
-            readSubjectSession: deps.readSubjectSession,
-            issueDerivedSession: deps.issueDerivedSession,
+            ...(deps.readSubjectSession != null ? { readSubjectSession: deps.readSubjectSession } : {}),
+            ...(deps.issueDerivedSession != null ? { issueDerivedSession: deps.issueDerivedSession } : {}),
+            ...(deps.accessExchange != null ? { accessExchange: deps.accessExchange } : {}),
             ...(deps.coreUrlFor != null ? { coreUrlFor: deps.coreUrlFor } : {}),
             ...(deps.isPlatformRoutedLabel != null ? { isPlatformRoutedLabel: deps.isPlatformRoutedLabel } : {}),
             ...(deps.isAccountSuspended != null ? { isAccountSuspended: deps.isAccountSuspended } : {}),

@@ -40,7 +40,7 @@ type AccessRow = {
   type?: string;
   name?: string;
   deviceName?: string;
-  clientData?: { oauth?: { grantOf?: unknown; dataGrantId?: unknown; exchange?: unknown } } | null;
+  clientData?: { oauth?: { grantOf?: unknown; dataGrantId?: unknown; exchange?: unknown; accessExchange?: unknown } } | null;
 };
 type NodeCallback = (err: Error | null, result?: unknown) => void;
 
@@ -74,10 +74,13 @@ function isMintedFor (a: AccessRow, clientId: string): boolean {
  * The grants of `clientId` among an account's accesses: registry grants, and
  * those its sessions are bound to. Not the grant of a derived session (token
  * exchange): it is the grant of the client the subject token was issued to,
- * and purging the resource server deletes its derived sessions only.
+ * and purging the resource server deletes its derived sessions only. Nor the
+ * shared access a session obtained by exchanging it names: the access is the
+ * account's, purging the client deletes its sessions only.
  */
 function grantsOf (all: AccessRow[], clientId: string): AccessRow[] {
-  const bound = new Set(all.filter((a) => isMintedFor(a, clientId) && a.clientData?.oauth?.exchange == null)
+  const bound = new Set(all.filter((a) => isMintedFor(a, clientId) && a.clientData?.oauth?.exchange == null &&
+    a.clientData?.oauth?.accessExchange !== true)
     .map((a) => a.clientData?.oauth?.dataGrantId)
     .filter((id): id is string => typeof id === 'string')
     .map((id) => parseAccessRef(id).base));

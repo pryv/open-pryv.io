@@ -26,13 +26,16 @@ import * as storage from './storage.ts';
 import { checkMaxSet, canonicalJson } from './scopeGrammar.ts';
 import { insecureRedirectUris } from './clientRegistry.ts';
 import { validatePublicJwkSet } from './jwks.ts';
-import { logServerWarning } from './serverLog.ts';
+import { logServerWarning, logServerDebug } from './serverLog.ts';
 import { audienceBoundSessions } from './audienceBinding.ts';
 import { clientMetadataSettings } from './clientMetadataConfig.ts';
 
 /**
  * Check every registry client of the platform. Resolves to the number of
- * warnings. With `config`, two platform-wide lines, each reported once:
+ * warnings. The clients registered for the shared-access exchange are listed
+ * (debug). With `config`, platform-wide lines, each reported once:
+ * - `oauth:audienceBoundSessions` is false while a client may exchange
+ *   shared accesses: the sessions it obtains also work at the data API;
  * - `oauth:audienceBoundSessions` is false while a client may exchange
  *   tokens: the tokens issued for a resource server also work directly at
  *   the data API;
@@ -46,6 +49,7 @@ export async function checkRegistryClients (platform: PlatformDB, config?: { get
   if (typeof platform?.listPlatformKvKeys !== 'function') return 0; // a partial store (tests)
   const ids: string[] = await storage.listClientIds(platform);
   const exchanging: string[] = [];
+  const accessExchanging: string[] = [];
   const withAudience: string[] = [];
   for (const id of ids) {
     let client: OAuthClient | null;
@@ -68,6 +72,7 @@ export async function checkRegistryClients (platform: PlatformDB, config?: { get
     }
     if (client.kind !== 'registry') continue;
     if (client.canExchange === true) exchanging.push(id);
+    if (client.canExchangeAccess === true) accessExchanging.push(id);
     if (client.anyAudience === true || (Array.isArray(client.allowedAudiences) && client.allowedAudiences.length > 0)) withAudience.push(id);
     const max = checkMaxSet(client);
     if (!max.ok) {
@@ -86,8 +91,18 @@ export async function checkRegistryClients (platform: PlatformDB, config?: { get
         : `oauth registry client ${id}: plain-http redirect URIs on a non-loopback host (${insecure.join(', ')}) stored without the insecure-redirect registration (a row written before the rule; update it)`);
     }
   }
+  if (accessExchanging.length > 0) {
+    // Not a warning: who may turn the shared accesses it holds into sessions.
+    logServerDebug(`oauth registry client(s) ${accessExchanging.join(', ')} may exchange shared accesses for read-only sessions ` +
+      'issued for their own audiences (--can-exchange-access)');
+  }
   if (config != null) {
     const bound = audienceBoundSessions(config);
+    if (!bound && accessExchanging.length > 0) {
+      warnings++;
+      logServerWarning(`oauth registry client(s) ${accessExchanging.join(', ')} may exchange shared accesses, but oauth.audienceBoundSessions ` +
+        'is false on this core: the sessions they obtain also work directly at the data API.');
+    }
     if (!bound && exchanging.length > 0) {
       warnings++;
       logServerWarning(`oauth registry client(s) ${exchanging.join(', ')} may exchange tokens, but oauth.audienceBoundSessions is false ` +

@@ -364,6 +364,17 @@ async function runCreateRegistry (platform, args, persistClient, getClient) {
   if (canExchange && anyAudience) {
     throw new Error('create-registry: --can-exchange needs --audience (the audiences whose tokens it may exchange), not --any-audience');
   }
+  // The shared-access exchange role: an authenticating client, the resources
+  // its sessions are issued for, and their lifetime.
+  const canExchangeAccess = parseBooleanFlag(args, 'can-exchange-access', 'create-registry') === true;
+  const accessExchangeTTL = parseAccessExchangeTTL(args, 'create-registry');
+  checkAccessExchangeRole({
+    canExchangeAccess,
+    accessExchangeTTL: accessExchangeTTL ?? undefined,
+    tokenEndpointAuthMethod: authMethod,
+    anyAudience,
+    allowedAudiences: audiences,
+  }, 'create-registry', false);
   await persistClient(platform, {
     clientId,
     kind: 'registry',
@@ -391,6 +402,8 @@ async function runCreateRegistry (platform, args, persistClient, getClient) {
     ...(allowFeatures != null && allowFeatures.length > 0 ? { allowFeatures } : {}),
     ...(canIntrospect ? { canIntrospect: true } : {}),
     ...(canExchange ? { canExchange: true } : {}),
+    ...(canExchangeAccess ? { canExchangeAccess: true } : {}),
+    ...(accessExchangeTTL != null ? { accessExchangeTTL } : {}),
     ...(secret != null ? { clientSecretHash: secret.hash } : {}),
     ...(jwks != null ? { jwks } : {}),
     ...(jwksUri != null ? { jwksUri } : {}),
@@ -400,6 +413,7 @@ async function runCreateRegistry (platform, args, persistClient, getClient) {
   console.log('OK   registry client created: ' + clientId);
   if (canIntrospect) console.log('     introspection: allowed (resource-server role)');
   if (canExchange) console.log('     token exchange: allowed for the tokens issued for ' + audiences.join(', '));
+  if (canExchangeAccess) printAccessExchange({ canExchangeAccess, accessExchangeTTL, allowedAudiences: audiences });
   console.log('     redirect_uris: ' + args.flags['redirect-uri'].join(', '));
   console.log('     grant_types:   ' + grantTypes.join(', '));
   console.log('     auth method:   ' + authMethod);
@@ -580,6 +594,10 @@ async function runShow (platform, args, getClient, computeThumbprint) {
     printCeilings(client, '');
     if (client.canExchange === true) {
       console.log('can exchange:   yes (audiences: ' + (client.allowedAudiences ?? []).join(', ') + ')');
+    }
+    if (client.canExchangeAccess === true) {
+      console.log('can exchange access: yes (sessions issued for ' + (client.allowedAudiences ?? []).join(', ') +
+        '; lifetime ' + (client.accessExchangeTTL != null ? client.accessExchangeTTL + ' s' : 'its access-token lifetime') + ')');
     }
     if (client.subjectType == null) {
       console.log('subjectType: unset, reads as public (set it with update --subject-type)');
@@ -927,6 +945,46 @@ function parseAllowFeatures (args) {
   return [...new Set(values)];
 }
 
+// `--access-exchange-ttl <seconds>` (at most 90 days), `none` (update: back
+// to the access-token lifetime) → seconds, 'none', or null when absent.
+function parseAccessExchangeTTL (args, command) {
+  const v = args.flagsScalar['access-exchange-ttl'];
+  if (v == null) return null;
+  if (v === 'none') {
+    if (command !== 'update') throw new Error(command + ': --access-exchange-ttl takes a positive number of seconds');
+    return 'none';
+  }
+  const { MAX_ACCESS_EXCHANGE_TTL } = require('oauth2/src/clientLifetimes.ts');
+  if (!/^[1-9][0-9]*$/.test(v) || Number(v) > MAX_ACCESS_EXCHANGE_TTL) {
+    throw new Error(command + ': --access-exchange-ttl takes a positive number of seconds, at most ' + MAX_ACCESS_EXCHANGE_TTL + ' (90 days)' +
+      (command === 'update' ? ', or none' : ''));
+  }
+  return Number(v);
+}
+
+// The rules of the shared-access exchange role, on the row as it will be
+// written. `withdrawHint`: say how to withdraw it (update, role kept).
+function checkAccessExchangeRole (row, command, withdrawHint) {
+  const hint = withdrawHint ? '; or withdraw the role with --can-exchange-access false' : '';
+  if (row.accessExchangeTTL != null && row.canExchangeAccess !== true) {
+    throw new Error(command + ': --access-exchange-ttl goes with --can-exchange-access');
+  }
+  if (row.canExchangeAccess !== true) return;
+  if (row.tokenEndpointAuthMethod !== 'client_secret_basic' && row.tokenEndpointAuthMethod !== 'private_key_jwt') {
+    throw new Error(command + ': --can-exchange-access needs a confidential client (--auth-method client_secret_basic or private_key_jwt)' + hint);
+  }
+  if (row.anyAudience === true || !Array.isArray(row.allowedAudiences) || row.allowedAudiences.length === 0) {
+    throw new Error(command + ': --can-exchange-access needs --audience (the resources its sessions are issued for), not --any-audience' + hint);
+  }
+}
+
+function printAccessExchange (row) {
+  console.log('     access exchange: ' + (row.canExchangeAccess === true
+    ? 'allowed, read-only sessions issued for ' + (row.allowedAudiences ?? []).join(', ') + ', lifetime ' +
+      (row.accessExchangeTTL != null ? row.accessExchangeTTL + ' s' : 'its access-token lifetime') + ' at most'
+    : 'withdrawn'));
+}
+
 // A boolean flag: bare (true), or `true` / `false`; anything else is refused.
 function parseBooleanFlag (args, name, command) {
   const v = args.flagsScalar[name];
@@ -947,7 +1005,7 @@ const COMMON_BOOLEANS = ['offline-access'];
 const APP_ACCOUNT_VALUES = ['application-type', 'cmc-offer'];
 const REGISTRY_VALUES = [
   'audience', 'policy-uri', 'tos-uri', 'contact', 'extra', 'launch-type', 'auth-method',
-  'localized-name', 'description', 'localized-description', 'software-id', 'max-entries',
+  'localized-name', 'description', 'localized-description', 'software-id', 'max-entries', 'access-exchange-ttl',
 ];
 const CREATE_FLAGS = {
   values: [...COMMON_VALUES, ...APP_ACCOUNT_VALUES],
@@ -956,16 +1014,17 @@ const CREATE_FLAGS = {
 };
 const CREATE_REGISTRY_FLAGS = {
   values: [...COMMON_VALUES, ...REGISTRY_VALUES],
-  booleans: [...COMMON_BOOLEANS, 'any-audience', 'allow-insecure-redirect', 'can-introspect', 'can-exchange'],
+  booleans: [...COMMON_BOOLEANS, 'any-audience', 'allow-insecure-redirect', 'can-introspect', 'can-exchange', 'can-exchange-access'],
   own: ['subject-type', 'allow-feature'],
 };
 const UPDATE_FLAGS = {
   values: [...COMMON_VALUES, ...REGISTRY_VALUES, ...APP_ACCOUNT_VALUES],
-  booleans: [...COMMON_BOOLEANS, 'any-audience', 'allow-insecure-redirect', 'yes', 'can-introspect', 'can-exchange', 'approve'],
+  booleans: [...COMMON_BOOLEANS, 'any-audience', 'allow-insecure-redirect', 'yes', 'can-introspect', 'can-exchange', 'can-exchange-access', 'approve'],
   own: ['subject-type', 'allow-feature', 'client-id'],
 };
 // Flags that only mean something on a registry row.
-const REGISTRY_ONLY_FLAGS = [...REGISTRY_VALUES, 'any-audience', 'allow-insecure-redirect', 'subject-type', 'allow-feature', 'approve', 'can-exchange'];
+const REGISTRY_ONLY_FLAGS = [...REGISTRY_VALUES, 'any-audience', 'allow-insecure-redirect', 'subject-type', 'allow-feature', 'approve', 'can-exchange',
+  'can-exchange-access'];
 
 function checkFlags (args, command, known) {
   for (const name of [...Object.keys(args.flags), ...Object.keys(args.flagsScalar)]) {
@@ -1276,6 +1335,19 @@ async function runUpdate (platform, args, getClient, persistClient) {
         (canExchange == null ? '; or withdraw the role with --can-exchange false' : ''));
     }
   }
+  // `--can-exchange-access` (bare / true / false) and `--access-exchange-ttl`
+  // (seconds, or none): the shared-access exchange role, checked on the row
+  // as it will be written. Withdrawing the role drops its lifetime too.
+  const canExchangeAccess = parseBooleanFlag(args, 'can-exchange-access', 'update');
+  const accessExchangeTTL = parseAccessExchangeTTL(args, 'update');
+  if (canExchangeAccess === true) merged.canExchangeAccess = true;
+  else if (canExchangeAccess === false) {
+    delete merged.canExchangeAccess;
+    if (accessExchangeTTL == null) delete merged.accessExchangeTTL;
+  }
+  if (accessExchangeTTL === 'none') delete merged.accessExchangeTTL;
+  else if (accessExchangeTTL != null) merged.accessExchangeTTL = accessExchangeTTL;
+  checkAccessExchangeRole(merged, 'update', canExchangeAccess == null);
   // A row written before accountUserId: convert it when the account is on this
   // core (same operation as the master-boot migration), so this whole-row write
   // does not re-install the old field after the boot converted it.
@@ -1322,6 +1394,7 @@ async function runUpdate (platform, args, getClient, persistClient) {
       ? 'allowed for the tokens issued for ' + (row.allowedAudiences ?? []).join(', ')
       : 'withdrawn'));
   }
+  if (canExchangeAccess != null || accessExchangeTTL != null) printAccessExchange(row);
   // The flags that widen what the client may do, echoed as create-registry does.
   if (args.flags.audience != null || args.flagsScalar['any-audience'] != null) {
     console.log('     audiences:     ' + (row.anyAudience === true ? '(any audience)' : (row.allowedAudiences ?? []).join(', ')));
@@ -1861,7 +1934,7 @@ function printUsage (stream) {
     'Status: active, suspended (suspend / resume) or review. On update, a change of\n' +
     'a registry client\'s vetted fields (--redirect-uri, --scope, the key set, --auth-method,\n' +
     '--signing-alg, --grant-type, --launch-type, --audience, --any-audience, --allow-feature,\n' +
-    '--can-introspect, --can-exchange, the lifetimes, --offline-access) moves an active client to\n' +
+    '--can-introspect, --can-exchange, --can-exchange-access, the lifetimes, --offline-access) moves an active client to\n' +
     'review, unless --approve is given; "update <id> --approve" approves a client\n' +
     'under review, or the changes made to a suspended one (resume refuses until then).\n' +
     'A client suspended or under review gets no redirect from /authorize (HTML 400) and\n' +
@@ -1928,6 +2001,13 @@ function printUsage (stream) {
     '                            a token issued for one of its --audience values for a\n' +
     '                            session of its own. Needs --auth-method client_secret_basic\n' +
     '                            or private_key_jwt and --audience (not --any-audience)\n' +
+    '  --can-exchange-access     (also on update; "false" withdraws it) may exchange at\n' +
+    '                            /token the token of a shared access it holds for a\n' +
+    '                            read-only session of that account, issued for one of its\n' +
+    '                            --audience values. Same needs as --can-exchange\n' +
+    '  --access-exchange-ttl <s> (also on update; "none" clears) the lifetime of those\n' +
+    '                            sessions, at most 7776000 (90 days), never past the\n' +
+    '                            access\'s own expiry; default: its access-token lifetime\n' +
     '  --localized-name <lang>=<text>   (multi; "none" clears) the name per language\n' +
     '                            (--name stays the plain fallback); shown on the\n' +
     '                            consent screen, before sign-in too\n' +

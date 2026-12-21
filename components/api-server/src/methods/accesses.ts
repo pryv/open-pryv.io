@@ -58,7 +58,7 @@ const { ACCESS_CREATION_FORBIDDEN_MESSAGE } = require('business/src/accesses/Acc
 // shared with the plugins' teardowns.
 const { deleteAccessChain, notifyScopedAccessChange } = require('./helpers/accessDeletion.ts');
 // A consent grant whose permissions change re-cuts its live OAuth sessions.
-const { reconcileSessionsOfGrant } = require('./helpers/oauthSessionReconcile.ts');
+const { reconcileSessionsOfGrant, deleteAccessExchangeSessionsOf } = require('./helpers/oauthSessionReconcile.ts');
 const cmc = require('cmc');
 const delegation = require('delegation');
 const { hiddenRegionOf } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
@@ -1475,6 +1475,18 @@ export default async function produceAccessesApiMethods (api: { register (...arg
   async function reconcileOAuthSessionsOfUpdatedAccess (context: MethodContext, params: AccessesUpdateParams, result: AccessesUpdateResult, next: MethodNext) {
     // The update is written: its audit row names the access.
     context.auditIntegrityPayload = { accessId: params.targetBase! };
+    // The sessions obtained by exchanging this access (a shared access) end
+    // when its permissions or its expiry change: their client exchanges again
+    // for a session cut to the access as it now stands. Before the re-cut
+    // below, which would otherwise meet them stream by stream.
+    if (params.targetAccess?.type === 'shared' &&
+        (Array.isArray(params.update?.permissions) || Object.prototype.hasOwnProperty.call(params.update ?? {}, 'expires'))) {
+      try {
+        await deleteAccessExchangeSessionsOf(context.user, params.targetBase!);
+      } catch (err) {
+        getLogger('accesses').warn(`sessions of access ${params.targetBase} not deleted after its update: ${(err as Error).message}`);
+      }
+    }
     const updated = params.update?.permissions;
     // Run for the same set too: an update sent again finishes a narrowing an
     // earlier one left undone.

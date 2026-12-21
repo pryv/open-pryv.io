@@ -25,6 +25,12 @@ export const SESSION_NAME_PREFIX = 'oauth:';
  * session and resource server.
  */
 export const DERIVED_DEVICE_PREFIX = 'oauth-exchange:';
+/**
+ * The device name of a session obtained by exchanging a shared access: this
+ * prefix, the access's base id and a digest of (resource, scope), so (type,
+ * name, deviceName) is one row per access, caller, resource and scope.
+ */
+export const ACCESS_EXCHANGE_DEVICE_PREFIX = 'oauth-access-exchange:';
 
 /**
  * Structural view of the members this module touches on a business
@@ -89,6 +95,12 @@ export type DataGrant = {
       audience?: string;
       /** A derived session (token exchange): the subject session and its client. */
       exchange?: { subjectClientId?: string; subjectAccessId?: string; subjectCreated?: number };
+      /**
+       * A session obtained by exchanging a shared access (`dataGrantId` names
+       * that access): an owner update of the access deletes it rather than
+       * re-cutting it, and a purge of its client leaves the access alone.
+       */
+      accessExchange?: boolean;
       /**
        * The launch context of the authorization a session comes from (and of
        * an access such a session created): follows the session's authority

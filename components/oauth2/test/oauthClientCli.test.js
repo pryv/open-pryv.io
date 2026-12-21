@@ -766,6 +766,55 @@ describe('[OCLI] operator CLI: registry clients', () => {
       assert.match(r.error?.message ?? '', /--can-exchange applies to registry clients only/);
     });
 
+    it('[OAXC1] --can-exchange-access and --access-exchange-ttl: on create-registry and update, confidential clients with an audience list only, the lifetime within 90 days and with the role; show; "false" withdraws both', async () => {
+      const platform = fakePlatform();
+      const confidential = ['--subject-type', 'public', '--auth-method', 'client_secret_basic'];
+      let r = await run(cli.runCreateRegistry, platform, createArgs('Cli.ax.pub', ['--subject-type', 'public', '--can-exchange-access']));
+      assert.match(r.error?.message ?? '', /--can-exchange-access needs a confidential client/);
+      r = await run(cli.runCreateRegistry, platform, ['create-registry', 'Cli.ax.any', '--redirect-uri', REDIRECT, '--scope', 'read/a', '--any-audience',
+        ...confidential, '--can-exchange-access']);
+      assert.match(r.error?.message ?? '', /--can-exchange-access needs --audience/);
+      r = await run(cli.runCreateRegistry, platform, createArgs('Cli.ax.ttl', [...confidential, '--access-exchange-ttl', '3600']));
+      assert.match(r.error?.message ?? '', /--access-exchange-ttl goes with --can-exchange-access/);
+      r = await run(cli.runCreateRegistry, platform, createArgs('Cli.ax.long', [...confidential, '--can-exchange-access', '--access-exchange-ttl', '7776001']));
+      assert.match(r.error?.message ?? '', /--access-exchange-ttl takes a positive number of seconds, at most 7776000/);
+      for (const id of ['Cli.ax.pub', 'Cli.ax.any', 'Cli.ax.ttl', 'Cli.ax.long']) assert.equal(await getClient(platform, id), null);
+      r = await run(cli.runCreateRegistry, platform, createArgs('Cli.ax', [...confidential, '--can-exchange-access', '--access-exchange-ttl', '2592000']));
+      assert.equal(r.error, null, r.error?.message);
+      assert.match(r.out, /access exchange: allowed, read-only sessions issued for https:\/\/resource\.example\.com\/base, lifetime 2592000 s at most/);
+      let row = await getClient(platform, 'Cli.ax');
+      assert.deepEqual([row.canExchangeAccess, row.accessExchangeTTL], [true, 2592000]);
+      const shown = await run((p, a) => cli.runShow(p, a, getClient, () => ''), platform, ['show', 'Cli.ax']);
+      assert.match(shown.out, /can exchange access: yes \(sessions issued for https:\/\/resource\.example\.com\/base; lifetime 2592000 s\)/);
+      // Update: the lifetime (a vetted change), then none, then the role withdrawn.
+      r = await run(cli.runUpdate, platform, ['update', 'Cli.ax', '--access-exchange-ttl', '86400', '--approve']);
+      assert.equal(r.error, null, r.error?.message);
+      assert.equal((await getClient(platform, 'Cli.ax')).accessExchangeTTL, 86400);
+      assert.deepEqual((await getClient(platform, 'Cli.ax')).statusLog.at(-1).fields, ['accessExchangeTTL']);
+      r = await run(cli.runUpdate, platform, ['update', 'Cli.ax', '--access-exchange-ttl', 'none', '--approve']);
+      assert.equal(r.error, null, r.error?.message);
+      assert.match(r.out, /lifetime its access-token lifetime at most/);
+      assert.equal((await getClient(platform, 'Cli.ax')).accessExchangeTTL, undefined);
+      r = await run(cli.runUpdate, platform, ['update', 'Cli.ax', '--access-exchange-ttl', '600']);
+      assert.equal(r.error, null, r.error?.message);
+      r = await run(cli.runUpdate, platform, ['update', 'Cli.ax', '--any-audience']);
+      assert.match(r.error?.message ?? '', /--can-exchange-access needs --audience.*withdraw the role with --can-exchange-access false/);
+      r = await run(cli.runUpdate, platform, ['update', 'Cli.ax', '--can-exchange-access', 'false']);
+      assert.equal(r.error, null, r.error?.message);
+      assert.match(r.out, /access exchange: withdrawn/);
+      assert.match(r.out, /live grants: {3}keep what they were given \(canExchangeAccess narrowed\)/);
+      row = await getClient(platform, 'Cli.ax');
+      assert.deepEqual([row.canExchangeAccess, row.accessExchangeTTL], [undefined, undefined]);
+      r = await run(cli.runUpdate, platform, ['update', 'Cli.ax', '--access-exchange-ttl', '600']);
+      assert.match(r.error?.message ?? '', /--access-exchange-ttl goes with --can-exchange-access/);
+      r = await run(cli.runUpdate, platform, ['update', 'Cli.ax', '--access-exchange-ttl', 'soon']);
+      assert.match(r.error?.message ?? '', /--access-exchange-ttl takes a positive number of seconds/);
+      // Registry clients only.
+      await setClient(platform, { clientId: 'Cli.ax.app', redirectUris: [REDIRECT], scope: ['pryv:read'], grantTypes: ['authorization_code'], updatedAt: 0 });
+      r = await run(cli.runUpdate, platform, ['update', 'Cli.ax.app', '--can-exchange-access']);
+      assert.match(r.error?.message ?? '', /--can-exchange-access applies to registry clients only/);
+    });
+
     it('[OCLI20] the registry profile: localized name, description, software id, entry ceiling, regions, logo on an allowed host; show; none clears', async () => {
       const platform = fakePlatform();
       let r = await run(cli.runCreateRegistry, platform, createArgs('Cli.prof', [

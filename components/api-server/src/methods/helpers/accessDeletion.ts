@@ -186,6 +186,23 @@ function derivedOfSessions (all: AccessRow[], sessionIds: string[], now: number,
   return derived.concat(created);
 }
 
+/**
+ * The sessions obtained by exchanging one of `accesses` (token exchange of a
+ * shared access: `dataGrantId` names the access, marked `accessExchange`),
+ * not already in `known`. The sessions of the deleted access itself are its
+ * grant's (`sessionsOfGrant`); these are those of the accesses deleted with
+ * it (the shared accesses an app manages), which end with them.
+ */
+function exchangeSessionsOf (all: AccessRow[], accesses: AccessRow[], known: AccessRow[]): AccessRow[] {
+  const ids = new Set(accesses.map((a) => a.id));
+  const seen = new Set(known.map((a) => a.id));
+  return all.filter((a) => {
+    const oauth = a?.clientData?.oauth as { dataGrantId?: unknown; accessExchange?: unknown } | undefined;
+    return !seen.has(a.id) && a?.type === 'app' && oauth?.accessExchange === true &&
+      typeof oauth.dataGrantId === 'string' && ids.has(oauth.dataGrantId);
+  });
+}
+
 /** An OAuth session access: it names its consent grant. */
 function isOAuthSession (access: AccessRow): boolean {
   const oauth = access?.clientData?.oauth as { dataGrantId?: unknown } | undefined;
@@ -268,7 +285,9 @@ async function accessChainIds (user: DeletionUser, id: string): Promise<string[]
   const now = timestamp.now();
   const base = parseAccessRef(id).base;
   const related = managedAccessesOf(all, id, now);
-  const sessions = sessionsOfGrant(all, base, now, related);
+  const grantSessions = sessionsOfGrant(all, base, now, related);
+  // As deleteAccessChain: the sessions obtained by exchanging an access deleted with it.
+  const sessions = grantSessions.concat(exchangeSessionsOf(all, related, related.concat(grantSessions)));
   // As deleteAccessChain: the derived sessions of the access (a session)
   // and of the grant's sessions go too.
   const derived = derivedOfSessions(all, [base].concat(sessions.map((a) => a.id)), now, related.concat(sessions));
@@ -352,8 +371,11 @@ async function deleteAccessChain (user: DeletionUser, params: {
     const all = await fromCallback((cb: NodeCallback) => accessesRepository.find(user, {}, dbFindOptions, cb)) as AccessRow[];
     if (params.relatedAccessesToDelete == null) related = managedAccessesOf(all, params.id, timestamp.now());
     const sessions = sessionsOfGrant(all, grantBaseId, timestamp.now(), related);
-    sessionIds = sessions.filter((a) => isSessionOfGrant(a, grantBaseId)).map((a) => a.id);
-    related = related.concat(sessions);
+    // The sessions obtained by exchanging a shared access deleted with this
+    // one (an app's managed accesses) end with it, and their derived ones.
+    const exchanged = exchangeSessionsOf(all, related, related.concat(sessions));
+    sessionIds = sessions.filter((a) => isSessionOfGrant(a, grantBaseId)).map((a) => a.id).concat(exchanged.map((a) => a.id));
+    related = related.concat(sessions, exchanged);
     // The derived sessions (token exchange) of the access itself (a session)
     // and of the grant's sessions.
     const derived = derivedOfSessions(all, [grantBaseId].concat(sessionIds), timestamp.now(), related);

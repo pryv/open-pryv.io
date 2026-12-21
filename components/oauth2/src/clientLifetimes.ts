@@ -50,6 +50,21 @@ export function clientLifetimes (config: { get (key: string): unknown }, client:
   };
 }
 
+/** Upper bound on a client's `accessExchangeTTL` (seconds): 90 days. */
+export const MAX_ACCESS_EXCHANGE_TTL = 90 * 24 * 3600;
+
+/**
+ * The lifetime (seconds) of a session a client obtains by exchanging a shared
+ * access: its row's `accessExchangeTTL` (not clamped to the platform's
+ * access-token cap, see the shared-access exchange), else its access-token
+ * lifetime. A value out of bounds reads as absent (the registry refuses it).
+ */
+export function accessExchangeTTL (config: { get (key: string): unknown }, client: ClientLifetimeFields & { accessExchangeTTL?: unknown }): number {
+  const own = client?.accessExchangeTTL;
+  if (isLifetime(own) && own <= MAX_ACCESS_EXCHANGE_TTL) return own;
+  return clientLifetimes(config, client).accessTokenTTL;
+}
+
 /** Whether refresh tokens may be issued to (and redeemed by) this client; default yes. */
 export function offlineAccessAllowed (client: ClientLifetimeFields): boolean {
   return client?.offlineAccessAllowed !== false;

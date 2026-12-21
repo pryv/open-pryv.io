@@ -17,6 +17,22 @@
   created) the access without it. A used launch stays used for 24 hours at least, whatever `exp` the hook
   answered; `/offer` answers `launch-expired` as `/accept` does.
 
+### OAuth: exchanging a shared access for a session bound to a resource server
+
+- Token exchange accepts a second subject type, `urn:pryv:params:oauth:token-type:access`: a registry client
+  registered with `--can-exchange-access` presents the token of a shared access it holds (with `subject_account`,
+  the name the access is used at, `resource`, one of its audiences, and `scope`) and gets a read-only session of the
+  same account, issued for that resource, holding at most what the access and the scope both cover (through the
+  stream tree; `create-only` gives nothing; `webhooks`, `secretSharing` and `accessCreation` always forbidden), for
+  at most the client's `accessExchangeTTL` (new registry field, at most 90 days, not capped by
+  `oauth.accessTokenTTL`) and never past the access's expiry. The session ends with the access: deleted with it,
+  inactive when it expires, deleted when the owner changes the access's permissions or expiry. One session per
+  access, resource and scope (a repeat answers the same token), at most 16 live per access. A plain shared access
+  only (personal, app, OAuth-created or plugin-marked accesses are refused), an aliased one for a `pairwise`
+  caller. The hooks see `grantType: 'access-exchange'`. New `bin/oauth-client.js` options `--can-exchange-access`
+  and `--access-exchange-ttl` (both vetted fields). New audit events `oauth.token.access_exchanged` and
+  `oauth.token.access_exchange_refused`. The existing exchange is unchanged. No configuration key.
+
 ### Group accounts: a member access follows the patient's consent as it stands
 
 - Fix: a `consent/member-access-cmc` ask was bounded by the group's original invite only, so a stream the patient

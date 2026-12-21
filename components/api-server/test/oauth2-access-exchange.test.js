@@ -1,0 +1,590 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+
+/**
+ * [OAXE] token exchange of a shared access end to end: a registry client
+ * registered with `canExchangeAccess` presents the token of a shared access
+ * it holds, the name the access is used at, one of its audiences and a scope,
+ * and gets a read-only session of the account issued for that resource,
+ * bound to the access: it follows the access's deletion, expiry and owner
+ * updates, and a resource server exchanges it as any session issued for it.
+ */
+
+/* global initTests, initCore, coreRequest, getNewFixture, cuid */
+
+import assert from 'node:assert/strict';
+import * as oauth2 from 'oauth2';
+import * as storage from 'oauth2/src/storage.ts';
+import { mintSecret } from 'oauth2/src/clientSecret.ts';
+import { ApiEndpoint } from 'utils';
+import * as storages from 'storages';
+import { injectTestConfigSnapshot, withInjectedConfig } from 'test-helpers';
+import auditModule from 'audit';
+import { purgeClientGrants } from '../src/methods/helpers/oauthGrantPurge.ts';
+
+const REDIRECT_URI = 'https://app.access-exchange.test/redirect';
+const CONSENT_URL = 'https://auth.test/oauth2-authorize';
+const STATE_KEY = 'test-oauth-state-key-' + 'f6G7h8I9j0'.repeat(2);
+const RS_AUD = 'https://rs.access-exchange.test/rs';
+const PER_USER_AUD = 'https://{username}.access-exchange.test/api';
+const TOKEN_EXCHANGE = 'urn:ietf:params:oauth:grant-type:token-exchange';
+const ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token';
+const ACCESS_TYPE = 'urn:pryv:params:oauth:token-type:access';
+const OAUTH = { consentUrl: CONSENT_URL, stateKey: STATE_KEY };
+const FORBIDDEN = ['webhooks', 'secretSharing', 'accessCreation'];
+
+// Toy grammar: `read/<s>` gives one stream read.
+const toyExtension = {
+  apiVersion: 1,
+  name: 'toy-access-exchange',
+  scopeGrammar: {
+    parse (scopeString) {
+      const tokens = [...new Set(scopeString.split(/\s+/).filter((t) => t !== ''))];
+      const permissions = [];
+      for (const t of tokens) {
+        if (!t.startsWith('read/')) return { ok: false, description: 'unknown token ' + t };
+        permissions.push({ streamId: t.slice(5), level: 'read' });
+      }
+      return { ok: true, tokens, offer: { permissions } };
+    },
+    echo ({ permissions, requestedTokens }) {
+      return requestedTokens.filter((t) => permissions.some((p) => 'read/' + p.streamId === t && p.level === 'read'));
+    },
+  },
+  tokenResponse (ctx) {
+    return { hook_grant_type: ctx.grantType, hook_audience: ctx.audience ?? null, hook_aliased: ctx.aliased === true };
+  },
+};
+
+const STREAMS = ['a', 'b', 'c'];
+const CHILDREN = { a1: 'a', a2: 'a' };
+const SCOPE = ['read/a', 'read/b', 'read/c', 'read/a1', 'read/a2'];
+
+describe('[OAXE] OAuth token exchange of a shared access, end to end', function () {
+  this.timeout(120000);
+
+  let fixtures, restoreConfig, platformDB, secret, axId, pairId, perUserId, longId, rsId, introId;
+  const clientIds = [];
+
+  async function register (prefix, extra) {
+    const clientId = prefix + '.' + cuid().slice(-10);
+    await oauth2.persistClient(platformDB, rowOf(clientId, extra));
+    clientIds.push(clientId);
+    return clientId;
+  }
+
+  function rowOf (clientId, extra) {
+    return {
+      clientId,
+      kind: 'registry',
+      redirectUris: [REDIRECT_URI],
+      grantTypes: ['authorization_code'],
+      tokenEndpointAuthMethod: 'client_secret_basic',
+      clientSecretHash: secret.hash,
+      allowedAudiences: [RS_AUD],
+      subjectType: 'public',
+      scope: SCOPE,
+      ...extra,
+    };
+  }
+
+  before(async function () {
+    await initTests();
+    await initCore();
+    fixtures = getNewFixture();
+    restoreConfig = injectTestConfigSnapshot({ oauth: OAUTH });
+    oauth2.extension.setExtension(toyExtension);
+    platformDB = storages.platformDB;
+    secret = await mintSecret();
+    axId = await register('Ax', { canExchangeAccess: true });
+    pairId = await register('AxPair', { canExchangeAccess: true, subjectType: 'pairwise' });
+    perUserId = await register('AxUser', { canExchangeAccess: true, allowedAudiences: [PER_USER_AUD] });
+    longId = await register('AxLong', { canExchangeAccess: true, accessExchangeTTL: 30 * 24 * 3600 });
+    rsId = await register('Rs', { canExchange: true });
+    introId = await register('Intro', { canIntrospect: true });
+  });
+
+  after(async function () {
+    oauth2.extension._resetForTests();
+    if (restoreConfig != null) restoreConfig();
+    for (const id of clientIds) {
+      try { await storage.deleteClient(platformDB, id); } catch (_) { /* best-effort */ }
+    }
+    if (fixtures != null) await fixtures.clean();
+  });
+
+  async function newUser () {
+    const username = cuid();
+    const token = cuid();
+    const fu = await fixtures.user(username);
+    await fu.access({ token, type: 'personal' });
+    await fu.session(token);
+    for (const id of STREAMS) {
+      const s = await coreRequest.post('/' + username + '/streams').set('Authorization', token).send({ id, name: id });
+      assert.equal(s.status, 201, JSON.stringify(s.body));
+    }
+    for (const [id, parentId] of Object.entries(CHILDREN)) {
+      const s = await coreRequest.post('/' + username + '/streams').set('Authorization', token).send({ id, name: id, parentId });
+      assert.equal(s.status, 201, JSON.stringify(s.body));
+    }
+    return { username, token, userId: fu.attrs.id, fu };
+  }
+
+  /** A shared access the owner creates (its row as created, token included). */
+  async function share (who, permissions, extra = {}) {
+    const res = await coreRequest.post('/' + who.username + '/accesses').set('Authorization', who.token)
+      .send({ type: 'shared', name: 'share-' + cuid(), permissions, ...extra });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    return res.body.access;
+  }
+
+  function exchange (token, account, { scope = 'read/a read/b', resource = RS_AUD, client = axId } = {}) {
+    return coreRequest.post('/oauth2/token').type('form')
+      .set('Authorization', 'Basic ' + Buffer.from(client + ':' + secret.plaintext).toString('base64'))
+      .send({ grant_type: TOKEN_EXCHANGE, subject_token: token, subject_token_type: ACCESS_TYPE, subject_account: account, resource, scope });
+  }
+
+  async function exchanged (token, account, opts) {
+    const res = await exchange(token, account, opts);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body;
+  }
+
+  /** Today's exchange: a resource server exchanges a session issued for it. */
+  function rsExchange (subjectToken) {
+    return coreRequest.post('/oauth2/token').type('form')
+      .set('Authorization', 'Basic ' + Buffer.from(rsId + ':' + secret.plaintext).toString('base64'))
+      .send({ grant_type: TOKEN_EXCHANGE, subject_token: subjectToken, subject_token_type: ACCESS_TOKEN_TYPE });
+  }
+
+  function introspect (token) {
+    return coreRequest.post('/oauth2/introspect').type('form')
+      .set('Authorization', 'Basic ' + Buffer.from(introId + ':' + secret.plaintext).toString('base64'))
+      .send({ token });
+  }
+
+  async function accesses (who, query = {}) {
+    const res = await coreRequest.get('/' + who.username + '/accesses').query(query).set('Authorization', who.token);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body.accesses;
+  }
+
+  async function rowByToken (who, token, query = {}) {
+    return (await accesses(who, query)).find((a) => a.token === token) ?? null;
+  }
+
+  function readStream (who, token, streamId, name = who.username) {
+    return coreRequest.get('/' + name + '/events').query({ streams: JSON.stringify([streamId]) }).set('Authorization', token);
+  }
+
+  function streamsOf (row) {
+    return row.permissions.filter((p) => typeof p.streamId === 'string').map((p) => p.streamId + ':' + p.level).sort();
+  }
+
+  async function auditRows (body) {
+    const original = auditModule.eventForUser;
+    const rows = [];
+    auditModule.eventForUser = async function (userId, row, event) {
+      if (String(event).startsWith('oauth.')) rows.push({ event, record: row.content.record });
+      return await original.apply(this, arguments);
+    };
+    try {
+      await body();
+    } finally {
+      auditModule.eventForUser = original;
+    }
+    return rows;
+  }
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it('[OAXE1] a shared access exchanged: 200, the scope echo, the hook extra, api_base, no refresh token nor id_token; the session is read-only, bound to the access, issued for the resource', async () => {
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }, { streamId: 'b', level: 'contribute' }]);
+    const x = await exchanged(s.token, who.username);
+    assert.equal(x.issued_token_type, ACCESS_TOKEN_TYPE);
+    assert.equal(x.token_type, 'Bearer');
+    assert.deepEqual(x.scope.split(' ').sort(), ['read/a', 'read/b']);
+    assert.ok(Number.isInteger(x.expires_in) && x.expires_in > 0 && x.expires_in <= 3600, String(x.expires_in));
+    assert.equal(x.api_base, ApiEndpoint.build(who.username, undefined));
+    assert.ok(!x.api_base.includes(x.access_token) && !x.api_base.includes(s.token));
+    assert.equal(x.hook_grant_type, 'access-exchange');
+    assert.equal(x.hook_audience, RS_AUD);
+    assert.equal(x.refresh_token, undefined);
+    assert.equal(x.id_token, undefined);
+    assert.equal(x.apiEndpoint, undefined);
+    const row = await rowByToken(who, x.access_token);
+    assert.equal(row.type, 'app');
+    assert.equal(row.name, 'oauth:' + axId);
+    assert.equal(row.clientData.oauth.accessExchange, true);
+    assert.equal(row.clientData.oauth.dataGrantId, s.id.split(':')[0]);
+    assert.equal(row.clientData.oauth.audience, RS_AUD);
+    assert.deepEqual(streamsOf(row), ['a:read', 'b:read']);
+    for (const f of FORBIDDEN) assert.ok(row.permissions.some((p) => p.feature === f && p.setting === 'forbidden'), f);
+    assert.ok(row.permissions.some((p) => p.feature === 'selfRevoke' && p.setting === 'allowed'));
+    // The access is left as it was.
+    assert.deepEqual(streamsOf(await rowByToken(who, s.token)), ['a:read', 'b:contribute']);
+  });
+
+  it('[OAXE2] the resource server introspects the session (active, aud, sub) and exchanges it with today\'s exchange; the derived session reads', async () => {
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }]);
+    const x = await exchanged(s.token, who.username, { scope: 'read/a' });
+    const info = await introspect(x.access_token);
+    assert.equal(info.status, 200, JSON.stringify(info.body));
+    assert.equal(info.body.active, true);
+    assert.equal(info.body.aud, RS_AUD);
+    assert.equal(info.body.sub, who.userId);
+    assert.equal(info.body.client_id, axId);
+    assert.equal(info.body.scope, 'read/a');
+    const d = await rsExchange(x.access_token);
+    assert.equal(d.status, 200, JSON.stringify(d.body));
+    assert.equal((await readStream(who, d.body.access_token, 'a')).status, 200);
+    assert.equal((await readStream(who, d.body.access_token, 'b')).status, 403);
+  });
+
+  it('[OAXE3] a scope wider than the access is narrowed to it; a disjoint one is invalid_scope', async () => {
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }]);
+    const x = await exchanged(s.token, who.username, { scope: 'read/a read/b' });
+    assert.equal(x.scope, 'read/a');
+    assert.deepEqual(streamsOf(await rowByToken(who, x.access_token)), ['a:read']);
+    const disjoint = await exchange(s.token, who.username, { scope: 'read/b read/c' });
+    assert.deepEqual([disjoint.status, disjoint.body.error], [400, 'invalid_scope']);
+  });
+
+  it('[OAXE4] contribute on the access mints read; create-only mints nothing', async () => {
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'contribute' }, { streamId: 'b', level: 'manage' }]);
+    const x = await exchanged(s.token, who.username);
+    assert.deepEqual(streamsOf(await rowByToken(who, x.access_token)), ['a:read', 'b:read']);
+    const c = await share(who, [{ streamId: 'a', level: 'create-only' }]);
+    const refused = await exchange(c.token, who.username, { scope: 'read/a' });
+    assert.deepEqual([refused.status, refused.body.error], [400, 'invalid_scope']);
+    // Nor through a parent the access holds: the create-only child stays out of reach.
+    const mixed = await share(who, [{ streamId: 'a', level: 'read' }, { streamId: 'a1', level: 'create-only' }]);
+    const m = await exchanged(mixed.token, who.username, { scope: 'read/a1 read/a' });
+    assert.equal(m.scope, 'read/a');
+    const row = await rowByToken(who, m.access_token);
+    assert.ok(!row.permissions.some((p) => p.streamId === 'a1' && p.level !== 'none'), JSON.stringify(row.permissions));
+  });
+
+  it('[OAXE5] a requested child under a held parent is kept; a mask of the access below it is kept', async () => {
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }, { streamId: 'a2', level: 'none' }]);
+    const child = await exchanged(s.token, who.username, { scope: 'read/a1' });
+    assert.equal(child.scope, 'read/a1');
+    assert.deepEqual(streamsOf(await rowByToken(who, child.access_token)), ['a1:read']);
+    const parent = await exchanged(s.token, who.username, { scope: 'read/a' });
+    assert.deepEqual(streamsOf(await rowByToken(who, parent.access_token)), ['a2:none', 'a:read']);
+  });
+
+  it('[OAXE6] an access holding every stream: the requested streams only, at read', async () => {
+    const who = await newUser();
+    const s = await share(who, [{ streamId: '*', level: 'contribute' }]);
+    const x = await exchanged(s.token, who.username, { scope: 'read/a read/c' });
+    assert.deepEqual(x.scope.split(' ').sort(), ['read/a', 'read/c']);
+    assert.deepEqual(streamsOf(await rowByToken(who, x.access_token)), ['a:read', 'c:read']);
+  });
+
+  it('[OAXE7] refused subjects: personal, app, created by an OAuth session, carrying a plugin marker, expired, deleted', async () => {
+    const who = await newUser();
+    const read = [{ streamId: 'a', level: 'read' }];
+    const notExchangeable = { error: 'invalid_grant', error_description: 'this access cannot be exchanged' };
+    const inactive = { error: 'invalid_grant', error_description: 'subject token is not active' };
+    const app = await coreRequest.post('/' + who.username + '/accesses').set('Authorization', who.token)
+      .send({ type: 'app', name: 'an-app', permissions: read });
+    assert.equal(app.status, 201, JSON.stringify(app.body));
+    const cases = [[who.token, notExchangeable], [app.body.access.token, notExchangeable]];
+    for (const clientData of [{ oauth: { dataGrantId: 'grant-x' } }, { cmc: { role: 'member' } }, { delegation: { kind: 'delegate' } }, { managedStorage: { id: 'x' } }]) {
+      const token = cuid();
+      await who.fu.access({ token, type: 'shared', name: 'marked-' + cuid(), permissions: read, clientData });
+      cases.push([token, notExchangeable]);
+    }
+    const expiredToken = cuid();
+    await who.fu.access({ token: expiredToken, type: 'shared', name: 'expired-' + cuid(), permissions: read, expires: Date.now() / 1000 - 60 });
+    cases.push([expiredToken, inactive]);
+    const deleted = await share(who, read);
+    const del = await coreRequest.delete('/' + who.username + '/accesses/' + deleted.id).set('Authorization', who.token);
+    assert.equal(del.status, 200, JSON.stringify(del.body));
+    cases.push([deleted.token, inactive]);
+    for (const [token, answer] of cases) {
+      const res = await exchange(token, who.username, { scope: 'read/a' });
+      assert.equal(res.status, 400, JSON.stringify(res.body));
+      assert.deepEqual(res.body, answer);
+    }
+    assert.equal((await accesses(who)).filter((a) => a.name === 'oauth:' + axId).length, 0);
+  });
+
+  it('[OAXE8] a wrong subject_account (another account, the username for an aliased access): the same answer as an unknown token', async () => {
+    const who = await newUser();
+    const other = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }]);
+    const aliased = await share(who, [{ streamId: 'a', level: 'read' }], { randomAlias: true });
+    const inactive = { error: 'invalid_grant', error_description: 'subject token is not active' };
+    for (const [token, account] of [[s.token, other.username], [aliased.token, who.username], [s.token, aliased.alias], ['unknown-' + cuid(), who.username], [s.token, 'nobody' + cuid()]]) {
+      const res = await exchange(token, account, { scope: 'read/a' });
+      assert.equal(res.status, 400, JSON.stringify(res.body));
+      assert.deepEqual(res.body, inactive);
+    }
+  });
+
+  it('[OAXE9] an aliased access: sub and api_base are the alias; a pairwise caller needs an aliased access', async () => {
+    const who = await newUser();
+    const aliased = await share(who, [{ streamId: 'a', level: 'read' }], { randomAlias: true });
+    assert.match(aliased.alias, /^r-/);
+    const x = await exchanged(aliased.token, aliased.alias, { scope: 'read/a' });
+    assert.equal(x.api_base, ApiEndpoint.build(aliased.alias, undefined));
+    assert.equal(x.hook_aliased, true);
+    const info = await introspect(x.access_token);
+    assert.equal(info.body.sub, aliased.alias);
+    assert.ok(!JSON.stringify(info.body).includes(who.username), 'no answer names the username');
+    assert.equal((await rowByToken(who, x.access_token)).alias, aliased.alias);
+    // The resource server's derived session is used at the alias.
+    const d = await rsExchange(x.access_token);
+    assert.equal(d.status, 200, JSON.stringify(d.body));
+    assert.equal((await readStream(who, d.body.access_token, 'a', aliased.alias)).status, 200);
+    // Pairwise: a plain access is refused, an aliased one is exchanged.
+    const plain = await share(who, [{ streamId: 'a', level: 'read' }]);
+    const refused = await exchange(plain.token, who.username, { scope: 'read/a', client: pairId });
+    assert.deepEqual(refused.body, { error: 'invalid_grant', error_description: 'this access cannot be exchanged' });
+    assert.equal((await exchange(aliased.token, aliased.alias, { scope: 'read/a', client: pairId })).status, 200);
+  });
+
+  it('[OAXE10] a per-user resource naming another account is refused; naming the account is accepted', async () => {
+    const who = await newUser();
+    const other = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }]);
+    const at = (name) => 'https://' + name + '.access-exchange.test/api';
+    const refused = await exchange(s.token, who.username, { scope: 'read/a', client: perUserId, resource: at(other.username) });
+    assert.deepEqual(refused.body, { error: 'invalid_grant', error_description: 'subject token is not active' });
+    const x = await exchanged(s.token, who.username, { scope: 'read/a', client: perUserId, resource: at(who.username) });
+    assert.equal((await introspect(x.access_token)).body.aud, at(who.username));
+  });
+
+  it('[OAXE11] deleting the access: the session and its derived session introspect inactive at once', async () => {
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }]);
+    const x = await exchanged(s.token, who.username, { scope: 'read/a' });
+    const d = await rsExchange(x.access_token);
+    assert.equal(d.status, 200, JSON.stringify(d.body));
+    const del = await coreRequest.delete('/' + who.username + '/accesses/' + s.id).set('Authorization', who.token);
+    assert.equal(del.status, 200, JSON.stringify(del.body));
+    assert.deepEqual((await introspect(x.access_token)).body, { active: false });
+    assert.deepEqual((await introspect(d.body.access_token)).body, { active: false });
+    assert.equal((await readStream(who, d.body.access_token, 'a')).status, 403);
+    assert.equal(await rowByToken(who, x.access_token), null);
+    // The managing app deleted: its shared access goes, and the sessions with it.
+    const appToken = cuid();
+    await who.fu.access({ token: appToken, type: 'app', name: 'manager-' + cuid(), permissions: [{ streamId: '*', level: 'manage' }] });
+    const managed = await coreRequest.post('/' + who.username + '/accesses').set('Authorization', appToken)
+      .send({ type: 'shared', name: 'managed-' + cuid(), permissions: [{ streamId: 'a', level: 'read' }] });
+    assert.equal(managed.status, 201, JSON.stringify(managed.body));
+    const y = await exchanged(managed.body.access.token, who.username, { scope: 'read/a' });
+    const appRow = await rowByToken(who, appToken);
+    const delApp = await coreRequest.delete('/' + who.username + '/accesses/' + appRow.id).set('Authorization', who.token);
+    assert.equal(delApp.status, 200, JSON.stringify(delApp.body));
+    assert.deepEqual((await introspect(y.access_token)).body, { active: false });
+    assert.equal(await rowByToken(who, y.access_token), null);
+  });
+
+  it('[OAXE12] the access expired: the session and its derived session are inactive, the exchange is refused', async () => {
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }], { expireAfter: 4 });
+    const x = await exchanged(s.token, who.username, { scope: 'read/a' });
+    assert.ok(x.expires_in <= 4, String(x.expires_in));
+    const d = await rsExchange(x.access_token);
+    assert.equal(d.status, 200, JSON.stringify(d.body));
+    await sleep(4500);
+    assert.deepEqual((await introspect(x.access_token)).body, { active: false });
+    assert.deepEqual((await introspect(d.body.access_token)).body, { active: false });
+    const refused = await exchange(s.token, who.username, { scope: 'read/a' });
+    assert.deepEqual(refused.body, { error: 'invalid_grant', error_description: 'subject token is not active' });
+  });
+
+  it('[OAXE13] lifetime: the lower of the access\'s expiry and the caller\'s; above the platform access-token cap when the row says so; under the minimum refused', async () => {
+    const who = await newUser();
+    const open = await share(who, [{ streamId: 'a', level: 'read' }]);
+    // Without accessExchangeTTL: the caller's access-token lifetime (the platform's cap).
+    const byDefault = await exchanged(open.token, who.username, { scope: 'read/a' });
+    assert.ok(byDefault.expires_in <= 3600, String(byDefault.expires_in));
+    const long = await exchanged(open.token, who.username, { scope: 'read/a', client: longId });
+    assert.ok(long.expires_in > 29 * 24 * 3600 && long.expires_in <= 30 * 24 * 3600, String(long.expires_in));
+    assert.ok(long.expires_in > byDefault.expires_in);
+    const capped = await share(who, [{ streamId: 'a', level: 'read' }], { expireAfter: 7200 });
+    const c = await exchanged(capped.token, who.username, { scope: 'read/a', client: longId });
+    assert.ok(c.expires_in <= 7200 && c.expires_in > 7100, String(c.expires_in));
+    const ending = await share(who, [{ streamId: 'a', level: 'read' }], { expireAfter: 1 });
+    const refused = await exchange(ending.token, who.username, { scope: 'read/a' });
+    assert.deepEqual(refused.body, { error: 'invalid_grant', error_description: 'subject token is not active' });
+  });
+
+  it('[OAXE14] the same scope again: the same token, audited as reused; another scope: another session; the seventeenth: refused', async () => {
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }, { streamId: 'b', level: 'read' }, { streamId: 'c', level: 'read' }]);
+    let first, again;
+    const rows = await auditRows(async () => {
+      first = await exchanged(s.token, who.username, { scope: 'read/a read/b' });
+      again = await exchanged(s.token, who.username, { scope: 'read/b read/a' });
+    });
+    assert.equal(again.access_token, first.access_token);
+    assert.deepEqual(rows.filter((r) => r.event === 'oauth.token.access_exchanged').map((r) => r.record.reused), [false, true]);
+    // Every other non-empty set of the five tokens is another session.
+    const sets = [];
+    for (let mask = 1; mask < (1 << SCOPE.length); mask++) sets.push(SCOPE.filter((_, i) => (mask & (1 << i)) !== 0));
+    const others = sets.filter((set) => set.join(' ') !== 'read/a read/b');
+    const tokens = new Set([first.access_token]);
+    for (const set of others.slice(0, 15)) tokens.add((await exchanged(s.token, who.username, { scope: set.join(' ') })).access_token);
+    assert.equal(tokens.size, 16);
+    const seventeenth = await exchange(s.token, who.username, { scope: others[15].join(' ') });
+    assert.deepEqual(seventeenth.body, { error: 'invalid_request', error_description: 'too many sessions for this access' });
+    // A repeat of a live one still answers.
+    assert.equal((await exchanged(s.token, who.username, { scope: 'read/a read/b' })).access_token, first.access_token);
+  });
+
+  it('[OAXE15] two concurrent first exchanges: one session', async () => {
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }]);
+    const [r1, r2] = await Promise.all([exchange(s.token, who.username, { scope: 'read/a' }), exchange(s.token, who.username, { scope: 'read/a' })]);
+    assert.equal(r1.status, 200, JSON.stringify(r1.body));
+    assert.equal(r2.status, 200, JSON.stringify(r2.body));
+    assert.equal(r1.body.access_token, r2.body.access_token);
+    assert.equal((await accesses(who)).filter((a) => a.name === 'oauth:' + axId).length, 1);
+  });
+
+  it('[OAXE16] the caller revoked then registered again: the earlier session is not answered again and is inactive at introspection', async () => {
+    const epochId = await register('AxEpoch', { canExchangeAccess: true });
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }]);
+    const x = await exchanged(s.token, who.username, { scope: 'read/a', client: epochId });
+    // A revoke of the caller's id (its row registered again keeps the tombstone).
+    await platformDB.setPlatformKv('oauth-client-revoked/' + epochId, JSON.stringify({ revokedAt: Date.now() }));
+    // The next exchange follows within the epoch's clock margin: tested without it.
+    storage._setRevokeClockMarginForTests(0);
+    try {
+      await withInjectedConfig({ oauth: { ...OAUTH, clientRevokeCheckSeconds: 1 } }, async () => {
+        const y = await exchanged(s.token, who.username, { scope: 'read/a', client: epochId });
+        assert.notEqual(y.access_token, x.access_token);
+        assert.deepEqual((await introspect(x.access_token)).body, { active: false });
+        assert.equal((await introspect(y.access_token)).body.active, true);
+        assert.equal((await accesses(who, { includeExpired: true })).filter((a) => a.name === 'oauth:' + epochId).length, 1);
+      });
+    } finally {
+      storage._setRevokeClockMarginForTests(null);
+    }
+  });
+
+  it('[OAXE17] the owner narrows the access, or shortens its expiry: the session is deleted; a new exchange follows the access', async () => {
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }, { streamId: 'b', level: 'read' }]);
+    const x = await exchanged(s.token, who.username);
+    const d = await rsExchange(x.access_token);
+    assert.equal(d.status, 200, JSON.stringify(d.body));
+    const narrowed = await coreRequest.put('/' + who.username + '/accesses/' + s.id).set('Authorization', who.token)
+      .send({ permissions: [{ streamId: 'a', level: 'read' }] });
+    assert.equal(narrowed.status, 200, JSON.stringify(narrowed.body));
+    assert.equal(await rowByToken(who, x.access_token, { includeExpired: true }), null);
+    assert.deepEqual((await introspect(x.access_token)).body, { active: false });
+    assert.deepEqual((await introspect(d.body.access_token)).body, { active: false });
+    const y = await exchanged(s.token, who.username);
+    assert.equal(y.scope, 'read/a');
+    // An expiry-only update ends it too.
+    const shortened = await coreRequest.put('/' + who.username + '/accesses/' + narrowed.body.access.id).set('Authorization', who.token)
+      .send({ expireAfter: 3600 });
+    assert.equal(shortened.status, 200, JSON.stringify(shortened.body));
+    assert.deepEqual((await introspect(y.access_token)).body, { active: false });
+    const z = await exchanged(s.token, who.username);
+    assert.ok(z.expires_in <= 3600, String(z.expires_in));
+    // Another change (its name) leaves it alone.
+    const renamed = await coreRequest.put('/' + who.username + '/accesses/' + shortened.body.access.id).set('Authorization', who.token)
+      .send({ name: 'renamed-' + cuid() });
+    assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+    assert.equal((await introspect(z.access_token)).body.active, true);
+  });
+
+  it('[OAXE18] the minted token is refused at the data API while audience-bound sessions are on', async () => {
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }]);
+    const x = await exchanged(s.token, who.username, { scope: 'read/a' });
+    const refused = await readStream(who, x.access_token, 'a');
+    assert.equal(refused.status, 403, JSON.stringify(refused.body));
+    assert.equal(refused.body.error.id, 'invalid-access-token');
+  });
+
+  it('[OAXE19] the session cannot create an access, a webhook or a shared secret, nor write', async () => {
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'manage' }]);
+    const x = await exchanged(s.token, who.username, { scope: 'read/a' });
+    await withInjectedConfig({ oauth: { ...OAUTH, audienceBoundSessions: false } }, async () => {
+      assert.equal((await readStream(who, x.access_token, 'a')).status, 200);
+      const access = await coreRequest.post('/' + who.username + '/accesses').set('Authorization', x.access_token)
+        .send({ type: 'shared', name: 'child-' + cuid(), permissions: [{ streamId: 'a', level: 'read' }] });
+      assert.equal(access.status, 403, JSON.stringify(access.body));
+      const webhook = await coreRequest.post('/' + who.username + '/webhooks').set('Authorization', x.access_token)
+        .send({ url: 'https://hooks.access-exchange.test/notify' });
+      assert.equal(webhook.status, 403, JSON.stringify(webhook.body));
+      const write = await coreRequest.post('/' + who.username + '/events').set('Authorization', x.access_token)
+        .send({ streamIds: ['a'], type: 'note/txt', content: 'no' });
+      assert.equal(write.status, 403, JSON.stringify(write.body));
+    });
+    const row = await rowByToken(who, x.access_token);
+    for (const f of FORBIDDEN) assert.ok(row.permissions.some((p) => p.feature === f && p.setting === 'forbidden'), f);
+  });
+
+  it('[OAXE20] a suspended account: invalid_grant', async () => {
+    const { createAutoDeletionState } = await import('business/src/autoDeletion/state.ts');
+    const cache = (await import('cache')).default;
+    const state = createAutoDeletionState(storages.userAccountStorage);
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }]);
+    const now = Math.floor(Date.now() / 1000);
+    await withInjectedConfig({ account: { autoDeletion: { suspension: { graceDays: 30 } } } }, async () => {
+      await state.saveBookkeeping(who.userId, null, {
+        appliedPolicy: { source: 'user', mode: 'inactivity', inactivityDays: 100 },
+        policyAppliedAt: now - 200 * 86400,
+        lastActivity: { personal: null, app: null, delegate: null, max: null, by: null },
+        deadline: now,
+        deleteAt: now,
+        reminders: { deadlineDay: null, sent: [] },
+        suspended: { at: now, eraseAt: now + 30 * 86400, notifiedAt: now }
+      });
+      cache.unsetUserData(who.userId);
+      try {
+        const refused = await exchange(s.token, who.username, { scope: 'read/a' });
+        assert.deepEqual(refused.body, { error: 'invalid_grant', error_description: 'subject token is not active' });
+      } finally {
+        await state.saveBookkeeping(who.userId, await state.getBookkeeping(who.userId), null);
+        cache.unsetUserData(who.userId);
+      }
+    });
+    assert.equal((await exchange(s.token, who.username, { scope: 'read/a' })).status, 200);
+  });
+
+  it('[OAXE21] audit rows are written, with no token and no account name in them; a purge of the caller ends its sessions and leaves the access', async () => {
+    const purgeId = await register('AxPurge', { canExchangeAccess: true });
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }]);
+    let x;
+    const rows = await auditRows(async () => {
+      x = await exchanged(s.token, who.username, { scope: 'read/a', client: purgeId });
+      await exchange(s.token, who.username, { scope: 'read/c', client: purgeId });
+    });
+    const granted = rows.filter((r) => r.event === 'oauth.token.access_exchanged');
+    assert.equal(granted.length, 1);
+    assert.equal(granted[0].record.clientId, purgeId);
+    assert.equal(granted[0].record.userId, who.userId);
+    assert.equal(granted[0].record.subjectAccessId, s.id.split(':')[0]);
+    assert.equal(granted[0].record.audience, RS_AUD);
+    assert.equal(granted[0].record.reused, false);
+    const text = JSON.stringify(rows);
+    for (const secretValue of [s.token, x.access_token, who.username]) assert.ok(!text.includes(secretValue), 'no token nor account name in the audit rows');
+    // The operator purge: the session goes, the shared access stays.
+    await purgeClientGrants(purgeId);
+    assert.equal(await rowByToken(who, x.access_token, { includeExpired: true }), null);
+    assert.notEqual(await rowByToken(who, s.token), null);
+  });
+});

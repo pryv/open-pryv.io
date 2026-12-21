@@ -219,6 +219,18 @@ export interface OAuthClient {
    */
   canExchange?: boolean;
   /**
+   * May exchange (RFC 8693) the token of a plain shared access it holds for a
+   * read-only session of that account issued for one of `allowedAudiences`.
+   * Registry clients only, confidential, with a non-empty audience list.
+   */
+  canExchangeAccess?: boolean;
+  /**
+   * Lifetime (seconds) of those sessions, at most 90 days, never past the
+   * access's own expiry; with `canExchangeAccess` only. Absent: the client's
+   * access-token lifetime. Not clamped to `oauth:accessTokenTTL`.
+   */
+  accessExchangeTTL?: number;
+  /**
    * The secret the last `rotate-secret` replaced (bcrypt hash), accepted at
    * client authentication until `previousSecretExpiresAt` (ms since epoch).
    */

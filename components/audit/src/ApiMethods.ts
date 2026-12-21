@@ -200,6 +200,8 @@ const ALL_METHODS = [
   'oauth.token.introspected',
   'oauth.token.exchanged',
   'oauth.token.exchange_refused',
+  'oauth.token.access_exchanged',
+  'oauth.token.access_exchange_refused',
   'oauth.client.metadata_fetched',
   'oauth.client.metadata_refused',
   // Third-party sign-in (OIDC relying party). Emitted from routes/sso.ts's
@@ -338,6 +340,7 @@ const WITHOUT_USER_METHODS = [
   'oauth.code.reused',
   'oauth.token.introspected',
   'oauth.token.exchange_refused',
+  'oauth.token.access_exchange_refused',
   'oauth.client.metadata_fetched',
   'oauth.client.metadata_refused',
   // SSO refusals resolve no user (no-account / unproved email).

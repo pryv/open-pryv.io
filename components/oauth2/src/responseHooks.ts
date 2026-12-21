@@ -37,7 +37,8 @@ export const DEFAULT_ID_TOKEN_TTL = 300;
 export type RegistryGrant = {
   /** The client whose authorization the token carries (the echo and the hooks are about it). */
   client: OAuthClient;
-  grantType: 'authorization_code' | 'refresh_token' | 'token-exchange';
+  /** `access-exchange`: the token exchange of a shared access (`client` is the caller, no actor). */
+  grantType: 'authorization_code' | 'refresh_token' | 'token-exchange' | 'access-exchange';
   /**
    * Token exchange: the resource server receiving the response. Its static
    * extras are the ones added (they are about the client that receives the
@@ -99,9 +100,10 @@ export async function prepareRegistryResponse (g: RegistryGrant): Promise<Regist
     // No core member of the answer carries it: the hooks decide what to say.
     ...(launch != null ? { launch } : {}),
   };
-  // The token exchange's response reserves its own members too, in that
-  // context only (the other grants' contract is unchanged).
-  const extraReserved = g.actor != null ? EXCHANGE_RESERVED_KEYS.tokenResponse : [];
+  // The token exchange's response (of a session or of a shared access)
+  // reserves its own members too, in that context only (the other grants'
+  // contract is unchanged).
+  const extraReserved = g.actor != null || g.grantType === 'access-exchange' ? EXCHANGE_RESERVED_KEYS.tokenResponse : [];
   const staticExtras = { ...((g.actor ?? g.client).tokenResponseExtras ?? {}) } as Record<string, unknown>;
   for (const k of [...RESERVED_KEYS.tokenResponse, ...extraReserved]) delete staticExtras[k];
   const extra: Record<string, unknown> = { ...staticExtras, ...(await runHook('tokenResponse', ctx, extraReserved)) };

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### OAuth: the exchange of a shared access, bound through `dataGrantId`
+
+- `components/oauth2/src/grants/exchangeCaller.ts`: the caller authentication of the token exchange (leader fallback
+  for a rotated secret, `credentialsOf`) extracted unchanged, used by both subject types;
+  `grants/access_exchange.ts` holds the new branch, dispatched in `handleTokenExchange` after authentication; the
+  route answers `server_error` for a subject type whose glue is not wired (each type on its own).
+- api-server `routes/oauth2/sessions.ts`: `resolveSubjectAccount` (platform core row, then the local users index),
+  `readSubjectAccess` (by token, data API expiry and alias-bound addressing rules, managing access expiry),
+  `meetWithSubject` (`effectiveChildPermissions` with the access as the grant) and `issueAccessSession` (slot
+  `oauth-access-exchange:<access>:<digest of resource and scope>`, reuse, cap, re-read after insert).
+- The session names the shared access as `dataGrantId`, marked `clientData.oauth.accessExchange`. Where that
+  marker is read: `deleteAccessExchangeSessionsOf` (`oauthSessionReconcile.ts`) from the `accesses.update` chain on a
+  permissions or expiry change, inside `reconcileSessionsOfGrant` and after a managed narrowing (delete, never
+  re-cut); `oauthGrantPurge.grantsOf` leaves the access when the caller is purged; `accessDeletion.exchangeSessionsOf`
+  deletes the sessions of a shared access deleted with its managing app. New access-write causes
+  `access-exchange-replaced`, `subject-access-changed`.
+
 ### Group accounts: the bound of a member access is the grant as read
 
 - `components/cmc/src/grantBound.ts` (`memberMintBound`, `readGrantBound`, `withinBound`, `screenAskedPermissions`,

@@ -34,7 +34,7 @@ import type { OAuthClient, ClientStatus } from './storage.ts';
 import { MAX_SYNTH_ENTRIES, canonicalJson } from './scopeGrammar.ts';
 import { validatePublicJwkSet, keyMatchesAlg, CLIENT_ASSERTION_ALGS } from './jwks.ts';
 import { jwksUriProblem } from './jwksUri.ts';
-import { isLifetime } from './clientLifetimes.ts';
+import { isLifetime, MAX_ACCESS_EXCHANGE_TTL } from './clientLifetimes.ts';
 import { hostingsOf, hostingOf, placeHosting } from 'business/src/admin/scopes.ts';
 import { MAX_PREVIOUS_SECRET_WINDOW_MS } from './clientSecret.ts';
 import { isMetadataClientKey, metadataClientKey, clientIdUrlSyntaxProblem } from './clientMetadataId.ts';
@@ -172,6 +172,9 @@ export function checkedClientRow (client: OAuthClient, updatedAt: number, previo
   } else {
     validateCmcOffers(client);
     if (client.canExchange != null) throw new Error('token exchange is available to registry clients only');
+    if (client.canExchangeAccess != null || client.accessExchangeTTL != null) {
+      throw new Error('access exchange is available to registry clients only');
+    }
   }
   validateVettingAndDisplay(client);
   const validated = { ...client, updatedAt };
@@ -310,6 +313,8 @@ function validateMetadataClient (client: OAuthClient): void {
     ['a client secret', client.clientSecretHash != null || client.previousSecretHash != null],
     ['canIntrospect', client.canIntrospect === true],
     ['canExchange', client.canExchange === true],
+    ['canExchangeAccess', client.canExchangeAccess === true],
+    ['accessExchangeTTL', client.accessExchangeTTL != null],
     ['allowFeatures', Array.isArray(client.allowFeatures) && client.allowFeatures.length > 0],
     ['anyAudience', client.anyAudience === true],
     ['allowInsecureRedirect', client.allowInsecureRedirect === true],
@@ -500,6 +505,25 @@ function validateRegistryClient (client: OAuthClient, previous?: OAuthClient | n
       throw new Error('registry client: token exchange needs an audience list (not "any audience"): the audiences it may exchange tokens for');
     }
   }
+  // The shared-access exchange: the caller authenticates, and every session
+  // it obtains is issued for one of its own audiences.
+  if (client.canExchangeAccess != null && typeof client.canExchangeAccess !== 'boolean') {
+    throw new Error('registry client: canExchangeAccess must be true or false');
+  }
+  if (client.canExchangeAccess === true) {
+    if (client.tokenEndpointAuthMethod !== 'client_secret_basic' && client.tokenEndpointAuthMethod !== 'private_key_jwt') {
+      throw new Error('registry client: access exchange needs a confidential client (client_secret_basic or private_key_jwt)');
+    }
+    if (client.anyAudience === true || audiences.length === 0) {
+      throw new Error('registry client: access exchange needs an audience list (not "any audience"): the resources its sessions are issued for');
+    }
+  }
+  if (client.accessExchangeTTL != null) {
+    if (client.canExchangeAccess !== true) throw new Error('registry client: accessExchangeTTL goes with canExchangeAccess only');
+    if (!isLifetime(client.accessExchangeTTL) || client.accessExchangeTTL > MAX_ACCESS_EXCHANGE_TTL) {
+      throw new Error(`registry client: accessExchangeTTL must be a positive integer (seconds) of at most ${MAX_ACCESS_EXCHANGE_TTL} (90 days)`);
+    }
+  }
   const insecure = insecureRedirectUris(client.redirectUris);
   if (insecure.length > 0 && client.allowInsecureRedirect !== true) {
     throw new Error('registry client: plain http redirect URIs are allowed on loopback hosts only (' + insecure.join(', ') +
@@ -680,14 +704,16 @@ export function clientUnavailable (client: OAuthClient, config?: { get (key: str
  * it may reach and for how long. The launch types count too: the core does
  * not act on them, but an extension may grant on them. The token exchange
  * role too: it decides which users' authorizations the client may reach (every
- * one issued for an audience it lists). Not the subject type
+ * one issued for an audience it lists), and the shared-access exchange role
+ * and its lifetime (which shared accesses it may turn into sessions, and for
+ * how long). Not the subject type
  * (its own confirmation and the user's acknowledgement), the display texts,
  * regions nor the entry ceiling.
  */
 export const VETTED_FIELDS = [
   'redirectUris', 'scope', 'jwks', 'jwksUri', 'tokenEndpointAuthMethod', 'tokenEndpointAuthSigningAlgs', 'grantTypes',
-  'allowedAudiences', 'anyAudience', 'allowFeatures', 'canIntrospect', 'canExchange', 'launchTypes',
-  'accessTokenTTL', 'refreshTokenTTL', 'refreshTokenAbsoluteTTL', 'offlineAccessAllowed',
+  'allowedAudiences', 'anyAudience', 'allowFeatures', 'canIntrospect', 'canExchange', 'canExchangeAccess', 'launchTypes',
+  'accessTokenTTL', 'accessExchangeTTL', 'refreshTokenTTL', 'refreshTokenAbsoluteTTL', 'offlineAccessAllowed',
 ] as const;
 
 /** The vetted fields that differ between two versions of a row. */
@@ -703,8 +729,10 @@ export function vettedValue (v: unknown): unknown {
 
 const GRANT_LIST_FIELDS = ['scope', 'allowedAudiences', 'allowFeatures', 'launchTypes'] as const;
 // `canExchange` withdrawn: the derived sessions already issued live out their
-// (short) lifetime, as a narrowed grant's sessions do.
-const GRANT_FLAG_FIELDS = ['anyAudience', 'canExchange'] as const;
+// (short) lifetime, as a narrowed grant's sessions do. `canExchangeAccess`
+// withdrawn: the sessions already issued live out theirs too (see the
+// shared-access exchange: a purge of the client ends them at once).
+const GRANT_FLAG_FIELDS = ['anyAudience', 'canExchange', 'canExchangeAccess'] as const;
 
 /**
  * The fields of what a client may be granted that an update narrowed (an
