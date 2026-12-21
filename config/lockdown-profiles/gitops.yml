@@ -32,8 +32,11 @@
 # that name (on such a rollback, remove it from `refused`), and one that predates the
 # capability coreConfig refuses it (on such a rollback, remove that line).
 #
-# The credentials the platform store can hold sealed (SMTP, SMS provider) stay in the files
-# too: their keys are read-only above (the per-core ones through coreConfig: readonly). Also
+# The credentials the platform store can hold sealed (SMTP, SMS provider, the OpenID Connect
+# signing keys, the OAuth extension's options) stay in the files too: their keys are read-only
+# above (the per-core ones through coreConfig: readonly; the signing-key rotation acts are
+# refused with the key, and `bin/platform-config.js signing-keys` on a core's shell is not
+# bound by lockdown). Also
 # add `platform: { configStore: { secrets: false } }` to the same file: this core then
 # applies, writes and caches no secret row whatever another core writes (a release that
 # predates the setting ignores it). The third-party sign-in settings and providers of a core
@@ -183,11 +186,13 @@ admin:
         - oauth.clientRegistration.whoMayRegister
         - oauth.consentUrl
         - oauth.developerTerms
+        - oauth.extensionOptions
         - oauth.idTokenTTL
         - oauth.logoHosts
         - oauth.refreshRetireGraceSeconds
         - oauth.refreshReuseGraceSeconds
         - oauth.refreshTokenTTL
+        - oauth.signingKeys
         - portal.cors.allowedOrigins
         - portal.customCapabilities
         - portal.modules.disabled

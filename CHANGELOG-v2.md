@@ -89,6 +89,44 @@
   refused with `400 invalid-request-structure`. It was silently cut at 1000 parameters, and a large index turned
   the array into an object. Applies to the API, HFS and previews servers.
 
+### OpenID Connect signing keys: one set per platform, rotated by the core; the OAuth extension's options in the store
+
+- **Operator notice: one set of signing keys per platform.** `oauth.signingKeys` is now a sealed row of the platform
+  store (owner only, a recent second factor), read at each use: it replaces the list of the files on every core that
+  applies it, **without a restart**, so every core publishes the same JWK Set and signs with the same first key. **The
+  first stored key turns OpenID Connect on on every core that applies the row** (the `openid` scope accepted, the
+  discovery document and the JWK Set served). **A core that keeps its own file keys pins the key**
+  (`platform.configStore.localOnly: [oauth.signingKeys]`); with an empty list there, OpenID Connect stays off on it.
+  A platform without keys today is unchanged until the first key is generated.
+- Rotation acts (new): `GET /system/admin/oauth/signing-keys` (`config:read`: the stored keys by kid and RFC 7638
+  thumbprint, which signs, the times of the rotation, the keys this core uses, whether it applies the row, the waits,
+  each core's release, whether it reads the row and loaded the current revision; never a private key), `POST
+  .../generate { force?, ifRev? }` (a new RSA-3072 key generated on the core, appended published; the only key signs at
+  once), `POST .../promote { kid, force?, ifRev? }`, `POST .../retire { kid, force?, ifRev? }` (`config:write`, then
+  `config:security` and `oauthClients:write` at scope platform, a recent second factor, the lockdown of `oauthClients`
+  and of the key). The core enforces the waits: new refusals `oauth-signing-key-not-published` (`secondsLeft`,
+  `cores`: 300 s plus two polls after generate, every core on the current revision), `oauth-signing-key-in-use`
+  (`secondsLeft`, `last`: `oauth.idTokenTTL` plus two polls plus a minute after a key stopped signing; the last key),
+  `oauth-signing-keys-full` (4 keys at most), `oauth-signing-keys-cores-behind` (a core of an earlier release, which
+  would publish a JWK Set without the stored keys), `oauth-signing-keys-files-not-adopted` (the first key while this
+  core's files hold some); `force: true` lifts them (a compromised key) and is recorded. No private key is ever
+  uploaded through the API. The generic `PUT /system/admin/platform-config/oauth.signingKeys` takes a whole value
+  (write-only). New audit method ids `system.oauthSigningKeys.get` / `.generate` / `.promote` / `.retire` and the
+  platform-trail acts `admin.cli.oauthSigningKeys.generate` / `.promote` / `.retire` / `.adopt`.
+- `node bin/platform-config.js signing-keys status | generate | promote <kid> | retire <kid> [--force] | adopt`: the
+  same from a core's shell (works while the API is down). **Moving file keys into the store:** `signing-keys adopt` on
+  the shell of every core whose files hold keys, one after the other within `oauth.idTokenTTL` (or pin the key on the
+  later cores until their turn), then rotate with the wizard, then remove the file lines one release later.
+- Upgrade: generate and promote are refused while a core of an earlier release is listed (`force` overrides). A core
+  rolled back to an earlier release uses its file keys again (OpenID Connect off without any).
+- `oauth.extensionOptions`: a sealed platform row too (owner only, a recent second factor, write-only; plain JSON, at
+  most 16 KiB and 8 levels deep, no member named `__proto__`, `constructor` or `prototype`), replacing the files'
+  options whole at the next start of the workers (through the boot cache). The extension cannot check them at the
+  write: a value it refuses stops the workers at their next start, so restart one core first. A core whose extension
+  needs other options pins the key. Set from a shell with `set --secret oauth.extensionOptions --value-file <f>`, or
+  copied from a core's files with `seed --with-secrets --keys oauth.extensionOptions`.
+- The core-info row of a core now lists `features` (`platform-signing-keys`).
+
 ### OAuth: client credentials for a registry client bound to one account
 
 - `bin/oauth-client.js create-registry --account-binding` (also on `update`, a vetted field) registers a client

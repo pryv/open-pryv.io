@@ -53,6 +53,28 @@ function boundedSchemaProblems (schema, path = '#') {
   return problems;
 }
 
+/**
+ * Whether a value `schema` admits a member at `rest` (segments, `*` for any
+ * item or member): false where a closed object or an array of closed items
+ * leaves it out.
+ */
+function schemaAdmits (schema, rest) {
+  if (rest.length === 0) return true;
+  if (schema == null || typeof schema !== 'object') return false;
+  const [head, ...tail] = rest;
+  const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+  if (types.includes('array') && (head === '*' || /^\d+$/.test(head))) return schemaAdmits(schema.items, tail);
+  if (!types.includes('object')) return false;
+  if (head === '*') {
+    const subs = [...Object.values(schema.properties ?? {}), ...Object.values(schema.patternProperties ?? {})];
+    return schema.additionalProperties !== false || subs.some((s) => schemaAdmits(s, tail));
+  }
+  if (schema.properties?.[head] != null) return schemaAdmits(schema.properties[head], tail);
+  const byPattern = Object.entries(schema.patternProperties ?? {}).find(([re]) => new RegExp(re).test(head));
+  if (byPattern != null) return schemaAdmits(byPattern[1], tail);
+  return schema.additionalProperties !== false;
+}
+
 describe('[PLCS] platform configuration schema', function () {
   it('[PLCS1] every platform-scoped rule is in the schema or in the not-in-store list with a reason', () => {
     const missing = [];
@@ -104,7 +126,8 @@ describe('[PLCS] platform configuration schema', function () {
     const isHidden = (cls) => cls === 'secret' || cls === 'opaque';
     // A secret whose other leaves are shown by the effective configuration (the issuer, client id and label of
     // each provider), its secret leaf classified secret (the client secret): sealed whole in the store.
-    const MIXED_SECRETS = ['sso.providers'];
+    // Likewise the kid of each OpenID Connect signing key, its PEM classified secret.
+    const MIXED_SECRETS = ['sso.providers', 'oauth.signingKeys'];
     const hidden = (segments) => {
       if (isHidden(findRule(segments)?.class)) return true;
       const under = RULES.filter((r) => r.pattern.length > segments.length && r.pattern.slice(0, segments.length).join('.') === segments.join('.'));
@@ -125,9 +148,11 @@ describe('[PLCS] platform configuration schema', function () {
         }
         for (const pattern of Object.keys(NEVER_IN_STORE)) {
           assert.ok(matchScore(pattern.split('.'), segments) < 0, key + ' is never in the store (' + pattern + ')');
-          // Nor the parent of one (an object row would hold it as a leaf).
+          // Nor the parent of one (an object row would hold it as a leaf), unless its closed schema leaves that leaf out
+          // (a stored signing key holds its PEM, never `privateKeyFile`).
           const p = pattern.split('.');
-          assert.ok(!(p.length > segments.length && matchScore(p.slice(0, segments.length), segments) >= 0), key + ' holds ' + pattern + ', never in the store');
+          const parent = p.length > segments.length && matchScore(p.slice(0, segments.length), segments) >= 0;
+          assert.ok(!parent || !schemaAdmits(def.schema, p.slice(segments.length)), key + ' holds ' + pattern + ', never in the store');
         }
         // (3) a secret is sensitive and owner-only; its destination keys are keys of its family, owner-only and step-up;
         // it has no floor order nor local check (their messages and the dry run quote values), but the
@@ -143,8 +168,8 @@ describe('[PLCS] platform configuration schema', function () {
     }
     // (4) a rule classified secret or opaque is in a schema (sealed), never in the store, or listed here as not yet.
     const NOT_YET = [
-      // Later: OpenID Connect signing keys, the OAuth extension's options, invitation tokens (own rows).
-      'oauth.signingKeys', 'oauth.signingKeys.*.privateKeyPem', 'oauth.extensionOptions', 'invitationTokens',
+      // Later: invitation tokens (own rows).
+      'invitationTokens',
       // The legacy SMS endpoints stay a file-only model.
       'services.mfa.sms.endpoints'
     ];
@@ -427,8 +452,17 @@ describe('[PLCS] platform configuration schema', function () {
     }
   });
 
-  it('[PLCS6] value schemas are bounded and closed', () => {
-    for (const [key, def] of Object.entries(SCHEMA)) assert.deepEqual(boundedSchemaProblems(def.schema), [], 'schema of ' + key);
+  it('[PLCS6] value schemas are bounded and closed, but the opaque secrets named here (sealed, with a value check of their own)', () => {
+    // Opaque by nature (the OAuth extension's own contract): an open object, bounded by its value check (size, depth, member names).
+    const OPAQUE_SECRETS = ['oauth.extensionOptions'];
+    for (const [key, def] of Object.entries(SCHEMA)) {
+      if (OPAQUE_SECRETS.includes(key)) {
+        assert.ok(def.secret === true || (def.secret != null && typeof def.secret === 'object'), key + ' is a secret');
+        assert.equal(typeof def.valueCheck, 'function', key + ' has a value check');
+        continue;
+      }
+      assert.deepEqual(boundedSchemaProblems(def.schema), [], 'schema of ' + key);
+    }
     // the check itself
     assert.deepEqual(boundedSchemaProblems({ type: 'string', maxLength: 80 }), []);
     assert.deepEqual(boundedSchemaProblems({ type: 'integer', minimum: 1, maximum: 9 }), []);
@@ -487,7 +521,7 @@ describe('[PLCS] platform configuration schema', function () {
     const def = SCHEMA.hostings;
     assert.deepEqual({ appliesAt: def.appliesAt, sensitive: def.sensitive, stepUp: def.stepUp, ownerOnly: def.ownerOnly, capability: def.capability, replaces: def.replaces },
       { appliesAt: 'live', sensitive: false, stepUp: true, ownerOnly: true, capability: 'config', replaces: true });
-    assert.deepEqual(Object.keys(SCHEMA).filter((k) => SCHEMA[k].replaces === true).sort(), ['hostings', 'services.mfa.methods.sms.endpoints'],
+    assert.deepEqual(Object.keys(SCHEMA).filter((k) => SCHEMA[k].replaces === true).sort(), ['hostings', 'oauth.extensionOptions', 'oauth.signingKeys', 'services.mfa.methods.sms.endpoints'],
       'the keys that replace the files\' value whole');
     assert.equal(NOT_IN_STORE['hostings.**'].startsWith('held by the object key in the schema (hostings)'), true);
     const region = (zones) => ({ name: 'Europe', localizedName: { fr: 'Europe', 'de-CH': 'Europa' }, zones });

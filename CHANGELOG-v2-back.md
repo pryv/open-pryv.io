@@ -150,6 +150,30 @@
   `migrate-cli-config`, `audit-chain-cli`) pass it with their file; `key-root-seq`, `master-bootstrap-config-dir`,
   `backup-cli-args` and `backup-restore-encryption-cli` pass it too. New test `[CTEV]` with a probe child.
 
+### OpenID Connect signing keys as one platform row; the OAuth extension's options as an early platform secret
+
+- `components/oauth2/src/signingKeys.ts`: new `signingKeysProblems(raw, { allowFiles? })` (the checks of the reader
+  without the cache, the file read or a throw; no message quotes the input, the duplicate kid included), which
+  `loadSigningKeys` shares; `parseSigningKey`, `publicThumbprint` (RFC 7638, equal to `jwks.ts computeThumbprint`).
+  Every reader of the keys already reads them at each use (discovery, JWK Set, signer, the `openid` gates): the row is
+  `live`.
+- `components/business/src/platformConfig/schema.ts`: `oauth.signingKeys` (secret, closed list of 1 to 4
+  `{ kid, privateKeyPem, createdAt, signingSince?, signedUntil? }`, value check `signingKeysProblems`, capability
+  `oauthClients`, `replaces`, `live`) and `oauth.extensionOptions` (secret, open object bounded by
+  `extensionOptionsProblem`, `early` with `earlyLocalCheck`, `restart`); the latter leaves the secret group of
+  `NOT_IN_STORE`. `classification.ts`: `oauth.signingKeys` scope platform.
+- New `platformConfig/signingKeysRow.ts`: the acts (generate RSA-3072 on the core, promote, retire, adopt) on
+  `updateSealedEntry`, their waits (`publishSeconds` = 300 + 2 polls, `retireSeconds` = `idTokenTTL` + 2 polls + 60),
+  the cores' readiness (`coresBehind`, the core-info `features`), the public views. Shared by
+  `api-server/src/methods/systemAdminOauthKeys.ts` (routes `routes/system-admin-oauth-keys.ts`, table
+  `systemRoutes/oauthSigningKeys.ts`, audit ids `audit/src/apiMethods/oauthSigningKeys.ts`) and
+  `bin/platform-config.js signing-keys`.
+- `Platform.registerSelf` writes `features: ['platform-signing-keys']` in the core-info row (`PlatformDB` `CoreInfo`).
+- Tests: `[PSSK1]`, `[PSSK1A]` (oauth2), `[PSSK10]`-`[PSSK12]`, `[PSSK5]`, `[PSXO1]` (business unit), `[PSSK2]`-`[PSSK4]`,
+  `[PSSK6]`-`[PSSK9]`, `[PSXO2]`, `[PSXO3]` (api-server); `[PSRW6]` and `[PSCL5]` cover `oauth.extensionOptions`;
+  `[PLCS5]` names `oauth.signingKeys` a mixed secret and accepts a parent of a never-in-store leaf its closed schema
+  leaves out; `[PLCS6]` names the opaque secrets; `[PSEC2]`, `[PCK19]`, `[PSV3]` follow the keys.
+
 ### OAuth: app reviews stand when a vetted field is added
 
 - `components/oauth2/src/clientValidation.ts`: the field lists of review versions 1 and 2 are written out instead

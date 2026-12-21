@@ -2177,10 +2177,11 @@ oauth:
   # `clientRegistration.limits.*`, `clientRegistration.audiences` (owner only)
   # and every `clientMetadataDocuments` setting but `client.scope` and
   # `client.allowedAudiences` (owner only). Read at use: a lifetime applies to
-  # the tokens issued after the change. `issuer`, `perUserIssuer`,
+  # the tokens issued after the change. The signing keys and the extension's
+  # options are sealed rows (owner only; see each). `issuer`, `perUserIssuer`,
   # `refreshTokenAbsoluteTTL`, `dpop.*`, `clientRevokeCheckSeconds`,
   # `extensionHookTimeoutMs`, `grantTypesSupported`, `audienceBoundSessions`
-  # and the keys stay in this file.
+  # and `stateKey` stay in this file.
   accessTokenTTL: 3600             # seconds (1 hour default)
   refreshTokenTTL: 2592000         # seconds (30 days sliding)
   refreshTokenAbsoluteTTL: 7776000 # seconds (90 days absolute cap)
@@ -2288,10 +2289,22 @@ oauth:
   # of at least 2048 bits, unencrypted PEM. Each entry: `kid` (unique, sent in
   # the id_token header) and exactly one of `privateKeyFile` (path) or
   # `privateKeyPem` (inline). The FIRST entry signs; every entry is published
-  # in the JWK Set (cached 5 minutes by clients). To rotate: (1) add the new
-  # key SECOND, restart, wait at least 5 minutes (published, not signing);
-  # (2) move it FIRST, restart (it signs); (3) after idTokenTTL, remove the
-  # old key. A malformed entry stops the boot. Per core, secret, YAML only.
+  # in the JWK Set (cached 5 minutes by clients). Read at each use.
+  # One set per platform: the platform store holds it as a sealed row (owner
+  # only, a recent second factor), generated on a core and rotated by the
+  # portal's wizard or `node bin/platform-config.js signing-keys` (generate,
+  # promote, retire; the waits are enforced: a new key is promoted once
+  # published everywhere, a former one retired once the id_tokens it signed
+  # expired). The row replaces this list on every core that applies it, with
+  # no restart; the FIRST stored key turns OpenID Connect on there. A core
+  # that keeps its own keys pins `oauth.signingKeys`
+  # (platform.configStore.localOnly). To move keys of this file into the
+  # store: `node bin/platform-config.js signing-keys adopt` on each core that
+  # has some (within idTokenTTL of each other), then rotate, then remove the
+  # lines here one release later. Without a row: this list, rotated by hand
+  # ((1) add the new key SECOND, restart, wait at least 5 minutes; (2) move it
+  # FIRST, restart; (3) after idTokenTTL, remove the old key). A malformed
+  # entry here stops the boot.
   #   signingKeys:
   #     - kid: '2026-10'
   #       privateKeyFile: /path/to/oidc-signing-key.pem
@@ -2328,7 +2341,13 @@ oauth:
   # a per-user issuer (invalid_grant; the apps authorize again) and every
   # consent in flight there; turning it on ends nothing.
   perUserIssuer: false
-  # Options handed as-is to the OAuth extension (customExtensions:oauthExtension).
+  # Options handed as-is to the OAuth extension (customExtensions:oauthExtension),
+  # read when the OAuth routes mount. Also a sealed platform-store row (owner
+  # only, a recent second factor; plain JSON, at most 16 KiB and 8 levels
+  # deep), which replaces this value whole at the next start of the workers
+  # of every core that applies it; a value the extension refuses stops those
+  # workers, so restart one core first. A core whose extension needs other
+  # options pins `oauth.extensionOptions` (platform.configStore.localOnly).
   extensionOptions: {}
   # Bound on each asynchronous OAuth extension hook (e.g. the token-response
   # hook). A hook that does not answer in time fails the request (500,

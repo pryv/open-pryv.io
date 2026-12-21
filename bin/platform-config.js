@@ -33,6 +33,9 @@
 //   node bin/platform-config.js core history          # the last changes of this core's rows
 //   node bin/platform-config.js core prune <coreId>   # the rows of a core that left the platform
 //   node bin/platform-config.js core secrets rekey --old-key-file <file> [--dry-run]   # this core's rows, under core.secretsKey
+//   node bin/platform-config.js signing-keys status    # the platform's OpenID Connect signing keys (kids, thumbprints, waits)
+//   node bin/platform-config.js signing-keys generate | promote <kid> | retire <kid> [--force]
+//   node bin/platform-config.js signing-keys adopt     # this core's file keys appended to the stored set
 //
 // `core ...` acts on the rows of THIS core only (the trust of its files), as
 // the API does through each core; each write is recorded in this core's
@@ -157,6 +160,7 @@ require('@pryv/boiler').init({
       case 'revert': status = await revertCommand(ctx, args.rev, args.force, args.allowOrphans); break;
       case 'files-report': status = await filesReportCommand(ctx); break;
       case 'core': status = await coreCommand(ctx, args); break;
+      case 'signing-keys': status = await signingKeysCommand(ctx, args); break;
       default: throw new Error('unknown command');
     }
     await exitOnceWritten(status);
@@ -1479,6 +1483,175 @@ async function recordRekey (config, act, target, record) {
   }
 }
 
+// ------------------------------------------------------------ OpenID Connect signing keys
+
+function signingKeysRow () {
+  return require('../components/business/src/platformConfig/signingKeysRow.ts');
+}
+
+/** One stored key as a line: kid, thumbprint, state (never the key). */
+function signingKeyLine (k, waits) {
+  let state = k.signing ? 'signs' : 'published';
+  if (!k.signing && typeof k.signedUntil === 'number') state += ', signed until ' + iso(k.signedUntil) + ' (retirable from ' + iso(k.signedUntil + waits.retireSeconds * 1000) + ')';
+  else if (!k.signing && typeof k.createdAt === 'number') state += ' (promotable from ' + iso(k.createdAt + waits.publishSeconds * 1000) + ')';
+  return '  ' + k.kid + '  thumbprint ' + (k.thumbprint ?? '?') + '  ' + state;
+}
+
+/**
+ * `signing-keys status | generate | promote <kid> | retire <kid> | adopt`:
+ * the OpenID Connect signing keys of the platform (one sealed row), as the
+ * administration API acts on them, from this core's shell (works while the
+ * API is down). `adopt` appends this core's file keys (inline, or read from
+ * their `privateKeyFile`) to the row; the API never takes a private key.
+ * Each act is recorded in this core's platform trail
+ * (admin.cli.oauthSigningKeys.<act>); kids and thumbprints only are printed.
+ */
+async function signingKeysCommand (ctx, args) {
+  const { config, db, pc } = ctx;
+  const row = signingKeysRow();
+  const key = row.SIGNING_KEYS_KEY;
+  const coreId = thisCoreId(config);
+  const waits = row.signingKeysWaits(config);
+  if (args.sub === 'status') return await signingKeysStatusCommand(ctx);
+  const settings = pc.configStoreSettings(config);
+  if (!settings.secrets) {
+    console.error('platform-config: refused: this core takes no secret from the platform store (platform.configStore.secrets: false): act through another core.');
+    return 1;
+  }
+  if (pc.isPinnedLocal(settings, key)) {
+    console.error('platform-config: refused: this core takes ' + key + ' from its own files (platform.configStore.localOnly): act through another core.');
+    return 1;
+  }
+  const sealing = pc.sealingKey('platform', config);
+  if ('problem' in sealing) {
+    console.error('platform-config: refused: ' + sealing.problem.message);
+    return 1;
+  }
+  let files;
+  if (args.sub === 'adopt') {
+    files = fileSigningKeys(config);
+    if (files.length === 0) {
+      console.log('nothing to adopt: this core\'s files hold no signing key (oauth.signingKeys).');
+      return 0;
+    }
+  }
+  let done;
+  try {
+    done = await row.signingKeysAct(db, config, coreId, args.sub, by(config), {
+      kid: args.key ?? undefined,
+      force: args.force,
+      coreInfos: await db.getAllCoreInfos(),
+      fingerprint: writeOptions(config).fingerprint,
+      files,
+      filesCount: row.fileKeysCount(config.getLocal('oauth:signingKeys'))
+    });
+  } catch (err) {
+    if (err instanceof row.SigningKeysNothingToAdoptError) {
+      for (const s of err.outcome.skipped) console.log('  ' + s.kid + ': skipped (' + { kid: 'a stored key has this kid', thumbprint: 'stored already under another kid', full: 'the row is full' }[s.why] + ')');
+      console.log(err.message + '.');
+      return 0;
+    }
+    const known = [row.SigningKeysFullError, row.SigningKeyUnknownError, row.SigningKeyStateError, row.SigningKeyNotPublishedError, row.SigningKeyInUseError,
+      row.SigningKeysCoresBehindError, row.SigningKeysFilesNotAdoptedError, pc.SecretKeyError, pc.InvalidValueError];
+    const sealed = require('../components/business/src/platformConfig/sealedUpdate.ts');
+    if (known.some((c) => err instanceof c) || err instanceof sealed.SealedRowUnreadableError) {
+      const force = err instanceof row.SigningKeyNotPublishedError || err instanceof row.SigningKeyInUseError || err instanceof row.SigningKeysCoresBehindError ||
+        err instanceof row.SigningKeysFilesNotAdoptedError;
+      console.error('platform-config: refused: ' + (err.problem?.message ?? err.message) + (force ? '\n(--force does it anyway, recorded in this core\'s platform trail)' : ''));
+      return 1;
+    }
+    throw err;
+  }
+  await recordSigningKeysAct(config, 'admin.cli.oauthSigningKeys.' + args.sub, done);
+  log(config, 'signing-keys ' + args.sub + (done.kid != null ? ' ' + done.kid : '') + (args.force ? ' --force' : ''));
+  if (done.adopt != null) {
+    for (const kid of done.adopt.added) console.log('  ' + kid + ': adopted');
+    for (const s of done.adopt.skipped) console.log('  ' + s.kid + ': skipped (' + s.why + ')');
+  }
+  console.log(key + ' (revision ' + done.rev + '), signing key first:');
+  for (const k of done.keysAfter) console.log(signingKeyLine(k, waits));
+  if (done.keysAfter.length === 0) console.log('  (none: each core uses the keys of its own files again; OpenID Connect is off on a core without any)');
+  if (done.forced && done.overridden.length > 0) console.log('forced past: ' + done.overridden.join(', '));
+  if (done.keysBefore.length === 0 && done.keysAfter.length > 0) {
+    console.log('The first stored signing key turns OpenID Connect on on every core that applies the row (within platform.configPollSeconds).');
+  }
+  if (args.sub === 'adopt') {
+    console.log('Run `signing-keys adopt` on the shell of every core whose files hold signing keys, within ' + row.idTokenTtlOf(config) + ' s (oauth.idTokenTTL) ' +
+      'of the first: until its turn, a core signs with the stored first key while the id_tokens it signed itself are no longer published ' +
+      '(or pin oauth.signingKeys on it until then). Then rotate (generate, promote, retire the adopted keys) and remove the file lines one release later.');
+  }
+  return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
+}
+
+/** This core's file keys (`oauth.signingKeys` of its files), each with its PEM (read from `privateKeyFile` by this shell). */
+function fileSigningKeys (config) {
+  const local = config.getLocal('oauth:signingKeys');
+  if (!Array.isArray(local)) return [];
+  return local.map((e, i) => {
+    if (e == null || typeof e !== 'object' || typeof e.kid !== 'string') throw new Error('oauth:signingKeys[' + i + '] of this core\'s files has no kid');
+    if (typeof e.privateKeyPem === 'string' && e.privateKeyPem !== '') return { kid: e.kid, privateKeyPem: e.privateKeyPem };
+    if (typeof e.privateKeyFile === 'string' && e.privateKeyFile !== '') {
+      try {
+        return { kid: e.kid, privateKeyPem: fs.readFileSync(e.privateKeyFile, 'utf8') };
+      } catch (err) {
+        throw new Error('oauth:signingKeys[' + i + ']: cannot read privateKeyFile (' + (err.code ?? 'error') + ')');
+      }
+    }
+    throw new Error('oauth:signingKeys[' + i + '] of this core\'s files holds no key');
+  });
+}
+
+/** `signing-keys status`: the stored keys, this core's use of them, the waits, each core's readiness. No key printed. */
+async function signingKeysStatusCommand ({ config, db, pc }) {
+  const row = signingKeysRow();
+  const key = row.SIGNING_KEYS_KEY;
+  const coreId = thisCoreId(config);
+  const waits = row.signingKeysWaits(config);
+  const stored = await row.storedSigningKeys(db, config, coreId);
+  if (stored.row == null) console.log(key + ': no row (each core uses the keys of its own files; OpenID Connect is off on a core without any)');
+  else if (stored.keys == null) console.log(key + ': row ' + sealedText(pc, stored.row.value) + ', does not open here (' + stored.notOpened.reason + ': ' + stored.notOpened.detail + ')');
+  else {
+    console.log(key + ': row ' + sealedText(pc, stored.row.value) + ', updated ' + iso(stored.row.updatedAt) + ' on ' + stored.row.updatedBy.coreId + ', signing key first:');
+    for (const k of stored.keys) console.log(signingKeyLine(k, waits));
+  }
+  if (stored.row != null) {
+    const why = (await pc.notAppliedRows(config, db)).get(key);
+    console.log('this core (' + coreId + '): ' + (why == null ? 'applies the row' : 'does not apply the row (' + why.reason + ': ' + why.detail + ')'));
+  }
+  console.log('this core\'s files: ' + row.fileKeysCount(config.getLocal('oauth:signingKeys')) + ' signing key(s)');
+  console.log('waits: promote ' + waits.publishSeconds + ' s after generate (the clients\' cache of the JWK Set and two polls), retire ' +
+    waits.retireSeconds + ' s after a key stopped signing (oauth.idTokenTTL ' + row.idTokenTtlOf(config) + ' s, two polls and a minute)');
+  for (const c of await row.coresReadiness(db, await db.getAllCoreInfos())) {
+    console.log('  core ' + c.coreId + ': release ' + (c.release ?? '?') + ', ' + (c.readsRow ? 'reads the row' : 'does NOT read the row (an earlier release)') +
+      ', ' + (c.behind ? 'has not loaded the current revision' : 'current'));
+  }
+  return 0;
+}
+
+/** The platform-trail record of a signing-key act: kids, thumbprints, fingerprints of the row (best-effort, exit 3). */
+async function recordSigningKeysAct (config, act, done) {
+  const side = (entry, keys) => entry == null ? null : { set: true, fingerprint: entry.value?.fp, kids: keys.map((k) => k.kid) };
+  try {
+    const plan = shellTrail().shellTrailPlan(config, act);
+    if (plan == null) return;
+    if (plan.problem != null) throw new Error(plan.problem);
+    await shellTrail().writeShellRecord(plan, 'platform-config-cli', {
+      target: { key: signingKeysRow().SIGNING_KEYS_KEY },
+      secret: true,
+      action: done.action,
+      kid: done.kid,
+      thumbprint: done.thumbprint,
+      ...(done.forced ? { force: true, overridden: done.overridden } : {}),
+      ...(done.adopt != null ? { adopt: done.adopt } : {}),
+      rev: done.rev,
+      diff: { before: side(done.before, done.keysBefore), after: side(done.after, done.keysAfter) }
+    });
+  } catch (err) {
+    recordsMissing++;
+    console.error('platform-config: the platform-trail record of the act was not written: ' + ((err && err.message) || err));
+  }
+}
+
 // ------------------------------------------------------------ helpers
 
 /** JSON when it parses, else the text as a string. */
@@ -1684,13 +1857,23 @@ function parseArgs (list) {
       }
       break;
     }
+    case 'signing-keys': {
+      out.sub = rest.shift() ?? null;
+      switch (out.sub) {
+        case 'status': case 'generate': case 'adopt': exactly(0, 'signing-keys ' + out.sub + ' takes no argument'); break;
+        case 'promote': case 'retire': exactly(1, 'signing-keys ' + out.sub + ' <kid> [--force]'); out.key = rest[0]; break;
+        default: throw new Error('unknown signing-keys command ' + JSON.stringify(out.sub) + ' (status, generate, promote, retire, adopt)');
+      }
+      break;
+    }
     default: throw new Error('unknown command ' + JSON.stringify(out.command));
   }
+  const signingKeysAct = out.command === 'signing-keys' && ['generate', 'promote', 'retire'].includes(out.sub);
   if (out.withCoreRows && out.command !== 'import') throw new Error('--with-core-rows goes with import');
   if (out.keys != null && out.command !== 'seed') throw new Error('--keys goes with seed');
   if (out.force && !['set', 'unset', 'import', 'revert'].includes(out.command) && !(out.command === 'core' && (out.sub === 'set' || out.sub === 'unset')) &&
-    !(out.command === 'secrets' && out.sub === 'rekey')) {
-    throw new Error('--force goes with set, unset, import, revert, core set, core unset or secrets rekey');
+    !(out.command === 'secrets' && out.sub === 'rekey') && !signingKeysAct) {
+    throw new Error('--force goes with set, unset, import, revert, core set, core unset, secrets rekey or signing-keys generate / promote / retire');
   }
   if (out.shortenLedgerRetention && (!['set', 'unset'].includes(out.command) || out.key !== SHORTEN_KEY)) {
     throw new Error('--shorten-ledger-retention goes with set or unset of ' + SHORTEN_KEY + ' only');
@@ -1771,6 +1954,22 @@ function printUsage (stream) {
     '                                                after a change of this core\'s core.secretsKey: seal again',
     '                                                under it this core\'s secret rows that open under the former',
     '                                                key read from <file>; as secrets rekey',
+    '  node bin/platform-config.js signing-keys status the OpenID Connect signing keys of the platform (one sealed',
+    '                                                row): kid, thumbprint, which signs, the waits, whether each core',
+    '                                                reads the row and loaded the current revision; never a key',
+    '  node bin/platform-config.js signing-keys generate [--force]',
+    '                                                a new RSA-3072 key generated here, published (not signing);',
+    '                                                the first key of an empty platform signs at once and turns',
+    '                                                OpenID Connect on on every core that applies the row',
+    '  node bin/platform-config.js signing-keys promote <kid> [--force]',
+    '                                                the key signs (refused until it is published everywhere:',
+    '                                                the clients\' cache of the JWK Set, every core current)',
+    '  node bin/platform-config.js signing-keys retire <kid> [--force]',
+    '                                                remove a key that no longer signs (refused until the',
+    '                                                id_tokens it signed expired); the last key only with --force',
+    '  node bin/platform-config.js signing-keys adopt  append this core\'s file keys (inline, or read from their',
+    '                                                privateKeyFile) to the stored set, skipping known ones; run',
+    '                                                it on every core with file keys within oauth.idTokenTTL',
     '  node bin/platform-config.js cache show          this core\'s boot cache (the store values it applied at its',
     '                                                last load, read by its processes when they start): file,',
     '                                                revision, age, keys and values (works while the store is down;',
@@ -1791,7 +1990,9 @@ function printUsage (stream) {
     '                    revert: remove the row of a key the boot checks require (service.*, auth.trustedApps,',
     '                    the password-reset and verification pages), refused without it: the cores whose files',
     '                    lack the line lose the value at once; set --secret, import: write a platform secret',
-    '                    while a change of the key root is declared (warned, recorded in the platform trail)',
+    '                    while a change of the key root is declared (warned, recorded in the platform trail);',
+    '                    signing-keys generate, promote, retire: act before the waits (a compromised key), or',
+    '                    while a change of the key root is declared, recorded in this core\'s platform trail',
     '  --shorten-ledger-retention',
     '                    set, unset of accountErasure.ledger.retentionDays only: lower or remove its store',
     '                    row, which the store otherwise only lengthens (the API, the portal and --force',

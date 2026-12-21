@@ -526,7 +526,11 @@ Some credentials can be held in the platform store instead of each core's files:
 (`services.email.smtp.auth`, `services.email.key`, rows of that core), its third-party sign-in providers
 (`sso.providers`, a row of that core, with `sso.enabled`, `sso.landingPageURL`, `sso.callbackBaseURL`; applied at the
 next start of its workers) and the SMS provider's endpoints (`services.mfa.methods.sms.endpoints`, a platform row or
-a row of one core). The telemetry backend's headers have a row of their own, sealed under the key root and bound to
+a row of one core), the OpenID Connect signing keys (`oauth.signingKeys`, one platform row: generated on a core and
+rotated by the portal's wizard or `node bin/platform-config.js signing-keys`, read at each use; the first key turns
+OpenID Connect on on every core, a core keeping its own file keys pins the key; file keys move in with `signing-keys
+adopt` on each core that has some) and the OAuth extension's options (`oauth.extensionOptions`, a platform row,
+applied at the next start of the workers). The telemetry backend's headers have a row of their own, sealed under the key root and bound to
 the stored endpoint (`PUT /system/admin/observability/headers`, or `bin/observability.js set-header`). They are stored sealed, never shown back
 (a fingerprint instead), written by an owner with a recent second factor (the portal), or from a core's shell with
 `node bin/platform-config.js set --secret <key>` / `core set --secret <key>` (the value from stdin or `--value-file`).
@@ -545,7 +549,7 @@ the stored endpoint (`PUT /system/admin/observability/headers`, or `bin/observab
   of the platform configuration (`bin/platform-config.js export` writes the secrets sealed, `--no-secrets` leaves them
   out). Restored onto a platform with the same keys, the secrets open again; otherwise each is reported
   (`node bin/platform-config.js secrets status`) and set again: they are third-party credentials, re-entered from
-  their provider. After a change of a key, keep the former one in a file only its owner may read and seal the rows
+  their provider (the signing keys are not: generate new ones, which relying parties pick up from the JWK Set). After a change of a key, keep the former one in a file only its owner may read and seal the rows
   again under the new one: `node bin/platform-config.js core secrets rekey --old-key-file <file>` on the core whose
   `core.secretsKey` changed, `node bin/platform-config.js secrets rekey --old-root-file <file>` on one core once every
   core runs the new `auth.keyRoot` (the platform rows and the telemetry headers; `--dry-run` first; refused while a

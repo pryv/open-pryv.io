@@ -363,9 +363,12 @@ describe('[PSRW] secrets in the platform store through the API', function () {
         record(await coreRequest.put('/system/admin/sso/' + coreId + '/providers/google').set('authorization', owner)
           .send({ issuer: 'https://idp.example.com', clientId: 'g', clientSecret: CANARY.repeat(100) }));
         record(await putCore('sso.providers', { okta: { issuer: 'https://okta.example.com', clientId: 'o', clientSecret: 'sso-' + CANARY, [CANARY]: 1 } }, { auth: owner }));
+        // The OAuth extension's options (opaque): the canary as a value and as a member name, valid and refused.
+        record(await putPlatform('oauth.extensionOptions', { vendor: 'xo-' + CANARY, [CANARY]: { n: 1 } }, { auth: owner }));
+        record(await putPlatform('oauth.extensionOptions', { [CANARY]: { constructor: CANARY } }, { auth: owner }));
         assert.deepEqual(config.get('services:email:smtp:auth'), { user: 'u', pass: CANARY }, 'applied');
         // Every read of the administration routes.
-        for (const p of [platformPath(), platformPath(SMS_KEY), platformPath('history'), corePath(), corePath(AUTH_KEY), corePath(MAIL_KEY), corePath(SMS_KEY),
+        for (const p of [platformPath(), platformPath(SMS_KEY), platformPath('oauth.extensionOptions'), platformPath('history'), corePath(), corePath(AUTH_KEY), corePath(MAIL_KEY), corePath(SMS_KEY),
           corePath('sso.providers'), '/system/admin/sso/' + coreId + '/providers', corePath('history'), '/system/admin/config/effective']) {
           record(await coreRequest.get(p).set('authorization', adminKey));
         }
@@ -1059,7 +1062,8 @@ describe('[PSCL] secrets with bin/platform-config.js', function () {
       services__email__smtp__host: 'smtp-a.example.com',
       sso__providers__okta__issuer: 'https://okta.example.com',
       sso__providers__okta__clientId: 'okta-client',
-      sso__providers__okta__clientSecret: 'fs-' + CANARY
+      sso__providers__okta__clientSecret: 'fs-' + CANARY,
+      oauth__extensionOptions__vendor: 'xo-' + CANARY
     };
     // A row of each secret beside the files' values (another value).
     assert.equal(run(['core', 'set', '--secret', MAIL_KEY], { input: 'row-k-other\n', extraEnv: fileEnv }).status, 0);
@@ -1070,10 +1074,16 @@ describe('[PSCL] secrets with bin/platform-config.js', function () {
     const ssoSeed = run(['seed', '--with-secrets', '--keys', 'sso.providers'], { extraEnv: fileEnv });
     assert.equal(ssoSeed.status, 0, ssoSeed.stderr);
     assert.match(ssoSeed.stdout, /written {2}sso\.providers \(row of this core\)/);
-    for (const args of [['list'], ['get', SMS_KEY], ['core', 'list'], ['core', 'get', MAIL_KEY], ['core', 'get', AUTH_KEY], ['core', 'get', 'sso.providers'], ['secrets', 'status'], ['files-report'],
-      ['cache', 'show'], ['export'], ['history'], ['core', 'history']]) {
+    // The OAuth extension's options of the files, sealed into a platform row from this core's shell.
+    const xoSeed = run(['seed', '--with-secrets', '--keys', 'oauth.extensionOptions'], { extraEnv: fileEnv });
+    assert.equal(xoSeed.status, 0, xoSeed.stderr);
+    assert.match(xoSeed.stdout, /written {2}oauth\.extensionOptions/);
+    assert.equal(pc.isSealed((await pc.getEntry(db, 'oauth.extensionOptions')).value), true);
+    for (const args of [['list'], ['get', SMS_KEY], ['get', 'oauth.extensionOptions'], ['core', 'list'], ['core', 'get', MAIL_KEY], ['core', 'get', AUTH_KEY], ['core', 'get', 'sso.providers'],
+      ['secrets', 'status'], ['files-report'], ['cache', 'show'], ['export'], ['history'], ['core', 'history']]) {
       run(args, { extraEnv: fileEnv });
     }
+    assert.equal(run(['unset', 'oauth.extensionOptions'], { extraEnv: fileEnv }).status, 0);
     assert.equal(run(['core', 'unset', 'sso.providers'], { extraEnv: fileEnv }).status, 0);
     assert.equal(run(['core', 'unset', MAIL_KEY], { extraEnv: fileEnv }).status, 0);
     assert.equal(run(['core', 'unset', AUTH_KEY], { extraEnv: fileEnv }).status, 0);
