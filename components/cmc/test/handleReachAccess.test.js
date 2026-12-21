@@ -115,9 +115,9 @@ function fakeRegistry ({ askOk = true, mintOk = true } = {}) {
 const AUTHORITY = (extra = {}) => ({ principal: { key: 'access:app-1' }, covers: () => true, launchReachId: null, clientId: null, ...extra });
 const ACTOR = { name: 'Care App' };
 
-async function run ({ mall, peer, registry = fakeRegistry(), input, authority = AUTHORITY(), settings = SETTINGS, isLocalCounterparty }) {
+async function run ({ mall, peer, registry = fakeRegistry(), input, authority = AUTHORITY(), settings = SETTINGS, isLocalCounterparty, userId = USER }) {
   return await handleReachAccess({
-    userId: USER,
+    userId,
     authority,
     actor: ACTOR,
     input,
@@ -250,15 +250,37 @@ describe('[CMCRRM] cmc relationship reach: the reach access', () => {
     assert.ok(JSON.stringify(mall._accessUpdates).includes('"reach":false'), JSON.stringify(mall._accessUpdates));
   });
 
-  it('[RRM12] budgets are keyed by the principal; a refused mint token stops before the bound is read', async () => {
+  it('[RRM12] budgets are keyed by the account and the principal; a refused mint token stops before the bound is read', async () => {
     const mall = fakeMall({ accesses: [relationship()] });
     const peer = fakePeer();
     const registry = fakeRegistry({ mintOk: false });
     const r = await run({ mall, peer, registry, input: { id: await aliceId(mall) }, authority: AUTHORITY({ principal: { key: 'grant:g-9' } }) });
     assert.equal(r.status, 429);
     assert.equal(r.id, 'cmc-reach-rate-limited');
-    assert.deepEqual(registry.log.map((l) => l[2]), ['grant:g-9', 'grant:g-9']);
+    assert.deepEqual(registry.log.map((l) => l[2]), [USER + '/grant:g-9', USER + '/grant:g-9']);
     assert.equal(peer.calls.length, 0);
+  });
+
+  it('[RRM12B] two accounts calling with their personal token do not share a budget', async () => {
+    const { createMemberMintRegistry } = require('../src/memberMintRegistry.ts');
+    const registry = createMemberMintRegistry({
+      limits: { mint: { burst: 5, perMinute: 1 }, ask: { burst: 2, perMinute: 1 } },
+      maxInFlightPerMembership: 1,
+      keyPrefixes: { mint: 'rrm12b-mint/', ask: 'rrm12b-ask/', chat: 'rrm12b-chat/' },
+    });
+    const personal = AUTHORITY({ principal: { kind: 'personal', key: 'personal' } });
+    const input = { id: 'p' + 'a'.repeat(26) };
+    const peer = fakePeer();
+    // account A empties its ask bucket
+    for (let i = 0; i < 2; i++) {
+      const r = await run({ mall: fakeMall({ accesses: [] }), peer, registry, input, authority: personal, userId: 'u-a' });
+      assert.equal(r.id, 'cmc-reach-unavailable', 'A ' + i);
+    }
+    const refused = await run({ mall: fakeMall({ accesses: [] }), peer, registry, input, authority: personal, userId: 'u-a' });
+    assert.equal(refused.id, 'cmc-reach-rate-limited');
+    // account B is not refused
+    const other = await run({ mall: fakeMall({ accesses: [] }), peer, registry, input, authority: personal, userId: 'u-b' });
+    assert.equal(other.id, 'cmc-reach-unavailable');
   });
 
   it('[RRM13] no token and no endpoint in the ledger record nor in the audit record', async () => {

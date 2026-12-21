@@ -168,7 +168,7 @@ export default async function (api: Api) {
   const config = await getConfig() as unknown as ConfigLike;
   let kv: BudgetKv | null = null;
   const kvOf = (): BudgetKv => (kv ??= clusterKvClientFor() as BudgetKv);
-  // A second budget registry: its own key prefixes, keyed by the principal.
+  // A second budget registry: its own key prefixes, keyed by the account and the principal.
   const registry = createMemberMintRegistry({
     limits: () => {
       const s = cmcReachSettings(config);

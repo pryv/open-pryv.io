@@ -168,8 +168,12 @@ async function handleReachAccess (params: {
     ({ ok: false, status, id, message, ...extra, audit: { ...audit, reason: id } });
   const unavailable = (): ReachAccessOutcome => refuse(400, CmcErrorIds.REACH_UNAVAILABLE, 'This relationship cannot be reached now.');
 
+  // The budgets are the principal's on this account: a principal key alone
+  // (`personal`) is the same on every account of the core.
+  const budgetKey = userId + '/' + principal;
+
   // 3. One ask token of the principal, never given back.
-  const ask = await registry.reserve('ask', principal);
+  const ask = await registry.reserve('ask', budgetKey);
   if (!ask.ok) return refuse(429, CmcErrorIds.REACH_RATE_LIMITED, 'Too many reach requests; retry later.', { retryAfterSeconds: ask.retryAfterSeconds });
 
   // 4. Shape.
@@ -236,11 +240,11 @@ async function handleReachAccess (params: {
   if (release == null) return refuse(429, CmcErrorIds.REACH_IN_FLIGHT, 'A reach request for this relationship is in flight; retry.', { retryAfterSeconds: 1 });
   let mintVia: 'shared' | 'local' | null = null;
   try {
-    const mint = await registry.reserve('mint', principal);
+    const mint = await registry.reserve('mint', budgetKey);
     if (!mint.ok) return refuse(429, CmcErrorIds.REACH_RATE_LIMITED, 'Too many new reach accesses; retry later.', { retryAfterSeconds: mint.retryAfterSeconds });
     mintVia = mint.via;
     const giveBack = async () => {
-      if (mintVia != null) { const via = mintVia; mintVia = null; await registry.refund('mint', principal, via); }
+      if (mintVia != null) { const via = mintVia; mintVia = null; await registry.refund('mint', budgetKey, via); }
     };
     const timeoutMs = deps.timeoutMs ?? 15_000;
     const deadline = Date.now() + timeoutMs;
@@ -389,7 +393,7 @@ async function handleReachAccess (params: {
     mintVia = null;
     return answer({ id: child.id, token: child.token, expires: child.expires }, false);
   } finally {
-    if (mintVia != null) await registry.refund('mint', principal, mintVia);
+    if (mintVia != null) await registry.refund('mint', budgetKey, mintVia);
     release();
   }
 }
