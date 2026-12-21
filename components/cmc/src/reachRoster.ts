@@ -41,7 +41,7 @@ type ReachCaller = {
   id?: unknown;
   type?: unknown;
   permissions?: unknown;
-  clientData?: { oauth?: { dataGrantId?: unknown; grantOf?: unknown; launch?: { reach?: { id?: unknown } | null } | null } | null; [k: string]: unknown } | null;
+  clientData?: { oauth?: { dataGrantId?: unknown; grantOf?: unknown; launch?: { reach?: { id?: unknown } | null } | null } | null } | null;
   isPersonal: () => boolean;
   canReachRelationships: () => boolean;
 };

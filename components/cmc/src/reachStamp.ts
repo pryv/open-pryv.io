@@ -21,11 +21,8 @@
  * (`accessCreation`, `webhooks`, `secretSharing`) are appended `forbidden`.
  */
 
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
-const C: typeof import('./constants.ts') = require('./constants.ts');
-const { hasReach }: typeof import('./features.ts') = require('./features.ts');
+import * as C from './constants.ts';
+import { hasReach } from './features.ts';
 
 type ReachActor = { name: string; clientId?: string };
 

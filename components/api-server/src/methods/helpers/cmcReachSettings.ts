@@ -12,12 +12,8 @@
  * maxTtl` is kept by clamping.
  */
 
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
-const C: typeof import('cmc/src/constants.ts') = require('cmc/src/constants.ts');
-
-type ConfigLike = { get: (key: string) => unknown };
+import type { ConfigLike } from '@pryv/boiler';
+import * as C from 'cmc/src/constants.ts';
 
 type ReachSettings = {
   enabled: boolean;

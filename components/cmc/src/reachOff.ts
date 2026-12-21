@@ -20,14 +20,11 @@
  * accept of an offer that carries it.
  */
 
-import { createRequire } from 'node:module';
 import { parseAccessRef } from 'business/src/accesses/refs.ts';
+import * as C from './constants.ts';
+import * as accessesUpdateHookMod from './accessesUpdateHook.ts';
+import * as relationshipRecord from './relationshipRecord.ts';
 import type { CmcAccessLike, CmcLogger, MallAccessesLike, MallEventsLike } from './_types.ts';
-
-const require = createRequire(import.meta.url);
-const C: typeof import('./constants.ts') = require('./constants.ts');
-const accessesUpdateHookMod: typeof import('./accessesUpdateHook.ts') = require('./accessesUpdateHook.ts');
-const relationshipRecord: typeof import('./relationshipRecord.ts') = require('./relationshipRecord.ts');
 
 type ReachOffDeps = {
   mall: { accesses: MallAccessesLike; events?: Partial<MallEventsLike> | null };

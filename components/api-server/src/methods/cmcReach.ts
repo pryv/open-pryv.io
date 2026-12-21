@@ -20,7 +20,8 @@
 import type { MethodNext as Next, ResultBag } from './_types.ts';
 import type { MethodContext } from 'business/src/MethodContext.ts';
 import { factory as errors, APIError } from 'errors';
-import { getConfig } from '@pryv/boiler';
+import { getConfig, getLogger } from '@pryv/boiler';
+import type { ConfigLike } from '@pryv/boiler';
 import { getUsersLocalIndex } from 'storage';
 import { normaliseHost } from 'business/src/outbound/peerIdentity.ts';
 import { basicAccessAuthorizationCheck, getParamsValidation } from './helpers/commonFunctions.ts';
@@ -34,16 +35,11 @@ import { CmcErrorIds } from 'cmc/src/errorIds.ts';
 import { handleReachAccess } from 'cmc/src/handleReachAccess.ts';
 import { clientFor as clusterKvClientFor } from 'messages/src/cluster_kv.ts';
 import { cmcPeerPolicy } from './helpers/cmcCounterpartyVerifier.ts';
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
-const cmc = require('cmc');
-const { peerFetch } = require('business/src/outbound/peerFetch.ts');
-const { getLogger } = require('@pryv/boiler');
-const { createId: cuid } = require('@paralleldrive/cuid2');
+import { createMemberMintRegistry } from 'cmc/src/memberMintRegistry.ts';
+import { peerFetch } from 'business/src/outbound/peerFetch.ts';
+import { createId as cuid } from '@paralleldrive/cuid2';
 
 type Api = { register: (...args: unknown[]) => void };
-type ConfigLike = { get: (key: string) => unknown };
 
 function asApiError (err: unknown) {
   return err instanceof APIError ? err : errors.unexpectedError(err);
@@ -144,7 +140,7 @@ async function auditReach (config: ConfigLike, action: 'cmc.reach.minted' | 'cmc
   callerAccessId: string | null, record: Record<string, unknown>): Promise<void> {
   try {
     if (config.get('audit:active') !== true) return;
-    const auditSingleton = require('audit').default;
+    const auditSingleton = (await import('audit')).default;
     const AC = auditSingleton.CONSTANTS;
     const time = Date.now() / 1000;
     const streamIds: string[] = [];
@@ -173,7 +169,7 @@ export default async function (api: Api) {
   let kv: BudgetKv | null = null;
   const kvOf = (): BudgetKv => (kv ??= clusterKvClientFor() as BudgetKv);
   // A second budget registry: its own key prefixes, keyed by the principal.
-  const registry = cmc.createMemberMintRegistry({
+  const registry = createMemberMintRegistry({
     limits: () => {
       const s = cmcReachSettings(config);
       return { mint: { burst: s.mintBurst, perMinute: s.ratePerMinute }, ask: { burst: s.askBurst, perMinute: s.askRatePerMinute } };
