@@ -157,6 +157,76 @@ describe('[PSECL] updateSealedEntry', function () {
     assert.equal(rekeyed.after.value.fp === JSON.parse(raw).value.fp, false, 'a fingerprint changes with the sealing key');
   });
 
+  it('[KRSU1] during a change of the key root, with the default keys: a row sealed under the previous root opens and is sealed again under the root in effect; once the row no longer records that root, secret-key and nothing written', async () => {
+    const keyRoot = require('business/src/keys/keyRoot.ts');
+    const R1 = 'krsu-the-former-key-root-' + 'p'.repeat(30);
+    const admin = 'psecl-admin-' + 'a'.repeat(40);
+    const db = memoryKv();
+    await updateSealedEntry(db, 'platform', CORE_ID, 'psecl.keys', boilerConfig({}, { root: R1 }), () => ({ a: { issuer: 'https://a', secret: 'a-' + CANARY } }), BY);
+    const raw = db.rows.get(pc.ROW_PREFIX + 'psecl.keys');
+    const r1 = secrets.keyMaterial('platform', R1).check;
+    const r2 = secrets.keyMaterial('platform', ROOT).check;
+    assert.equal(JSON.parse(raw).value.kc, r1);
+    const s1 = boilerConfig({ auth: { keyRoot: ROOT, keyRootPrevious: R1, adminAccessKey: admin } });
+    keyRoot.forgetRecordedKeyRootsForTests();
+    try {
+      // The row records both roots: opened under R1 (by its key check), sealed under the root in effect.
+      keyRoot.noteRecordedKeyRoots([keyRoot.keyRootCheck(R1), keyRoot.keyRootCheck(ROOT)]);
+      const done = await updateSealedEntry(db, 'platform', CORE_ID, 'psecl.keys', s1, (cur) => ({ ...cur, b: { issuer: 'https://b', secret: 'b-' + CANARY } }), BY);
+      assert.deepEqual(done.previous, { a: { issuer: 'https://a', secret: 'a-' + CANARY } });
+      assert.equal(done.after.value.kc, r2, 'sealed under the root in effect, never under the previous one');
+      assert.notEqual(done.after.value.fp, JSON.parse(raw).value.fp);
+      // It opens with the root in effect alone.
+      const alone = await updateSealedEntry(db, 'platform', CORE_ID, 'psecl.keys', boilerConfig(), (cur) => cur, BY);
+      assert.deepEqual(Object.keys(alone.previous).sort(), ['a', 'b']);
+      // The change finished (the row records the root in effect only): a row still under R1 is refused, left as it is.
+      db.rows.set(pc.ROW_PREFIX + 'psecl.keys', raw);
+      keyRoot.noteRecordedKeyRoots([keyRoot.keyRootCheck(ROOT)]);
+      await assert.rejects(updateSealedEntry(db, 'platform', CORE_ID, 'psecl.keys', s1, (c) => c, BY), (err) => err instanceof SealedRowUnreadableError && err.refused === 'secret-key');
+      assert.equal(db.rows.get(pc.ROW_PREFIX + 'psecl.keys'), raw);
+      assert.ok(!db.dump().includes(CANARY), 'no clear value in the store');
+    } finally {
+      keyRoot.forgetRecordedKeyRootsForTests();
+    }
+  });
+
+  it('[KROH1] during a change of the key root, a row sealed under the previous root: applied here, and this core\'s equal file line is judged equal (local overrides, files report), a different one is not', async () => {
+    const keyRoot = require('business/src/keys/keyRoot.ts');
+    const { filesReport } = require('business/src/platformConfig/filesReport.ts');
+    const R1 = 'kroh-the-former-key-root-' + 'p'.repeat(30);
+    const admin = 'psecl-admin-' + 'a'.repeat(40);
+    const value = { a: { issuer: 'https://a', secret: 'a-' + CANARY } };
+    const db = memoryKv();
+    await updateSealedEntry(db, 'platform', CORE_ID, 'psecl.keys', boilerConfig({}, { root: R1 }), () => value, BY);
+    const entry = await pc.getEntry(db, 'psecl.keys');
+    assert.equal(entry.value.kc, secrets.keyMaterial('platform', R1).check);
+    const s1 = (local) => ({ auth: { keyRoot: ROOT, keyRootPrevious: R1, adminAccessKey: admin }, ...(local === undefined ? {} : { psecl: { keys: local } }) });
+    keyRoot.forgetRecordedKeyRootsForTests();
+    try {
+      keyRoot.noteRecordedKeyRoots([keyRoot.keyRootCheck(R1), keyRoot.keyRootCheck(ROOT)]);
+      // The same value in this core's files: no override; another value: listed, by fingerprint.
+      let config = boilerConfig(s1(value));
+      assert.equal((await pc.notAppliedRows(config, db)).get('psecl.keys'), undefined, 'opened under the previous root, applied');
+      assert.deepEqual(await pc.localOverrides(config, db), []);
+      config = boilerConfig(s1({ b: { issuer: 'https://b', secret: 'b-' + CANARY } }));
+      const overrides = await pc.localOverrides(config, db);
+      assert.deepEqual(overrides.map((o) => [o.key, o.local.set, /^[0-9a-f]{8}$/.test(o.local.fingerprint)]), [['psecl.keys', true, true]]);
+      // The files report compares by fingerprint under the key that sealed the row.
+      const reader = (values) => ({ get: (p) => values[p], getLocal: (p) => values[p] });
+      const report = (local) => filesReport({
+        scopes: [{ name: 'memory', tree: {} }, { name: 'platform-store', tree: {} }, { name: 'base', tree: { psecl: { keys: local } } }, { name: 'default-file', tree: { psecl: {} } }],
+        rows: new Map([['psecl.keys', entry]]),
+        config: reader({ 'auth:keyRoot': ROOT, 'auth:keyRootPrevious': R1, 'core:id': CORE_ID, 'psecl:keys': local })
+      }).find((l) => l.key === 'psecl.keys');
+      const equal = report(value);
+      assert.equal(equal.status, 'removable', JSON.stringify(equal));
+      assert.match(equal.reason, /equal to the sealed platform store row \(compared by fingerprint\)/);
+      assert.equal(report({ c: { issuer: 'https://c', secret: 'c' } }).status, 'movable');
+    } finally {
+      keyRoot.forgetRecordedKeyRootsForTests();
+    }
+  });
+
   it('[PSECL3] a concurrent write between the read and the write: the change is made again on the new row', async () => {
     const db = memoryKv();
     const config = boilerConfig();

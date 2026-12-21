@@ -4,6 +4,19 @@
 
 ### Key root: a declared change (row with two roots, change-root, reads under the previous root)
 
+- `keys/keyRootGuard.ts`: `keyRootChangeDeclared(kv)` (strong read), `KEY_ROOT_CHANGE_WRITE_REFUSED_ID`
+  (`platform-config-key-root-change-declared`), `keyRootChangeWriteMessage`, `KEY_ROOT_CHANGE_FORCED_WARNING`; used by
+  `system.platformConfig.set` / `validate` (a platform-family secret key; new `force` body parameter, recorded as
+  `force`, `keyRootChangeDeclared`), `system.observability.setHeaders` (`force`, recorded in the diff),
+  `bin/platform-config.js set --secret` (`--force`, in the trail record) and `seed --with-secrets` (platform secrets
+  left out), `bin/observability.js set-header --force` (new audit method id `admin.cli.observability.headersForced`,
+  `audit/src/apiMethods/adminOps.ts`). `transferLinksRenewal` answers `{ renewal, changedAt }`;
+  `releaseTransferLinksRow(kv, coreId, at, changedAt)` rewrites a `released` row of an earlier change and carries
+  `left` / `unprocessed`; `transferLinksState(kv, coreIds, since, releasedSince)` (`missing: 'before-change'`).
+- `platformConfig/bootCache.ts`: `dropCacheOfFormerRoot(config)`, called by `defaultKeyRootGuard` right after
+  `keyRootAtBoot` (before the master forks): a file used at the start signed under `auth.keyRootPrevious` that the row
+  no longer records leaves the `store-cache` scope and is removed. `rewriteBootCache` removes such a file instead of
+  signing it again. `Platform` snapshot note gated on the previous root being recorded, not only set.
 - `keys/keyRootGuard.ts`: the row may hold `change: { from, to, startedAt, by }` (both values in `checks`, `v: 1`)
   and, after a finished change, `changed: { from, at }`; `changeOf(row)`. `verifyKeyRoot` adds `change`, `runsUnder`
   (`from` / `to`) and `changedFrom`. New `declareKeyRootChange`, `settleKeyRootChange({ keep: 'to' | 'from' })`

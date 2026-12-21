@@ -678,7 +678,8 @@ async function changeRootCommand (config, args) {
     console.log('  1. stop it; set auth.keyRoot to the new root and auth.keyRootPrevious to the previous one (with the pins);');
     console.log('  2. unless it has its own auth.accessTokensKey: node bin/access-tokens.js rekey --from-key-root-previous;');
     console.log('  3. start it, and check `node bin/keys.js change-root status`.');
-    console.log('No platform secret nor telemetry header write until the re-key of step 4. Once every core runs under the new root:');
+    console.log('Platform secret and telemetry header writes are refused until `finish` (--force, or force: true, writes one');
+    console.log('anyway: the cores under the other root cannot open it until switched). Once every core runs under the new root:');
     console.log('  4. node bin/platform-config.js secrets rekey --from-key-root-previous (a dry run first, --dry-run);');
     console.log('  5. node bin/keys.js change-root finish.');
     console.log('Meanwhile each core\'s auto-deletion sweep mails once more the beneficiary mail of every open account transfer');
@@ -708,7 +709,8 @@ async function changeRootCommand (config, args) {
   if (keep === 'to') {
     console.log('Finished the change of the key root: the platform records the new root (check value ' + res.change.to + ') only.');
     console.log('From now on no core reads a platform secret row, the telemetry headers nor its boot cache under');
-    console.log('auth.keyRootPrevious (from its next load of the platform configuration, at the latest its next start):');
+    console.log('auth.keyRootPrevious (from its next load of the platform configuration, at the latest its next start: a start');
+    console.log('reads its boot cache before the store, and drops one signed under auth.keyRootPrevious at its key-root check):');
     console.log('it only still verifies the account-transfer links made under it. Each core\'s auto-deletion sweep mails once');
     console.log('more, under the link key in effect, the beneficiary mail of every open transfer whose links were made under');
     console.log('another key, while auth.keyRootPrevious is set there. Next, on every core: remove auth.keyRootPrevious once');

@@ -526,8 +526,12 @@ async function seedCommand ({ config, db, pc }, keys, allowOrphans, withSecrets)
   if (withSecrets) {
     if (!pc.configStoreSettings(config).secrets) throw new Error('--with-secrets: this core takes no secret from the platform store (platform.configStore.secrets: false)');
     const sealing = pc.sealingKey('platform', config);
+    const guard = require('../components/business/src/keys/keyRootGuard.ts');
     if ('problem' in sealing) console.log('Platform secrets not seeded: ' + sealing.problem.message);
-    else {
+    else if (await guard.keyRootChangeDeclared(db)) {
+      console.log('Platform secrets not seeded (' + guard.KEY_ROOT_CHANGE_WRITE_REFUSED_ID + '): ' +
+        guard.keyRootChangeWriteMessage('each platform secret', 'use `set --secret <key> --force`'));
+    } else {
       const reader = await pc.readerWith(config, db);
       sealer = pc.writeSealer('platform', coreId, config, (p) => reader.get(p));
     }
@@ -1195,12 +1199,12 @@ function readStdinSecret (prompt) {
 }
 
 /** The platform-trail record of a secret write of the platform rows (`before` / `after` as fingerprints; best-effort, exit 3). */
-async function recordPlatformSecretAct (config, act, key, before, after) {
+async function recordPlatformSecretAct (config, act, key, before, after, extra = {}) {
   try {
     const plan = shellTrail().shellTrailPlan(config, act);
     if (plan == null) return;
     if (plan.problem != null) throw new Error(plan.problem);
-    await shellTrail().writeShellRecord(plan, 'platform-config-cli', { target: { key }, diff: { before, after }, secret: true });
+    await shellTrail().writeShellRecord(plan, 'platform-config-cli', { target: { key }, diff: { before, after }, secret: true, ...extra });
   } catch (err) {
     recordsMissing++;
     console.error('platform-config: the platform-trail record of the write was not written: ' + ((err && err.message) || err));
@@ -1239,6 +1243,14 @@ async function setSecretCommand (ctx, family, args) {
     console.error('platform-config: refused: ' + sealing.problem.message);
     return 1;
   }
+  // A platform secret row is sealed under the key root: during a change, the cores still under the other root cannot open it
+  // (a row of this core, under core.secretsKey, is not affected).
+  const guard = require('../components/business/src/keys/keyRootGuard.ts');
+  const duringChange = family === 'platform' && await guard.keyRootChangeDeclared(db);
+  if (duringChange && !args.force) {
+    console.error('platform-config: refused (' + guard.KEY_ROOT_CHANGE_WRITE_REFUSED_ID + '): ' + guard.keyRootChangeWriteMessage('the secret ' + key, 'repeat with --force'));
+    return 1;
+  }
   const value = await readSecretValue(pc, family, key, args.valueFile);
   const errors = pc.valueErrors(key, value, family);
   if (errors != null) {
@@ -1256,8 +1268,9 @@ async function setSecretCommand (ctx, family, args) {
     : await pc.setEntry(db, key, value, by(config), opts);
   const view = (e) => e == null ? null : pc.secretView(e.value);
   if (family === 'core') await recordCoreAct(config, 'admin.cli.coreConfig.set', { coreId, key }, view(done.before), view(done.after), { secret: true });
-  else await recordPlatformSecretAct(config, 'admin.cli.platformConfig.set', key, view(done.before), view(done.after));
+  else await recordPlatformSecretAct(config, 'admin.cli.platformConfig.set', key, view(done.before), view(done.after), duringChange ? { force: true, keyRootChangeDeclared: true } : {});
   log(config, set + ' --secret ' + key + (args.force ? ' --force' : ''));
+  if (duringChange) console.error('Warning: ' + key + ' ' + guard.KEY_ROOT_CHANGE_FORCED_WARNING);
   const where = family === 'core' ? 'the row of core ' + coreId : 'the platform store';
   console.log(key + ': set, sealed in ' + where + ' ' + sealedText(pc, done.after.value) + sealedForText(pc, family, key, reader) + ' (revision ' + done.rev + '). ' +
     (family === 'core' ? 'This core reads it' : 'Running cores read it') + ' within platform.configPollSeconds' +
@@ -1698,7 +1711,8 @@ function printUsage (stream) {
     '  node bin/platform-config.js set --secret <key>  a secret (SMS endpoints): the value from stdin (a prompt',
     '                                                without echo, or a pipe) or --value-file <file> (mode 600),',
     '                                                never an argument; sealed under auth.keyRoot (which must be',
-    '                                                set), never printed back (a fingerprint instead)',
+    '                                                set), never printed back (a fingerprint instead); refused while',
+    '                                                a change of the key root is declared, unless --force',
     '  node bin/platform-config.js secrets status      every secret of the store: set, fingerprint, whether this core',
     '                                                opens and applies it (or why not), this core\'s file line',
     '  node bin/platform-config.js secrets rekey --old-root-file <file> [--dry-run]',

@@ -24,6 +24,9 @@ import type { AdminPermission } from 'business/src/admin/permissions.ts';
 import { ledgerKey } from 'business/src/erasureLedger/index.ts';
 import { endpointRefusal } from 'business/src/observability/endpointPolicy.ts';
 import { readKeyRoot } from 'business/src/keys/keyRoot.ts';
+import { keyRootChangeDeclared, keyRootChangeWriteMessage, KEY_ROOT_CHANGE_WRITE_REFUSED_ID, KEY_ROOT_CHANGE_FORCED_WARNING } from 'business/src/keys/keyRootGuard.ts';
+import type { KeyRootKv } from 'business/src/keys/keyRootGuard.ts';
+import { forceParam } from './helpers/platformConfigShared.ts';
 import { KEY_ROOT_UNSET_MESSAGE } from 'business/src/platformConfig/secrets.ts';
 import { holdsPlatformPermission } from './helpers/ownerGate.ts';
 import { APIError, factory as errors } from 'errors';
@@ -477,10 +480,12 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   systemAPI.register('system.observability.setHeaders',
     auditAs('subject'),
     wrap(async (context: Context, params, result: ResultBag) => {
-      const extra = extraParams(params, ['headers']);
+      const extra = extraParams(params, ['headers', 'force']);
       if (extra != null) return extra;
       const problem = headersProblem(params.headers);
       if (problem != null) return errors.invalidParametersFormat(problem);
+      const force = forceParam(params);
+      if (force == null) return errors.invalidParametersFormat('`force` must be `true` or `false`.');
       const p = await platform();
       const before = headersRecord(await p.getObservabilityResolution());
       const checked = await headersWriteRefusal(context);
@@ -488,10 +493,23 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         setAuditDetails(context, { diff: { headers: { before } } });
         return checked.refusal;
       }
+      // The headers row is sealed under the key root: during a change, the cores still under the other root cannot open it.
+      const duringChange = await keyRootChangeDeclared(platformStore() as unknown as KeyRootKv);
+      if (duringChange && !force) {
+        setAuditDetails(context, { diff: { headers: { before } } });
+        return new APIError(KEY_ROOT_CHANGE_WRITE_REFUSED_ID, keyRootChangeWriteMessage('the OTLP headers', 'repeat with `force: true`'), { httpStatus: 409 });
+      }
       await p.setObservabilityHeaders(params.headers as Record<string, string>, checked.endpoint);
       const resolution = await p.getObservabilityResolution();
-      setAuditDetails(context, { diff: { headers: { before, after: headersRecord(resolution) }, endpoint: shownEndpoint(checked.endpoint) } });
+      setAuditDetails(context, {
+        diff: {
+          headers: { before, after: headersRecord(resolution) },
+          endpoint: shownEndpoint(checked.endpoint),
+          ...(duringChange ? { force: true, keyRootChangeDeclared: true } : {})
+        }
+      });
       result.observability = observabilityView(resolution);
+      if (duringChange) result.warnings = [KEY_ROOT_CHANGE_FORCED_WARNING];
     }),
     inActorTrail());
 

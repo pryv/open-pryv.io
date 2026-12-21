@@ -328,6 +328,13 @@ async function storedEndpoint () {
   }
 }
 
+/** The platform-trail act of a `set-header --force` during a declared change of the key root. */
+const ACT_HEADERS_FORCED = 'admin.cli.observability.headersForced';
+
+function shellTrail () {
+  return require('../components/api-server/src/methods/helpers/shellActTrail.ts');
+}
+
 async function runSetHeader (platform, args) {
   if (!args.headerName) throw new Error('set-header: name argument is required');
   if (!args.headerValue) throw new Error('set-header: value argument is required');
@@ -346,8 +353,26 @@ async function runSetHeader (platform, args) {
     else dropped = Object.keys(opened.headers).length;
   }
   headers[args.headerName] = args.headerValue;
+  // The headers row is sealed under the key root: during a change, the cores still under the other root cannot open it.
+  // Refused unless --force; a forced write is recorded in the platform trail.
+  const guard = require('../components/business/src/keys/keyRootGuard.ts');
+  const duringChange = await guard.keyRootChangeDeclared(require('storages').platformDB);
+  let plan = null;
+  if (duringChange) {
+    if (!args.force) throw new Error('set-header refused (' + guard.KEY_ROOT_CHANGE_WRITE_REFUSED_ID + '): ' + guard.keyRootChangeWriteMessage('the OTLP headers', 'repeat with --force'));
+    plan = shellTrail().shellTrailPlan(require('@pryv/boiler').getConfigSync(), ACT_HEADERS_FORCED);
+    if (plan != null && plan.problem != null) throw new Error('set-header refused: the record of this forced write cannot be written to the platform trail (' + plan.problem + '): nothing done');
+  }
   await platform.setObservabilityHeaders(headers, endpoint);
   console.log('observability OTLP header stored (AES-256-GCM encrypted at rest, ' + Object.keys(headers).length + ' header(s) in all)');
+  if (duringChange) {
+    console.error('Warning: the OTLP headers ' + guard.KEY_ROOT_CHANGE_FORCED_WARNING);
+    if (plan != null) {
+      await shellTrail().writeShellRecord(plan, 'observability-cli', {
+        target: {}, diff: { headers: { count: Object.keys(headers).length } }, force: true, keyRootChangeDeclared: true
+      });
+    }
+  }
   if (dropped > 0) {
     console.error('Warning: ' + dropped + ' stored header(s) entered for ' + (endpoint == null ? 'an endpoint' : 'another endpoint') +
       ' were dropped, not ' + (endpoint == null ? 'kept unbound' : 'bound to this one') + ': set again each one this endpoint needs.');
@@ -440,6 +465,7 @@ function parseArgs (argv) {
     case 'set-header':
       args.headerName = positional[1];
       args.headerValue = positional[2];
+      args.force = argv.includes('--force');
       break;
     case 'set-interval':
       args.seconds = positional[1];
@@ -454,7 +480,7 @@ function printUsage (stream) {
   stream.write('  observability enable\n');
   stream.write('  observability disable\n');
   stream.write('  observability set-endpoint <url>\n');
-  stream.write('  observability set-header <name> <value>\n');
+  stream.write('  observability set-header <name> <value> [--force]\n');
   stream.write('  observability clear-headers\n');
   stream.write('  observability set-interval <seconds>   # 60-3600, default 300\n');
   stream.write('  observability set-app-name <name>\n');
@@ -466,6 +492,9 @@ function printUsage (stream) {
   stream.write('never echoed back. Changes require a rolling restart of all cores.\n');
   stream.write('set-header binds the headers to the stored endpoint; it keeps the stored\n');
   stream.write('headers entered for that same endpoint and drops the others (set them again).\n');
+  stream.write('While a change of the key root is declared, set-header is refused (the cores\n');
+  stream.write('still under the other root could not open the headers); --force writes them\n');
+  stream.write('anyway, recorded in the platform trail.\n');
   stream.write('\n');
   stream.write('A core whose configuration files set observability.otlp.endpoint, .headers\n');
   stream.write('or .flushIntervalSeconds keeps that local value over the stored one, and a\n');

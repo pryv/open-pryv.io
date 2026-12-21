@@ -132,6 +132,73 @@ describe('[PSRW] secrets in the platform store through the API', function () {
     assert.equal(await pc.getCoreEntry(db, coreId, MAIL_KEY), null, 'nothing written');
   });
 
+  it('[KRWR1] while a change of the key root is declared: a platform secret write is refused (409, its validation too) unless forced, the forced write warned and recorded; a secret of this core and a plain key are not refused', async () => {
+    const { KEY_ROOT_CHECK_ROW } = require('business/src/keys/keyRootGuard.ts');
+    const { keyRootCheck, forgetRecordedKeyRootsForTests } = require('business/src/keys/keyRoot.ts');
+    const audit = require('audit').default;
+    const valid = audit.validApiCall;
+    const records = [];
+    audit.validApiCall = async function (context, result) { records.push(JSON.stringify(context.auditIntegrityPayload ?? null)); return await valid.call(this, context, result); };
+    const before = await db.getPlatformKv(KEY_ROOT_CHECK_ROW);
+    const c1 = keyRootCheck(adminKey);
+    const c2 = keyRootCheck('krwr1-a-new-key-root-' + 'n'.repeat(24));
+    await db.setPlatformKv(KEY_ROOT_CHECK_ROW, JSON.stringify({ v: 1, checks: [c1, c2], writtenAt: Date.now(), coreId, change: { from: c1, to: c2, startedAt: Date.now(), by: coreId } }));
+    try {
+      await withMemoryConfig(keys, async () => {
+        const refused = await putPlatform(SMS_KEY, endpoints('Bearer ' + CANARY));
+        assert.equal(refused.status, 409, JSON.stringify(refused.body));
+        assert.equal(refused.body.error.id, 'platform-config-key-root-change-declared');
+        assert.match(refused.body.error.message, /A change of the key root is declared: the secret "services\.mfa\.methods\.sms\.endpoints" would be sealed .* repeat with `force: true`/);
+        assert.deepEqual(refused.body.error.data, { key: SMS_KEY });
+        const dry = await putPlatform(SMS_KEY, endpoints('Bearer x'), { extra: { validateOnly: true } });
+        assert.equal(dry.body.error?.id, 'platform-config-key-root-change-declared', JSON.stringify(dry.body));
+        assert.equal((await putPlatform(SMS_KEY, endpoints('Bearer x'), { extra: { force: 'yes' } })).status, 400);
+        assert.equal(await pc.getEntry(db, SMS_KEY), null, 'nothing written');
+        const forced = await putPlatform(SMS_KEY, endpoints('Bearer ' + CANARY), { extra: { force: true } });
+        assert.equal(forced.status, 200, JSON.stringify(forced.body));
+        assert.ok(forced.body.warnings?.some((w) => /written during a declared change of the key root \(forced\)/.test(w)), JSON.stringify(forced.body));
+        assert.equal(pc.isSealed((await pc.getEntry(db, SMS_KEY)).value), true);
+        assert.ok(records.some((r) => r.includes('"keyRootChangeDeclared":true') && r.includes('"force":true')), 'the forced write is recorded as such');
+        assert.ok(records.every((r) => !r.includes(CANARY)));
+        // A row of this core (sealed under core.secretsKey) and a key that is not a secret: not refused.
+        assert.equal((await putCore(MAIL_KEY, 'k-' + CANARY)).status, 200);
+        const plain = await putPlatform(HOST_KEY, 'smtp.krwr1.example.com');
+        assert.notEqual(plain.body.error?.id, 'platform-config-key-root-change-declared', JSON.stringify(plain.body));
+      });
+    } finally {
+      audit.validApiCall = valid;
+      if (before == null) await db.deletePlatformKv(KEY_ROOT_CHECK_ROW);
+      else await db.setPlatformKv(KEY_ROOT_CHECK_ROW, before);
+      forgetRecordedKeyRootsForTests();
+    }
+  });
+
+  it('[KROH2] the view of a secret row sealed under the previous root during a change: opens here while the row records that root, not once it no longer does', () => {
+    const { secretEntryView } = require('api-server/src/methods/helpers/platformConfigShared.ts');
+    const secrets = require('business/src/platformConfig/secrets.ts');
+    const { keyRootCheck, noteRecordedKeyRoots, forgetRecordedKeyRootsForTests } = require('business/src/keys/keyRoot.ts');
+    const NEW_ROOT = 'kroh2-a-new-key-root-' + 'n'.repeat(24);
+    const value = endpoints('Bearer ' + CANARY);
+    const sealed = secrets.seal('platform', coreId, SMS_KEY, value, 5, secrets.keyMaterial('platform', adminKey));
+    const entry = { key: SMS_KEY, value: sealed, updatedAt: 5, updatedBy: { kind: 'cli', coreId } };
+    const path = SMS_KEY.split('.').join(':');
+    const values = { 'auth:keyRoot': NEW_ROOT, 'auth:keyRootPrevious': adminKey, 'core:id': coreId, [path]: value };
+    const reader = { get: (p) => values[p], getLocal: (p) => values[p] };
+    forgetRecordedKeyRootsForTests();
+    try {
+      noteRecordedKeyRoots([keyRootCheck(adminKey), keyRootCheck(NEW_ROOT)]);
+      const during = secretEntryView(reader, 'platform', SMS_KEY, pc.keyDef(SMS_KEY), entry, null, { key: SMS_KEY, source: 'platform-store' });
+      assert.equal(during.opensHere, true);
+      assert.deepEqual([during.set, during.fingerprint, during.local.set], [true, sealed.fp, true]);
+      noteRecordedKeyRoots([keyRootCheck(NEW_ROOT)]);
+      const after = secretEntryView(reader, 'platform', SMS_KEY, pc.keyDef(SMS_KEY), entry, null, { key: SMS_KEY, source: 'platform-store' });
+      assert.equal(after.opensHere, false);
+      assert.ok(!JSON.stringify([during, after]).includes(CANARY));
+    } finally {
+      forgetRecordedKeyRootsForTests();
+    }
+  });
+
   it('[PSRW3] a destination change under a stored credential is refused, accepted with clearSecrets (the credential removed); a destination moved under the row leaves it unapplied', async () => {
     await withMemoryConfig({ ...keys, 'services:email:smtp:host': 'smtp-a.example.com' }, async () => {
       assert.equal((await putCore(AUTH_KEY, { user: 'u', pass: CANARY })).status, 200);
@@ -786,6 +853,35 @@ describe('[PSCL] secrets with bin/platform-config.js', function () {
   after(async () => {
     await clean();
     await pc.loadScope(config, db, coreId);
+  });
+
+  it('[KRWR3] while a change of the key root is declared: set --secret of a platform secret refused unless --force (warned); a secret of this core is not refused; seed --with-secrets leaves the platform secrets out', async () => {
+    const { KEY_ROOT_CHECK_ROW } = require('business/src/keys/keyRootGuard.ts');
+    const { keyRootCheck, forgetRecordedKeyRootsForTests } = require('business/src/keys/keyRoot.ts');
+    const before = await db.getPlatformKv(KEY_ROOT_CHECK_ROW);
+    const c1 = keyRootCheck(adminKey);
+    const c2 = keyRootCheck('krwr3-a-new-key-root-' + 'n'.repeat(24));
+    await db.setPlatformKv(KEY_ROOT_CHECK_ROW, JSON.stringify({ v: 1, checks: [c1, c2], writtenAt: Date.now(), coreId, change: { from: c1, to: c2, startedAt: Date.now(), by: coreId } }));
+    const value = JSON.stringify({ single: { url: 'https://sms.example.com/send', method: 'POST', headers: { authorization: 'Bearer ' + CANARY } } });
+    try {
+      const refused = run(['set', '--secret', SMS_KEY], { input: value + '\n' });
+      assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+      assert.match(refused.stderr, /refused \(platform-config-key-root-change-declared\): A change of the key root is declared: the secret services\.mfa\.methods\.sms\.endpoints would be sealed .* repeat with --force/);
+      assert.equal(await pc.getEntry(db, SMS_KEY), null, 'nothing written');
+      const forced = run(['set', '--secret', SMS_KEY, '--force'], { input: value + '\n' });
+      assert.equal(forced.status, 0, forced.stdout + forced.stderr);
+      assert.match(forced.stderr, /written during a declared change of the key root \(forced\)/);
+      assert.equal(pc.isSealed((await pc.getEntry(db, SMS_KEY)).value), true);
+      const own = run(['core', 'set', '--secret', MAIL_KEY], { input: 'k-' + CANARY + '\n' });
+      assert.equal(own.status, 0, own.stdout + own.stderr);
+      const seeded = run(['seed', '--keys', SMS_KEY, '--with-secrets']);
+      assert.match(seeded.stdout, /Platform secrets not seeded \(platform-config-key-root-change-declared\)/, seeded.stdout + seeded.stderr);
+    } finally {
+      if (before == null) await db.deletePlatformKv(KEY_ROOT_CHECK_ROW);
+      else await db.setPlatformKv(KEY_ROOT_CHECK_ROW, before);
+      forgetRecordedKeyRootsForTests();
+      await clean();
+    }
   });
 
   it('[PSCL1] set --secret from stdin or a private file, never an argument; get, list, status by fingerprint', async () => {

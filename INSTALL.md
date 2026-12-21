@@ -387,7 +387,9 @@ the platform. Three kinds of data, three ways:
   telemetry headers (`bin/platform-config.js secrets rekey --from-key-root-previous`). The boot cache follows on its
   own (a file signed under R1 is used while `auth.keyRootPrevious` is set and the platform row records R1, and signed
   again at the next load). After `finish` no core reads these under R1 any more (from its next load of the platform
-  configuration, at the latest its next start), whatever `auth.keyRootPrevious` holds.
+  configuration, at the latest its next start), whatever `auth.keyRootPrevious` holds: a start reads its boot cache
+  before the platform store, and a file signed under R1 (one restored, or copied) is dropped at the key-root check of
+  the start, before the workers start, never signed again under R2.
 - Nothing to move: the hashed budgets, challenges and SMS counters start again; during the rollout the cores under R1
   and those under R2 count apart, and a challenge or a code in flight across a core's switch is asked again.
 
@@ -416,8 +418,11 @@ The change (a single core is the same with one core):
    R2` and `auth.keyRootPrevious: R1` (the pins stay); unless it has its own `auth.accessTokensKey`, run `node
    bin/access-tokens.js rekey --from-key-root-previous`; start it; check `node bin/keys.js change-root status`. Cores
    under R1 read and write under R1; cores under R2 read both and write under R2. **No platform secret write and no
-   telemetry header write until step 3**: a secret written through a core under R2 is not applied by the cores
-   still under R1.
+   telemetry header write until the change is finished**: a secret written through a core under R2 is not applied by
+   the cores still under R1. While the change is declared these writes are refused (409
+   `platform-config-key-root-change-declared` on the API, an error from `bin/platform-config.js set --secret` and
+   `bin/observability.js set-header`); `force: true` (`--force`) writes one anyway, recorded in the trail. The rows of
+   a core, sealed under `core.secretsKey`, are not affected.
 3. When `change-root status` shows every core under the new root: `node bin/platform-config.js secrets rekey
    --from-key-root-previous --dry-run`, then without `--dry-run`, on one core. The fingerprints shown for the
    platform secrets change (the value is the same; the re-key is in the platform trail). Refused while a core does

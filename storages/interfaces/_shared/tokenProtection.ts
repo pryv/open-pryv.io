@@ -174,6 +174,10 @@ export async function defaultKeyRootGuard (log: (msg: string) => void, warn: (ms
     release = String(await getAPIVersion());
   } catch { /* the progress row then names no release */ }
   await keyRootAtBoot({ kv: platformDB as unknown as KeyRootKv, config, coreId: String(config.get('core:id') ?? 'single'), log, warn, release });
+  // The boot cache was read before the store, so before this row: one signed under a key root the row no longer
+  // records (after a finished change) is dropped now, before any worker is forked.
+  const { dropCacheOfFormerRoot } = await import('business/src/platformConfig/bootCache.ts');
+  dropCacheOfFormerRoot(config as unknown as Parameters<typeof dropCacheOfFormerRoot>[0]);
 }
 
 /**

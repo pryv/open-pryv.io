@@ -106,6 +106,8 @@ describe('[KRCA] a declared change of the key root, through the tools', function
     }
     await platformDB.deleteObservabilityValue('otlp-headers');
     await pc.loadScope(config, platformDB, coreId);
+    // Each test's finally ends here: the roots noted by these reads never reach a later suite.
+    forgetRecorded();
   }
 
   after(async () => {

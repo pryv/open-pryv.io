@@ -196,7 +196,7 @@ export const KEY_ROOT_CHANGED_FROM_THIS_ROOT = 'This platform changed its key ro
 /** The warning of an `auth.keyRootPrevious` that the platform row does not record. */
 export const KEY_ROOT_PREVIOUS_NOT_RECORDED = 'auth.keyRootPrevious is not a key root this platform records (the change of ' +
   'root is finished, or the value is wrong): no platform secret row, telemetry header nor boot cache is read under it ' +
-  'any more; remove it once `node bin/keys.js change-root status` shows no account transfer waiting for its links ' +
+  'any more (a boot cache signed under it, read before the store at the start, is dropped at the key-root check); remove it once `node bin/keys.js change-root status` shows no account transfer waiting for its links ' +
   'mailed again (while it is set, the links made under it are still accepted).';
 
 /** The log line of a core still under the former root while a change is declared. */
@@ -206,6 +206,34 @@ export const KEY_ROOT_CHANGE_FROM_INFO = 'a change of the key root is declared; 
 export const KEY_ROOT_CHANGE_NO_PREVIOUS = 'a change of the key root is declared and this core has no auth.keyRootPrevious: ' +
   'platform rows still sealed under the previous root do not open here (set auth.keyRootPrevious until ' +
   '`node bin/keys.js change-root finish`).';
+
+/**
+ * The error id of a write of a row sealed under the key root (a platform
+ * secret row, the telemetry headers) refused while a change of the key root
+ * is declared (HTTP 409).
+ */
+export const KEY_ROOT_CHANGE_WRITE_REFUSED_ID = 'platform-config-key-root-change-declared';
+
+/**
+ * Why such a write is refused while a change is declared: `what` names the
+ * row, `force` how to write it anyway (the API parameter, or the command
+ * line option).
+ */
+export function keyRootChangeWriteMessage (what: string, force: string): string {
+  return `A change of the key root is declared: ${what} would be sealed under the key root of the core that writes it, ` +
+    'and the cores still running under the other root cannot open it until they are switched (they keep applying their ' +
+    'earlier value, or send no telemetry header). Write it once the change is finished (`node bin/keys.js change-root ' +
+    `status\`), or ${force} to write it now knowingly (recorded in the trail).`;
+}
+
+/** The warning of such a write forced during a declared change. */
+export const KEY_ROOT_CHANGE_FORCED_WARNING = 'written during a declared change of the key root (forced): the cores still running ' +
+  'under the other root cannot open it until they are switched.';
+
+/** Whether the platform row declares a change of the key root (strongest read when the store has it). */
+export async function keyRootChangeDeclared (kv: Pick<KeyRootKv, 'getPlatformKv' | 'getCoreRow'>): Promise<boolean> {
+  return changeOf(parseCheckRow(await readCheckRow(kv, true))) != null;
+}
 
 /** The name of the error of a declared change that a step refuses (`declareKeyRootChange`, `settleKeyRootChange`). */
 export const KEY_ROOT_CHANGE_ERROR_NAME = 'KeyRootChangeError';

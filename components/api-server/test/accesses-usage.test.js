@@ -284,6 +284,8 @@ describe('[AUG] accesses usage for the owner', function () {
       'admin.cli.platformConfig.rekey', 'admin.cli.coreConfig.rekey',
       // a step of a declared change of the key root by the shell tool
       'admin.cli.keyRoot.change',
+      // the telemetry headers written by the shell tool with --force during a declared change of the key root
+      'admin.cli.observability.headersForced',
       // the telemetry headers removed (`setHeaders` classifies as a write by its name)
       'system.observability.clearHeaders',
       // app review acts over /system/admin/oauth

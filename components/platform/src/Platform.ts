@@ -16,7 +16,7 @@ const { getLogger, getConfig } = require('@pryv/boiler');
 const logger = getLogger('platform');
 const AtRestEncryption = require('business/src/acme/AtRestEncryption.ts');
 const { OTLP_HEADERS_ROW, headersKey, headersKeys, openHeadersWithAny, sealHeaders, headersApply, headersFingerprint } = require('business/src/observability/otlpHeaders.ts') as typeof import('../../business/src/observability/otlpHeaders.ts');
-const { readKeyRoot } = require('business/src/keys/keyRoot.ts') as typeof import('../../business/src/keys/keyRoot.ts');
+const { readKeyRoot, readKeyRootPreviousForPlatformRows } = require('business/src/keys/keyRoot.ts') as typeof import('../../business/src/keys/keyRoot.ts');
 const { closedOf } = require('business/src/admin/coreAvailability.ts') as typeof import('../../business/src/admin/coreAvailability.ts');
 
 const errors = require('errors').factory;
@@ -1207,7 +1207,7 @@ class Platform {
       ' hash=' + hash + ' ' +
       JSON.stringify(snapshot) +
       ' — these values MUST be identical across cores in a multi-core deployment. ' +
-      'Compare hashes across core logs to detect drift.' + keyRootChangeSnapshotNote(this.#config.get('auth:keyRootPrevious')));
+      'Compare hashes across core logs to detect drift.' + keyRootChangeSnapshotNote(previousRootRecorded(this.#config)));
     await this.#warnPlatformConfigOverrides();
   }
 
@@ -2560,9 +2560,22 @@ const KEY_ROOT_FINGERPRINT_LABEL = 'pryv.io key root fingerprint v1';
  * expected until every core runs the new root; `bin/keys.js change-root
  * status` tells which core runs which. Any other key that differs is drift.
  */
-function keyRootChangeSnapshotNote (previous: unknown): string {
-  return typeof previous === 'string' && previous !== ''
-    ? ' auth.keyRootPrevious is set (a change of the key root): auth.keyRoot.fingerprint differs from the cores still under the previous root until every core runs the new one (`node bin/keys.js change-root status`).'
+/**
+ * Whether `auth.keyRootPrevious` is set and the platform row records it (a
+ * change in progress; the master has read the row by then). After `finish`,
+ * kept for the transfer links, it is not: a fingerprint difference is drift.
+ */
+function previousRootRecorded (config: { get: (key: string) => unknown }): boolean {
+  try {
+    return readKeyRootPreviousForPlatformRows(config) != null;
+  } catch {
+    return false;
+  }
+}
+
+function keyRootChangeSnapshotNote (changing: boolean): string {
+  return changing
+    ? ' auth.keyRootPrevious is set and recorded by the platform (a change of the key root): auth.keyRoot.fingerprint differs from the cores still under the previous root until every core runs the new one (`node bin/keys.js change-root status`).'
     : '';
 }
 function secretFingerprint (label: string, secret: string, secondSecret: string): string {

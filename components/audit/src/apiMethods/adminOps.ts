@@ -35,6 +35,9 @@
  * with `bin/keys.js change-root` (`step`: begin, finish or abort; `from` and
  * `to`: the check values of the two roots, never a key; the cores passed
  * with --ignore-core and `forced` when --force was given).
+ * `admin.cli.observability.headersForced`: a `bin/observability.js set-header
+ * --force` while a change of the key root is declared (a write refused
+ * without it): the number of headers, never a name nor a value.
  */
 export const CLI_ACTS: readonly string[] = Object.freeze([
   'admin.cli.dnsRecords.set',
@@ -42,7 +45,8 @@ export const CLI_ACTS: readonly string[] = Object.freeze([
   'admin.cli.cmc.peersAudited',
   'admin.cli.delegation.delegatesAudited',
   'admin.cli.access.revoked',
-  'admin.cli.keyRoot.change'
+  'admin.cli.keyRoot.change',
+  'admin.cli.observability.headersForced'
 ]);
 export const all: readonly string[] = Object.freeze([
   'system.invitations.list',

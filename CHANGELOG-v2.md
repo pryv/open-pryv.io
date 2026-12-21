@@ -36,7 +36,16 @@
 - While `auth.keyRootPrevious` is set and the platform row records it (during the change), a core reads under it
   what is not sealed again yet: the platform secret rows (picked by their key check), the telemetry headers, its boot
   cache (signed again at the next load). After `finish` it no longer does (from its next load of the platform
-  configuration, at the latest its next start): `auth.keyRootPrevious` then only verifies the transfer links.
+  configuration, at the latest its next start): `auth.keyRootPrevious` then only verifies the transfer links. A start
+  reads its boot cache before the platform store: a file signed under the previous root (one restored, or copied) is
+  dropped at the key-root check of the start, before the workers start, and never signed again under the new root.
+- **While a change is declared, a write of a platform secret row or of the telemetry headers is refused** (409
+  `platform-config-key-root-change-declared` on `PUT /system/admin/platform-config/<key>` of a secret key, its
+  validation, and `PUT /system/admin/observability/headers`; `bin/platform-config.js set --secret` and
+  `bin/observability.js set-header` refuse it too): the cores still under the other root could not open it until
+  switched. `force: true` (`--force` on the command line) writes it anyway, recorded in the trail (`force`,
+  `keyRootChangeDeclared`; `admin.cli.observability.headersForced` for `set-header`). `seed --with-secrets` leaves the
+  platform secrets out meanwhile. The rows of a core (sealed under `core.secretsKey`) are not affected.
 - New flags: `bin/access-tokens.js rekey --from-key-root-previous`, `bin/platform-config.js secrets rekey
   --from-key-root-previous` (the former root from the configuration instead of a file; **refused while a core does
   not report the root in effect**, `--force` for a core that is gone, recorded), `bin/keys.js pin
