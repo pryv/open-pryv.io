@@ -849,6 +849,11 @@ async function handleIncomingAccept (params: {
     mode: capabilityAccess == null ? null : (capabilityMode === 'open-link' ? 'open-link' : 'single-use'),
     membership: isMembership,
     features: negotiatedFeatures,
+    // Whether the invite asked a delegable grant, from our own copy of it
+    // (unknown without the copy: the reader then reads the invite).
+    ...(offerCopy.event != null
+      ? { delegable: (offerCopy.event.content as { request?: { accessType?: unknown } } | undefined)?.request?.accessType === 'app' }
+      : {}),
     deps: { mall, logger: deps.logger, notifyEventChanged: deps.notifyEventChanged },
   });
 

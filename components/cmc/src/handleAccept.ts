@@ -296,12 +296,16 @@ async function handleAccept (params: {
   // asks (a `true` there never turns on a feature the offer turned off).
   // This resolved pair is what the grant, the delivered accept and the
   // trigger record, and what decides whether a chat channel is provisioned.
-  // A membership has no chat channel in this release, whatever was sent.
+  // A membership has no chat channel and no reach in this release, whatever
+  // was sent.
   const features: Features = resolveFeatures(
     featuresFromOffer(offer.content),
-    (triggerEvent.content as { features?: { chat?: unknown; systemMessaging?: unknown } | null })?.features
+    (triggerEvent.content as { features?: { chat?: unknown; systemMessaging?: unknown; reach?: unknown } | null })?.features
   );
-  if (isMembership) features.chat = false;
+  if (isMembership) {
+    features.chat = false;
+    features.reach = false;
+  }
 
   // The counterparty (requester): the identity the offer claims, taken only
   // once it is verified to be the one the capability URL belongs to (the

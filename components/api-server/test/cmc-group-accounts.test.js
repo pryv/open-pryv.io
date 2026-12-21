@@ -251,7 +251,7 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       assert.strictEqual(membershipAccess.type, 'shared');
       // The member's account id, stamped by the member's core on its request.
       assert.deepStrictEqual(membershipAccess.clientData.cmc.membership, { approvedBy: null, requestedScopes: [teamStream], memberUserId: member.fixture.attrs.id });
-      assert.deepStrictEqual(membershipAccess.clientData.cmc.features, { chat: false, systemMessaging: true });
+      assert.deepStrictEqual(membershipAccess.clientData.cmc.features, { chat: false, systemMessaging: true, reach: false });
       assert.deepStrictEqual(membershipAccess.clientData.cmc.counterparty.username, member.username);
       // The name the member gave when asking, kept through the back-channel stamp.
       assert.strictEqual(membershipAccess.clientData.cmc.counterparty.displayName, 'Member of team-join');

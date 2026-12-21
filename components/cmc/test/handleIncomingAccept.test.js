@@ -420,7 +420,7 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       });
       assert.equal(mall.calls.accessesCreated.length, 1);
       const access = mall.calls.accessesCreated[0];
-      assert.deepEqual(access.clientData.cmc.features, { chat: true, systemMessaging: false });
+      assert.deepEqual(access.clientData.cmc.features, { chat: true, systemMessaging: false, reach: false });
     });
 
     it('[IA02P] mirror omits inviteEventId when capability access is not findable (degraded but non-fatal)', async () => {
@@ -977,7 +977,7 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       const acc = mall.calls.accessesCreated[0];
       assert.deepEqual(chatPermissions(acc), []);
       assert.ok(acc.permissions.some((p) => p.streamId === SCOPE + ':collectors:alice--pryv-me'));
-      const expected = { chat: false, systemMessaging: true };
+      const expected = { chat: false, systemMessaging: true, reach: false };
       assert.deepEqual(acc.clientData.cmc.features, expected);
       assert.equal(acc.clientData.cmc.counterparty.remoteChatStreamId, null);
       const mirror = mall.calls.eventsCreated.find((e) => e.type === 'consent/accept-cmc');
@@ -991,7 +991,7 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       const { r, mall } = await incoming({ requestEvent: offerCopy({ chat: false }), features: null });
       assert.equal(r.ok, true);
       const acc = mall.calls.accessesCreated[0];
-      assert.deepEqual(acc.clientData.cmc.features, { chat: false, systemMessaging: true });
+      assert.deepEqual(acc.clientData.cmc.features, { chat: false, systemMessaging: true, reach: false });
       assert.deepEqual(chatPermissions(acc), []);
     });
 
@@ -1005,7 +1005,7 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       });
       assert.equal(r.ok, true);
       const acc = mall.calls.accessesCreated[0];
-      assert.deepEqual(acc.clientData.cmc.features, { chat: false, systemMessaging: true });
+      assert.deepEqual(acc.clientData.cmc.features, { chat: false, systemMessaging: true, reach: false });
       assert.deepEqual(chatPermissions(acc), []);
       assert.ok(!mall.calls.streamsCreated.some((s) => /:chats:/.test(s.id)));
       assert.ok(warns.some((m) => String(m).includes('offer copy not found')), JSON.stringify(warns));
@@ -1027,7 +1027,7 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
         });
         assert.equal(r.ok, true, originalEventId);
         const acc = mall.calls.accessesCreated[0];
-        assert.deepEqual(acc.clientData.cmc.features, { chat: false, systemMessaging: true }, originalEventId);
+        assert.deepEqual(acc.clientData.cmc.features, { chat: false, systemMessaging: true, reach: false }, originalEventId);
         assert.deepEqual(chatPermissions(acc), [], originalEventId);
         assert.ok(!mall.calls.streamsCreated.some((s) => /:chats:/.test(s.id)), originalEventId);
         const backChannel = posted.find((b) => b.type === 'consent/back-channel-cmc');
@@ -1091,9 +1091,9 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
         features: delivered,
       });
       for (const [existingFeatures, delivered, expected] of [
-        [{ chat: false, systemMessaging: true }, { chat: true, systemMessaging: true }, { chat: false, systemMessaging: true }],
-        [{ chat: true, systemMessaging: true }, { chat: false }, { chat: false, systemMessaging: true }],
-        [null, { chat: true, systemMessaging: true }, { chat: true, systemMessaging: true }],
+        [{ chat: false, systemMessaging: true }, { chat: true, systemMessaging: true }, { chat: false, systemMessaging: true, reach: false }],
+        [{ chat: true, systemMessaging: true }, { chat: false }, { chat: false, systemMessaging: true, reach: false }],
+        [null, { chat: true, systemMessaging: true }, { chat: true, systemMessaging: true, reach: false }],
       ]) {
         const label = JSON.stringify([existingFeatures, delivered]);
         const { r, mall, posted } = await inbox(existingFeatures, delivered);
@@ -1134,7 +1134,7 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       });
       assert.equal(r.ok, true);
       const update = mall.calls.accessesUpdated[0];
-      assert.deepEqual(update.update.clientData.cmc.features, { chat: false, systemMessaging: true });
+      assert.deepEqual(update.update.clientData.cmc.features, { chat: false, systemMessaging: true, reach: false });
       assert.equal(chatPermissions(update.update).length, 0);
     });
   });

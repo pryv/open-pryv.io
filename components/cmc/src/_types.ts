@@ -87,7 +87,7 @@ export type CmcClientData = {
   appCode?: string;
   counterparty?: CounterpartyRef;
   peerAccessId?: string;
-  features?: { chat?: boolean; systemMessaging?: boolean; [k: string]: unknown };
+  features?: { chat?: boolean; systemMessaging?: boolean; reach?: boolean; [k: string]: unknown };
   backChannelApiEndpoint?: string;
   capability?: { mode?: string; [k: string]: unknown };
   kind?: string;

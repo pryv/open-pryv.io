@@ -411,19 +411,35 @@ function validateSystemScopeRequest (content: unknown, opts?: ValidateOptions): 
   return errors.length === 0 ? ok() : fail(...errors);
 }
 
+/**
+ * Whether a scope update's `features` is refused: anything but exactly
+ * `{ reach: false }` (a feature is turned off by a scope update, never on,
+ * and only reach). False when the content carries no `features`.
+ */
+function scopeUpdateFeaturesRefused (content: unknown): boolean {
+  if (!isPlainObject(content) || content.features == null) return false;
+  const f = content.features;
+  return !isPlainObject(f) || Object.keys(f).length !== 1 || f.reach !== false;
+}
+
 function validateSystemScopeUpdate (content: unknown, opts?: ValidateOptions): ValidationResult {
   if (!isPlainObject(content)) return fail('content must be an object');
   const errors: string[] = [];
 
-  // Either responds to a request (scopeRequestEventId + accept) OR self-initiated (newPermissions).
+  // Either responds to a request (scopeRequestEventId + accept) OR self-initiated (newPermissions),
+  // or turns relationship reach off (`features: { reach: false }`, alone or with either).
   const hasRequestRef = content.scopeRequestEventId != null;
   const hasAccept = content.accept != null;
   const hasNewPerms = content.newPermissions != null;
+  const hasFeatures = content.features != null;
 
-  if (!hasRequestRef && !hasNewPerms) {
+  if (!hasRequestRef && !hasNewPerms && !hasFeatures) {
     errors.push(
       'content: must carry either scopeRequestEventId (response-to-request) or newPermissions (self-initiated)'
     );
+  }
+  if (hasFeatures && scopeUpdateFeaturesRefused(content)) {
+    errors.push('content.features: only { reach: false } may be set by a scope update');
   }
 
   if (hasRequestRef && typeof content.scopeRequestEventId !== 'string') {
@@ -777,6 +793,7 @@ export {
   validateRelationship,
   membershipOfferViolations,
   offerPermissionViolations,
+  scopeUpdateFeaturesRefused,
   verifiedEmailOfferViolations,
   accountStreamPermissionsError,
 };

@@ -235,7 +235,7 @@ describe('[CMCHA] cmc/handleAccept', () => {
       assert.equal(r.ok, true);
       assert.equal(mall.calls.accessesCreated.length, 1);
       const acc = mall.calls.accessesCreated[0];
-      assert.deepEqual(acc.clientData.cmc.features, { chat: false, systemMessaging: true });
+      assert.deepEqual(acc.clientData.cmc.features, { chat: false, systemMessaging: true, reach: false });
     });
 
     it('[HA01G] data-grant features are the offer\'s when triggerEvent omits content.features (decoy content.extra MUST NOT leak through)', async () => {
@@ -265,7 +265,7 @@ describe('[CMCHA] cmc/handleAccept', () => {
       });
       assert.equal(r.ok, true);
       const acc = mall.calls.accessesCreated[0];
-      assert.deepEqual(acc.clientData.cmc.features, { chat: true, systemMessaging: true });
+      assert.deepEqual(acc.clientData.cmc.features, { chat: true, systemMessaging: true, reach: false });
     });
   });
 
@@ -894,7 +894,7 @@ describe('[CMCHA] cmc/handleAccept', () => {
       const acc = mall.calls.accessesCreated[0];
       assert.deepEqual(chatPermissions(acc), []);
       assert.ok(acc.permissions.some((p) => p.streamId === SCOPE + ':collectors:provider-a--example-com'));
-      const expected = { chat: false, systemMessaging: true };
+      const expected = { chat: false, systemMessaging: true, reach: false };
       assert.deepEqual(acc.clientData.cmc.features, expected);
       assert.deepEqual(delivered.features, expected);
       assert.deepEqual(r.features, expected);
@@ -905,8 +905,8 @@ describe('[CMCHA] cmc/handleAccept', () => {
       assert.equal(r.ok, true);
       assert.ok(!mall.calls.streamsCreated.map((s) => s.id).includes(CHAT_LEAF));
       assert.deepEqual(chatPermissions(mall.calls.accessesCreated[0]), []);
-      assert.deepEqual(r.features, { chat: false, systemMessaging: true });
-      assert.deepEqual(delivered.features, { chat: false, systemMessaging: true });
+      assert.deepEqual(r.features, { chat: false, systemMessaging: true, reach: false });
+      assert.deepEqual(delivered.features, { chat: false, systemMessaging: true, reach: false });
     });
 
     it('[HA45] an offer with chat and an accept without features keep the chat leaf and permission', async () => {
@@ -914,7 +914,7 @@ describe('[CMCHA] cmc/handleAccept', () => {
       assert.equal(r.ok, true);
       assert.ok(mall.calls.streamsCreated.map((s) => s.id).includes(CHAT_LEAF));
       assert.deepEqual(chatPermissions(mall.calls.accessesCreated[0]), [{ streamId: CHAT_LEAF, level: 'contribute' }]);
-      assert.deepEqual(r.features, { chat: true, systemMessaging: true });
+      assert.deepEqual(r.features, { chat: true, systemMessaging: true, reach: false });
     });
   });
 

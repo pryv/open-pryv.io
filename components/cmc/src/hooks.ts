@@ -188,6 +188,13 @@ function createCmcContentValidationHook (deps: Deps): Middleware {
     const fromPeer = streamIds.includes(C.NS_INBOX) ||
       (accessCmc != null && C.RELATIONSHIP_ROLES.includes(accessCmc.role as string));
     const ownWrite = !fromPeer;
+    // A scope update turns a feature off, never on, and only reach.
+    if (type === C.ET_SYSTEM_SCOPE_UPDATE && validators.scopeUpdateFeaturesRefused(event.content)) {
+      return next(deps.errors.invalidOperation(
+        'A scope update may only turn relationship reach off (features: { reach: false }).',
+        { id: CmcErrorIds.SCOPE_UPDATE_FEATURE_REFUSED }
+      ));
+    }
     const validation = validators.validate(type as string, event.content, { knownFeaturesOnly: ownWrite, boundRequesterMeta: ownWrite });
     if (!validation.valid) {
       return next(deps.errors.invalidOperation(

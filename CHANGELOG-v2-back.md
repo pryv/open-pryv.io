@@ -9,6 +9,14 @@
   `accessExchangeTTL`) no longer changes the digest of a review already stored, which would have taken the
   `appValidated` level away from every reviewed client. New review version 3 covers the fields added since. Test
   `[OCVL6]`.
+### Relationship reach: the relationship feature and how it is turned off
+
+- `cmc/src/features.ts`: `reach` (explicit on both sides), `hasReach`; membership accepts force it false.
+- `cmc/src/reachOff.ts` (new): the accepting side's grant flip, the deletion of its reach children and the accept's
+  record; the requesting side's copy and record (`relationshipRecord.recordReachOff`), applied by the dispatch when
+  the delivering relationship access is this side's requester copy.
+- `handleSystem.ts`: a scope update with `features: { reach: false }` only (`turnReachOffOnly`) or with permissions.
+
 ### Relationship reach: the feature permission and the anchor region
 
 - `business/src/accesses`: `relationshipReach` in `FEATURE_PERMISSION_NAMES`; `AccessLogic.canReachRelationships()`

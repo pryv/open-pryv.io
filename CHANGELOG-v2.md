@@ -25,6 +25,17 @@
   `jwks_uri` is now refused (`invalid_client`), for every client; with an inline key set any `jku` is refused. The
   keys were and are always read from the registered set.
 
+### Relationships: the `reach` feature (off by default)
+
+- A consent relationship can carry a new feature, `reach`, true only when the offer (`request.features.reach`) and
+  the accept (`features.reach`) both say `true`; absent on either side it is false, and a membership never has it.
+  The resolved value is stamped where `chat` and `systemMessaging` are (both relationship accesses, the accept, the
+  delivered accept, the inbox mirror) and on the relationship record, which also records `delegable` (the invite
+  asked `accessType: 'app'`).
+- The accepting account turns it off with a `consent/scope-update-cmc` carrying `features: { reach: false }` (alone
+  or with `newPermissions`): its grant first, then the requesting side's copy and record. Any other `features` value
+  on a scope update is refused at write (`cmc-scope-update-feature-refused`).
+
 ### OAuth: registry clients and relationship reach
 
 - New feature permission `relationshipReach`, the one feature never held by default: only an explicit `allowed`
