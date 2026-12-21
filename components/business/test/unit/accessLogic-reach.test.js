@@ -52,7 +52,41 @@ describe('[RFOU] relationshipReach and the anchor region', () => {
     assert.deepEqual(plain.permissions, [{ streamId: 'diary', level: 'read' }]);
   });
 
-  it('[RFO13] an access of OAuth lineage reaches nothing under :_cmc:, whatever its permissions; others are unchanged', async () => {
+  it('[RFO13] the anchor rule: a registry grant, a registry or unknown lineage, and any OAuth access holding the feature; never an access without clientData.oauth', async () => {
+    const FEATURE = { feature: 'relationshipReach', setting: 'allowed' };
+    const ANCHOR = { streamId: ':_cmc:apps:study', level: 'read' };
+    const rows = [
+      // [clientData.oauth, with the feature?, anchored?]
+      [{ grantOf: 'client-1' }, false, true],
+      [{ grantOf: 'client-1', lineage: 'cmc' }, false, true],
+      [{ grantOf: '' }, false, false],
+      [{ dataGrantId: 'g1', lineage: 'registry' }, false, true],
+      [{ dataGrantId: 'g1', lineage: 'registry' }, true, true],
+      [{ dataGrantId: 'g1', lineage: 'cmc' }, false, false],
+      [{ dataGrantId: 'g1', lineage: 'cmc' }, true, true],
+      [{ dataGrantId: 'g1', lineage: 'access' }, false, false],
+      [{ dataGrantId: 'g1', lineage: 'access' }, true, true],
+      [{ dataGrantId: 'g1', lineage: 'other' }, false, true],
+      [{ dataGrantId: 'g1', lineage: null }, false, true],
+      [{ dataGrantId: 'g1' }, false, false],
+      [{ dataGrantId: 'g1' }, true, true],
+      [undefined, false, false],
+      [undefined, true, false],
+      ['x', true, false],
+      [['registry'], true, false],
+    ];
+    for (const [oauth, feature, anchored] of rows) {
+      const clientData = oauth === undefined ? {} : { oauth };
+      const permissions = feature ? [ANCHOR, FEATURE] : [ANCHOR];
+      const label = JSON.stringify({ oauth, feature });
+      // the plain row shape (as canReadEvent may get it) and the loaded access
+      assert.equal(hr.namedRegionFor({ clientData, permissions }, ':_cmc:apps:study') != null, anchored, 'row ' + label);
+      const logic = await app(feature ? [ANCHOR, FEATURE] : [ANCHOR], { clientData });
+      assert.equal(await logic.canGetEventsOnStream(':_cmc:apps:study', 'local'), !anchored, 'read ' + label);
+    }
+  });
+
+  it('[RFO13B] an anchored access reaches nothing under :_cmc:, whatever its permissions; others are unchanged', async () => {
     const anchors = [{ streamId: ':_cmc:apps:study', level: 'read' }, { feature: 'relationshipReach', setting: 'allowed' }];
     const oauth = await app(anchors, { clientData: { oauth: { dataGrantId: 'g1' } } });
     const plain = await app(anchors);

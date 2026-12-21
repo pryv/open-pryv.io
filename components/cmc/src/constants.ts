@@ -243,23 +243,46 @@ const HIDDEN_REGION = Object.freeze({
 });
 
 /**
- * The whole namespace as a named-only region for an access of OAuth lineage
- * (see business/src/streams/hiddenRegions.ts): a registry grant, its
- * sessions, a derived session, an access a session created. They all carry
- * `clientData.oauth`, which only the authorization flow writes (refused on
- * `accesses.create` and `accesses.update`). For such an access no stream
- * under `:_cmc:` is read, listed, named as a parent or written, whatever its
- * permissions: an entry on an app scope stream it holds is an anchor for the
- * relationship reach methods, never a read of the relationship records, the
- * invites or the channels.
+ * The lineage of an OAuth-lineage access (`clientData.oauth.lineage`,
+ * server-owned: written by the authorization flow only, refused on
+ * `accesses.create` and `accesses.update`): under a registry client's consent
+ * (`registry`), under an app-account client's cmc consent (`cmc`), or an
+ * access-exchange session of an access that is not itself of OAuth lineage
+ * (`access`). Absent on a row written before the stamp existed.
+ */
+const OAUTH_LINEAGES: readonly string[] = Object.freeze(['registry', 'cmc', 'access']);
+
+/**
+ * The whole namespace as a named-only region (see
+ * business/src/streams/hiddenRegions.ts) for an access under a registry
+ * client's consent (its grant, its sessions, the sessions derived from them
+ * and the accesses they create), and for any OAuth session that holds
+ * `relationshipReach`. For such an access no stream under `:_cmc:` is read,
+ * listed, named as a parent or written, whatever its permissions: an entry
+ * on an app scope stream it holds is an anchor for the relationship reach
+ * methods, never a read of the relationship records, the invites or the
+ * channels. Sessions of an app-account client are unchanged.
+ *
+ * Decided on server-owned fields (`clientData.oauth`: a registry grant's
+ * `grantOf`, a row's `lineage`) and, as a belt, on the access's own
+ * permission list: whatever the stamp says, an OAuth-lineage access that can
+ * use the reach methods reads nothing here. An unknown lineage is anchored.
  */
 const ANCHOR_REGION = Object.freeze({
   owner: 'cmc',
   root: NS,
   reach: 'none' as const,
-  appliesTo (access: { clientData?: unknown } | null | undefined): boolean {
+  appliesTo (access: { clientData?: unknown; permissions?: unknown } | null | undefined): boolean {
     const oauth = (access?.clientData as { oauth?: unknown } | null | undefined)?.oauth;
-    return oauth != null && typeof oauth === 'object';
+    if (oauth == null || typeof oauth !== 'object' || Array.isArray(oauth)) return false;
+    const { grantOf, lineage } = oauth as { grantOf?: unknown; lineage?: unknown };
+    if (typeof grantOf === 'string' && grantOf.length > 0) return true;
+    if (lineage === 'registry') return true;
+    if (lineage !== undefined && lineage !== 'cmc' && lineage !== 'access') return true;
+    const permissions = access?.permissions;
+    return Array.isArray(permissions) && permissions.some((p: unknown) =>
+      (p as { feature?: unknown } | null)?.feature === 'relationshipReach' &&
+      (p as { setting?: unknown }).setting === 'allowed');
   },
 });
 
@@ -538,6 +561,7 @@ export {
   // hidden region, anchor region (OAuth lineage)
   HIDDEN_REGION,
   ANCHOR_REGION,
+  OAUTH_LINEAGES,
 
   // event types
   ET_REQUEST,

@@ -505,10 +505,14 @@ be intersected with them.
   such a client the entry gives no read of those streams: it designates the
   relationships (those whose scope stream is the named stream or below it) the
   client may list and reach through `cmc.reachRoster` and `cmc.reachAccess`
-  (`components/cmc/README.md` § "Relationship reach"). An access of OAuth
-  lineage (a registry grant, its sessions, a derived session, an access a
-  session created) reads, lists and writes nothing under `:_cmc:`, whatever its
-  permissions. `relationshipReach: allowed` in an offer of a client not
+  (`components/cmc/README.md` § "Relationship reach"). An access under a
+  registry client's consent (its grant, its sessions, the sessions derived from
+  them and the accesses they create), and any OAuth session that holds
+  `relationshipReach`, reads, lists and writes nothing under `:_cmc:`, whatever
+  its permissions; sessions of an app-account client are unchanged. Sessions
+  and the accesses they create record their lineage
+  (`clientData.oauth.lineage`: `registry`, `cmc` or `access`, written by the
+  server only). `relationshipReach: allowed` in an offer of a client not
   registered for it is refused (`invalid_scope`), request and registered scope
   alike. A consent that drops the feature while keeping such an entry leaves an
   entry with no use: the extension's echo should then not name it.

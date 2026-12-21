@@ -71,9 +71,13 @@
   together with `read` entries on the account's `:_cmc:apps:` streams (never the tree's root, a `chats` or a
   `collectors` segment): they designate the relationships it may list and reach, and give no read of those
   streams. Without that registration such offers are refused as before.
-- An access of OAuth lineage (a registry grant, its sessions, a derived session, an access a session created)
-  reads, lists and writes nothing under `:_cmc:`, whatever its permissions. A consent offer of a CMC request may not
-  hold `relationshipReach: allowed` (`cmc-invalid-event-content`).
+- An access under a registry client's consent (its grant, its sessions, the sessions derived from them and the
+  accesses they create), and any OAuth session that holds `relationshipReach`, reads, lists and writes nothing
+  under `:_cmc:`, whatever its permissions. Sessions of an app-account client are unchanged. Sessions and the accesses
+  they create record their lineage (`clientData.oauth.lineage`: `registry`, `cmc` or `access`, written by the server
+  only, refused on `accesses.create` and `accesses.update` like the rest of `clientData.oauth`); a registry grant
+  records `lineage: 'registry'` next to `grantOf`. A consent offer of a CMC request may not hold
+  `relationshipReach: allowed` (`cmc-invalid-event-content`).
 
 ### OAuth: launch context on an authorization (registry clients)
 

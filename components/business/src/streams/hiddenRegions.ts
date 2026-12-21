@@ -58,9 +58,13 @@
  *     and refused as a `parentId`.
  * Their writes are guarded by the owning modules, with their own error ids.
  * A named-only region may hold for some accesses only (`appliesTo`, decided on
- * server-owned properties): the CMC namespace for an access of OAuth lineage,
- * whose permissions there are anchors for the relationship reach methods and
- * open no read. For those accesses such a region decides alone (see the type).
+ * server-owned properties and the access's own permission list): the CMC
+ * namespace for an access under a registry client's consent (its grant, its
+ * sessions, the sessions derived from them and the accesses they create) and
+ * for any OAuth session that holds `relationshipReach`, whose permissions
+ * there are anchors for the relationship reach methods and open no read.
+ * Sessions of an app-account client are unchanged. For those accesses such a
+ * region decides alone (see the type).
  *
  * Account fields hidden by configuration (`isShown: false`) are a different
  * mechanism (account store, exact ids), see `system-streams`.
@@ -76,7 +80,7 @@ import { NAMED_REGION as EMAILS_NAMED_REGION } from '../emails/constants.ts';
  * (named-only regions). A missing access is judged as an access other than
  * the personal one, with no id (fail closed).
  */
-type HiddenRegionAccessLike = { clientData?: unknown; id?: unknown; isPersonal?: () => boolean } | null | undefined;
+type HiddenRegionAccessLike = { clientData?: unknown; id?: unknown; permissions?: unknown; isPersonal?: () => boolean } | null | undefined;
 
 type HiddenRegion = {
   /** The plugin that owns the region. */
@@ -111,7 +115,7 @@ type NamedRegion = {
   readonly reach: 'own-substream' | 'none';
   /**
    * When set, the region holds only for the accesses this predicate names
-   * (server-owned properties only), and for them its verdict replaces the
+   * (server-owned properties and the access's own permissions), and for them its verdict replaces the
    * permissions, as an `own-substream` region's does: with `none`, nothing of
    * it is read, listed, named as a parent or written, refused on the id
    * whether the stream exists or not. Such a region is never a wildcard

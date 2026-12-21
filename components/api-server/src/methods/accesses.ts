@@ -968,6 +968,13 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     return typeof oauth?.dataGrantId === 'string' && oauth.dataGrantId.length > 0 ? oauth.dataGrantId : null;
   }
 
+  /** The lineage an OAuth session access records (with its grant), or null. */
+  function oauthLineageOfSession (creator: { type?: unknown; clientData?: unknown } | null | undefined): string | null {
+    if (oauthGrantOfSession(creator) == null) return null;
+    const lineage = (creator!.clientData as { oauth?: { lineage?: unknown } }).oauth?.lineage;
+    return lineage === 'registry' || lineage === 'cmc' || lineage === 'access' ? lineage : null;
+  }
+
   /** The launch context an OAuth session access records (with its grant), or null. */
   function oauthLaunchOfSession (creator: { type?: unknown; clientData?: unknown } | null | undefined): Record<string, unknown> | null {
     if (oauthGrantOfSession(creator) == null) return null;
@@ -1030,13 +1037,19 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     // withdrawal deletes it, whichever session created it and whether that
     // session still exists. `createdBy` stays the session. It inherits the
     // session's launch context too: the launch follows the session's
-    // authority wherever it goes.
+    // authority wherever it goes, and its lineage (a creator without one
+    // gives none).
     const grantOfCreator = oauthGrantOfSession(context.access);
     if (grantOfCreator != null) {
       const launchOfCreator = oauthLaunchOfSession(context.access);
+      const lineageOfCreator = oauthLineageOfSession(context.access);
       params.clientData = {
         ...(params.clientData ?? {}),
-        oauth: { dataGrantId: grantOfCreator, ...(launchOfCreator != null ? { launch: launchOfCreator } : {}) },
+        oauth: {
+          dataGrantId: grantOfCreator,
+          ...(lineageOfCreator != null ? { lineage: lineageOfCreator } : {}),
+          ...(launchOfCreator != null ? { launch: launchOfCreator } : {}),
+        },
       };
     }
     accessesRepository.insertOne(context.user, params, async function (err: (Error & { isDuplicateIndex: (k: string) => boolean }) | null, newAccess: { id: string; [k: string]: unknown } | undefined) {
