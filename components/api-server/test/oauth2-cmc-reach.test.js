@@ -403,6 +403,9 @@ describe('[OAREACH] relationship reach through an OAuth registry session', funct
     const holdsAnchor = (row) => row.permissions.some((p) => p.streamId === APP_ROOT && p.level === 'read');
 
     it('[CCG9] the derived session of a bound session lists the roster and mints; the children\'s principal is the grant, whatever session asks', async function () {
+      // The operator names the account the client serves (bin/oauth-client.js bind).
+      const users = await require('business/src/users/index.ts').getUsersRepository();
+      await storage.bindClientIfAbsent(platformDB, boundId, { userId: await users.getUserIdForUsername(practice.username), coreId: 'single', boundAt: Date.now() });
       const verifier = crypto.randomBytes(32).toString('base64url');
       const res = await coreRequest.get('/oauth2/authorize').query({
         client_id: boundId,

@@ -382,7 +382,7 @@ async function runCreateRegistry (platform, args, persistClient, getClient) {
     anyAudience,
     allowedAudiences: audiences,
   }, 'create-registry', false);
-  // Bound to one account (the first consenting): client_credentials on its grant.
+  // Bound to one account (named with bind): client_credentials on its grant.
   const accountBinding = parseBooleanFlag(args, 'account-binding', 'create-registry') === true;
   await persistClient(platform, {
     clientId,
@@ -424,7 +424,7 @@ async function runCreateRegistry (platform, args, persistClient, getClient) {
   if (canIntrospect) console.log('     introspection: allowed (resource-server role)');
   if (canExchange) console.log('     token exchange: allowed for the tokens issued for ' + audiences.join(', '));
   if (canExchangeAccess) printAccessExchange({ canExchangeAccess, accessExchangeTTL, allowedAudiences: audiences });
-  if (accountBinding) printAccountBinding({ accountBinding });
+  if (accountBinding) printAccountBinding({ accountBinding, clientId });
   console.log('     redirect_uris: ' + args.flags['redirect-uri'].join(', '));
   console.log('     grant_types:   ' + grantTypes.join(', '));
   console.log('     auth method:   ' + authMethod);
@@ -541,8 +541,9 @@ async function runPurgeGrants (platform, args, purgeClientGrants) {
 
 const PURGE_FLAGS = { values: [], booleans: ['yes'], own: [] };
 
-// Release the account a client registered with an account binding serves: the
-// next account consenting to it is bound. Refused while the bound account
+// Release the account a client registered with an account binding serves:
+// until bind names another one, no account can consent to it, and the former
+// account's refresh tokens and code exchanges are refused. Refused while the bound account
 // still holds a live grant of the client (checked on its home core), unless
 // --force.
 async function runUnbind (platform, args) {
@@ -560,8 +561,8 @@ async function runUnbind (platform, args) {
     }
     if (live) {
       throw new Error('unbind: the bound account (user id ' + binding.userId + ') still holds a live grant of "' + clientId + '".\n' +
-        'Pass --force to release it all the same: no further client_credentials session is issued to it, those issued\n' +
-        'end within their lifetime (five minutes at most), and the next account consenting is bound');
+        'Pass --force to release it all the same: no further client_credentials session is issued to it, its refresh\n' +
+        'tokens are refused from then on, and the sessions already issued end within their lifetime');
     }
   }
   if (!await oauthStorage().deleteClientBinding(platform, clientId, binding)) {
@@ -569,13 +570,17 @@ async function runUnbind (platform, args) {
   }
   await cliEnv.auditUnbound(clientId, binding.userId);
   console.log('OK   binding released: ' + clientId + ' (was user id ' + binding.userId + ', core ' + binding.coreId + ')');
-  console.log('     the next account consenting to this client is bound to it.');
+  console.log('     no account can consent to this client until bind names one.');
   if (force) {
-    console.log('     --force: no further client_credentials session is issued to the former account; those issued end');
-    console.log('     within their lifetime (five minutes at most). Its grant, sessions and refresh tokens are left as');
-    console.log('     they are: until they are ended the client holds authorizations on two accounts once another binds.');
+    console.log('     --force: what still lives for the former account, and for how long:');
+    console.log('       - client_credentials sessions: none issued any more; those issued end within their lifetime');
+    console.log('         (five minutes at most);');
+    console.log('       - refresh tokens and unexchanged codes: refused from now on (invalid_grant), on every core;');
+    console.log('       - sessions already issued by a consent or a refresh: they end within the client\'s access-token');
+    console.log('         lifetime (see show);');
+    console.log('       - its grant (the consent) stays on the account until it is purged.');
     console.log();
-    console.log('NEXT STEP: end them on the former account\'s home core (core ' + binding.coreId + '):');
+    console.log('NEXT STEP: remove its grant and sessions on the former account\'s home core (core ' + binding.coreId + '):');
     console.log('     node bin/oauth-client.js purge-grants ' + clientId + ' --yes');
   }
 }
@@ -583,8 +588,8 @@ async function runUnbind (platform, args) {
 const UNBIND_FLAGS = { values: [], booleans: ['force'], own: [] };
 
 // Bind a client registered with an account binding to the account the
-// operator names, before any consent: the consent then only confirms it (any
-// other account is refused). First writer wins: refused when the client is
+// operator names: the one way to bind it (no account can consent before; any
+// other account is refused after). First writer wins: refused when the client is
 // bound to another account, nothing done when it is bound to this one. Runs on
 // the account's home core (the binding stores its user id).
 async function runBind (platform, args, getClient) {
@@ -617,18 +622,18 @@ async function runBind (platform, args, getClient) {
   }
   await cliEnv.auditBound(clientId, userId);
   console.log('OK   client bound: ' + clientId + ' serves ' + username + ' (user id ' + userId + ', core ' + coreId + ')');
-  console.log('     only this account can consent to it; its first consent gives the grant client_credentials reads.');
+  console.log('     only this account can consent to it; its consent gives the grant client_credentials reads.');
 }
 
 const BIND_FLAGS = { values: ['username'], booleans: [], own: [] };
 
 function printAccountBinding (row, indent = '     ') {
   console.log(indent + 'account binding: ' + (row.accountBinding === true
-    ? 'serves the first account that consents (client_credentials on its grant); unbind releases it'
+    ? 'serves the account named with bind (client_credentials on its grant); no account can consent before; unbind releases it'
     : 'withdrawn'));
   if (row.accountBinding === true) {
-    console.log(indent + 'NOTE: name the account first with bind <clientId> --username <name>, or check with show');
-    console.log(indent + '      who the first consent bound before pointing a backend at the client.');
+    console.log(indent + 'NEXT STEP: name the account, on its home core:');
+    console.log(indent + '      node bin/oauth-client.js bind ' + row.clientId + ' --username <name>');
   }
 }
 
@@ -710,7 +715,7 @@ async function runShow (platform, args, getClient, computeThumbprint) {
     if (client.accountBinding === true || binding != null) {
       console.log('account binding: ' + (client.accountBinding === true ? 'yes' : 'withdrawn') + '; ' + (binding != null
         ? 'bound to user id ' + binding.userId + ' (core ' + binding.coreId + ', since ' + new Date(binding.boundAt).toISOString() + ')'
-        : 'not bound yet (the first account consenting is bound)'));
+        : 'not bound yet: no account can consent until bind names one'));
     }
   }
   // Derived, not stored: the row carries the account's user id only.
@@ -2083,14 +2088,15 @@ function printUsage (stream) {
     'e.g. after revoke or suspend. It reads every refresh token row of this core:\n' +
     'it may take a while on a large platform.\n' +
     'bind names, on the account\'s home core, the account a client registered with\n' +
-    '--account-binding serves, before any consent (refused when it is bound to another\n' +
-    'account; nothing changes when it is bound to this one). Without it the first\n' +
-    'account consenting is bound: check show before pointing a backend at the client.\n' +
-    'unbind releases the account it serves (the next account consenting, or a bind,\n' +
-    'takes it). Refused while that account holds a live grant of the client (checked\n' +
-    'on its home core), unless --force: no further client_credentials session is then\n' +
-    'issued to it, those issued end within five minutes, and its grant is left: run\n' +
-    'purge-grants on its home core next. show prints the bound account (user id and core).\n\n' +
+    '--account-binding serves: the one way to bind it, no account can consent before\n' +
+    '(refused when it is bound to another account; nothing changes when it is bound\n' +
+    'to this one). unbind releases the account it serves: no account can consent until\n' +
+    'a bind names one. Refused while that account holds a live grant of the client\n' +
+    '(checked on its home core), unless --force: no further client_credentials session\n' +
+    'is then issued to it (those issued end within five minutes), its refresh tokens\n' +
+    'are refused at once, its other sessions end within the client\'s access-token\n' +
+    'lifetime, and its grant is left: run purge-grants on its home core next. show\n' +
+    'prints the bound account (user id and core).\n\n' +
     'Flags (create-registry; on update too, registry clients only): a client with\n' +
     'no app account; --scope is its maximum scope set in the grammar of the\n' +
     'installed OAuth extension. On update, a repeatable flag replaces the stored\n' +

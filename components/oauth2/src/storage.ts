@@ -770,8 +770,9 @@ export async function pruneRevokedClients (platform: PlatformDB, maxAgeMs: numbe
 // The account a client registered with `accountBinding` serves: its own key,
 // not a field of the client row (a server write to the row during a consent
 // would change the row version the consent was shown for). Written once, by
-// the first consent (an atomic insert-if-absent: of two accounts consenting at
-// once, one is bound); kept when the grant is deleted, so nobody else can take
+// the operator's `bind` (an atomic insert-if-absent); a consent only reads it
+// (bindings a first consent wrote in an earlier release are kept as they
+// are); kept when the grant is deleted, so nobody else can take
 // the client meanwhile; removed by the operator only (`unbind`). Carries the
 // user id and the core it was made on (a routing hint), never a username.
 

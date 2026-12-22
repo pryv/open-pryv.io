@@ -9,8 +9,9 @@
  * OAuth2: `grant_type=client_credentials` for a registry client bound to one
  * account (`accountBinding`).
  *
- * Such a client serves the account the operator bound it to (`bind`), else
- * the first account that consented to it (the binding, its own platform key). With its key (`private_key_jwt`) and no user
+ * Such a client serves the account the operator bound it to (`bind`; the
+ * binding, its own platform key; a binding a first consent wrote before that
+ * rule is honoured as it is). With its key (`private_key_jwt`) and no user
  * present, it obtains a session under that account's live registry grant:
  * what the grant holds, or less by `scope` (the installed grammar), issued
  * for the client's one resource server (audience-bound: refused at the data

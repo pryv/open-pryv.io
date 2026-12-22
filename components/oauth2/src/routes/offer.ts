@@ -37,9 +37,10 @@
  * bound one gets `launch: { display? }`. Signed out, nothing of the launch
  * is answered.
  *
- * A client registered with `accountBinding` and already bound to another
- * account: signed in, refused (403 `access_denied`, `reason:
- * 'client-bound-elsewhere'`), before the screen is shown.
+ * A client registered with `accountBinding`: signed in, an account other
+ * than the bound one is refused (403 `access_denied`, `reason:
+ * 'client-bound-elsewhere'`), and any account while the operator has bound
+ * none (`reason: 'client-not-bound'`), before the screen is shown.
  */
 
 import crypto from 'node:crypto';
@@ -234,11 +235,23 @@ export const CLIENT_BOUND_ELSEWHERE = {
 };
 
 /**
+ * The refusal of a consent on a client registered with `accountBinding` that
+ * no account is bound to yet: the operator names the account
+ * (`bin/oauth-client.js bind`), a consent never does.
+ */
+export const CLIENT_NOT_BOUND = {
+  error: 'access_denied',
+  error_description: 'this application is not bound to an account yet',
+  reason: 'client-not-bound',
+};
+
+/**
  * The refusal of a signed-in account a client registered with
- * `accountBinding` does not serve, audited (the attempting account named, on
- * the platform trail); null when the client is not bound to one account, is
- * not bound yet, or serves this one. An unreadable binding throws (a server
- * error, never a pass).
+ * `accountBinding` does not serve (`client-bound-elsewhere`), or of any
+ * account while the operator has bound none (`client-not-bound`), audited
+ * (the attempting account named, on the platform trail); null when the client
+ * is not bound to one account, or serves this one. An unreadable binding
+ * throws (a server error, never a pass).
  */
 export async function clientBindingRefusal (
   platform: PlatformDB, client: OAuthClient | null | undefined, userId: string,
@@ -246,9 +259,10 @@ export async function clientBindingRefusal (
 ): Promise<{ status: number; body: Record<string, string> } | null> {
   if (client == null || !isRegistryClient(client) || client.accountBinding !== true) return null;
   const binding = await getClientBinding(platform, client.clientId);
-  if (binding == null || binding.userId === userId) return null;
-  await audit('oauth.consent.refused', { ...auditFields, attemptedBy: userId, reason: CLIENT_BOUND_ELSEWHERE.reason });
-  return { status: 403, body: CLIENT_BOUND_ELSEWHERE };
+  if (binding != null && binding.userId === userId) return null;
+  const body = binding == null ? CLIENT_NOT_BOUND : CLIENT_BOUND_ELSEWHERE;
+  await audit('oauth.consent.refused', { ...auditFields, attemptedBy: userId, reason: body.reason });
+  return { status: 403, body };
 }
 
 /**
@@ -360,7 +374,8 @@ export function handleOffer (deps: OfferDeps) {
         { clientId: c.clientId, requestedScope: verified.payload.scope });
       if (refused != null) return sendJson(res, refused.status, refused.body);
     }
-    // A client bound to another account: told before the screen is shown.
+    // A client bound to another account, or to none yet: told before the
+    // screen is shown.
     const boundElsewhere = await clientBindingRefusal(deps.platform, c, session.userId,
       { clientId: c.clientId, requestedScope: verified.payload.scope });
     if (boundElsewhere != null) return sendJson(res, boundElsewhere.status, boundElsewhere.body);
