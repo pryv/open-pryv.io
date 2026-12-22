@@ -43,6 +43,7 @@ import { ready, getLogger } from '@pryv/boiler';
 import * as storages from 'storages';
 import { platform } from 'platform';
 import { getUsersRepository } from 'business/src/users/index.ts';
+import { SIGNING_KEYS_KEY, rowKeysRecord } from 'business/src/platformConfig/signingKeysRow.ts';
 
 /**
  * Methods of the platform-wide configuration held in the platform store
@@ -169,6 +170,13 @@ import { getUsersRepository } from 'business/src/users/index.ts';
  * second factor): the master of this core replaces its API and HFS workers
  * one at a time (business/src/workerRollingRestart.ts); the answer comes at
  * once, the state is read with `system.coreWorkers.get`.
+ *
+ * The OpenID Connect signing keys (`oauth.signingKeys`): a PUT is refused
+ * (409 `oauth-signing-keys-use-acts`, after the lockdown, permission and pin
+ * refusals; nothing of the value is read) since no route takes a private key:
+ * the acts of methods/systemAdminOauthKeys.ts rotate them. Its dry run
+ * answers (with a warning that the write is refused); the removal of the row
+ * stays, its audit record carries the kids and thumbprints it held (`keys`).
  */
 
 type Context = {
@@ -184,6 +192,11 @@ type Context = {
  * core of this release must not need less.
  */
 const UNKNOWN_KEY_DEF: KeyDef = Object.freeze({ schema: {}, appliesAt: 'restart', sensitive: true, ownerOnly: true, capability: 'config' });
+
+/** The acts that rotate the signing keys, named by the refusal of their generic write. */
+const SIGNING_KEYS_ACT_PATHS = Object.freeze(['generate', 'promote', 'retire'].map((a) => '/system/admin/oauth/signing-keys/' + a));
+const SIGNING_KEYS_PUT_WARNING = `a write of "${SIGNING_KEYS_KEY}" through this route is refused (oauth-signing-keys-use-acts): ` +
+  'rotate the keys with POST /system/admin/oauth/signing-keys/generate, /promote and /retire';
 
 /** A seed always asks a recent second factor, whatever its keys. */
 const SEED_DEF: KeyDef = Object.freeze({ schema: {}, appliesAt: 'live', sensitive: false, stepUp: true, capability: 'config' });
@@ -588,6 +601,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     if (notHeld != null) return notHeld;
     const pinned = pinnedRefusal(key);
     if (pinned != null) return pinned;
+    // The signing keys are never written whole through the API (no route takes a private key): the acts are the way.
+    if (key === SIGNING_KEYS_KEY && !dryRun) return signingKeysPutRefusal();
     const secret = secretOf(def) != null;
     const noSecret = secretWriteRefusal(config, 'platform', key, def);
     if (noSecret != null) return noSecret;
@@ -622,6 +637,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     if (bound.refusal != null) return bound.refusal;
     const warnings = [...trustedAppsWarnings(key, params.value), ...secondFactorWarnings(context.adminSubject, changes), ...(inUse.change?.warnings ?? [])];
     if (duringChange) warnings.push(KEY_ROOT_CHANGE_FORCED_WARNING);
+    if (key === SIGNING_KEYS_KEY) warnings.push(SIGNING_KEYS_PUT_WARNING);
     if (dryRun) {
       if (rev.ifRev != null) {
         const now = await currentRev(db());
@@ -678,6 +694,19 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   async function clearBound (guard: DestinationGuard, context: Context): Promise<{ cleared: string[]; notCleared: string[]; rev: number }> {
     return await clearBoundSecrets(config, db(), guard.clear, updatedByOf(context.adminSubject), (k, err) =>
       logger.error(`[platform-config] the bound secret "${k}" was not removed after a change of its destination: ${err.message}`));
+  }
+
+  /**
+   * The generic write of `oauth.signingKeys` (not a dry run): refused, nothing
+   * read of the value. The acts generate a key on a core; a key that exists
+   * already reaches the row from a core's shell only.
+   */
+  function signingKeysPutRefusal (): APIError {
+    return new APIError('oauth-signing-keys-use-acts',
+      `"${SIGNING_KEYS_KEY}" is not written whole through the API (no route takes a private key): rotate the keys with ` +
+      'POST /system/admin/oauth/signing-keys/generate, /promote and /retire. A key that exists already is stored from a core\'s shell: ' +
+      '`node bin/platform-config.js signing-keys adopt` (that core\'s file keys) or `set --secret oauth.signingKeys`. The removal of the row stays.',
+      { httpStatus: 409, data: { key: SIGNING_KEYS_KEY, acts: SIGNING_KEYS_ACT_PATHS } });
   }
 
   /** What the answer of a secret write adds: never the value. */
@@ -740,6 +769,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         const cleared = bound != null ? clearedFields(await clearBound(bound, context), bound) : null;
         // A removal asked with `force=true` says so in its record (only then).
         const extraRecord: Record<string, unknown> = { ...(force ? { force: true } : {}), ...(cleared?.record ?? {}) };
+        // The signing keys: which keys the removal took away (kids and thumbprints, as this core opens the row).
+        if (key === SIGNING_KEYS_KEY) extraRecord.keys = { before: rowKeysRecord(config, coreIdOf(config), removed.before), after: null };
         recordAct(context, key, def ?? UNKNOWN_KEY_DEF, removed.before, null, extraRecord);
         if (cleared != null) {
           answeredRev = Math.max(answeredRev, cleared.rev);

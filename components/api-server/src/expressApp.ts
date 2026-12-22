@@ -104,6 +104,9 @@ async function expressAppInit (logging: { getLogger: (name: string) => unknown }
     if (isOAuthSurface(req.path)) return oauthCorsMiddleware(req, res, next);
     next();
   });
+  // A query string beyond the parser's limits is refused here (400), with the
+  // CORS headers above.
+  app.use(middleware.refuseInvalidQuery);
   // Parse JSON bodies (same size default as multipart uploads when the
   // setting is absent). Built at the first request, once the worker has
   // loaded the platform configuration (the app is built before): a value of

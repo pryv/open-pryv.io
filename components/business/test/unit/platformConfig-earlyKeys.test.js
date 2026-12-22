@@ -41,7 +41,7 @@ describe('[PCK] the keys read before the store answers, and the account limits',
     }
     const early = [...Object.entries(SCHEMA), ...Object.entries(CORE_SCHEMA)].filter(([, d]) => d.early === true).map(([k]) => k).sort();
     assert.deepEqual(early, ['integrity.isActive.accesses', 'integrity.isActive.attachments', 'integrity.isActive.events', 'logs.console.level', 'logs.file.level',
-      'sso.callbackBaseURL', 'sso.enabled', 'sso.landingPageURL', 'sso.providers'],
+      'oauth.extensionOptions', 'sso.callbackBaseURL', 'sso.enabled', 'sso.landingPageURL', 'sso.providers'],
     'the list is frozen: a key read before the store answers is a decision');
   });
 

@@ -532,7 +532,8 @@ describe('[PSEC] the secret keys of this release', function () {
         }
       }
     }
-    assert.deepEqual(keys.sort(), ['core:services.email.key', 'core:services.email.smtp.auth', 'core:sso.providers', 'platform:services.mfa.methods.sms.endpoints']);
+    assert.deepEqual(keys.sort(), ['core:services.email.key', 'core:services.email.smtp.auth', 'core:sso.providers', 'platform:oauth.extensionOptions',
+      'platform:oauth.signingKeys', 'platform:services.mfa.methods.sms.endpoints']);
   });
 
   it('[PSEC8] the destination keys of a secret are keys of its family, owner-only and step-up, and the destination guard covers each', () => {

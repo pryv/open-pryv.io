@@ -1163,6 +1163,8 @@ class Platform {
       logger.warn('could not read this core\'s release: ' + (err instanceof Error ? err.message : String(err)));
     }
     if (this.#config.get('dns:active') === true) info.dns = true;
+    // What this release reads that an earlier one does not: the signing-key acts refuse while a core lacks it.
+    info.features = [require('business/src/platformConfig/signingKeysRow.ts').PLATFORM_SIGNING_KEYS_FEATURE];
     const mismatch = await this.#checkPlatformDomain();
     if (mismatch != null) info.domainMismatch = mismatch;
     // The fingerprints of the platform-wide secrets of this core's files: the

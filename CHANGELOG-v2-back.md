@@ -60,6 +60,13 @@
   the creator does not anchor (creation, and update of a managed shared access). Tests: `[RFO14]`
   (`business/test/unit/accessLogic-reach.test.js`), `[RRO9]` in `cmc-reach.test.js`.
 
+### Dependencies: parse5 advisory
+
+- `overrides`: `parse5` `^8.1.1`, `parse5-parser-stream` `^8.1.1`, `parse5-htmlparser2-tree-adapter` `^8.0.2` (the
+  mail templates' inliner reaches them through `email-templates` > `juice` > `cheerio`, which pins the 7.x line):
+  GHSA-wp8c-jm64-5g84, a denial of service through incorrect low-surrogate pairing in parse5 7.0.0 to 8.1.0, failed
+  the runtime dependency audit.
+
 ### Key root: a declared change (row with two roots, change-root, reads under the previous root)
 
 - `keys/keyRootGuard.ts`: `keyRootChangeDeclared(kv)` (strong read), `KEY_ROOT_CHANGE_WRITE_REFUSED_ID`
@@ -174,6 +181,20 @@
   record with `readBack: false`, through a preload that fails the read back); the `[KRCA]` suite forgets the noted
   roots before each test.
 
+### Query parser: explicit array and parameter limits
+
+- `components/middleware/src/queryParser.ts`: `qs.parse` with `parameterLimit` and `arrayLimit` both set to
+  `QUERY_PARAMETER_LIMIT` (1000, exported) and `throwOnLimitExceeded: true`. Since qs 6.14.1 and 6.14.2 the default
+  `arrayLimit` (20) applies to bracket and repeated keys too (`utils.combine` counts values), not only to indexed
+  keys. An indexed key stays bounded (index below 1000), so no sparse array grows beyond it.
+- The parser does not throw: Express 4 runs the query parser before its own request/response setup, so an error
+  thrown there reached the error middleware with a bare `res` (no `res.status`) and answered 500. A qs `RangeError`
+  parses to no parameter, with an `invalidRequestStructure` kept under a non-enumerable symbol (`queryErrorOf`);
+  the new middleware `refuseInvalidQuery` (exported by `middleware`) passes it to the error middleware. Installed
+  after the common headers in the API server (`api-server/src/expressApp.ts`), the HFS server
+  (`hfs-server/src/server.ts`) and the previews server (`previews-server/src/expressApp.ts`).
+- Tests: `[QPR4]` to `[QPR8]` (middleware), `[QALM]` (api-server `events.get`).
+
 ### Tests: a tool started by a test reaches the test's own databases
 
 - `components/test-helpers/src/testStorageEngines.ts`: `childStorageEngineEnv()` (alias `childTestEnv()`) also
@@ -186,6 +207,37 @@
 - The tests that start a `bin/` tool with `--config` (`access-tokens-cli`, `integrity-check-cli`,
   `migrate-cli-config`, `audit-chain-cli`) pass it with their file; `key-root-seq`, `master-bootstrap-config-dir`,
   `backup-cli-args` and `backup-restore-encryption-cli` pass it too. New test `[CTEV]` with a probe child.
+
+### OpenID Connect signing keys as one platform row; the OAuth extension's options as an early platform secret
+
+- `components/oauth2/src/signingKeys.ts`: new `signingKeysProblems(raw, { allowFiles? })` (the checks of the reader
+  without the cache, the file read or a throw; no message quotes the input, the duplicate kid included), which
+  `loadSigningKeys` shares; `parseSigningKey`, `publicThumbprint` (RFC 7638, equal to `jwks.ts computeThumbprint`).
+  Every reader of the keys already reads them at each use (discovery, JWK Set, signer, the `openid` gates): the row is
+  `live`.
+- `components/business/src/platformConfig/schema.ts`: `oauth.signingKeys` (secret, closed list of 1 to 4
+  `{ kid, privateKeyPem, createdAt, signingSince?, signedUntil? }`, value check `signingKeysProblems`, capability
+  `oauthClients`, `replaces`, `live`) and `oauth.extensionOptions` (secret, open object bounded by
+  `extensionOptionsProblem`, `early` with `earlyLocalCheck`, `restart`); the latter leaves the secret group of
+  `NOT_IN_STORE`. `classification.ts`: `oauth.signingKeys` scope platform.
+- New `platformConfig/signingKeysRow.ts`: the acts (generate RSA-3072 on the core, promote, retire, adopt) on
+  `updateSealedEntry`, their waits (`publishSeconds` = 300 + 2 polls, `retireSeconds` = `idTokenTTL` + 2 polls + 60),
+  the cores' readiness (`coresBehind`, the core-info `features`), the public views. Shared by
+  `api-server/src/methods/systemAdminOauthKeys.ts` (routes `routes/system-admin-oauth-keys.ts`, table
+  `systemRoutes/oauthSigningKeys.ts`, audit ids `audit/src/apiMethods/oauthSigningKeys.ts`) and
+  `bin/platform-config.js signing-keys`.
+- `Platform.registerSelf` writes `features: ['platform-signing-keys']` in the core-info row (`PlatformDB` `CoreInfo`).
+- Retire also waits for every core to load the current revision (a core behind may still sign with the key; `force`
+  lifts it as `in-use`). A generate checks the refusals that need no key before generating one; a generated kid a
+  stored key holds is drawn again (`freshKid`). `rowKeysRecord` / `keysRecord`: the kids and thumbprints of a row for
+  the audit of the generic DELETE and the trail of `set --secret` / `unset` of the key.
+- `api-server/src/methods/systemPlatformConfig.ts`: the generic PUT of `oauth.signingKeys` answers 409
+  `oauth-signing-keys-use-acts` (dry run: a warning).
+- Tests: `[PSSK1]`, `[PSSK1A]` (oauth2), `[PSSK10]`-`[PSSK12]`, `[PSSK5]`, `[PSXO1]` (business unit), `[PSSK2]`-`[PSSK4]`,
+  `[PSSK6]`-`[PSSK9]`, `[PSXO2]`, `[PSXO3]` (api-server); `[PSRW6]` and `[PSCL5]` cover `oauth.extensionOptions` and
+  `oauth.signingKeys` (the refused PUT, the dry run, the DELETE, the shell's `set --secret`, `get`, `unset`);
+  `[PLCS5]` names `oauth.signingKeys` a mixed secret and accepts a parent of a never-in-store leaf its closed schema
+  leaves out; `[PLCS6]` names the opaque secrets; `[PSEC2]`, `[PCK19]`, `[PSV3]` follow the keys.
 
 ### OAuth: app reviews stand when a vetted field is added
 

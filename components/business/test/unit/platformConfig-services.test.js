@@ -168,7 +168,9 @@ const KEYS = {
 const FAMILIES = /^(services\.email|letsEncrypt|sharedSecrets|delegation|cmc|setup)\.|^oauth\.(accessTokenTTL|refreshTokenTTL|refreshReuseGraceSeconds|refreshRetireGraceSeconds|idTokenTTL|developerTerms|clientRegistration\.limits\.|clientRegistration\.audiences|clientMetadataDocuments\.)/;
 
 // Never in the store: secrets, per-core settings, what is read before the
-// store or once elsewhere, and what a row could make unsafe.
+// store or once elsewhere, and what a row could make unsafe. (The OpenID
+// Connect signing keys and the OAuth extension's options are sealed rows:
+// platformConfig-signingKeys.test.js.)
 const NEVER = [
   'services.email.method', 'services.email.mergeLanguage', 'services.email.defaultLang', 'services.email.url', 'services.email.key',
   'services.email.smtp.host', 'services.email.smtp.port', 'services.email.smtp.auth.user', 'services.email.smtp.auth.pass',
@@ -176,7 +178,7 @@ const NEVER = [
   'letsEncrypt.atRestKey', 'letsEncrypt.certRenewer', 'letsEncrypt.tlsDir', 'letsEncrypt.onRotateScript', 'letsEncrypt.directoryUrl',
   'oauth.issuer', 'oauth.perUserIssuer', 'oauth.refreshTokenAbsoluteTTL', 'oauth.dpop.clockSkewSeconds', 'oauth.dpop.keyRevokeCheckSeconds',
   'oauth.clientRevokeCheckSeconds', 'oauth.extensionHookTimeoutMs', 'oauth.audienceBoundSessions', 'oauth.grantTypesSupported',
-  'oauth.audAllowList', 'oauth.requireAppAccountMfa', 'oauth.stateKey', 'oauth.signingKeys', 'oauth.extensionOptions',
+  'oauth.audAllowList', 'oauth.requireAppAccountMfa', 'oauth.stateKey',
   'oauth.clientMetadataDocuments.client.scope', 'oauth.clientMetadataDocuments.client.allowedAudiences',
   'cmc.allowedPrivateHosts', 'cmc.retryLoop.enabled', 'cmc.retryLoop.startScheduler', 'cmc.retryLoop.intervalMs', 'cmc.retryLoop.perUserLimit',
   'cmc.memberAccess.maxInFlightPerMembership', 'cmc.memberAccess.sweepIntervalMs',

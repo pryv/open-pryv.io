@@ -1661,7 +1661,17 @@ means no extension: every registry client's `/oauth2/authorize` answers
 load or breaks the contract fails the boot.
 
 `oauth:extensionOptions` is handed to the extension's factory as
-`host.options`, unchanged; its shape is the extension's business.
+`host.options`, unchanged; its shape is the extension's business. It can also
+be a sealed platform-store row (owner only, a recent second factor, write-only:
+`PUT /system/admin/platform-config/oauth.extensionOptions` or `node
+bin/platform-config.js set --secret oauth.extensionOptions --value-file <f>`):
+plain JSON, at most 16 KiB serialised and 8 levels deep, no member named
+`__proto__`, `constructor` or `prototype`, no member name holding `:` (the
+configuration's path separator). The row replaces the files' options
+whole at the next start of the workers (read when the routes mount, through the
+boot cache). The extension cannot check them at the write: a value it refuses
+stops the workers at their next start, so restart one core first. A core whose
+extension needs other options pins the key.
 
 `oauth:extensionHookTimeoutMs` bounds each asynchronous hook of the extension
 (the token-response, id_token-claims and introspection-claims hooks). A hook
@@ -1769,8 +1779,10 @@ What changes at such a host:
 - `/.well-known/oauth-authorization-server` and
   `/.well-known/openid-configuration` name the per-user issuer and their
   endpoints under it; with the switch on, every discovery answer carries
-  `Vary: Host, X-Forwarded-Host`. The JWK Set is this core's keys (signing
-  keys stay per core).
+  `Vary: Host, X-Forwarded-Host`. The JWK Set is the keys this core uses:
+  hold them once for the platform in the store (`signingKeys`), or an account
+  that moved to another core within `idTokenTTL` has id_tokens its new core
+  does not publish.
 - `/oauth2/authorize` puts the issuer in the signed state, in `iss` on every
   redirect and in `pryvApi`; a `resource` / `aud` whose host is not the
   issuer's host is refused `invalid_target` (a per-user issuer serves its own
@@ -2021,8 +2033,76 @@ then be `RS256`. A malformed entry stops the boot.
 
 **Rotation is by ordering:** the first entry signs, every entry is published.
 `/oauth2/jwks` is served with `Cache-Control: public, max-age=300`, and relying
-parties may cache it longer, so a key must be published before it signs. Three
-steps:
+parties may cache it longer, so a key must be published before it signs.
+
+#### One set of signing keys per platform (the platform store)
+
+The keys are read at each use (discovery, JWK Set, signing, the `openid` gate),
+and the platform store holds them as **one sealed row for the whole platform**,
+`oauth.signingKeys`, which replaces the list of the files on every core that
+applies it, without a restart. Every core then publishes the same JWK Set and
+signs with the same first key, which a relying party needs whenever the core
+that answers the JWK Set is not the one that signed (a shared `oauth.issuer` in
+front of several cores, or a per-user issuer whose account moved). **The first
+stored key turns OpenID Connect on on every core that applies the row** (the
+`openid` scope accepted, both documents served). A core that keeps its own keys
+pins the key (`platform.configStore.localOnly: [oauth.signingKeys]`); a pin with
+an empty list keeps OpenID Connect off there.
+
+A private key is generated on a core and sealed under the key root before it is
+written; no route takes or returns one (views give the `kid` and the RFC 7638
+thumbprint). The generic `PUT /system/admin/platform-config/oauth.signingKeys`
+is refused (`409 oauth-signing-keys-use-acts`, `data.acts`: the paths of the
+acts below; its `validateOnly` dry run still answers, with a warning); the
+generic `DELETE` of the row stays, and its audit record carries the kids and
+thumbprints it removed. A key that exists already is stored from a core's
+shell only: `signing-keys adopt` (that core's file keys), or `node
+bin/platform-config.js set --secret oauth.signingKeys` (the whole list, from
+stdin or `--value-file`; its platform-trail record carries the kids and
+thumbprints before and after). The rotation, from the portal's wizard, the administration API or
+a core's shell (`node bin/platform-config.js signing-keys ...`, which works
+while the API is down):
+
+| Act | API (`config:write`, then `config:security` and `oauthClients:write` at scope platform, a recent second factor) | Does |
+|---|---|---|
+| status | `GET /system/admin/oauth/signing-keys` (`config:read`) | stored keys (kid, thumbprint, which signs, times), the keys this core uses and where from, whether it applies the row, the waits, each core's release, whether it reads the row and loaded the current revision |
+| generate | `POST /system/admin/oauth/signing-keys/generate { force?, ifRev? }` | a new RSA-3072 key appended, published, not signing (the only key signs at once); at most 4 keys (`oauth-signing-keys-full`) |
+| promote | `POST .../promote { kid, force?, ifRev? }` | the key moved first: it signs; the former one keeps being published |
+| retire | `POST .../retire { kid, force?, ifRev? }` | a key that does not sign removed; the last one only forced (OpenID Connect off where the row applies, the files' keys again elsewhere) |
+| adopt | shell only: `signing-keys adopt` | this core's file keys (inline, or read from their `privateKeyFile`) appended, a known kid or key skipped |
+
+The core enforces the waits: **promote** is refused (`409
+oauth-signing-key-not-published`, `data.secondsLeft`, `data.cores`) less than
+300 s plus two polls of the platform store (`platform.configPollSeconds`) after
+the key was generated, or while a core has not loaded the current revision;
+**retire** is refused (`409 oauth-signing-key-in-use`, `data.secondsLeft`,
+`data.cores`) less than `idTokenTTL` plus two polls plus a minute after the key
+stopped signing, or while a core has not loaded the current revision (it may
+still sign with the key); a key that never signed retires at once. An `adopt`
+that leaves a file key out because the row is full warns and exits 2. **generate** and **promote** are also
+refused while a core runs a release that does not read the row (`409
+oauth-signing-keys-cores-behind`: it would publish a JWK Set without the stored
+keys), and the first **generate** while this core's files hold keys (`409
+oauth-signing-keys-files-not-adopted`: adopt them first). `force: true`
+(`--force`) lifts all of these (a compromised key: retire it now) and is
+recorded in the audit and the platform trail. A row this core cannot open is
+never changed partly (`409 platform-config-secret-unreadable`). The row is
+sealed under the key root: while a change of the key root is declared, every
+act (adopt included) is refused (`409 platform-config-key-root-change-declared`)
+unless forced, as any write of a platform secret (the cores still under the
+other root could not open it); the forced act is warned and recorded
+(`keyRootChangeDeclared`, `overridden` names `key-root-change`).
+
+Moving file keys into the store: run `signing-keys adopt` on the shell of each
+core whose files hold keys, one after the other, within `idTokenTTL` (a core
+not adopted yet signs with the stored first key while the id_tokens it signed
+itself are no longer published; or pin the key on it until its turn); then
+generate, promote and retire the adopted keys with the wizard; remove the file
+lines one release later. A platform with no key has nothing to move: the first
+`generate` turns OpenID Connect on.
+
+Without a row (or on a core that pins the key), the list of the files is
+rotated by hand in three restarts:
 
 1. Add the new key **second** and restart. Wait at least the JWK Set cache
    lifetime (5 minutes, longer if your relying parties cache it longer): the
@@ -2031,8 +2111,7 @@ steps:
    published.
 3. Once `idTokenTTL` has passed, remove the old key and restart.
 
-Keys are per core (each core is its own issuer) and are secrets: keep them in
-the YAML file, readable by the server only.
+File keys are secrets: keep them readable by the server only.
 
 ### `audAllowList` (removed)
 
@@ -2063,13 +2142,14 @@ which `accessTokenTTL` does not cap (§ 1e).
 On a multi-core deployment each core serves its own discovery document, whose
 `issuer` and endpoints name **that core** (see `issuer` above): the code and
 refresh exchanges must reach the issuing core, and no core forwards them.
-Apart from `issuer` and the per-core secrets (`stateKey`, `signingKeys`: each
-core signs its own states and id_tokens and publishes its own JWK Set; their
-lifetimes such as `idTokenTTL` stay common), **every core in a cluster MUST
+Apart from `issuer` and the per-core secret `stateKey` (each core signs its own
+consent states), **every core in a cluster MUST
 carry the same `oauth:` block.** A drifting block on one core (different TTLs, grant types, DPoP or
 revoke settings) produces inconsistent token behaviour depending on which core
 served the user. Treat it as a deployment-wide invariant and roll it out to
-all cores together.
+all cores together. The signing keys are best held once for the platform in
+the store (see `signingKeys` above); per-core file keys still work where each
+core is its own issuer.
 
 ### `clientMetadataDocuments` (an https URL as `client_id`)
 
