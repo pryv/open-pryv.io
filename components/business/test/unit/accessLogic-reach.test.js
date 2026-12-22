@@ -52,6 +52,32 @@ describe('[RFOU] relationshipReach and the anchor region', () => {
     assert.deepEqual(plain.permissions, [{ streamId: 'diary', level: 'read' }]);
   });
 
+  it('[ALRA1] a child holding the feature: its app scope anchors must be the creator\'s anchors or below one', async () => {
+    const FEATURE = { feature: 'relationshipReach', setting: 'allowed' };
+    const child = (streamId, features = [FEATURE]) => ({ type: 'shared', permissions: [{ streamId, level: 'read' }, ...features] });
+    const anchored = await app([{ streamId: ':_cmc:apps:study', level: 'read' }, FEATURE]);
+    assert.equal(await anchored.canCreateAccess(child(':_cmc:apps:study')), true, 'its own anchor');
+    assert.equal(await anchored.canCreateAccess(child('diary')), true, 'no app scope: nothing to cover');
+    const star = await app([{ streamId: '*', level: 'read' }, FEATURE]);
+    assert.equal(await star.canCreateAccess(child(':_cmc:apps:study')), false, 'read through `*`: no anchor');
+    assert.equal(await star.canCreateAccess(child(':_cmc:apps:study', [])), true, 'the same child without the feature');
+    assert.equal(await star.canCreateAccess(child(':_cmc:apps:study', [{ feature: 'relationshipReach', setting: 'forbidden' }])), true, 'forbidden only narrows');
+    const other = await app([{ streamId: '*', level: 'read' }, { streamId: ':_cmc:apps:other', level: 'read' }, FEATURE]);
+    assert.equal(await other.canCreateAccess(child(':_cmc:apps:study')), false, 'another scope');
+    assert.equal(await other.canCreateAccess(child(':_cmc:apps:other')), true, 'its anchor');
+    // Cover is by `:` segment, below the anchor only (levels through `*`, so
+    // the anchors alone decide).
+    const study = await app([{ streamId: '*', level: 'read' }, { streamId: ':_cmc:apps:study', level: 'read' }, FEATURE]);
+    assert.equal(await study.canCreateAccess(child(':_cmc:apps:study:sub')), true, 'a scope below its anchor');
+    assert.equal(await study.canCreateAccess(child(':local::_cmc:apps:study:sub')), true, 'the same in its :local: spelling');
+    const sub = await app([{ streamId: '*', level: 'read' }, { streamId: ':_cmc:apps:study:sub', level: 'read' }, FEATURE]);
+    assert.equal(await sub.canCreateAccess(child(':_cmc:apps:study')), false, 'the parent of its anchor');
+    assert.equal(await sub.canCreateAccess(child(':_cmc:apps:study:sub')), true, 'its anchor');
+    const roster = await app([{ streamId: '*', level: 'read' }, { streamId: ':_cmc:apps:clinic:roster-a', level: 'read' }, FEATURE]);
+    assert.equal(await roster.canCreateAccess(child(':_cmc:apps:clinic:roster-ab')), false, 'a sibling sharing its name as a prefix');
+    assert.equal(await roster.canCreateAccess(child(':_cmc:apps:clinic:roster-a:x')), true, 'below it');
+  });
+
   it('[RFO13] the anchor rule: a registry grant, a registry or unknown lineage, and any OAuth access holding the feature; never an access without clientData.oauth', async () => {
     const FEATURE = { feature: 'relationshipReach', setting: 'allowed' };
     const ANCHOR = { streamId: ':_cmc:apps:study', level: 'read' };

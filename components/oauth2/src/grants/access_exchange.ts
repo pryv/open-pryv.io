@@ -447,13 +447,17 @@ const READING_LEVELS = ['read', 'contribute', 'manage'];
  * What the access holds, as the ceiling of the session: each stream level
  * capped at `read`; `none` kept (a mask); `create-only` (which cannot read)
  * and any other level turned into a `none` mask, so the stream tree never
- * lends it a parent's reach. Feature entries kept as they are.
+ * lends it a parent's reach. Feature entries kept as they are, the forced
+ * streams of an access migrated from v1 (or of one created by such an access)
+ * included: the session reads inside them too.
  */
 export function heldPermissions (permissions: ExtPermission[]): ExtPermission[] {
   const out: ExtPermission[] = [];
   for (const p of permissions ?? []) {
     if (typeof p?.streamId === 'string') {
       out.push({ streamId: p.streamId, level: READING_LEVELS.includes(p.level as string) ? 'read' : 'none' });
+    } else if (p?.feature === 'forcedStreams' && Array.isArray(p.streams)) {
+      out.push({ feature: 'forcedStreams', streams: p.streams.filter((s: unknown) => typeof s === 'string') });
     } else if (typeof p?.feature === 'string' && typeof p.setting === 'string') {
       out.push({ feature: p.feature, setting: p.setting });
     }

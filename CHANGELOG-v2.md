@@ -14,6 +14,76 @@
   `bin/platform-config.js`, `bin/keys.js pin` and the others listed in INSTALL.md "The key root") refuse to run
   without it. `bin/keys.js status` still runs, to show the state.
 
+### Accesses: a shared access can be limited to its managing access when it is used (opt-in in this release)
+
+- New setting `accesses.childClip` (`off` | `enforce`, per core; **`off` by default in this release, planned to
+  become `enforce` by default in a later release**). With `enforce`, a shared access created by an app access (or
+  through an OAuth session: by that session's consent grant) is held, at each call, to what that app access holds
+  at that moment: per stream the narrower of the two levels (`create-only` and `read` together give nothing), the
+  app access's `none` and `create-only` entries and its forced streams, and its `webhooks`, `secretSharing` and
+  `accessCreation` restrictions. It stops working ("Access has expired.") once the app access has expired, or was
+  deleted, whatever its own expiry. This also applies to shared accesses created before carve-outs, forced streams
+  and restrictions were handed down at creation, whose stored permissions were never narrowed, and to a stream
+  moved under a shared stream afterwards.
+- The same limit applies to what is not a direct API call of the shared access: a webhook of it tried while the app
+  access forbids `webhooks`, has expired or is gone goes `inactive` and stays so (it is reactivated through the API
+  once the app access allows it); a token exchange of it (`urn:pryv:params:oauth:token-type:access`) mints a
+  session limited to the app access at the time of the exchange, its forced streams included, and expiring no later
+  than the app access (the session lives at most its exchange lifetime; an update of the app access ends it, as
+  before); the relationship reach methods answer `cmc-reach-forbidden` once the app access no longer holds
+  `relationshipReach: allowed`, and cover only the scopes the app access itself still anchors (a `*` read anchors
+  none). A shared access created through an OAuth session is exchanged as long as its consent grant is valid, the
+  session row expired or not.
+- Not re-cut when the setting is turned on, or when the app access is narrowed outside the API (storage-direct, or a
+  stream moved under a shared stream): sessions already obtained by exchanging a shared access keep the reach they
+  were minted with until they expire or are exchanged again, and a webhook of a shared access keeps the scopes it
+  was prepared with, so it still signals a change in a stream the app access no longer holds (no data is read with
+  it). The remedy for both: an `accesses.update` of the app access with its own permissions rewrites the shared
+  accesses that reach further, which re-scopes their webhooks and ends the sessions exchanged from them.
+- `accesses.deletionRecords.retentionDays`: the purge keeps the deletion record of an access a live shared access
+  still names as its creator (with `enforce` that record is what refuses it; removed, the shared access would work
+  again, unlimited).
+- `selfRevoke` and `selfAudit` are not concerned: they stay each access's own (a shared access may still delete
+  itself and read its own audit trail whatever its app access carries).
+- Stored permissions are unchanged: `accesses.get`, `accesses.getOne` and `access-info` return them as before. A
+  shared access created by the account owner is not concerned, nor is one whose creator left no trace at all (no
+  row, no deletion record): it keeps working and is listed by `bin/access-scope-audit.js`.
+- **Operator steps.** Before setting `enforce` on a core, run `node bin/access-scope-audit.js` there (read only).
+  It now also lists shared accesses lacking a restriction their creator holds, those outliving their creator (no
+  expiry or a later one, or a creator already expired), splits the accesses no longer managed into "creator
+  deleted" (refused with `enforce`) and "creator absent" (not limited), lists shared accesses holding
+  `relationshipReach: allowed` on a relationship scope their creator does not anchor itself, checks an access
+  created through an OAuth session against its consent grant, and closes with whether the setting is on and how many shared accesses it
+  narrows or refuses on this core. An `accesses.update` of a creating app access with its own permissions rewrites
+  the stored permissions of what it created to match. The setting is read at each call: a per-core row of the
+  platform store can only set `enforce` (applied by each worker within the store's polling period); to turn it off,
+  remove the row (the files then decide). Cost: one cached read of the managing
+  access per worker per `caching.accessMaxAgeSeconds`.
+- Fix, whatever the setting: a shared access holding forced streams (an access migrated from v1, or one created by
+  an access that holds them) keeps them through a token exchange: the session it mints, and the resource server's
+  copy of that session, read only events inside them, as the shared access does when used directly (they read
+  outside them before). With `accesses.childClip: enforce` the session also gets the forced streams of the managing
+  access, and of each access that one is limited by in turn (chains of rows from earlier releases). Likewise an OAuth
+  session, and an access a session created, re-cut after a change of its consent grant keep their own forced streams
+  and receive the grant's; and a shared access an app access manages receives the app access's forced streams at the
+  app access's next update (`accesses.update`), whatever `accesses.childClip` says (the sessions exchanged from it end
+  once, as at any change of its permissions). A resource server's copy of a session exchanged from a shared access
+  now always ends with that session; it could be re-cut on its own against the shared access alone. For OAuth
+  extension authors: the permissions handed to the scope grammar's `echo` and to the hooks may now hold such an
+  entry, `{ feature: 'forcedStreams', streams: [...] }`, which has no `setting` (see `docs/oauth2.md`).
+- **Behaviour change:** `accesses.create` refuses (`forbidden`) a shared access holding `relationshipReach: allowed`
+  when one of its relationship scopes (a stream under `:_cmc:apps:` it holds at `read` or above) is not a scope the
+  creating app access anchors itself, or below one. An app access that reads the scopes through `*` only anchors
+  none, so it can no longer hand reach on them (it reaches no relationship itself). The same rule applies to an
+  `accesses.update` of such a shared access, by the app access or by the account owner (both are judged against the
+  app access that manages it): an update that keeps such a scope and the feature is refused ("new permissions exceed
+  managing access scope"), also for a shared access created before this release; an update of its expiry only is
+  not, and dropping the feature or the scope makes the update pass. The rule is also part of the chain check of a CMC
+  accept and scope update, whose triggers are written with a personal token, which it does not concern: no CMC flow
+  changes. Shared accesses created before are listed by `bin/access-scope-audit.js` ("reaching unanchored scopes");
+  with `accesses.childClip: off` they keep that reach (and the roster lists it) until they are re-created within the
+  app access's scopes; with `enforce` they reach nothing there.
+
 ### Key root: the TOTP secrets moved to a key of their own without loss
 
 - New: `node bin/keys.js rekey-envelopes prepare | status | run | forget` moves the stored TOTP secrets to a new

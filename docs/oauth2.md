@@ -706,6 +706,15 @@ parsing the echoed string again with the same grammar, as a request:
 - at most 1000 tokens, and never `openid` or `offline_access` (the core adds
   those itself).
 
+The permissions handed to the echo (and to the hooks, as `ctx.permissions`) are
+the minted ones. Next to stream entries and `{ feature, setting }` entries they
+may hold `{ feature: 'forcedStreams', streams: [<streamId>, ...] }`, which has
+no `setting`: a session that keeps the forced streams of an access migrated
+from v1 (a token exchange of such a shared access, or a grant holding them)
+reads an event only when it sits in every one of those streams, whatever its
+stream entries say. The echo need not name it (it is not reach), and a grammar
+or hook must not assume every feature entry carries a `setting`.
+
 ### What the app receives
 
 The token response carries the core fields, `apiEndpoint` (not for a

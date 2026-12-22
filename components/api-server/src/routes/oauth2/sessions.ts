@@ -38,8 +38,10 @@ import type { DataGrant, GlueEnv, OAuthLineage } from './types.ts';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import { parseAccessRef, managingAccessBase } from 'business/src/accesses/refs.ts';
 import { accessMayBeAddressedAs } from 'business/src/accesses/aliasAddressing.ts';
-import { permissionKey } from 'business/src/accesses/permissionSet.ts';
-import type { Permission } from 'business/src/types/public.ts';
+import { INHERITED_RESTRICTION_FEATURES } from 'business/src/accesses/permissionSet.ts';
+import AccessLogic from 'business/src/accesses/AccessLogic.ts';
+import { childClipOn, resolveManagingAccess } from 'business/src/accesses/managingAccess.ts';
+import type { ManagingAccessStorage, ManagingResolution } from 'business/src/accesses/managingAccess.ts';
 import { getPlatform } from 'platform';
 import { createHash } from 'node:crypto';
 import cache from 'cache';
@@ -51,14 +53,14 @@ import { isAddressAliasShape } from 'business/src/users/aliasShape.ts';
 import { bindableAddressAliases, consentAddressAliases } from '../../methods/helpers/addressAliases.ts';
 import { canonicalStreamId } from 'mall/src/helpers/storeDataUtils.ts';
 import {
-  withSessionSelfRevoke, accessesRepo, samePermissionKeys, SESSION_NAME_PREFIX, DERIVED_DEVICE_PREFIX, ACCESS_EXCHANGE_DEVICE_PREFIX,
+  withSessionSelfRevoke, accessesRepo, samePermissionKeys, comparablePermissionKey, SESSION_NAME_PREFIX, DERIVED_DEVICE_PREFIX, ACCESS_EXCHANGE_DEVICE_PREFIX,
   CLIENT_CREDENTIALS_DEVICE_PREFIX, REGISTRY_GRANT_PREFIX, REGISTRY_GRANT_DEVICE, validLineage, lineageOfConsentGrant,
 } from './types.ts';
 import { notifyScopedAccessChange } from '../../methods/helpers/accessDeletion.ts';
 import { findOAuthSessionAccessIn, revokeOAuthSessionLocal } from '../../methods/helpers/oauthSessionRemoval.ts';
 import type { SessionRef } from '../../methods/helpers/oauthSessionRemoval.ts';
 import { deleteAccessChainRecorded } from '../../methods/helpers/accessWriteAudit.ts';
-import { effectiveSessionPermissions, effectiveChildPermissions } from '../../methods/helpers/oauthSessionReconcile.ts';
+import { effectiveSessionPermissions, effectiveChildPermissions, withForcedStreams } from '../../methods/helpers/oauthSessionReconcile.ts';
 import { reindexAccessNonFatal } from 'platform/src/accessIndex.ts';
 import { getExtension, frozenGrantState } from 'oauth2/src/extension.ts';
 import { getClient as getOAuthClient, issuedBeforeClientRevoke } from 'oauth2/src/storage.ts';
@@ -908,13 +910,25 @@ export function createSessions (env: GlueEnv) {
     // An access created by another one never outlives it (the data API
     // refuses it once its managing access expired): its expiry is the earlier.
     let expires = typeof access.expires === 'number' ? access.expires : null;
-    const managingBase = typeof access.createdBy === 'string' && access.createdBy !== 'system' ? managingBaseOf(access.createdBy) : null;
-    if (access.type === 'shared' && managingBase != null) {
-      const managing = await fromCallback((cb: (e: unknown, r: DataGrant | null) => void) =>
-        accessesRepository.findOne(user, { id: managingBase }, null, cb));
-      if (managing != null && typeof managing.expires === 'number') {
-        if (managing.expires <= now) return null;
-        expires = expires == null ? managing.expires : Math.min(expires, managing.expires);
+    if (access.type === 'shared' && childClipOn()) {
+      // `accesses.childClip: enforce`: the managing access the data API limits
+      // it to decides (for one created through an OAuth session, the consent
+      // grant, whatever the session's own expiry): refused as the data API
+      // refuses it, and never past that access's expiry. The limit itself
+      // applies when the permissions are met (`meetWithSubject`).
+      const resolution = await resolveSubjectManager(user, access);
+      if (resolution.kind === 'expired' || resolution.kind === 'orphan') return null;
+      const managerExpires = resolution.kind === 'managed' ? (resolution.manager as unknown as { expires?: unknown }).expires : null;
+      if (typeof managerExpires === 'number') expires = expires == null ? managerExpires : Math.min(expires, managerExpires);
+    } else {
+      const managingBase = typeof access.createdBy === 'string' && access.createdBy !== 'system' ? managingBaseOf(access.createdBy) : null;
+      if (access.type === 'shared' && managingBase != null) {
+        const managing = await fromCallback((cb: (e: unknown, r: DataGrant | null) => void) =>
+          accessesRepository.findOne(user, { id: managingBase }, null, cb));
+        if (managing != null && typeof managing.expires === 'number') {
+          if (managing.expires <= now) return null;
+          expires = expires == null ? managing.expires : Math.min(expires, managing.expires);
+        }
       }
     }
     const clientData = access.clientData != null && typeof access.clientData === 'object' ? access.clientData as Record<string, unknown> : {};
@@ -937,10 +951,11 @@ export function createSessions (env: GlueEnv) {
   /**
    * What a session minted from a shared access depends on: its permissions
    * (levels included) and its own expiry, as one comparable string (not
-   * `modified`: a write that changes neither must not refuse an exchange).
+   * `modified`: a write that changes neither must not refuse an exchange). A
+   * forced streams entry is keyed by its streams, as `samePermissionKeys` does.
    */
   function accessVersion (access: DataGrant): string {
-    const keys = canonicalPermissions(access.permissions ?? []).map((p) => permissionKey(p as unknown as Permission)).sort();
+    const keys = canonicalPermissions(access.permissions ?? []).map((p) => comparablePermissionKey(p as Record<string, unknown>)).sort();
     return JSON.stringify({ permissions: keys, expires: typeof access.expires === 'number' ? access.expires : null });
   }
 
@@ -957,10 +972,70 @@ export function createSessions (env: GlueEnv) {
   }): Promise<{ permissions: Array<Record<string, unknown>>; hasReach: boolean }> {
     // The access as the "grant" of a created child: a requested stream below
     // one it holds is kept, its narrower entries below are appended, its
-    // forbidden restrictions reach the session.
-    return await effectiveChildPermissions(userId,
-      { id: subjectAccessId, type: 'shared', permissions: canonicalPermissions(held) },
-      canonicalPermissions(requested));
+    // forbidden restrictions and its forced streams reach the session.
+    const subject = { id: subjectAccessId, type: 'shared', permissions: canonicalPermissions(held) };
+    if (!childClipOn()) return await effectiveChildPermissions(userId, subject, canonicalPermissions(requested));
+    return await meetWithLimitedSubject(userId, subject, canonicalPermissions(requested));
+  }
+
+  /**
+   * `meetWithSubject` with `accesses.childClip: enforce`: the access as it is
+   * used, limited by its managing access as it is now (a level the managing
+   * access no longer holds, its narrower entries, the restrictions it hands
+   * down). At mint only: the session lives at most the exchange lifetime at
+   * that reach, and an update of the managing access ends it.
+   */
+  async function meetWithLimitedSubject (userId: string, subject: { id: string; type: string; permissions: Array<Record<string, unknown>> },
+    requested: Array<Record<string, unknown>>): Promise<{ permissions: Array<Record<string, unknown>>; hasReach: boolean }> {
+    const username = await resolveUsername(userId);
+    const row = username == null ? null : await liveSharedAccess({ id: userId, username }, subject.id);
+    if (row == null) return { permissions: [], hasReach: false };
+    const resolution = await resolveSubjectManager({ id: userId, username: username as string }, row);
+    if (resolution.kind === 'expired' || resolution.kind === 'orphan') return { permissions: [], hasReach: false };
+    if (resolution.kind !== 'managed') return await effectiveChildPermissions(userId, subject, requested);
+    const manager = resolution.manager;
+    // The restrictions the managing access hands down, as the subject's own;
+    // the default-deny reach only while the managing access holds it.
+    const handedDown = INHERITED_RESTRICTION_FEATURES
+      .filter((feature) => manager._featureSetting(feature) === 'forbidden')
+      .map((feature) => ({ feature, setting: 'forbidden' }));
+    const own = subject.permissions.filter((p) => !(p.feature === 'relationshipReach' && !manager.canReachRelationships()));
+    const limited = { ...subject, permissions: own.concat(handedDown) };
+    const logic = new AccessLogic(userId, limited);
+    await logic.loadPermissions();
+    logic.attachManagingAccess(manager);
+    const met = await effectiveChildPermissions(userId, limited, requested, logic);
+    if (met.hasReach) {
+      // The forced streams of every managing access up the chain too (the
+      // subject's own are already carried): the session reads inside all of
+      // them, as the shared access does when used directly (its managing
+      // access limited in turn by its own). Then the managing access's
+      // narrower entries (mutates `met.permissions`).
+      met.permissions = withForcedStreams(met.permissions, ...managingChainPermissions(manager));
+      await manager.inheritCarveOuts({ permissions: met.permissions as never });
+    }
+    return met;
+  }
+
+  /**
+   * The permissions of `manager` and of each access it is limited by in turn
+   * (`getManagingAccess`, attached by the resolver, which follows at most
+   * three accesses), nearest first; a loop is followed once.
+   */
+  function managingChainPermissions (manager: InstanceType<typeof AccessLogic>): Array<Array<Record<string, unknown>>> {
+    const out: Array<Array<Record<string, unknown>>> = [];
+    const seen = new Set<unknown>();
+    for (let m: InstanceType<typeof AccessLogic> | null = manager; m != null && !seen.has(m); m = m.getManagingAccess()) {
+      seen.add(m);
+      out.push((m.permissions ?? []) as unknown as Array<Record<string, unknown>>);
+    }
+    return out;
+  }
+
+  /** The managing access of a shared access being exchanged (`accesses/managingAccess.ts`). */
+  async function resolveSubjectManager (user: { id: string; username: string }, row: DataGrant): Promise<ManagingResolution> {
+    return await resolveManagingAccess(user, row as Parameters<typeof resolveManagingAccess>[1],
+      { storage: storageLayer as unknown as ManagingAccessStorage, useCache: true });
   }
 
   /**

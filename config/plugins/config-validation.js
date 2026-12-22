@@ -1177,6 +1177,8 @@ function collectWarnings (config) {
   const { describePasswordCheckLimit } = require('../../components/business/src/auth/passwordCheckLimit.ts');
   warnings.push(...describePasswordCheckLimit(config.get('auth')).warnings);
   warnings.push(...requesterDisplayWarnings(config));
+  const childClip = require('../../components/business/src/accesses/childClipConfig.ts').childClipProblem(config.get('accesses:childClip'));
+  if (childClip != null) warnings.push(childClip);
   // cmc.allowedPeerHosts: an empty list, or a pinned host it leaves out.
   warnings.push(...require('../../components/business/src/outbound/peerFetch.ts').describeCmcConfig(config.get('cmc')).warnings);
   warnings.push(...bootCachePersistenceWarnings(config));

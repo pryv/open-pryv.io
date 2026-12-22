@@ -44,7 +44,8 @@
  * shared access, `clientData.oauth.accessExchange`) names that access as its
  * grant but is never re-cut: a change of the access's permissions or expiry
  * deletes it (`deleteAccessExchangeSessionsOf`), here and when the access is
- * narrowed as a managed one.
+ * narrowed as a managed one; so is a resource server's copy of such a
+ * session, which names the same access without the mark.
  *
  * Every rewritten row (session or created access) also has the scopes of its
  * webhooks resolved again, as `accesses.update` does. A row that fails is
@@ -86,7 +87,7 @@ type AccessRow = {
   serial?: number | null;
   expires?: number | null;
   permissions?: PermissionEntry[];
-  clientData?: { oauth?: { dataGrantId?: unknown; chain?: unknown; accessExchange?: unknown } } | null;
+  clientData?: { oauth?: { dataGrantId?: unknown; chain?: unknown; accessExchange?: unknown; exchange?: { subjectAccessId?: unknown } | null } } | null;
 };
 type NodeCallback = (err: Error | null, result?: unknown) => void;
 
@@ -101,15 +102,17 @@ const dbFindOptions = { projection: { calls: 0, deleted: 0 } };
  * the session keeps) and a narrower entry of the chain's own consent (a child
  * the grant no longer lists, under a broader parent) are appended at their
  * narrower level. Both passes only narrow and skip the streams the meet
- * already holds, so their order does not matter. `hasReach` is false when no
+ * already holds, so their order does not matter. The grant's forced streams
+ * reach the session too (`withForcedStreams`). `hasReach` is false when no
  * stream is left above `none` (a mask alone is no reach); the tree passes are
  * then skipped (they never create reach).
  */
 export async function effectiveSessionPermissions (
   userId: string, grant: { permissions?: PermissionEntry[] } & Record<string, unknown>, chainPermissions: PermissionEntry[]
 ): Promise<{ permissions: PermissionEntry[]; hasReach: boolean }> {
-  const effective = withoutUnheldRelationshipReach(
-    mergeStreamPermissions(chainPermissions, grant.permissions ?? [], 'meet').permissions as unknown as PermissionEntry[], grant.permissions ?? []);
+  const effective = withForcedStreams(withoutUnheldRelationshipReach(
+    mergeStreamPermissions(chainPermissions, grant.permissions ?? [], 'meet').permissions as unknown as PermissionEntry[], grant.permissions ?? []),
+  grant.permissions ?? []);
   const hasReach = effective.some((p) => typeof p.streamId === 'string' && p.level !== 'none');
   if (!hasReach) return { permissions: effective, hasReach };
   await new AccessLogic(userId, grant).inheritCarveOuts({ permissions: effective as never });
@@ -127,8 +130,10 @@ export async function effectiveSessionPermissions (
  * narrower entries below the streams it keeps (the tree pass of
  * `effectiveSessionPermissions`). Features: the restrictions a creator hands
  * down (`INHERITED_RESTRICTION_FEATURES`) reach the child when the grant
- * forbids them; its other feature entries are its own and kept. Never wider
- * than the child: a grant widened since leaves it as it is.
+ * forbids them; its other feature entries are its own and kept. Forced
+ * streams: the child's own are kept and the grant's added
+ * (`withForcedStreams`). Never wider than the child: a grant widened since
+ * leaves it as it is.
  */
 export async function effectiveChildPermissions (
   userId: string, grant: { permissions?: PermissionEntry[] } & Record<string, unknown>, childPermissions: PermissionEntry[],
@@ -152,8 +157,11 @@ export async function effectiveChildPermissions (
   const restrictions = grantPermissions.filter((p) => typeof p.feature === 'string' && p.setting === 'forbidden' &&
     INHERITED_RESTRICTION_FEATURES.includes(p.feature as string));
   const against = reach.concat(ownFeatures, restrictions);
-  const effective = withoutUnheldRelationshipReach(
-    mergeStreamPermissions(childPermissions, against, 'meet').permissions as unknown as PermissionEntry[], grantPermissions);
+  // The meet leaves out every `forcedStreams` entry (it has no setting): the
+  // child's own come back (their streams), the grant's are added.
+  const effective = withForcedStreams(withoutUnheldRelationshipReach(
+    mergeStreamPermissions(childPermissions, against, 'meet').permissions as unknown as PermissionEntry[], grantPermissions),
+  childPermissions, grantPermissions);
   const hasReach = effective.some((p) => typeof p.streamId === 'string' && p.level !== 'none');
   if (!hasReach) return { permissions: effective, hasReach };
   await grantLogic.inheritCarveOuts({ permissions: effective as never });
@@ -170,6 +178,40 @@ function withoutUnheldRelationshipReach (permissions: PermissionEntry[], grantPe
   const held = grantPermissions.some((p) => p.feature === 'relationshipReach' && p.setting === 'allowed');
   if (held) return permissions;
   return permissions.filter((p) => !(p.feature === 'relationshipReach' && p.setting === 'allowed'));
+}
+
+/**
+ * `permissions` with the `forcedStreams` entries of each of `sources` added,
+ * in order: each as a new `{ feature: 'forcedStreams', streams }` entry of the
+ * stream ids it forces that `permissions` does not force yet (none: not
+ * added). Nothing else of a source entry is copied (a stored row holding
+ * another field next to its streams hands down its streams only). Forced
+ * streams only narrow (an event is read only when it sits in every one of
+ * them), so what a source forces is never shed: a v1-migrated access keeps
+ * them through a meet, which leaves them out (they carry no setting), and a
+ * grant's reach whatever is met with it. Returns a new array.
+ */
+export function withForcedStreams (permissions: PermissionEntry[], ...sources: PermissionEntry[][]): PermissionEntry[] {
+  const out = permissions.slice();
+  const held = new Set<string>();
+  for (const p of out) addForced(p);
+  for (const source of sources) {
+    for (const entry of Array.isArray(source) ? source : []) {
+      if (entry?.feature !== 'forcedStreams' || !Array.isArray(entry.streams)) continue;
+      const streams = (entry.streams as unknown[]).filter((s): s is string => typeof s === 'string');
+      const missing = streams.filter((s, i) => !held.has(s) && streams.indexOf(s) === i);
+      if (missing.length === 0) continue;
+      const added = { feature: 'forcedStreams', streams: missing };
+      out.push(added);
+      addForced(added);
+    }
+  }
+  return out;
+
+  function addForced (p: PermissionEntry): void {
+    if (p?.feature !== 'forcedStreams' || !Array.isArray(p.streams)) return;
+    for (const s of p.streams) if (typeof s === 'string') held.add(s);
+  }
 }
 
 /** The reach children of `row`'s principal it no longer covers once its permissions are `permissions`, deleted. Never throws. */
@@ -227,6 +269,23 @@ function isAccessExchangeSessionOf (access: AccessRow, accessBaseId: string): bo
   return access?.type === 'app' && oauth?.dataGrantId === accessBaseId && oauth?.accessExchange === true;
 }
 
+/**
+ * A resource server's copy of a session of `accessBaseId` (a derived session:
+ * `clientData.oauth.exchange.subjectAccessId`, written by the OAuth routes
+ * only) whose subject is a session obtained by exchanging that access, or is
+ * no longer listed in `all`. Such a copy follows its subject and ends with it:
+ * it is deleted, never re-cut as an ordinary session of the access (that would
+ * meet it with the access alone, leaving out what its subject was limited by
+ * at the exchange, such as the managing access's forced streams).
+ */
+function isCopyOfExchangeSession (access: AccessRow, accessBaseId: string, all: AccessRow[]): boolean {
+  const oauth = access?.clientData?.oauth;
+  const subjectId = oauth?.exchange?.subjectAccessId;
+  if (access?.type !== 'app' || oauth?.dataGrantId !== accessBaseId || typeof subjectId !== 'string') return false;
+  const subject = all.find((a) => a?.id === subjectId);
+  return subject == null || isAccessExchangeSessionOf(subject, accessBaseId);
+}
+
 const SUBJECT_ACCESS_CHANGED = { source: 'oauth2', cause: 'subject-access-changed' } as const;
 
 /**
@@ -241,9 +300,13 @@ const SUBJECT_ACCESS_CHANGED = { source: 'oauth2', cause: 'subject-access-change
 export async function deleteAccessExchangeSessionsOf (user: SessionUser, accessId: string, rows?: AccessRow[]): Promise<number> {
   const storageLayer = await getStorageLayer();
   const base = parseAccessRef(accessId).base;
-  const all = rows ?? await fromCallback((cb: NodeCallback) => storageLayer.accesses.find(user, {}, dbFindOptions, cb)) as AccessRow[];
+  const all = (rows ?? await fromCallback((cb: NodeCallback) => storageLayer.accesses.find(user, {}, dbFindOptions, cb)) as AccessRow[]) ?? [];
   let deleted = 0;
-  for (const session of (all ?? []).filter((a) => isAccessExchangeSessionOf(a, base))) {
+  // The sessions first (deleting one deletes its copies), then a copy left
+  // without its subject.
+  const ending = all.filter((a) => isAccessExchangeSessionOf(a, base))
+    .concat(all.filter((a) => isCopyOfExchangeSession(a, base, all)));
+  for (const session of ending) {
     try {
       const outcome = await deleteAccessChainRecorded(user, { id: session.id }, SUBJECT_ACCESS_CHANGED);
       if (outcome.deleted) deleted++;
@@ -306,9 +369,10 @@ export async function reconcileSessionsOfGrant (user: SessionUser, grantId: stri
   let sessionDeleted = false;
   for (const session of sessions) {
     try {
-      // A session obtained by exchanging this (shared) access ends rather
-      // than being re-cut (see deleteAccessExchangeSessionsOf).
-      if (isAccessExchangeSessionOf(session, base)) {
+      // A session obtained by exchanging this (shared) access, or a resource
+      // server's copy of one, ends rather than being re-cut (see
+      // deleteAccessExchangeSessionsOf).
+      if (isAccessExchangeSessionOf(session, base) || isCopyOfExchangeSession(session, base, all ?? [])) {
         if ((await deleteAccessChainRecorded(user, { id: session.id }, SUBJECT_ACCESS_CHANGED)).deleted) deleted++;
         sessionDeleted = true;
         continue;
