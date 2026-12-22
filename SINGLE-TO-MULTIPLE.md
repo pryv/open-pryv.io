@@ -371,17 +371,19 @@ To undo the rotation, put the former value back in `auth.adminAccessKey`: the ke
 release without `auth.keyRoot`, put that former value back in `auth.adminAccessKey` first; that release ignores
 `auth.keyRoot` and the `key-root/check` row.
 
-`auth.keyRoot` itself cannot be changed in this release: a core started with another root refuses to start, and
-`bin/access-tokens.js rekey` does not change that (it serves `auth.accessTokensKey`). Never edit the platform store row
-`key-root/check` by hand; a declared change of root comes with a later release. Whoever captured the former admin key
-value before the rotation still holds the root: see [Taking the stored data off an exposed root](#taking-the-stored-data-off-an-exposed-root).
+`auth.keyRoot` itself changes only through a declared change of root (`node bin/keys.js change-root`, see "Changing the
+key root" in [INSTALL.md](INSTALL.md)): a core started with another root refuses to start. Never edit the platform
+store row `key-root/check` by hand. Whoever captured the former admin key value before the rotation still holds the
+root: change it, or see [Taking the stored data off an exposed root](#taking-the-stored-data-off-an-exposed-root).
 
 ### Taking the stored data off an exposed root
 
 When the value of the key root is believed known to someone else (an admin key that travelled before it became the
-root, an exposed bundle), give each purpose kept at rest its own new dedicated key. The root stays; the stored data no
-longer depends on it. Generate each value with `openssl rand -base64 32`, the same on every core unless said
-otherwise:
+root, an exposed bundle), either change the root ("Changing the key root" in [INSTALL.md](INSTALL.md): tokens,
+platform secrets and telemetry credentials move to the new root; the pinned TOTP, identity and ledger keys stay those
+of the exposed root), or give each purpose kept at rest its own new dedicated key, as below (also after a change of
+root, for the pinned purposes). The root stays; the stored data no longer depends on it. Generate each value with
+`openssl rand -base64 32`, the same on every core unless said otherwise:
 
 1. **Tokens and session ids**: set `auth.accessTokensKey` (may differ per core), then on each core, core stopped, run
    `node bin/access-tokens.js rekey --previous-key-file <file>` where the file holds the key root value; start it.
@@ -407,7 +409,7 @@ root (see "The key root" in [INSTALL.md](INSTALL.md)).
 
 A bundle plus its passphrase is equivalent to the platform admin key plus a cluster node identity. When both may have been read by someone else (a lost laptop, a shared channel, a host you no longer trust), or when a joined core is decommissioned because it is no longer trusted, assume the holder has admin access on every core and can present a valid node certificate. Revoking the token does not change that. Rotate everything the bundle carried:
 
-1. **`auth.adminAccessKey`**: rotate it as in [Rotating the admin key](#rotating-the-admin-key) (`auth.keyRoot` first, then the new admin key on every core). With `auth.keyRoot` set no enrolled TOTP secret or stored token is affected. The key root, which a bundle of this release carries too, cannot be changed in this release: take the stored data off it as in [Taking the stored data off an exposed root](#taking-the-stored-data-off-an-exposed-root). A version 7 bundle also carries the dedicated TOTP and transfer-identity keys (`services.mfa.methods.totp.secretsKey`, `account.autoDeletion.transfer.identitySecretsKey`) when they are set: they are exposed with it, pinned or not; replace them as in that section, steps 2 and 3.
+1. **`auth.adminAccessKey`**: rotate it as in [Rotating the admin key](#rotating-the-admin-key) (`auth.keyRoot` first, then the new admin key on every core). With `auth.keyRoot` set no enrolled TOTP secret or stored token is affected. The key root, which a bundle carries too, is exposed with it: change it ("Changing the key root" in [INSTALL.md](INSTALL.md)), or take the stored data off it as in [Taking the stored data off an exposed root](#taking-the-stored-data-off-an-exposed-root). A version 7 bundle also carries the dedicated TOTP and transfer-identity keys (`services.mfa.methods.totp.secretsKey`, `account.autoDeletion.transfer.identitySecretsKey`) when they are set: they are exposed with it, pinned or not; replace them as in that section, steps 2 and 3.
 2. **`auth.filesReadTokenSecret`**: set a new value on every core (outstanding file-read tokens stop working).
 3. **`letsEncrypt.atRestKey`**: set a new value on every core. The certificate and ACME account rows stored in the platform DB were encrypted with the old key, and their private keys were readable with it: re-issue those certificates under the new key.
 4. **`platform.piiHmacKey`** (when set): rotate it with `bin/platform-pii-rotate.js` (see [INSTALL.md](INSTALL.md), "Pepper rotation").

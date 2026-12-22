@@ -32,7 +32,7 @@ const { getErasuresLocal } = require('business/src/auth/erasures.ts');
 const { Deletion } = require('business/src/auth/deletion.ts');
 const { clearPasswordIpThrottle } = require('business/src/auth/passwordIpThrottle.ts');
 const { createAccountAutoDeletionSweep } = require('api-server/src/methods/helpers/autoDeletionSweep.ts');
-const { transferLinkKey, transferIdentityKey } = require('api-server/src/methods/helpers/autoDeletionPolicy.ts');
+const { transferLinkKey, transferLinkKeyId, transferIdentityKey } = require('api-server/src/methods/helpers/autoDeletionPolicy.ts');
 const { withInjectedConfig, injectTestConfigSnapshot } = require('test-helpers');
 
 /* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
@@ -360,6 +360,7 @@ describe('[ACTR] account transfer', function () {
         const record = await state.getTransfer(u.id);
         assert.equal(record.status, 'named');
         assert.equal(typeof record.namedAt, 'number');
+        assert.equal(record.namedKeyId, transferLinkKeyId(config), 'the id of the link key it was made with (never the key)');
         const token = linkOf(u, 'decline', record.declineSalt);
         assert.equal(vars.DECLINE_LINK, ACCOUNT_APP + 'transfer-decline?username=' + u.username + '&token=' + token);
         assert.ok(!JSON.stringify(record).includes(token), 'the link is not stored');

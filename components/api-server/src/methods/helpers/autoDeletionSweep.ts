@@ -9,7 +9,7 @@ import type { ConfigLike } from '@pryv/boiler';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import timestamp from 'unix-timestamp';
 import { getStorageLayer } from 'storage';
-import { runMaintenance } from 'storages';
+import * as storages from 'storages';
 import { getUsersRepository } from 'business/src/users/index.ts';
 import { runDeletionGuards } from 'business/src/auth/deletionTeardown.ts';
 import { getErasuresLocal } from 'business/src/auth/erasures.ts';
@@ -23,7 +23,9 @@ import cache from 'cache';
 import { getState, loadAccountFacts, confirmationSubstitutions, sendAutoDeletionMail, sendReminderCopies, sendTransferMail, transferVars, formatInstant } from './autoDeletion.ts';
 import { getTransferDelegation } from './transferDelegation.ts';
 import type { AccountFacts } from './autoDeletion.ts';
-import { autoDeletionConfig } from './autoDeletionPolicy.ts';
+import { autoDeletionConfig, transferLinkKeyId, transferLinksOutliveRoot } from './autoDeletionPolicy.ts';
+import { transferLinksRenewal, writeTransferLinksRow, releaseTransferLinksRow } from 'business/src/keys/keyRootGuard.ts';
+import type { KeyRootKv } from 'business/src/keys/keyRootGuard.ts';
 import { Deletion } from 'business/src/auth/deletion.ts';
 import { erasureRecordWait } from 'business/src/auth/accountAudit.ts';
 import { getPlatform } from 'platform';
@@ -282,6 +284,31 @@ export async function createAccountAutoDeletionSweep (config: ConfigLike, overri
     // A use this soon after a suspension may predate the lock in some process.
     lockSettleSeconds: () => Math.max(LOCK_SETTLE_SECONDS, platformConfigPollSeconds(config)),
     recordSuspension: (account, act, record) => auditSuspension(config, account, act, record),
+    linkKeyId: () => transferLinkKeyId(config),
+    // After a change of the key root: the platform row says whether links are to be mailed again here. Once a
+    // change is finished and this core no longer holds auth.keyRootPrevious, its row says so (`released`), with
+    // what its last count still found waiting.
+    linkRenewal: async () => {
+      const kv = storages.platformDB as unknown as KeyRootKv | null | undefined;
+      if (kv == null) return null;
+      const { renewal, changedAt } = await transferLinksRenewal(kv, config);
+      if (renewal === 'released') {
+        const released = await releaseTransferLinksRow(kv, String(config.get('core:id') ?? 'single'), Math.round(now() * 1000), changedAt ?? 0);
+        if (released != null && ((released.left ?? 0) > 0 || (released.unprocessed ?? 0) > 0)) {
+          logger.warn(`key root: auth.keyRootPrevious was removed while ${released.left ?? 0} account transfer(s) still waited ` +
+            `for their links mailed again (and ${released.unprocessed ?? 0} account(s) were not processed in the last pass): ` +
+            'they are not mailed again, and a link made under the removed root no longer verifies (after an aborted change, ' +
+            'one made under the root in effect still does).');
+        }
+      }
+      if (renewal !== 'renew') return null;
+      return { renews: transferLinksOutliveRoot(config) };
+    },
+    reportLinkRenewal: async (report) => {
+      const kv = storages.platformDB as unknown as KeyRootKv | null | undefined;
+      if (kv == null) return;
+      await writeTransferLinksRow(kv, String(config.get('core:id') ?? 'single'), { ...report, at: Math.round(report.at * 1000) });
+    },
     now,
     logger,
     ...overrides
@@ -439,24 +466,24 @@ export async function startAccountAutoDeletionSweep (config: ConfigLike, options
     if (stopped) return;
     timer = setTimeout(() => {
       // a background pass is not a request: no request time limit
-      runMaintenance(() => sweep.runPass())
+      storages.runMaintenance(() => sweep.runPass())
         .catch((err: unknown) => logger.error('account auto-deletion sweep failed: ' + (err instanceof Error ? err.message : String(err))))
         .then(() => purgeErasureLedger(config))
         .catch((err: unknown) => logger.error('erasure ledger retention pass failed: ' + (err instanceof Error ? err.message : String(err))))
         // Managed data of no account, retention record nor erasure: adopted into retention.
-        .then(() => runMaintenance(() => adoptOrphanManagedData(config)))
+        .then(() => storages.runMaintenance(() => adoptOrphanManagedData(config)))
         .catch((err: unknown) => logger.error('managed storage orphan pass failed: ' + (err instanceof Error ? err.message : String(err))))
         // Retained managed data past managedStorage.retentionDays.
-        .then(() => runMaintenance(() => purgeExpiredManagedData(config)))
+        .then(() => storages.runMaintenance(() => purgeExpiredManagedData(config)))
         .catch((err: unknown) => logger.error('managed storage retention pass failed: ' + (err instanceof Error ? err.message : String(err))))
         // This core's platform trail past audit.platformTrail.retentionDays (once a day).
-        .then(() => runMaintenance(() => prunePlatformTrailPass(config)))
+        .then(() => storages.runMaintenance(() => prunePlatformTrailPass(config)))
         .catch((err: unknown) => logger.error('platform trail retention pass failed: ' + (err instanceof Error ? err.message : String(err))))
         // The accounts' audit trails past audit.accountTrails.retentionDays (once a day, within a budget).
-        .then(() => runMaintenance(() => pruneAccountTrailsPass(config)))
+        .then(() => storages.runMaintenance(() => pruneAccountTrailsPass(config)))
         .catch((err: unknown) => logger.error('account trails retention pass failed: ' + (err instanceof Error ? err.message : String(err))))
         // Expired shared secrets nobody retrieved: their payload is dropped.
-        .then(() => runMaintenance(() => scrubExpiredSharedSecrets()))
+        .then(() => storages.runMaintenance(() => scrubExpiredSharedSecrets()))
         .catch((err: unknown) => logger.error('expired shared secrets pass failed: ' + (err instanceof Error ? err.message : String(err))))
         .finally(() => schedule(adConfig.sweepIntervalMs));
     }, delayMs);

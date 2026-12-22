@@ -49,6 +49,13 @@
  * `keep` lapses the transfer (the account stays), `delete` erases the account
  * as a direct deletion would (guards, self-deletion, the cap).
  *
+ * After a change of the key root (`linkRenewal`: declared, or finished while
+ * the former root still verifies links), the beneficiary's mail whose links
+ * were made under another link key than the one in effect (the claim mail of
+ * an open or claimed transfer, the notice at setup of a named one) is sent
+ * once more, so that no link depends on the former root. Each pass reports
+ * the transfers still waiting for it (`reportLinkRenewal`).
+ *
  * With a grace (`suspension.graceDays` above 0), a due `delete` schedule is
  * suspended instead of erased (the same checks first: activity, guards, the
  * last look): the account is locked, its holder mailed, and it is erased
@@ -76,7 +83,7 @@ import type { AccountActivity } from '../accesses/accountActivity.ts';
 import { effectivePolicy, evaluate, withNotice, ENGINE_BLOCKS, DAY_SECONDS } from './deadline.ts';
 import type { Policy, Evaluation } from './deadline.ts';
 import { STALE_ERASURE_MS } from '../auth/erasures.ts';
-import { newSalt, claimMailDue, windowEnded } from './transfer.ts';
+import { newSalt, claimMailDue, windowEnded, linkRenewalDue, linkRenewalWaiting, liveLinkMail } from './transfer.ts';
 import { completeTransfer, lapseTransfer, cancelTransfer, finishTransfer } from './transferFlow.ts';
 import type { TransferFlowState, TransferNotice, TransferFlowDeps } from './transferFlow.ts';
 
@@ -170,6 +177,28 @@ export type ErasureRecord = {
   suspendedAt: number | null;
 };
 
+/**
+ * What a pass reports while links are to be mailed again (`linkRenewal`):
+ * the transfers still waiting for their mail at its end, those mailed by this
+ * pass, and whether this core can mail them (`renews`; false: `waiting`
+ * counts every transfer holding a live link, all made under the key root).
+ * `off`: the feature is off (no transfer runs). `dryRun`: nothing was mailed,
+ * the transfers were counted. `unprocessed`: accounts this pass did not get
+ * through (an error, or a change meanwhile), so their transfers are not
+ * counted. `mailOff`: transfers waiting because their mail kind is switched
+ * off.
+ */
+export type LinkRenewalReport = {
+  waiting: number;
+  renewed: number;
+  renews: boolean;
+  off?: boolean;
+  dryRun?: boolean;
+  unprocessed?: number;
+  mailOff?: number;
+  at: number;
+};
+
 /** The three levels the sweep writes to (a narrower view than the boiler Logger, so a test can pass a capture). */
 type LoggerLike = {
   info: (msg: string, ctx?: Record<string, unknown>) => void;
@@ -226,6 +255,20 @@ export type SweepDeps<F extends SweepFacts = SweepFacts> = {
   lockSettleSeconds?: () => number;
   /** Record of a suspension, or of its lift by a change of policy, in the account's own trail. Never throws. */
   recordSuspension?: (account: SweepAccount, act: 'suspend' | 'reactivateByPolicy', record: SuspensionRecord) => Promise<void>;
+  /**
+   * Id of the link key the beneficiary's mails are made with (`linkKeyId`),
+   * null: none. Recorded with each claim mail and notice at setup.
+   */
+  linkKeyId?: () => string | null;
+  /**
+   * Read at the start of each pass: null when no link is to be mailed again;
+   * else a change of the key root asks for it, and `renews` says whether this
+   * core can (false: its link key comes from the key root itself, the links
+   * it would mail would not outlive the former root either).
+   */
+  linkRenewal?: () => Promise<{ renews: boolean } | null>;
+  /** The pass's `LinkRenewalReport` (only while `linkRenewal` asks for it, a dry run included). Throws are logged. */
+  reportLinkRenewal?: (report: LinkRenewalReport) => Promise<void>;
   /** Pryv seconds. */
   now: () => number;
   logger: LoggerLike;
@@ -265,6 +308,13 @@ export type PassResult = {
   suspended: number;
   reactivated: number;
   wouldSuspend: number;
+  /** After a change of the key root: beneficiary mails sent once more, and transfers still waiting for theirs. */
+  linksRenewed: number;
+  linksWaiting: number;
+  /** Of those waiting: their mail kind is switched off. */
+  linksMailOff: number;
+  /** Accounts this pass did not get through (an error, or a change meanwhile). */
+  unprocessed: number;
 };
 
 /**
@@ -304,7 +354,11 @@ function emptyResult (dryRun: boolean, skipped = false): PassResult {
     wouldOpen: 0,
     suspended: 0,
     reactivated: 0,
-    wouldSuspend: 0
+    wouldSuspend: 0,
+    linksRenewed: 0,
+    linksWaiting: 0,
+    linksMailOff: 0,
+    unprocessed: 0
   };
 }
 
@@ -357,6 +411,10 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     mailDown: boolean;
     /** Accounts with an erasure in progress: not scheduled again. */
     erasing: Set<string>;
+    /** Id of the link key in effect (recorded with the beneficiary's mails), null: none. */
+    linkKeyId: string | null;
+    /** Links to mail again after a change of the key root (see `linkRenewal`), null: none this pass. */
+    renewal: { keyId: string; renews: boolean } | null;
   };
 
   async function runPass (): Promise<PassResult> {
@@ -375,14 +433,31 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
   async function pass (): Promise<PassResult> {
     deps.beginPass?.();
     const config = deps.getConfig();
-    const ctx: PassContext = { config, result: emptyResult(config.dryRun), erasuresStarted: 0, suspensionsStarted: 0, mailDown: false, erasing: new Set() };
+    const ctx: PassContext = {
+      config,
+      result: emptyResult(config.dryRun),
+      erasuresStarted: 0,
+      suspensionsStarted: 0,
+      mailDown: false,
+      erasing: new Set(),
+      linkKeyId: readLinkKeyId(),
+      renewal: null
+    };
     await completeErasures(ctx);
-    if (!config.enabled) return ctx.result;
+    // Read in a dry run too: nothing is mailed, the transfers waiting are counted and reported.
+    ctx.renewal = await readLinkRenewal(ctx.linkKeyId);
+    if (!config.enabled) {
+      // No transfer runs: none waits for its links (a claim is refused while the feature is off).
+      if (ctx.renewal != null) await reportRenewal(ctx, true);
+      return ctx.result;
+    }
     for (const account of await deps.listAccounts()) {
       if (ctx.erasing.has(account.id)) continue;
       try {
         await processAccount(account, ctx);
       } catch (err) {
+        // Its transfer, if any, is neither mailed again nor counted: reported as such.
+        ctx.result.unprocessed++;
         if (err instanceof ChangedMeanwhile) {
           logger.info(`auto-deletion sweep: the schedule of account "${account.username}" (${account.id}) changed while being checked: ${err.act} left to the next pass`);
           continue;
@@ -417,7 +492,64 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     if (r.remindersOff > 0) {
       logger.info(`auto-deletion sweep: ${r.remindersOff} reminder(s) due but services.email.sendAccountDeletionReminder is false: without a first notice, those accounts are not deleted`);
     }
+    if (ctx.renewal != null) await reportRenewal(ctx, false);
     return r;
+  }
+
+  function readLinkKeyId (): string | null {
+    try {
+      return deps.linkKeyId?.() ?? null;
+    } catch (err) {
+      logger.warn(`auto-deletion sweep: the id of the transfer link key could not be computed, not recorded with this pass's mails: ${errorText(err)}`);
+      return null;
+    }
+  }
+
+  /** Whether links are to be mailed again this pass; a failed read is logged and leaves it to the next pass. */
+  async function readLinkRenewal (keyId: string | null): Promise<PassContext['renewal']> {
+    if (deps.linkRenewal == null || keyId == null) return null;
+    try {
+      const asked = await deps.linkRenewal();
+      return asked == null ? null : { keyId, renews: asked.renews };
+    } catch (err) {
+      logger.warn(`auto-deletion sweep: whether transfer links are to be mailed again after a change of the key root could not be read, asked again next pass: ${errorText(err)}`);
+      return null;
+    }
+  }
+
+  /** The pass's report of the links mailed again (`off`: the feature is off, no transfer runs). */
+  async function reportRenewal (ctx: PassContext, off: boolean): Promise<void> {
+    const r = ctx.result;
+    const renews = ctx.renewal?.renews === true;
+    const dry = ctx.config.dryRun ? ' (dry run: nothing mailed)' : '';
+    if (r.linksRenewed > 0 || r.linksWaiting > 0) {
+      logger.info(`auto-deletion sweep${dry}: after the change of the key root, ${r.linksRenewed} transfer beneficiary mail(s) sent once more with links under the link key in effect, ${r.linksWaiting} transfer(s) still waiting for theirs`);
+    }
+    if (!renews && r.linksWaiting > 0) {
+      logger.warn(`auto-deletion sweep: ${r.linksWaiting} open transfer(s) hold links made under the key root, and this core's transfer link key comes from the key root itself ` +
+        '(account.autoDeletion.transfer.identitySecretsKey is not set): pin it (node bin/keys.js pin) so that their mails can be sent again here');
+    }
+    if (r.linksMailOff > 0) {
+      logger.warn(`auto-deletion sweep: ${r.linksMailOff} transfer(s) cannot get their links mailed again, their mail kind is switched off ` +
+        '(services.email.sendAccountTransferClaim, services.email.sendAccountTransferNamed)');
+    }
+    if (r.unprocessed > 0) {
+      logger.warn(`auto-deletion sweep: ${r.unprocessed} account(s) not processed in this pass (named above): their transfers are not counted in the links waiting`);
+    }
+    try {
+      await deps.reportLinkRenewal?.({
+        waiting: r.linksWaiting,
+        renewed: r.linksRenewed,
+        renews,
+        ...(off ? { off: true } : {}),
+        ...(ctx.config.dryRun ? { dryRun: true } : {}),
+        ...(r.unprocessed > 0 ? { unprocessed: r.unprocessed } : {}),
+        ...(r.linksMailOff > 0 ? { mailOff: r.linksMailOff } : {}),
+        at: deps.now()
+      });
+    } catch (err) {
+      logger.warn(`auto-deletion sweep: the count of transfers waiting for their links could not be recorded (bin/keys.js change-root status shows the last one): ${errorText(err)}`);
+    }
   }
 
   /** Completes the erasures left unfinished (a failed step, a crash); not counted in the cap. */
@@ -553,12 +685,18 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
       const outcome = await send(ctx, () => deps.sendTransferMail(account, facts, { kind: 'named', to: 'beneficiary', record: transfer, setting, now }));
       if (outcome === 'sent') {
         refusedNamed.delete(account.id);
-        seenTransfer = { ...transfer, namedAt: now };
+        seenTransfer = { ...transfer, namedAt: now, ...keyIdOf(ctx, 'namedKeyId') };
         await state.saveTransfer(account.id, seenTransfer);
       } else if (outcome === 'rejected' && !refusedNamed.has(account.id)) {
         refusedNamed.add(account.id);
         logger.warn(`auto-deletion sweep: the mail server refuses the transfer beneficiary of account "${account.username}" (${account.id}); retried at every pass, not logged again`);
       }
+    }
+    // A notice at setup made under a former link key: its decline link, once more (a dry run counts it).
+    if (policy != null && setting?.transfer != null && seenTransfer?.status === 'named' && seenTransfer.namedAt != null &&
+        seenTransfer.email === setting.transfer.email) {
+      if (config.dryRun) countWaiting(ctx, seenTransfer);
+      else seenTransfer = await renewLinks({ account, ctx, facts, setting }, seenTransfer);
     }
 
     if (evaluation.reminder != null && b != null && policy != null) {
@@ -964,6 +1102,7 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
       claimMailsSent: []
     };
     if (named?.namedAt != null) record.namedAt = named.namedAt;
+    if (named?.namedKeyId != null) record.namedKeyId = named.namedKeyId;
     await p.save(withoutBlocked(b));
     await state.saveTransfer(account.id, record);
     ctx.result.transfersOpened++;
@@ -1000,9 +1139,101 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     const outcome = await send(p.ctx, () => deps.sendTransferMail(p.account, p.facts, { kind: 'claim', to: 'beneficiary', record, setting: p.setting, now }));
     logRefused(p.account, 'claim', outcome);
     if (outcome !== 'sent') return record;
-    const next = { ...record, claimMailsSent: [...(record.claimMailsSent ?? []), now] };
+    const next = { ...record, claimMailsSent: [...(record.claimMailsSent ?? []), now], ...keyIdOf(p.ctx, 'claimMailKeyId') };
     await state.saveTransfer(p.account.id, next);
     return next;
+  }
+
+  /** The id of the link key in effect, as the field of the mail just sent (nothing when unknown). */
+  function keyIdOf (ctx: PassContext, field: 'claimMailKeyId' | 'namedKeyId'): Partial<TransferRecord> {
+    if (ctx.linkKeyId == null) return {};
+    return field === 'claimMailKeyId' ? { claimMailKeyId: ctx.linkKeyId } : { namedKeyId: ctx.linkKeyId };
+  }
+
+  type RenewPass = { account: SweepAccount; ctx: PassContext; facts: F; setting: Setting | null };
+
+  /**
+   * Counts the transfer as waiting for its mail when it still does (see
+   * `linkRenewalWaiting`). On a core that cannot mail links again (`renews`
+   * false: its link key comes from the key root), every live link is made
+   * under that root: each transfer holding one waits.
+   */
+  function countWaiting (ctx: PassContext, record: TransferRecord): void {
+    const renewal = ctx.renewal;
+    if (renewal == null) return;
+    const now = deps.now();
+    const waits = renewal.renews ? linkRenewalWaiting(record, renewal.keyId, now) : liveLinkMail(record, now) != null;
+    if (waits) ctx.result.linksWaiting++;
+  }
+
+  /**
+   * Writes the outcome of a renewal onto the record as it is now: over the
+   * marked one when it did not change during the send, else onto the fresh one
+   * when it is still the same transfer (same salts), the account's pass then
+   * stopping there (`ChangedMeanwhile`, the next pass judges it).
+   */
+  async function settleRenewal (account: SweepAccount, marked: TransferRecord, apply: (r: TransferRecord) => TransferRecord): Promise<TransferRecord> {
+    const fresh = await state.getTransfer(account.id);
+    if (sameState(fresh, marked)) {
+      const next = apply(marked);
+      await state.saveTransfer(account.id, next);
+      return next;
+    }
+    if (fresh != null && fresh.claimSalt === marked.claimSalt && fresh.declineSalt === marked.declineSalt) {
+      await state.saveTransfer(account.id, apply(fresh));
+    }
+    throw new ChangedMeanwhile('the rest of its pass, after the links mailed again to its transfer beneficiary');
+  }
+
+  /**
+   * Sends once more the beneficiary's mail whose links were made under another
+   * link key than the one in effect (`linkRenewalDue`), while a change of the
+   * key root asks for it. The record is read again first (changed meanwhile:
+   * left to the next pass, as every act of the pass) and marked before the
+   * send, so that no later pass mails it again. A mail refused for its
+   * recipient stays marked and is tried again `LINK_RENEWAL_RETRY_SECONDS`
+   * later (so is a mark left by a crash between the send and its record: one
+   * more mail then, the price of never skipping it); a mail that certainly did
+   * not go out (the transport down, no template, its kind switched off) is
+   * unmarked and tried again at the next pass. Not a claim mail: the re-sends
+   * of day 30 and 60 and the window are left as they were.
+   */
+  async function renewLinks (p: RenewPass, record: TransferRecord): Promise<TransferRecord> {
+    const { ctx, account } = p;
+    const renewal = ctx.renewal;
+    if (renewal == null) return record;
+    const now = deps.now();
+    const kind = linkRenewalDue(record, renewal.keyId, now);
+    if (kind == null || !renewal.renews) {
+      countWaiting(ctx, record);
+      return record;
+    }
+    if (ctx.mailDown) {
+      ctx.result.mailHeld++;
+      ctx.result.linksWaiting++;
+      return record;
+    }
+    if (!sameState(await state.getTransfer(account.id), record)) throw new ChangedMeanwhile('the links mailed again to its transfer beneficiary');
+    const marked: TransferRecord = { ...record, linkRenewal: { keyId: renewal.keyId, at: now } };
+    await state.saveTransfer(account.id, marked);
+    const outcome = await send(ctx, () => deps.sendTransferMail(account, p.facts, { kind, to: 'beneficiary', record: marked, setting: p.setting, now }));
+    logRefused(account, kind, outcome);
+    if (outcome === 'sent') {
+      ctx.result.linksRenewed++;
+      return await settleRenewal(account, marked, (r) => ({
+        ...r,
+        linkRenewal: { keyId: renewal.keyId, at: now, doneAt: now },
+        ...(kind === 'claim' ? { claimMailKeyId: renewal.keyId } : { namedKeyId: renewal.keyId })
+      }));
+    }
+    ctx.result.linksWaiting++;
+    if (outcome === 'rejected') return marked;
+    if (outcome === 'off') ctx.result.linksMailOff++;
+    // Nothing went out: the mark is taken back, the next pass tries again.
+    return await settleRenewal(account, marked, (r) => {
+      const { linkRenewal: _mark, ...rest } = r;
+      return record.linkRenewal != null ? { ...rest, linkRenewal: record.linkRenewal } : rest;
+    });
   }
 
   /** A claim window is open (or claimed, invite out). */
@@ -1010,6 +1241,7 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     const { account, ctx } = p;
     if (ctx.config.dryRun) {
       logger.info(`auto-deletion sweep (dry run): account "${account.username}" (${account.id}) has a transfer claim window open; left as it is`);
+      countWaiting(ctx, record);
       return;
     }
     const now = deps.now();
@@ -1037,7 +1269,12 @@ export function createAutoDeletionSweep<F extends SweepFacts> (deps: SweepDeps<F
     }
     let current = record;
     if (current.ownerToldAt == null) current = await tellOwnerStarted(p, current);
-    if (claimMailDue(current, now) != null) await sendClaimMail(p, current);
+    if (claimMailDue(current, now) != null) {
+      // A claim mail due anyway is made under the link key in effect: it renews the links itself.
+      countWaiting(ctx, await sendClaimMail(p, current));
+      return;
+    }
+    await renewLinks(p, current);
   }
 
   async function complete (p: AccountPass, record: TransferRecord): Promise<void> {

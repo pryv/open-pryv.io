@@ -29,7 +29,9 @@
  * `auth.keyRootPrevious` names the root the platform ran under before
  * `auth.keyRoot`: what was made under it and cannot be re-keyed (the transfer
  * links already mailed) is still accepted while it is set. Nothing is derived
- * from it for new data.
+ * from it for new data. The platform rows (secret rows, telemetry headers,
+ * boot cache) are read under it only while the platform row records it
+ * (`readKeyRootPreviousForPlatformRows`).
  */
 
 import { createHmac } from 'node:crypto';
@@ -96,6 +98,42 @@ export function readKeyRootPrevious (config: ConfigReader): { ikm: string } | nu
   if (previous == null || previous === '') return null;
   if (typeof previous !== 'string') throw new Error('auth.keyRootPrevious must be a string');
   return { ikm: previous };
+}
+
+/**
+ * The environment variable holding the check values the platform row
+ * `key-root/check` recorded when this process last read it (comma
+ * separated): set by every read of the row (`verifyKeyRoot`, a load of the
+ * platform configuration), inherited by the workers the master forks.
+ */
+export const KEY_ROOT_RECORDED_ENV = 'PRYV_KEY_ROOT_RECORDED_CHECKS';
+
+/** Notes the check values the platform row records (see KEY_ROOT_RECORDED_ENV). */
+export function noteRecordedKeyRoots (checks: readonly string[]): void {
+  process.env[KEY_ROOT_RECORDED_ENV] = checks.join(',');
+}
+
+/** Forgets what `noteRecordedKeyRoots` noted (tests). */
+export function forgetRecordedKeyRootsForTests (): void {
+  delete process.env[KEY_ROOT_RECORDED_ENV];
+}
+
+/**
+ * `auth.keyRootPrevious` for the platform rows (the platform secret rows, the
+ * telemetry headers, the boot cache): null also once this process has read a
+ * platform row that does not record it (after `change-root finish`, or a
+ * stray value), so a row sealed under the former root is no longer applied.
+ * Before any read of the row in this process (the boot cache, read before the
+ * store), the setting as it is. The transfer links read
+ * `readKeyRootPrevious` (they stay accepted while it is set). Throws as
+ * `readKeyRootPrevious`.
+ */
+export function readKeyRootPreviousForPlatformRows (config: ConfigReader): { ikm: string } | null {
+  const previous = readKeyRootPrevious(config);
+  if (previous == null) return null;
+  const noted = process.env[KEY_ROOT_RECORDED_ENV];
+  if (noted == null) return previous;
+  return noted.split(',').includes(keyRootCheck(previous.ikm)) ? previous : null;
 }
 
 /** HKDF(root, purpose) for a root string (cached). */

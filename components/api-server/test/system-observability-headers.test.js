@@ -189,6 +189,93 @@ describe('[PSOH] the OTLP headers through the API', function () {
     assert.ok(seen.some((s) => s.startsWith('record ') && s.includes('"count"')), 'the acts are recorded by count and fingerprint');
   });
 
+  /** Runs `body` while the platform row declares a change of the key root from the root in effect (the admin key's value). */
+  async function duringChange (body) {
+    const { KEY_ROOT_CHECK_ROW } = require('business/src/keys/keyRootGuard.ts');
+    const { keyRootCheck, forgetRecordedKeyRootsForTests } = require('business/src/keys/keyRoot.ts');
+    const before = await db.getPlatformKv(KEY_ROOT_CHECK_ROW);
+    const c1 = keyRootCheck(adminKey);
+    const c2 = keyRootCheck('krwr2-a-new-key-root-' + 'n'.repeat(24));
+    await db.setPlatformKv(KEY_ROOT_CHECK_ROW, JSON.stringify({ v: 1, checks: [c1, c2], writtenAt: Date.now(), coreId, change: { from: c1, to: c2, startedAt: Date.now(), by: coreId } }));
+    try {
+      await body();
+    } finally {
+      if (before == null) await db.deletePlatformKv(KEY_ROOT_CHECK_ROW);
+      else await db.setPlatformKv(KEY_ROOT_CHECK_ROW, before);
+      forgetRecordedKeyRootsForTests();
+    }
+  }
+
+  it('[KRWR2] while a change of the key root is declared: the headers write refused (409) through the API and the command line unless forced; the forced writes warned and recorded', async () => {
+    const audit = require('audit').default;
+    const valid = audit.validApiCall;
+    const records = [];
+    audit.validApiCall = async function (context, result) { records.push(JSON.stringify(context.auditIntegrityPayload ?? null)); return await valid.call(this, context, result); };
+    try {
+      await withMemoryConfig(keys, async () => {
+        const owner = await session();
+        await platform.setObservabilityValue('otlp-endpoint', 'https://otlp.example.com');
+        await duringChange(async () => {
+          const refused = await put({ 'x-api-key': 'k-' + CANARY }, owner);
+          assert.equal(refused.status, 409, JSON.stringify(refused.body));
+          assert.equal(refused.body.error.id, 'platform-config-key-root-change-declared');
+          assert.match(refused.body.error.message, /the OTLP headers would be sealed .* repeat with `force: true`/);
+          assert.equal((await coreRequest.put(HEADERS).set('authorization', owner).send({ headers: { a: 'b' }, force: 1 })).status, 400);
+          assert.equal(await db.getObservabilityValue('otlp-headers'), null, 'nothing written');
+          const forced = await coreRequest.put(HEADERS).set('authorization', owner).send({ headers: { 'x-api-key': 'k-' + CANARY }, force: true });
+          assert.equal(forced.status, 200, JSON.stringify(forced.body));
+          assert.deepEqual(forced.body.warnings, [require('business/src/keys/keyRootGuard.ts').KEY_ROOT_CHANGE_FORCED_WARNING]);
+          assert.ok(records.some((r) => r.includes('"keyRootChangeDeclared":true') && r.includes('"force":true')), 'the forced write is recorded as such');
+          await db.deleteObservabilityValue('otlp-headers');
+          // The command line: refused, nothing written; --force writes them, warned.
+          const cliRefused = runCli(['set-header', 'x-api-key', 'cli-' + CANARY]);
+          assert.equal(cliRefused.status, 1, cliRefused.stdout + cliRefused.stderr);
+          assert.match(cliRefused.stderr, /set-header refused \(platform-config-key-root-change-declared\): A change of the key root is declared: the OTLP headers .* repeat with --force/);
+          assert.equal(await db.getObservabilityValue('otlp-headers'), null, 'nothing written');
+          const cliForced = runCli(['set-header', 'x-api-key', 'cli-' + CANARY, '--force']);
+          assert.equal(cliForced.status, 0, cliForced.stdout + cliForced.stderr);
+          assert.match(cliForced.stderr, /the OTLP headers written during a declared change of the key root \(forced\)/);
+          assert.equal(otlp.openHeaders(otlp.headersKey(adminKey), await db.getObservabilityValue('otlp-headers')).headers['x-api-key'], 'cli-' + CANARY);
+          for (const out of [cliRefused, cliForced]) assert.ok(!(out.stdout + out.stderr).includes(CANARY));
+          // The forced command-line write is in the platform trail: its own act, the count of headers only.
+          const storage = require('storages').auditStorage;
+          if (require('@pryv/boiler').getConfigSync().get('audit:active') === true && storage?.acceptsPlatformTrail?.() === true) {
+            const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+            const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+            const cliRecords = (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-admin.cli.observability.headersForced'] }]] }] }))
+              .map((e) => JSON.stringify(e.content));
+            assert.ok(cliRecords.some((r) => r.includes('"force":true') && r.includes('"keyRootChangeDeclared":true') && r.includes('"headers":{"count":1}')), JSON.stringify(cliRecords));
+            assert.ok(cliRecords.every((r) => !r.includes(CANARY) && !r.includes('x-api-key')));
+          } else {
+            console.log('    (no platform trail on this engine: the record of set-header --force is not asserted)');
+          }
+        });
+      });
+    } finally {
+      audit.validApiCall = valid;
+    }
+    assert.ok(records.every((r) => !r.includes(CANARY)));
+  });
+
+  it('[KROB1] headers sealed under the previous root during a change: opened under it, applied only when bound to the stored endpoint (the binding holds under either key)', async () => {
+    const { forgetRecordedKeyRootsForTests } = require('business/src/keys/keyRoot.ts');
+    forgetRecordedKeyRootsForTests();
+    const NEW_ROOT = 'krob1-a-new-key-root-' + 'r'.repeat(24);
+    await platform.setObservabilityValue('otlp-endpoint', 'https://otlp.example.com');
+    await withMemoryConfig({ 'auth:keyRoot': NEW_ROOT, 'auth:keyRootPrevious': adminKey }, async () => {
+      // Bound to another endpoint: opens, not applied.
+      await db.setObservabilityValue('otlp-headers', otlp.sealHeaders(otlp.headersKey(adminKey), { 'x-api-key': 'k-' + CANARY }, 'https://elsewhere.example.com'));
+      let resolution = await platform.getObservabilityResolution();
+      assert.deepEqual([resolution.storedHeaders.opens, resolution.storedHeaders.bound, resolution.storedHeaders.endpointMatches], [true, true, false]);
+      assert.equal(Object.keys(resolution.values.otlp.headers ?? {}).length, 0, JSON.stringify(Object.keys(resolution.values.otlp)));
+      // Bound to the stored endpoint: applied.
+      await db.setObservabilityValue('otlp-headers', otlp.sealHeaders(otlp.headersKey(adminKey), { 'x-api-key': 'k-' + CANARY }, 'https://otlp.example.com'));
+      resolution = await platform.getObservabilityResolution();
+      assert.deepEqual([resolution.storedHeaders.opens, resolution.storedHeaders.endpointMatches], [true, true]);
+      assert.equal(resolution.values.otlp.headers['x-api-key'], 'k-' + CANARY);
+    });
+  });
+
   it('[PSOH5] the command line writes the bound form; set-endpoint warns that headers bound to the former endpoint are not sent to the new one; set-header never binds again headers entered for another endpoint (dropped, counted)', async () => {
     assert.equal(runCli(['set-endpoint', 'https://otlp-a.example.com']).status, 0);
     const set = runCli(['set-header', 'x-api-key', 'cli-' + CANARY]);

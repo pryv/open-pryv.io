@@ -34,6 +34,83 @@
   platform store may set `enforce`; turning it off again is a file line. Cost: one cached read of the managing
   access per worker per `caching.accessMaxAgeSeconds`.
 
+### Key root: a declared change of the key root, core by core
+
+- **`auth.keyRoot` can now be changed**, without stopping the platform: `node bin/keys.js change-root begin`, then
+  core by core `auth.keyRoot` set to the new root and `auth.keyRootPrevious` to the previous one (and, unless the core
+  has its own `auth.accessTokensKey`, `node bin/access-tokens.js rekey --from-key-root-previous`, core stopped), then
+  `node bin/platform-config.js secrets rekey --from-key-root-previous` and `node bin/keys.js change-root finish`
+  (`abort` abandons it). The procedure, what moves and what does not, is in `INSTALL.md` ("Changing the key root").
+- The platform row `key-root/check` holds both roots while a change is declared (it stays version 1: a core of an
+  earlier release with either root still matches); `finish` and `abort` write one root back. `begin` is refused
+  unless the TOTP, transfer-identity and erasure-ledger keys are pinned (`bin/keys.js pin`, before the change) and
+  every core reports the previous root on this release; `finish` while a core still runs under the previous root
+  (`--force --ignore-core <id>` passes a named core) or a platform secret row or the telemetry headers are still
+  sealed under it. Each step is recorded in the platform trail (`admin.cli.keyRoot.change`: the step and the check
+  values of the two roots, never a key); a refused step exits with code 2 (nothing written), a step applied whose
+  record failed with code 3, a step applied and recorded whose row could not be read back with code 4. `abort
+  --force` without `auth.keyRootPrevious` settles a change whose new root was lost, only while no core reports it
+  (the platform rows are then not checked; recorded as forced).
+- **The pinned keys stay those of the previous root**: after the change, stored tokens, platform secrets, the
+  telemetry credentials and the ephemeral keys are off it; TOTP secrets, transfer identities and erasure-ledger hashes
+  are not.
+- A core under the new root (during a change, and after it, for good: through a later change and its abort, on both
+  sides of it) refuses to start without the three pins, or with pins made from a root its data was not written
+  under; a core left under the previous root after `finish` is refused with the way out.
+- While `auth.keyRootPrevious` is set and the platform row records it (during the change), a core reads under it
+  what is not sealed again yet: the platform secret rows (picked by their key check), the telemetry headers, its boot
+  cache (signed again at the next load). After `finish` it no longer does (from its next load of the platform
+  configuration, at the latest its next start): `auth.keyRootPrevious` then only verifies the transfer links. A start
+  reads its boot cache before the platform store: a file signed under the previous root (one restored, or copied) is
+  dropped at the key-root check of the start, before the workers start, and never signed again under the new root.
+- **While a change is declared, a write of a platform secret row or of the telemetry headers is refused** (409
+  `platform-config-key-root-change-declared` on `PUT /system/admin/platform-config/<key>` of a secret key, its
+  validation, and `PUT /system/admin/observability/headers`; `bin/platform-config.js set --secret`, `import` of a
+  platform secret and `bin/observability.js set-header` refuse it too): the cores still under the other root could not
+  open it until switched. `force: true` (`--force` on the command line) writes it anyway, recorded in the trail
+  (`force`, `keyRootChangeDeclared`; `admin.cli.observability.headersForced` for `set-header`). `seed --with-secrets`
+  leaves the platform secrets out meanwhile. `revert` never writes a secret back (its history keeps fingerprints). The
+  rows of a core (sealed under `core.secretsKey`) are not affected.
+- During a change, the files' value of a secret is shown (`local` in the admin API's secret view; `get`, `list` and
+  `secrets status` of `bin/platform-config.js`) by a fingerprint computed under the key that sealed the row when this
+  core holds it, so an equal value shows the row's fingerprint (it was computed under the root in effect).
+- New flags: `bin/access-tokens.js rekey --from-key-root-previous`, `bin/platform-config.js secrets rekey
+  --from-key-root-previous` (the former root from the configuration instead of a file; **refused while a core does
+  not report the root in effect**, `--force` for a core that is gone, recorded; while a change is declared,
+  `--old-root-file` is refused the same way), `bin/keys.js pin
+  --from-previous-root`. **`bin/keys.js pin` is refused while `auth.keyRootPrevious` is set without that flag** (its
+  keys would be the new root's), and on a configuration under the new root once a change is declared or finished.
+- `bin/keys.js status` shows the previous root (recorded or not), a declared change (where each core runs, on which
+  release, the platform rows still under the previous root), and for each pin whether it equals the key of the root
+  in effect, of the previous root, or neither; it notes that the platform secrets and the telemetry headers move with
+  `secrets rekey`. The `key-root` setup check (`GET /system/setup/checks`) warns while a change is declared and when
+  `auth.keyRootPrevious` is not a root the platform records.
+- `core.secretsKey` must also differ from `auth.keyRootPrevious` (the boot refuses it). The
+  `[platform-config-snapshot]` line says the `auth.keyRoot.fingerprint` drift between cores is expected while a change
+  is in progress.
+- **Account-transfer links survive the removal of `auth.keyRootPrevious`.** While a change is declared, and after
+  `finish` while a core still holds `auth.keyRootPrevious`, its auto-deletion sweep mails once more, under the link
+  key in effect, the beneficiary mail of every open transfer whose links were made under another key (the claim mail
+  of an open or claimed transfer, the notice at setup of one not open yet; a record of an earlier release counts as
+  made under the previous root). Once per transfer, the re-sends of day 30 and 60 and the claim window unchanged; a
+  refused recipient is tried again a day later, a mail that did not go out at the next pass; a core whose transfer
+  identity key is not pinned cannot (its link key comes from the root) and says so. Each core reports at each pass
+  how many transfers still wait: `bin/keys.js change-root status` (and the output of `finish`) shows it per core,
+  counting only a pass made after the core's last start (the first about 10 minutes after a start, then every
+  `account.autoDeletion.sweepIntervalMs`), and names a core with no such pass, one that cannot mail links again,
+  one in a dry run, accounts a pass did not get through, mail kinds switched off, and transfers still waiting on a
+  core where it was removed; **`auth.keyRootPrevious` can be
+  removed once it shows every core with none waiting** (`finish` does not wait for it). Transfer records now keep
+  the id of the link key of their last mail (a short check value, never the key).
+- `bin/keys.js status --pin-file` on a pin file not made from the root the pinned data was written under (after a
+  change of root: for example one made from the new root) says so and exits with code 2, as a start refuses those
+  pins.
+
+### Boot cache wording
+
+- Docs: the boot cache carries a core's worker processes through a platform store outage; a full start of a core (its
+  master) still needs the store (the wording since 2.0.0-rc.108 said a restarted core ran on its cache).
+
 ### OAuth: client credentials for a registry client bound to one account
 
 - `bin/oauth-client.js create-registry --account-binding` (also on `update`, a vetted field) registers a client

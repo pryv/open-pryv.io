@@ -19,6 +19,7 @@
 //   node bin/access-tokens.js status
 //   node bin/access-tokens.js seal-records
 //   node bin/access-tokens.js rekey --previous-key-file <path>
+//   node bin/access-tokens.js rekey --from-key-root-previous
 //   node bin/access-tokens.js unprotect --yes
 //
 // A core started with `--config <file>` runs this tool with the same
@@ -33,6 +34,7 @@ const USAGE = `Usage:
   node bin/access-tokens.js status
   node bin/access-tokens.js seal-records
   node bin/access-tokens.js rekey --previous-key-file <path>
+  node bin/access-tokens.js rekey --from-key-root-previous
   node bin/access-tokens.js unprotect --yes
 
 Commands:
@@ -70,8 +72,12 @@ Commands:
               changed before auth.keyRoot was set). The core refuses to start until
               this is done. The file holds the previous value of the setting that
               was in use (either form is recognised). Idempotent. Core stopped.
-              A change of the key root itself is not supported in this release
-              (the start refuses it): set auth.accessTokensKey and rekey instead.
+              After a declared change of the key root (bin/keys.js change-root
+              begin, then auth.keyRoot set to the new root and auth.keyRootPrevious
+              to the former one on this core), --from-key-root-previous takes the
+              previous key from auth.keyRootPrevious instead of a file (on a core
+              with its own auth.accessTokensKey the tokens are not under the root:
+              it then finds nothing to re-key).
               A pending deletion notice under a key not given (or not re-keyed)
               is not refused at start: it is retired unsent. A delegation record
               under a key not given does not refuse the start: its credential
@@ -92,6 +98,7 @@ records cannot be processed is listed and the exit code is 2.
 
 Flags:
   --previous-key-file <path>   (rekey) file holding the previous key value
+  --from-key-root-previous     (rekey) the previous key is auth.keyRootPrevious
   --yes                        (unprotect) confirm
   --config <file>              the configuration file the core is started with
                                (as for bin/master.js)
@@ -147,10 +154,16 @@ require('@pryv/boiler').init({
     }
     let candidates = null;
     if (args.command === 'rekey') {
-      if (args.previousKeyFile == null) throw new Error('rekey needs --previous-key-file <path>');
-      const { candidateProtectionsFromKeyText } = require('business/src/accesses/tokenProtection.ts');
-      candidates = candidateProtectionsFromKeyText(fs.readFileSync(args.previousKeyFile, 'utf8'));
-      if (candidates.length === 0) throw new Error('the previous key file is empty');
+      if ((args.previousKeyFile == null) === !args.fromKeyRootPrevious) {
+        throw new Error('rekey needs --previous-key-file <path> or --from-key-root-previous (one of the two)');
+      }
+      if (args.previousKeyFile != null) {
+        const { candidateProtectionsFromKeyText } = require('business/src/accesses/tokenProtection.ts');
+        candidates = candidateProtectionsFromKeyText(fs.readFileSync(args.previousKeyFile, 'utf8'));
+        if (candidates.length === 0) throw new Error('the previous key file is empty');
+      }
+    } else if (args.fromKeyRootPrevious) {
+      throw new Error('--from-key-root-previous goes with rekey');
     }
     if (args.command === 'unprotect' && !args.yes) {
       throw new Error('unprotect writes the clear tokens back into the database: confirm with --yes');
@@ -158,10 +171,20 @@ require('@pryv/boiler').init({
 
     const { getConfig } = require('@pryv/boiler');
     const config = await getConfig();
+    if (args.fromKeyRootPrevious) {
+      // The previous root as a key root string, used as is (never trimmed nor decoded, as auth.keyRoot).
+      const previous = require('business/src/keys/keyRoot.ts').readKeyRootPrevious(config);
+      if (previous == null) throw new Error('--from-key-root-previous: auth.keyRootPrevious is not set in this configuration');
+      candidates = [require('business/src/accesses/tokenProtection.ts').createTokenProtection(previous.ikm)];
+    }
     const storages = require('storages');
     await storages.init(config);
     // Refused when the key root is not the platform's (read-only: never writes the row).
-    await require('../components/business/src/keys/keyRootGuard.ts').keyRootBeforeTool({ kv: storages.platformDB, config, tool: 'bin/access-tokens.js' });
+    const keyRoot = await require('../components/business/src/keys/keyRootGuard.ts').keyRootBeforeTool({ kv: storages.platformDB, config, tool: 'bin/access-tokens.js' });
+    if (args.fromKeyRootPrevious && keyRoot.previous !== 'recorded') {
+      console.error('Note: auth.keyRootPrevious is not a root the platform row records (a change finished, or a wrong value): ' +
+        'only rows under it are re-keyed, others are left as they are.');
+    }
     const tokensAtRest = storages.getTokensAtRest();
     // The delegation records' passes never stop the storage passes: a failure
     // there (the mall, the users index, one account's records) is reported and
@@ -346,10 +369,11 @@ function printRecordsLeft (what, list) {
 }
 
 function parseArgs (list) {
-  const out = { command: null, previousKeyFile: null, yes: false };
+  const out = { command: null, previousKeyFile: null, fromKeyRootPrevious: false, yes: false };
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
     if (a === '--yes') out.yes = true;
+    else if (a === '--from-key-root-previous') out.fromKeyRootPrevious = true;
     else if (a === '--config') i++; // read before boiler init
     else if (a === '--previous-key-file') {
       out.previousKeyFile = list[++i];

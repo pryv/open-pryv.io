@@ -1430,7 +1430,8 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # tokens under another key refuses to start: setting or changing this key
 # # needs \`node bin/access-tokens.js rekey\` (core stopped). auth.keyRoot (written
 # # above, generated) is the root of the derived keys, the same on every core,
-# # and cannot be changed in this release: auth.adminAccessKey rotates freely.
+# # changed only through \`node bin/keys.js change-root\` (INSTALL.md, "Changing
+# # the key root"): auth.adminAccessKey rotates freely.
 # # auth:
 # #   accessTokensKey: ''
 

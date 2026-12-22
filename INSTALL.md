@@ -342,27 +342,160 @@ telemetry credentials and the `mac` of the platform configuration's boot cache. 
     dedicated `auth.accessTokensKey` derives other keys: set it and run `bin/access-tokens.js rekey`). A pin keeps the
     keys of the root it was made from: it prepares a change of root, it does not protect data from someone who knows
     that root (see the next point).
-- Back it up with the other platform secrets: losing it is losing the keys of stored tokens and TOTP secrets. It
-  cannot be changed in this release: a change of root is refused at start, and `bin/access-tokens.js rekey` serves
-  `auth.accessTokensKey`, not the root. Never edit the `key-root/check` row by hand; a declared change of root comes
-  with a later release. `auth.keyRootPrevious` (SECRET, YAML only, empty by default) prepares it: the root the platform
-  ran under before `auth.keyRoot`, a string used as is. While it is set, transfer links made under it still verify.
-  It is refused without `auth.keyRoot`, equal to it, or a placeholder (no length rule: it may be a short legacy admin
-  key); `auth.adminAccessKey` equal to it is a warning (rotate it). This release cannot declare a change: a core
-  whose `auth.keyRoot` is not the one the platform records still refuses to start, and when `auth.keyRootPrevious`
-  holds the recorded root the message says to put that value back in `auth.keyRoot`. One it does not record is
-  warned about (remove it). A core start on a platform that has not recorded its key root yet (no `key-root/check`
-  row) is refused while `auth.keyRootPrevious` is set: start once without it, `auth.keyRoot` set to the root the data
-  is under.
+- Back it up with the other platform secrets: losing it is losing the keys of stored tokens and TOTP secrets. It is
+  changed only through a declared change (see "Changing the key root" below): a core started with another root
+  refuses to start. Never edit the `key-root/check` row by hand (a row holding two roots without a valid declared
+  change, which only a hand edit makes, cannot be settled by any tool: restore it from a backup of the platform
+  store). `auth.keyRootPrevious` (SECRET, YAML only, empty by default) is the root the platform ran under before
+  `auth.keyRoot`, a string used as is: set during a change of
+  root, it lets a core under the new root read what is still under the previous one (platform secret rows, telemetry
+  headers, its boot cache, transfer links mailed before the pins). Once the platform row no longer records it (after
+  `finish`), only the transfer links are still read under it. It is refused without `auth.keyRoot`, equal to it,
+  or a placeholder (no length rule: it may be a short legacy admin key); `auth.adminAccessKey` equal to it is a
+  warning (rotate it). A core whose `auth.keyRoot` is not a root the platform records refuses to start; when
+  `auth.keyRootPrevious` holds the recorded root the message says to run `node bin/keys.js change-root begin` (or to
+  put that value back in `auth.keyRoot`). One the platform does not record is warned about at start, by the tools,
+  by `bin/keys.js status` and by the `key-root` setup check (remove it once `bin/keys.js change-root status` shows no
+  account transfer waiting for its links mailed again). A core start on a platform that has not recorded its key root
+  yet (no `key-root/check` row) is refused while `auth.keyRootPrevious` is set: start once without it, `auth.keyRoot`
+  set to the root the data is under.
 - Each core start also writes a progress row, `key-root/core/<core id>` (`single` on a single core): the check value
   of the root it runs under, that of its `auth.keyRootPrevious` when the platform row records it (else none), its
-  release and the time. Tools never write
-  it. A later release reads these rows to follow a change of root core by core; nothing reads them in this one.
+  release and the time. Tools never write it. `bin/keys.js change-root` reads these rows to follow a change of root
+  core by core. During a change (and after it while the core holds `auth.keyRootPrevious`) its auto-deletion sweep
+  also writes `key-root/links/<core id>`: the account transfers still waiting for their links mailed again (once the
+  change is finished and the core no longer holds `auth.keyRootPrevious`, it marks that row as released).
 - If the root value is believed known to someone else, give each purpose kept at rest its own new dedicated key
   (`auth.accessTokensKey` with `bin/access-tokens.js rekey`, `services.mfa.methods.totp.secretsKey`,
   `account.autoDeletion.transfer.identitySecretsKey`, `accountErasure.ledger.hmacKey`, and the telemetry credential
   rotated and stored again): the procedure and its effects are in "Taking the stored data off an exposed root" in
-  [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md#taking-the-stored-data-off-an-exposed-root).
+  [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md#taking-the-stored-data-off-an-exposed-root). Or change the root
+  itself, below.
+
+### Changing the key root
+
+A declared change moves the platform from the root in effect (R1) to a new one (R2), core by core, without stopping
+the platform. Three kinds of data, three ways:
+
+- **Frozen by the pins, before the change:** TOTP secrets, transfer identities, the erasure ledger and the account
+  names of the administration trail keep the keys R1 derives (their rows cannot be re-keyed). The pins are required:
+  `begin`, and every core under R2, refuse to run without them.
+- **Per core, core stopped, at its switch:** stored tokens, session ids, access integrity values and the sealed
+  credentials (`bin/access-tokens.js rekey --from-key-root-previous`), unless the core has its own
+  `auth.accessTokensKey` (then its switch is a restart).
+- **Platform rows, read under both roots, sealed again once every core runs R2:** the platform secret rows and the
+  telemetry headers (`bin/platform-config.js secrets rekey --from-key-root-previous`). The boot cache follows on its
+  own (a file signed under R1 is used while `auth.keyRootPrevious` is set and the platform row records R1, and signed
+  again at the next load). After `finish` no core reads these under R1 any more (from its next load of the platform
+  configuration, at the latest its next start), whatever `auth.keyRootPrevious` holds: a start reads its boot cache
+  before the platform store, and a file signed under R1 (one restored, or copied) is dropped at the key-root check of
+  the start, before the workers start, never signed again under R2.
+- Nothing to move: the hashed budgets, challenges and SMS counters start again; during the rollout the cores under R1
+  and those under R2 count apart, and a challenge or a code in flight across a core's switch is asked again.
+
+What it does not do: **the pinned keys stay those R1 derives**. After the change, tokens, platform secrets,
+telemetry credentials and the ephemeral keys are off R1; TOTP secrets, transfer identities and ledger hashes are
+not. Whoever holds R1 and a copy of the data can still read those. If R1 may have leaked together with the stores,
+also rotate the credentials themselves (mail, SMS, telemetry, sign-in providers) and consider revoking tokens: a
+change of root does not undo what was read.
+
+Preparation, any time before:
+
+- P1. Every core on this release; `node bin/keys.js status` shows `match` on each (each start wrote its progress row).
+- P2. The pins: on one core `node bin/keys.js pin --out <file>`; copy the settings into every core's configuration,
+  rolling restart; `status` shows the three purposes `pinned`. Back them up with the other secrets.
+- P3 (recommended, per core): give the core its own `auth.accessTokensKey` and run `bin/access-tokens.js rekey
+  --previous-key-file <file>` once, core stopped. Its switch then needs no token step.
+
+The change (a single core is the same with one core):
+
+1. Generate R2 (`openssl rand -base64 32`). On one host, prepare a configuration with `auth.keyRoot: R2`,
+   `auth.keyRootPrevious: R1` and the pins, and run `node bin/keys.js change-root begin` with it. Refused unless the
+   platform records exactly R1 and no change, R2 is a strong secret different from the admin key, the pins are in
+   that configuration (and not derived from R2), and every core of the platform (its core-info row) reports R1 on
+   this release (`--ignore-core <id>` for a core that is gone). Every core keeps running under R1.
+2. Core by core, in any order (the core operators use for platform configuration last): stop it; set `auth.keyRoot:
+   R2` and `auth.keyRootPrevious: R1` (the pins stay); unless it has its own `auth.accessTokensKey`, run `node
+   bin/access-tokens.js rekey --from-key-root-previous`; start it; check `node bin/keys.js change-root status`. Cores
+   under R1 read and write under R1; cores under R2 read both and write under R2. **No platform secret write and no
+   telemetry header write until the change is finished**: a secret written through a core under R2 is not applied by
+   the cores still under R1. While the change is declared these writes are refused (409
+   `platform-config-key-root-change-declared` on the API, an error from `bin/platform-config.js set --secret`, `import`
+   of a platform secret and `bin/observability.js set-header`); `force: true` (`--force`) writes one anyway, recorded
+   in the trail. `secrets rekey --old-root-file` is refused while a core does not report the root in effect, as
+   `--from-key-root-previous` is (step 3). The rows of a core, sealed under `core.secretsKey`, are not affected.
+3. When `change-root status` shows every core under the new root: `node bin/platform-config.js secrets rekey
+   --from-key-root-previous --dry-run`, then without `--dry-run`, on one core. The fingerprints shown for the
+   platform secrets change (the value is the same; the re-key is in the platform trail). Refused while a core does
+   not report R2 (each one would stop applying the platform secrets and the telemetry headers until switched; the
+   dry run names them); `--force` for a core that is gone, with a warning, recorded in the trail.
+4. `node bin/keys.js change-root finish` on a core under R2, its configuration still holding `auth.keyRootPrevious:
+   R1` (the check of the platform rows runs from it). Refused while a core runs under R1 or has not reported
+   (`--force --ignore-core <id>` passes a named core, which is then refused at its next start until switched), and
+   while a platform secret row or the telemetry headers are still under R1.
+5. From `finish` on, the cores no longer read platform secret rows, telemetry headers nor their boot cache under
+   R1 (from their next load of the platform configuration, at the latest their next start): a row someone seals
+   under R1 afterwards is not applied. `auth.keyRootPrevious` then only verifies the account-transfer links made
+   under R1. From `begin` on, each core's auto-deletion sweep mails once more, under the link key in effect (the one
+   the pinned identity key derives), the beneficiary mail of every open transfer whose links were made under another
+   key: the claim mail of an open or claimed transfer, the notice at setup of one not open yet (a record written by an
+   earlier release counts as made under R1). Once per transfer: the re-sends of day 30 and 60 and the claim window
+   are unchanged. It goes on after `finish` while the core still holds `auth.keyRootPrevious`, and `change-root
+   status` (and the output of `finish`) shows, per core, the transfers still waiting for it. Each count is that of
+   the core's last sweep pass: the first pass comes about 10 minutes after the core starts, then one every
+   `account.autoDeletion.sweepIntervalMs` (6 hours by default); a count made before the core's last start (under
+   its former configuration, or during an earlier change) is not counted: status shows "no sweep pass since its
+   last start". Wait for a pass made after each core's last restart. A count is also judged against the times
+   `begin` and `finish` recorded, taken from the clock of the host where they ran, so keep the clocks of the cores
+   and of that host in sync (NTP): a core whose clock is behind shows no counted pass for that long. On every core:
+   remove `auth.keyRootPrevious`
+   once `change-root status` shows every core with 0 waiting and says "the case now", then restart when convenient
+   (`finish` does not wait for it). Status names what keeps that from being true: a core with no pass since its
+   last start (a warning), a core without the pinned identity key (it cannot mail links again: its link key comes
+   from the root, so every live link there depends on R1), a core in a dry run (`account.autoDeletion.dryRun`:
+   it counts, mails nothing), accounts a pass did not get through (an error, or a change meanwhile: retried at the
+   next pass), and transfers whose mail kind is switched off (`services.email.sendAccountTransferClaim`,
+   `sendAccountTransferNamed`: switch it on for the renewal). A core with the auto-deletion off counts as done (no
+   transfer runs and a claim is refused while it is off); a transfer still open there when the feature is switched
+   on again after `auth.keyRootPrevious` was removed holds links that no longer verify. A core where
+   `auth.keyRootPrevious` is removed while its last count still had transfers waiting keeps them in status ("were still
+   waiting when it was removed", never done) and logs a warning: they are not mailed again, and a link made under the
+   removed root no longer verifies (after an aborted change, one made under the root in effect still does). After a
+   later change, the release a core wrote for an earlier one is not counted. A recipient the mail server
+   refuses is tried again a day later; a mail that did not go out (transport down, no template, kind off) at the
+   next pass. Rotate `auth.adminAccessKey` if it held R1. Archive R1 offline with the backups made
+   under it: a restore of the platform store from before the change needs it (then configuration with
+   `auth.keyRootPrevious`, `begin`, `secrets rekey`, `finish` again).
+
+`node bin/keys.js change-root abort`, run with `auth.keyRoot: R1` and `auth.keyRootPrevious: R2`, abandons a change:
+the same conditions mirrored (every core back under R1: a switched core is stopped, given that configuration, its
+tokens re-keyed with `rekey --from-key-root-previous`; no platform row left under R2: `secrets rekey
+--from-key-root-previous` from such a core seals them back). When R2 is lost before any core ran under it,
+`change-root abort --force` with `auth.keyRoot: R1` and no `auth.keyRootPrevious` settles the row without checking
+the platform rows (they cannot be: a row sealed under R2 meanwhile opens nowhere, `secrets status` lists it); it is
+refused while any core reports R2, and recorded as forced. `begin`, `finish` and `abort` are recorded in the
+platform trail (`admin.cli.keyRoot.change`: the step and the two check values, never a key); a refused step exits
+with code 2 and writes nothing (also when its record cannot be planned), a step applied whose record could not be
+written exits with code 3, a step applied and recorded whose row could not be read back exits with code 4 (the
+record says `readBack: false`; check `change-root status` first).
+
+During a change, `bin/keys.js status` adds the change (its two check values, where each core runs and on which
+release, the platform rows still under the previous root) and, for each pin, whether it equals the key of the root
+in effect, of the previous root, or neither. `pin` is refused while `auth.keyRootPrevious` is set (its keys would be
+R2's, under which none of that data was written), unless `--from-previous-root` (the keys R1 derives: the same as a
+pin made before the change); once a change is declared or finished it is refused on a configuration under R2, and
+`--from-previous-root` needs `auth.keyRootPrevious` to hold the root the pinned data was written under (R1, also
+after `finish`; after more than one change, the root before the first one: keep the pin file made then). The pins
+stay required for good, through later changes and their abort. The `key-root` setup check says a change is
+declared and which root the core runs under. The `[platform-config-snapshot]` line of each core then differs on
+`auth.keyRoot.fingerprint` between the cores switched and the others: expected until every core runs R2. Where a
+core runs, in `change-root status`, is what passed the key-root check at its last start (its progress row), not
+proof that it serves.
+
+Rollback: a core is rolled back to an earlier release only under R1 (switch it back first, as for `abort`). After
+`finish`, the earlier releases that read `auth.keyRoot` (from 2.0.0-rc.108) run with `auth.keyRoot: R2` and the
+pins (an earlier release does not refuse a start without them: keep them in its configuration); a release before
+that cannot run on the platform any more.
 
 ### The erasure ledger key
 
@@ -415,7 +548,8 @@ the stored endpoint (`PUT /system/admin/observability/headers`, or `bin/observab
   their provider. After a change of a key, keep the former one in a file only its owner may read and seal the rows
   again under the new one: `node bin/platform-config.js core secrets rekey --old-key-file <file>` on the core whose
   `core.secretsKey` changed, `node bin/platform-config.js secrets rekey --old-root-file <file>` on one core once every
-  core runs the new `auth.keyRoot` (the platform rows and the telemetry headers; `--dry-run` first). Restart
+  core runs the new `auth.keyRoot` (the platform rows and the telemetry headers; `--dry-run` first; refused while a
+  declared change has a core not under the root in effect, `--force` for a core that is gone). Restart
   nothing: the cores follow at their next poll. Rows that open under neither key are listed and left (exit code 2).
 - A core that keeps its own credential pins the key (`platform.configStore.localOnly`), or takes no secret from the
   store at all with `platform.configStore.secrets: false`.
@@ -612,9 +746,11 @@ node bin/platform-config.js seed
   relative one stops the boot, `false` turns it off). Every process of the core reads it when it starts, before the
   store answers: the keys read that early follow their row (`integrity.isActive.*` from the platform store, the
   per-core `logs.console.level` / `logs.file.level`, which a row holds at `warn`, `info` or `debug` only: a level
-  that hides warnings, `error`, stays a line of the files), and a core restarted while the store does not answer runs on
-  the configuration it last applied (one warning) instead of its files alone, however old the file is (there is no
-  maximum age). A core without a cache (`cacheFile: false`) does not apply the rows of the keys read that early
+  that hides warnings, `error`, stays a line of the files), and the worker processes a master restarts while the store
+  does not answer run on the configuration the core last applied (one warning) instead of its files alone, however old
+  the file is (there is no maximum age). A full start of a core (its master) still needs the platform store: started
+  while the store does not answer, the master waits for it, then stops (the store's start and the key-root check
+  need it), and the service manager restarts it until the store answers. A core without a cache (`cacheFile: false`) does not apply the rows of the keys read that early
   (listed as not applied there). Each value is checked again against the core's files at each start (a file line
   tightened since wins); a value a boot check refuses is dropped (`[platform-config-cache-dropped]`), never stops a
   boot, and the master then writes the file again without it before it starts its workers; a file edited,
@@ -623,8 +759,8 @@ node bin/platform-config.js seed
   root: `auth.keyRoot`, else `auth.adminAccessKey`) detects accidents, it is not a security boundary. With
   `auth.keyRoot` set, a rotation of `auth.adminAccessKey` keeps the file valid. Without it, after a change of
   `auth.adminAccessKey`, and once after an upgrade from 2.0.0-rc.108 or earlier (whose files were keyed from the
-  admin key), the file is ignored until the next load rewrites it: a core started then while the store does not
-  answer runs on its files, so it needs the lines the boot requires (below). The account quotas `limits.account.maxEvents` and
+  admin key), the file is ignored until the next load rewrites it: worker processes restarted then while the store
+  does not answer run on their files, so the core needs the lines the boot requires (below). The account quotas `limits.account.maxEvents` and
   `maxAttachmentBytes` apply from the cache once the core's data store is started; while the store does not answer
   they hold the cached value. Keep the file with the data volume (it is recreated at the next load otherwise; in the
   Docker image a boot warning says when its folder is not on a mounted volume), and never copy it to another core
@@ -2262,7 +2398,7 @@ When you go multi-core, the Raft channel between cores carries replicated Platfo
 - **Sealed bundles.** The CLI emits a passphrase-encrypted file (AES-256-GCM, scrypt KDF) carrying identity + platform secrets + node cert/key + CA cert + a one-time join token. The new core consumes it via `bin/master.js --bootstrap <file> --bootstrap-passphrase-file <pass>`.
 - **One-shot join tokens.** Each bundle contains a token that verifies exactly once at the issuing core's `/system/admin/cores/ack` endpoint and is then burned. Default TTL 24h. Replays return HTTP 401. The token is bound to the fingerprint of the node certificate issued with it. The ack endpoint deliberately bypasses admin-key auth — the new core authenticates via the token, not the admin key. The joining core keeps the bundle's files in a staging directory until the ack is accepted; a refused or failed ack leaves no secret and no node key on disk.
 - **A bundle is a credential.** A bundle plus its passphrase is equivalent to the platform admin key (with `filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, and when set the rqlite HTTP API password, `cluster.peerKey`, `accountErasure.ledger.hmacKey` and `auth.keyRoot`) plus a cluster node identity valid for a year. The join token only gates the ack (the new core is opened to new accounts by its own start, once it joined); revoking the token (`bin/bootstrap.js revoke-token`) does not invalidate anything the bundle carries, and rqlite has no certificate revocation.
-- **Bundle/passphrase split.** Transfer the bundle file and the passphrase on different channels (e.g. file via `scp`, passphrase via password manager), and delete both after the join. Either half alone reveals nothing; both together give the access above. If both may have been read by someone else, follow "If a bundle may have been exposed" in [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md#if-a-bundle-may-have-been-exposed): rotate `auth.adminAccessKey` on every core (set `auth.keyRoot` first, see there; the root, which the bundle carries too, cannot be changed in this release: take the stored data off it as described there), `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, `storages.engines.rqlite.auth.password` and `cluster.peerKey`; remove unknown nodes from Raft and restrict the Raft port to the known peers; re-issue the cluster CA and every node certificate.
+- **Bundle/passphrase split.** Transfer the bundle file and the passphrase on different channels (e.g. file via `scp`, passphrase via password manager), and delete both after the join. Either half alone reveals nothing; both together give the access above. If both may have been read by someone else, follow "If a bundle may have been exposed" in [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md#if-a-bundle-may-have-been-exposed): rotate `auth.adminAccessKey` on every core (set `auth.keyRoot` first, see there; the root, which the bundle carries too, is exposed with it: change it as in "Changing the key root" above, or take the stored data off it as described there), `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, `storages.engines.rqlite.auth.password` and `cluster.peerKey`; remove unknown nodes from Raft and restrict the Raft port to the known peers; re-issue the cluster CA and every node certificate.
 
 Single-core deployments do not need any of this — `tls: null` (the default) leaves the Raft setup at plain loopback TCP, which is fine for a single host. A node with `core.ip` set (multi-core) and `tls: null` refuses to start.
 

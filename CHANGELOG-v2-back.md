@@ -32,6 +32,120 @@
   `oauth2-access-exchange.test.js`, `[ACCV10E]` in `accesses-carveouts.test.js`, `[CCVT]` / `[CCVR]`
   (`business/test/unit/accesses-childClip.test.js`).
 
+### Key root: a declared change (row with two roots, change-root, reads under the previous root)
+
+- `keys/keyRootGuard.ts`: `keyRootChangeDeclared(kv)` (strong read), `KEY_ROOT_CHANGE_WRITE_REFUSED_ID`
+  (`platform-config-key-root-change-declared`), `keyRootChangeWriteMessage`, `KEY_ROOT_CHANGE_FORCED_WARNING`; used by
+  `system.platformConfig.set` / `validate` (a platform-family secret key; new `force` body parameter, recorded as
+  `force`, `keyRootChangeDeclared`), `system.observability.setHeaders` (`force`, recorded in the diff),
+  `bin/platform-config.js set --secret` and `import` (`--force`, in the trail record), `secrets rekey --old-root-file`
+  (the lagging-core refusal of `--from-key-root-previous`, while a change is declared) and `seed --with-secrets`
+  (platform secrets left out), `bin/observability.js set-header --force` (new audit method id `admin.cli.observability.headersForced`,
+  `audit/src/apiMethods/adminOps.ts`). `transferLinksRenewal` answers `{ renewal, changedAt }`;
+  `releaseTransferLinksRow(kv, coreId, at, changedAt)` rewrites a `released` row of an earlier change and carries
+  `left` / `unprocessed`; `transferLinksState(kv, coreIds, since, releasedSince)` (`missing: 'before-change'`).
+- `platformConfig/bootCache.ts`: `dropCacheOfFormerRoot(config)`, called by `defaultKeyRootGuard` right after
+  `keyRootAtBoot` (before the master forks): a file used at the start signed under `auth.keyRootPrevious` that the row
+  no longer records leaves the `store-cache` scope and is removed. `rewriteBootCache` removes such a file instead of
+  signing it again. `Platform` snapshot note gated on the previous root being recorded, not only set.
+  `keyRootChangeWriteMessage(what, force, sealed?)`. `platformConfig/secrets.ts` `localSecretView(..., kc?)`: the
+  fingerprint of a local value under the key whose check is `kc` when this core holds it (a view only: sealing and
+  the opening keys unchanged).
+- `keys/keyRootGuard.ts`: the row may hold `change: { from, to, startedAt, by }` (both values in `checks`, `v: 1`)
+  and, after a finished change, `changed: { from, at }`; `changeOf(row)`. `verifyKeyRoot` adds `change`, `runsUnder`
+  (`from` / `to`) and `changedFrom`. New `declareKeyRootChange`, `settleKeyRootChange({ keep: 'to' | 'from' })`
+  (compare-and-set with `replacePlatformKvIfValue` on the raw row, read back strong; refusals as
+  `KeyRootChangeError`, no value in a message), `keyRootChangeState` (the row, the change, per core `runsUnder`
+  from the progress rows read with `listPlatformKvEntries`). `KeyRootKv` gains both as optional primitives.
+  `keyRootAtBoot` and `keyRootBeforeTool` refuse a configuration under the new root of a change (or after one) whose
+  TOTP, ledger or identity key is not dedicated or is derived from the new root (`keyStatus.ts`
+  `changePinProblems`, loaded lazily); `keyRootBeforeTool({ pinsRequired: false })` only warns (`bin/keys.js`). Texts:
+  `KEY_ROOT_CHANGE_NOT_DECLARED` names `change-root begin`, `KEY_ROOT_CHANGED_FROM_THIS_ROOT` (a core left under the
+  former root after `finish`), `KEY_ROOT_CHANGE_FROM_INFO`, `KEY_ROOT_CHANGE_NO_PREVIOUS`; `KEY_ROOT_PREVIOUS_NOT_RECORDED`
+  reworded.
+- `keys/keyStatus.ts`: `describeKeys` adds `previousRoot { set, check }` and, while it is set, `pinnedTo` per dedicated
+  pinnable key (`root`, `previous-root`, `independent`); notes on the root-only purposes (`platform-config-secrets`
+  and `observability` moved by `secrets rekey`). `pinSettings(config, ids, { fromPrevious })`.
+- `bin/keys.js`: `change-root begin|status|finish|abort` (`--ignore-core`, `--force`, `--json`); `finish` and `abort`
+  run `rekeyPlatformSecretRows` as a dry run from the other root (rows `resealed`, `unopened`, `telemetry`, `failed`)
+  before settling; trail act `admin.cli.keyRoot.change` (`audit/src/apiMethods/adminOps.ts` `CLI_ACTS`); exit 2 on a
+  refused step. `status` adds the previous root, the change block and `pinnedTo`. `pin --from-previous-root`; `pin`
+  refused while `auth.keyRootPrevious` is set without it.
+- Reads under the previous root (platform family only): `platformConfig/secrets.ts` `openingKeys` adds the material
+  of `auth.keyRootPrevious`, `materialFor(materials, kc)`; `index.ts` `openRow` (through `openWithAny`) and
+  `localOverrides` (fingerprint under the row's key), `filesReport.ts` `equalSecret`, `platformConfigShared.ts`
+  `secretEntryView` (`opensHere`), `bin/platform-config.js` `opensHere` use them. `sealingKey` unchanged.
+  `describeCoreSecretsKey`: `core.secretsKey` must differ from `auth.keyRootPrevious`.
+- `platformConfig/bootCache.ts`: `judgeCache` opens through `openingKeys` + `openWithAny`; `readCacheFile` accepts a
+  `mac` of the previous root (`signedUnderPrevious`), and `writeBootCache` then writes the file again even when its
+  content is unchanged.
+- `observability/otlpHeaders.ts`: `headersKeys(config)` (root, then previous root; a setting that cannot be read gives
+  no key) and `openHeadersWithAny`; `Platform.ts` `#storedHeadersState`, `getStoredObservabilityHeaders` and
+  `bin/observability.js` `openedStoredHeaders` read through them (`#headersKeyOrNull` removed). The snapshot log line
+  gets a sentence while `auth.keyRootPrevious` is set.
+- `bin/access-tokens.js rekey --from-key-root-previous` (candidate `createTokenProtection(previous)`, used as is);
+  `bin/platform-config.js secrets rekey --from-key-root-previous`. `foreignKeyMessage` names the new flag.
+- Setup check `key-root` (`admin/setupChecks.ts`): `keyRootDetail` input (`previous`, `change`, `runsUnder`), passed by
+  `systemAdmin.ts`.
+- The history of a change: `begin` and `abort` keep the row's `changed`; `finish` replaces it, with `origin` (the root
+  before the first change) when it differs from `from`. `verifyKeyRoot` sets `changedFrom` whenever the row has it
+  and `pinsFrom` (the root whose derived keys the pins hold). `changePinRefusal` forbids pins derived from any root
+  the configuration holds but `pinsFrom`, and requires them dedicated on both sides of a later change; `begin`
+  refuses pins derived from `auth.keyRootPrevious` when it is not `pinsFrom`. The mismatch text of a core under
+  `changedFrom` is tested before the "not declared" one.
+- `replaceRow` answers `{ row, readBack, readBackProblem }` once the compare-and-set is applied (never throws after
+  the write); `declareKeyRootChange` and `settleKeyRootChange` return it; `bin/keys.js` records the step with
+  `readBack: false` and exits 4 (3 when the record failed too). `trailPlanOrRefuse` refuses as a `KeyRootChangeError`.
+- `settleKeyRootChange` with `keep: 'from'`, `force` and no `auth.keyRootPrevious` equal to the new root: settles
+  without the platform-row check (`rowsChecked: false`, recorded), refused while any progress row reports the new root.
+- `keys/keyRoot.ts`: `KEY_ROOT_RECORDED_ENV` (`PRYV_KEY_ROOT_RECORDED_CHECKS`), `noteRecordedKeyRoots`,
+  `readKeyRootPreviousForPlatformRows` (the setting, unless this process last read a row that does not record it);
+  `verifyKeyRoot` and `noteKeyRootRow` (called by `platformConfig/index.ts` `loadScope` before it opens rows) note
+  the row's checks; workers inherit them from the master's environment. `secrets.ts` `openingKeys`,
+  `otlpHeaders.ts` `headersKeys` and `bootCache.ts` `previousMacKey` read through it; the transfer links keep
+  `readKeyRootPrevious`.
+- `bin/platform-config.js secrets rekey --from-key-root-previous`: `coresNotUnderThisRoot` (from
+  `keyRootChangeState`); refused while a listed core does not report the root in effect, `--force` (now accepted
+  there) warns and records `forced` and `coresNotUnderRoot`; the dry run names them.
+- `bin/keys.js pin`: refused without `--from-previous-root` when `pinsFrom` is set and the root in effect is not it;
+  `--from-previous-root` needs `auth.keyRootPrevious` to be `pinsFrom` when set (else recorded, as before).
+  `status`: a change block failure is `changeError` (the row stays shown); `--pin-file` says `pinnedDataRoot` for a
+  file made from `pinsFrom` (not a mismatch, exit 0); `keyStatus.ts` `pinFileReport` adds `previousRoot: true`.
+- Tests: `[KRC2]`, `[KRC3d]`, `[KRC4]`, `[KRC5]`, `[KRC6]`, `[KRC7]`, `[KRCO]`, `[KRCS]`, `[KRCR]`, `[KRCX]`, `[KRCW]`
+  (business), `[PCB23]` (the boot cache signed again), `[KYT2]` extended (only `bin/keys.js` declares or settles a
+  change), `[KRCA1]`-`[KRCA3]`, `[KRCA6]`, `[KRCA7]` (api-server, both engines, `keys-root-change-seq.test.js`),
+  `[AUG8]` lists the new act.
+- Transfer links mailed again after a change: `autoDeletion/transfer.ts` `linkKeyId(key)` (HMAC under the link key,
+  16 hex), `linkRenewalDue` / `linkRenewalWaiting`, `LINK_RENEWAL_RETRY_SECONDS`; `TransferRecord` gains
+  `claimMailKeyId`, `namedKeyId` and `linkRenewal { keyId, at, doneAt? }`. `sweep.ts`: deps `linkKeyId`,
+  `linkRenewal` (read once per pass), `reportLinkRenewal`; every claim mail and notice at setup records its key id;
+  `renewLinks` reads the record again (changed meanwhile: next pass), marks it, then sends (`claim` or `named`, not
+  counted in `claimMailsSent`); `PassResult` gains `linksRenewed`, `linksWaiting`. `keys/keyRootGuard.ts`:
+  `transferLinksToRenew` (a change declared, or finished with `auth.keyRootPrevious` set), transfer-links rows
+  `key-root/links/<coreId>` (`writeTransferLinksRow`, `parseTransferLinksRow`, `transferLinksState`),
+  `keyRootChangeState.changedAt`. `autoDeletionPolicy.ts` `transferLinkKeyId`, `transferLinksOutliveRoot`;
+  `autoDeletionSweep.ts` wires them (`storages.platformDB`); `account.setAutoDeletion` records `namedKeyId`.
+  `bin/keys.js change-root status` adds `transferLinks` (per core, since the change was declared; after it, the last
+  report); `finish` output and INSTALL step 5 rewritten. A report counts only when made after the core's last start
+  (`transferLinksState` reads the progress rows: `missing: 'before-start'`), and `done` only when every listed core
+  is `released`, `off`, or a real pass that renews, processed every account and found nothing waiting; a core whose
+  link key comes from the root counts every transfer holding a live link (`liveLinkMail`); a dry run counts and
+  reports (`dryRun`); the row gains `unprocessed` (accounts failed or changed meanwhile, `PassResult.unprocessed`)
+  and `mailOff` (`PassResult.linksMailOff`: a mail kind off keeps the transfer waiting, no `doneAt`); after a
+  finished change a core without `auth.keyRootPrevious` marks its row `released` (`transferLinksRenewal`,
+  `releaseTransferLinksRow`). A renewal not sent for its transport, template or kind is unmarked (next pass), a
+  refused one stays marked (a day); the write after the send goes onto the record read again
+  (`settleRenewal`). `finish` prints the transfer-links block; status warns on a core with no pass since its start.
+- `bin/keys.js status --pin-file`: `pinnedDataRoot: false` (exit 2) for a file whose root is not `pinsFrom`.
+  `keyRootGuard.ts`: the mismatch of a core under `pinsFrom` (the root before the first of several changes) gets
+  `KEY_ROOT_CHANGED_FROM_THIS_ROOT`; a pin derived from `auth.keyRootPrevious` is named so in the start refusal; a
+  comment on the follower read of `noteKeyRootRow`.
+- Tests: `[KRLR1]` (business, `autoDeletion-transfer.test.js`), `[KRLR2]` (business), `[KRC4]` extended (the two
+  wordings), `[KRLS1]`-`[KRLS5]` (api-server, both engines, `transfer-link-renewal-seq.test.js`), `[ACTR3A]` (the
+  key id of the notice at setup), `[KRCA6]` extended (a pin file from the new root, exit 2), `[KRCA8]` (exit 4, the
+  record with `readBack: false`, through a preload that fails the read back); the `[KRCA]` suite forgets the noted
+  roots before each test.
+
 ### Tests: a tool started by a test reaches the test's own databases
 
 - `components/test-helpers/src/testStorageEngines.ts`: `childStorageEngineEnv()` (alias `childTestEnv()`) also

@@ -9,6 +9,7 @@ import type { ConfigLike } from '@pryv/boiler';
 import { normalizeAutoDeletionConfig } from 'business/src/autoDeletion/config.ts';
 import type { AutoDeletionConfig } from 'business/src/autoDeletion/config.ts';
 import { resolveLinkKey, resolveIdentityKey } from 'business/src/autoDeletion/state.ts';
+import { linkKeyId } from 'business/src/autoDeletion/transfer.ts';
 import { readKeyRoot, readKeyRootPrevious } from 'business/src/keys/keyRoot.ts';
 import { describeMailCapability, isMailKindSwitchedOnInConfig } from 'business/src/emails/mailCapability.ts';
 
@@ -53,6 +54,22 @@ export function transferAvailable (config: ConfigLike): boolean {
 /** Key of the transfer links (null: none can be made). Links are always made with it. */
 export function transferLinkKey (config: ConfigLike): Buffer | null {
   return resolveLinkKey(autoDeletionConfig(config).transfer.identitySecretsKey, readKeyRoot(config)?.ikm);
+}
+
+/** Id of the link key in effect (`linkKeyId`: recorded with the mails, never the key), null: none. */
+export function transferLinkKeyId (config: ConfigLike): string | null {
+  const key = transferLinkKey(config);
+  return key == null ? null : linkKeyId(key);
+}
+
+/**
+ * Whether the links this core makes outlive a change of the key root: the
+ * identity key they are derived from is dedicated (a pin, or a key of its
+ * own), not the root.
+ */
+export function transferLinksOutliveRoot (config: ConfigLike): boolean {
+  const secretsKey = autoDeletionConfig(config).transfer.identitySecretsKey;
+  return typeof secretsKey === 'string' && secretsKey.length > 0;
 }
 
 /**

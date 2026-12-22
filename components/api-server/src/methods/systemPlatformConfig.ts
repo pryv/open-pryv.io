@@ -31,6 +31,8 @@ import {
 } from './helpers/platformConfigShared.ts';
 import type { DestinationGuard } from './helpers/platformConfigShared.ts';
 import { reloadAfterWrite, coreIdOf } from 'business/src/platformConfig/boot.ts';
+import { keyRootChangeDeclared, keyRootChangeWriteMessage, KEY_ROOT_CHANGE_WRITE_REFUSED_ID, KEY_ROOT_CHANGE_FORCED_WARNING } from 'business/src/keys/keyRootGuard.ts';
+import type { KeyRootKv } from 'business/src/keys/keyRootGuard.ts';
 import { isPermission } from 'business/src/admin/permissions.ts';
 import { PORTAL_APP_ID } from 'business/src/admin/portalDefaults.ts';
 import { parseTrustedApps, isTrustedApp } from 'business/src/auth/trustedApps.ts';
@@ -563,7 +565,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
    * live form check would fill the trail with records named like writes).
    */
   const putKey = (dryRun: boolean) => wrap(async (context: Context, params, result: ResultBag) => {
-    const extra = extraParams(params, ['key', 'value', 'ifRev', 'validateOnly', 'clearSecrets']);
+    const extra = extraParams(params, ['key', 'value', 'ifRev', 'validateOnly', 'clearSecrets', 'force']);
     if (extra != null) return extra;
     const key = keyParam(params);
     const def = key == null ? null : keyDef(key);
@@ -589,6 +591,14 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     const secret = secretOf(def) != null;
     const noSecret = secretWriteRefusal(config, 'platform', key, def);
     if (noSecret != null) return noSecret;
+    const force = forceParam(params);
+    if (force == null) return errors.invalidParametersFormat('`force` must be `true` or `false`.', { key });
+    // A platform secret row is sealed under the key root: during a change, the cores still under the other root cannot open it.
+    const duringChange = secret && await keyRootChangeDeclared(storages.platformDB as unknown as KeyRootKv);
+    if (duringChange && !force) {
+      return new APIError(KEY_ROOT_CHANGE_WRITE_REFUSED_ID, keyRootChangeWriteMessage(`the secret "${key}"`, 'repeat with `force: true`'),
+        { httpStatus: 409, data: { key } });
+    }
     const schemaErrors = valueErrors(key, params.value);
     if (schemaErrors != null) return valueRefusal(key, schemaErrors, def);
     const problems = await crossCheckProblems(config, key, params.value);
@@ -611,6 +621,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     const bound = await destinationGuard(config, db(), 'platform', key, params.value, clearSecrets);
     if (bound.refusal != null) return bound.refusal;
     const warnings = [...trustedAppsWarnings(key, params.value), ...secondFactorWarnings(context.adminSubject, changes), ...(inUse.change?.warnings ?? [])];
+    if (duringChange) warnings.push(KEY_ROOT_CHANGE_FORCED_WARNING);
     if (dryRun) {
       if (rev.ifRev != null) {
         const now = await currentRev(db());
@@ -651,7 +662,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     }
     // The row landed: record it first, nothing after this fails the call.
     const cleared = clearedFields(await clearBound(bound, context), bound);
-    recordAct(context, key, def, written.before, written.after, cleared.record);
+    // Forced during a declared change of the key root: said in the record (only then).
+    recordAct(context, key, def, written.before, written.after, { ...(duringChange ? { force: true, keyRootChangeDeclared: true } : {}), ...cleared.record });
     await reloadQuietly();
     result.entry = entryView(key, def, written.after, await notAppliedQuietly());
     result.appliesAt = def.appliesAt;

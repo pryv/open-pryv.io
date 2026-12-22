@@ -11,9 +11,9 @@ import { getLogger, STORE_CACHE_SCOPE } from '@pryv/boiler';
 import { defOf, valueErrors, rowNotApplied, configStoreSettings, isValidKeyName, appliedRows, configPath, loadedState } from './index.ts';
 import type { ScopedConfig, Entry, Family, LocalConfig } from './index.ts';
 import { DATA_STORE_NOT_STARTED, secretOf } from './schema.ts';
-import { isSealed, open as openSealed, openingKey, secretView, destinationOf, sameDestination } from './secrets.ts';
+import { isSealed, openWithAny, openingKeys, secretView, destinationOf, sameDestination } from './secrets.ts';
 import { cacheFilePath, CACHE_FILE_NAME } from './cachePath.ts';
-import { readKeyRoot, deriveFromRoot } from '../keys/keyRoot.ts';
+import { readKeyRoot, readKeyRootPreviousForPlatformRows, deriveFromRoot } from '../keys/keyRoot.ts';
 import { ProjectVersion } from 'middleware/src/project_version.ts';
 
 export { cacheFilePath, CACHE_FILE_NAME };
@@ -63,7 +63,16 @@ export { cacheFilePath, CACHE_FILE_NAME };
  *   so a rotation of the admin key keeps the file valid once `auth.keyRoot`
  *   is set. A file an earlier release keyed from the admin key directly is
  *   ignored once (`[platform-config-cache-invalid]`), then written again at
- *   the next load. It detects a truncated or hand-edited file, or
+ *   the next load. While `auth.keyRootPrevious` is set and the platform row
+ *   records it (a declared change of root; before this process read the row,
+ *   as at the master's first read, set is enough), a file signed under that
+ *   root is used, and signed again under the
+ *   current one at the next load; its sealed entries open under either root
+ *   (`openingKeys`). Such a file is never signed again before the row was
+ *   read (`rewriteBootCache` removes it), and once the master's key-root check
+ *   read a row that no longer records that root, before it forks, its values
+ *   are dropped and the file removed (`dropCacheOfFormerRoot`); the workers
+ *   inherit what the master read. It detects a truncated or hand-edited file, or
  *   one copied from another core or platform. It is not a security boundary:
  *   whoever can write the data directory can read this core's configuration
  *   files and the store's credentials, and so write the rows themselves. A
@@ -135,6 +144,8 @@ let waitingEntries: CachedEntry[] = [];
 /** What to leave out of the file when the master writes it again (`rewriteBootCache`): keys dropped by the boot checks, ids refused when read. */
 let checkDroppedKeys = new Set<string>();
 let refusedIds = new Set<string>();
+/** The file used at the start was signed under `auth.keyRootPrevious` (see `dropCacheOfFormerRoot`). */
+let usedUnderPrevious = false;
 
 function emptyState (file: string | null): BootCacheState {
   return { path: file, present: false, rev: null, writtenAt: null, usedAtBoot: false, keys: { platform: [], core: [] }, dropped: [], waiting: [], problem: null };
@@ -174,6 +185,28 @@ function macKey (config: Pick<LocalConfig, 'get' | 'getLocal'>): Buffer | null {
   }
   if (root == null || root.ikm.includes('REPLACE')) return null;
   return deriveFromRoot(root.ikm, BOOT_CACHE_KEY_PURPOSE + ':' + ownCoreId(config));
+}
+
+/**
+ * The key of a `mac` the previous root signed (`auth.keyRootPrevious`, while
+ * the platform row records it: a change of root in progress), or null: a
+ * file written before this core switched to the new root is still used, and
+ * signed again at the next load.
+ */
+function previousMacKey (config: Pick<LocalConfig, 'get' | 'getLocal'>): Buffer | null {
+  let previous;
+  try {
+    previous = readKeyRootPreviousForPlatformRows({ get: (p: string) => readLocal(config, p) });
+  } catch {
+    return null;
+  }
+  if (previous == null || previous.ikm.includes('REPLACE')) return null;
+  return deriveFromRoot(previous.ikm, BOOT_CACHE_KEY_PURPOSE + ':' + ownCoreId(config));
+}
+
+function macMatches (key: Buffer, content: Omit<BootCacheContent, 'mac'>, given: Buffer): boolean {
+  const expected = Buffer.from(macOf(key, content), 'hex');
+  return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
 /** Whether `mac` is the one an earlier release computed (keyed from `auth.adminAccessKey` directly). */
@@ -271,7 +304,7 @@ function readChecked (file: string): { bytes: Buffer } | { problem: string; owne
  * version, this core's id, `mac`), or why it is not used (`owner`: the uid of
  * a file of another user).
  */
-export function readCacheFile (config: Pick<LocalConfig, 'get' | 'getLocal'>, file: string): { content: BootCacheContent } | { problem: string; owner?: number } | null {
+export function readCacheFile (config: Pick<LocalConfig, 'get' | 'getLocal'>, file: string): { content: BootCacheContent; signedUnderPrevious?: true } | { problem: string; owner?: number } | null {
   const read = readChecked(file);
   if (read == null || 'problem' in read) return read;
   let content: unknown;
@@ -290,13 +323,15 @@ export function readCacheFile (config: Pick<LocalConfig, 'get' | 'getLocal'>, fi
   const key = macKey(config);
   if (key == null) return { problem: NO_KEY_ROOT + ' to check it with' };
   const { mac, ...rest } = content as BootCacheContent;
-  const expected = Buffer.from(macOf(key, rest), 'hex');
   const given = /^[0-9a-f]{64}$/.test(mac) ? Buffer.from(mac, 'hex') : Buffer.alloc(0);
-  if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+  if (!macMatches(key, rest, given)) {
+    // Signed under the previous root (this core switched to a new one since): used, and signed again at the next load.
+    const previous = previousMacKey(config);
+    if (previous != null && macMatches(previous, rest, given)) return { content: content as BootCacheContent, signedUnderPrevious: true };
     if (isLegacyMac(config, rest, given)) {
       return { problem: 'its mac is keyed from auth.adminAccessKey by an earlier release; this release keys it from the key root: ignored this once, written again at the next load of the platform store' };
     }
-    return { problem: 'its mac does not match (edited, truncated, written by another core or platform, or the key root changed since: auth.keyRoot, else auth.adminAccessKey)' };
+    return { problem: 'its mac does not match (edited, truncated, written by another core or platform, or the key root changed since: auth.keyRoot, else auth.adminAccessKey; during a change of root, set auth.keyRootPrevious to the former root to keep using it)' };
   }
   return { content: content as BootCacheContent };
 }
@@ -329,7 +364,7 @@ export function judgeCache (config: LocalConfig, content: Pick<BootCacheContent,
       let opened: { stored: unknown; dest: unknown } | null = null;
       if (secret) {
         if (!settings.secrets) { refused.push({ id, why: 'this core takes no secret from the platform store (platform.configStore.secrets: false)' }); continue; }
-        const o = openSealed(family, coreId, key, cached, null, openingKey(family, config));
+        const o = openWithAny(family, coreId, key, cached, null, openingKeys(family, config));
         if ('refused' in o) { refused.push({ id, why: o.detail }); continue; }
         value = o.value;
         opened = { stored: cached, dest: o.hasDest ? o.dest : undefined };
@@ -404,6 +439,7 @@ function forgetProcessState (file: string | null): void {
   waitingEntries = [];
   checkDroppedKeys = new Set();
   refusedIds = new Set();
+  usedUnderPrevious = false;
 }
 
 /**
@@ -432,6 +468,7 @@ export function loadBootCache (config: CacheConfig, opts: { path?: string } = {}
     const { content } = read;
     state.rev = content.rev;
     state.writtenAt = content.writtenAt;
+    usedUnderPrevious = read.signedUnderPrevious === true;
     const judged = judgeCache(config, content);
     state.dropped = judged.refused.map((r) => r.id);
     refusedIds = new Set(state.dropped);
@@ -507,6 +544,33 @@ export function clearCacheScope (config: CacheConfig, why?: string): string[] {
     logger.warn(`[platform-config-cache-dropped] every cached value left out (${why}): this process starts on its files until the platform store answers`);
   }
   return ids;
+}
+
+/**
+ * After this process's first read of the platform row `key-root/check` (the
+ * master's key-root check at its start, before it forks a worker): when the
+ * file it read at its start (before the store answered, so before it knew
+ * the row) was signed under `auth.keyRootPrevious` and the row no longer
+ * records that root (a finished change: the file came back with a restore of
+ * the data directory, or was copied), its values leave the `store-cache`
+ * scope and the file is removed. Answers whether it did. Never throws.
+ */
+export function dropCacheOfFormerRoot (config: CacheConfig): boolean {
+  if (!usedUnderPrevious || previousMacKey(config) != null) return false;
+  usedUnderPrevious = false;
+  const why = 'signed under auth.keyRootPrevious, a key root the platform no longer records';
+  try {
+    // A load since then replaced the scope with the rows (and wrote the file again under the current root).
+    if (loadedState() == null) clearCacheScope(config, why);
+    const file = state.path;
+    const read = file != null ? readCacheFile(config, file) : null;
+    if (read != null && 'problem' in read && read.owner == null && removeBootCache(config, file)) {
+      logger.warn(`[platform-config-cache] ${file} removed: ${why}`);
+    }
+  } catch (err) {
+    logger.warn(`[platform-config-cache] the cache ${why} could not be dropped: ${(err as Error).message}`);
+  }
+  return true;
 }
 
 let writeWarned = false;
@@ -618,7 +682,7 @@ export function writeBootCache (config: Pick<LocalConfig, 'get' | 'getLocal'>): 
     if (key == null) throw new Error(NO_KEY_ROOT + ' to sign it with');
     const body = { v: CACHE_VERSION, coreId: ownCoreId(config), release: releaseOf(), rev: applied.rev, platform: sortedValues(applied.platform, 'platform'), core: sortedValues(applied.core, 'core') };
     const existing = readCacheFile(config, file);
-    if (existing != null && 'content' in existing) {
+    if (existing != null && 'content' in existing && existing.signedUnderPrevious !== true) {
       const { mac, writtenAt, ...was } = existing.content;
       if (canonical(was) === canonical(body)) return 'unchanged';
     }
@@ -645,6 +709,14 @@ export function rewriteBootCache (config: Pick<LocalConfig, 'get' | 'getLocal'>)
   try {
     const read = readCacheFile(config, file);
     if (read == null || 'problem' in read) throw new Error(read == null ? 'the file is gone' : read.problem);
+    // Never signed again under the current root: this process has not read the platform row yet, and a file of a
+    // change that is finished would then be accepted by every process. Removed: the workers start on their files.
+    if (read.signedUnderPrevious === true) {
+      removeBootCache(config, file);
+      logger.warn(`[platform-config-cache] ${file} removed, not written again without the values left out: it is signed under ` +
+        'auth.keyRootPrevious (the workers start on their files until the platform store answers)');
+      return 'removed';
+    }
     const key = macKey(config);
     if (key == null) throw new Error(NO_KEY_ROOT + ' to sign it with');
     const keep = (family: Family, values: Record<string, unknown>): Record<string, unknown> => {

@@ -305,8 +305,8 @@ auth:
   # keys derive from this base64 32-byte key when set, else from the key root
   # below. Setting or changing this key needs `bin/access-tokens.js rekey`
   # (core stopped): a core finding tokens under another key refuses to start.
-  # It also takes the tokens off the key root, which itself cannot be changed
-  # in this release. May differ between cores.
+  # It also takes the tokens off the key root: a later change of the root
+  # (below) then needs no token step on this core. May differ between cores.
   accessTokensKey: ''
   # SECRET, PLATFORM-WIDE, YAML-only: the key root, the same on every core.
   # The keys of stored tokens and session ids, TOTP secrets, the erasure
@@ -321,18 +321,24 @@ auth:
   # migrate), then set a new auth.adminAccessKey. New platform: a random value
   # of 32 characters or more (`openssl rand -base64 32`). It must differ from
   # auth.filesReadTokenSecret, cluster.peerKey and the rqlite password. A core
-  # whose root is not the one the platform's data was written under refuses
-  # to start (the platform store row key-root/check: never edit it by hand; a
-  # declared change of root comes with a later release). Back it up with the
-  # other platform secrets.
+  # whose root is not one the platform's data was written under refuses to
+  # start (the platform store row key-root/check: never edit it by hand). It
+  # changes only through a declared change, core by core:
+  # `node bin/keys.js change-root begin`, then `finish` (INSTALL.md, "Changing
+  # the key root"). Back it up with the other platform secrets.
   keyRoot: ''
   # SECRET, PLATFORM-WIDE, YAML-only: the key root the platform ran under
   # before auth.keyRoot, used as UTF-8 bytes, never decoded. Set only with
-  # auth.keyRoot, and different from it. While it is set, account-transfer
-  # claim and decline links made under it are still accepted. This release
-  # cannot declare a change of the key root: a core whose auth.keyRoot is not
-  # the one the platform records refuses to start, with or without this
-  # setting. Leave it empty.
+  # auth.keyRoot, and different from it, during a declared change of the key
+  # root: a core under the new root then still reads what is under the
+  # previous one (platform secret rows, telemetry headers, its boot cache,
+  # transfer links made under it) until `bin/platform-config.js secrets
+  # rekey --from-key-root-previous` seals the platform rows again. Once the
+  # platform no longer records it (after `change-root finish`), only the
+  # transfer links are read under it, while the auto-deletion sweep mails
+  # them again under the link key in effect: remove it once
+  # `node bin/keys.js change-root status` shows no transfer waiting. A root
+  # the platform does not record is warned about. Empty otherwise.
   keyRootPrevious: ''
   # Failed passwords are delayed per account, never locked out. Every check of
   # the account password counts on one tally: sign-in, account.changePassword

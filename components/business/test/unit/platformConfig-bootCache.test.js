@@ -639,6 +639,98 @@ describe('[PCBC] the boot cache of the platform configuration', function () {
     assert.equal(JSON.parse(fs.readFileSync(cacheFile, 'utf8')).release, apiVersion);
     assert.equal(bootCache.describeCacheFile(boilerConfig()).release, apiVersion);
   });
+
+  it('[PCB23] during a change of the key root: a file signed under auth.keyRootPrevious is signed again under the root in effect at the next load, even unchanged; once the platform row no longer records that root, such a file is refused', async () => {
+    const keyRoot = require('business/src/keys/keyRoot.ts');
+    const { KEY_ROOT_CHECK_ROW } = require('business/src/keys/keyRootGuard.ts');
+    const R1 = 'pcb-the-former-key-root-of-thirty-two-chars';
+    const R2 = 'pcb-the-new-key-root-of-at-least-thirty-two-chars';
+    const S1 = { auth: { adminAccessKey: ADMIN_KEY, keyRoot: R2, keyRootPrevious: R1 } };
+    const stored = { platform: { 'svc.name': 'Stored' } };
+    keyRoot.forgetRecordedKeyRootsForTests();
+    try {
+      await writeCache(stored, { auth: { adminAccessKey: ADMIN_KEY, keyRoot: R1 } });
+      const underR1 = fs.readFileSync(cacheFile, 'utf8');
+      assert.equal(JSON.parse(underR1).mac, signed(JSON.parse(underR1), R1).mac);
+      // A core switched to R2 with R1 as previous: the file is used...
+      let config = boilerConfig(S1);
+      assert.equal(bootCache.loadBootCache(config).usedAtBoot, true);
+      // ...and the same content is written again, signed under R2 (not `unchanged`).
+      const db = await storeWith(stored);
+      await db.setPlatformKv(KEY_ROOT_CHECK_ROW, JSON.stringify({ v: 1, checks: [keyRoot.keyRootCheck(R1), keyRoot.keyRootCheck(R2)], writtenAt: 1, coreId: 'pcb-a' }));
+      await pc.loadScope(config, db, 'pcb-a');
+      assert.equal(bootCache.writeBootCache(config), 'written');
+      const again = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+      assert.equal(again.mac, signed(again, R2).mac, 'signed under the root in effect');
+      assert.deepEqual(again.platform, JSON.parse(underR1).platform, 'the same content');
+      assert.equal(bootCache.writeBootCache(config), 'unchanged', 'then left as it is');
+      // The change finished: a load notes the row, and a file signed under R1 is no longer used.
+      fs.writeFileSync(cacheFile, underR1, { mode: 0o600 });
+      await db.setPlatformKv(KEY_ROOT_CHECK_ROW, JSON.stringify({ v: 1, checks: [keyRoot.keyRootCheck(R2)], writtenAt: 2, coreId: 'pcb-a', changed: { from: keyRoot.keyRootCheck(R1), at: 2 } }));
+      await pc.loadScope(config, db, 'pcb-a');
+      config = boilerConfig(S1);
+      const state = bootCache.loadBootCache(config);
+      assert.equal(state.usedAtBoot, false);
+      assert.match(state.problem ?? '', /mac does not match/);
+    } finally {
+      keyRoot.forgetRecordedKeyRootsForTests();
+    }
+  });
+
+  it('[KRBC1] a fresh process after a finished change (nothing noted yet) uses a file signed under auth.keyRootPrevious until its first read of the row: then its values are dropped and the file removed; during the change they stay; rewriteBootCache never signs such a file again', async () => {
+    const keyRoot = require('business/src/keys/keyRoot.ts');
+    const R1 = 'krbc-the-former-key-root-of-thirty-two-chars';
+    const R2 = 'krbc-the-new-key-root-of-at-least-thirty-two-chars';
+    const S1 = { auth: { adminAccessKey: ADMIN_KEY, keyRoot: R2, keyRootPrevious: R1 } };
+    const stored = { platform: { 'svc.name': 'Stored', 'svc.home': 'stored-home' } };
+    /** A fresh process under S1: the store not answered, nothing noted; the file read at its start. */
+    const freshProcess = () => {
+      pc.setLoadedStateForTests(null);
+      keyRoot.forgetRecordedKeyRootsForTests();
+      const config = boilerConfig(S1);
+      assert.equal(bootCache.loadBootCache(config).usedAtBoot, true, 'read before the store: the setting as it is');
+      assert.equal(config.get('svc:name'), 'Stored');
+      return config;
+    };
+    keyRoot.forgetRecordedKeyRootsForTests();
+    try {
+      await writeCache(stored, { auth: { adminAccessKey: ADMIN_KEY, keyRoot: R1 } });
+      const underR1 = fs.readFileSync(cacheFile, 'utf8');
+      // During the change (the row records both roots): kept.
+      let config = freshProcess();
+      keyRoot.noteRecordedKeyRoots([keyRoot.keyRootCheck(R1), keyRoot.keyRootCheck(R2)]);
+      assert.equal(bootCache.dropCacheOfFormerRoot(config), false);
+      assert.equal(config.get('svc:name'), 'Stored');
+      assert.equal(fs.readFileSync(cacheFile, 'utf8'), underR1);
+      // After finish (the row records R2 only): dropped at the first read of the row, the file removed.
+      config = freshProcess();
+      keyRoot.noteRecordedKeyRoots([keyRoot.keyRootCheck(R2)]);
+      assert.equal(bootCache.dropCacheOfFormerRoot(config), true);
+      assert.equal(config.get('svc:name'), 'Files', 'the files\' value');
+      assert.notEqual(config.getScopeAndValue('svc:name').scope, STORE_CACHE_SCOPE);
+      assert.equal(fs.existsSync(cacheFile), false, 'the file removed');
+      assert.equal(bootCache.dropCacheOfFormerRoot(config), false, 'once');
+      // A store-down start that dropped a key: the file signed under R1 is removed, never signed again under R2.
+      fs.writeFileSync(cacheFile, underR1, { mode: 0o600 });
+      config = freshProcess();
+      assert.deepEqual(bootCache.dropCachedKeys(config, (k) => k === 'svc.home', 'a boot check refused it'), ['platform:svc.home']);
+      assert.equal(bootCache.rewriteBootCache(config), 'removed');
+      assert.equal(fs.existsSync(cacheFile), false);
+      // A file signed under the root in effect is not touched.
+      await writeCache(stored, S1);
+      const underR2 = fs.readFileSync(cacheFile, 'utf8');
+      pc.setLoadedStateForTests(null);
+      keyRoot.forgetRecordedKeyRootsForTests();
+      config = boilerConfig(S1);
+      bootCache.loadBootCache(config);
+      keyRoot.noteRecordedKeyRoots([keyRoot.keyRootCheck(R2)]);
+      assert.equal(bootCache.dropCacheOfFormerRoot(config), false);
+      assert.equal(config.get('svc:name'), 'Stored');
+      assert.equal(fs.readFileSync(cacheFile, 'utf8'), underR2);
+    } finally {
+      keyRoot.forgetRecordedKeyRootsForTests();
+    }
+  });
 });
 
 describe('[CVBC] the boot cache on the container\'s own filesystem (published image)', function () {

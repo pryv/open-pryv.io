@@ -17,7 +17,8 @@
 //   node bin/platform-config.js set <key> <value>     # JSON, or a plain string
 //   node bin/platform-config.js set --secret <key>    # a secret: the value from stdin or --value-file, sealed
 //   node bin/platform-config.js secrets status        # every secret row: set, opens here, applied or why not
-//   node bin/platform-config.js secrets rekey --old-root-file <file> [--dry-run]   # seal again under the current key root
+//   node bin/platform-config.js secrets rekey --old-root-file <file> [--dry-run] [--force]   # seal again under the current key root
+//   node bin/platform-config.js secrets rekey --from-key-root-previous [--dry-run] [--force] # the same, from auth.keyRootPrevious
 //   node bin/platform-config.js unset <key>           # the key reads the files again
 //   node bin/platform-config.js seed [--keys a,b]     # copy this core's values where no row exists
 //   node bin/platform-config.js export                # JSON of the rows
@@ -312,7 +313,7 @@ async function listCommand (ctx) {
       else {
         console.log(key + ' ' + sealedText(pc, entry.value) + '  [' + (d.loadable ? 'platform store' : 'local') + ', ' + flags + '] opens here: ' +
           (opensHere(ctx, 'platform', entry.value) ? 'yes' : 'no') + (d.notApplied != null ? ', not applied on this core: ' + d.notApplied.detail : '') +
-          '; this core\'s files: ' + localSecretText(ctx, 'platform', key));
+          '; this core\'s files: ' + localSecretText(ctx, 'platform', key, entry));
       }
       continue;
     }
@@ -346,7 +347,7 @@ async function getCommand (ctx, key) {
   if (pc.keyDef(key) == null && entry == null) throw new pc.UnknownKeyError(key);
   const d = describe(ctx, key, entry, await pc.notAppliedRows(config, db));
   if (isSecretKey(pc, 'platform', key) || (entry != null && pc.isSealed(entry.value))) {
-    const local = pc.localSecretView('platform', config, key, d.local);
+    const local = pc.localSecretView('platform', config, key, d.local, pc.isSealed(entry?.value) ? entry.value.kc : undefined);
     console.log(JSON.stringify({
       key,
       secret: true,
@@ -525,8 +526,12 @@ async function seedCommand ({ config, db, pc }, keys, allowOrphans, withSecrets)
   if (withSecrets) {
     if (!pc.configStoreSettings(config).secrets) throw new Error('--with-secrets: this core takes no secret from the platform store (platform.configStore.secrets: false)');
     const sealing = pc.sealingKey('platform', config);
+    const guard = require('../components/business/src/keys/keyRootGuard.ts');
     if ('problem' in sealing) console.log('Platform secrets not seeded: ' + sealing.problem.message);
-    else {
+    else if (await guard.keyRootChangeDeclared(db)) {
+      console.log('Platform secrets not seeded (' + guard.KEY_ROOT_CHANGE_WRITE_REFUSED_ID + '): ' +
+        guard.keyRootChangeWriteMessage('each platform secret', 'use `set --secret <key> --force`'));
+    } else {
       const reader = await pc.readerWith(config, db);
       sealer = pc.writeSealer('platform', coreId, config, (p) => reader.get(p));
     }
@@ -649,6 +654,15 @@ async function importCommand ({ config, db, pc }, file, force, allowOrphans, wit
     console.error('platform-config: nothing imported:\n  ' + problems.join('\n  ') + (shortens ? SHORTEN_ELSEWHERE_HINT : ''));
     return 1;
   }
+  // A platform secret row is sealed under a key root: refused while a change of the key root is declared, unless --force (as set --secret).
+  const platformSecrets = Object.keys(entries).filter((key) => isSecretKey(pc, 'platform', key));
+  const guard = require('../components/business/src/keys/keyRootGuard.ts');
+  const duringChange = platformSecrets.length > 0 && await guard.keyRootChangeDeclared(db);
+  if (duringChange && !force) {
+    console.error('platform-config: nothing imported: refused (' + guard.KEY_ROOT_CHANGE_WRITE_REFUSED_ID + '): ' +
+      guard.keyRootChangeWriteMessage('the secret ' + platformSecrets.join(', '), 'repeat with --force', 'is sealed under the key root of the core that sealed it (written as it is)'));
+    return 1;
+  }
   // Each key judged with the other keys of the file applied, the sealed ones opened as a load opens them.
   const imported = new Map(Object.entries(entries));
   for (const [key, value] of imported) {
@@ -686,9 +700,11 @@ async function importCommand ({ config, db, pc }, file, force, allowOrphans, wit
       written.push(key);
       if (key === 'hostings') await recordOrphans(config, orphans.change);
       if (secret) {
-        await recordPlatformSecretAct(config, 'admin.cli.platformConfig.set', key, done.before == null ? null : pc.secretView(done.before.value), pc.secretView(done.after.value));
+        await recordPlatformSecretAct(config, 'admin.cli.platformConfig.set', key, done.before == null ? null : pc.secretView(done.before.value), pc.secretView(done.after.value),
+          duringChange ? { force: true, keyRootChangeDeclared: true } : {});
         // An older export puts an older credential back: its sealing time says so.
         console.log(key + ': ' + sealedText(pc, done.after.value) + ' sealed at ' + iso(done.after.value.at));
+        if (duringChange) console.error('Warning: ' + key + ' ' + guard.KEY_ROOT_CHANGE_FORCED_WARNING);
       }
     }
   } catch (err) {
@@ -1119,14 +1135,14 @@ function sealedText (pc, value) {
 
 /** Whether this core holds the key that opens a sealed value of the family. */
 function opensHere ({ config, pc }, family, value) {
-  const material = pc.openingKey(family, config);
-  return pc.isSealed(value) && material != null && material.check === value.kc;
+  // Under the root in effect, or the previous one while a change of root is in progress.
+  return pc.isSealed(value) && pc.openingKeys(family, config).some((m) => m.check === value.kc);
 }
 
-/** What this core's files give for a secret key, by fingerprint. */
-function localSecretText ({ config, pc }, family, key) {
+/** What this core's files give for a secret key, by fingerprint (under the key that sealed `row`, when this core holds it). */
+function localSecretText ({ config, pc }, family, key, row = null) {
   const local = config.getLocal(pc.configPath(key));
-  const v = pc.localSecretView(family, config, key, local);
+  const v = pc.localSecretView(family, config, key, local, pc.isSealed(row?.value) ? row.value.kc : undefined);
   if (!v.set) return 'none';
   return 'set' + (v.fingerprint != null ? ' (fingerprint ' + v.fingerprint + ')' : '');
 }
@@ -1194,12 +1210,12 @@ function readStdinSecret (prompt) {
 }
 
 /** The platform-trail record of a secret write of the platform rows (`before` / `after` as fingerprints; best-effort, exit 3). */
-async function recordPlatformSecretAct (config, act, key, before, after) {
+async function recordPlatformSecretAct (config, act, key, before, after, extra = {}) {
   try {
     const plan = shellTrail().shellTrailPlan(config, act);
     if (plan == null) return;
     if (plan.problem != null) throw new Error(plan.problem);
-    await shellTrail().writeShellRecord(plan, 'platform-config-cli', { target: { key }, diff: { before, after }, secret: true });
+    await shellTrail().writeShellRecord(plan, 'platform-config-cli', { target: { key }, diff: { before, after }, secret: true, ...extra });
   } catch (err) {
     recordsMissing++;
     console.error('platform-config: the platform-trail record of the write was not written: ' + ((err && err.message) || err));
@@ -1238,6 +1254,14 @@ async function setSecretCommand (ctx, family, args) {
     console.error('platform-config: refused: ' + sealing.problem.message);
     return 1;
   }
+  // A platform secret row is sealed under the key root: during a change, the cores still under the other root cannot open it
+  // (a row of this core, under core.secretsKey, is not affected).
+  const guard = require('../components/business/src/keys/keyRootGuard.ts');
+  const duringChange = family === 'platform' && await guard.keyRootChangeDeclared(db);
+  if (duringChange && !args.force) {
+    console.error('platform-config: refused (' + guard.KEY_ROOT_CHANGE_WRITE_REFUSED_ID + '): ' + guard.keyRootChangeWriteMessage('the secret ' + key, 'repeat with --force'));
+    return 1;
+  }
   const value = await readSecretValue(pc, family, key, args.valueFile);
   const errors = pc.valueErrors(key, value, family);
   if (errors != null) {
@@ -1255,8 +1279,9 @@ async function setSecretCommand (ctx, family, args) {
     : await pc.setEntry(db, key, value, by(config), opts);
   const view = (e) => e == null ? null : pc.secretView(e.value);
   if (family === 'core') await recordCoreAct(config, 'admin.cli.coreConfig.set', { coreId, key }, view(done.before), view(done.after), { secret: true });
-  else await recordPlatformSecretAct(config, 'admin.cli.platformConfig.set', key, view(done.before), view(done.after));
+  else await recordPlatformSecretAct(config, 'admin.cli.platformConfig.set', key, view(done.before), view(done.after), duringChange ? { force: true, keyRootChangeDeclared: true } : {});
   log(config, set + ' --secret ' + key + (args.force ? ' --force' : ''));
+  if (duringChange) console.error('Warning: ' + key + ' ' + guard.KEY_ROOT_CHANGE_FORCED_WARNING);
   const where = family === 'core' ? 'the row of core ' + coreId : 'the platform store';
   console.log(key + ': set, sealed in ' + where + ' ' + sealedText(pc, done.after.value) + sealedForText(pc, family, key, reader) + ' (revision ' + done.rev + '). ' +
     (family === 'core' ? 'This core reads it' : 'Running cores read it') + ' within platform.configPollSeconds' +
@@ -1301,7 +1326,7 @@ async function secretsStatusCommand (ctx) {
       text += why == null ? ', applied' : ', not applied (' + why.reason + ': ' + why.detail + ')';
       text += ', updated ' + iso(row.updatedAt) + ' on ' + row.updatedBy.coreId;
     }
-    text += '; this core\'s files: ' + localSecretText(ctx, family, key);
+    text += '; this core\'s files: ' + localSecretText(ctx, family, key, row);
     return text;
   };
   console.log('platform rows:');
@@ -1347,7 +1372,30 @@ function readKeyFile (option, file) {
 async function secretsRekeyCommand (ctx, family, args) {
   const { config, db, pc } = ctx;
   const rekey = require('../components/business/src/platformConfig/rekey.ts');
-  const former = family === 'core' ? readKeyFile('--old-key-file', args.oldKeyFile) : readKeyFile('--old-root-file', args.oldRootFile);
+  const former = family === 'core'
+    ? readKeyFile('--old-key-file', args.oldKeyFile)
+    : args.fromKeyRootPrevious ? previousRootOf(config) : readKeyFile('--old-root-file', args.oldRootFile);
+  if (former == null) {
+    console.error('platform-config: refused: --from-key-root-previous: auth.keyRootPrevious is not set in this configuration.');
+    return 1;
+  }
+  // The rows move to the root in effect: a core still under the previous root stops applying them (either form, while a change is declared).
+  let lagging = [];
+  const form = args.fromKeyRootPrevious ? '--from-key-root-previous' : '--old-root-file';
+  if (family === 'platform' && (args.fromKeyRootPrevious || await require('../components/business/src/keys/keyRootGuard.ts').keyRootChangeDeclared(db))) {
+    lagging = await coresNotUnderThisRoot(ctx);
+    const list = lagging.map((c) => c.id + ' (' + c.runsUnder + ')').join(', ');
+    if (lagging.length > 0 && args.dryRun) {
+      console.log('Note: core(s) not reporting the root in effect here: ' + list + '; the re-key is refused until they do (or --force).');
+    } else if (lagging.length > 0 && !args.force) {
+      console.error('platform-config: refused: ' + form + ': core(s) not reporting the root in effect here: ' + list +
+        '. Each one would stop applying the platform secrets and the telemetry headers until switched. Switch them first ' +
+        '(`node bin/keys.js change-root status`), or pass --force for a core that is gone.');
+      return 1;
+    } else if (lagging.length > 0) {
+      console.error('platform-config: warning: --force: re-keying while core(s) do not report the root in effect here: ' + list + '.');
+    }
+  }
   const opts = { dryRun: args.dryRun, by: by(config) };
   let done;
   try {
@@ -1381,6 +1429,10 @@ async function secretsRekeyCommand (ctx, family, args) {
   if (!args.dryRun && (done.resealed > 0 || done.telemetry === 'resealed')) {
     const record = { rekey: true, keys: done.changes.map((c) => ({ key: c.key, before: { set: true, fingerprint: c.before }, after: { set: true, fingerprint: c.after } })), left: done.unopened };
     if (family === 'platform') record.telemetry = done.telemetry;
+    if (lagging.length > 0) {
+      record.forced = true;
+      record.coresNotUnderRoot = lagging.map((c) => c.id);
+    }
     if (done.failed.length > 0) record.failed = done.failed;
     await recordRekey(config, family === 'core' ? 'admin.cli.coreConfig.rekey' : 'admin.cli.platformConfig.rekey', family === 'core' ? { coreId: thisCoreId(config) } : {}, record);
     log(config, (family === 'core' ? 'core secrets rekey' : 'secrets rekey') + ' ' + done.changes.map((c) => c.key).join(','));
@@ -1394,6 +1446,24 @@ async function secretsRekeyCommand (ctx, family, args) {
   }
   if (done.unopened.length > 0 || done.telemetry === 'unopened') return EXIT_REKEY_LEFT;
   return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
+}
+
+/**
+ * The cores of the platform (their core-info rows, and this core) whose
+ * progress row does not report the root this configuration runs under (a
+ * change declared: its side; else the root the platform records).
+ */
+async function coresNotUnderThisRoot ({ config, db }) {
+  const own = thisCoreId(config);
+  const ids = [...new Set([...(await db.getAllCoreInfos()).map((c) => c?.id).filter((id) => typeof id === 'string' && id !== ''), own])].sort();
+  const state = await require('../components/business/src/keys/keyRootGuard.ts').keyRootChangeState(db, config, ids);
+  const want = state.status.runsUnder ?? (state.status.state === 'match' ? 'recorded' : null);
+  return state.cores.filter((c) => c.listed && c.runsUnder !== want).map((c) => ({ id: c.id, runsUnder: c.runsUnder }));
+}
+
+/** `auth.keyRootPrevious` of this configuration (a declared change of root), or null when it is not set. */
+function previousRootOf (config) {
+  return require('../components/business/src/keys/keyRoot.ts').readKeyRootPrevious(config)?.ikm ?? null;
 }
 
 /** The platform-trail record of a re-key (best-effort: a failure is counted, exit 3). */
@@ -1562,6 +1632,7 @@ function parseArgs (list) {
     else if (a === '--no-secrets') out.noSecrets = true;
     else if (a === '--with-secrets') out.withSecrets = true;
     else if (a === '--old-root-file') out.oldRootFile = value();
+    else if (a === '--from-key-root-previous') out.fromKeyRootPrevious = true;
     else if (a === '--old-key-file') out.oldKeyFile = value();
     else if (a === '--dry-run') out.dryRun = true;
     else if (a.startsWith('--')) throw new Error('unknown option ' + a);
@@ -1583,7 +1654,9 @@ function parseArgs (list) {
       out.sub = rest.shift() ?? null;
       if (out.sub !== 'status' && out.sub !== 'rekey') throw new Error('unknown secrets command ' + JSON.stringify(out.sub) + ' (status, rekey)');
       exactly(0, 'secrets ' + out.sub + ' takes no argument');
-      if (out.sub === 'rekey' && out.oldRootFile == null) throw new Error('secrets rekey --old-root-file <file> [--dry-run]');
+      if (out.sub === 'rekey' && (out.oldRootFile == null) === (out.fromKeyRootPrevious !== true)) {
+        throw new Error('secrets rekey --old-root-file <file> | --from-key-root-previous [--dry-run] [--force] (one of the two)');
+      }
       break;
     }
     case 'cache': {
@@ -1615,8 +1688,9 @@ function parseArgs (list) {
   }
   if (out.withCoreRows && out.command !== 'import') throw new Error('--with-core-rows goes with import');
   if (out.keys != null && out.command !== 'seed') throw new Error('--keys goes with seed');
-  if (out.force && !['set', 'unset', 'import', 'revert'].includes(out.command) && !(out.command === 'core' && (out.sub === 'set' || out.sub === 'unset'))) {
-    throw new Error('--force goes with set, unset, import, revert, core set or core unset');
+  if (out.force && !['set', 'unset', 'import', 'revert'].includes(out.command) && !(out.command === 'core' && (out.sub === 'set' || out.sub === 'unset')) &&
+    !(out.command === 'secrets' && out.sub === 'rekey')) {
+    throw new Error('--force goes with set, unset, import, revert, core set, core unset or secrets rekey');
   }
   if (out.shortenLedgerRetention && (!['set', 'unset'].includes(out.command) || out.key !== SHORTEN_KEY)) {
     throw new Error('--shorten-ledger-retention goes with set or unset of ' + SHORTEN_KEY + ' only');
@@ -1631,6 +1705,7 @@ function parseArgs (list) {
   if (out.withSecrets && out.command !== 'seed') throw new Error('--with-secrets goes with seed');
   const rekey = (out.command === 'secrets' && out.sub === 'rekey') || (out.command === 'core' && out.sub === 'secrets-rekey');
   if (out.oldRootFile != null && !(out.command === 'secrets' && out.sub === 'rekey')) throw new Error('--old-root-file goes with secrets rekey');
+  if (out.fromKeyRootPrevious && !(out.command === 'secrets' && out.sub === 'rekey')) throw new Error('--from-key-root-previous goes with secrets rekey');
   if (out.oldKeyFile != null && !(out.command === 'core' && out.sub === 'secrets-rekey')) throw new Error('--old-key-file goes with core secrets rekey');
   if (out.dryRun && !rekey) throw new Error('--dry-run goes with secrets rekey or core secrets rekey');
   return out;
@@ -1648,13 +1723,18 @@ function printUsage (stream) {
     '  node bin/platform-config.js set --secret <key>  a secret (SMS endpoints): the value from stdin (a prompt',
     '                                                without echo, or a pipe) or --value-file <file> (mode 600),',
     '                                                never an argument; sealed under auth.keyRoot (which must be',
-    '                                                set), never printed back (a fingerprint instead)',
+    '                                                set), never printed back (a fingerprint instead); refused while',
+    '                                                a change of the key root is declared, unless --force',
     '  node bin/platform-config.js secrets status      every secret of the store: set, fingerprint, whether this core',
     '                                                opens and applies it (or why not), this core\'s file line',
-    '  node bin/platform-config.js secrets rekey --old-root-file <file> [--dry-run]',
+    '  node bin/platform-config.js secrets rekey --old-root-file <file> [--dry-run] [--force]',
+    '  node bin/platform-config.js secrets rekey --from-key-root-previous [--dry-run] [--force]',
     '                                                after a change of auth.keyRoot: seal again under it the platform',
     '                                                secret rows (and the stored telemetry headers) that open under',
-    '                                                the former root read from <file> (mode 600, never an argument);',
+    '                                                the former root read from <file> (mode 600, never an argument),',
+    '                                                or from auth.keyRootPrevious; with either, while a change of',
+    '                                                root is declared: refused while a core does not report the root',
+    '                                                in effect here, --force for a core that is gone, recorded;',
     '                                                rows under neither key are listed and left (exit 2); restart',
     '                                                nothing: the cores follow at their next poll',
     '  node bin/platform-config.js unset <key>         remove the row: the key reads the files again',
@@ -1664,11 +1744,13 @@ function printUsage (stream) {
     '  node bin/platform-config.js import <file>       set every key of an export\'s entries (or of { key: value });',
     '                                                all are checked first, then written one by one: a store',
     '                                                failure part way leaves the keys written so far (both',
-    '                                                lists are printed)',
+    '                                                lists are printed); a platform secret is refused while a',
+    '                                                change of the key root is declared, unless --force',
     '  node bin/platform-config.js history             the last changes (100 kept), newest first',
     '  node bin/platform-config.js revert <rev>        write back the values the change of <rev> replaced (refused',
-    '                                                when a row changed since, for a sensitive value, or when it',
-    '                                                would lower or remove the erasure ledger\'s retention)',
+    '                                                when a row changed since, for a sensitive value, so never for',
+    '                                                a secret, or when it would lower or remove the erasure',
+    '                                                ledger\'s retention)',
     '  node bin/platform-config.js files-report        each key set in this core\'s files, environment or command',
     '                                                line: removable (equal to the default or to the store row',
     '                                                applied here), movable (the store can hold it), or floor',
@@ -1693,7 +1775,9 @@ function printUsage (stream) {
     '                                                last load, read by its processes when they start): file,',
     '                                                revision, age, keys and values (works while the store is down;',
     '                                                not checked against the key root: with a root that is not the',
-    '                                                platform\'s, the cache reads as not matching its mac)',
+    '                                                platform\'s, the cache reads as not matching its mac; a file',
+    '                                                signed under auth.keyRootPrevious, while it is set, is used:',
+    '                                                this command does not read the platform row)',
     '  node bin/platform-config.js cache clear         remove it: the processes started next take their files\'',
     '                                                values until the store answers (says which values the boot',
     '                                                checks require that the files do not hold)',
@@ -1706,7 +1790,8 @@ function printUsage (stream) {
     '                    core refuse it (as the API does, they refuse it without this option); unset, core unset,',
     '                    revert: remove the row of a key the boot checks require (service.*, auth.trustedApps,',
     '                    the password-reset and verification pages), refused without it: the cores whose files',
-    '                    lack the line lose the value at once',
+    '                    lack the line lose the value at once; set --secret, import: write a platform secret',
+    '                    while a change of the key root is declared (warned, recorded in the platform trail)',
     '  --shorten-ledger-retention',
     '                    set, unset of accountErasure.ledger.retentionDays only: lower or remove its store',
     '                    row, which the store otherwise only lengthens (the API, the portal and --force',
