@@ -117,7 +117,7 @@ function configFor ({ work, pg, engine, port, rqlitePort, brokerPort, rqlited })
     services: { email: { sendWelcome: false, sendResetPassword: false, sendVerifyEmail: false } },
     http: { ip: '127.0.0.1', port },
     dnsLess: { isActive: true, publicUrl: `http://127.0.0.1:${port}/` },
-    auth: { adminAccessKey: ADMIN_KEY, trustedApps: APP_ID + '@*', passwordResetPageURL: 'http://127.0.0.1/reset-password' },
+    auth: { adminAccessKey: ADMIN_KEY, keyRoot: ADMIN_KEY, trustedApps: APP_ID + '@*', passwordResetPageURL: 'http://127.0.0.1/reset-password' },
     cluster: { apiWorkers: 1, hfsWorkers: 0, previewsWorker: false },
     tcpBroker: { port: brokerPort },
     logs: {

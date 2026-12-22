@@ -218,7 +218,7 @@ describe('[KRC] the previous key root and the progress rows', () => {
 
   it('[KRM1] auth.keyRoot is mandatory: unset is a problem (both modes) naming the release and the steps, the setup check is blocking, default-config.yml says it', () => {
     assert.match(KEY_ROOT_MANDATORY_FROM, /^2\.0\.0(-rc\.\d+)?$/);
-    assert.ok(KEY_ROOT_UNSET_PROBLEM.includes('from ' + KEY_ROOT_MANDATORY_FROM + ' a core without it does not start'));
+    assert.ok(KEY_ROOT_UNSET_PROBLEM.includes('since ' + KEY_ROOT_MANDATORY_FROM + ' a core without it does not start'));
     assert.match(KEY_ROOT_UNSET_PROBLEM, /set auth\.keyRoot to the current value of auth\.adminAccessKey on every core and restart .*then rotate auth\.adminAccessKey/);
     for (const production of [false, true]) {
       const unset = describeKeyRoot(configOf({ 'auth:adminAccessKey': ADMIN }), { production });

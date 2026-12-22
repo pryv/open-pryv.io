@@ -58,7 +58,7 @@ const CACHE_MAX_ENTRIES = 256;
 export const KEY_ROOT_MANDATORY_FROM = '2.0.0-rc.112';
 
 /** The problem while `auth.keyRoot` is not set (and `auth.adminAccessKey` is): no value in it. */
-export const KEY_ROOT_UNSET_PROBLEM = 'auth.keyRoot is not set: from ' + KEY_ROOT_MANDATORY_FROM + ' a core without it ' +
+export const KEY_ROOT_UNSET_PROBLEM = 'auth.keyRoot is not set: since ' + KEY_ROOT_MANDATORY_FROM + ' a core without it ' +
   'does not start (the keys of stored tokens, TOTP secrets, the erasure ledger and others would be derived from ' +
   'auth.adminAccessKey, which is also sent as a credential). Existing platform: set auth.keyRoot to the current value of ' +
   'auth.adminAccessKey on every core and restart (every derived key stays the same, nothing stored changes), then ' +

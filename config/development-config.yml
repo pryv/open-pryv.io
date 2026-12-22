@@ -12,6 +12,9 @@ logs:
       days: 14
 auth:
   adminAccessKey: dev-only-admin-access-key
+  # Mandatory (a core without it refuses to start); equal to the admin key so the keys a development checkout
+  # derived before it was mandatory stay the same.
+  keyRoot: dev-only-admin-access-key
   # Public values so a stock checkout boots under NODE_ENV=development: the
   # default-config value is a `REPLACE ME` sentinel and the key is required
   # unconditionally, so without this the master exits 1 during validation.

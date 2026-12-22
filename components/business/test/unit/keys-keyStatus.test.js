@@ -268,7 +268,7 @@ describe('[KYT] the key-root check of the command-line tools', () => {
     // the admin key without auth.keyRoot: refused as unset, before the row is compared
     const unset = await refusal(keyRootBeforeTool({ kv, config: configOf({ 'auth:adminAccessKey': ADMIN }), tool: 'bin/x.js', warn }));
     assert.equal(unset.name, KEY_ROOT_MISMATCH_ERROR_NAME);
-    assert.match(unset.message, /^bin\/x\.js: auth\.keyRoot is not set: from 2\.0\.0-rc\.\d+ a core without it does not start/);
+    assert.match(unset.message, /^bin\/x\.js: auth\.keyRoot is not set: since 2\.0\.0-rc\.\d+ a core without it does not start/);
     assert.match(unset.message, /Refusing to run/);
     for (const s of [ROOT, OTHER_ROOT, ADMIN]) assert.ok(!unset.message.includes(s));
     // no root at all while the platform has recorded one: refused

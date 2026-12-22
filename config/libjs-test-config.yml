@@ -24,6 +24,9 @@ access:
 # the lib-js suite against a throwaway local dev server).
 auth:
   adminAccessKey: 'libjs-test-admin-key'
+  # Mandatory: a core without it refuses to start. The suite replaces it with the key root of the workspace's
+  # test-config.yml, so the spawned servers derive the same keys as the test processes.
+  keyRoot: 'libjs-test-admin-key'
   filesReadTokenSecret: 'libjs-test-files-secret'
   # Email verification is on by default, so the servers this overlay configures
   # need the page URL; without it they would boot with a warning and the

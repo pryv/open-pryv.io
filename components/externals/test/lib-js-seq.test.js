@@ -102,11 +102,11 @@ function engineEnvFromTestConfig () {
   return env;
 }
 
-/** The auth.adminAccessKey of this workspace's test-config.yml (YAML scalar as written), or null. */
-function adminAccessKeyFromTestConfig () {
+/** An `auth.<key>` scalar of this workspace's test-config.yml (as written), or null. */
+function authSettingFromTestConfig (key) {
   try {
     const cfg = fs.readFileSync(path.resolve(SERVICE_CORE_DIR, 'config/test-config.yml'), 'utf8');
-    const m = cfg.match(/^auth:[\s\S]*?\n\s+adminAccessKey:\s*(\S+)/m);
+    const m = cfg.match(new RegExp('^auth:[\\s\\S]*?\\n\\s+' + key + ':\\s*(\\S+)', 'm'));
     return m ? m[1] : null;
   } catch (e) {
     return null;
@@ -157,12 +157,14 @@ if (!libJsAvailable()) {
     overlay = overlay
       .replace('port: 3001', 'port: ' + API_PORT + '\n  hfsPort: ' + HFS_PORT)
       .replaceAll('l.backloop.dev:3000', 'l.backloop.dev:' + PROXY_PORT);
-    // Access tokens are stored under keys derived from auth.adminAccessKey. On
+    // Access tokens are stored under keys derived from auth.keyRoot. On
     // SQLite the spawned servers write into the user databases the rest of the
     // run reads (the PostgreSQL dev servers use a database of their own), so
     // they must derive the same keys as the test processes.
-    const testAdminKey = adminAccessKeyFromTestConfig();
+    const testAdminKey = authSettingFromTestConfig('adminAccessKey');
     if (testAdminKey != null) overlay = overlay.replace(/adminAccessKey: .*/, 'adminAccessKey: ' + testAdminKey);
+    const testKeyRoot = authSettingFromTestConfig('keyRoot');
+    if (testKeyRoot != null) overlay = overlay.replace(/keyRoot: .*/, 'keyRoot: ' + testKeyRoot);
     fs.writeFileSync(OVERRIDE_DST, overlay);
 
     // Kill leftover servers of OUR OWN from a previous run (including tcp_pubsub
