@@ -177,6 +177,8 @@ class MemberMintRegistry {
   private readonly locks = new Map<string, Array<{ token: string; at: number }>>();
   private lockSeq = 0;
   private readonly noticed = new Map<string, number>();
+  // When the fallback to this process's buckets was last logged.
+  private fallbackWarnedAt = -Infinity;
 
   constructor (options: RegistryOptions) {
     this.options = options;
@@ -256,9 +258,16 @@ class MemberMintRegistry {
     try {
       return await this.casReserve(this.store, 'shared', kind, membershipAccessId);
     } catch (err: unknown) {
-      this.options.logger?.debug?.('cmc/memberMintBudget: the shared store failed; counted in this process', {
-        error: String((err as Error)?.message || err),
-      });
+      // Said at `warn`, once a minute at most: while the shared store fails,
+      // each worker counts on its own, so the budgets in force are the
+      // configured ones times the number of workers.
+      const now = this.now();
+      if (now - this.fallbackWarnedAt >= NOTICE_EVERY_MS) {
+        this.fallbackWarnedAt = now;
+        this.options.logger?.warn?.('cmc/memberMintBudget: the shared budget store failed; budgets are counted per worker process meanwhile', {
+          error: String((err as Error)?.message || err),
+        });
+      }
       return await this.casReserve(this.local, 'local', kind, membershipAccessId);
     }
   }
