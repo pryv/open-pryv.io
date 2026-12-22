@@ -566,7 +566,10 @@ to record them as lost unless `--lose-previous` is added. Accounts that cannot b
 storage error) are listed and recorded as not read, so `forget` always lets the core start. The core refused at its
 start has stopped its rqlited as it exited: on a core that spawns its own (`storages.engines.rqlite.external` not
 set), `bin/keys.js rekey-envelopes` starts it for the command when nothing answers at `storages.engines.rqlite.url`
-nor on `storages.engines.rqlite.raftPort`, and stops it after, also on SIGINT, SIGTERM or SIGHUP. Run it with the
+nor on `storages.engines.rqlite.raftPort`, and stops it after, also on SIGINT, SIGTERM, SIGHUP or SIGQUIT (exit code
+128 + the signal's number, once rqlited has stopped). That rqlited's output is appended to
+`storages.engines.rqlite.logFile` when set, else to `<dataDir>.keys-tool.log` next to the data dir (the path is said
+on stderr), never to the tool's own output: piping the command into `head` or `less` is safe. Run it with the
 core's configuration, the core not running (stop the unit or container that restarts it first), and as the user the
 core runs as: it refuses when another user owns the rqlite data dir (an rqlited started as root would leave files the
 core cannot open). It also refuses on a core that never completed a start (no Raft state in the data dir, or a join

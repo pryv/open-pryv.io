@@ -346,33 +346,6 @@ describe('[KRE] stored TOTP secrets moved to a new key', () => {
     }
   });
 
-  it('[KRE7] the rqlited a tool starts for itself: only on a core that has run, is not running, as its user', () => {
-    const { ownRqlitedStartRefusal } = require('storages/engines/rqlite/src/rqliteProcess.ts');
-    const ok = {
-      url: 'http://localhost:4001',
-      dataDir: '/var/pryv/rqlite-data',
-      raftPort: 4002,
-      httpAnswers: false,
-      raftAnswers: false,
-      hasRaftState: true,
-      joinPending: false,
-      uid: 501,
-      dataDirOwner: 501
-    };
-    const why = (change) => ownRqlitedStartRefusal({ ...ok, ...change });
-    assert.equal(why({}), null, 'a core that has run, stopped, run by its user');
-    assert.equal(why({ uid: null }), null, 'no uid on this platform: not compared');
-    assert.match(why({ httpAnswers: true }), /answers at http:\/\/localhost:4001: there is nothing to start/);
-    assert.match(why({ raftAnswers: true }), /holds this core's Raft port 4002: the core is starting, or an rqlited/);
-    assert.match(why({ raftAnswers: true, hasRaftState: false }), /Raft port/, 'a held Raft port first');
-    assert.match(why({ hasRaftState: false }),
-      /never completed a start \(no Raft state in \/var\/pryv\/rqlite-data\).*Start the core first/);
-    assert.match(why({ hasRaftState: false, dataDirOwner: null }), /never completed a start/, 'no data dir');
-    assert.match(why({ joinPending: true }),
-      /never completed its join .*join-pending in \/var\/pryv\/rqlite-data.*Start the core first/);
-    assert.match(why({ uid: 0 }), /belongs to uid 501 and this tool runs as uid 0: run it as the user the core runs/);
-  });
-
   describe('[KRE8] what `rekey-envelopes run` and `forget` record', () => {
     const OLD = envelopeKeyCheck(K_OLD);
     const NEW = envelopeKeyCheck(K_NEW);

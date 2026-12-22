@@ -597,7 +597,7 @@ describe('[KREA] bin/keys.js rekey-envelopes: the TOTP secrets moved to a new ke
       storages__engines__rqlite__raftPort: String(raftPort),
       storages__engines__rqlite__dataDir: dataDir,
       storages__engines__rqlite__binPath: bin,
-      // no log file: rqlited's output goes to the tool's own streams (stderr)
+      // no log file: the rqlited the tool starts writes to <dataDir>.keys-tool.log, never to the tool's streams
       storages__engines__rqlite__logFile: '',
       ...envOf(K_OTHER)
     };
@@ -614,11 +614,16 @@ describe('[KREA] bin/keys.js rekey-envelopes: the TOTP secrets moved to a new ke
       assert.equal(res.status, 0, res.stdout + res.stderr);
       assert.match(res.stderr, /no platform store answers at http:\/\/localhost:\d+ .*starting its rqlited for this command/);
       assert.match(res.stdout, /Recorded on this core: the key in effect is the key of the TOTP secrets/);
-      assert.ok(!res.stdout.includes('[rqlited]'), 'the output of rqlited goes to stderr');
+      assert.ok(!res.stdout.includes('[rqlited]'), 'the output of rqlited is not on stdout');
+      // rqlited's own output goes to a file next to the data dir, not to the tool's stderr (a pipe there can close).
+      const toolLog = dataDir + '.keys-tool.log';
+      assert.ok(res.stderr.includes('rqlited output: ' + toolLog), res.stderr);
+      assert.match(fs.readFileSync(toolLog, 'utf8'), /\[store\]/, 'rqlited logged to its file');
+      assert.doesNotMatch(res.stderr, /\[store\]/, 'nothing of rqlited\'s own log on the tool\'s stderr');
       assertNoSecret(res.stdout + res.stderr, 'forget with its own rqlited');
       assert.equal(await rqliteProcess.answersAt(url), false, 'the rqlited the tool started is stopped');
 
-      // The same path with --json: stdout holds the JSON and nothing else (rqlited writes to stderr).
+      // The same path with --json: stdout holds the JSON and nothing else.
       const st = runCli(['rekey-envelopes', 'status', '--json'], cliEnv);
       assert.ok([0, 2].includes(st.status), st.stdout + st.stderr);
       assert.match(st.stderr, /starting its rqlited for this command/);
@@ -682,7 +687,106 @@ describe('[KREA] bin/keys.js rekey-envelopes: the TOTP secrets moved to a new ke
       if (rqliteProcess.isRunning()) await rqliteProcess.stop(quiet, quiet);
     }
   });
+
+  it('[KREA9] a signal to `rekey-envelopes` that started the core\'s rqlited: rqlited stopped, then the exit code ' +
+    'of the signal', async function () {
+    const rqliteProcess = require('storages/engines/rqlite/src/rqliteProcess.ts');
+    if (rqliteProcess.isRunning()) this.skip();
+    let bin = path.resolve(REPO_ROOT, config.get('storages:engines:rqlite:binPath') || 'bin-ext/rqlited');
+    if (!fs.existsSync(bin)) {
+      const which = spawnSync('which', ['rqlited'], { encoding: 'utf8' });
+      if (which.status !== 0 || which.stdout.trim() === '') this.skip();
+      bin = which.stdout.trim();
+    }
+    const [httpPort, raftPort] = await freePorts(2);
+    const url = `http://localhost:${httpPort}`;
+    const dataDir = fs.mkdtempSync(path.join(tmp, 'rqlite-sig-'));
+    const engine = { ...(config.get('storages:engines:rqlite') || {}), url, raftPort, dataDir, binPath: bin, external: false, logFile: path.join(tmp, 'rqlited-krea9.log') };
+    const reader = { get: (k) => (k === 'storages:engines:rqlite' ? engine : config.get(k)) };
+    const quiet = () => {};
+    const cliEnv = {
+      storages__platform__engine: 'rqlite',
+      storages__engines__rqlite__url: url,
+      storages__engines__rqlite__raftPort: String(raftPort),
+      storages__engines__rqlite__dataDir: dataDir,
+      storages__engines__rqlite__binPath: bin,
+      storages__engines__rqlite__logFile: '',
+      ...envOf(K_DEF)
+    };
+    try {
+      // A core that has run (Raft state), now stopped.
+      await rqliteProcess.start(rqliteProcess.startOptionsFromConfig(reader, quiet, quiet));
+      await rqliteProcess.stop(quiet, quiet);
+      assert.equal(await rqliteProcess.answersAt(url), false);
+
+      // Signalled as soon as the tool says it starts rqlited (before or around the spawn), once rqlited is spawned
+      // (the tool waiting for it to be ready), and once it is ready (the command using the store, which then fails
+      // under it): each time rqlited is stopped before the tool exits, with the signal's code.
+      const cases = [
+        { signal: 'SIGINT', code: 130, on: /starting its rqlited for this command/ },
+        { signal: 'SIGTERM', code: 143, on: /\[rqlited\] Starting rqlited: /, spawned: true },
+        { signal: 'SIGHUP', code: 129, on: /\[rqlited\] rqlited HTTP API ready/, spawned: true, inCommand: true }
+      ];
+      for (const c of cases) {
+        const res = await runCliSignalledOn(['rekey-envelopes', 'status'], cliEnv, c.on, c.signal);
+        assert.ok(res.sent, 'the signal was sent: ' + res.stderr);
+        assert.equal(res.code, c.code, `${c.signal}: exit ${res.code} (signal ${res.signal}): ${res.stderr}`);
+        assert.match(res.stderr, new RegExp(`${c.signal}: stopping the rqlited this command started`));
+        if (c.spawned) assert.match(res.stderr, /\[rqlited\] rqlited exited \(code=/, 'the tool saw rqlited exit');
+        if (!c.inCommand) assert.doesNotMatch(res.stderr, /^Error: /m, 'the signal is what is reported');
+        assert.equal(await rqliteProcess.answersAt(url), false, `${c.signal}: nothing answers on the HTTP API`);
+        assert.equal(await portAnswers(raftPort), false, `${c.signal}: the Raft port is free`);
+      }
+      // No rqlited left behind to bind the ports late.
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      assert.equal(await rqliteProcess.answersAt(url), false);
+      assert.equal(await portAnswers(raftPort), false);
+    } finally {
+      if (rqliteProcess.isRunning()) await rqliteProcess.stop(quiet, quiet);
+    }
+  });
 });
+
+/**
+ * `bin/keys.js` run asynchronously, sent `signal` once its stderr matches
+ * `pattern`; resolves on close with its exit code and output.
+ */
+function runCliSignalledOn (args, env, pattern, signal) {
+  const { spawn } = require('node:child_process');
+  return new Promise((resolve, reject) => {
+    const child = spawn('node', [path.join(REPO_ROOT, 'bin', 'keys.js'), ...args], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, ...childStorageEngineEnv(), ...env }
+    });
+    let stdout = '';
+    let stderr = '';
+    let sent = false;
+    const timer = setTimeout(() => child.kill('SIGKILL'), 120000);
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => {
+      stderr += d;
+      if (!sent && pattern.test(stderr)) {
+        sent = true;
+        child.kill(signal);
+      }
+    });
+    child.once('error', reject);
+    child.once('close', (code, sig) => {
+      clearTimeout(timer);
+      resolve({ code, signal: sig, sent, stdout, stderr });
+    });
+  });
+}
+
+/** Whether something accepts connections on `port` of the loopback. */
+function portAnswers (port) {
+  const net = require('node:net');
+  return new Promise((resolve) => {
+    const s = net.connect({ host: '127.0.0.1', port });
+    s.once('connect', () => { s.destroy(); resolve(true); });
+    s.once('error', () => resolve(false));
+  });
+}
 
 /** `n` TCP ports free on this host now. */
 async function freePorts (n) {

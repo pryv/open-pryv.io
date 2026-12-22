@@ -181,10 +181,13 @@ not answer. For rekey-envelopes only, on a core that spawns its own rqlited
 (storages.engines.rqlite.external not set) whose rqlited answers neither on
 its HTTP API nor on its Raft port (the core is stopped, or refused at its
 start), the tool starts that rqlited with the core's settings for the command
-and stops it after, also on SIGINT, SIGTERM or SIGHUP; its output goes to
-stderr. It is refused (exit code 2) on a core that never completed a start
-(no Raft state, or a join left pending: start the core first) and when run as
-another user than the owner of the data dir. On a multi-core node the
+and stops it after, also on SIGINT, SIGTERM, SIGHUP or SIGQUIT (exit code
+128 + the signal's number, once rqlited has stopped); its output is appended
+to storages.engines.rqlite.logFile when set, else to <dataDir>.keys-tool.log
+next to the data dir (the path is said on stderr). It is refused (exit code
+2) on a core that never completed a start (no Raft state, or a join left
+pending: start the core first) and when run as another user than the owner
+of the data dir. On a multi-core node the
 rqlited it starts takes part in the platform's cluster for the command. Stop
 the unit or container that restarts a refused core first.
 
@@ -260,6 +263,15 @@ require('@pryv/boiler').init({
 const keyStatus = require('../components/business/src/keys/keyStatus.ts');
 const keyRootGuard = require('../components/business/src/keys/keyRootGuard.ts');
 
+// Declared before the main function runs (its catch reads them, also on a usage error).
+/** Whether this command started the core's rqlited (set from its spawn on; stopped before the command exits). */
+let ownRqlited = false;
+/** The stop of that rqlited once begun: every caller awaits the same one. */
+let ownRqlitedStop = null;
+/** The exit code of the signal that stopped this command (128 + its number), or null. */
+let signalExitCode = null;
+const rqlitedLog = (msg) => console.error('[rqlited] ' + msg);
+
 (async () => {
   try {
     const args = parseArgs(argv);
@@ -280,18 +292,17 @@ const keyRootGuard = require('../components/business/src/keys/keyRootGuard.ts');
         code = 1;
     }
     await stopOwnRqlited();
-    await exitOnceWritten(code);
+    await exitOnceWritten(signalExitCode ?? code);
   } catch (err) {
-    console.error('Error: ' + (err?.message ?? String(err)));
-    if (process.env.DEBUG) console.error(err?.stack);
+    // A command cut by a signal fails on its store: the signal is what is reported.
+    if (signalExitCode == null) {
+      console.error('Error: ' + (err?.message ?? String(err)));
+      if (process.env.DEBUG) console.error(err?.stack);
+    }
     try { await stopOwnRqlited(); } catch { /* exit anyway */ }
-    await exitOnceWritten(err?.name === keyRootGuard.KEY_ROOT_CHANGE_ERROR_NAME ? 2 : 1);
+    await exitOnceWritten(signalExitCode ?? (err?.name === keyRootGuard.KEY_ROOT_CHANGE_ERROR_NAME ? 2 : 1));
   }
 })();
-
-/** Whether this command started the core's rqlited (set from its spawn on; stopped before the command exits). */
-let ownRqlited = false;
-const rqlitedLog = (msg) => console.error('[rqlited] ' + msg);
 
 /**
  * The platform store of this core (opened as a core opens it). With
@@ -319,7 +330,8 @@ async function reachOwnRqlited (config, mayStart) {
   if (await rqliteProcess.answersAt(url)) return;
   if (!mayStart) {
     throw new Error(`no platform store answers at ${url} (this core is stopped, starting, or refused at its start): ` +
-      'start the core first (only `bin/keys.js rekey-envelopes` starts this core\'s rqlited for itself)');
+      'start the core first; on a core refused at its start over its envelope keys, ' +
+      '`node bin/keys.js rekey-envelopes status` works with the core stopped (it starts this core\'s rqlited for itself)');
   }
   const opts = rqliteProcess.startOptionsFromConfig(config, rqlitedLog, rqlitedLog);
   // Gathered again (HTTP included) just before deciding.
@@ -330,39 +342,60 @@ async function reachOwnRqlited (config, mayStart) {
     throw refusal(`no platform store answers at ${url}, and this core's rqlited is not started for this command: ` +
       why + '. Nothing started.');
   }
+  // Before the line below: a signal sent on seeing it finds the handlers in place.
+  stopOwnRqlitedOnSignal();
   console.error(`bin/keys.js: no platform store answers at ${url} (this core is stopped, or refused at its start): ` +
     'starting its rqlited for this command (stopped after it).');
-  stopOwnRqlitedOnSignal();
   // From the spawn on: a start that fails with its child alive (not ready in time) is stopped too.
   ownRqlited = true;
   try {
-    await rqliteProcess.start({ ...opts, outputToStderr: true });
+    await rqliteProcess.start({ ...opts, logFile: ownRqlitedLogFile(opts) });
   } catch (err) {
     await stopOwnRqlited();
     throw err;
   }
 }
 
-/** Stops the rqlited this command started, letting it take its snapshot. */
-async function stopOwnRqlited () {
-  if (!ownRqlited) return;
-  ownRqlited = false;
-  const rqliteProcess = require('../storages/engines/rqlite/src/rqliteProcess.ts');
-  await rqliteProcess.stop(rqlitedLog, rqlitedLog);
+/**
+ * Where the rqlited this command starts writes its output: the core's
+ * `storages.engines.rqlite.logFile` when set, else `<dataDir>.keys-tool.log`
+ * next to the data dir (as its credentials file). Never this tool's own
+ * stderr: when that is a pipe whose reader goes away (`| head`, an ended
+ * `docker exec`), rqlited's next line, during its snapshot-on-close, would
+ * kill it with SIGPIPE (seen with rqlited 10.1).
+ */
+function ownRqlitedLogFile (opts) {
+  if (opts.logFile != null && opts.logFile !== '') return opts.logFile;
+  const dataDir = path.isAbsolute(opts.dataDir) ? opts.dataDir : path.resolve(process.cwd(), opts.dataDir);
+  return dataDir + '.keys-tool.log';
 }
 
 /**
- * On SIGINT, SIGTERM or SIGHUP the rqlited this command started is stopped
- * before it exits (128 + the signal's number): without it rqlited would
- * outlive the tool, holding the core's ports and data dir.
+ * Stops the rqlited this command started, letting it take its snapshot. Every
+ * caller (the command's end, its error path, a signal) awaits the same stop.
+ */
+async function stopOwnRqlited () {
+  if (ownRqlited) {
+    ownRqlited = false;
+    const rqliteProcess = require('../storages/engines/rqlite/src/rqliteProcess.ts');
+    ownRqlitedStop = rqliteProcess.stop(rqlitedLog, rqlitedLog);
+  }
+  if (ownRqlitedStop != null) await ownRqlitedStop;
+}
+
+/**
+ * On SIGINT, SIGTERM, SIGHUP or SIGQUIT the rqlited this command started is
+ * stopped, and the tool exits with 128 + the signal's number only once it has
+ * exited (also when the command was already stopping it): without it rqlited
+ * would outlive the tool, holding the core's ports and data dir.
  */
 function stopOwnRqlitedOnSignal () {
-  let stopping = false;
-  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129], ['SIGQUIT', 131]]) {
     process.on(signal, () => {
-      if (stopping) return;
-      stopping = true;
+      if (signalExitCode != null) return;
+      signalExitCode = code;
       console.error(`bin/keys.js: ${signal}: stopping the rqlited this command started`);
+      // Exits at once after the stop: the command's own path must not go on to a start or a write.
       stopOwnRqlited().catch(() => {}).finally(() => process.exit(code));
     });
   }

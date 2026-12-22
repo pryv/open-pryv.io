@@ -108,11 +108,6 @@ interface RqliteOpts {
    * master: rqlited must outlive the master's output handling, see `start()`.
    */
   logFile?: string | null;
-  /**
-   * Without `logFile`: rqlited writes both its streams to this process's
-   * stderr (a command-line tool whose stdout carries its own output).
-   */
-  outputToStderr?: boolean;
   log?: (msg: string) => void;
   warn?: (msg: string) => void;
 }
@@ -876,12 +871,12 @@ async function start (opts: RqliteOpts): Promise<void> {
   // which a later restore copies into the live database. It therefore writes
   // straight to the master's own stdout / stderr (inherited file descriptors,
   // owned by whatever collects the master's output), or to `logFile`.
-  const stdio = openOutput(opts.logFile, log, opts.outputToStderr === true);
+  const stdio = openOutput(opts.logFile, log);
   try {
     rqliteChild = spawn(absBinPath, args, { stdio });
   } finally {
-    // The child holds its own copy of the descriptor (this process's stderr is not ours to close).
-    if (typeof stdio[1] === 'number' && stdio[1] > 2) fs.closeSync(stdio[1]);
+    // The child holds its own copy of the descriptor.
+    if (typeof stdio[1] === 'number') fs.closeSync(stdio[1]);
   }
 
   // The master can leave through `process.exit()` without running `stop()`: a
@@ -1041,11 +1036,10 @@ async function fetchStatusPid (httpUrl: string, authHeader: string | null = null
 
 /**
  * The stdio for rqlited: stdin ignored, stdout + stderr either inherited from
- * this process (both to its stderr with `toStderr`) or appended to `logFile`
- * (relative paths resolve against the working directory, like `dataDir`).
+ * this process or appended to `logFile` (relative paths resolve against the
+ * working directory, like `dataDir`).
  */
-function openOutput (logFile: string | null | undefined, log: (msg: string) => void, toStderr: boolean = false): ['ignore', 'inherit' | number, 'inherit' | number] {
-  if ((logFile == null || logFile === '') && toStderr) return ['ignore', 2, 2];
+function openOutput (logFile: string | null | undefined, log: (msg: string) => void): ['ignore', 'inherit' | number, 'inherit' | number] {
   if (logFile == null || logFile === '') return ['ignore', 'inherit', 'inherit'];
   const absLogFile = path.isAbsolute(logFile) ? logFile : path.resolve(process.cwd(), logFile);
   // Same modes as the core's own log files (applied when created).
