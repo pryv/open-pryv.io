@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 47 (2026-12-21), covering releases 2.0.0-rc.40 to 2.0.0-rc.110.
+**Report revision:** 48 (2026-12-22), covering releases 2.0.0-rc.40 to 2.0.0-rc.111.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -189,6 +189,7 @@ its applicability is stated with it.
 | 2.0.0-rc.108 | 2026-12-16 | no counted finding; the audit chain on by default (each stored audit record linked to the one before it by a hash, `bin/audit-chain.js verify`, optional signed checkpoints and an anchor copy); the root of the keys kept at rest separated from the admin key (`auth.keyRoot`, hardening; a core whose key root differs from the platform's refuses to start); new administration surface reviewed before release (hosted sites and adapter routes as platform rows, the platform configuration boot cache, keys read before the store answers, account limits in the platform store); functional fixes (joining a core on a platform without DNS, audit chain reads on PostgreSQL, platform trail retention on SQLite, `access-info` ids); operator action: upgrade every process of a core together; make `auth.adminAccessKey` the same on every core before upgrading, then set `auth.keyRoot` to its value and rotate the admin key; copy the `gitops` lockdown profile of this release again where it is used; before a rollback to an earlier release set `audit.platformTrail.retentionDays` to null; pull the new image, or check out the tag (no migration, no dependency change) | yes (2026-12-16) |
 | 2.0.0-rc.109 | 2026-12-17 | no counted finding; new administration surface reviewed before release (credentials in the platform store, sealed and never answered: the mail transport of a core and the provider of the second factor by SMS, under `auth.keyRoot` or a new per-core `core.secretsKey`, with a leak check on a running core); the boot cache keyed from the key root (hardening); an opt-in retention of the accounts' audit trails; hardening of the audit restore and of the restart of a joining core; dependency update (`semver`); operator action: give each core its own `core.secretsKey` before writing its secrets; keep the file lines of a credential set in the store until no core can be rolled back; verify the audit chain with the public keys of the checkpoints; copy the `gitops` lockdown profile of this release again where it is used; pull the new image, or check out the tag and run `npm install` (no migration, one dependency changed) | yes (2026-12-17) |
 | 2.0.0-rc.110 | 2026-12-21 | 1 Medium (account delegation records readable through a granted permission); one rule keeps the plugins' internal streams out of every read and write (hardening); new administration surface reviewed before release (a core's third-party sign-in providers in the platform store, sealed with their issuer; the telemetry headers bound to their endpoint, with an owner-only write route; tools to seal the stored secrets again under a new key); `bin/keys.js` and a key root check in the command-line tools (hardening); the change of the key root prepared (`auth.keyRootPrevious`, read only; pinned keys carried by the bootstrap bundle, version 7) (hardening); `auth.keyRoot` mandatory from 2.0.0-rc.112 announced; the OAuth `launch` parameter and the bound of group-account member mints reviewed with no defect found; operator action: set `auth.keyRoot` on every core before 2.0.0-rc.112; enter the telemetry headers again once every core runs this release; pull the new image, or check out the tag and run `npm install` (no migration, no dependency changed) | yes (2026-12-21) |
+| 2.0.0-rc.111 | 2026-12-22 | no counted finding; a declared change of the key root (`bin/keys.js change-root`; stored tokens, platform secrets and telemetry credentials re-sealed under the new root) (hardening); platform secret and telemetry header writes refused during a declared change unless forced; new administration surface reviewed before release (the OpenID Connect signing keys as one sealed platform row rotated by the core, no route taking a private key; the options of the OAuth extension in the platform store); the exchange of a shared access, client credentials bound to one account and relationship reach (off by default) reviewed with no defect found; dependency update (`parse5`); operator action: none unless changing the root (INSTALL.md "Changing the key root") or moving file signing keys into the store (`signing-keys adopt`); set `auth.keyRoot` on every core before 2.0.0-rc.112; pull the new image, or check out the tag and run `npm install` (no migration) | yes (2026-12-22) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -4657,6 +4658,67 @@ tools, prepares a change of the key root and announces `auth.keyRoot` as mandato
   access a group-account member mints through a patient's consent (now the patient's grant as read on the patient's
   core, the entries the core injects excluded, positive levels only).
 
+### Fixed in 2.0.0-rc.111 (deployed)
+
+2.0.0-rc.111 adds no counted finding. It lets the key root be changed core by core, keeps the OpenID Connect signing
+keys as one sealed platform row rotated by the core, lets the platform store hold the options of the OAuth extension,
+and adds three OAuth and group-account features, each off by default: the exchange of a shared access, client
+credentials bound to one account, and relationship reach.
+
+#### Lower-severity fixes and hardening in this release (not counted)
+
+- **Key root: a declared change** (hardening, reviewed before release): `auth.keyRoot` can now be changed core by
+  core without stopping the platform. `node bin/keys.js change-root begin` records the change in the platform store
+  (check values only, never a root); each core then runs with the new root in `auth.keyRoot` and the former one in
+  `auth.keyRootPrevious`; `bin/access-tokens.js rekey --from-key-root-previous` (core stopped) and
+  `bin/platform-config.js secrets rekey --from-key-root-previous` re-seal stored tokens, platform secrets and
+  telemetry credentials under the new root; `finish` closes the change once every core reports the new root, `abort`
+  abandons it. A core under a new root refuses to start without the pins `bin/keys.js pin` makes (those keys stay
+  the former root's). Once a change is finished no core reads platform rows, telemetry headers or the boot cache
+  under the former root (a boot cache signed under it is dropped at start, never re-signed). Each step is recorded
+  in the platform trail (`admin.cli.keyRoot.change`). While a change is declared, writes and imports of platform
+  secret rows and telemetry headers are refused (`409 platform-config-key-root-change-declared`) unless forced
+  (`force` on the admin API routes, `--force` on the command line), and the force is recorded. **Operator action:**
+  none unless changing the root; then follow INSTALL.md "Changing the key root".
+- **OpenID Connect signing keys: one set per platform, rotated by the core** (new administration surface, reviewed
+  before release): reviewed with no defect found in released code. `oauth.signingKeys` is a sealed row of the
+  platform store, read at each use, so every core that applies it publishes the same key set and signs with the same
+  key. Keys are generated on a core (RSA, 3072 bits) and rotated by three acts (generate, promote, retire) that keep
+  the waits a relying party needs: a key signs only once every core can have published it, and leaves the published
+  set only once the tokens it signed have expired; a core of an earlier release, or one that has not loaded the
+  current revision, holds them back. No route takes or returns a private key: the generic write of the key through
+  the API is refused, the acts answer key ids and thumbprints only, and a key that exists already is stored from a
+  core's shell (`signing-keys adopt`, `set --secret`), recorded with its key ids and thumbprints. The acts need an
+  owner with a recent second factor and are refused while a change of the key root is declared unless forced; a
+  forced act is recorded with the checks it lifted. **Operator action:** none for a platform without signing keys
+  (the first stored key turns OpenID Connect on on every core that applies the row); a core keeping its own file keys
+  pins the key; file keys move into the store with `signing-keys adopt` on each core within one `oauth.idTokenTTL`.
+- **The options of the OAuth extension in the platform store** (reviewed before release): `oauth.extensionOptions`
+  can be a sealed platform row (owner, recent second factor, write-only; plain JSON within size and depth bounds, no
+  prototype member names), applied at the next start of the workers. **Operator action:** none; a core whose
+  extension needs other options pins the key.
+- **OAuth: the exchange of a shared access** (reviewed with no defect found in released code): the new token exchange
+  of a shared access (`urn:pryv:params:oauth:token-type:access`). The session it mints is read-only,
+  audience-bound, cut to the access through the stream tree, and lives no longer than the access, its managing access
+  or the client's `accessExchangeTTL` (90 days at most). It ends with the access and when the client loses the role.
+  Per-user audiences name an aliased access by its alias only. **Operator action:** none.
+- **OAuth: client credentials bound to one account** (reviewed with no defect found in released code):
+  `client_credentials` for a registry client bound to one account (the binding written at the account's consent or
+  pre-set by the operator with `bind`, first writer wins; sessions of five minutes at most, cut to that account's
+  consent grant and refused once the grant predates the client's registration; the revoke record of a bound client
+  kept while it is bound), and the `jku` header of client assertions, which is never fetched and must match the
+  registered key set exactly. **Operator action:** none.
+- **Relationship reach** (reviewed with no defect found in released code): a new and off-by-default way for a
+  registry client to reach the relationships of a group account. It needs `cmc:reach:enabled` on both platforms, the
+  patient's explicit `reach: true` in the accept, and the `relationshipReach` feature in the client's consent.
+  Children are minted within the patient's grant as it stands, stamped and rebuilt by the patient's core, refused for
+  any other update, and swept when the relationship, the grant, the principal or the switch ends. OAuth clients of
+  registry lineage read nothing under the consent namespace and use it only through the roster and the mint.
+  **Operator action:** none (off by default).
+- **Dependency update:** `parse5` 8.1.1 (with `parse5-parser-stream` 8.1.1 and `parse5-htmlparser2-tree-adapter`
+  8.0.2) through `overrides` (GHSA-wp8c-jm64-5g84, denial of service through incorrect low-surrogate pairing,
+  transitive, reached by the mail templates' inliner).
+
 ---
 
 ## 5. Known residual risks and planned work
@@ -4737,7 +4799,14 @@ were entered for. A headers row written by an earlier release, or put back whole
 store, is not bound until it is entered again. The headers can still be removed through the former route with
 `observability:write` and a second factor (removal discloses nothing; it stops the telemetry). The `gitops`
 lockdown profile leaves the headers' write route open unless `observability: readonly` is added. The
-command-line tools print a credential's destination URL with its path (never its user-info or query).
+command-line tools print a credential's destination URL with its path (never its user-info or query). Since
+2.0.0-rc.111 the store also holds the OpenID Connect signing keys and the options of the OAuth extension, sealed
+under `auth.keyRoot`: whoever holds the root and a copy of the store can sign id_tokens. The rotation waits compare
+times written by one core with the clock of the core that acts: they assume the cores' clocks agree (NTP). The
+first key generated on a core whose files hold none replaces the file keys of the other cores at their next load,
+and the tokens those cores signed within `oauth.idTokenTTL` then stop verifying (move file keys with
+`signing-keys adopt` first). A core that pins the key, or cannot open the row, keeps its own keys: the acts do not
+wait for it.
 
 **OAuth2 token exchange on a core that is not the leader.** Since 2.0.0-rc.104 the exchange reads the client
 records from the answering core's copy of the platform data. A change of a resource server's role or allowed
@@ -4892,3 +4961,4 @@ This report is updated with every release that carries a security fix:
 | 45 | 2026-12-16 | 2.0.0-rc.40 to 2.0.0-rc.108 | Adds 2.0.0-rc.108: no counted finding, counts unchanged (105); the audit chain on by default, the key root apart from the admin key (hardening), new administration surface reviewed before release (hosted sites and adapter routes as platform rows, the platform configuration boot cache) and functional fixes; section 5 updates the platform trail item and adds the key root. Deployed on the maintainers' platforms (2026-12-16). |
 | 46 | 2026-12-17 | 2.0.0-rc.40 to 2.0.0-rc.109 | Adds 2.0.0-rc.109: no counted finding, counts unchanged (105); new administration surface reviewed before release (credentials in the platform store, sealed), the boot cache keyed from the key root (hardening), an opt-in retention of the accounts' audit trails, audit restore and joining core restart hardening, a dependency update (`semver`); section 5 adds the accounts' trails retention and the secrets in the platform store, and updates the key root item. Deployed on the maintainers' platforms (2026-12-17). |
 | 47 | 2026-12-21 | 2.0.0-rc.40 to 2.0.0-rc.110 | Adds 2.0.0-rc.110: one counted finding (Medium: account delegation records readable through a granted permission), counts 106 (54 Medium); the plugins' internal streams kept out of every read and write, new administration surface reviewed before release (sign-in providers and telemetry headers in the platform store, the headers bound to their endpoint, re-key tools), `bin/keys.js` and the key root check of the command-line tools, the change of the key root prepared, `auth.keyRoot` mandatory from 2.0.0-rc.112 announced; section 4.1 qualifies the store-prefixed reads item; section 5 extends the secrets in the platform store. Deployed on the maintainers' platforms (2026-12-21). |
+| 48 | 2026-12-22 | 2.0.0-rc.40 to 2.0.0-rc.111 | Adds 2.0.0-rc.111: no counted finding, counts unchanged (106); a declared change of the key root (hardening), platform secret and telemetry header writes refused during a change, new administration surface reviewed before release (the OpenID Connect signing keys as one sealed platform row rotated by the core, the options of the OAuth extension in the store), three OAuth and group-account features reviewed with no defect found, a dependency update (`parse5`); section 5 extends the secrets in the platform store (signing keys). Deployed on the maintainers' platforms (2026-12-22). |
