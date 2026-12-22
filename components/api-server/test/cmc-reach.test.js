@@ -765,6 +765,54 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
       assert.ok(await tokenLivesOn(patient, tokens['sweep-anchor-b']) != null, 'the child under the kept anchor stays');
     });
 
+    it('[RRX5] a reach child expired while the application was idle: after the ledger pass the next call mints a new one, and the expired one is deleted; a record already settled with the expired child in place heals the same way', async function () {
+      await relate('sweep-expired');
+      const entry = await entryOf(practice.token, 'sweep-expired');
+      const ask = () => reachAccess(practice.token, { id: entry.id, scope: entry.scope });
+      const users = await require('business/src/users/index.ts').getUsersRepository();
+      const patientUser = { id: await users.getUserIdForUsername(patient.username), username: patient.username };
+      const practiceUserId = await users.getUserIdForUsername(practice.username);
+      const storageLayer = await require('storage').getStorageLayer();
+      const mall = await require('mall').getMall();
+      const reachLedger = require('cmc/src/reachLedger.ts');
+      const past = () => Math.floor(Date.now() / 1000) - 60;
+      // The child expires on the patient account, its record on the practice account.
+      const expire = async (childId) => {
+        await new Promise((resolve, reject) => storageLayer.accesses.updateOne(patientUser, { id: childId }, { expires: past() },
+          (err) => (err != null ? reject(err) : resolve())));
+        const record = (await reachLedger.listRecords({ mall }, practiceUserId)).find((r) => r.childAccessId === childId);
+        assert.ok(record != null, 'the record of ' + childId);
+        await mall.events.updateWithMerge(practiceUserId, record.eventId, (stored) => ({ ...stored, content: { ...stored.content, expires: past() } }));
+        return record;
+      };
+      const listedOnPatient = async () => {
+        const res = await coreRequest.get(patient.accessesPath).set('Authorization', patient.token).query({ includeExpired: true });
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        return res.body.accesses.map((a) => a.id.split(':')[0]);
+      };
+
+      const first = await ask();
+      assert.strictEqual(first.status, 200, JSON.stringify(first.body));
+      await expire(first.body.access.id);
+      const sweeper = await require('api-server/src/methods/helpers/cmcMemberSweep.ts').buildMemberSweep();
+      await sweeper.runLedgerPass(practiceUserId);
+      const second = await ask();
+      assert.strictEqual(second.status, 200, JSON.stringify(second.body));
+      assert.strictEqual(second.body.reused, false);
+      assert.notStrictEqual(second.body.access.id, first.body.access.id);
+      assert.ok(!(await listedOnPatient()).includes(first.body.access.id.split(':')[0]), 'the expired child is deleted');
+      assert.ok(await tokenLivesOn(patient, new URL(second.body.access.apiEndpoint).username), 'the new child opens the patient account');
+
+      // The state an earlier release left: the record settled absent, the expired child kept under its name.
+      const record = await expire(second.body.access.id);
+      assert.ok(await reachLedger.setState({ mall }, practiceUserId, record.eventId, second.body.access.id, 'absent'));
+      const third = await ask();
+      assert.strictEqual(third.status, 200, JSON.stringify(third.body));
+      assert.strictEqual(third.body.reused, false);
+      assert.ok(!(await listedOnPatient()).includes(second.body.access.id.split(':')[0]), 'the expired namesake is deleted');
+      assert.ok(await tokenLivesOn(patient, new URL(third.body.access.apiEndpoint).username));
+    });
+
     it('[RSW3A] the patient narrows the grant: the reach child is narrowed with it', async function () {
       const rel = await relate('sweep-narrow');
       const entry = await entryOf(practice.token, 'sweep-narrow');

@@ -15,6 +15,8 @@ const require = createRequire(import.meta.url);
 const assert = require('node:assert/strict');
 const ids = require('../src/reachIds.ts');
 const { handleReachAccess } = require('../src/handleReachAccess.ts');
+const { createReachSweep } = require('../src/reachSweep.ts');
+const ledger = require('../src/reachLedger.ts');
 
 const USER = 'u-practice';
 const SCOPE = ':_cmc:apps:clinic:a';
@@ -28,7 +30,7 @@ function fakeMall ({ accesses, inviteAccessType = 'app' }) {
   const accessUpdates = [];
   return {
     events: {
-      get: async () => [],
+      get: async () => [...events.values()],
       getOne: async (_u, id) => events.get(id) ?? null,
       create: async (_u, e) => {
         if (events.has(e.id)) { const err = new Error('exists'); err.id = 'item-already-exists'; throw err; }
@@ -73,11 +75,15 @@ function relationship ({ reach = true, completed = true, id = 'rel-1', scope = S
   };
 }
 
-/** A fake accepting core: the grant reads `bound`; answers by path. */
-function fakePeer ({ bound = [{ streamId: 'notes', level: 'read' }, { streamId: 'vitals', level: 'contribute' }], grantType = 'app', create = null, createDelayMs = 0 } = {}) {
+/**
+ * A fake accepting core: the grant reads `bound`; answers by path. An expired
+ * child stays until deleted and keeps its name (a create of a taken name
+ * answers 409 `item-already-exists`, as the storage index does).
+ */
+function fakePeer ({ bound = [{ streamId: 'notes', level: 'read' }, { streamId: 'vitals', level: 'contribute' }], grantType = 'app', create = null, createDelayMs = 0, now = () => Date.now() / 1000, beforeCreate = null } = {}) {
   const calls = [];
   const children = new Map();
-  const failing = { childRead: false, childDelete: false };
+  const failing = { childRead: false, childDelete: false, list: false };
   let n = 0;
   const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   const fetch = async (url, init = {}) => {
@@ -86,16 +92,22 @@ function fakePeer ({ bound = [{ streamId: 'notes', level: 'read' }, { streamId: 
     const path = u.pathname.replace(/^\//, '');
     const h = init.headers instanceof Headers ? Object.fromEntries(init.headers.entries()) : (init.headers ?? {});
     const token = decodeURIComponent(u.username || '') || h.authorization || h.Authorization || '';
-    calls.push({ method, path, token, body: init.body != null ? JSON.parse(init.body) : null });
+    calls.push({ method, path, query: u.search, token, body: init.body != null ? JSON.parse(init.body) : null });
     if (method === 'POST' && createDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, createDelayMs));
     if (path === 'access-info') return json(200, { id: 'grant-1', type: grantType, permissions: bound, clientData: { cmc: { role: 'counterparty' } } });
     if (path.startsWith('accesses/') && ((method === 'GET' && failing.childRead) || (method === 'DELETE' && failing.childDelete))) {
       return json(500, { error: { id: 'unexpected-error' } });
     }
+    if (path === 'accesses' && method === 'GET') {
+      if (failing.list) return json(500, { error: { id: 'unexpected-error' } });
+      return json(200, { accesses: [...children.values()] });
+    }
     if (path === 'accesses' && method === 'POST') {
+      if (beforeCreate != null) await beforeCreate();
       if (create != null) return create();
       const body = JSON.parse(init.body);
-      const child = { id: 'child-' + (++n), token: 'childtok' + n, expires: Math.floor(Date.now() / 1000) + body.expireAfter, permissions: body.permissions, clientData: { cmc: { viaAccessId: 'grant-1' } } };
+      if ([...children.values()].some((c) => c.name === body.name)) return json(409, { error: { id: 'item-already-exists' } });
+      const child = { id: 'child-' + (++n), token: 'childtok' + n, name: body.name, expires: Math.floor(now()) + body.expireAfter, permissions: body.permissions, clientData: { cmc: { ...(body.clientData?.cmc ?? {}), viaAccessId: 'grant-1' } } };
       children.set(child.id, child);
       return json(201, { access: child });
     }
@@ -127,14 +139,25 @@ function fakeRegistry ({ askOk = true, mintOk = true } = {}) {
 const AUTHORITY = (extra = {}) => ({ principal: { key: 'access:app-1' }, covers: () => true, launchReachId: null, clientId: null, ...extra });
 const ACTOR = { name: 'Care App' };
 
-async function run ({ mall, peer, registry = fakeRegistry(), input, authority = AUTHORITY(), settings = SETTINGS, isLocalCounterparty, userId = USER, peerPolicy = { hostAllowed: () => true, urlAllowed: () => true } }) {
+async function run ({ mall, peer, registry = fakeRegistry(), input, authority = AUTHORITY(), settings = SETTINGS, isLocalCounterparty, userId = USER, peerPolicy = { hostAllowed: () => true, urlAllowed: () => true }, now }) {
   return await handleReachAccess({
     userId,
     authority,
     actor: ACTOR,
     input,
-    deps: { mall, fetch: peer.fetch, timeoutMs: 2000, settings, registry, isLocalCounterparty, peerPolicy },
+    deps: { mall, fetch: peer.fetch, timeoutMs: 2000, settings, registry, isLocalCounterparty, peerPolicy, now },
   });
+}
+
+/** One clock for the requesting core, its ledger pass and the fake accepting core. */
+function testClock () {
+  const clock = { t: Math.floor(Date.now() / 1000) };
+  clock.now = () => clock.t;
+  return clock;
+}
+
+function callsSince (peer, mark) {
+  return peer.calls.slice(mark);
 }
 
 async function aliceId (mall) {
@@ -435,6 +458,143 @@ describe('[CMCRRM] cmc relationship reach: the reach access', () => {
     // account B is not refused
     const other = await run({ mall: fakeMall({ accesses: [] }), peer, registry, input, authority: personal, userId: 'u-b' });
     assert.equal(other.id, 'cmc-reach-unavailable');
+  });
+
+  it('[RRX1] a child that expired while the application was idle: after the ledger pass, the next call mints a new child and the expired one is deleted', async () => {
+    const clock = testClock();
+    const mall = fakeMall({ accesses: [relationship()] });
+    const peer = fakePeer({ now: clock.now });
+    const id = await aliceId(mall);
+    const first = await run({ mall, peer, input: { id }, now: clock.now });
+    assert.equal(first.ok, true, JSON.stringify(first));
+    // The application pauses past the child's expiry; the ledger pass runs.
+    clock.t = first.access.expires + 30;
+    const sweep = createReachSweep({ mall, fetch: peer.fetch, timeoutMs: 2000, now: clock.now });
+    await sweep.runPass(USER);
+    const second = await run({ mall, peer, input: { id }, now: clock.now });
+    assert.equal(second.ok, true, JSON.stringify(second));
+    assert.equal(second.reused, false);
+    assert.notEqual(second.access.id, first.access.id);
+    assert.ok(!peer.children.has(first.access.id), 'the expired child is deleted');
+    const third = await run({ mall, peer, input: { id }, now: clock.now });
+    assert.equal(third.ok, true, JSON.stringify(third));
+    assert.equal(third.reused, true);
+    assert.equal(third.access.id, second.access.id);
+  });
+
+  /** A first mint, then its record settled `absent` while the child stays on the accepting core (what an earlier pass left). */
+  async function mintThenSettleAbsent ({ clock, mall, peer, registry }) {
+    const id = await aliceId(mall);
+    const first = await run({ mall, peer, registry, input: { id }, now: clock.now });
+    assert.equal(first.ok, true, JSON.stringify(first));
+    const record = reachRecords(mall)[0];
+    assert.ok(await ledger.setState({ mall }, USER, record.id, first.access.id, 'absent'));
+    return { id, first, recordId: record.id };
+  }
+
+  it('[RRX2] a record already absent with its expired child in place: one call lists, deletes the expired namesake and creates once more', async () => {
+    const clock = testClock();
+    const mall = fakeMall({ accesses: [relationship()] });
+    const peer = fakePeer({ now: clock.now });
+    const registry = fakeRegistry();
+    const { id, first } = await mintThenSettleAbsent({ clock, mall, peer, registry });
+    clock.t = first.access.expires + 30;
+    const mark = peer.calls.length;
+    const r = await run({ mall, peer, registry, input: { id }, now: clock.now });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.reused, false);
+    assert.notEqual(r.access.id, first.access.id);
+    assert.ok(!peer.children.has(first.access.id), 'the expired namesake is deleted');
+    const calls = callsSince(peer, mark);
+    assert.equal(calls.filter((c) => c.method === 'GET' && c.path === 'accesses').length, 1, JSON.stringify(calls));
+    assert.equal(calls.find((c) => c.method === 'GET' && c.path === 'accesses').query, '?includeExpired=true');
+    assert.deepEqual(calls.filter((c) => c.method === 'DELETE').map((c) => c.path), ['accesses/' + first.access.id]);
+    assert.equal(calls.filter((c) => c.method === 'POST').length, 2);
+    assert.equal(reachRecords(mall)[0].content.childAccessId, r.access.id);
+    assert.equal(reachRecords(mall)[0].content.state, 'live');
+  });
+
+  it('[RRX3] a live namesake is never deleted: answered through its ledger record when one names it, else refused as before; a namesake that is not a reach child is never deleted', async () => {
+    // Another worker recorded its child between this call's read and its create.
+    {
+      const clock = testClock();
+      const mall = fakeMall({ accesses: [relationship()] });
+      let race = null;
+      const peer = fakePeer({ now: clock.now, beforeCreate: async () => { if (race != null) { const f = race; race = null; await f(); } } });
+      const registry = fakeRegistry();
+      const { id, first, recordId } = await mintThenSettleAbsent({ clock, mall, peer, registry });
+      race = async () => { await ledger.setState({ mall }, USER, recordId, first.access.id, 'live'); };
+      const mark = peer.calls.length;
+      const r = await run({ mall, peer, registry, input: { id }, now: clock.now });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(r.reused, true);
+      assert.equal(r.access.id, first.access.id);
+      assert.ok(peer.children.has(first.access.id));
+      assert.ok(!callsSince(peer, mark).some((c) => c.method === 'DELETE'));
+      assert.ok(registry.log.filter((l) => l[0] === 'refund' && l[1] === 'mint').length >= 1, JSON.stringify(registry.log));
+    }
+    // No ledger record names it: 502 as before, nothing deleted.
+    {
+      const clock = testClock();
+      const mall = fakeMall({ accesses: [relationship()] });
+      const peer = fakePeer({ now: clock.now });
+      const registry = fakeRegistry();
+      const { id, first } = await mintThenSettleAbsent({ clock, mall, peer, registry });
+      const mark = peer.calls.length;
+      const r = await run({ mall, peer, registry, input: { id }, now: clock.now });
+      assert.equal(r.status, 502, JSON.stringify(r));
+      assert.equal(r.id, 'cmc-reach-peer-rejected');
+      assert.deepEqual(r.data, { peerErrorId: 'item-already-exists', httpStatus: 409 });
+      assert.ok(peer.children.has(first.access.id));
+      assert.ok(!callsSince(peer, mark).some((c) => c.method === 'DELETE'));
+    }
+    // An expired namesake that is not a reach child: 502, nothing deleted.
+    {
+      const clock = testClock();
+      const mall = fakeMall({ accesses: [relationship()] });
+      const peer = fakePeer({ now: clock.now });
+      const { id, first } = await mintThenSettleAbsent({ clock, mall, peer });
+      peer.children.get(first.access.id).clientData = {};
+      clock.t = first.access.expires + 30;
+      const mark = peer.calls.length;
+      const r = await run({ mall, peer, input: { id }, now: clock.now });
+      assert.equal(r.status, 502, JSON.stringify(r));
+      assert.equal(r.id, 'cmc-reach-peer-rejected');
+      assert.ok(peer.children.has(first.access.id));
+      assert.ok(!callsSince(peer, mark).some((c) => c.method === 'DELETE'));
+    }
+    // The list cannot be read: 502 as before, nothing deleted.
+    {
+      const clock = testClock();
+      const mall = fakeMall({ accesses: [relationship()] });
+      const peer = fakePeer({ now: clock.now });
+      const { id, first } = await mintThenSettleAbsent({ clock, mall, peer });
+      clock.t = first.access.expires + 30;
+      peer.failing.list = true;
+      const mark = peer.calls.length;
+      const r = await run({ mall, peer, input: { id }, now: clock.now });
+      assert.equal(r.status, 502, JSON.stringify(r));
+      assert.equal(r.id, 'cmc-reach-peer-rejected');
+      assert.ok(!callsSince(peer, mark).some((c) => c.method === 'DELETE'));
+    }
+  });
+
+  it('[RRX4] the delete of the expired namesake fails: 503, the mint token given back, nothing created', async () => {
+    const clock = testClock();
+    const mall = fakeMall({ accesses: [relationship()] });
+    const peer = fakePeer({ now: clock.now });
+    const registry = fakeRegistry();
+    const { id, first } = await mintThenSettleAbsent({ clock, mall, peer, registry });
+    clock.t = first.access.expires + 30;
+    peer.failing.childDelete = true;
+    const mark = peer.calls.length;
+    const refundsBefore = registry.log.filter((l) => l[0] === 'refund' && l[1] === 'mint').length;
+    const r = await run({ mall, peer, registry, input: { id }, now: clock.now });
+    assert.equal(r.status, 503, JSON.stringify(r));
+    assert.equal(r.id, 'cmc-reach-peer-unreachable');
+    assert.equal(callsSince(peer, mark).filter((c) => c.method === 'POST').length, 1, 'the refused create only');
+    assert.deepEqual([...peer.children.keys()], [first.access.id]);
+    assert.equal(registry.log.filter((l) => l[0] === 'refund' && l[1] === 'mint').length, refundsBefore + 1);
   });
 
   it('[RRM13] no token and no endpoint in the ledger record nor in the audit record', async () => {

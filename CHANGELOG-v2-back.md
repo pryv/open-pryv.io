@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Relationship reach and client assertion review fixes
+
+- `cmc/src/reachSweep.ts` `runPass`: the child of an expired record is deleted through the grant (`deleted`, 404
+  included; a failed delete is `residual`, retried for 24 hours past the expiry, then `absent`); a record whose
+  relationship is gone on this side becomes `absent`, as before.
+- `cmc/src/handleReachAccess.ts`: a create refused because the child's name is taken is looked up through the grant
+  (`includeExpired`, once per call): an expired reach child of that name is deleted and the create tried once more;
+  a live one is never deleted and is answered only through the ledger record, by id (two workers minting the same
+  child no longer answer one 502).
+
 ### Accesses: use-time limit of a shared access to its managing access (`accesses.childClip`)
 
 - `business/src/accesses/managingAccess.ts` (new): `resolveManagingAccess` (the single place that says which access

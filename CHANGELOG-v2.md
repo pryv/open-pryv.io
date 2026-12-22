@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixes from an implementer's review (relationship reach, client assertions)
+
+- `cmc.reachAccess` no longer fails with `cmc-reach-peer-rejected` (`item-already-exists`) once a reach access has
+  expired while the application was idle: the expired access is deleted on the accepting account (by the
+  requesting core's periodic pass, or by the next call when it meets it) and a new one is created. Accounts already
+  in that state heal at their next call.
+
 ### Accesses: a shared access can be limited to its managing access when it is used (opt-in in this release)
 
 - New setting `accesses.childClip` (`off` | `enforce`, per core; **`off` by default in this release, planned to
