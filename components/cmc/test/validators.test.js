@@ -322,6 +322,27 @@ describe('[CMCVAL] cmc/validators', () => {
       assert.deepEqual(V.offerPermissionViolations([{ feature: 'selfRevoke', setting: 'forbidden' }, { streamId: 'x', level: 'read' }]), []);
     });
 
+    it('[RFO12] an offer may not hand relationshipReach to the requester (refused at write); forbidding it passes', () => {
+      const withPerms = (permissions) => ({ ...VALID_REQUEST, request: { ...VALID_REQUEST.request, permissions } });
+      expectInvalid('consent/request-cmc', withPerms([{ streamId: 'fertility', level: 'read' }, { feature: 'relationshipReach', setting: 'allowed' }]),
+        'relationshipReach feature cannot be offered');
+      expectValid('consent/request-cmc', withPerms([{ streamId: 'fertility', level: 'read' }, { feature: 'relationshipReach', setting: 'forbidden' }]));
+    });
+
+    it('[RFO12B] a scope request or a scope update may not hand relationshipReach to the requester; forbidding it passes; an app scope stream is offerable', () => {
+      // an offer may name a user-creatable app scope stream of the accepter
+      assert.deepEqual(V.offerPermissionViolations([{ streamId: ':_cmc:apps:x:y', level: 'read' }]), []);
+      const reach = { feature: 'relationshipReach', setting: 'allowed' };
+      const plain = { streamId: 'fertility', level: 'read' };
+      expectInvalid('consent/scope-request-cmc', { newPermissions: [plain, reach] }, 'relationshipReach feature cannot be granted');
+      expectValid('consent/scope-request-cmc', { newPermissions: [plain, { ...reach, setting: 'forbidden' }] });
+      expectInvalid('consent/scope-update-cmc', { newPermissions: [plain, reach] }, 'relationshipReach feature cannot be granted');
+      expectValid('consent/scope-update-cmc', { newPermissions: [plain, { ...reach, setting: 'forbidden' }] });
+      assert.equal(V.grantsRelationshipReach([plain, reach]), true);
+      assert.equal(V.grantsRelationshipReach([plain, { ...reach, setting: 'forbidden' }]), false);
+      assert.equal(V.grantsRelationshipReach(null), false);
+    });
+
     it('[VC10] an offer may not name one stream twice, in any spelling', () => {
       const withPerms = (permissions) => ({ ...VALID_REQUEST, request: { ...VALID_REQUEST.request, permissions } });
       for (const twice of [

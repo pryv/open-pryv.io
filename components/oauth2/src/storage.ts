@@ -36,6 +36,9 @@
  *     revocation), TTL = the session's expiry
  *   - oauth-launch-used/<sha256(burnId)>: a launch consented with (one
  *     consent per launch), TTL = the launch's expiry
+ *   - oauth-client-binding/<clientId>: indefinite, the account a client
+ *     registered with `accountBinding` serves (user id and core, no
+ *     username), written once (first writer wins), removed by the operator
  *
  * PlatformDB is replicated to every core, so no credential is stored in it:
  * codes and refresh tokens appear only as SHA-256 digests in the key, rows
@@ -218,6 +221,26 @@ export interface OAuthClient {
    * user. Registry clients only, confidential, with a non-empty audience list.
    */
   canExchange?: boolean;
+  /**
+   * May exchange (RFC 8693) the token of a plain shared access it holds for a
+   * read-only session of that account issued for one of `allowedAudiences`.
+   * Registry clients only, confidential, with a non-empty audience list.
+   */
+  canExchangeAccess?: boolean;
+  /**
+   * Lifetime (seconds) of those sessions, at most 90 days, never past the
+   * access's own expiry; with `canExchangeAccess` only. Absent: the client's
+   * access-token lifetime. Not clamped to `oauth:accessTokenTTL`.
+   */
+  accessExchangeTTL?: number;
+  /**
+   * Registry clients: the client serves one account, the first that consents
+   * to it (the binding is its own platform key, see `bindClientIfAbsent`), and
+   * may then use `grant_type=client_credentials` for a short session under
+   * that account's grant. Needs `private_key_jwt` and exactly one fixed
+   * audience.
+   */
+  accountBinding?: boolean;
   /**
    * The secret the last `rotate-secret` replaced (bcrypt hash), accepted at
    * client authentication until `previousSecretExpiresAt` (ms since epoch).
@@ -454,6 +477,7 @@ export interface OAuthRefreshUsed {
 
 const PREFIX_CLIENT = 'oauth-client/';
 const PREFIX_CLIENT_REVOKED = 'oauth-client-revoked/';
+const PREFIX_CLIENT_BINDING = 'oauth-client-binding/';
 const PREFIX_CODE = 'oauth-ac/';
 const PREFIX_REFRESH = 'oauth-rt/';
 const PREFIX_REFRESH_USED = 'oauth-rt-used/';
@@ -727,12 +751,85 @@ export async function listRevokedClientIds (platform: PlatformDB): Promise<strin
  * set is tiny, so this is not required for correctness. Returns the count pruned.
  */
 export async function pruneRevokedClients (platform: PlatformDB, maxAgeMs: number, now: number = Date.now()): Promise<number> {
+  // A client bound to one account keeps its tombstone while the binding
+  // lives: the bound account's consent grant has no expiry, so the epoch is
+  // what keeps a grant given to a revoked registration from serving a
+  // registration made later under the same id (`unbind` makes it prunable).
+  const bound = new Set((await platform.listPlatformKvKeys(PREFIX_CLIENT_BINDING)).map((k) => k.slice(PREFIX_CLIENT_BINDING.length)));
   let pruned = 0;
   for (const { key, value } of await platform.listPlatformKvEntries(PREFIX_CLIENT_REVOKED)) {
+    if (bound.has(key.slice(PREFIX_CLIENT_REVOKED.length))) continue;
     const revokedAt = revokeEpochOf(value);
     if (revokedAt !== UNREADABLE_REVOKE_EPOCH && now - revokedAt > maxAgeMs) { await platform.deletePlatformKv(key); pruned++; }
   }
   return pruned;
+}
+
+// --- Client account bindings (indefinite, cluster-wide) --- //
+//
+// The account a client registered with `accountBinding` serves: its own key,
+// not a field of the client row (a server write to the row during a consent
+// would change the row version the consent was shown for). Written once, by
+// the first consent (an atomic insert-if-absent: of two accounts consenting at
+// once, one is bound); kept when the grant is deleted, so nobody else can take
+// the client meanwhile; removed by the operator only (`unbind`). Carries the
+// user id and the core it was made on (a routing hint), never a username.
+
+/** The account a bound client serves. `boundAt`: ms since epoch. */
+export type ClientBinding = { userId: string; coreId: string; boundAt: number };
+
+function bindingOf (raw: string): ClientBinding {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { parsed = null; }
+  const b = parsed as Partial<ClientBinding> | null;
+  if (b == null || typeof b !== 'object' || typeof b.userId !== 'string' || b.userId.length === 0 ||
+      typeof b.coreId !== 'string' || !Number.isFinite(b.boundAt)) {
+    // Fails closed: an unreadable binding is never read as "unbound".
+    throw new Error('oauth client binding: unreadable stored value');
+  }
+  return { userId: b.userId, coreId: b.coreId, boundAt: b.boundAt as number };
+}
+
+/**
+ * The account `clientId` is bound to, or null when none. Throws on a store
+ * failure or an unreadable value (never answers "unbound" then).
+ */
+export async function getClientBinding (platform: PlatformDB, clientId: string, read?: PlatformReadMode): Promise<ClientBinding | null> {
+  if (typeof clientId !== 'string' || clientId.length === 0) return null;
+  const raw = await platform.getPlatformKv(PREFIX_CLIENT_BINDING + clientId, read);
+  return raw == null ? null : bindingOf(raw);
+}
+
+/**
+ * Bind `clientId` to `binding` unless it is bound already. Resolves to the
+ * binding in force (this one when `created`, else the one written first).
+ */
+export async function bindClientIfAbsent (platform: PlatformDB, clientId: string, binding: ClientBinding): Promise<{ binding: ClientBinding; created: boolean }> {
+  if (typeof clientId !== 'string' || clientId.length === 0) throw new Error('bindClientIfAbsent: clientId required');
+  const value = JSON.stringify({ userId: binding.userId, coreId: binding.coreId, boundAt: binding.boundAt });
+  if (await platform.setPlatformKvIfAbsent(PREFIX_CLIENT_BINDING + clientId, value)) return { binding: bindingOf(value), created: true };
+  const current = await getClientBinding(platform, clientId);
+  // Removed between the two calls (an operator unbind): nobody holds it, not taken here.
+  if (current == null) throw new Error('bindClientIfAbsent: the binding changed meanwhile, retry');
+  return { binding: current, created: false };
+}
+
+/**
+ * Remove the binding of `clientId`. With `expected`, only when it is still
+ * that one (a consent undoing its own write never removes another's).
+ * Resolves to whether a binding was removed.
+ */
+export async function deleteClientBinding (platform: PlatformDB, clientId: string, expected?: ClientBinding): Promise<boolean> {
+  if (typeof clientId !== 'string' || clientId.length === 0) throw new Error('deleteClientBinding: clientId required');
+  const key = PREFIX_CLIENT_BINDING + clientId;
+  if (expected == null) {
+    const present = await platform.getPlatformKv(key);
+    if (present == null) return false;
+    await platform.deletePlatformKv(key);
+    return true;
+  }
+  return await platform.replacePlatformKvIfValue(key,
+    JSON.stringify({ userId: expected.userId, coreId: expected.coreId, boundAt: expected.boundAt }), null);
 }
 
 // --- Authorization codes (≤10-min TTL, served by the issuing core) --- //

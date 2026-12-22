@@ -31,6 +31,11 @@
  * Deliberate departure from RFC 8693 § 2.2.2: an unusable subject token is
  * `invalid_grant`, not `invalid_request`, so a resource server can tell "the
  * user's authorization is gone" from "the request is malformed".
+ *
+ * A second subject token type, a shared access token
+ * (`urn:pryv:params:oauth:token-type:access`), has its own branch
+ * (access_exchange.ts), chosen after the caller is authenticated; this one
+ * is unchanged by it.
  */
 
 import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
@@ -39,9 +44,7 @@ import type { OAuthClient, OAuthSessionIndex } from '../storage.ts';
 import * as storage from '../storage.ts';
 import { audit } from '../audit.ts';
 import { getClient, isRegistryClient, clientUnavailable } from '../clientRegistry.ts';
-import { authenticateClient } from '../clientSecret.ts';
-import { isConfidentialClient } from '../clientAuth.ts';
-import { tokenEndpointAudiences, issuerFromConfig } from '../issuer.ts';
+import { issuerFromConfig } from '../issuer.ts';
 import { prepareRegistryResponse } from '../responseHooks.ts';
 import type { RegistryResponseParts } from '../responseHooks.ts';
 import { isValidResource, matchAudience, sameResource, withinResourceCap } from '../resourceIndicator.ts';
@@ -51,9 +54,11 @@ import { AUDIENCE_ACCOUNT_MISMATCH, labelNamesAccount } from '../audienceAccount
 import { clientLifetimes } from '../clientLifetimes.ts';
 import { indexSession } from '../sessionIndex.ts';
 import { logServerError } from '../serverLog.ts';
+import { authenticateExchangeCaller, UNAUTHENTICATED, ACCESS_TOKEN_TYPE } from './exchangeCaller.ts';
+import { handleAccessExchange, ACCESS_SUBJECT_TOKEN_TYPE } from './access_exchange.ts';
+import type { AccessExchangeDeps } from './access_exchange.ts';
 
-export const TOKEN_EXCHANGE = 'urn:ietf:params:oauth:grant-type:token-exchange';
-export const ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token';
+export { TOKEN_EXCHANGE, ACCESS_TOKEN_TYPE } from './exchangeCaller.ts';
 
 /** Shortest derived lifetime issued, in milliseconds (`expires_in` is at least 1). */
 const MIN_DERIVED_LIFETIME_MS = 2000;
@@ -82,6 +87,8 @@ export type SubjectSession = {
   formerUsernames?: string[];
   /** The launch context the subject session records (handed to the hooks; the derived session copies it). */
   launch?: { context: unknown; reach?: { id: string } };
+  /** A session obtained by exchanging a shared access: exchanged only while its client holds the role. */
+  accessExchange?: boolean;
 };
 
 export type ReadSubjectSession = (params: {
@@ -114,8 +121,11 @@ export type IssueDerivedSession = (params: {
 export type TokenExchangeDeps = {
   config: { get (key: string): unknown };
   platform: PlatformDB;
-  readSubjectSession: ReadSubjectSession;
-  issueDerivedSession: IssueDerivedSession;
+  /** A session token as subject (today's path); absent: that path answers `server_error`. */
+  readSubjectSession?: ReadSubjectSession;
+  issueDerivedSession?: IssueDerivedSession;
+  /** A shared access token as subject; absent: that path answers `server_error`. */
+  accessExchange?: Pick<AccessExchangeDeps, 'resolveSubjectAccount' | 'readSubjectAccess' | 'meetWithSubject' | 'issueAccessSession'>;
   /** Public URL of a core, for the wrong-core answer; null when it has no usable one (left out of the answer). */
   coreUrlFor?: (coreId: string) => string | null | Promise<string | null>;
   /** The host labels the platform answers itself; absent: none is. */
@@ -157,9 +167,6 @@ const CLIENT_NOT_AVAILABLE = 'the subject token\'s client is not available';
 export async function handleTokenExchange (deps: TokenExchangeDeps, params: TokenExchangeParams): Promise<Outcome> {
   // 1. Client authentication, before anything else: an unauthenticated
   //    caller learns nothing, and nothing is audited for it.
-  const unauthenticated: Refusal = { ok: false, status: 401, error: 'invalid_client', description: 'client authentication failed' };
-  const clientId = typeof params.client_id === 'string' ? params.client_id : '';
-  if (clientId === '' || (params.basic != null && params.basic.client_id !== clientId)) return unauthenticated;
   // The client rows and the subject's index row are read from this core's own
   // copy of the platform data (`localHit`: a row not found there is confirmed
   // at the leader). What a lagging copy could let through, for at most the
@@ -170,41 +177,32 @@ export async function handleTokenExchange (deps: TokenExchangeDeps, params: Toke
   // the data API checks both clients' status). A revoke does not wait: both
   // revoke epochs are read at the leader before anything is minted (step 6),
   // and a caller ever revoked is decided on its row as the leader holds it.
-  const assertionPresented = typeof params.client_assertion === 'string' && params.client_assertion.length > 0;
-  const authenticate = async (client: OAuthClient): Promise<boolean> => (await authenticateClient({
-    client,
-    clientId,
-    presentedSecret: params.basic?.client_secret ?? (typeof params.client_secret === 'string' ? params.client_secret : undefined),
-    assertion: typeof params.client_assertion === 'string' ? params.client_assertion : undefined,
-    assertionType: typeof params.client_assertion_type === 'string' ? params.client_assertion_type : undefined,
-    platform: deps.platform,
-    expectedAudiences: tokenEndpointAudiences(deps.config, deps.requestIssuer),
-  })).ok;
-  /**
-   * The presented secret against the caller's row as the leader holds it,
-   * when that row holds other credentials than `copy` (a rotation this core's
-   * copy has not seen yet): the leader's row when it verifies, else null. An
-   * assertion is not checked twice (its `jti` is burnt on first use).
-   */
-  const atLeader = async (copy: OAuthClient): Promise<{ row: OAuthClient | null; same: boolean }> => {
-    const row = await getClient(deps.platform, clientId);
-    if (row == null || !isConfidentialClient(row)) return { row: null, same: false };
-    if (credentialsOf(row) === credentialsOf(copy)) return { row, same: true };
-    if (assertionPresented || !await authenticate(row)) return { row: null, same: false };
-    return { row, same: false };
-  };
-  const local = await getClient(deps.platform, clientId, 'localHit');
-  if (local == null || !isConfidentialClient(local)) return unauthenticated;
-  let caller: OAuthClient = local;
-  // The caller's row was read at the leader in this request.
-  let callerFromLeader = false;
-  if (!await authenticate(local)) {
-    if (assertionPresented) return unauthenticated;
-    const leader = await atLeader(local);
-    if (leader.row == null || leader.same) return unauthenticated;
-    caller = leader.row;
-    callerFromLeader = true;
+  const unauthenticated: Refusal = { ...UNAUTHENTICATED };
+  const authenticated = await authenticateExchangeCaller(deps, params);
+  if (authenticated == null) return unauthenticated;
+  const { clientId, atLeader, callerFromLeader } = authenticated;
+  let caller: OAuthClient = authenticated.caller;
+
+  // A shared access token as subject: its own branch, chosen once the caller
+  // is known (the subject token type of today's path is checked unchanged in
+  // step 3 below).
+  if (params.subject_token_type === ACCESS_SUBJECT_TOKEN_TYPE) {
+    if (deps.accessExchange == null) {
+      return { ok: false, status: 500, error: 'server_error', description: 'access exchange is not wired on this deployment' };
+    }
+    return await handleAccessExchange({
+      config: deps.config,
+      platform: deps.platform,
+      ...deps.accessExchange,
+      ...(deps.coreUrlFor != null ? { coreUrlFor: deps.coreUrlFor } : {}),
+      ...(deps.isPlatformRoutedLabel != null ? { isPlatformRoutedLabel: deps.isPlatformRoutedLabel } : {}),
+      ...(deps.isAccountSuspended != null ? { isAccountSuspended: deps.isAccountSuspended } : {}),
+    }, params, authenticated);
   }
+  if (deps.readSubjectSession == null || deps.issueDerivedSession == null) {
+    return { ok: false, status: 500, error: 'server_error', description: 'token exchange is not wired on this deployment' };
+  }
+  const { readSubjectSession, issueDerivedSession } = deps;
 
   const refuse = async (reason: string, refusal: Refusal): Promise<Refusal> => {
     await audit('oauth.token.exchange_refused', { clientId, reason });
@@ -271,7 +269,7 @@ export async function handleTokenExchange (deps: TokenExchangeDeps, params: Toke
   // 6. The subject session on its home core, and the client it was issued to.
   let subject: SubjectSession | null;
   try {
-    subject = await deps.readSubjectSession({
+    subject = await readSubjectSession({
       userId: row.userId,
       accessId: row.accessId,
       clientId: row.clientId,
@@ -303,8 +301,10 @@ export async function handleTokenExchange (deps: TokenExchangeDeps, params: Toke
     storage.getRevokedAt(deps.platform, row.clientId),
     storage.getRevokedAt(deps.platform, clientId),
   ]);
+  // A session from a shared-access exchange: its client must still hold the role.
   if (subjectClient == null || storage.issuedBeforeClientRevoke(subject.created * 1000, revokedAt) ||
-      clientUnavailable(subjectClient, deps.config) != null) {
+      clientUnavailable(subjectClient, deps.config) != null ||
+      (subject.accessExchange === true && subjectClient.canExchangeAccess !== true)) {
     return await refuse('subject-client-unavailable', { ok: false, status: 400, error: 'invalid_grant', description: CLIENT_NOT_AVAILABLE });
   }
   // A caller that was ever revoked: decided on its row as the leader holds it,
@@ -371,7 +371,7 @@ export async function handleTokenExchange (deps: TokenExchangeDeps, params: Toke
   // again.
   let issued: { accessId: string; accessToken: string; expires: number; reused: boolean };
   try {
-    issued = await deps.issueDerivedSession({
+    issued = await issueDerivedSession({
       userId: row.userId,
       username: subject.username,
       clientId,
@@ -433,14 +433,6 @@ function notEntitled (client: OAuthClient): Refusal | null {
   const unavailable = clientUnavailable(client, null);
   if (unavailable != null) return { ok: false, status: 400, error: 'unauthorized_client', description: unavailable.description };
   return null;
-}
-
-/** The credentials on a client row a caller authenticates with, as one comparable string. */
-function credentialsOf (client: OAuthClient): string {
-  return JSON.stringify([
-    client.tokenEndpointAuthMethod ?? null, client.clientSecretHash ?? null, client.previousSecretHash ?? null,
-    client.previousSecretExpiresAt ?? null, client.jwks ?? null, client.jwksUri ?? null,
-  ]);
 }
 
 /** The request parameters (RFC 8693 § 2.1) this server accepts, or the refusal. */

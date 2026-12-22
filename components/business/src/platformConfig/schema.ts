@@ -20,6 +20,7 @@ import { parseTrustedApps } from '../auth/trustedApps.ts';
 import { HOSTING_DOMAINS } from '../emails/sensitiveTemplates.ts';
 import { describeHostings } from '../admin/scopes.ts';
 import { checkTrustedProxiesConfig } from 'middleware/src/clientIp.ts';
+import { signingKeysProblems } from 'oauth2/src/signingKeys.ts';
 import { unenforceableQuotas, LOCAL_USAGE_METHODS, ACCOUNT_LIMIT_DEFAULTS } from '../limits/accountLimits.ts';
 import type { AccountLimits } from '../limits/accountLimits.ts';
 import { cacheFilePath } from './cachePath.ts';
@@ -989,6 +990,91 @@ const OAUTH_REMAINDER_KEYS: Record<string, KeyDef> = {
 };
 
 /**
+ * The OpenID Connect signing keys: one sealed row for the whole platform
+ * (every core publishes the same JWK Set and signs with the same first key,
+ * whatever issuer a relying party is given), read at each use
+ * (oauth2/src/signingKeys.ts), so `live`. Generated on a core and rotated by
+ * the acts of `system.oauthSigningKeys.*` / `bin/platform-config.js
+ * signing-keys` (platformConfig/signingKeysRow.ts), which enforce the waits;
+ * never uploaded through the API (its generic PUT is refused, 409
+ * `oauth-signing-keys-use-acts`; a key that exists already is stored from a
+ * core's shell: `signing-keys adopt`, `set --secret`). The FIRST entry signs; the times are those
+ * of the rotation (ms). The row replaces a core's file list; a core that keeps
+ * its own pins the key. The first key turns OpenID Connect on on every core
+ * that applies the row.
+ *
+ * The OAuth extension's options: opaque to the core (the extension's own
+ * contract), so an open object with a bounded check of its shape; read once
+ * when the OAuth routes mount (`early`, through the boot cache; a restart of
+ * the workers). A core whose extension needs other options pins the key.
+ */
+const SIGNING_KEY_TIME = Object.freeze({ type: 'integer', minimum: 0, maximum: 8640000000000000 });
+export const SIGNING_KEYS_MAX = 4;
+const SIGNING_KEYS_VALUE = Object.freeze({
+  type: 'array',
+  minItems: 1,
+  maxItems: SIGNING_KEYS_MAX,
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['kid', 'privateKeyPem', 'createdAt'],
+    properties: {
+      // oauth2/src/signingKeys.ts KID_RE.
+      kid: { type: 'string', minLength: 1, maxLength: 128, pattern: '^[!-~]{1,128}$' },
+      privateKeyPem: { type: 'string', minLength: 1, maxLength: 8192 },
+      createdAt: SIGNING_KEY_TIME,
+      signingSince: SIGNING_KEY_TIME,
+      signedUntil: SIGNING_KEY_TIME
+    }
+  }
+});
+function signingKeysValueProblem (value: unknown): string | null {
+  const problems = signingKeysProblems(value);
+  return problems.length === 0 ? null : problems.join('; ');
+}
+export const EXTENSION_OPTIONS_MAX_BYTES = 16 * 1024;
+export const EXTENSION_OPTIONS_MAX_DEPTH = 8;
+const FORBIDDEN_MEMBERS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+/** Plain JSON, at most 16 KiB serialised and 8 levels deep, no member named `__proto__`, `constructor` or `prototype`. Names the rule, never a member. */
+export function extensionOptionsProblem (value: unknown): string | null {
+  const walk = (v: unknown, depth: number): string | null => {
+    if (v === null || typeof v === 'string' || typeof v === 'boolean') return null;
+    if (typeof v === 'number') return Number.isFinite(v) ? null : 'a number is not finite';
+    if (depth > EXTENSION_OPTIONS_MAX_DEPTH) return 'nested more than ' + EXTENSION_OPTIONS_MAX_DEPTH + ' levels deep';
+    if (Array.isArray(v)) {
+      for (const item of v) {
+        const p = walk(item, depth + 1);
+        if (p != null) return p;
+      }
+      return null;
+    }
+    if (typeof v !== 'object' || Object.getPrototypeOf(v) !== Object.prototype) return 'not plain JSON (objects, arrays, strings, numbers, booleans, null)';
+    for (const name of Object.keys(v as object)) {
+      if (FORBIDDEN_MEMBERS.has(name)) return 'a member named __proto__, constructor or prototype';
+      // The configuration's path separator: the merge of the scopes would split such a member into nested ones.
+      if (name.includes(':')) return 'a member name holding ":"';
+      const p = walk((v as Record<string, unknown>)[name], depth + 1);
+      if (p != null) return p;
+    }
+    return null;
+  };
+  if (value == null || typeof value !== 'object' || Array.isArray(value)) return 'the options of the OAuth extension: an object';
+  const shape = walk(value, 1);
+  if (shape != null) return 'the options of the OAuth extension: ' + shape;
+  if (Buffer.byteLength(JSON.stringify(value), 'utf8') > EXTENSION_OPTIONS_MAX_BYTES) {
+    return 'the options of the OAuth extension: at most ' + EXTENSION_OPTIONS_MAX_BYTES + ' bytes serialised';
+  }
+  return null;
+}
+const OAUTH_SECRET = { sensitive: true, ownerOnly: true, secret: true as const, replaces: true };
+const OAUTH_SECRET_KEYS: Record<string, KeyDef> = {
+  'oauth.signingKeys': OAUTH(SIGNING_KEYS_VALUE, { ...OAUTH_SECRET, valueCheck: signingKeysValueProblem }),
+  'oauth.extensionOptions': OAUTH({ type: 'object' }, {
+    ...OAUTH_SECRET, appliesAt: 'restart', early: true, localCheck: earlyLocalCheck, valueCheck: extensionOptionsProblem
+  })
+};
+
+/**
  * Cross-account messaging (`cmc`): the peers whose identity is pinned
  * (`trustedPeers`) and the platforms exchanges are limited to
  * (`allowedPeerHosts`; "no restriction" is the removal of the row), read at
@@ -1547,6 +1633,7 @@ export const SCHEMA: SchemaMap = Object.freeze({
   ...MAIL_KEYS,
   ...LETS_ENCRYPT_KEYS,
   ...OAUTH_REMAINDER_KEYS,
+  ...OAUTH_SECRET_KEYS,
   ...CMC_KEYS,
   ...DELEGATION_KEYS,
   ...SHARED_SECRETS_KEYS,
@@ -1905,7 +1992,7 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
     'invitationTokens', 'auth.adminAccessKey', 'auth.keyRoot', 'auth.keyRootPrevious', 'auth.filesReadTokenSecret', 'services.mfa.methods.totp.secretsKey',
     'services.mfa.methods.totp.secretsKeyPrevious',
     'account.autoDeletion.transfer.identitySecretsKey', 'accountErasure.ledger.hmacKey', 'platform.piiHmacKey',
-    'letsEncrypt.atRestKey', 'oauth.extensionOptions', 'custom.dataStores.*.settings'
+    'letsEncrypt.atRestKey', 'custom.dataStores.*.settings'
   ]],
   [SECRET, ['cluster.peerKey']],
   [YAML_PEER_AUTH, ['cluster.peerAuth']],

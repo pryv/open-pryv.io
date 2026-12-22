@@ -6,7 +6,13 @@
  */
 
 /**
- * OAuth2: OpenID Connect signing keys (per core, YAML only).
+ * OAuth2: OpenID Connect signing keys.
+ *
+ * One set per platform: the sealed platform-store row `oauth.signingKeys`
+ * (generated on a core, rotated by the administration acts or
+ * `bin/platform-config.js signing-keys`), which replaces a core's file list;
+ * or, on a core that pins the key (`platform.configStore.localOnly`) or has
+ * no row to apply, the list of its files:
  *
  *   oauth:
  *     signingKeys:
@@ -16,21 +22,27 @@
  *
  * RS256 only (no algorithm choice, so no algorithm confusion), RSA keys of at
  * least 2048 bits, every key named by a unique `kid` that the id_token header
- * carries.
+ * carries. A row holds `privateKeyPem` only (never a file name), with the
+ * times of its rotation (`createdAt`, `signingSince`, `signedUntil`, ignored
+ * here).
  *
  * Rotation is by ordering: the FIRST entry signs; every entry is published in
  * the JWK Set (served with a 5-minute cache). To rotate: list the new key
  * SECOND and wait at least the cache lifetime (published, not signing), then
  * move it FIRST (it signs), then, once every id_token the old key signed has
- * expired (`oauth:idTokenTTL`), remove the old one.
+ * expired (`oauth:idTokenTTL`), remove the old one. The acts on the row
+ * enforce these waits.
  *
- * No `signingKeys`: OpenID Connect is off on this core (`openid` is refused at
- * /oauth2/authorize, the OpenID Connect discovery document and the JWK Set
- * answer 404; the RFC 8414 document is still served). A
- * malformed entry throws: the route mount fails the boot.
+ * Read at each use (discovery, JWK Set, signing, the `openid` gate): a new
+ * row applies without a restart. No `signingKeys`: OpenID Connect is off on
+ * this core (`openid` is refused at /oauth2/authorize, the OpenID Connect
+ * discovery document and the JWK Set answer 404; the RFC 8414 document is
+ * still served). A malformed file entry throws: the route mount fails the
+ * boot (a row is checked at its write and at each load, `signingKeysProblems`).
  *
- * Private keys never leave this module: not logged, not in PlatformDB, and the
- * JWK Set is rebuilt from the public modulus and exponent only.
+ * Private keys never leave this module in clear: not logged, sealed in the
+ * platform store, and the JWK Set is rebuilt from the public modulus and
+ * exponent only.
  */
 
 import crypto from 'node:crypto';
@@ -56,6 +68,77 @@ type ConfigReader = { get (key: string): unknown };
 // test that swaps it simply reloads.
 let cached: { fingerprint: string; keys: SigningKey[] } | null = null;
 
+/**
+ * The problems of a list of signing keys (empty: none), without the cache and
+ * without a throw: a unique `kid`, RS256, an unencrypted RSA PEM of at least
+ * 2048 bits. An entry naming a file (`privateKeyFile`) is a problem unless
+ * `allowFiles` (the files' list; its key is then not read here). No message
+ * quotes a value of the input (a kid included). The check of the platform-store
+ * row (`valueCheck` of `oauth.signingKeys`, where a file is never allowed).
+ */
+export function signingKeysProblems (raw: unknown, opts: { allowFiles?: boolean } = {}): string[] {
+  if (raw == null) return [];
+  if (!Array.isArray(raw)) return ['oauth:signingKeys must be a list'];
+  const problems: string[] = [];
+  const kids = new Set<string>();
+  (raw as unknown[]).forEach((entry, i) => {
+    const where = `oauth:signingKeys[${i}]`;
+    const checked = checkEntry(entry, where, kids, opts.allowFiles === true ? 'skip' : 'refuse');
+    if ('problem' in checked) problems.push(checked.problem);
+  });
+  return problems;
+}
+
+/**
+ * One entry checked (its kid added to `kids`), and its key parsed when it is
+ * inline or `files` is `read`: the key, or the problem.
+ */
+function checkEntry (entry: unknown, where: string, kids: Set<string>, files: 'read' | 'skip' | 'refuse'): { key: SigningKey | null } | { problem: string } {
+  if (entry == null || typeof entry !== 'object' || Array.isArray(entry)) return { problem: `${where}: must be an object` };
+  const e = entry as RawKey;
+  if (typeof e.kid !== 'string' || !KID_RE.test(e.kid)) {
+    return { problem: `${where}: kid is required (1 to 128 printable characters, no space)` };
+  }
+  if (kids.has(e.kid)) return { problem: `${where}: duplicate kid (another entry has the same)` };
+  kids.add(e.kid);
+  if (e.alg != null && e.alg !== SIGNING_ALG) return { problem: `${where}: alg must be ${SIGNING_ALG}` };
+  const hasPem = typeof e.privateKeyPem === 'string' && e.privateKeyPem.length > 0;
+  const hasFile = typeof e.privateKeyFile === 'string' && e.privateKeyFile.length > 0;
+  if (hasPem === hasFile) return { problem: `${where}: exactly one of privateKeyFile or privateKeyPem is required` };
+  let pem: string;
+  if (hasPem) {
+    pem = e.privateKeyPem as string;
+  } else {
+    if (files === 'refuse') return { problem: `${where}: a stored key holds its PEM (privateKeyPem), never a file name` };
+    if (files === 'skip') return { key: null };
+    try {
+      pem = fs.readFileSync(e.privateKeyFile as string, 'utf8');
+    } catch (err: unknown) {
+      return { problem: `${where}: cannot read privateKeyFile (${(err as NodeJS.ErrnoException)?.code ?? 'error'})` };
+    }
+  }
+  let privateKey: crypto.KeyObject;
+  try {
+    privateKey = crypto.createPrivateKey(pem);
+  } catch {
+    // The parser's message may quote the input: never echo it.
+    return { problem: `${where}: the private key cannot be read (an unencrypted PEM private key is expected)` };
+  }
+  if (privateKey.asymmetricKeyType !== 'rsa') return { problem: `${where}: an RSA key is required for ${SIGNING_ALG}` };
+  const bits = privateKey.asymmetricKeyDetails?.modulusLength ?? 0;
+  if (bits < MIN_RSA_BITS) return { problem: `${where}: RSA key of ${bits} bits, at least ${MIN_RSA_BITS} required` };
+  const jwk = crypto.createPublicKey(privateKey).export({ format: 'jwk' }) as { n?: string; e?: string };
+  if (typeof jwk.n !== 'string' || typeof jwk.e !== 'string') return { problem: `${where}: cannot derive the public key` };
+  return {
+    key: {
+      kid: e.kid,
+      alg: SIGNING_ALG,
+      privateKey,
+      publicJwk: { kty: 'RSA' as const, n: jwk.n, e: jwk.e, kid: e.kid, alg: SIGNING_ALG, use: 'sig' as const },
+    }
+  };
+}
+
 /** The configured signing keys, signing key first (empty when OIDC is off). Throws on a bad entry. */
 export function loadSigningKeys (config: ConfigReader): SigningKey[] {
   const raw = config.get('oauth:signingKeys');
@@ -64,49 +147,25 @@ export function loadSigningKeys (config: ConfigReader): SigningKey[] {
   const fingerprint = crypto.createHash('sha256').update(JSON.stringify(raw)).digest('base64url');
   if (cached != null && cached.fingerprint === fingerprint) return cached.keys;
   const kids = new Set<string>();
-  const keys = (raw as RawKey[]).map((entry, i): SigningKey => {
-    const where = `oauth:signingKeys[${i}]`;
-    if (entry == null || typeof entry !== 'object') throw new Error(`${where}: must be an object`);
-    if (typeof entry.kid !== 'string' || !KID_RE.test(entry.kid)) {
-      throw new Error(`${where}: kid is required (1 to 128 printable characters, no space)`);
-    }
-    if (kids.has(entry.kid)) throw new Error(`${where}: duplicate kid "${entry.kid}"`);
-    kids.add(entry.kid);
-    if (entry.alg != null && entry.alg !== SIGNING_ALG) throw new Error(`${where}: alg must be ${SIGNING_ALG}`);
-    const hasPem = typeof entry.privateKeyPem === 'string' && entry.privateKeyPem.length > 0;
-    const hasFile = typeof entry.privateKeyFile === 'string' && entry.privateKeyFile.length > 0;
-    if (hasPem === hasFile) throw new Error(`${where}: exactly one of privateKeyFile or privateKeyPem is required`);
-    let pem: string;
-    if (hasPem) {
-      pem = entry.privateKeyPem as string;
-    } else {
-      try {
-        pem = fs.readFileSync(entry.privateKeyFile as string, 'utf8');
-      } catch (err: unknown) {
-        throw new Error(`${where}: cannot read privateKeyFile (${(err as NodeJS.ErrnoException)?.code ?? 'error'})`);
-      }
-    }
-    let privateKey: crypto.KeyObject;
-    try {
-      privateKey = crypto.createPrivateKey(pem);
-    } catch {
-      // The parser's message may quote the input: never echo it.
-      throw new Error(`${where}: the private key cannot be read (an unencrypted PEM private key is expected)`);
-    }
-    if (privateKey.asymmetricKeyType !== 'rsa') throw new Error(`${where}: an RSA key is required for ${SIGNING_ALG}`);
-    const bits = privateKey.asymmetricKeyDetails?.modulusLength ?? 0;
-    if (bits < MIN_RSA_BITS) throw new Error(`${where}: RSA key of ${bits} bits, at least ${MIN_RSA_BITS} required`);
-    const jwk = crypto.createPublicKey(privateKey).export({ format: 'jwk' }) as { n?: string; e?: string };
-    if (typeof jwk.n !== 'string' || typeof jwk.e !== 'string') throw new Error(`${where}: cannot derive the public key`);
-    return {
-      kid: entry.kid,
-      alg: SIGNING_ALG,
-      privateKey,
-      publicJwk: { kty: 'RSA' as const, n: jwk.n, e: jwk.e, kid: entry.kid, alg: SIGNING_ALG, use: 'sig' as const },
-    };
+  const keys = (raw as unknown[]).map((entry, i): SigningKey => {
+    const checked = checkEntry(entry, `oauth:signingKeys[${i}]`, kids, 'read');
+    if ('problem' in checked) throw new Error(checked.problem);
+    return checked.key as SigningKey;
   });
   cached = { fingerprint, keys };
   return keys;
+}
+
+/** The RFC 7638 thumbprint of a key's public part (what an administrator compares; never the private key). */
+export function publicThumbprint (key: Pick<SigningKey, 'publicJwk'>): string {
+  const canonical = `{"e":"${key.publicJwk.e}","kty":"RSA","n":"${key.publicJwk.n}"}`;
+  return crypto.createHash('sha256').update(canonical).digest('base64url');
+}
+
+/** One inline PEM parsed as a signing key (kid given), or the problem (no value quoted). */
+export function parseSigningKey (kid: string, privateKeyPem: string): { key: SigningKey } | { problem: string } {
+  const checked = checkEntry({ kid, privateKeyPem }, 'key', new Set(), 'refuse');
+  return 'problem' in checked ? checked : { key: checked.key as SigningKey };
 }
 
 /** Whether OpenID Connect is available on this core (at least one signing key). */

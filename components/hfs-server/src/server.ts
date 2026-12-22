@@ -130,6 +130,8 @@ class Server {
     // Before the body parser: the answers to its errors carry the CORS, Vary
     // and cache headers too.
     app.use(await middleware.commonHeaders());
+    // A query string beyond the parser's limits is refused here (400).
+    app.use(middleware.refuseInvalidQuery);
     // 50 MB when the setting is absent or not a positive number (an invalid
     // limit string would make express.json throw).
     const maxSizeMb = Number(config.get('uploads:maxSizeMb'));

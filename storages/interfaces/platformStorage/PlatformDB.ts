@@ -107,6 +107,12 @@ export interface CoreInfo {
    * the same key.
    */
   secretsKeyCheck?: string;
+  /**
+   * What the core's release reads that an earlier one does not, when another
+   * core must know it before acting (e.g. `platform-signing-keys`: the
+   * OpenID Connect signing keys of the platform store).
+   */
+  features?: string[];
   [key: string]: unknown;
 }
 

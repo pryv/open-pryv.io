@@ -414,6 +414,46 @@ const CmcErrorIds = {
   // not all be narrowed with it: not reported as applied, retried. Detail
   // `{ accessId, accessIds }`.
   SCOPE_UPDATE_NARROWING_INCOMPLETE: 'cmc-scope-update-narrowing-incomplete',
+  // A scope update carried `features` other than exactly `{ reach: false }`
+  // (a feature is turned off by a scope update, never on, and only reach),
+  // or turned reach off from the requesting side. 4xx at write.
+  SCOPE_UPDATE_FEATURE_REFUSED: 'cmc-scope-update-feature-refused',
+  // Reach was turned off on the grant, but reach children it created could
+  // not all be deleted: retried. Detail `{ accessId, accessIds }`.
+  SCOPE_UPDATE_REACH_CHILDREN_LEFT: 'cmc-scope-update-reach-children-left',
+
+  // --- Relationship reach (cmc.reachRoster / cmc.reachAccess) ---
+  // `cmc:reach:enabled` is false on this core (400).
+  REACH_DISABLED: 'cmc-reach-disabled',
+  // The caller, or its principal (the grant of an OAuth session), may not
+  // reach relationships (403, `forbidden` with this `data.id`).
+  REACH_FORBIDDEN: 'cmc-reach-forbidden',
+  // One answer, with no detail, for every "this caller cannot reach this
+  // entry now" (400).
+  REACH_UNAVAILABLE: 'cmc-reach-unavailable',
+  // One counterparty in several anchored scopes: `scope` is required (400).
+  REACH_SCOPE_REQUIRED: 'cmc-reach-scope-required',
+  // The asked permissions are not read entries within the grant (400).
+  REACH_PERMISSIONS_NOT_SUBSET: 'cmc-reach-permissions-not-subset',
+  // `expireAfter` outside [minTtl, maxTtl] (400).
+  REACH_EXPIRY_OUT_OF_RANGE: 'cmc-reach-expiry-out-of-range',
+  // A budget of the principal is spent, or a call for the same access is in
+  // flight (429, `Retry-After`).
+  REACH_RATE_LIMITED: 'cmc-reach-rate-limited',
+  REACH_IN_FLIGHT: 'cmc-reach-in-flight',
+  // The accepting core could not be reached (503), or refused the create
+  // with another error (502, `data: { peerErrorId, httpStatus }`).
+  REACH_PEER_UNREACHABLE: 'cmc-reach-peer-unreachable',
+  REACH_PEER_REJECTED: 'cmc-reach-peer-rejected',
+  // Accepting core, accesses.create through a consent grant: a reach stamp
+  // refused (403, `data.reason`: `disabled`, `reach-off`), malformed (400),
+  // or missing on a relationship with reach (403).
+  REACH_STAMP_REFUSED: 'cmc-reach-stamp-refused',
+  REACH_STAMP_INVALID: 'cmc-reach-stamp-invalid',
+  STAMP_REQUIRED: 'cmc-stamp-required',
+  // Accepting core, accesses.update of a reach access by another access than
+  // the personal one, changing its permissions or its expiry (403).
+  REACH_CHILD_UPDATE_REFUSED: 'cmc-reach-child-update-refused',
 
   // --- Group accounts: membership offers (refused at write and at accept) ---
   // A `consent/request-cmc` with `request.membership: true` asked for more

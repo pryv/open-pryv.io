@@ -43,7 +43,7 @@
  * counted.
  */
 
-import { readKeyRoot, readKeyRootPrevious, keyRootCheck, describeKeyRoot, noteRecordedKeyRoots } from './keyRoot.ts';
+import { readKeyRoot, readKeyRootPrevious, keyRootCheck, describeKeyRoot, noteRecordedKeyRoots, KEY_ROOT_UNSET_PROBLEM } from './keyRoot.ts';
 import type { KeyRootSource } from './keyRoot.ts';
 
 type ConfigReader = { get: (key: string) => unknown };
@@ -482,9 +482,11 @@ export function parseProgressRow (value: unknown): KeyRootProgressRow | null {
  * configuration is not the recorded one, and when this configuration has no
  * root at all while the platform has recorded one (a core without a root does
  * not start either: its configuration validation refuses a missing admin
- * key). A missing row (no core of this release has started yet) lets the tool
- * run, with a note; a row that is not one is reported and lets it run, as at a
- * core start.
+ * key). A configuration without `auth.keyRoot` (the root would be the admin
+ * key) is refused too, as its start is (`KEY_ROOT_UNSET_PROBLEM`), before the
+ * store is read. A missing row (no core of this release has started yet) lets
+ * the tool run, with a note; a row that is not one is reported and lets it
+ * run, as at a core start.
  */
 export async function keyRootBeforeTool (opts: {
   kv: Pick<KeyRootKv, 'getPlatformKv' | 'getCoreRow'>;
@@ -499,6 +501,11 @@ export async function keyRootBeforeTool (opts: {
   coreId?: string | null;
 }): Promise<KeyRootStatus> {
   const warn = opts.warn ?? ((msg: string) => process.stderr.write(msg + '\n'));
+  if (readKeyRoot(opts.config)?.source === 'adminAccessKey') {
+    const err = new Error(opts.tool + ': ' + KEY_ROOT_UNSET_PROBLEM + ' Refusing to run.');
+    err.name = KEY_ROOT_MISMATCH_ERROR_NAME;
+    throw err;
+  }
   if (opts.kv == null) throw new Error(opts.tool + ': the platform store is not initialised, the key root cannot be checked');
   const status = await verifyKeyRoot(opts.kv, opts.config, { strong: true });
   if (status.state === 'mismatch') {

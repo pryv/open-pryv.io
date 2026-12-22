@@ -614,6 +614,59 @@ describe('[EGSQ] events.get streams query', function () {
         assert.strictEqual(res.body.events.length, 0);
       });
     });
+
+    // An array parameter carries more than 20 values in a GET query string,
+    // repeated (`streams=a&streams=b`) or with brackets (`streams[]=a`), up to
+    // the query's parameter limit; beyond it the request is refused.
+    describe('[QALM] array parameters in the query string', () => {
+      const MANY = 25;
+      let manyIds, lastEventId;
+
+      before(async function () {
+        manyIds = [];
+        for (let i = 0; i < MANY; i++) {
+          const id = 'qalm-' + i;
+          manyIds.push(id);
+          await user.stream({ id, name: 'many ' + i });
+        }
+        lastEventId = cuid();
+        await user.event({ id: lastEventId, streamIds: [manyIds[MANY - 1]], type: 'note/txt', content: 'last' });
+      });
+
+      it('[QAL1] must accept more than 20 repeated "streams" values', async function () {
+        const res = await coreRequest
+          .get(basePathEvent + '?' + manyIds.map((id) => 'streams=' + id).join('&'))
+          .set('Authorization', tokenRead);
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        assert.deepStrictEqual(res.body.events.map((e) => e.id), [lastEventId]);
+      });
+
+      it('[QAL2] must accept more than 20 "streams[]" values', async function () {
+        const res = await coreRequest
+          .get(basePathEvent + '?' + manyIds.map((id) => 'streams[]=' + id).join('&'))
+          .set('Authorization', tokenRead);
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        assert.deepStrictEqual(res.body.events.map((e) => e.id), [lastEventId]);
+      });
+
+      it('[QAL3] must refuse a query string beyond the parameter limit', async function () {
+        const res = await coreRequest
+          .get(basePathEvent + '?' + new Array(1001).fill('streams=A').join('&'))
+          .set('Authorization', tokenRead);
+        assert.strictEqual(res.status, 400);
+        assert.strictEqual(res.body.error.id, 'invalid-request-structure');
+        assert.ok(res.body.error.message.includes('Parameter limit exceeded'), res.body.error.message);
+      });
+
+      it('[QAL4] must refuse an array index beyond the limit', async function () {
+        const res = await coreRequest
+          .get(basePathEvent + '?streams[1000]=A')
+          .set('Authorization', tokenRead);
+        assert.strictEqual(res.status, 400);
+        assert.strictEqual(res.body.error.id, 'invalid-request-structure');
+        assert.ok(res.body.error.message.includes('Array limit exceeded'), res.body.error.message);
+      });
+    });
   });
 
   // An exclusion names a stream and every descendant of it. The query must

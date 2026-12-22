@@ -2,39 +2,17 @@
 
 ## Unreleased
 
-### OAuth: launch context on an authorization (registry clients)
+### BREAKING: a core without `auth.keyRoot` refuses to start
 
-- `/oauth2/authorize` accepts `launch` (at most 2048 bytes) when the installed OAuth extension implements the new
-  optional hook `verifyLaunch`. The verified context is stored on the sessions of that authorization
-  (`clientData.oauth.launch`, written by the server only), kept through refresh and token exchange, and handed to
-  the extension's hooks and grammar as `launch`. A launch value is used for one consent; the hook may bind it to one
-  account, by a salted digest of the account id (`subjectBinding: { salt, digest }`) or by a name of the account's
-  address (`subjectBinding: { account }`: its username or an alias, resolved by the core at each consent step).
-  Without the hook the parameter is ignored as before. No configuration key. New `reason` values on
-  `/oauth2/authorize/*`: `launch-wrong-account`, `launch-expired`, `launch-used`.
-- On the wire, `clientData.oauth.launch` is shown to the account's personal access only: `access-info`,
-  `accesses.get`, the create, update and `checkApp` answers give any other caller (the session, an access it
-  created) the access without it. A used launch stays used for 24 hours at least, whatever `exp` the hook
-  answered; `/offer` answers `launch-expired` as `/accept` does.
-
-### Group accounts: a member access follows the patient's consent as it stands
-
-- Fix: a `consent/member-access-cmc` ask was bounded by the group's original invite only, so a stream the patient
-  added later by a scope update was refused with `cmc-member-access-permissions-not-subset`. The bound is now the
-  patient's consent grant as it stands when the member asks, read on the patient's core through the grant: the
-  streams and levels it holds now, whether they come from the invite or from a later scope change. A stream the
-  patient withdrew is out of the bound at once; a stream the grant masks (`none`) cannot be asked; with no
-  `permissions`, the access gets `read` on each stream the grant reads and `create-only` where it only creates.
-- Changed: an ask that is well formed but beyond the bound is no longer refused when the event is written
-  (HTTP 400). The event is created and its dispatch fails: `content.status: "failed"` with
-  `failure.reason: "cmc-member-access-permissions-not-subset"`. An ask naming `*` or a `:_cmc:` stream is still
-  refused at write. When the patient's core cannot be reached the ask fails with
-  `cmc-member-access-peer-unreachable` before anything is minted; a grant the patient deleted answers
-  `cmc-member-access-peer-rejected`.
-- Each ask makes one more call to the patient's core (`access-info` through the grant).
-- Fix: a `consent/request-cmc` whose permissions carry an exclusion mask (`level: "none"`) was accepted when
-  written, then refused by every accept (`cmc-offer-invalid-permissions`). It is now refused at write (HTTP 400):
-  an offer grants positive access only. The patient can still mask a stream of the grant after accepting.
+- **A core without `auth.keyRoot` refuses to start** (exit 1, its configuration check names the setting and the
+  steps), as announced with the previous release candidates. Before upgrading, on the release the platform runs: set
+  `auth.keyRoot` to the current value of `auth.adminAccessKey` on every core and restart (every derived key stays the
+  same, nothing stored changes; the `key-root` setup check turns from `warn` to "equals auth.adminAccessKey"), then
+  rotate `auth.adminAccessKey`. New installs made with `bin/init.js` already have it.
+- `bin/check-config.js` reports a missing `auth.keyRoot` as an error, the `key-root` setup check as `blocking`, and
+  the command-line tools that check the key root (`bin/access-tokens.js`, `bin/admin.js`, `bin/backup.js`,
+  `bin/platform-config.js`, `bin/keys.js pin` and the others listed in INSTALL.md "The key root") refuse to run
+  without it. `bin/keys.js status` still runs, to show the state.
 
 ### Key root: the TOTP secrets moved to a key of their own without loss
 
@@ -68,19 +46,6 @@
   key in effect; one that opens under neither key is restored as it is and named in the log.
 - `bin/keys.js status` and the `key-root` setup check show an open re-key; `change-root begin` accepts a TOTP key of
   its own as it accepts a pin.
-
-### Upcoming BREAKING: `auth.keyRoot` mandatory from 2.0.0-rc.112
-
-- **From 2.0.0-rc.112 (at the latest 2.0.0) a core without `auth.keyRoot` refuses to start.** Before upgrading to
-  that release, set `auth.keyRoot` to the current value of `auth.adminAccessKey` on every core and restart on the
-  current release (the `key-root` setup check turns from `warn` to `ok`, or to "equals auth.adminAccessKey"):
-  nothing stored changes. Then rotate `auth.adminAccessKey`. New installs made with `bin/init.js` already have it.
-  Until then the boot warning, `bin/check-config.js` and the `key-root` setup check name that release.
-
-### Boot cache wording
-
-- Docs: the boot cache carries a core's worker processes through a platform store outage; a full start of a core (its
-  master) still needs the store (the wording since 2.0.0-rc.108 said a restarted core ran on its cache).
 
 ### Key root: a declared change of the key root, core by core
 
@@ -154,186 +119,171 @@
   change of root: for example one made from the new root) says so and exits with code 2, as a start refuses those
   pins.
 
-### Key root: the previous root, transfer links, pins in the bootstrap bundle, per-core progress rows
+### Boot cache wording
 
-- New setting `auth.keyRootPrevious` (SECRET, YAML only, platform-wide, empty by default): the root the platform ran
-  under before `auth.keyRoot`, a string used as is, set during a declared change of the key root (above). A core
-  whose `auth.keyRoot` is not a root the platform records refuses to start, and when `auth.keyRootPrevious` holds the
-  recorded root the message names `node bin/keys.js change-root begin`. The boot refuses it without `auth.keyRoot`,
-  equal to it, not a string, or a placeholder
-  (no length rule: it may be a short legacy admin key); `auth.adminAccessKey` equal to it is a warning. One the
-  platform does not record is warned about at start and by the tools (remove it). The first start of a platform
-  that has not recorded its key root yet is refused while `auth.keyRootPrevious` is set (start once without it).
-- Account-transfer claim and decline links are verified under every key a mailed link may be under: the key in
-  effect, the key the root derives while the identity key is a pin of it (equal to the key the root derives), and
-  the key `auth.keyRootPrevious` derives while it is set. New links are still made with the key in effect. Once every
-  core runs this release, pinning the transfer-identity key no longer breaks the links already mailed. A new identity
-  key of its own (not a pin, as in "Taking the stored data off an exposed root" in `SINGLE-TO-MULTIPLE.md`) still
-  takes the links already mailed off the root: they stop working until the next re-send.
-- `bin/keys.js pin` pins all three purposes by default again: TOTP secrets, transfer identities and the erasure
-  ledger. `--include-identity` is still accepted (with `--purposes` it adds the identity key); `--purposes` now also
-  takes `transfer-identity`. Apply an identity pin once every core runs this release: a core of an earlier release
-  stops accepting the links mailed before it.
-- Bootstrap bundle version 7: it also carries `auth.keyRootPrevious` and the pinned TOTP and transfer-identity keys
-  (`services.mfa.methods.totp.secretsKey`, `account.autoDeletion.transfer.identitySecretsKey`) when the issuing core
-  has them, and the joining core writes them into its configuration. A bundle without them stays version 6, so a
-  platform without pins keeps joining cores of 2.0.0-rc.109; a core of an earlier release refuses a version 7 bundle.
-- Each core start writes a progress row in the platform store, `key-root/core/<core id>` (`single` on a single core):
-  the check value of its root, that of its `auth.keyRootPrevious` when the platform records it, its release and the
-  time. Tools never write it; `bin/keys.js change-root` reads them.
+- Docs: the boot cache carries a core's worker processes through a platform store outage; a full start of a core (its
+  master) still needs the store (the wording since 2.0.0-rc.108 said a restarted core ran on its cache).
 
-### Secrets in the platform store: third-party sign-in, telemetry headers, re-key tools
+### Query strings: array parameters beyond 20 values
 
-- Third-party sign-in of a core in the platform store: `sso.enabled`, `sso.landingPageURL`, `sso.callbackBaseURL`
-  and the providers (`sso.providers`, sealed under the core's `core.secretsKey`; client secrets never answered) are
-  rows of that core, owner only with a recent second factor. They apply at the next start of the workers (through the
-  boot cache); a core without a boot cache lists them as not applied. A row is not applied, and refused at write,
-  where the boot would refuse it (the embedded DNS, shared secrets off, no `sso.stateKey` in the core's files,
-  providers without a landing page). `sso.stateKey` stays a line of each core's files. The rows replace the files'
-  values; a core that keeps its own pins the keys.
-- New routes, one provider at a time: `GET /system/admin/sso/:coreId/providers` (`config:read`: the stored providers
-  with the client secret by fingerprint, those the core runs, the callback URL of each), `PUT
-  /system/admin/sso/:coreId/providers/:id` body `{ issuer, clientId, label?, clientSecret?, ifRev? }` and `DELETE
-  .../providers/:id` (`coreConfig:write` + `coreConfig:security`, recent second factor). A client secret may be left
-  out only to change a provider whose issuer stays (409 `sso-provider-secret-bound` otherwise). A stored row this
-  core cannot open is never changed partly: 409 `platform-config-secret-unreadable` (`data.reason`). Migration of a
-  core's file providers: `node bin/platform-config.js seed --with-secrets --keys sso.providers,sso.enabled,
-  sso.landingPageURL,sso.callbackBaseURL` on its shell, restart, check a sign-in; remove the file lines one release
-  later.
-- Telemetry backend headers from the API: `PUT /system/admin/observability/headers` body `{ headers }` (the whole
-  map, 1 to 16 headers) and `DELETE` (`observability:write` + `config:security`, recent second factor). Write-only:
-  `GET /system/admin/observability` answers `headers: { set, count, fingerprint, bound, endpointMatches, opensHere,
-  origin }`, never a name or a value (`headersSet` stays). Refused: no stored endpoint (409
-  `observability-endpoint-unset`), `auth.keyRoot` not set (409 `platform-config-key-root-unset`), headers in this
-  core's files (409 `observability-headers-local`).
-- **Operator notice: telemetry headers are bound to their endpoint.** Headers written by the API or by
-  `bin/observability.js set-header` carry the stored endpoint they were entered for (a new sealed form); a core whose
-  endpoint in effect (its files', else the stored one) is another one sends no stored header and warns once. Headers
-  stored by an earlier release still apply, unbound: set them again to bind them. `set-header` keeps the stored
-  headers only when they were entered for the stored endpoint (or are unbound and no endpoint is stored) and drops
-  the others, printing how many: after `set-endpoint` to another backend, set again each header that backend needs
-  (before, `set-header` carried the former backend's headers over to the new one). `set-endpoint` says when stored
-  headers were entered for another endpoint, or are unbound; `show` prints a count and a fingerprint, never a header
-  name (header names are no longer printed). Do not set
-  headers from the portal until every core runs this release (an earlier release cannot open the new form and sends
-  none); after a rollback, run `set-header` from the rolled-back core.
-- The generic platform write (`PUT` / `DELETE /system/admin/platform-config/:key`) guards a destination of a stored
-  credential as the rows of a core do: 409 `platform-config-secret-bound` unless `clearSecrets: true` (body, or
-  `?clearSecrets=true` on a removal), which removes the platform row and this core's override row in the same call;
-  the override rows of other cores are answered as `leftSecrets: [{ coreId, key }]`, never removed. A row of a core
-  for such a destination answers `wouldNotApplySecrets` (the platform credential is then not applied on that core).
-  A platform write that changes or removes the platform row of the destination is guarded even when the answering
-  core keeps its own destination (its own row of it). No platform key is bound to a destination in this release.
-- New re-key commands, for a change of key: `node bin/platform-config.js secrets rekey --old-root-file <file>
-  [--dry-run]` (the platform secret rows and the stored telemetry headers, from a former key root to `auth.keyRoot`)
-  and `node bin/platform-config.js core secrets rekey --old-key-file <file> [--dry-run]` (this core's rows, from a
-  former `core.secretsKey`). The former key is read from a file only its owner may read, never an argument nor
-  printed; rows that open under neither key, and rows under the current key that do not open (damaged), are listed
-  and left (exit code 2); recorded in the platform trail (`admin.cli.platformConfig.rekey` /
-  `admin.cli.coreConfig.rekey`, fingerprints only), also what was sealed again before a store error stopped the run
-  (exit code 1, `failed` in the record: run it again to go on). A row's fingerprint changes with the key that seals
-  it; the value is the same, so a re-key asks no restart.
-- `PUT` / `DELETE /system/admin/sso/:coreId/providers/:id` answer `warnings` naming (by id) the providers of the
-  core's files that the stored row lacks: the row replaces them at the next start of the workers.
-- `bin/platform-config.js import` of the very same sealed export now repairs a row whose time was changed in the
-  store (before, it was skipped as unchanged); `seed --with-secrets` and `set --secret` print a destination URL as
-  its origin and path only.
+- Fix: a GET with more than 20 values of an array parameter (for example `streams=a&streams=b&...` or
+  `streams[]=a&...` on `events.get`) was refused with `400 invalid-request-structure` ("Invalid \"streams\"
+  parameter"): past 20 values the query string parser (qs 6.14.1 and later) turned the array into an object. An array
+  parameter now takes up to 1000 values, the query string's parameter limit (1000 parameters in all).
+- Changed: a query string beyond that limit (more than 1000 parameters, or an array index `a[1000]` or above) is
+  refused with `400 invalid-request-structure`. It was silently cut at 1000 parameters, and a large index turned
+  the array into an object. Applies to the API, HFS and previews servers.
 
-### Portal: platform portal 0.15.0
+### OpenID Connect signing keys: one set per platform, rotated by the core; the OAuth extension's options in the store
 
-- The default portal entry serves the published platform portal 0.15.0
-  (https://pryv.github.io/app-web-platform-portal/0.15.0/): the third-party sign-in of each core (on or off, the
-  landing page and callback base, the providers one at a time with the client secret by fingerprint), the telemetry
-  backend headers (set, replaced or removed, shown by count and fingerprint, offered once every core runs this
-  release), and the guard of a destination of stored platform secrets (`clearSecrets`, `leftSecrets`). Contract 1,
-  unchanged.
+- **Operator notice: one set of signing keys per platform.** `oauth.signingKeys` is now a sealed row of the platform
+  store (owner only, a recent second factor), read at each use: it replaces the list of the files on every core that
+  applies it, **without a restart**, so every core publishes the same JWK Set and signs with the same first key. **The
+  first stored key turns OpenID Connect on on every core that applies the row** (the `openid` scope accepted, the
+  discovery document and the JWK Set served). **A core that keeps its own file keys pins the key**
+  (`platform.configStore.localOnly: [oauth.signingKeys]`); with an empty list there, OpenID Connect stays off on it.
+  A platform without keys today is unchanged until the first key is generated.
+- Rotation acts (new): `GET /system/admin/oauth/signing-keys` (`config:read`: the stored keys by kid and RFC 7638
+  thumbprint, which signs, the times of the rotation, the keys this core uses, whether it applies the row, the waits,
+  each core's release, whether it reads the row and loaded the current revision, `keyRootChangeDeclared`; never a
+  private key), `POST
+  .../generate { force?, ifRev? }` (a new RSA-3072 key generated on the core, appended published; the only key signs at
+  once), `POST .../promote { kid, force?, ifRev? }`, `POST .../retire { kid, force?, ifRev? }` (`config:write`, then
+  `config:security` and `oauthClients:write` at scope platform, a recent second factor, the lockdown of `oauthClients`
+  and of the key). The core enforces the waits: new refusals `oauth-signing-key-not-published` (`secondsLeft`,
+  `cores`: 300 s plus two polls after generate, every core on the current revision), `oauth-signing-key-in-use`
+  (`secondsLeft`, `last`, `cores`: `oauth.idTokenTTL` plus two polls plus a minute after a key stopped signing, and
+  every core on the current revision; the last key), `oauth-signing-keys-full` (4 keys at most),
+  `oauth-signing-keys-cores-behind` (a core of an earlier release, which would publish a JWK Set without the stored
+  keys), `oauth-signing-keys-files-not-adopted` (the first key while this core's files hold some); `force: true` lifts
+  them but the full row (a compromised key) and is recorded. The row is sealed under the key root: **while a change of
+  the key root is declared, every act is refused** (409 `platform-config-key-root-change-declared`, `data.key`; on the
+  command line `generate`, `promote`, `retire` and `adopt`) unless forced (`force: true`, `--force`: warned, recorded
+  with `keyRootChangeDeclared`, `overridden` names `key-root-change`).
+- **No route takes a private key.** The generic `PUT /system/admin/platform-config/oauth.signingKeys` is refused: 409
+  `oauth-signing-keys-use-acts` (`data.key`, `data.acts`: the three act paths), after the lockdown, permission and pin
+  refusals, nothing written; its `validateOnly` dry run still answers (with a warning that the write is refused). The
+  generic `DELETE` of the row stays (its audit record carries `keys.before`: the kids and thumbprints removed). A key
+  that exists already is stored from a core's shell: `signing-keys adopt` (that core's file keys) or `set --secret
+  oauth.signingKeys` (its platform-trail record carries the kids and thumbprints before and after). New audit method
+  ids `system.oauthSigningKeys.get` / `.generate` / `.promote` / `.retire` and the platform-trail acts
+  `admin.cli.oauthSigningKeys.generate` / `.promote` / `.retire` / `.adopt`.
+- `node bin/platform-config.js signing-keys status | generate | promote <kid> | retire <kid> [--force] | adopt [--force]`: the
+  same from a core's shell (works while the API is down). **Moving file keys into the store:** `signing-keys adopt` on
+  the shell of every core whose files hold keys, one after the other within `oauth.idTokenTTL` (or pin the key on the
+  later cores until their turn), then rotate with the wizard, then remove the file lines one release later. An
+  `adopt` that leaves a file key out because the row is full warns and exits 2.
+- Upgrade: generate and promote are refused while a core of an earlier release is listed (`force` overrides). A core
+  rolled back to an earlier release uses its file keys again (OpenID Connect off without any).
+- `oauth.extensionOptions`: a sealed platform row too (owner only, a recent second factor, write-only; plain JSON, at
+  most 16 KiB and 8 levels deep, no member named `__proto__`, `constructor` or `prototype`, no member name holding
+  `:`, the configuration's path separator), replacing the files'
+  options whole at the next start of the workers (through the boot cache). The extension cannot check them at the
+  write: a value it refuses stops the workers at their next start, so restart one core first. A core whose extension
+  needs other options pins the key. Set from a shell with `set --secret oauth.extensionOptions --value-file <f>`, or
+  copied from a core's files with `seed --with-secrets --keys oauth.extensionOptions`.
+- The core-info row of a core now lists `features` (`platform-signing-keys`).
 
-### Key root: `bin/keys.js`, the command-line tools check the root
+### OAuth: client credentials for a registry client bound to one account
 
-- New operator tool `bin/keys.js`. `status [--json] [--pin-file <file>]` shows, per purpose, where its key comes
-  from: its dedicated setting, `auth.keyRoot`, or `auth.adminAccessKey` while `auth.keyRoot` is not set; whether a
-  dedicated key is pinned (equal to the key the root in effect derives) or independent of it; the key ids stored
-  with the token and erasure ledger rows; the check value of the root and the state of the platform row
-  `key-root/check`; with `--pin-file`, whether a pin file was made from the root this platform recorded. It prints no
-  key; exit code 2 when the root, or the pin file's root, is not the platform's.
-  `pin --out <file>` writes to a new file (mode 0600, never printed) the dedicated settings
-  `services.mfa.methods.totp.secretsKey`, `account.autoDeletion.transfer.identitySecretsKey` and
-  `accountErasure.ledger.hmacKey`, set to the keys the root derives today; the file names the check value of that
-  root. Copied into the configuration of every core (a core joined later receives them in its bootstrap bundle) and
-  backed up with the other secrets, they keep these keys (and every stored TOTP secret, transfer identity and ledger
-  row) when the root changes later. `pin` is refused unless the platform row records the root in effect
-  (`--unverified-root`: also before any core of this release started). See "The key root" in `INSTALL.md`.
-- Stricter: the command-line tools that read or write data under keys derived from the root (`access-tokens`,
-  `admin`, `backup`, `erasures`, `migrate`, `observability`, `platform-config`, `integrity-check`, `breach-scope`,
-  `access-scope-audit`, `backfill-access-index`, `hfs-author-scrub`, `cmc-scrub-credentials`,
-  `reconcile-user-cores`, `oauth-client`, `mail`, `keys pin`) refuse to run, exit code 1, when the key root of their
-  configuration is not the one recorded in the platform store, read-only commands included, with the setting to fix
-  in the message; also when their configuration has no root at all while the platform recorded one. They still
-  never write the row; before any core of this release has started they run and say the root was not checked.
-  Before, such a tool read or wrote data under the wrong keys (a telemetry credential sealed under another key, a
-  restore missing erased accounts, an erasure recorded in the ledger under another key, an OAuth grant purge that
-  could not read the grants).
-- The `key-root` setup check (`GET /system/setup/checks`) reports the platform row too: matching, not matching
-  (`blocking`), absent (`warn`: the next core start writes it) or not readable (`warn`).
+- `bin/oauth-client.js create-registry --account-binding` (also on `update`, a vetted field) registers a client
+  that serves the first account consenting to it and no other: another account is refused at
+  `/oauth2/authorize/offer` and `/accept` (`403 access_denied`, `reason: 'client-bound-elsewhere'`). With
+  `private_key_jwt` it obtains, by `grant_type=client_credentials`, a session of at most five minutes holding what
+  that account's grant holds (or less, by `scope` in the extension's grammar), issued for its single resource server
+  and usable through that server's token exchange only (refused at the data API). The session hangs on the grant:
+  it ends or narrows with it; the same scope again answers the same token while it has more than a minute left (a
+  token is never ended before its `expires_in` by another request of its scope); at most 16 scopes with a live
+  session per grant. No refresh token, `id_token` nor `apiEndpoint`. Such a client needs exactly one fixed
+  audience, `authorization_code` and `client_credentials`, and no secret. The binding outlives the grant;
+  `bin/oauth-client.js unbind <clientId>` releases it (refused while the account holds a live grant, unless
+  `--force`, then `purge-grants`), `show` prints it; `bind <clientId> --username <name>` names the account before any
+  consent (check `show` before the first use otherwise: the first consenting account is bound). A grant given to an
+  earlier registration of the same client id never serves a later one. Hooks see `grantType: 'client_credentials'`. New audit events
+  `oauth.client.account_bound`, `oauth.client.account_unbound`, `oauth.token.client_credentials_refused`; the
+  issuance row (`oauth.token.issued.client_credentials`) carries `bound: true`. Account-backed `client_credentials`
+  is unchanged. No configuration key.
+- A client assertion (`private_key_jwt`) whose header names a key set (`jku`) other than the client's registered
+  `jwks_uri` is now refused (`invalid_client`), for every client; with an inline key set any `jku` is refused. The
+  keys were and are always read from the registered set.
 
-### Plugin-internal streams: one rule on every read and write path
+### Relationships: the `reach` feature (off by default)
 
-- The internal streams of cross-account messaging and account delegation (`:_cmc:_internal…`,
-  `:_delegation:_internal…`) are now kept out of every read and every write by one rule instead of one filter per
-  plugin, whether account delegation is turned on or off. What `events.get`, `events.getOne` and `streams.get`
-  return is unchanged but for the cases below: these streams and their events are never listed nor returned.
-- Stricter: a permission naming one of these streams is refused (`403`) on `accesses.create` and
-  `accesses.update` for every access, the personal one included, and `accesses.checkApp` answers the same; it was
-  refused for app and shared accesses on the messaging streams only. An access that already holds such a
-  permission no longer reads through it. A cross-account consent offer, scope request or scope update naming a
-  stream of account delegation's is refused like one naming the messaging plugin's own streams. The one-time link
-  of a consent request keeps working as before.
-- Stricter: an attachment, a preview or a series of an event in these streams answers `404 unknown-resource`, as
-  for a missing event, to every access, the personal one included (an app or shared access got `403`).
-- Stricter: no write reaches these streams, for any access, also when account delegation is turned off. Where the
-  plugin's own refusal already applied it is unchanged (`cmc-reserved-stream`, `cmc-reserved-stream-undeletable`,
-  `delegation-reserved-stream`); any other `streams.update` or `streams.delete` of one answers `unknown-resource`, a
-  `streams.create` under one or a move into one `unknown-referenced-resource`, as for a missing stream, and creating
-  one of their ids elsewhere `invalid-item-id`. The namespace root holding them cannot be moved, trashed nor deleted
-  (`403`). Writing an event into one is refused with the plugin's error (`cmc-protected-event-write`,
-  `delegation-reserved-stream`). A personal token could rename these streams, and with account delegation turned
-  off delete them or write events there.
-- Stricter: deletion records of these streams, and of these events where the record keeps its streams
-  (`versioning.deletionMode: keep-everything`), are no longer listed to the personal access. In the other modes a
-  record keeps no streams, so it is still listed (id and deletion time only), as for any deleted event.
-- Changed: `events.get` with a stream query whose `any` names only such streams answers an empty list (it answered
-  `400 invalid-request-structure`), as a bare id of one did; one whose `all` names such a stream matches nothing.
-  `streams.get` with a `parentId` in these streams answers `unknown-referenced-resource`.
-- Change notifications: a scoped subscription is never told of a change in these streams.
+- A consent relationship can carry a new feature, `reach`, true only when the offer (`request.features.reach`) and
+  the accept (`features.reach`) both say `true` on a delegable invite (`accessType: 'app'`); absent on either side it
+  is false, and a membership or a non-delegable invite never has it.
+  The resolved value is stamped where `chat` and `systemMessaging` are (both relationship accesses, the accept, the
+  delivered accept, the inbox mirror) and on the relationship record, which also records `delegable` (the invite
+  asked `accessType: 'app'`).
+- The accepting account turns it off with a `consent/scope-update-cmc` carrying `features: { reach: false }` (alone
+  or with `newPermissions`): its grant first, then the requesting side's copy and record. Any other `features` value
+  on a scope update is refused at write (`cmc-scope-update-feature-refused`).
+- On a relationship with `reach`, the accepting core refuses an access created through the consent grant without a
+  stamp naming who it is for (`cmc-stamp-required`). Relationships without it are unchanged. A reach access
+  (`clientData.cmc.role: 'reach-child'`) is admitted only with this core's own `cmc.reach.enabled`, read-only, on
+  named data streams, expiring within `cmc.reach.maxTtl`; it carries `accessCreation`, `webhooks` and `secretSharing`
+  forbidden (`cmc-reach-stamp-refused`, `cmc-reach-stamp-invalid`). Its permissions and expiry are then changed by
+  the personal access only: an `accesses.update` changing them through another access, the consent grant included,
+  is refused (`cmc-reach-child-update-refused`).
+- New method `cmc.reachRoster` (`GET /{username}/cmc/reach/roster`, batch included) on the requesting account: its
+  relationships by ids that carry no identity (`id` per counterparty, `scope` per scope stream), with `state`,
+  `delegable`, `reach`, `sameCore` and `since`, paged (`limit`, `after`, `scope`). It needs
+  `cmc.reach.enabled: true` (`cmc-reach-disabled`) and `relationshipReach: allowed` on the calling access, and on its
+  consent grant for an OAuth session or an access it created (`cmc-reach-forbidden`); the caller sees the scopes it
+  anchors. Each call takes one ask token of the principal (`cmc-reach-rate-limited`).
+- New method `cmc.reachAccess` (`POST /{username}/cmc/reach/access`, batch included): a short-lived read-only access
+  on the accepting account (`{ access: { id, apiEndpoint, expires }, reused }`), within the consent grant as it
+  stands (read live), `read` only, two hours at most, one per (principal, relationship, permission set), reused while
+  it has `cmc.reach.minTtl` left. Error ids `cmc-reach-unavailable` (one answer, no detail),
+  `cmc-reach-scope-required`, `cmc-reach-permissions-not-subset`, `cmc-reach-expiry-out-of-range`,
+  `cmc-reach-rate-limited`, `cmc-reach-in-flight`, `cmc-reach-peer-unreachable`, `cmc-reach-peer-rejected`. Audit
+  rows `cmc.reach.minted`, `cmc.reach.reused`, `cmc.reach.refused`.
+- A reach access ends with the consent (the accepting core's cascade), with reach turned off, when the requesting
+  side ends the relationship (swept through the grant first), when the access that reached it (or the consent grant
+  of the OAuth sessions that reached it) is deleted through any path or expires, when that access or grant loses
+  `relationshipReach: allowed` or the anchor that covered the relationship, when the accepting account narrows the
+  grant (the reach access is narrowed with it), and at its expiry; a delete the accepting core did not take is
+  retried by the periodic pass.
+- New configuration keys `cmc.reach.*` (`enabled` false, `sameCoreOnly` true, `minTtl` / `defaultTtl` / `maxTtl`
+  60 / 300 / 7200 s, `ratePerMinute`, `mintBurst`, `askRatePerMinute`, `askBurst`, `inFlightWaitMs`), all listed in
+  `default-config.yml` (YAML only in this release, not in the platform store). Every core of a platform must run
+  this release before `cmc.reach.enabled` is set on any of them.
 
-### Shared secrets and the emails container: one rule on every read path
+### OAuth: registry clients and relationship reach
 
-- The shared-secrets namespace (`:_shared-secrets:`) and the emails container (`:_emails:`) follow one rule on
-  every read path, as the internal streams above do: never in a `*` read; an app or shared access reaches only its
-  own shared-secret substream and nothing of the emails container. What `events.get`, `events.getOne` and the side
-  reads return is unchanged.
-- Stricter: `streams.get` no longer lists the `:_emails:` stream to an app or shared access (an access reading `*`
-  saw it at the root, without its content), and a `parentId` of `:_emails:` answers `403 forbidden` to such an
-  access whatever its permissions (an access reading `*` got an empty list). The personal access is unchanged.
-- Changed: `streams.get` with a `parentId` spelled with the local-store prefix (`:local::_shared-secrets:<id>`)
-  answers as the plain spelling: `403 forbidden` for another access's substream (it answered
-  `unknown-referenced-resource`), the listing for the access's own (an empty one before its first shared secret,
-  where it answered `unknown-referenced-resource`).
-- Changed: `events.get` naming another access's shared-secret substream answers `403 forbidden` whether that
-  substream exists or not (a missing one answered `unknown-referenced-resource`, which told whether that access
-  had ever created a shared secret).
-- Stricter: a stream below the emails container is never read by an app or shared access, whatever its
-  permissions, as the container itself (no such stream is created by the API).
+- New feature permission `relationshipReach`, the one feature never held by default: only an explicit `allowed`
+  gives it (the personal access holds it implicitly); an access gives it to a child only when it holds it.
+- A registry client registered with `--allow-feature relationshipReach` may be offered `relationshipReach: allowed`
+  together with `read` entries on the account's `:_cmc:apps:` streams (never the tree's root, a `chats` or a
+  `collectors` segment): they designate the relationships it may list and reach, and give no read of those
+  streams. Without that registration such offers are refused as before.
+- An access under a registry client's consent (its grant, its sessions, the sessions derived from them and the
+  accesses they create), and any OAuth session that holds `relationshipReach`, reads, lists and writes nothing
+  under `:_cmc:`, whatever its permissions. Sessions of an app-account client are unchanged. Sessions and the accesses
+  they create record their lineage (`clientData.oauth.lineage`: `registry`, `cmc` or `access`, written by the server
+  only, refused on `accesses.create` and `accesses.update` like the rest of `clientData.oauth`); a registry grant
+  records `lineage: 'registry'` next to `grantOf`. A consent offer of a CMC request, and the `newPermissions` of a
+  scope request or a scope update, may not hold `relationshipReach: allowed` (`cmc-invalid-event-content` at write;
+  a scope update that would add it to a grant is refused by the handler, `cmc-scope-update-feature-refused`).
 
-### Fix: a core catching up on its Raft log no longer fails its own start
+### OAuth: exchanging a shared access for a session bound to a resource server
 
-- A restart could fail at once with "the rqlited answering on port 4001 (pid unknown) is not the one just started":
-  the core's own new rqlited answered `/readyz` while it was still applying its Raft log, and its `/status` (which
-  names its pid) did not answer within the 2 s the start check waited. The check now asks again while its own
-  rqlited is running, for what is left of `storages.engines.rqlite.readyTimeoutMs` (at least 5 s). A start is still
-  refused when another rqlited answers on the port (another pid), when its own rqlited exits, or when no pid comes
-  at all (a message of its own). Seen on a non-voter core restarted for an upgrade; a service manager that restarts
-  the master recovered it, one without a restart policy left the core down.
+- Token exchange accepts a second subject type, `urn:pryv:params:oauth:token-type:access`: a registry client
+  registered with `--can-exchange-access` presents the token of a shared access it holds (with `subject_account`,
+  the name the access is used at, `resource`, one of its audiences, and `scope`) and gets a read-only session of the
+  same account, issued for that resource, holding at most what the access and the scope both cover (through the
+  stream tree; `create-only`, on the access or asked by the scope, gives nothing; `webhooks`, `secretSharing` and
+  `accessCreation` always forbidden), for
+  at most the client's `accessExchangeTTL` (new registry field, at most 90 days, not capped by
+  `oauth.accessTokenTTL`) and never past the access's expiry. The session ends with the access: deleted with it,
+  inactive when it expires, deleted when the owner changes the access's permissions or expiry (also while it is
+  being minted: the exchange then answers `invalid_grant`), inactive once the caller loses `--can-exchange-access`
+  (introspection, and a resource server's exchange of it). One session per access, resource and scope (a repeat
+  answers the same token), at most 16 live per access. A plain shared access only (personal, app, OAuth-created or
+  plugin-marked accesses are refused), an aliased one for a `pairwise` caller; a per-user `resource` names the
+  access's alias for an aliased access, never the username. The hooks see `grantType: 'access-exchange'`. New `bin/oauth-client.js` options `--can-exchange-access`
+  and `--access-exchange-ttl` (both vetted fields). New audit events `oauth.token.access_exchanged` and
+  `oauth.token.access_exchange_refused`. The existing exchange is unchanged. No configuration key.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
@@ -450,6 +400,278 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   fallback are unchanged).
 - **Key root** (2.0.0-rc.108): `auth.keyRoot` is also the root of the keys that protect the account transfer
   identities and links.
+
+### Key root: the account transfer parts
+
+- Account-transfer claim and decline links are verified under every key a mailed link may be under: the key in
+  effect, the key the root derives while the identity key is a pin of it (equal to the key the root derives), and
+  the key `auth.keyRootPrevious` derives while it is set. New links are still made with the key in effect. Once every
+  core runs this release, pinning the transfer-identity key no longer breaks the links already mailed. A new identity
+  key of its own (not a pin, as in "Taking the stored data off an exposed root" in `SINGLE-TO-MULTIPLE.md`) still
+  takes the links already mailed off the root: they stop working until the next re-send.
+- `bin/keys.js pin` pins all three purposes by default again: TOTP secrets, transfer identities and the erasure
+  ledger. `--include-identity` is still accepted (with `--purposes` it adds the identity key); `--purposes` now also
+  takes `transfer-identity`. Apply an identity pin once every core runs this release: a core of an earlier release
+  stops accepting the links mailed before it.
+- Bootstrap bundle version 7 also carries the pinned transfer-identity key
+  (`account.autoDeletion.transfer.identitySecretsKey`) when the issuing core has it, and a pin file holds it too, so
+  every stored transfer identity is kept when the root changes later.
+
+## 2.0.0-rc.110 - 2026-12-21
+
+### Operator notices for this release
+
+Each point is detailed in its section below (or in CHANGELOG-v2-back).
+
+- **Upcoming BREAKING: `auth.keyRoot` mandatory from 2.0.0-rc.112** (at the latest 2.0.0): a core without it then
+  refuses to start. Before upgrading to that release, set `auth.keyRoot` to the current value of
+  `auth.adminAccessKey` on every core and restart (nothing stored changes), then rotate `auth.adminAccessKey`. This
+  release warns at boot, in `bin/check-config.js` and in the `key-root` setup check.
+- **Telemetry headers bound to their endpoint:** headers entered from now on (portal, `PUT
+  /system/admin/observability/headers`, `bin/observability.js set-header`) are sealed with the endpoint they were
+  entered for and are not sent by a core whose endpoint in effect is another one. A row written by an earlier
+  release keeps working, unbound: enter the headers again once every core runs this release. An earlier release
+  cannot read the new form and sends no header: do not set headers until every core runs this release; after a
+  rollback, run `set-header` from the rolled-back core. `show` no longer prints header names; `set-header` drops the
+  headers entered for another endpoint.
+- **Third-party sign-in in the platform store:** `sso.enabled`, `sso.landingPageURL`, `sso.callbackBaseURL` and the
+  sealed `sso.providers` can be rows of one core (owner, recent second factor), applied at the workers' next start;
+  a row replaces the core's file list; not applied where the boot would refuse it (multi-core with the embedded
+  DNS, shared secrets off, no `sso.stateKey` in the files). `sso.stateKey` stays a file line. A lockdown naming
+  these keys is refused by an earlier release: put the earlier profile back before a rollback.
+- **Re-key tools:** `bin/platform-config.js secrets rekey --old-root-file <file>` and `core secrets rekey
+  --old-key-file <file>` seal the stored secrets again after a change of the key root or of a `core.secretsKey`
+  (key file mode 600, never printed; exit 2 when a row is left unopened; restart nothing).
+- **Key root tools:** `bin/keys.js status` and `pin` (TOTP secrets and the erasure ledger by default, written to a
+  new file); the command-line tools refuse on a key-root mismatch, read-only commands included. New file-only
+  setting `auth.keyRootPrevious` (leave it empty: this release cannot declare a change of the root). The bootstrap
+  bundle may be version 7 (pinned keys, `auth.keyRootPrevious`): a core of an earlier release refuses it; join no
+  core while releases are mixed.
+- **Plugin-internal streams** (`:_cmc:_internal…`, `:_delegation:_internal…`, the shared secrets and the emails
+  container) are out of every API read and write, for every access.
+- **rqlited:** a core catching up on its Raft log no longer fails its own start.
+- **OAuth launch context and group-account member accesses:** `/oauth2/authorize` accepts `launch` when the
+  installed OAuth extension implements `verifyLaunch` (no configuration key; without the hook nothing changes). A
+  member access minted through a patient's consent is now bounded by the patient's grant as it stands, read on the
+  patient's core: an ask beyond it fails at dispatch (`cmc-member-access-permissions-not-subset`) instead of HTTP 400
+  at write, and an offer carrying a `none` mask is refused at write.
+- **Portal:** the default portal entry serves the published platform portal 0.15.0 (sign-in providers of a core,
+  telemetry headers dialog, the generic bound-secret guard).
+- No migration, no dependency change. Pull the new image, or check out the tag and run `npm install`.
+
+### OAuth: launch context on an authorization (registry clients)
+
+- `/oauth2/authorize` accepts `launch` (at most 2048 bytes) when the installed OAuth extension implements the new
+  optional hook `verifyLaunch`. The verified context is stored on the sessions of that authorization
+  (`clientData.oauth.launch`, written by the server only), kept through refresh and token exchange, and handed to
+  the extension's hooks and grammar as `launch`. A launch value is used for one consent; the hook may bind it to one
+  account, by a salted digest of the account id (`subjectBinding: { salt, digest }`) or by a name of the account's
+  address (`subjectBinding: { account }`: its username or an alias, resolved by the core at each consent step).
+  Without the hook the parameter is ignored as before. No configuration key. New `reason` values on
+  `/oauth2/authorize/*`: `launch-wrong-account`, `launch-expired`, `launch-used`.
+- On the wire, `clientData.oauth.launch` is shown to the account's personal access only: `access-info`,
+  `accesses.get`, the create, update and `checkApp` answers give any other caller (the session, an access it
+  created) the access without it. A used launch stays used for 24 hours at least, whatever `exp` the hook
+  answered; `/offer` answers `launch-expired` as `/accept` does.
+
+### Group accounts: a member access follows the patient's consent as it stands
+
+- Fix: a `consent/member-access-cmc` ask was bounded by the group's original invite only, so a stream the patient
+  added later by a scope update was refused with `cmc-member-access-permissions-not-subset`. The bound is now the
+  patient's consent grant as it stands when the member asks, read on the patient's core through the grant: the
+  streams and levels it holds now, whether they come from the invite or from a later scope change. A stream the
+  patient withdrew is out of the bound at once; a stream the grant masks (`none`) cannot be asked; with no
+  `permissions`, the access gets `read` on each stream the grant reads and `create-only` where it only creates.
+- Changed: an ask that is well formed but beyond the bound is no longer refused when the event is written
+  (HTTP 400). The event is created and its dispatch fails: `content.status: "failed"` with
+  `failure.reason: "cmc-member-access-permissions-not-subset"`. An ask naming `*` or a `:_cmc:` stream is still
+  refused at write. When the patient's core cannot be reached the ask fails with
+  `cmc-member-access-peer-unreachable` before anything is minted; a grant the patient deleted answers
+  `cmc-member-access-peer-rejected`.
+- Each ask makes one more call to the patient's core (`access-info` through the grant).
+- Fix: a `consent/request-cmc` whose permissions carry an exclusion mask (`level: "none"`) was accepted when
+  written, then refused by every accept (`cmc-offer-invalid-permissions`). It is now refused at write (HTTP 400):
+  an offer grants positive access only. The patient can still mask a stream of the grant after accepting.
+
+### Upcoming BREAKING: `auth.keyRoot` mandatory from 2.0.0-rc.112
+
+- **From 2.0.0-rc.112 (at the latest 2.0.0) a core without `auth.keyRoot` refuses to start.** Before upgrading to
+  that release, set `auth.keyRoot` to the current value of `auth.adminAccessKey` on every core and restart on the
+  current release (the `key-root` setup check turns from `warn` to `ok`, or to "equals auth.adminAccessKey"):
+  nothing stored changes. Then rotate `auth.adminAccessKey`. New installs made with `bin/init.js` already have it.
+  Until then the boot warning, `bin/check-config.js` and the `key-root` setup check name that release.
+
+### Key root: the previous root, pins in the bootstrap bundle, per-core progress rows
+
+- New setting `auth.keyRootPrevious` (SECRET, YAML only, platform-wide, empty by default): the root the platform ran
+  under before `auth.keyRoot`, a string used as is. It prepares a declared change of the key root, which comes with a
+  later release; this release cannot declare one: a core whose `auth.keyRoot` is not the root the platform records
+  still refuses to start, and when `auth.keyRootPrevious` holds the recorded root the message says to put that value
+  back in `auth.keyRoot`. The boot refuses it without `auth.keyRoot`, equal to it, not a string, or a placeholder
+  (no length rule: it may be a short legacy admin key); `auth.adminAccessKey` equal to it is a warning. One the
+  platform does not record is warned about at start and by the tools (remove it). The first start of a platform
+  that has not recorded its key root yet is refused while `auth.keyRootPrevious` is set (start once without it).
+- `bin/keys.js pin` pins TOTP secrets and the erasure ledger by default.
+- Bootstrap bundle version 7: it also carries `auth.keyRootPrevious` and the pinned TOTP key
+  (`services.mfa.methods.totp.secretsKey`) when the issuing core has them, and the joining core writes them into its
+  configuration. A bundle without them stays version 6, so a
+  platform without pins keeps joining cores of 2.0.0-rc.109; a core of an earlier release refuses a version 7 bundle.
+- Each core start writes a progress row in the platform store, `key-root/core/<core id>` (`single` on a single core):
+  the check value of its root, that of its `auth.keyRootPrevious` when the platform records it, its release and the
+  time. Tools never write it;
+  nothing reads it yet.
+
+### Secrets in the platform store: third-party sign-in, telemetry headers, re-key tools
+
+- Third-party sign-in of a core in the platform store: `sso.enabled`, `sso.landingPageURL`, `sso.callbackBaseURL`
+  and the providers (`sso.providers`, sealed under the core's `core.secretsKey`; client secrets never answered) are
+  rows of that core, owner only with a recent second factor. They apply at the next start of the workers (through the
+  boot cache); a core without a boot cache lists them as not applied. A row is not applied, and refused at write,
+  where the boot would refuse it (the embedded DNS, shared secrets off, no `sso.stateKey` in the core's files,
+  providers without a landing page). `sso.stateKey` stays a line of each core's files. The rows replace the files'
+  values; a core that keeps its own pins the keys.
+- New routes, one provider at a time: `GET /system/admin/sso/:coreId/providers` (`config:read`: the stored providers
+  with the client secret by fingerprint, those the core runs, the callback URL of each), `PUT
+  /system/admin/sso/:coreId/providers/:id` body `{ issuer, clientId, label?, clientSecret?, ifRev? }` and `DELETE
+  .../providers/:id` (`coreConfig:write` + `coreConfig:security`, recent second factor). A client secret may be left
+  out only to change a provider whose issuer stays (409 `sso-provider-secret-bound` otherwise). A stored row this
+  core cannot open is never changed partly: 409 `platform-config-secret-unreadable` (`data.reason`). Migration of a
+  core's file providers: `node bin/platform-config.js seed --with-secrets --keys sso.providers,sso.enabled,
+  sso.landingPageURL,sso.callbackBaseURL` on its shell, restart, check a sign-in; remove the file lines one release
+  later.
+- Telemetry backend headers from the API: `PUT /system/admin/observability/headers` body `{ headers }` (the whole
+  map, 1 to 16 headers) and `DELETE` (`observability:write` + `config:security`, recent second factor). Write-only:
+  `GET /system/admin/observability` answers `headers: { set, count, fingerprint, bound, endpointMatches, opensHere,
+  origin }`, never a name or a value (`headersSet` stays). Refused: no stored endpoint (409
+  `observability-endpoint-unset`), `auth.keyRoot` not set (409 `platform-config-key-root-unset`), headers in this
+  core's files (409 `observability-headers-local`).
+- **Operator notice: telemetry headers are bound to their endpoint.** Headers written by the API or by
+  `bin/observability.js set-header` carry the stored endpoint they were entered for (a new sealed form); a core whose
+  endpoint in effect (its files', else the stored one) is another one sends no stored header and warns once. Headers
+  stored by an earlier release still apply, unbound: set them again to bind them. `set-header` keeps the stored
+  headers only when they were entered for the stored endpoint (or are unbound and no endpoint is stored) and drops
+  the others, printing how many: after `set-endpoint` to another backend, set again each header that backend needs
+  (before, `set-header` carried the former backend's headers over to the new one). `set-endpoint` says when stored
+  headers were entered for another endpoint, or are unbound; `show` prints a count and a fingerprint, never a header
+  name (header names are no longer printed). Do not set
+  headers from the portal until every core runs this release (an earlier release cannot open the new form and sends
+  none); after a rollback, run `set-header` from the rolled-back core.
+- The generic platform write (`PUT` / `DELETE /system/admin/platform-config/:key`) guards a destination of a stored
+  credential as the rows of a core do: 409 `platform-config-secret-bound` unless `clearSecrets: true` (body, or
+  `?clearSecrets=true` on a removal), which removes the platform row and this core's override row in the same call;
+  the override rows of other cores are answered as `leftSecrets: [{ coreId, key }]`, never removed. A row of a core
+  for such a destination answers `wouldNotApplySecrets` (the platform credential is then not applied on that core).
+  A platform write that changes or removes the platform row of the destination is guarded even when the answering
+  core keeps its own destination (its own row of it). No platform key is bound to a destination in this release.
+- New re-key commands, for a change of key: `node bin/platform-config.js secrets rekey --old-root-file <file>
+  [--dry-run]` (the platform secret rows and the stored telemetry headers, from a former key root to `auth.keyRoot`)
+  and `node bin/platform-config.js core secrets rekey --old-key-file <file> [--dry-run]` (this core's rows, from a
+  former `core.secretsKey`). The former key is read from a file only its owner may read, never an argument nor
+  printed; rows that open under neither key, and rows under the current key that do not open (damaged), are listed
+  and left (exit code 2); recorded in the platform trail (`admin.cli.platformConfig.rekey` /
+  `admin.cli.coreConfig.rekey`, fingerprints only), also what was sealed again before a store error stopped the run
+  (exit code 1, `failed` in the record: run it again to go on). A row's fingerprint changes with the key that seals
+  it; the value is the same, so a re-key asks no restart.
+- `PUT` / `DELETE /system/admin/sso/:coreId/providers/:id` answer `warnings` naming (by id) the providers of the
+  core's files that the stored row lacks: the row replaces them at the next start of the workers.
+- `bin/platform-config.js import` of the very same sealed export now repairs a row whose time was changed in the
+  store (before, it was skipped as unchanged); `seed --with-secrets` and `set --secret` print a destination URL as
+  its origin and path only.
+
+### Portal: platform portal 0.15.0
+
+- The default portal entry serves the published platform portal 0.15.0
+  (https://pryv.github.io/app-web-platform-portal/0.15.0/): the third-party sign-in of each core (on or off, the
+  landing page and callback base, the providers one at a time with the client secret by fingerprint), the telemetry
+  backend headers (set, replaced or removed, shown by count and fingerprint, offered once every core runs this
+  release), and the guard of a destination of stored platform secrets (`clearSecrets`, `leftSecrets`). Contract 1,
+  unchanged.
+
+### Key root: `bin/keys.js`, the command-line tools check the root
+
+- New operator tool `bin/keys.js`. `status [--json] [--pin-file <file>]` shows, per purpose, where its key comes
+  from: its dedicated setting, `auth.keyRoot`, or `auth.adminAccessKey` while `auth.keyRoot` is not set; whether a
+  dedicated key is pinned (equal to the key the root in effect derives) or independent of it; the key ids stored
+  with the token and erasure ledger rows; the check value of the root and the state of the platform row
+  `key-root/check`; with `--pin-file`, whether a pin file was made from the root this platform recorded. It prints no
+  key; exit code 2 when the root, or the pin file's root, is not the platform's.
+  `pin --out <file>` writes to a new file (mode 0600, never printed) the dedicated settings
+  `services.mfa.methods.totp.secretsKey` and `accountErasure.ledger.hmacKey`, set to the keys the root derives
+  today; the file names the check value of that root. Copied into the configuration of every core (a core joined
+  later receives them in its bootstrap bundle) and backed up with the other secrets, they keep these keys (and every
+  stored TOTP secret and ledger row) when the root changes later. `pin` is refused unless the platform row records the root in effect
+  (`--unverified-root`: also before any core of this release started). See "The key root" in `INSTALL.md`.
+- Stricter: the command-line tools that read or write data under keys derived from the root (`access-tokens`,
+  `admin`, `backup`, `erasures`, `migrate`, `observability`, `platform-config`, `integrity-check`, `breach-scope`,
+  `access-scope-audit`, `backfill-access-index`, `hfs-author-scrub`, `cmc-scrub-credentials`,
+  `reconcile-user-cores`, `oauth-client`, `mail`, `keys pin`) refuse to run, exit code 1, when the key root of their
+  configuration is not the one recorded in the platform store, read-only commands included, with the setting to fix
+  in the message; also when their configuration has no root at all while the platform recorded one. They still
+  never write the row; before any core of this release has started they run and say the root was not checked.
+  Before, such a tool read or wrote data under the wrong keys (a telemetry credential sealed under another key, a
+  restore missing erased accounts, an erasure recorded in the ledger under another key, an OAuth grant purge that
+  could not read the grants).
+- The `key-root` setup check (`GET /system/setup/checks`) reports the platform row too: matching, not matching
+  (`blocking`), absent (`warn`: the next core start writes it) or not readable (`warn`).
+
+### Plugin-internal streams: one rule on every read and write path
+
+- The internal streams of cross-account messaging and account delegation (`:_cmc:_internal…`,
+  `:_delegation:_internal…`) are now kept out of every read and every write by one rule instead of one filter per
+  plugin, whether account delegation is turned on or off. What `events.get`, `events.getOne` and `streams.get`
+  return is unchanged but for the cases below: these streams and their events are never listed nor returned.
+- Stricter: a permission naming one of these streams is refused (`403`) on `accesses.create` and
+  `accesses.update` for every access, the personal one included, and `accesses.checkApp` answers the same; it was
+  refused for app and shared accesses on the messaging streams only. An access that already holds such a
+  permission no longer reads through it. A cross-account consent offer, scope request or scope update naming a
+  stream of account delegation's is refused like one naming the messaging plugin's own streams. The one-time link
+  of a consent request keeps working as before.
+- Stricter: an attachment, a preview or a series of an event in these streams answers `404 unknown-resource`, as
+  for a missing event, to every access, the personal one included (an app or shared access got `403`).
+- Stricter: no write reaches these streams, for any access, also when account delegation is turned off. Where the
+  plugin's own refusal already applied it is unchanged (`cmc-reserved-stream`, `cmc-reserved-stream-undeletable`,
+  `delegation-reserved-stream`); any other `streams.update` or `streams.delete` of one answers `unknown-resource`, a
+  `streams.create` under one or a move into one `unknown-referenced-resource`, as for a missing stream, and creating
+  one of their ids elsewhere `invalid-item-id`. The namespace root holding them cannot be moved, trashed nor deleted
+  (`403`). Writing an event into one is refused with the plugin's error (`cmc-protected-event-write`,
+  `delegation-reserved-stream`). A personal token could rename these streams, and with account delegation turned
+  off delete them or write events there.
+- Stricter: deletion records of these streams, and of these events where the record keeps its streams
+  (`versioning.deletionMode: keep-everything`), are no longer listed to the personal access. In the other modes a
+  record keeps no streams, so it is still listed (id and deletion time only), as for any deleted event.
+- Changed: `events.get` with a stream query whose `any` names only such streams answers an empty list (it answered
+  `400 invalid-request-structure`), as a bare id of one did; one whose `all` names such a stream matches nothing.
+  `streams.get` with a `parentId` in these streams answers `unknown-referenced-resource`.
+- Change notifications: a scoped subscription is never told of a change in these streams.
+
+### Shared secrets and the emails container: one rule on every read path
+
+- The shared-secrets namespace (`:_shared-secrets:`) and the emails container (`:_emails:`) follow one rule on
+  every read path, as the internal streams above do: never in a `*` read; an app or shared access reaches only its
+  own shared-secret substream and nothing of the emails container. What `events.get`, `events.getOne` and the side
+  reads return is unchanged.
+- Stricter: `streams.get` no longer lists the `:_emails:` stream to an app or shared access (an access reading `*`
+  saw it at the root, without its content), and a `parentId` of `:_emails:` answers `403 forbidden` to such an
+  access whatever its permissions (an access reading `*` got an empty list). The personal access is unchanged.
+- Changed: `streams.get` with a `parentId` spelled with the local-store prefix (`:local::_shared-secrets:<id>`)
+  answers as the plain spelling: `403 forbidden` for another access's substream (it answered
+  `unknown-referenced-resource`), the listing for the access's own (an empty one before its first shared secret,
+  where it answered `unknown-referenced-resource`).
+- Changed: `events.get` naming another access's shared-secret substream answers `403 forbidden` whether that
+  substream exists or not (a missing one answered `unknown-referenced-resource`, which told whether that access
+  had ever created a shared secret).
+- Stricter: a stream below the emails container is never read by an app or shared access, whatever its
+  permissions, as the container itself (no such stream is created by the API).
+
+### Fix: a core catching up on its Raft log no longer fails its own start
+
+- A restart could fail at once with "the rqlited answering on port 4001 (pid unknown) is not the one just started":
+  the core's own new rqlited answered `/readyz` while it was still applying its Raft log, and its `/status` (which
+  names its pid) did not answer within the 2 s the start check waited. The check now asks again while its own
+  rqlited is running, for what is left of `storages.engines.rqlite.readyTimeoutMs` (at least 5 s). A start is still
+  refused when another rqlited answers on the port (another pid), when its own rqlited exits, or when no pid comes
+  at all (a message of its own). Seen on a non-voter core restarted for an upgrade; a service manager that restarts
+  the master recovered it, one without a restart policy left the core down.
 
 ## 2.0.0-rc.109 - 2026-12-17
 

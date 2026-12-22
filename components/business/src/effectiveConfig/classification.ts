@@ -362,7 +362,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['oauth.developerTerms.version', P, p],
   ['oauth.logoHosts', P, p],
   ['oauth.stateKey', S, c],
-  ['oauth.signingKeys', P, c],
+  ['oauth.signingKeys', P, p],
   ['oauth.signingKeys.*.kid', P, c],
   ['oauth.signingKeys.*.privateKeyFile', P, c],
   ['oauth.signingKeys.*.privateKeyPem', S, c],

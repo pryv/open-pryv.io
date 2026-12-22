@@ -243,7 +243,7 @@ describe('[CMCDISP] cmc/dispatch', () => {
       assert.equal(r.status, 'completed');
       const completed = mall.calls.eventsUpdated.at(-1);
       assert.equal(completed.content.status, 'completed');
-      assert.deepEqual(completed.content.features, { chat: false, systemMessaging: true });
+      assert.deepEqual(completed.content.features, { chat: false, systemMessaging: true, reach: false });
     });
 
     it('[CD31] every stamp lands on the trigger as stored, keeping an update made after dispatch read it', async () => {

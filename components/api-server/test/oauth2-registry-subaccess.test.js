@@ -410,7 +410,7 @@ describe('[OSUB] OAuth registry clients: what sessions create follows the grant;
     const child = await createChild(who, t.access_token, [{ streamId: 'a', level: 'read' }], { clientData: { app: 'kept' } });
     assert.equal(child.status, 201, JSON.stringify(child.body));
     const row = await accessById(who, child.body.access.id);
-    assert.deepEqual(row.clientData, { app: 'kept', oauth: { dataGrantId: baseOf(grant.id) } });
+    assert.deepEqual(row.clientData, { app: 'kept', oauth: { dataGrantId: baseOf(grant.id), lineage: 'registry' } });
     // `createdBy` stays the session; the session still lists and manages it.
     const session = (await accesses(who)).find((a) => a.name === 'oauth:' + openId);
     assert.equal(baseOf(row.createdBy), baseOf(session.id));
@@ -539,7 +539,7 @@ describe('[OSUB] OAuth registry clients: what sessions create follows the grant;
     const edited = await put({ clientData: { app: 'v2' } });
     assert.equal(edited.status, 200, JSON.stringify(edited.body));
     const row = await accessById(who, child.body.access.id);
-    assert.deepEqual(row.clientData, { app: 'v2', oauth: { dataGrantId: baseOf(grant.id) } });
+    assert.deepEqual(row.clientData, { app: 'v2', oauth: { dataGrantId: baseOf(grant.id), lineage: 'registry' } });
     await ownerNarrow(who, (p) => p.streamId === 'a');
     assert.deepEqual(streamsOf((await accessById(who, child.body.access.id)).permissions), ['a:read']);
   });

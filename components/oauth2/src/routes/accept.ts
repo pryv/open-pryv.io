@@ -64,6 +64,13 @@
  * other check passed, the launch is burnt (one consent per launch; already
  * burnt: `launch-used`) and the session records its context.
  *
+ * A client registered with `accountBinding`: an account other than the one
+ * it is bound to is refused (403, `client-bound-elsewhere`) before anything
+ * is written; the first consent binds it, last before the consent is
+ * written, and the binding is removed again when that consent then fails and
+ * the account holds no live grant of the client (a concurrent consent of the
+ * same account that succeeded keeps it).
+ *
  * Refuse path: when the user declines, the consent UI does NOT call
  * this endpoint: it calls `POST /oauth2/authorize/refuse` (see
  * refuse.ts), which verifies the signed state and returns the
@@ -88,14 +95,14 @@ import type { LaunchContext, VerifiedLaunch, ResolveAccountName } from '../launc
 import { launchContextOf, launchIdOf, MAX_LAUNCH_LIFETIME_SECONDS } from '../launchState.ts';
 const require = createRequire(import.meta.url);
 
-const { resolveStateOffer, launchBindingRefusal } = require('./offer.ts');
+const { resolveStateOffer, launchBindingRefusal, clientBindingRefusal, CLIENT_BOUND_ELSEWHERE } = require('./offer.ts');
 const { composeShownOffer, nextGrantPermissions, grantEntryCount, REQUEST_NO_REACH, streamIdsOf } = require('../consentComposition.ts');
 const { getClient, clientUnavailable } = require('../clientRegistry.ts');
 const { clientLifetimes } = require('../clientLifetimes.ts');
 
 const { generateToken } = require('../secureToken.ts');
 const { verifyState, stateKeyFromConfig } = require('../signedState.ts');
-const { setCode, markLaunchUsed, CODE_TTL_SECONDS: STORED_CODE_TTL_SECONDS } = require('../storage.ts');
+const { setCode, markLaunchUsed, bindClientIfAbsent, deleteClientBinding, CODE_TTL_SECONDS: STORED_CODE_TTL_SECONDS } = require('../storage.ts');
 const { recordFirstConsent, METADATA_STALE } = require('../clientMetadata.ts');
 const { grantedScopeTokens, entryCeiling, grantTooLarge } = require('../scopeGrammar.ts');
 const { computeGrantState, toClientView } = require('../extension.ts');
@@ -506,6 +513,10 @@ export function handleAccept (deps: AcceptDeps) {
           { clientId: payload.clientId, requestedScope: payload.scope });
         if (refused != null) return sendJson(res, refused.status, refused.body);
       }
+      // A client bound to another account: refused before anything is written.
+      const boundElsewhere = await clientBindingRefusal(deps.platform, registryClient, session.userId,
+        { clientId: payload.clientId, requestedScope: payload.scope });
+      if (boundElsewhere != null) return sendJson(res, boundElsewhere.status, boundElsewhere.body);
       const current: CurrentGrant | null = deps.readRegistryGrant != null
         ? await deps.readRegistryGrant({
           session,
@@ -646,6 +657,45 @@ export function handleAccept (deps: AcceptDeps) {
       }
     }
 
+    // A client bound to one account: the first consent binds it, last before
+    // the consent is written (one atomic insert-if-absent: of two accounts
+    // consenting at once, one is bound and the other refused). Undone if the
+    // consent then fails; a binding found in place is never removed here.
+    let boundHere: { userId: string; coreId: string; boundAt: number } | null = null;
+    if (registryClient != null && registryClient.accountBinding === true) {
+      let bound: { binding: { userId: string; coreId: string; boundAt: number }; created: boolean };
+      try {
+        bound = await bindClientIfAbsent(deps.platform, payload.clientId,
+          { userId: session.userId, coreId: String(deps.config.get('core:id') ?? 'single'), boundAt: Date.now() });
+      } catch (err: unknown) {
+        await releaseUnit();
+        logServerError('accept: the client binding could not be recorded', err);
+        return sendJson(res, 500, { error: 'server_error', error_description: 'failed to record the client binding' });
+      }
+      if (bound.binding.userId !== session.userId) {
+        await releaseUnit();
+        await audit('oauth.consent.refused', {
+          clientId: payload.clientId, requestedScope: payload.scope, attemptedBy: session.userId, reason: CLIENT_BOUND_ELSEWHERE.reason,
+        });
+        return sendJson(res, 403, CLIENT_BOUND_ELSEWHERE);
+      }
+      if (bound.created) boundHere = bound.binding;
+    }
+    // Undone only when the account holds no live grant of the client after
+    // the failure: a concurrent consent of the same account (two tabs, a
+    // double submit) that succeeded keeps the binding its grant relies on.
+    // Without a way to read the grant, or when the read fails, the binding
+    // stays (harmless: the account tried to consent; the operator can unbind).
+    const undoBinding = async (): Promise<void> => {
+      if (boundHere == null || deps.readRegistryGrant == null) return;
+      try {
+        if (await deps.readRegistryGrant({ session, clientId: payload.clientId }) != null) return;
+        await deleteClientBinding(deps.platform, payload.clientId, boundHere);
+      } catch (err: unknown) {
+        logServerError('accept: the client binding of a failed consent could not be checked or removed', err);
+      }
+    };
+
     // Mint the app access under the resolved user. The durable consent
     // record (CMC data-grant, or the registry client's grant) is created or
     // updated first through the API on the user's behalf; the session is
@@ -681,6 +731,7 @@ export function handleAccept (deps: AcceptDeps) {
       });
     } catch (err: unknown) {
       await releaseUnit();
+      await undoBinding();
       // The effective-permission guard (hierarchical consent masking) runs
       // inside createAccess, where the user's stream tree is available. It
       // is a consent-downgrade violation, not a server fault → 400.
@@ -740,6 +791,8 @@ export function handleAccept (deps: AcceptDeps) {
         error_description: 'failed to create access',
       });
     }
+
+    if (boundHere != null) await audit('oauth.client.account_bound', { clientId: payload.clientId, userId: session.userId });
 
     // One replicated row per session mint: where the token lives (no token,
     // no username in it). Never fails the consent.

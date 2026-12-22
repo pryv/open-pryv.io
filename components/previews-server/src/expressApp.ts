@@ -39,6 +39,8 @@ export default function expressApp (commonHeadersMiddleware: RequestHandler, err
   // Before the body parser: the answers to its errors carry the CORS, Vary
   // and cache headers too.
   app.use(commonHeadersMiddleware);
+  // A query string beyond the parser's limits is refused here (400).
+  app.use(middleware.refuseInvalidQuery);
   app.use(express.json());
   return {
     expressApp: app,

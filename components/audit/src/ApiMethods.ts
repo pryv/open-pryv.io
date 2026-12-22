@@ -13,13 +13,14 @@ import * as adminOps from './apiMethods/adminOps.ts';
 import * as oauthApps from './apiMethods/oauthApps.ts';
 import * as adminErasure from './apiMethods/adminErasure.ts';
 import * as managedStorage from './apiMethods/managedStorage.ts';
+import * as oauthSigningKeys from './apiMethods/oauthSigningKeys.ts';
 
 /**
  * Areas that declare their method ids in their own file (apiMethods/), joined
  * into the three lists below: new ids of those areas go there, not here.
  */
 const AREAS: ReadonlyArray<{ all: readonly string[]; notAudited: readonly string[]; withoutUser: readonly string[] }> =
-  [adminRoles, adminAudit, platformConfig, adminOauth, adminOps, oauthApps, adminErasure, managedStorage];
+  [adminRoles, adminAudit, platformConfig, adminOauth, adminOps, oauthApps, adminErasure, managedStorage, oauthSigningKeys];
 
 const ALL_METHODS = [
   'getAccessInfo',
@@ -174,6 +175,14 @@ const ALL_METHODS = [
   'account.addressAliases.create',
   'account.addressAliases.list',
   'account.addressAliases.delete',
+  // Relationship reach (CMC): the roster and the reach access of the
+  // requesting account, and one row per reach access outcome (emitted
+  // directly by the method; `refused` goes to syslog only).
+  'cmc.reachRoster',
+  'cmc.reachAccess',
+  'cmc.reach.minted',
+  'cmc.reach.reused',
+  'cmc.reach.refused',
   // Activity counts of the account's audit trail (personal token).
   'audit.getSummary',
   // Account transfer to a beneficiary: public, the mailed link is the
@@ -200,8 +209,13 @@ const ALL_METHODS = [
   'oauth.token.introspected',
   'oauth.token.exchanged',
   'oauth.token.exchange_refused',
+  'oauth.token.access_exchanged',
+  'oauth.token.access_exchange_refused',
+  'oauth.token.client_credentials_refused',
   'oauth.client.metadata_fetched',
   'oauth.client.metadata_refused',
+  'oauth.client.account_bound',
+  'oauth.client.account_unbound',
   // Third-party sign-in (OIDC relying party). Emitted from routes/sso.ts's
   // onIdentity (a bare api.call bypasses the method-wrapper audit, like oauth2).
   // sso.login is user-resolved (the signed-in account's trail); sso.failed too:
@@ -338,10 +352,15 @@ const WITHOUT_USER_METHODS = [
   'oauth.code.reused',
   'oauth.token.introspected',
   'oauth.token.exchange_refused',
+  'oauth.token.access_exchange_refused',
+  'oauth.token.client_credentials_refused',
   'oauth.client.metadata_fetched',
   'oauth.client.metadata_refused',
+  'oauth.client.account_unbound',
   // SSO refusals resolve no user (no-account / unproved email).
   'sso.refused',
+  // A refused reach access: syslog only, as a refused token exchange.
+  'cmc.reach.refused',
   ...AREAS.flatMap((a) => a.withoutUser)
 ];
 

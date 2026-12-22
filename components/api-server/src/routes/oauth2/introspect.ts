@@ -42,6 +42,7 @@ export function createIntrospect (_env: GlueEnv, sessions: SessionReads) {
     dpopJkt?: string;
     subjectCreated?: number;
     launch?: { context: unknown; reach?: { id: string } };
+    accessExchange?: boolean;
   } | null> {
     const username = await sessions.resolveUsername(userId);
     if (username == null) return null;
@@ -85,6 +86,8 @@ export function createIntrospect (_env: GlueEnv, sessions: SessionReads) {
       ...(access.clientData?.oauth?.launch != null && typeof access.clientData.oauth.launch === 'object'
         ? { launch: access.clientData.oauth.launch }
         : {}),
+      // A session from a shared-access exchange (its client's role is checked).
+      ...(access.clientData?.oauth?.accessExchange === true ? { accessExchange: true } : {}),
     };
   }
 

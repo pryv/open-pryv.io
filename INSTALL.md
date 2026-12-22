@@ -282,10 +282,12 @@ telemetry credentials and the `mac` of the platform configuration's boot cache. 
 
 - The value is a string used as is (its UTF-8 bytes), never decoded; the same on every core; YAML only. It must
   differ from `auth.filesReadTokenSecret`, `cluster.peerKey` and the rqlite password.
-- When it is empty, the keys are derived from `auth.adminAccessKey`, as in earlier releases. That key is also sent as
-  a credential, so the core warns at every start, and the setup checks show `key-root` as `warn`. **From
-  2.0.0-rc.112 (at the latest 2.0.0) a core without `auth.keyRoot` does not start**: set it before upgrading to that
-  release, as below.
+- **It is required since 2.0.0-rc.112: a core without `auth.keyRoot` does not start** (its configuration check
+  names the setting and the steps below), `bin/check-config.js` reports it as an error, the `key-root` setup check as
+  `blocking`, and the command-line tools that check the root (listed below) refuse to run. Earlier releases derived
+  the keys from `auth.adminAccessKey`, which is also sent as a credential. `bin/keys.js status` still runs without it,
+  to show the state. Before upgrading a platform that has no `auth.keyRoot` yet, set it as below on the release it
+  runs, restart, then upgrade.
 - New installs: the wizard generates it; a core that joins later receives it in its bootstrap bundle (version 6,
   issued and consumed with this release or a later one). The bundle also carries the pinned TOTP and
   transfer-identity keys and `auth.keyRootPrevious` when the issuing core has them (then it is a version 7 bundle,
@@ -305,8 +307,9 @@ telemetry credentials and the `mac` of the platform configuration's boot cache. 
   `bin/cmc-scrub-credentials.js`, `bin/reconcile-user-cores.js`, `bin/oauth-client.js`, `bin/mail.js`,
   `bin/keys.js pin`) check it first and refuse to run with a root that is not the platform's, read-only commands
   included (a read under the wrong keys reports wrong things). The way out is the configuration (`--config` of the
-  core), never the row. They also refuse to run with no root at all once the platform has recorded one; before any
-  core of this release has started (no row yet) they run and say the root was not checked. `bin/platform-config.js
+  core), never the row. They also refuse to run without `auth.keyRoot`, and with no root at all once the platform
+  has recorded one; before any core of this release has started (no row yet) they run and say the root was not
+  checked. `bin/platform-config.js
   cache show` is not checked (it works while the store is down). The `key-root` setup check reports the row too:
   matching, not matching (`blocking`), absent (the next core start writes it) or not readable. A release without the
   check ignores the row.
@@ -435,7 +438,8 @@ The change (a single core is the same with one core):
    telemetry header write until the change is finished**: a secret written through a core under R2 is not applied by
    the cores still under R1. While the change is declared these writes are refused (409
    `platform-config-key-root-change-declared` on the API, an error from `bin/platform-config.js set --secret`, `import`
-   of a platform secret and `bin/observability.js set-header`); `force: true` (`--force`) writes one anyway, recorded
+   of a platform secret, `signing-keys generate` / `promote` / `retire` / `adopt` (the OpenID Connect signing keys
+   are a platform secret row; their API acts too) and `bin/observability.js set-header`); `force: true` (`--force`) writes one anyway, recorded
    in the trail. `secrets rekey --old-root-file` is refused while a core does not report the root in effect, as
    `--from-key-root-previous` is (step 3). The rows of a core, sealed under `core.secretsKey`, are not affected.
 3. When `change-root status` shows every core under the new root: `node bin/platform-config.js secrets rekey
@@ -621,7 +625,11 @@ Some credentials can be held in the platform store instead of each core's files:
 (`services.email.smtp.auth`, `services.email.key`, rows of that core), its third-party sign-in providers
 (`sso.providers`, a row of that core, with `sso.enabled`, `sso.landingPageURL`, `sso.callbackBaseURL`; applied at the
 next start of its workers) and the SMS provider's endpoints (`services.mfa.methods.sms.endpoints`, a platform row or
-a row of one core). The telemetry backend's headers have a row of their own, sealed under the key root and bound to
+a row of one core), the OpenID Connect signing keys (`oauth.signingKeys`, one platform row: generated on a core and
+rotated by the portal's wizard or `node bin/platform-config.js signing-keys`, read at each use; the first key turns
+OpenID Connect on on every core, a core keeping its own file keys pins the key; file keys move in with `signing-keys
+adopt` on each core that has some) and the OAuth extension's options (`oauth.extensionOptions`, a platform row,
+applied at the next start of the workers). The telemetry backend's headers have a row of their own, sealed under the key root and bound to
 the stored endpoint (`PUT /system/admin/observability/headers`, or `bin/observability.js set-header`). They are stored sealed, never shown back
 (a fingerprint instead), written by an owner with a recent second factor (the portal), or from a core's shell with
 `node bin/platform-config.js set --secret <key>` / `core set --secret <key>` (the value from stdin or `--value-file`).
@@ -640,7 +648,7 @@ the stored endpoint (`PUT /system/admin/observability/headers`, or `bin/observab
   of the platform configuration (`bin/platform-config.js export` writes the secrets sealed, `--no-secrets` leaves them
   out). Restored onto a platform with the same keys, the secrets open again; otherwise each is reported
   (`node bin/platform-config.js secrets status`) and set again: they are third-party credentials, re-entered from
-  their provider. After a change of a key, keep the former one in a file only its owner may read and seal the rows
+  their provider (the signing keys are not: generate new ones, which relying parties pick up from the JWK Set). After a change of a key, keep the former one in a file only its owner may read and seal the rows
   again under the new one: `node bin/platform-config.js core secrets rekey --old-key-file <file>` on the core whose
   `core.secretsKey` changed, `node bin/platform-config.js secrets rekey --old-root-file <file>` on one core once every
   core runs the new `auth.keyRoot` (the platform rows and the telemetry headers; `--dry-run` first; refused while a

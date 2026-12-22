@@ -374,9 +374,9 @@ describe('[PSET] accesses permissionSet', () => {
   });
 
   describe('[PSETP] feature permission names', () => {
-    const KNOWN = ['selfRevoke', 'secretSharing', 'webhooks', 'accessCreation', 'selfAudit'];
+    const KNOWN = ['selfRevoke', 'secretSharing', 'webhooks', 'accessCreation', 'selfAudit', 'relationshipReach'];
 
-    it('[FPN1] the set is exactly the five names; the inherited restrictions are among them', () => {
+    it('[FPN1] the set is exactly the six names; the inherited restrictions are among them', () => {
       assert.deepEqual([...ps.FEATURE_PERMISSION_NAMES], KNOWN);
       for (const name of ps.INHERITED_RESTRICTION_FEATURES) {
         assert.ok(ps.FEATURE_PERMISSION_NAMES.includes(name), name);
@@ -387,7 +387,7 @@ describe('[PSET] accesses permissionSet', () => {
 
     it('[FPN2] `knownFeaturesOnly` refuses an unknown name with its index and the known names, in consent form too', () => {
       const input = [{ streamId: 'diary', level: 'read' }, { feature: 'webhook', setting: 'forbidden' }];
-      const expected = /invalid permission at index 1: unknown feature 'webhook' \(known features: selfRevoke, secretSharing, webhooks, accessCreation, selfAudit\)/;
+      const expected = /invalid permission at index 1: unknown feature 'webhook' \(known features: selfRevoke, secretSharing, webhooks, accessCreation, selfAudit, relationshipReach\)/;
       assert.throws(() => ps.normalizePermissions(input, { knownFeaturesOnly: true }), expected);
       assert.throws(() => ps.normalizePermissions(input, { consent: true, knownFeaturesOnly: true }), expected);
       assert.throws(() => ps.normalizePermissions([{ feature: 'webhook', setting: 'allowed' }], { consent: true, knownFeaturesOnly: true }),
@@ -419,7 +419,7 @@ describe('[PSET] accesses permissionSet', () => {
 
     it('[FPN5] the message builder and the finder name the entry; a held name is not reported', () => {
       assert.equal(ps.unknownFeatureMessage('webhook'),
-        'Unknown feature permission "webhook". Known features: selfRevoke, secretSharing, webhooks, accessCreation, selfAudit.');
+        'Unknown feature permission "webhook". Known features: selfRevoke, secretSharing, webhooks, accessCreation, selfAudit, relationshipReach.');
       const perms = [{ streamId: 'a', level: 'read' }, { feature: 'selfAudit', setting: 'forbidden' }, { feature: 'webhook', setting: 'forbidden' }];
       assert.deepEqual(ps.findUnknownFeature(perms), { index: 2, feature: 'webhook' });
       assert.equal(ps.findUnknownFeature(perms, new Set(['webhook'])), null);

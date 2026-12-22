@@ -27,8 +27,9 @@
  *   - the refresh-chain collapse on reuse, and the session deletion behind
  *     the client's own revocation of a token (`oauth2/revoke.ts`);
  *   - the session re-read behind token introspection (`oauth2/introspect.ts`);
- *   - the subject re-read and the derived session behind token exchange
- *     (`oauth2/sessions.ts`);
+ *   - the subject re-read and the derived session behind token exchange,
+ *     and the account, access, permission meet and session behind the
+ *     exchange of a shared access (`oauth2/sessions.ts`);
  *   - the operator's OAuth extension, loaded here at mount.
  *
  * Without `service:api` the oauth2 module mounts no route (see its
@@ -284,6 +285,17 @@ export default function mountOAuth2 (expressApp: ExpressApp, app: AppLike): void
     offerUrlAllowed: (url: string) => cmcPeerPolicy().urlAllowed(url),
     readSubjectSession: sessions.readSubjectSession,
     issueDerivedSession: sessions.issueDerivedSession,
+    accessExchange: {
+      resolveSubjectAccount: sessions.resolveSubjectAccount,
+      readSubjectAccess: sessions.readSubjectAccess,
+      meetWithSubject: sessions.meetWithSubject,
+      issueAccessSession: sessions.issueAccessSession,
+    },
+    boundClientCredentials: {
+      readBoundGrant: sessions.readBoundGrant,
+      meetWithGrant: sessions.meetWithGrant,
+      issueBoundSession: sessions.issueBoundSession,
+    },
     isPlatformRoutedLabel,
     resolveAccountName: sessions.resolveAccountName,
     // Asked only while `oauth:perUserIssuer` is on (see perUserIssuer.ts).

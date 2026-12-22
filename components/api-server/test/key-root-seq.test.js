@@ -21,6 +21,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { getConfigSync } = require('@pryv/boiler');
+const { childTestEnv } = require('test-helpers');
 const { resolveTokenProtection } = require('business/src/accesses/tokenProtection.ts');
 const { ledgerKey, writeErasureRecord, readErasureRecord, usernameHash, LEDGER_PREFIX, userIdHash } = require('business/src/erasureLedger/index.ts');
 const { transferIdentityKey, transferLinkKey } = require('api-server/src/methods/helpers/autoDeletionPolicy.ts');
@@ -44,7 +45,7 @@ describe('[KRAC] the key root on a running core', function () {
     fixtures = getNewFixture();
     platformDB = require('storages').platformDB;
     formerAdminKey = getConfigSync().get('auth:adminAccessKey');
-    assert.ok(getConfigSync().get('auth:keyRoot') == null || getConfigSync().get('auth:keyRoot') === '', 'the test configuration sets no key root');
+    assert.equal(getConfigSync().get('auth:keyRoot'), formerAdminKey, 'the test configuration sets the key root to its admin key');
   });
 
   /** The start's check, on this core's platform store and live configuration. */
@@ -106,7 +107,7 @@ describe('[KRAC] the key root on a running core', function () {
   it('[KRAC2] the start: the row is written once, never by a command-line tool; another root is refused before the token checks', async () => {
     await platformDB.deletePlatformKv(KEY_ROOT_CHECK_ROW);
     // A command-line tool reads the stores and never writes the row.
-    const cli = spawnSync('node', [path.join(REPO_ROOT, 'bin/access-tokens.js'), 'status'], { cwd: REPO_ROOT, encoding: 'utf8', timeout: 45000 });
+    const cli = spawnSync('node', [path.join(REPO_ROOT, 'bin/access-tokens.js'), 'status'], { cwd: REPO_ROOT, encoding: 'utf8', env: { ...process.env, ...childTestEnv() }, timeout: 45000 });
     assert.equal(cli.status, 0, cli.stdout + cli.stderr);
     assert.equal(await platformDB.getPlatformKv(KEY_ROOT_CHECK_ROW), null, 'bin/access-tokens.js status wrote the row');
 
@@ -118,8 +119,9 @@ describe('[KRAC] the key root on a running core', function () {
     assert.deepEqual(again.log, []);
     assert.equal(await platformDB.getPlatformKv(KEY_ROOT_CHECK_ROW), stored, 'not rewritten');
 
-    // Admin key changed, no root: refused, and by the key-root check (not the token checks).
-    let restore = injectTestConfigSnapshot({ auth: { adminAccessKey: NEW_ADMIN } });
+    // Admin key changed, no root (the configuration check refuses it first; here the key-root check alone): refused,
+    // and by the key-root check (not the token checks).
+    let restore = injectTestConfigSnapshot({ auth: { keyRoot: '', adminAccessKey: NEW_ADMIN } });
     try {
       const err = await refused(start());
       assert.equal(err.name, 'KeyRootMismatchError');
@@ -138,7 +140,7 @@ describe('[KRAC] the key root on a running core', function () {
     const { getAPIVersion } = require('middleware/src/project_version.ts');
     const key = keyRootProgressRowKey(String(getConfigSync().get('core:id') ?? 'single'));
     await platformDB.deletePlatformKv(key);
-    spawnSync('node', [path.join(REPO_ROOT, 'bin/keys.js'), 'status'], { cwd: REPO_ROOT, encoding: 'utf8', timeout: 45000 });
+    spawnSync('node', [path.join(REPO_ROOT, 'bin/keys.js'), 'status'], { cwd: REPO_ROOT, encoding: 'utf8', env: { ...process.env, ...childTestEnv() }, timeout: 45000 });
     assert.equal(await platformDB.getPlatformKv(key), null, 'bin/keys.js status wrote a progress row');
     await start();
     const row = parseProgressRow(await platformDB.getPlatformKv(key));
@@ -148,7 +150,7 @@ describe('[KRAC] the key root on a running core', function () {
     assert.equal(row.release, String(await getAPIVersion()));
     // A refused start does not move it.
     const written = await platformDB.getPlatformKv(key);
-    const restore = injectTestConfigSnapshot({ auth: { adminAccessKey: NEW_ADMIN } });
+    const restore = injectTestConfigSnapshot({ auth: { keyRoot: '', adminAccessKey: NEW_ADMIN } });
     try {
       await refused(start());
     } finally { restore(); }
@@ -239,14 +241,17 @@ describe('[KRAC] the key root on a running core', function () {
       identity = encryptJson({ dateOfBirth: '1970-01-01' }, transferIdentityKey(config), 'krac3');
       claimLink = deriveLinkToken(transferLinkKey(config), 'claim', erasedId, salt);
     } finally { restore(); }
-    // The stock test configuration: the admin key, no root.
+    // The admin key, no root: as an earlier release reads it.
     const config = getConfigSync();
+    const asEarlier = injectTestConfigSnapshot({ auth: { keyRoot: '' } });
     try {
       assert.equal(config.get('auth:adminAccessKey'), formerAdminKey);
+      assert.equal(config.get('auth:keyRoot'), '');
       assert.ok(await readErasureRecord(platformDB, ledgerKey(config), erasedId) != null);
       assert.deepEqual(decryptJson(identity, transferIdentityKey(config), 'krac3'), { dateOfBirth: '1970-01-01' });
       assert.ok(linkTokenMatches(transferLinkKey(config), 'claim', erasedId, salt, claimLink));
     } finally {
+      asEarlier();
       await platformDB.deletePlatformKv(LEDGER_PREFIX + userIdHash(ledgerKey(config), erasedId));
     }
   });

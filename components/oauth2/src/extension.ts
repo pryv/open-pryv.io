@@ -132,7 +132,9 @@
  *     of the account's address, its username or an alias, as in its API
  *     endpoint; resolved by the core at each check);
  *   - `reach` (`{ id }`, 1 to 128 characters of `[A-Za-z0-9_-]`): stored
- *     with the context, not read by this release;
+ *     with the context; the relationship reach methods hold the sessions
+ *     of the authorization (and the accesses they create) to that one
+ *     roster id;
  *   - `display`: texts by language for the consent screen (at most 8
  *     languages, 300 characters each), given to a signed-in, bound account
  *     only.
@@ -222,6 +224,15 @@ export type HookCtx = {
    * Advisory: `permissions` is authoritative.
    */
   grantState?: unknown;
+  /**
+   * `authorization_code`, `refresh_token`, `token-exchange` (see `actor`),
+   * `access-exchange` (the token exchange of a shared access: `clientId` and
+   * `client` are the caller, `audience` the resource the session is issued
+   * for, no actor; its response reserves the exchange's keys too),
+   * `client_credentials` (a client bound to one account, under that
+   * account's grant: no user present, no launch, `audience` its one resource
+   * server) or `introspection`.
+   */
   grantType: string;
   scopeTokens: string[];
   permissions: ExtPermission[];
@@ -301,7 +312,7 @@ export const RESERVED_KEYS: Record<HookName, string[]> = {
  * only (passed to `runHook` as its extra reserved list).
  */
 export const EXCHANGE_RESERVED_KEYS = {
-  /** The token exchange's response. */
+  /** The token exchange's response (of a session token or of a shared access token). */
   tokenResponse: ['api_base', 'issued_token_type'],
   /** The introspection of a derived token. */
   introspectionClaims: ['act'],

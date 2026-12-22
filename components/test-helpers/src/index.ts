@@ -23,7 +23,7 @@ const { listeningAgent } = require('./listeningAgent.ts');
 const { pollUntil } = require('./pollUntil.ts');
 const { uniqueName } = require('./uniqueName.ts');
 const portHolder = require('./portHolder.ts');
-const { childStorageEngineEnv } = require('./testStorageEngines.ts');
+const { childStorageEngineEnv, childTestEnv } = require('./testStorageEngines.ts');
 
 // Pattern C helpers (helpers-c.ts) is NOT exported here due to circular dependency.
 // Load it directly via: require('test-helpers/src/helpers-c.ts')
@@ -61,5 +61,6 @@ export {
   listeningAgent,
   pollUntil,
   uniqueName,
-  childStorageEngineEnv
+  childStorageEngineEnv,
+  childTestEnv
 };

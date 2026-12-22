@@ -14,8 +14,10 @@
  * pre-parsed as `application/x-www-form-urlencoded` (api-server's
  * existing body parser handles both that and `application/json`).
  *
- * Wired grants: authorization_code, refresh_token, client_credentials, and
- * token exchange (RFC 8693) for registry clients registered for it.
+ * Wired grants: authorization_code, refresh_token, client_credentials (an
+ * app-account client's, or a registry client's bound to one account, chosen
+ * on the client row), and token exchange (RFC 8693) for registry clients
+ * registered for it (of a session token, or of a shared access token).
  * Each grant handler returns either {ok:true, body} or {ok:false,
  * status, error, description?}; the dispatcher translates to HTTP.
  */
@@ -27,8 +29,12 @@ import type { AuthCodeAccessResolver, AuthCodeAccessRevoker, UsernameResolver, G
 import { handleRefreshToken } from '../grants/refresh_token.ts';
 import type { MintRefreshedAccess, RetireSession } from '../grants/refresh_token.ts';
 import { handleClientCredentials } from '../grants/client_credentials.ts';
+import { handleBoundClientCredentials, isBoundClient } from '../grants/bound_client_credentials.ts';
+import type { BoundClientCredentialsGlue } from '../grants/bound_client_credentials.ts';
 import { handleTokenExchange, TOKEN_EXCHANGE } from '../grants/token_exchange.ts';
 import type { ReadSubjectSession, IssueDerivedSession } from '../grants/token_exchange.ts';
+import { ACCESS_SUBJECT_TOKEN_TYPE } from '../grants/access_exchange.ts';
+import type { ResolveSubjectAccount, ReadSubjectAccess, MeetWithSubject, IssueAccessSession } from '../grants/access_exchange.ts';
 import { verifyDPoPProof, DPoPProofError } from '../dpop.ts';
 import { externalRequestUri } from '../externalUri.ts';
 import { markDPoPJtiUsed, getDpopKeyRevokedAt, recordDpopKeySeen } from '../storage.ts';
@@ -40,6 +46,14 @@ import { reportClientAuthRefusal } from '../clientMetadata.ts';
 import type { PerUserIssuerOf } from '../perUserIssuer.ts';
 import { requestIssuer } from '../perUserIssuer.ts';
 import type { AccountSuspendedCheck } from '../introspection.ts';
+
+/** The host's side of the token exchange of a shared access (see grants/access_exchange.ts). */
+export type AccessExchangeGlue = {
+  resolveSubjectAccount: ResolveSubjectAccount;
+  readSubjectAccess: ReadSubjectAccess;
+  meetWithSubject: MeetWithSubject;
+  issueAccessSession: IssueAccessSession;
+};
 
 export type TokenDeps = {
   config: { get (key: string): unknown };
@@ -79,6 +93,10 @@ export type TokenDeps = {
   readSubjectSession?: ReadSubjectSession;
   /** Token exchange: find or mint the derived session. */
   issueDerivedSession?: IssueDerivedSession;
+  /** Token exchange of a shared access (its own subject token type). */
+  accessExchange?: AccessExchangeGlue;
+  /** client_credentials of a registry client bound to one account (its own branch). */
+  boundClientCredentials?: BoundClientCredentialsGlue;
   /** Public URL of a core (token exchange's wrong-core answer); null when it has no usable one. */
   coreUrlFor?: (coreId: string) => string | null | Promise<string | null>;
   /** Token exchange: the host labels the platform answers itself (never an account's address). */
@@ -114,6 +132,16 @@ export function handleToken (deps: TokenDeps) {
     const { issuer } = await requestIssuer(deps.config, deps.perUserIssuerOf, req);
 
     let outcome: TokenOutcome | undefined;
+    // The client a client_credentials request names (Basic first, as that
+    // grant reads it), to choose its branch.
+    // (cast: assigned in the closure below, which control-flow narrowing does not see)
+    let dispatchRow = null as Awaited<ReturnType<typeof getClient>>;
+    const clientCredentialsClient = async (): Promise<Awaited<ReturnType<typeof getClient>>> => {
+      const id = basic?.client_id ?? body.client_id;
+      if (typeof id !== 'string' || id === '') return null;
+      dispatchRow = assertedClient != null && assertedClient.clientId === id ? assertedClient : await getClient(deps.platform, id);
+      return dispatchRow;
+    };
     // RFC 7521 §4.2 / RFC 7523 §3: next to a client_assertion, client_id is
     // optional; the client is then the one the assertion names (its iss, read
     // unverified here). The grant authenticates that client exactly as it
@@ -244,6 +272,26 @@ export function handleToken (deps: TokenDeps) {
       // silently issuing an unbound token to a client that asked for
       // binding.
       outcome = { ok: false, status: 400, error: 'invalid_request', description: 'DPoP is not supported for the client_credentials grant' };
+    } else if (grantType === 'client_credentials' && isBoundClient(await clientCredentialsClient())) {
+      // A registry client bound to one account: its own branch (the
+      // account-backed grant below is unchanged by it).
+      if (deps.boundClientCredentials == null) {
+        outcome = { ok: false, status: 500, error: 'server_error', description: 'client_credentials grant is advertised but not wired on this deployment' };
+      } else {
+        outcome = await handleBoundClientCredentials(
+          {
+            config: deps.config,
+            platform: deps.platform,
+            requestIssuer: issuer,
+            glue: deps.boundClientCredentials,
+            resolveUsername: deps.resolveUsername,
+            dispatchRow,
+            ...(deps.coreUrlFor != null ? { coreUrlFor: deps.coreUrlFor } : {}),
+            ...(deps.isAccountSuspended != null ? { isAccountSuspended: deps.isAccountSuspended } : {}),
+          },
+          { ...body, basic }
+        );
+      }
     } else if (grantType === 'client_credentials') {
       if (typeof deps.mintClientAccess !== 'function' || typeof deps.resolveAccountUserId !== 'function') {
         // Server misconfiguration (advertised-but-not-wired), not a client
@@ -264,8 +312,12 @@ export function handleToken (deps: TokenDeps) {
       }
     } else if (grantType === TOKEN_EXCHANGE) {
       // RFC 8693. A DPoP proof never reaches here: the exchanging client is a
-      // registry client, refused above.
-      if (typeof deps.readSubjectSession !== 'function' || typeof deps.issueDerivedSession !== 'function') {
+      // registry client, refused above. Each subject token type needs its own
+      // glue; the other one may be missing.
+      const accessSubject = body.subject_token_type === ACCESS_SUBJECT_TOKEN_TYPE;
+      if (accessSubject && deps.accessExchange == null) {
+        outcome = { ok: false, status: 500, error: 'server_error', description: 'access exchange is not wired on this deployment' };
+      } else if (!accessSubject && (typeof deps.readSubjectSession !== 'function' || typeof deps.issueDerivedSession !== 'function')) {
         outcome = { ok: false, status: 500, error: 'server_error', description: 'token exchange is not wired on this deployment' };
       } else {
         outcome = await handleTokenExchange(
@@ -273,8 +325,9 @@ export function handleToken (deps: TokenDeps) {
             config: deps.config,
             platform: deps.platform,
             requestIssuer: issuer,
-            readSubjectSession: deps.readSubjectSession,
-            issueDerivedSession: deps.issueDerivedSession,
+            ...(deps.readSubjectSession != null ? { readSubjectSession: deps.readSubjectSession } : {}),
+            ...(deps.issueDerivedSession != null ? { issueDerivedSession: deps.issueDerivedSession } : {}),
+            ...(deps.accessExchange != null ? { accessExchange: deps.accessExchange } : {}),
             ...(deps.coreUrlFor != null ? { coreUrlFor: deps.coreUrlFor } : {}),
             ...(deps.isPlatformRoutedLabel != null ? { isPlatformRoutedLabel: deps.isPlatformRoutedLabel } : {}),
             ...(deps.isAccountSuspended != null ? { isAccountSuspended: deps.isAccountSuspended } : {}),

@@ -18,12 +18,16 @@ const os = require('node:os');
 const { spawnSync } = require('child_process');
 const cuid = require('cuid');
 const { createTokenProtection } = require('business/src/accesses/tokenProtection.ts');
+const { childTestEnv } = require('test-helpers');
 
 const CLI = path.resolve(__dirname, '../../../bin/access-tokens.js');
 const REPO_ROOT = path.resolve(__dirname, '../../../');
 
 function runCli (args) {
-  const res = spawnSync('node', [CLI, ...args], { cwd: REPO_ROOT, encoding: 'utf8', timeout: 30000 });
+  // The platform store is the suite's: its url (not in the --config file) comes from this process.
+  const i = args.indexOf('--config');
+  const env = { ...process.env, ...childTestEnv({ configFile: i === -1 ? undefined : args[i + 1] }) };
+  const res = spawnSync('node', [CLI, ...args], { cwd: REPO_ROOT, encoding: 'utf8', env, timeout: 30000 });
   return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };
 }
 

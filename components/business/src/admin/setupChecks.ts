@@ -212,7 +212,9 @@ export function setupChecks (input: SetupChecksInput): SetupCheck[] {
   // --- key root: the configuration, then the platform store row --- //
   const keyRoot = describeKeyRoot(config);
   const parts: Array<{ status: SetupCheckStatus; detail: string }> = [];
-  if (keyRoot.source === 'keyRoot' && keyRoot.warnings.length === 0) {
+  // A problem refuses the start of a core (auth.keyRoot not set, among others): blocking.
+  if (keyRoot.problems.length > 0) parts.push({ status: 'blocking', detail: keyRoot.problems.join(' ') });
+  if (keyRoot.source === 'keyRoot' && keyRoot.warnings.length === 0 && keyRoot.problems.length === 0) {
     parts.push({ status: 'ok', detail: 'auth.keyRoot is set and differs from the admin key.' });
   } else if (keyRoot.warnings.length > 0) {
     parts.push({ status: 'warn', detail: keyRoot.warnings.join(' ') });

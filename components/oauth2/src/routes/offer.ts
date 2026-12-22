@@ -36,6 +36,10 @@
  * refused (403 `access_denied`, `reason: 'launch-wrong-account'`), and the
  * bound one gets `launch: { display? }`. Signed out, nothing of the launch
  * is answered.
+ *
+ * A client registered with `accountBinding` and already bound to another
+ * account: signed in, refused (403 `access_denied`, `reason:
+ * 'client-bound-elsewhere'`), before the screen is shown.
  */
 
 import crypto from 'node:crypto';
@@ -48,6 +52,7 @@ import type { ResolvedScope } from '../scopeGrammar.ts';
 import { verifyState, stateKeyFromConfig } from '../signedState.ts';
 import { hasSigningKeys } from '../signingKeys.ts';
 import { getClient, isRegistryClient, clientUnavailable, servedLogoUri } from '../clientRegistry.ts';
+import { getClientBinding } from '../storage.ts';
 import { resolveRequestedScope, entryCeiling, grantTooLarge, launchKey } from '../scopeGrammar.ts';
 import { extensionGeneration } from '../extension.ts';
 import type { VerifiedLaunch, ResolveAccountName } from '../launchState.ts';
@@ -221,6 +226,31 @@ export async function launchBindingRefusal (
   return { status: 403, body: LAUNCH_WRONG_ACCOUNT };
 }
 
+/** The refusal of an account other than the one a bound client serves (`/offer`, `/accept`). */
+export const CLIENT_BOUND_ELSEWHERE = {
+  error: 'access_denied',
+  error_description: 'this application serves another account',
+  reason: 'client-bound-elsewhere',
+};
+
+/**
+ * The refusal of a signed-in account a client registered with
+ * `accountBinding` does not serve, audited (the attempting account named, on
+ * the platform trail); null when the client is not bound to one account, is
+ * not bound yet, or serves this one. An unreadable binding throws (a server
+ * error, never a pass).
+ */
+export async function clientBindingRefusal (
+  platform: PlatformDB, client: OAuthClient | null | undefined, userId: string,
+  auditFields: { clientId: string; requestedScope: string[] }
+): Promise<{ status: number; body: Record<string, string> } | null> {
+  if (client == null || !isRegistryClient(client) || client.accountBinding !== true) return null;
+  const binding = await getClientBinding(platform, client.clientId);
+  if (binding == null || binding.userId === userId) return null;
+  await audit('oauth.consent.refused', { ...auditFields, attemptedBy: userId, reason: CLIENT_BOUND_ELSEWHERE.reason });
+  return { status: 403, body: CLIENT_BOUND_ELSEWHERE };
+}
+
 /**
  * The signed-in user behind an optional `username` + `userToken` pair: the
  * session of a valid PERSONAL token, else null (any failure, a refused or a
@@ -330,6 +360,10 @@ export function handleOffer (deps: OfferDeps) {
         { clientId: c.clientId, requestedScope: verified.payload.scope });
       if (refused != null) return sendJson(res, refused.status, refused.body);
     }
+    // A client bound to another account: told before the screen is shown.
+    const boundElsewhere = await clientBindingRefusal(deps.platform, c, session.userId,
+      { clientId: c.clientId, requestedScope: verified.payload.scope });
+    if (boundElsewhere != null) return sendJson(res, boundElsewhere.status, boundElsewhere.body);
     const currentGrant = deps.readRegistryGrant != null
       ? await deps.readRegistryGrant({ session, clientId: c.clientId, streamIds: streamIdsOf(r.resolved.offer.permissions) })
       : null;

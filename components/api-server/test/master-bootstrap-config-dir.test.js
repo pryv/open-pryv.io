@@ -16,6 +16,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { spawnSync } = require('child_process');
+const { childTestEnv } = require('test-helpers');
 
 const MASTER = path.resolve(__dirname, '../../../bin/master.js');
 
@@ -44,7 +45,7 @@ describe('[BQMA] bin/master.js --bootstrap-config-dir', () => {
     fs.writeFileSync(pass, 'passphrase');
     const res = spawnSync('node', [MASTER, '--bootstrap', bundle, '--bootstrap-passphrase-file', pass,
       '--bootstrap-config-dir', configDir, '--bootstrap-tls-dir', path.join(tmp, 'tls')], {
-      cwd: path.resolve(__dirname, '../../../'), encoding: 'utf8', timeout: 20000
+      cwd: path.resolve(__dirname, '../../../'), encoding: 'utf8', env: { ...process.env, ...childTestEnv() }, timeout: 20000
     });
     assert.strictEqual(res.status, 1, (res.stdout || '') + (res.stderr || ''));
     assert.match(res.stderr, /--bootstrap-config-dir must be the server's configuration directory/);

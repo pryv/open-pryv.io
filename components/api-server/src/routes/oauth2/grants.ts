@@ -37,7 +37,7 @@ import { awaitConsentOutcome } from '../consentPoll.ts';
 import { withSessionSelfRevoke, samePermissionKeys, REGISTRY_GRANT_PREFIX, REGISTRY_GRANT_DEVICE } from './types.ts';
 import { effectiveSessionPermissions } from '../../methods/helpers/oauthSessionReconcile.ts';
 import * as storages from 'storages';
-import { getRevokedAt, issuedBeforeClientRevoke } from 'oauth2/src/storage.ts';
+import { getClient, getRevokedAt, issuedBeforeClientRevoke, REVOKE_CLOCK_MARGIN_MS } from 'oauth2/src/storage.ts';
 import { AUDIENCE_ACCOUNT_MISMATCH } from 'oauth2/src/audienceAccount.ts';
 import { ADDRESS_ALIAS_UNAVAILABLE, addressAliasesOfAccount } from '../../methods/helpers/addressAliases.ts';
 import { isAddressAliasShape } from 'business/src/users/aliasShape.ts';
@@ -79,6 +79,7 @@ type SessionHelpers = {
     expiresAt: number;
     dataGrantAccessId?: string;
     chainPermissions?: Array<Record<string, unknown>>;
+    lineage?: 'registry' | 'cmc' | 'access';
     alias?: string | null;
     audience?: string;
     launch?: { context: unknown; reach?: { id: string } };
@@ -489,10 +490,16 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
   async function madeBeforeClientRevoke (grant: DataGrant, clientId: string): Promise<boolean> {
     const platform = storages.platformDB as Parameters<typeof getRevokedAt>[0] | null | undefined;
     if (platform == null) return false;
-    const revokedAt = await getRevokedAt(platform, clientId);
-    if (revokedAt == null) return false;
     // `created` is in seconds; a grant without it is treated as old.
     const createdMs = typeof grant.created === 'number' ? grant.created * 1000 : 0;
+    // A client bound to one account: a grant given before its current
+    // registration (`registeredAt`) belongs to an earlier one, whatever the
+    // tombstone (its client_credentials never use it, so a new consent makes
+    // a new grant rather than joining that one).
+    const row = await getClient(platform, clientId);
+    if (row?.accountBinding === true && typeof row.registeredAt === 'number' && createdMs + REVOKE_CLOCK_MARGIN_MS < row.registeredAt) return true;
+    const revokedAt = await getRevokedAt(platform, clientId);
+    if (revokedAt == null) return false;
     // At or before the epoch, within its clock margin (one comparison with the grants).
     return issuedBeforeClientRevoke(createdMs, revokedAt);
   }
@@ -615,6 +622,8 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
       clientId,
       permissions: withSessionSelfRevoke(sessionPermissions),
       chainPermissions: permissions,
+      // A registry client's consent, or an app-account client's cmc consent.
+      lineage: registry ? 'registry' : 'cmc',
       expiresAt,
       dataGrantAccessId: dataGrant.id,
       // An aliased (pseudonymous) grant: the session carries the same alias.

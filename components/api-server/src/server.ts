@@ -281,6 +281,7 @@ class Server {
     await require('./methods/systemCoreConfig.ts').default(app.systemAPI);
     await require('./methods/systemSsoProviders.ts').default(app.systemAPI);
     await require('./methods/systemAdminOauth.ts').default(app.systemAPI);
+    await require('./methods/systemAdminOauthKeys.ts').default(app.systemAPI);
     await require('./methods/systemAdminOps.ts').default(app.systemAPI);
     await require('./methods/systemAdminErasure.ts').default(app.systemAPI);
     await require('./methods/systemManagedStorage.ts').default(app.systemAPI);
@@ -299,6 +300,7 @@ class Server {
     await require('./methods/externalIds.ts').default(app.api);
     await require('./methods/accountAutoDeletion.ts').default(app.api);
     await require('./methods/accountGroupSettings.ts').default(app.api);
+    await require('./methods/cmcReach.ts').default(app.api);
     await require('./methods/addressAliases.ts').default(app.api);
     await require('./methods/profile.ts').default(app.api);
     await require('./methods/streams.ts').default(app.api);

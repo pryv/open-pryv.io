@@ -58,7 +58,11 @@ type RelationshipContent = {
   inviteEventId: string | null;
   mode: RelationshipMode | null;
   membership: boolean;
-  features: { chat: boolean; systemMessaging: boolean };
+  // `reach`: absent on a record written before the feature, read false.
+  features: { chat: boolean; systemMessaging: boolean; reach?: boolean };
+  // The invite asked a delegable grant (`accessType: 'app'`); absent on a
+  // record written before, the invite then tells.
+  delegable?: boolean;
   state: 'live' | 'ended';
   acceptedAt: number;
   endedAt?: number;
@@ -151,7 +155,8 @@ async function recordAccept (params: {
   inviteEventId: string | null;
   mode: RelationshipMode | null;
   membership: boolean;
-  features: { chat: boolean; systemMessaging: boolean };
+  features: { chat: boolean; systemMessaging: boolean; reach?: boolean };
+  delegable?: boolean;
   deps: RecordDeps;
 }): Promise<RecordOutcome> {
   const { userId, scopeStreamId, appCode, counterparty, deps } = params;
@@ -166,7 +171,12 @@ async function recordAccept (params: {
     inviteEventId: params.inviteEventId ?? null,
     mode: params.mode ?? null,
     membership: params.membership === true,
-    features: { chat: params.features?.chat === true, systemMessaging: params.features?.systemMessaging === true },
+    features: {
+      chat: params.features?.chat === true,
+      systemMessaging: params.features?.systemMessaging === true,
+      reach: params.features?.reach === true,
+    },
+    ...(typeof params.delegable === 'boolean' ? { delegable: params.delegable } : {}),
     state: 'live' as const,
     acceptedAt,
   };
@@ -278,6 +288,43 @@ async function endRecord (params: {
 }
 
 /**
+ * Turn `reach` off on the record of a requester-side relationship access (the
+ * accepting side turned it off, or refused a reach stamp as `reach-off`).
+ * Only narrows: never sets it on. A record without one, or of another side,
+ * is left alone.
+ */
+async function recordReachOff (params: { userId: string; access: CmcAccessLike | null | undefined; deps: RecordDeps }): Promise<RecordOutcome> {
+  const { userId, deps } = params;
+  const cmc = params.access?.clientData?.cmc;
+  if (cmc == null || !Object.prototype.hasOwnProperty.call(cmc, 'capabilityId')) return { ok: true, skipped: 'not-requester-side' };
+  const scopeStreamId = relationshipKey.scopeOfAccess(params.access);
+  const cp = cmc.counterparty;
+  if (scopeStreamId == null || typeof cp?.username !== 'string' || typeof cp?.host !== 'string') return { ok: true, skipped: 'relationship-unknown' };
+  const events = deps.mall.events;
+  if (events?.getOne == null || events.updateWithMerge == null) return { ok: true, skipped: 'mall-events-unavailable' };
+  try {
+    const { record } = await findRecord(deps, userId, scopeStreamId, { username: cp.username, host: cp.host });
+    if (record == null) return { ok: true, skipped: 'no-record' };
+    let skipped: string | null = null;
+    await events.updateWithMerge(userId, record.eventId, (stored: MallStoredEventLike) => {
+      const content = (stored.content as Record<string, unknown> | null) ?? {};
+      if (stored.type !== C.ET_RELATIONSHIP) { skipped = 'not-a-record'; return null; }
+      const features = (content.features as Record<string, unknown> | null | undefined) ?? {};
+      if (features.reach !== true) { skipped = 'already-off'; return null; }
+      return { ...stored, content: { ...content, features: { ...features, reach: false } }, modified: nowSeconds(deps), modifiedBy: C.SYSTEM_ACCESS_ID };
+    });
+    if (skipped != null) return { ok: true, eventId: record.eventId, skipped };
+    notify(deps, userId, record.eventId);
+    return { ok: true, eventId: record.eventId, written: 'updated' };
+  } catch (err: unknown) {
+    deps.logger?.warn?.('cmc/relationshipRecord: reach could not be turned off on the record', {
+      userId, scopeStreamId, error: String((err as Error)?.message || err),
+    });
+    return { ok: false, reason: 'cmc-relationship-record-failed' };
+  }
+}
+
+/**
  * Mark the record of a relationship access that was just deleted `ended`.
  * Only on the requester side (the relationship access carries the
  * `capabilityId` key, as handleIncomingAccept stamps it): an accepter-side
@@ -309,5 +356,5 @@ async function recordEnd (params: {
   });
 }
 
-export { recordIdOf, findRecord, recordAccept, recordEnd, endRecord, ID_PREFIX };
+export { recordIdOf, findRecord, recordAccept, recordEnd, endRecord, recordReachOff, ID_PREFIX };
 export type { RelationshipContent, StoredRecord, RecordDeps, RecordOutcome, EndedBy, RelationshipMode };

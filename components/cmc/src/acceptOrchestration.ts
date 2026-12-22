@@ -253,7 +253,7 @@ function buildDataGrantPayload (params: {
   offerEvent: OfferEvent;
   counterparty: { username: string; host: string };
   accessName?: string;
-  features?: { chat?: boolean; systemMessaging?: boolean };
+  features?: { chat?: boolean; systemMessaging?: boolean; reach?: boolean };
   extraPermissions?: PermissionLike[];
   // Consent downgrade: grant only this subset of the offer's
   // permissions (full lexicon, exact-entry identity). Must be a
@@ -423,7 +423,7 @@ async function deliverAcceptViaCapability (params: {
   capabilityId: string;
   dataGrantApiEndpoint: string;
   counterparty: { username: string; host: string };
-  features?: { chat?: boolean; systemMessaging?: boolean };
+  features?: { chat?: boolean; systemMessaging?: boolean; reach?: boolean };
   // Carry the requester's app-code (requesterAppCodeFromOffer: from the
   // offer's originStreamId, else requesterMeta.appId), the per-request
   // origin streamId (from offer.originStreamId), and

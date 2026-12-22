@@ -290,6 +290,9 @@ describe('[AUG] accesses usage for the owner', function () {
       'admin.cli.observability.headersForced',
       // the telemetry headers removed (`setHeaders` classifies as a write by its name)
       'system.observability.clearHeaders',
+      // the OpenID Connect signing keys of the platform: the rotation acts, over /system and by the shell tool
+      'system.oauthSigningKeys.generate', 'system.oauthSigningKeys.promote', 'system.oauthSigningKeys.retire',
+      'admin.cli.oauthSigningKeys.generate', 'admin.cli.oauthSigningKeys.promote', 'admin.cli.oauthSigningKeys.retire', 'admin.cli.oauthSigningKeys.adopt',
       // app review acts over /system/admin/oauth
       'system.oauthClients.approve', 'system.oauthClients.unvalidate', 'system.oauthClients.suspend', 'system.oauthClients.resume',
       'system.oauthClients.approveSubmission', 'system.oauthClients.rejectSubmission',
@@ -298,7 +301,10 @@ describe('[AUG] accesses usage for the owner', function () {
       'delegations.undoCreation',
       // a suspension before the erasure: set and lifted by the sweep (no access
       // calls them), and lifted by the holder from the suspended screen
-      'account.autoDeletion.suspend', 'account.autoDeletion.reactivateByPolicy', 'account.reactivate'];
+      'account.autoDeletion.suspend', 'account.autoDeletion.reactivateByPolicy', 'account.reactivate',
+      // relationship reach: the roster and the mint (the rules are shared with the account app; kept unchanged),
+      // and the mint's audit rows (no access calls them)
+      'cmc.reachRoster', 'cmc.reachAccess', 'cmc.reach.minted', 'cmc.reach.reused'];
     const others = ALL_METHODS.filter((m) => classifyMethod(m) === 'other' && !ON_PURPOSE.includes(m));
     assert.deepEqual(others, [], 'classify these on purpose: ' + others.join(', '));
   });

@@ -1015,11 +1015,16 @@ function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite'
 # #       label: Google
 
 # # OpenID Connect for OAuth registry clients (id_token, discovery, JWK Set):
-# # add these keys under the oauth: block above. RS256, RSA >= 2048 bits,
-# # unencrypted PEM (openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072).
-# # The FIRST key signs, all are published (JWK Set cached 5 min). Rotate in 3
-# # restarts: add the new key SECOND and wait >= 5 min; move it FIRST; drop the
-# # old one once idTokenTTL has passed. Per-core secret, YAML only.
+# # one set per platform, best generated in the platform store from the
+# # administration portal (or node bin/platform-config.js signing-keys
+# # generate): sealed, rotated by its wizard with the waits enforced, no
+# # restart; the first key turns OpenID Connect on on every core. Keys listed
+# # here instead (or on a core that pins oauth.signingKeys): add them under the
+# # oauth: block above. RS256, RSA >= 2048 bits, unencrypted PEM (openssl
+# # genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072). The FIRST key signs,
+# # all are published (JWK Set cached 5 min). Rotate in 3 restarts: add the new
+# # key SECOND and wait >= 5 min; move it FIRST; drop the old one once
+# # idTokenTTL has passed. To move them into the store later: signing-keys adopt.
 # #   signingKeys:
 # #     - kid: '2026-10'
 # #       privateKeyFile: /path/to/oidc-signing-key.pem

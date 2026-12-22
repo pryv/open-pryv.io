@@ -329,8 +329,15 @@ describe('[OCVL] OAuth2 client registration modes and validation levels', () => 
       assert.equal(cv.reviewStands({ ...row, validation: { app: { ...row.validation.app, v: undefined } } }), false, 'a version 2 digest read as version 1');
       assert.equal(cv.reviewStands({ ...row, validation: { app: { ...row.validation.app, v: 99 } } }), false);
       assert.equal(cv.validationDigest(row, 99), null);
-      assert.equal(cv.VALIDATION_DIGEST_VERSION, 2);
+      assert.equal(cv.VALIDATION_DIGEST_VERSION, 3);
       assert.ok(cv.VALIDATION_DIGEST_FIELDS.includes('regions'));
+      // Version 3 covers the vetted fields added after version 2; a version 2
+      // review does not (its digest is unchanged by a field added later).
+      for (const f of ['canExchangeAccess', 'accessExchangeTTL', 'accountBinding']) assert.ok(cv.VALIDATION_DIGEST_FIELDS.includes(f), f);
+      const v2 = { ...row, validation: { app: { ...row.validation.app, v: 2, digest: cv.validationDigest(row, 2) } } };
+      assert.equal(cv.reviewStands(v2), true);
+      assert.equal(cv.clientValidationLevel({ ...v2, canExchangeAccess: true }, null, null).level, 'appValidated');
+      assert.equal(cv.clientValidationLevel({ ...row, canExchangeAccess: true }, null, null).level, 'nonValidated');
     });
 
     it('[OCVL7] the publisher row is read from the platform store; absent or unreadable reads as not validated', async () => {

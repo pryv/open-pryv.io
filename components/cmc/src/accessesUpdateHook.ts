@@ -20,6 +20,8 @@ const require = createRequire(import.meta.url);
  *   - If the suppression flag is set (this update was triggered by a
  *     CMC handler that's already going to deliver the notification),
  *     skip to avoid double-fire.
+ *   - A relationship reach principal that lost the feature or an anchor
+ *     has the children it no longer covers swept, whatever the access.
  *   - If the access is NOT a CMC counterparty / data-grant / membership
  *     access (any other or no clientData.cmc.role), skip: nothing to do.
  *   - A membership (group accounts) first has what was minted for its
@@ -42,6 +44,7 @@ const relationshipKey = require('./relationshipKey.ts');
 const peerEndpoints: typeof import('./peerEndpoints.ts') = require('./peerEndpoints.ts');
 const slugMod = require('./slug.ts');
 const peerHostGate: typeof import('./peerHostGate.ts') = require('./peerHostGate.ts');
+const reachRoster: typeof import('./reachRoster.ts') = require('./reachRoster.ts');
 
 // One process-wide suppression context. CMC handlers enter via
 // runWithSuppression(); the post-hook reads via isSuppressed().
@@ -114,9 +117,57 @@ function localCollectorStreamFor (before: AccessLike | undefined, after: AccessL
 type PostHookDeps = {
   mall: MallLike;
   // Group accounts (memberSweep.ts): a narrowed membership is swept for the
-  // relationships it no longer covers.
-  memberSweep?: Pick<MemberSweep, 'sweepMembership'>;
+  // relationships it no longer covers. Relationship reach: a principal that
+  // lost the feature or an anchor is swept (`sweepReachPrincipal`).
+  memberSweep?: Pick<MemberSweep, 'sweepMembership'> & Partial<Pick<MemberSweep, 'sweepReachPrincipal'>>;
 } & OutboundDeps;
+
+function holdsReachFeature (access: AccessLike | undefined): boolean {
+  return (access?.permissions ?? []).some((p) =>
+    (p as { feature?: unknown })?.feature === 'relationshipReach' && (p as { setting?: unknown }).setting === 'allowed');
+}
+
+/**
+ * Relationship reach: the principal an updated access may be (the access
+ * itself, or the consent grant its OAuth sessions name) ends when the update
+ * removes `relationshipReach: allowed`, and shrinks when it removes an anchor.
+ * The children it no longer covers are deleted through their grants; what its
+ * remaining anchors cover is kept. Never throws.
+ */
+async function sweepReachPrincipalOfUpdate (deps: PostHookDeps, userId: string, before: AccessLike | undefined, after: AccessLike): Promise<void> {
+  const sweep = deps.memberSweep?.sweepReachPrincipal;
+  if (sweep == null) return;
+  await sweepReachPrincipalOfChange(sweep.bind(deps.memberSweep), userId, before, after, deps.logger);
+}
+
+/**
+ * As the update post-hook does, for any write that changes an access's
+ * permissions (the reconcile's storage-direct narrowing of the accesses a
+ * grant created included): the principal that lost the feature or an anchor
+ * is swept. Never throws.
+ */
+async function sweepReachPrincipalOfChange (sweep: (userId: string, principal: string, keepScope?: (scopeStreamId: string) => boolean) => Promise<unknown>,
+  userId: string, before: AccessLike | undefined, after: AccessLike, logger?: OutboundDeps['logger']): Promise<void> {
+  if (!holdsReachFeature(before)) return;
+  const base = typeof after?.id === 'string' ? after.id.split(':')[0] : null;
+  if (base == null || base.length === 0) return;
+  let keepScope: ((scopeStreamId: string) => boolean) | undefined;
+  if (holdsReachFeature(after)) {
+    const anchorsAfter = reachRoster.anchorsOfPermissions(after.permissions);
+    const lost = reachRoster.anchorsOfPermissions(before?.permissions).some((a: string) => !anchorsAfter.includes(a));
+    if (!lost) return;
+    keepScope = (scopeStreamId) => reachRoster.anchorsCover(anchorsAfter, scopeStreamId);
+  }
+  for (const principal of ['access:' + base, 'grant:' + base]) {
+    try {
+      await sweep(userId, principal, keepScope);
+    } catch (err: unknown) {
+      logger?.warn?.('cmc/accessesUpdateHook: the reach sweep failed (the children expire on their own)', {
+        accessId: after.id, error: String((err as Error)?.message ?? err),
+      });
+    }
+  }
+}
 
 type PostHookResult = {
   ran: boolean;
@@ -148,6 +199,8 @@ function createAccessesUpdatePostHook (deps: PostHookDeps) {
     if (isSuppressed()) {
       return { ran: false, reason: 'suppressed-by-cmc-handler' };
     }
+
+    await sweepReachPrincipalOfUpdate(deps, userId, before, after);
 
     const cmc = after?.clientData?.cmc;
     // Only counterparty / data-grant / membership accesses matter to CMC.
@@ -337,4 +390,5 @@ export {
   isSuppressed,
   runWithSuppression,
   coveredScopesOf,
+  sweepReachPrincipalOfChange,
 };

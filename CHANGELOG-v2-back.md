@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Key root: `auth.keyRoot` mandatory
+
+- `keys/keyRoot.ts`: `KEY_ROOT_UNSET_WARNING` replaced by `KEY_ROOT_UNSET_PROBLEM`, a problem of `describeKeyRoot`
+  when `auth.keyRoot` is empty and `auth.adminAccessKey` is set (`source: 'adminAccessKey'` kept: `readKeyRoot` still
+  falls back to the admin key for the diagnosis of `bin/keys.js status`). It reaches the start through
+  `config/plugins/config-validation.js` `checkKeyRoot` (master and workers exit 1), `bin/check-config.js` (error),
+  the `key-root` setup check (`admin/setupChecks.ts`: any problem of `describeKeyRoot` is `blocking`).
+- `keys/keyRootGuard.ts` `keyRootBeforeTool`: refuses (`KeyRootMismatchError`) a configuration whose root is the admin
+  key, before the store is read. `keyRootAtBoot` is unchanged (the configuration check runs before it).
+- `bin/check-config.js`: the erasure-ledger hint about a key derived from the admin key is gone (the error covers it).
+- `config/test-config.yml` sets `auth.keyRoot` to the test admin key (every derived key unchanged); tests that relied on
+  the admin-key derivation set `auth.keyRoot: ''` explicitly where they test that path.
+
+### Dependencies: parse5 advisory
+
+- `overrides`: `parse5` `^8.1.1`, `parse5-parser-stream` `^8.1.1`, `parse5-htmlparser2-tree-adapter` `^8.0.2` (the
+  mail templates' inliner reaches them through `email-templates` > `juice` > `cheerio`, which pins the 7.x line):
+  GHSA-wp8c-jm64-5g84, a denial of service through incorrect low-surrogate pairing in parse5 7.0.0 to 8.1.0, failed
+  the runtime dependency audit.
+
 ### Key root: re-key of stored envelopes (TOTP secrets)
 
 - `keys/envelopeKeys.ts` (new): the purposes whose envelopes are re-keyed (`ENVELOPE_PURPOSES`, TOTP only so far),
@@ -160,6 +180,204 @@
   record with `readBack: false`, through a preload that fails the read back); the `[KRCA]` suite forgets the noted
   roots before each test.
 
+### Query parser: explicit array and parameter limits
+
+- `components/middleware/src/queryParser.ts`: `qs.parse` with `parameterLimit` and `arrayLimit` both set to
+  `QUERY_PARAMETER_LIMIT` (1000, exported) and `throwOnLimitExceeded: true`. Since qs 6.14.1 and 6.14.2 the default
+  `arrayLimit` (20) applies to bracket and repeated keys too (`utils.combine` counts values), not only to indexed
+  keys. An indexed key stays bounded (index below 1000), so no sparse array grows beyond it.
+- The parser does not throw: Express 4 runs the query parser before its own request/response setup, so an error
+  thrown there reached the error middleware with a bare `res` (no `res.status`) and answered 500. A qs `RangeError`
+  parses to no parameter, with an `invalidRequestStructure` kept under a non-enumerable symbol (`queryErrorOf`);
+  the new middleware `refuseInvalidQuery` (exported by `middleware`) passes it to the error middleware. Installed
+  after the common headers in the API server (`api-server/src/expressApp.ts`), the HFS server
+  (`hfs-server/src/server.ts`) and the previews server (`previews-server/src/expressApp.ts`).
+- Tests: `[QPR4]` to `[QPR8]` (middleware), `[QALM]` (api-server `events.get`).
+
+### Tests: a tool started by a test reaches the test's own databases
+
+- `components/test-helpers/src/testStorageEngines.ts`: `childStorageEngineEnv()` (alias `childTestEnv()`) also
+  forwards the connection settings of the test process: every scalar `config/test-config.yml` sets below
+  `storages:engines` and `tcpBroker`, plus the PostgreSQL host, port, database and user, the rqlite url and Raft
+  port, the InfluxDB host and port and the broker port. Passwords and other secrets are never forwarded. A tool run
+  with `--config <file>` loads that file instead of `config/test-config.yml`, so it used to reach the default ports,
+  those of another checkout when several run side by side. `childTestEnv({ configFile })` leaves the keys the file
+  sets to the file (boiler puts the environment above a `--config` file).
+- The tests that start a `bin/` tool with `--config` (`access-tokens-cli`, `integrity-check-cli`,
+  `migrate-cli-config`, `audit-chain-cli`) pass it with their file; `key-root-seq`, `master-bootstrap-config-dir`,
+  `backup-cli-args` and `backup-restore-encryption-cli` pass it too. New test `[CTEV]` with a probe child.
+
+### OpenID Connect signing keys as one platform row; the OAuth extension's options as an early platform secret
+
+- `components/oauth2/src/signingKeys.ts`: new `signingKeysProblems(raw, { allowFiles? })` (the checks of the reader
+  without the cache, the file read or a throw; no message quotes the input, the duplicate kid included), which
+  `loadSigningKeys` shares; `parseSigningKey`, `publicThumbprint` (RFC 7638, equal to `jwks.ts computeThumbprint`).
+  Every reader of the keys already reads them at each use (discovery, JWK Set, signer, the `openid` gates): the row is
+  `live`.
+- `components/business/src/platformConfig/schema.ts`: `oauth.signingKeys` (secret, closed list of 1 to 4
+  `{ kid, privateKeyPem, createdAt, signingSince?, signedUntil? }`, value check `signingKeysProblems`, capability
+  `oauthClients`, `replaces`, `live`) and `oauth.extensionOptions` (secret, open object bounded by
+  `extensionOptionsProblem`, `early` with `earlyLocalCheck`, `restart`); the latter leaves the secret group of
+  `NOT_IN_STORE`. `classification.ts`: `oauth.signingKeys` scope platform.
+- New `platformConfig/signingKeysRow.ts`: the acts (generate RSA-3072 on the core, promote, retire, adopt) on
+  `updateSealedEntry`, their waits (`publishSeconds` = 300 + 2 polls, `retireSeconds` = `idTokenTTL` + 2 polls + 60),
+  the cores' readiness (`coresBehind`, the core-info `features`), the public views. Shared by
+  `api-server/src/methods/systemAdminOauthKeys.ts` (routes `routes/system-admin-oauth-keys.ts`, table
+  `systemRoutes/oauthSigningKeys.ts`, audit ids `audit/src/apiMethods/oauthSigningKeys.ts`) and
+  `bin/platform-config.js signing-keys`.
+- `Platform.registerSelf` writes `features: ['platform-signing-keys']` in the core-info row (`PlatformDB` `CoreInfo`).
+- Retire also waits for every core to load the current revision (a core behind may still sign with the key; `force`
+  lifts it as `in-use`). A generate checks the refusals that need no key before generating one; a generated kid a
+  stored key holds is drawn again (`freshKid`). `rowKeysRecord` / `keysRecord`: the kids and thumbprints of a row for
+  the audit of the generic DELETE and the trail of `set --secret` / `unset` of the key.
+- `api-server/src/methods/systemPlatformConfig.ts`: the generic PUT of `oauth.signingKeys` answers 409
+  `oauth-signing-keys-use-acts` (dry run: a warning).
+- Tests: `[PSSK1]`, `[PSSK1A]` (oauth2), `[PSSK10]`-`[PSSK12]`, `[PSSK5]`, `[PSXO1]` (business unit), `[PSSK2]`-`[PSSK4]`,
+  `[PSSK6]`-`[PSSK9]`, `[PSXO2]`, `[PSXO3]` (api-server); `[PSRW6]` and `[PSCL5]` cover `oauth.extensionOptions` and
+  `oauth.signingKeys` (the refused PUT, the dry run, the DELETE, the shell's `set --secret`, `get`, `unset`);
+  `[PLCS5]` names `oauth.signingKeys` a mixed secret and accepts a parent of a never-in-store leaf its closed schema
+  leaves out; `[PLCS6]` names the opaque secrets; `[PSEC2]`, `[PCK19]`, `[PSV3]` follow the keys.
+
+### OAuth: app reviews stand when a vetted field is added
+
+- `components/oauth2/src/clientValidation.ts`: the field lists of review versions 1 and 2 are written out instead
+  of spreading `VETTED_FIELDS`, so a vetted field added to the registry (here `canExchangeAccess` and
+  `accessExchangeTTL`) no longer changes the digest of a review already stored, which would have taken the
+  `appValidated` level away from every reviewed client. New review version 3 covers the fields added since. Test
+  `[OCVL6]`.
+### Relationship reach: the relationship feature and how it is turned off
+
+- `cmc/src/features.ts`: `reach` (explicit on both sides), `hasReach`; membership accepts force it false.
+- `cmc/src/reachOff.ts` (new): the accepting side's grant flip, the deletion of its reach children and the accept's
+  record; the requesting side's copy and record (`relationshipRecord.recordReachOff`), applied by the dispatch when
+  the delivering relationship access is this side's requester copy.
+- `handleSystem.ts`: a scope update with `features: { reach: false }` only (`turnReachOffOnly`) or with permissions.
+- `cmc/src/reachStamp.ts` (new): the accepting core's verdict on a reach stamp, called by the access-create forge
+  hook beside the member stamp; the same hook refuses an unstamped create through a reach grant. api-server
+  `methods/helpers/cmcReachSettings.ts` reads `cmc:reach:*` at each call.
+- `cmc/src/reachIds.ts` (new): the per-account key and the `p` / `g` ids; `cmc/src/reachRoster.ts` (new): anchors,
+  principal (`reachAuthorityOf`, the grant read live), the roster. api-server `methods/cmcReach.ts`,
+  `routes/cmcReach.ts`, `schema/cmcReachMethods.ts` (new, the layout of the group settings methods); the audit
+  method list names `cmc.reachRoster`, `cmc.reachAccess` and the `cmc.reach.*` outcome rows.
+- `cmc/src/handleReachAccess.ts` (new): the gate and the mint, sharing `grantBound.ts` (unchanged),
+  `peerHostGate`, `peerAccessDelete` and the outbound with the member mint; `cmc/src/reachLedger.ts` (new): the reach
+  record type, apart from the member ledger. `MemberMintRegistry` takes its key prefixes as an option (the member
+  instance keeps its own); the reach instance is keyed by the principal.
+- `cmc/src/reachSweep.ts` (new): relationship end, peer end, principal end, periodic pass, erasure; called from the
+  member sweep's entry points (a reach failure never stops a member sweep) and, for a deleted non-relationship
+  access (a principal), from the accesses delete hook. `accessDeletion.deleteAccessChain` also sweeps every deleted
+  row that may be a principal (an OAuth consent grant, or an access holding the feature), so the OAuth routes, the
+  operator revoke and the plugin teardowns end its children too; the accesses update hook sweeps a principal that
+  lost the feature, or the scopes of an anchor it lost (`keepScope`).
+
+### Relationship reach: the feature permission and the anchor region
+
+- `business/src/accesses`: `relationshipReach` in `FEATURE_PERMISSION_NAMES`; `AccessLogic.canReachRelationships()`
+  (default deny, its own function, not `_featureAllowed`); the child rule in `_canCreateAccessWithFeaturePermission`.
+- `business/src/streams/hiddenRegions.ts`: a named-only region may carry `appliesTo(access)`; such a region holds
+  for the accesses it names only, decides alone for them (as an `own-substream` region does) and is never a
+  wildcard exclusion for the others. `namedRegionFor(access, id)` beside `namedRegionOf(id)` (static regions only).
+  The CMC namespace is declared as one (`ANCHOR_REGION`, accesses carrying `clientData.oauth`).
+- `oauth2/src/scopeGrammar.ts`: `REGISTRY_OPT_IN_FEATURES`, `refusedPermission(p, { reach })`; `clientRegistry.ts`
+  accepts the opt-in features in `allowFeatures`. The session reconcile (`oauthSessionReconcile.ts`) drops
+  `relationshipReach: allowed` from a session or a created access whose grant does not hold it.
+
+### OAuth: client credentials of a client bound to one account
+
+- `components/oauth2/src/grants/bound_client_credentials.ts`, chosen on the client row in `routes/token.ts`
+  (`isBoundClient`); the account-backed grant is unchanged. Glue in api-server `routes/oauth2/sessions.ts`:
+  `readBoundGrant`, `meetWithGrant` (`effectiveSessionPermissions`), `issueBoundSession` (slot
+  `oauth-client-credentials:<grant>:<digest of the grammar tokens>` plus a generation, reuse with more than 60 s left
+  and the same permissions, a row short of time left to its expiry, the grant's version checked before and after the
+  insert, 16 slots per grant counted before and after). `pruneRevokedClients` keeps the tombstone of a client that
+  has a binding; the grant must be younger than the row's `registeredAt`. `bin/oauth-client.js bind`.
+  The session is an ordinary registry session (`dataGrantId`, `clientData.oauth.clientCredentials`). New
+  access-write cause `client-credentials-replaced`.
+- The binding keyspace `oauth-client-binding/<clientId>` (`storage.ts`: `getClientBinding`, `bindClientIfAbsent`,
+  `deleteClientBinding`), written at `/accept` (`routes/accept.ts`) and checked at `/offer` too
+  (`clientBindingRefusal`); `oauthGrantPurge.hasLiveRegistryGrant` for the CLI's `unbind`. The boot check warns
+  for a bound client on a core with `oauth.audienceBoundSessions` off.
+- App reviews: `accountBinding` is a vetted field, covered by review version 3 (as the fields added before it).
+
+### OAuth: the exchange of a shared access, bound through `dataGrantId`
+
+- `components/oauth2/src/grants/exchangeCaller.ts`: the caller authentication of the token exchange (leader fallback
+  for a rotated secret, `credentialsOf`) extracted unchanged, used by both subject types;
+  `grants/access_exchange.ts` holds the new branch, dispatched in `handleTokenExchange` after authentication; the
+  route answers `server_error` for a subject type whose glue is not wired (each type on its own).
+- api-server `routes/oauth2/sessions.ts`: `resolveSubjectAccount` (platform core row, then the local users index),
+  `readSubjectAccess` (by token, data API expiry and alias-bound addressing rules, managing access expiry),
+  `meetWithSubject` (`effectiveChildPermissions` with the access as the grant) and `issueAccessSession` (slot
+  `oauth-access-exchange:<access>:<digest of resource and scope>`, reuse refreshing permissions and `chain`, cap
+  counted before and after the insert, the access's version from the handler's read checked before and after the
+  insert). `readSubjectSession` and `introspectAccess` tell an `accessExchange` session (its client's role is
+  checked there); `readSubjectSession` names such a session's alias whatever its shape.
+- The session names the shared access as `dataGrantId`, marked `clientData.oauth.accessExchange`. Where that
+  marker is read: `deleteAccessExchangeSessionsOf` (`oauthSessionReconcile.ts`) from the `accesses.update` chain on a
+  permissions or expiry change, inside `reconcileSessionsOfGrant` and after a managed narrowing (delete, never
+  re-cut); `oauthGrantPurge.grantsOf` leaves the access when the caller is purged; `accessDeletion.exchangeSessionsOf`
+  deletes the sessions of a shared access deleted with its managing app. New access-write causes
+  `access-exchange-replaced`, `subject-access-changed`.
+
+### Password reset and notices: auto-deletion notices, transfer claim mails
+
+- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
+  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
+- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
+
+### Account transfer: the sweep, the record, the links
+
+- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
+  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
+  completes the transfer once the claimant controls the account, cancels it on account use before a
+  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
+  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
+  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
+  schedule never loses it; a closed record is kept as the record.
+- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
+  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
+  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
+  link is the same and a database dump holds none. Rotating the source key invalidates the links in
+  flight.
+- The delegation methods register the owner's side of the handshake for the transfer
+  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
+  delegation on the core, transfers are not offered.
+- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
+  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
+  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
+  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
+  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
+- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
+- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
+  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
+- Platform configuration: `account.autoDeletion.transfer.claimWindowDays` is a data policy key
+  (`business/src/platformConfig/schema.ts`, owner only, live), so the schema holds 46 data policy keys;
+  `config/lockdown-profiles/gitops.yml` lists it. Tests `[PCD]` and `[PDX1]` list it.
+- Platform configuration: the six `sendAccountTransfer*` switches (`MAIL_SWITCH_KINDS`) and the six
+  `accountTransfer*Template` keys (`MAIL_TEMPLATE_KEYS`) are store keys, so `platformConfig/schema.ts` holds 90 keys
+  (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
+  `system-platform-config-services.test.js` samples them.
+- `TransferSendOutcome` gains `no-template` (2.0.0-rc.107 mail fallback).
+- Key root (2.0.0-rc.108): `autoDeletion/state.ts` `resolveLinkKey` takes the root, as `resolveIdentityKey`.
+- Tests (2.0.0-rc.108): `[ACTR2C]` looks for the whole values in the stored ciphertext, as `[ADKS5]`: a 3- or
+  4-character fragment of the plain text ("Ada", "1980") occurs in random ciphertext now and then.
+
+### Key root: the account transfer parts
+
+- `api-server/src/methods/helpers/autoDeletionPolicy.ts`: `transferLinkKeys(config)` (the key in effect; with a
+  dedicated identity key equal to HKDF(root in effect, identity label), a pin, HKDF(root in effect, link label); with `auth.keyRootPrevious`, HKDF(previous root, link
+  label); without repeats). `account.transferClaim` and `account.transferDecline` accept a link under any of them;
+  links are still minted with `transferLinkKey`.
+- `keys/keyStatus.ts`: the transfer-links note says the former links still verify. `bin/keys.js pin`: `--purposes`
+  takes `transfer-identity`; `--include-identity` adds it (no-op without `--purposes`); the links warning is gone.
+- Bootstrap bundle v7: optional `platformSecrets.account.transferIdentitySecretsKey` (base64 of 32 bytes, read with
+  `isBase64Key32` on both sides).
+- `autoDeletion/state.ts` also exports `LINK_KEY_PURPOSE`.
+- Tests: `[KRC8]`, `[KRC8a]`, `[KRCL]` (api-server, both engines).
+
+## 2.0.0-rc.110 - 2026-12-21
+
 ### Group accounts: the bound of a member access is the grant as read
 
 - `components/cmc/src/grantBound.ts` (`memberMintBound`, `readGrantBound`, `withinBound`, `screenAskedPermissions`,
@@ -188,25 +406,19 @@
   `parseProgressRow`): `{ v: 1, check, previous, release, at }` (`previous` only when the row records it), through the optional `setPlatformKv` of `KeyRootKv`
   (a failed write warns). `defaultKeyRootGuard` passes the release (`getAPIVersion`). The row `key-root/check` is
   unchanged. `[KYT2]` also fails a tool naming the progress rows.
-- `api-server/src/methods/helpers/autoDeletionPolicy.ts`: `transferLinkKeys(config)` (the key in effect; with a
-  dedicated identity key equal to HKDF(root in effect, identity label), a pin, HKDF(root in effect, link label); with `auth.keyRootPrevious`, HKDF(previous root, link
-  label); without repeats). `account.transferClaim` and `account.transferDecline` accept a link under any of them;
-  links are still minted with `transferLinkKey`.
-- `keys/keyStatus.ts`: `DEFAULT_PIN_IDS` = all three pinnable purposes; the transfer-links note says the former links
-  still verify. `bin/keys.js pin`: `--purposes` takes `transfer-identity`; `--include-identity` adds it (no-op
-  without `--purposes`); the links warning is gone.
+- `keys/keyStatus.ts`: `DEFAULT_PIN_IDS` = every pinnable purpose (`PINNABLE_IDS`), so `bin/keys.js pin` without
+  `--purposes` pins them all.
 - Bootstrap bundle v7 (`bootstrap/Bundle.ts`, `resolveContext.ts`, `cliOps.ts`, `applyBundle.ts`): optional
-  `platformSecrets.auth.keyRootPrevious`, `platformSecrets.mfa.totpSecretsKey`,
-  `platformSecrets.account.transferIdentitySecretsKey` (the two keys base64 of 32 bytes; the previous root only with
-  `keyRoot`, and different from it). `assemble` stamps the lowest sufficient version (`BASE_VERSION` 6 without any of
+  `platformSecrets.auth.keyRootPrevious` and `platformSecrets.mfa.totpSecretsKey` (the key base64 of 32 bytes; the
+  previous root only with `keyRoot`, and different from it). `assemble` stamps the lowest sufficient version (`BASE_VERSION` 6 without any of
   them); `validate` refuses a field of v7 in a bundle stamped below 7. The joiner writes them into its bootstrap
   configuration. `resolveContext` refuses to ship a set but unusable value, naming the setting; both sides read the
-  two keys with `isBase64Key32` (`bootstrap/Bundle.ts`: decoded length only, as the resolvers).
+  key with `isBase64Key32` (`bootstrap/Bundle.ts`: decoded length only, as the resolvers).
 - `auth.keyRootPrevious` in `effectiveConfig/classification.ts` (secret, platform), `snapshot.ts`
   `NO_FINGERPRINT_PATHS`, `platformConfig/schema.ts` (secret group, never in the store) and
   `auth/peerSignature.ts` `DISTINCT_SECRETS`; `config/default-config.yml` documents it (empty).
 - Tests: `[KRC1]`, `[KRC3]`, `[KRC3a]`, `[KRC3c]`, `[KRM1]` (business), `[KRC9]`, `[KRC9a]`, `[KRCB]`, `[KRCN]`,
-  `[KRCJ]` (bundle v7), `[KRC8]`, `[KRC8a]`, `[KRCL]`, `[KRC3b]`, `[KRM2]`, `[KRCC]` (api-server, both engines); `[KRG1]`, `[KRG3]`, `[KYP*]`,
+  `[KRCJ]` (bundle v7), `[KRC3b]`, `[KRM2]`, `[KRCC]` (api-server, both engines); `[KRG1]`, `[KRG3]`, `[KYP*]`,
   `[KYA2]`, `[CKKR1]`, `[BRCX1]` and the bundle version assertions adapted.
 
 ### Secrets in the platform store: early secrets, sealed updates, the generic guard, sign-in, telemetry headers, re-key
@@ -271,11 +483,11 @@
   `adminAccessKey` / `none`, decided as each resolver decides it (the TOTP and identity resolvers take a non-empty
   string only), the setting it comes from, `pinned` for a dedicated key equal to HKDF(root in effect, label), the
   token `kid` and the ledger `keyId`; no key value), `pinSettings(config, ids)` (base64 of HKDF(root, label); default
-  `DEFAULT_PIN_IDS` = `totp`, `erasure-ledger`; `transfer-identity` on request; a purpose with its dedicated key is
+  `DEFAULT_PIN_IDS` = `totp`, `erasure-ledger`; a purpose with its dedicated key is
   skipped), `pinFragment` (nested YAML object), `pinFileCheckLine` / `pinFileReport` (the pin file names the check
   value of its root; the report compares it with the platform row and the root in effect and says which settings are
   in effect, booleans only). The resolvers use a dedicated key as is, so a pinned key is the same key.
-  `autoDeletion/state.ts` exports `IDENTITY_KEY_PURPOSE` and `LINK_KEY_PURPOSE`.
+  `autoDeletion/state.ts` exports `IDENTITY_KEY_PURPOSE`.
 - `bin/keys.js`: `status [--pin-file]` and `pin [--include-identity] [--unverified-root]` over that module; `pin`
   needs the row state `match` (`absent` with `--unverified-root`, never `unreadable`), writes with
   `open(..., 'wx', 0o600)` and `writeFileSync` on the descriptor, and removes the file when the write fails.
@@ -356,50 +568,6 @@
   (at least `STATUS_PID_MIN_WAIT_MS`, 5 s). An unknown pid with the child still running is refused with its own
   message (the child stopped); a foreign pid, or the child gone, keeps the previous message. Tests `[RQE4]` (late
   `/status`, start succeeds) and `[RQE5]` (`/status` without a pid, refused), both failing before the change.
-
-### Password reset and notices: auto-deletion notices, transfer claim mails
-
-- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
-  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
-- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
-
-### Account transfer: the sweep, the record, the links
-
-- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
-  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
-  completes the transfer once the claimant controls the account, cancels it on account use before a
-  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
-  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
-  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
-  schedule never loses it; a closed record is kept as the record.
-- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
-  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
-  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
-  link is the same and a database dump holds none. Rotating the source key invalidates the links in
-  flight.
-- The delegation methods register the owner's side of the handshake for the transfer
-  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
-  delegation on the core, transfers are not offered.
-- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
-  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
-- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
-  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
-  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
-  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
-- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
-- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
-  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
-- Platform configuration: `account.autoDeletion.transfer.claimWindowDays` is a data policy key
-  (`business/src/platformConfig/schema.ts`, owner only, live), so the schema holds 46 data policy keys;
-  `config/lockdown-profiles/gitops.yml` lists it. Tests `[PCD]` and `[PDX1]` list it.
-- Platform configuration: the six `sendAccountTransfer*` switches (`MAIL_SWITCH_KINDS`) and the six
-  `accountTransfer*Template` keys (`MAIL_TEMPLATE_KEYS`) are store keys, so `platformConfig/schema.ts` holds 90 keys
-  (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
-  `system-platform-config-services.test.js` samples them.
-- `TransferSendOutcome` gains `no-template` (2.0.0-rc.107 mail fallback).
-- Key root (2.0.0-rc.108): `autoDeletion/state.ts` `resolveLinkKey` takes the root, as `resolveIdentityKey`.
-- Tests (2.0.0-rc.108): `[ACTR2C]` looks for the whole values in the stored ciphertext, as `[ADKS5]`: a 3- or
-  4-character fragment of the plain text ("Ada", "1980") occurs in random ciphertext now and then.
 
 ## 2.0.0-rc.109 - 2026-12-17
 

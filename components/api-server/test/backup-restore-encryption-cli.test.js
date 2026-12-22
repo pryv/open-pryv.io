@@ -16,12 +16,13 @@ const path = require('path');
 const fs = require('node:fs');
 const os = require('node:os');
 const { spawnSync } = require('child_process');
+const { childTestEnv } = require('test-helpers');
 
 const CLI = path.resolve(__dirname, '../../../bin/backup.js');
 const REPO_ROOT = path.resolve(__dirname, '../../../');
 
 function runCli (args, extraEnv = {}) {
-  const env = Object.assign({}, process.env, extraEnv);
+  const env = Object.assign({}, process.env, childTestEnv(), extraEnv);
   // Each case states its own secrets; an ambient one must not leak in.
   if (!('PRYV_BACKUP_PASSPHRASE' in extraEnv)) delete env.PRYV_BACKUP_PASSPHRASE;
   const res = spawnSync('node', [CLI, ...args], {

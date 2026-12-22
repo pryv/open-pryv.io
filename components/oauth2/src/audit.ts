@@ -20,14 +20,18 @@
  *  - user-resolved (consent.granted, code.exchanged, nonce.reused,
  *    token.issued.authorization_code, token.issued.client_credentials,
  *    token.refreshed, token.reuse_detected, token.dpop_mismatch,
- *    token.revoked, token.exchanged): carry a `userId` and are persisted to
- *    that user's audit storage (+ syslog).
+ *    token.revoked, token.exchanged, token.access_exchanged,
+ *    client.account_bound): carry a `userId` and are persisted to that
+ *    user's audit storage (+ syslog).
  *  - user-less (consent.shown, consent.refused, code.reused,
- *    token.introspected, token.exchange_refused, client.metadata_fetched,
- *    client.metadata_refused): no user is known (pre-consent / a code or
+ *    token.introspected, token.exchange_refused,
+ *    token.access_exchange_refused, token.client_credentials_refused,
+ *    client.metadata_fetched, client.metadata_refused,
+ *    client.account_unbound): no user is known (pre-consent / a code or
  *    refresh token that no longer resolves / a resource server asking about
- *    any token), so they go to syslog and, when the audit storage keeps one,
- *    the core's platform trail, never to an account's trail.
+ *    any token / an operator act on any core), so they go to syslog and,
+ *    when the audit storage keeps one, the core's platform trail, never to an
+ *    account's trail.
  */
 
 import { createRequire } from 'node:module';
@@ -60,8 +64,13 @@ export type OAuthAuditEvent =
   | 'oauth.token.introspected'
   | 'oauth.token.exchanged'
   | 'oauth.token.exchange_refused'
+  | 'oauth.token.access_exchanged'
+  | 'oauth.token.access_exchange_refused'
+  | 'oauth.token.client_credentials_refused'
   | 'oauth.client.metadata_fetched'
-  | 'oauth.client.metadata_refused';
+  | 'oauth.client.metadata_refused'
+  | 'oauth.client.account_bound'
+  | 'oauth.client.account_unbound';
 
 /**
  * OAuth events for which no user is resolvable at emit time (pre-consent
@@ -83,9 +92,17 @@ export const USERLESS_EVENTS: ReadonlySet<OAuthAuditEvent> = new Set([
   'oauth.token.introspected',
   // A refused token exchange: the subject token may name no user at all.
   'oauth.token.exchange_refused',
+  // A refused shared-access exchange: the access token may name no user at all.
+  'oauth.token.access_exchange_refused',
+  // A refused client_credentials request of a client bound to one account:
+  // the request may name no usable account at all.
+  'oauth.token.client_credentials_refused',
   // A client metadata document fetched or refused at /authorize (no user yet).
   'oauth.client.metadata_fetched',
-  'oauth.client.metadata_refused'
+  'oauth.client.metadata_refused',
+  // An operator released a client's account binding (CLI, any core: the
+  // account named in `boundUserId` may be another core's).
+  'oauth.client.account_unbound'
 ]);
 
 /**
@@ -116,7 +133,8 @@ export type OAuthAuditPayload = {
   tokenClientId?: string; // oauth.token.introspected: the client the token was issued to, when known
   actorClientId?: string; // oauth.token.introspected: the resource server holding a derived token
   subjectClientId?: string; // oauth.token.exchanged: the client the subject token was issued to
-  subjectAccessId?: string; // oauth.token.exchanged: the subject session
+  subjectAccessId?: string; // oauth.token.exchanged: the subject session; oauth.token.access_exchanged: the shared access
+  audience?: string; // oauth.token.access_exchanged: the resource the session is issued for
   reused?: boolean; // oauth.token.exchanged: the derived session existed already
   metadataUrl?: string; // a metadata-document client: its URL (the client's id on the wire)
   host?: string; // oauth.client.metadata_*: the document's host
@@ -130,6 +148,8 @@ export type OAuthAuditPayload = {
   launch?: boolean; // oauth.consent.shown / granted: the authorization carries a verified launch
   launchId?: string; // oauth.consent.*: the launch's id (first 16 hex of SHA-256 of its burn id; never the context nor the burn id)
   launchReach?: boolean; // oauth.consent.granted: the launch carries a reach
+  bound?: boolean; // oauth.token.issued.client_credentials: issued to a client bound to one account, under that account's grant
+  boundUserId?: string; // oauth.client.account_unbound: the account the binding named
 };
 
 /** The subset of AuditEventLike (components/audit/) we build here. */

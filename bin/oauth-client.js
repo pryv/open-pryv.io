@@ -30,6 +30,7 @@
 //   node bin/oauth-client.js list-revoked-keys
 //   node bin/oauth-client.js list-keys [<clientId>]
 //   node bin/oauth-client.js purge-grants <clientId> --yes
+//   node bin/oauth-client.js unbind <clientId> [--force]
 //   node bin/oauth-client.js validate <clientId> --digest <review digest>
 //   node bin/oauth-client.js unvalidate <clientId>
 //   node bin/oauth-client.js reject-submission <clientId> --digest <submission digest> --reason <text>
@@ -136,6 +137,12 @@ async function run () {
         break;
       case 'purge-grants':
         await runPurgeGrants(platform, args, cliEnv.purgeClientGrants);
+        break;
+      case 'unbind':
+        await runUnbind(platform, args);
+        break;
+      case 'bind':
+        await runBind(platform, args, getClient);
         break;
       case 'validate':
       case 'unvalidate':
@@ -364,6 +371,19 @@ async function runCreateRegistry (platform, args, persistClient, getClient) {
   if (canExchange && anyAudience) {
     throw new Error('create-registry: --can-exchange needs --audience (the audiences whose tokens it may exchange), not --any-audience');
   }
+  // The shared-access exchange role: an authenticating client, the resources
+  // its sessions are issued for, and their lifetime.
+  const canExchangeAccess = parseBooleanFlag(args, 'can-exchange-access', 'create-registry') === true;
+  const accessExchangeTTL = parseAccessExchangeTTL(args, 'create-registry');
+  checkAccessExchangeRole({
+    canExchangeAccess,
+    accessExchangeTTL: accessExchangeTTL ?? undefined,
+    tokenEndpointAuthMethod: authMethod,
+    anyAudience,
+    allowedAudiences: audiences,
+  }, 'create-registry', false);
+  // Bound to one account (the first consenting): client_credentials on its grant.
+  const accountBinding = parseBooleanFlag(args, 'account-binding', 'create-registry') === true;
   await persistClient(platform, {
     clientId,
     kind: 'registry',
@@ -391,6 +411,9 @@ async function runCreateRegistry (platform, args, persistClient, getClient) {
     ...(allowFeatures != null && allowFeatures.length > 0 ? { allowFeatures } : {}),
     ...(canIntrospect ? { canIntrospect: true } : {}),
     ...(canExchange ? { canExchange: true } : {}),
+    ...(canExchangeAccess ? { canExchangeAccess: true } : {}),
+    ...(accessExchangeTTL != null ? { accessExchangeTTL } : {}),
+    ...(accountBinding ? { accountBinding: true } : {}),
     ...(secret != null ? { clientSecretHash: secret.hash } : {}),
     ...(jwks != null ? { jwks } : {}),
     ...(jwksUri != null ? { jwksUri } : {}),
@@ -400,6 +423,8 @@ async function runCreateRegistry (platform, args, persistClient, getClient) {
   console.log('OK   registry client created: ' + clientId);
   if (canIntrospect) console.log('     introspection: allowed (resource-server role)');
   if (canExchange) console.log('     token exchange: allowed for the tokens issued for ' + audiences.join(', '));
+  if (canExchangeAccess) printAccessExchange({ canExchangeAccess, accessExchangeTTL, allowedAudiences: audiences });
+  if (accountBinding) printAccountBinding({ accountBinding });
   console.log('     redirect_uris: ' + args.flags['redirect-uri'].join(', '));
   console.log('     grant_types:   ' + grantTypes.join(', '));
   console.log('     auth method:   ' + authMethod);
@@ -516,6 +541,97 @@ async function runPurgeGrants (platform, args, purgeClientGrants) {
 
 const PURGE_FLAGS = { values: [], booleans: ['yes'], own: [] };
 
+// Release the account a client registered with an account binding serves: the
+// next account consenting to it is bound. Refused while the bound account
+// still holds a live grant of the client (checked on its home core), unless
+// --force.
+async function runUnbind (platform, args) {
+  checkFlags(args, 'unbind', UNBIND_FLAGS);
+  if (!args.positional[0]) throw new Error('unbind: <clientId> required');
+  const clientId = cliClientKey(args.positional[0]);
+  const force = parseBooleanFlag(args, 'force', 'unbind') === true;
+  const binding = await oauthStorage().getClientBinding(platform, clientId);
+  if (binding == null) throw new Error('unbind: no account is bound to client "' + clientId + '"; nothing done');
+  if (!force) {
+    const live = await cliEnv.liveRegistryGrant(clientId, binding.userId);
+    if (live == null) {
+      throw new Error('unbind: the bound account (user id ' + binding.userId + ', bound on core ' + binding.coreId + ') is not hosted on\n' +
+        'this core: run unbind on its home core (it checks the account holds no live grant of the client), or pass --force');
+    }
+    if (live) {
+      throw new Error('unbind: the bound account (user id ' + binding.userId + ') still holds a live grant of "' + clientId + '".\n' +
+        'Pass --force to release it all the same: no further client_credentials session is issued to it, those issued\n' +
+        'end within their lifetime (five minutes at most), and the next account consenting is bound');
+    }
+  }
+  if (!await oauthStorage().deleteClientBinding(platform, clientId, binding)) {
+    throw new Error('unbind: the binding of "' + clientId + '" changed meanwhile; nothing done (show it and retry)');
+  }
+  await cliEnv.auditUnbound(clientId, binding.userId);
+  console.log('OK   binding released: ' + clientId + ' (was user id ' + binding.userId + ', core ' + binding.coreId + ')');
+  console.log('     the next account consenting to this client is bound to it.');
+  if (force) {
+    console.log('     --force: no further client_credentials session is issued to the former account; those issued end');
+    console.log('     within their lifetime (five minutes at most). Its grant, sessions and refresh tokens are left as');
+    console.log('     they are: until they are ended the client holds authorizations on two accounts once another binds.');
+    console.log();
+    console.log('NEXT STEP: end them on the former account\'s home core (core ' + binding.coreId + '):');
+    console.log('     node bin/oauth-client.js purge-grants ' + clientId + ' --yes');
+  }
+}
+
+const UNBIND_FLAGS = { values: [], booleans: ['force'], own: [] };
+
+// Bind a client registered with an account binding to the account the
+// operator names, before any consent: the consent then only confirms it (any
+// other account is refused). First writer wins: refused when the client is
+// bound to another account, nothing done when it is bound to this one. Runs on
+// the account's home core (the binding stores its user id).
+async function runBind (platform, args, getClient) {
+  checkFlags(args, 'bind', BIND_FLAGS);
+  if (!args.positional[0]) throw new Error('bind: <clientId> required');
+  const username = args.flagsScalar.username;
+  if (typeof username !== 'string' || username.length === 0) throw new Error('bind: --username <name> required');
+  const clientId = cliClientKey(args.positional[0]);
+  const client = await getClient(platform, clientId);
+  if (client == null) throw new Error('bind: no client "' + clientId + '" (see list); nothing done');
+  if (client.kind !== 'registry' || client.accountBinding !== true) {
+    throw new Error('bind: client "' + clientId + '" is not registered with --account-binding (update it first); nothing done');
+  }
+  const userId = await cliEnv.localUserId(username);
+  if (userId == null) {
+    const hostingCore = await cliEnv.hostingCoreOf(username);
+    throw new Error(hostingCore != null
+      ? 'bind: user "' + username + '" is hosted on core "' + hostingCore + '": run bind on that core (the binding stores the account\'s user id)'
+      : 'bind: user "' + username + '" not found on this core; nothing done');
+  }
+  const coreId = String((await cliEnv.config()).get('core:id') ?? 'single');
+  const { binding, created } = await oauthStorage().bindClientIfAbsent(platform, clientId, { userId, coreId, boundAt: Date.now() });
+  if (binding.userId !== userId) {
+    throw new Error('bind: client "' + clientId + '" is bound to another account (user id ' + binding.userId + ', core ' + binding.coreId +
+      '); release it with unbind first; nothing done');
+  }
+  if (!created) {
+    console.log('OK   client ' + clientId + ' already bound to ' + username + ' (user id ' + userId + '); nothing changed');
+    return;
+  }
+  await cliEnv.auditBound(clientId, userId);
+  console.log('OK   client bound: ' + clientId + ' serves ' + username + ' (user id ' + userId + ', core ' + coreId + ')');
+  console.log('     only this account can consent to it; its first consent gives the grant client_credentials reads.');
+}
+
+const BIND_FLAGS = { values: ['username'], booleans: [], own: [] };
+
+function printAccountBinding (row, indent = '     ') {
+  console.log(indent + 'account binding: ' + (row.accountBinding === true
+    ? 'serves the first account that consents (client_credentials on its grant); unbind releases it'
+    : 'withdrawn'));
+  if (row.accountBinding === true) {
+    console.log(indent + 'NOTE: name the account first with bind <clientId> --username <name>, or check with show');
+    console.log(indent + '      who the first consent bound before pointing a backend at the client.');
+  }
+}
+
 async function runShow (platform, args, getClient, computeThumbprint) {
   if (!args.positional[0]) throw new Error('show: <clientId> required');
   const clientId = cliClientKey(args.positional[0]);
@@ -581,10 +697,21 @@ async function runShow (platform, args, getClient, computeThumbprint) {
     if (client.canExchange === true) {
       console.log('can exchange:   yes (audiences: ' + (client.allowedAudiences ?? []).join(', ') + ')');
     }
+    if (client.canExchangeAccess === true) {
+      console.log('can exchange access: yes (sessions issued for ' + (client.allowedAudiences ?? []).join(', ') +
+        '; lifetime ' + (client.accessExchangeTTL != null ? client.accessExchangeTTL + ' s' : 'its access-token lifetime') + ')');
+    }
     if (client.subjectType == null) {
       console.log('subjectType: unset, reads as public (set it with update --subject-type)');
     }
     printDefaultForbids(client, '');
+    // The binding is its own platform key: shown with the row, flag or not.
+    const binding = await oauthStorage().getClientBinding(platform, clientId);
+    if (client.accountBinding === true || binding != null) {
+      console.log('account binding: ' + (client.accountBinding === true ? 'yes' : 'withdrawn') + '; ' + (binding != null
+        ? 'bound to user id ' + binding.userId + ' (core ' + binding.coreId + ', since ' + new Date(binding.boundAt).toISOString() + ')'
+        : 'not bound yet (the first account consenting is bound)'));
+    }
   }
   // Derived, not stored: the row carries the account's user id only.
   if (typeof client.accountUserId === 'string' && client.accountUserId.length > 0) {
@@ -927,6 +1054,46 @@ function parseAllowFeatures (args) {
   return [...new Set(values)];
 }
 
+// `--access-exchange-ttl <seconds>` (at most 90 days), `none` (update: back
+// to the access-token lifetime) → seconds, 'none', or null when absent.
+function parseAccessExchangeTTL (args, command) {
+  const v = args.flagsScalar['access-exchange-ttl'];
+  if (v == null) return null;
+  if (v === 'none') {
+    if (command !== 'update') throw new Error(command + ': --access-exchange-ttl takes a positive number of seconds');
+    return 'none';
+  }
+  const { MAX_ACCESS_EXCHANGE_TTL } = require('oauth2/src/clientLifetimes.ts');
+  if (!/^[1-9][0-9]*$/.test(v) || Number(v) > MAX_ACCESS_EXCHANGE_TTL) {
+    throw new Error(command + ': --access-exchange-ttl takes a positive number of seconds, at most ' + MAX_ACCESS_EXCHANGE_TTL + ' (90 days)' +
+      (command === 'update' ? ', or none' : ''));
+  }
+  return Number(v);
+}
+
+// The rules of the shared-access exchange role, on the row as it will be
+// written. `withdrawHint`: say how to withdraw it (update, role kept).
+function checkAccessExchangeRole (row, command, withdrawHint) {
+  const hint = withdrawHint ? '; or withdraw the role with --can-exchange-access false' : '';
+  if (row.accessExchangeTTL != null && row.canExchangeAccess !== true) {
+    throw new Error(command + ': --access-exchange-ttl goes with --can-exchange-access');
+  }
+  if (row.canExchangeAccess !== true) return;
+  if (row.tokenEndpointAuthMethod !== 'client_secret_basic' && row.tokenEndpointAuthMethod !== 'private_key_jwt') {
+    throw new Error(command + ': --can-exchange-access needs a confidential client (--auth-method client_secret_basic or private_key_jwt)' + hint);
+  }
+  if (row.anyAudience === true || !Array.isArray(row.allowedAudiences) || row.allowedAudiences.length === 0) {
+    throw new Error(command + ': --can-exchange-access needs --audience (the resources its sessions are issued for), not --any-audience' + hint);
+  }
+}
+
+function printAccessExchange (row) {
+  console.log('     access exchange: ' + (row.canExchangeAccess === true
+    ? 'allowed, read-only sessions issued for ' + (row.allowedAudiences ?? []).join(', ') + ', lifetime ' +
+      (row.accessExchangeTTL != null ? row.accessExchangeTTL + ' s' : 'its access-token lifetime') + ' at most'
+    : 'withdrawn'));
+}
+
 // A boolean flag: bare (true), or `true` / `false`; anything else is refused.
 function parseBooleanFlag (args, name, command) {
   const v = args.flagsScalar[name];
@@ -947,7 +1114,7 @@ const COMMON_BOOLEANS = ['offline-access'];
 const APP_ACCOUNT_VALUES = ['application-type', 'cmc-offer'];
 const REGISTRY_VALUES = [
   'audience', 'policy-uri', 'tos-uri', 'contact', 'extra', 'launch-type', 'auth-method',
-  'localized-name', 'description', 'localized-description', 'software-id', 'max-entries',
+  'localized-name', 'description', 'localized-description', 'software-id', 'max-entries', 'access-exchange-ttl',
 ];
 const CREATE_FLAGS = {
   values: [...COMMON_VALUES, ...APP_ACCOUNT_VALUES],
@@ -956,16 +1123,18 @@ const CREATE_FLAGS = {
 };
 const CREATE_REGISTRY_FLAGS = {
   values: [...COMMON_VALUES, ...REGISTRY_VALUES],
-  booleans: [...COMMON_BOOLEANS, 'any-audience', 'allow-insecure-redirect', 'can-introspect', 'can-exchange'],
+  booleans: [...COMMON_BOOLEANS, 'any-audience', 'allow-insecure-redirect', 'can-introspect', 'can-exchange', 'can-exchange-access', 'account-binding'],
   own: ['subject-type', 'allow-feature'],
 };
 const UPDATE_FLAGS = {
   values: [...COMMON_VALUES, ...REGISTRY_VALUES, ...APP_ACCOUNT_VALUES],
-  booleans: [...COMMON_BOOLEANS, 'any-audience', 'allow-insecure-redirect', 'yes', 'can-introspect', 'can-exchange', 'approve'],
+  booleans: [...COMMON_BOOLEANS, 'any-audience', 'allow-insecure-redirect', 'yes', 'can-introspect', 'can-exchange', 'can-exchange-access', 'approve',
+    'account-binding'],
   own: ['subject-type', 'allow-feature', 'client-id'],
 };
 // Flags that only mean something on a registry row.
-const REGISTRY_ONLY_FLAGS = [...REGISTRY_VALUES, 'any-audience', 'allow-insecure-redirect', 'subject-type', 'allow-feature', 'approve', 'can-exchange'];
+const REGISTRY_ONLY_FLAGS = [...REGISTRY_VALUES, 'any-audience', 'allow-insecure-redirect', 'subject-type', 'allow-feature', 'approve', 'can-exchange',
+  'can-exchange-access', 'account-binding'];
 
 function checkFlags (args, command, known) {
   for (const name of [...Object.keys(args.flags), ...Object.keys(args.flagsScalar)]) {
@@ -1276,6 +1445,25 @@ async function runUpdate (platform, args, getClient, persistClient) {
         (canExchange == null ? '; or withdraw the role with --can-exchange false' : ''));
     }
   }
+  // `--can-exchange-access` (bare / true / false) and `--access-exchange-ttl`
+  // (seconds, or none): the shared-access exchange role, checked on the row
+  // as it will be written. Withdrawing the role drops its lifetime too.
+  const canExchangeAccess = parseBooleanFlag(args, 'can-exchange-access', 'update');
+  const accessExchangeTTL = parseAccessExchangeTTL(args, 'update');
+  if (canExchangeAccess === true) merged.canExchangeAccess = true;
+  else if (canExchangeAccess === false) {
+    delete merged.canExchangeAccess;
+    if (accessExchangeTTL == null) delete merged.accessExchangeTTL;
+  }
+  if (accessExchangeTTL === 'none') delete merged.accessExchangeTTL;
+  else if (accessExchangeTTL != null) merged.accessExchangeTTL = accessExchangeTTL;
+  checkAccessExchangeRole(merged, 'update', canExchangeAccess == null);
+  // `--account-binding` (bare / true / false): checked with the whole row by
+  // the registry rules (private_key_jwt, one fixed audience). Withdrawing it
+  // keeps the binding (show, unbind).
+  const accountBinding = parseBooleanFlag(args, 'account-binding', 'update');
+  if (accountBinding === true) merged.accountBinding = true;
+  else if (accountBinding === false) delete merged.accountBinding;
   // A row written before accountUserId: convert it when the account is on this
   // core (same operation as the master-boot migration), so this whole-row write
   // does not re-install the old field after the boot converted it.
@@ -1322,6 +1510,8 @@ async function runUpdate (platform, args, getClient, persistClient) {
       ? 'allowed for the tokens issued for ' + (row.allowedAudiences ?? []).join(', ')
       : 'withdrawn'));
   }
+  if (canExchangeAccess != null || accessExchangeTTL != null) printAccessExchange(row);
+  if (accountBinding != null) printAccountBinding(row);
   // The flags that widen what the client may do, echoed as create-registry does.
   if (args.flags.audience != null || args.flagsScalar['any-audience'] != null) {
     console.log('     audiences:     ' + (row.anyAudience === true ? '(any audience)' : (row.allowedAudiences ?? []).join(', ')));
@@ -1491,6 +1681,11 @@ async function runRevoke (platform, args, removeClient) {
   console.log('      Re-registering the same client id does NOT clear the tombstone:');
   console.log('      tokens minted before the revoke stay dead, tokens of the new');
   console.log('      registration are honoured.');
+  if (await oauthStorage().getClientBinding(platform, clientId) != null) {
+    console.log();
+    console.log('NOTE: the client\'s account binding is kept: a registration under the same id serves');
+    console.log('      the same account. Release it with: node bin/oauth-client.js unbind ' + clientId);
+  }
   printPurgeHint(clientId);
 }
 
@@ -1843,6 +2038,8 @@ function printUsage (stream) {
     '      (--audience <url> | --any-audience) [flags]\n' +
     '  node bin/oauth-client.js suspend|resume <clientId>\n' +
     '  node bin/oauth-client.js purge-grants <clientId> --yes\n' +
+    '  node bin/oauth-client.js unbind <clientId> [--force]\n' +
+    '  node bin/oauth-client.js bind <clientId> --username <name>\n' +
     '  node bin/oauth-client.js validate <clientId> --digest <review digest from show>\n' +
     '  node bin/oauth-client.js unvalidate <clientId>\n' +
     '  node bin/oauth-client.js reject-submission <clientId> --digest <submission digest from show> --reason <text>\n' +
@@ -1861,7 +2058,7 @@ function printUsage (stream) {
     'Status: active, suspended (suspend / resume) or review. On update, a change of\n' +
     'a registry client\'s vetted fields (--redirect-uri, --scope, the key set, --auth-method,\n' +
     '--signing-alg, --grant-type, --launch-type, --audience, --any-audience, --allow-feature,\n' +
-    '--can-introspect, --can-exchange, the lifetimes, --offline-access) moves an active client to\n' +
+    '--can-introspect, --can-exchange, --can-exchange-access, --account-binding, the lifetimes, --offline-access) moves an active client to\n' +
     'review, unless --approve is given; "update <id> --approve" approves a client\n' +
     'under review, or the changes made to a suspended one (resume refuses until then).\n' +
     'A client suspended or under review gets no redirect from /authorize (HTML 400) and\n' +
@@ -1884,7 +2081,16 @@ function printUsage (stream) {
     'an app-account client included) with its sessions, what they created, their\n' +
     'aliases and refresh chains (each user consents again); run it on each core,\n' +
     'e.g. after revoke or suspend. It reads every refresh token row of this core:\n' +
-    'it may take a while on a large platform.\n\n' +
+    'it may take a while on a large platform.\n' +
+    'bind names, on the account\'s home core, the account a client registered with\n' +
+    '--account-binding serves, before any consent (refused when it is bound to another\n' +
+    'account; nothing changes when it is bound to this one). Without it the first\n' +
+    'account consenting is bound: check show before pointing a backend at the client.\n' +
+    'unbind releases the account it serves (the next account consenting, or a bind,\n' +
+    'takes it). Refused while that account holds a live grant of the client (checked\n' +
+    'on its home core), unless --force: no further client_credentials session is then\n' +
+    'issued to it, those issued end within five minutes, and its grant is left: run\n' +
+    'purge-grants on its home core next. show prints the bound account (user id and core).\n\n' +
     'Flags (create-registry; on update too, registry clients only): a client with\n' +
     'no app account; --scope is its maximum scope set in the grammar of the\n' +
     'installed OAuth extension. On update, a repeatable flag replaces the stored\n' +
@@ -1928,6 +2134,21 @@ function printUsage (stream) {
     '                            a token issued for one of its --audience values for a\n' +
     '                            session of its own. Needs --auth-method client_secret_basic\n' +
     '                            or private_key_jwt and --audience (not --any-audience)\n' +
+    '  --can-exchange-access     (also on update; "false" withdraws it) may exchange at\n' +
+    '                            /token the token of a shared access it holds for a\n' +
+    '                            read-only session of that account, issued for one of its\n' +
+    '                            --audience values. Same needs as --can-exchange\n' +
+    '  --access-exchange-ttl <s> (also on update; "none" clears) the lifetime of those\n' +
+    '                            sessions, at most 7776000 (90 days), never past the\n' +
+    '                            access\'s own expiry; default: its access-token lifetime\n' +
+    '  --account-binding         (also on update; "false" withdraws it) the client serves\n' +
+    '                            one account, the first that consents (any other is\n' +
+    '                            refused), and may then obtain by client_credentials a\n' +
+    '                            session of at most five minutes under that account\'s\n' +
+    '                            grant, issued for its one --audience. Needs --auth-method\n' +
+    '                            private_key_jwt, exactly one --audience without\n' +
+    '                            {username}, and --grant-type authorization_code plus\n' +
+    '                            client_credentials\n' +
     '  --localized-name <lang>=<text>   (multi; "none" clears) the name per language\n' +
     '                            (--name stays the plain fallback); shown on the\n' +
     '                            consent screen, before sign-in too\n' +
@@ -2034,8 +2255,25 @@ const cliEnv = {
   logoHosts: () => configLogoHosts(),
   platformRegions: () => configRegions(),
   purgeClientGrants: (clientId) => purgeOnThisCore(clientId),
+  liveRegistryGrant: (clientId, userId) => require('api-server/src/methods/helpers/oauthGrantPurge.ts').hasLiveRegistryGrant(clientId, userId),
+  auditUnbound: (clientId, userId) => auditBinding('oauth.client.account_unbound', { clientId, boundUserId: userId, source: 'operator' }),
+  auditBound: (clientId, userId) => auditBinding('oauth.client.account_bound', { clientId, userId, source: 'operator' }),
   config: async () => await require('@pryv/boiler').getConfig(),
 };
+
+// An operator bound or released an account binding: a binding is recorded in
+// the account's trail (it is on this core), a release on the platform trail
+// (user-less: the account may be another core's). Not recording it is said,
+// never fatal.
+async function auditBinding (event, payload) {
+  try {
+    const { getConfig } = require('@pryv/boiler');
+    if ((await getConfig()).get('audit:active')) await require('audit').default.init();
+    await require('oauth2/src/audit.ts').audit(event, payload);
+  } catch (err) {
+    console.error('Warning: the change could not be recorded in the audit trail: ' + err.message);
+  }
+}
 
 module.exports = {
   parseArgs,
@@ -2051,6 +2289,8 @@ module.exports = {
   runUnrevokeKey,
   printUsage,
   runPurgeGrants,
+  runUnbind,
+  runBind,
   runValidate,
   runRejectSubmission,
   runCheckMetadata,

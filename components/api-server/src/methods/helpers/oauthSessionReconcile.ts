@@ -40,6 +40,12 @@
  * with the consent grant's own token; a group member's access among them) are
  * narrowed the same way, as a new version of each.
  *
+ * A session obtained by exchanging a shared access (token exchange of a
+ * shared access, `clientData.oauth.accessExchange`) names that access as its
+ * grant but is never re-cut: a change of the access's permissions or expiry
+ * deletes it (`deleteAccessExchangeSessionsOf`), here and when the access is
+ * narrowed as a managed one.
+ *
  * Every rewritten row (session or created access) also has the scopes of its
  * webhooks resolved again, as `accesses.update` does. A row that fails is
  * logged and skipped; the others are still brought within the grant.
@@ -80,7 +86,7 @@ type AccessRow = {
   serial?: number | null;
   expires?: number | null;
   permissions?: PermissionEntry[];
-  clientData?: { oauth?: { dataGrantId?: unknown; chain?: unknown } } | null;
+  clientData?: { oauth?: { dataGrantId?: unknown; chain?: unknown; accessExchange?: unknown } } | null;
 };
 type NodeCallback = (err: Error | null, result?: unknown) => void;
 
@@ -102,7 +108,8 @@ const dbFindOptions = { projection: { calls: 0, deleted: 0 } };
 export async function effectiveSessionPermissions (
   userId: string, grant: { permissions?: PermissionEntry[] } & Record<string, unknown>, chainPermissions: PermissionEntry[]
 ): Promise<{ permissions: PermissionEntry[]; hasReach: boolean }> {
-  const effective = mergeStreamPermissions(chainPermissions, grant.permissions ?? [], 'meet').permissions as unknown as PermissionEntry[];
+  const effective = withoutUnheldRelationshipReach(
+    mergeStreamPermissions(chainPermissions, grant.permissions ?? [], 'meet').permissions as unknown as PermissionEntry[], grant.permissions ?? []);
   const hasReach = effective.some((p) => typeof p.streamId === 'string' && p.level !== 'none');
   if (!hasReach) return { permissions: effective, hasReach };
   await new AccessLogic(userId, grant).inheritCarveOuts({ permissions: effective as never });
@@ -145,11 +152,40 @@ export async function effectiveChildPermissions (
   const restrictions = grantPermissions.filter((p) => typeof p.feature === 'string' && p.setting === 'forbidden' &&
     INHERITED_RESTRICTION_FEATURES.includes(p.feature as string));
   const against = reach.concat(ownFeatures, restrictions);
-  const effective = mergeStreamPermissions(childPermissions, against, 'meet').permissions as unknown as PermissionEntry[];
+  const effective = withoutUnheldRelationshipReach(
+    mergeStreamPermissions(childPermissions, against, 'meet').permissions as unknown as PermissionEntry[], grantPermissions);
   const hasReach = effective.some((p) => typeof p.streamId === 'string' && p.level !== 'none');
   if (!hasReach) return { permissions: effective, hasReach };
   await grantLogic.inheritCarveOuts({ permissions: effective as never });
   return { permissions: effective, hasReach };
+}
+
+/**
+ * `permissions` without a `relationshipReach: allowed` entry when the grant
+ * does not hold it allowed: the one default-deny feature never outlives its
+ * grant's (the other feature entries of a session or a created access are
+ * kept as they are).
+ */
+function withoutUnheldRelationshipReach (permissions: PermissionEntry[], grantPermissions: PermissionEntry[]): PermissionEntry[] {
+  const held = grantPermissions.some((p) => p.feature === 'relationshipReach' && p.setting === 'allowed');
+  if (held) return permissions;
+  return permissions.filter((p) => !(p.feature === 'relationshipReach' && p.setting === 'allowed'));
+}
+
+/** The reach children of `row`'s principal it no longer covers once its permissions are `permissions`, deleted. Never throws. */
+async function sweepReachOfRewrite (user: SessionUser, row: AccessRow, permissions: PermissionEntry[], logger: ReturnType<typeof getLogger>): Promise<void> {
+  const held = (row.permissions ?? []).some((p) => p?.feature === 'relationshipReach' && p.setting === 'allowed');
+  if (!held) return;
+  try {
+    const { sweepReachPrincipalOfChange } = await import('cmc/src/accessesUpdateHook.ts');
+    const { buildMemberSweep } = await import('./cmcMemberSweep.ts');
+    const sweep = await buildMemberSweep();
+    await sweepReachPrincipalOfChange((userId, principal, keepScope) => sweep.sweepReachPrincipal(userId, principal, keepScope),
+      user.id, row as unknown as Parameters<typeof sweepReachPrincipalOfChange>[2], { ...row, permissions } as unknown as Parameters<typeof sweepReachPrincipalOfChange>[3],
+      logger);
+  } catch (err) {
+    logger.warn(`the reach children of access ${row.id} not swept after its narrowing (they end at their expiry): ${(err as Error).message}`);
+  }
 }
 
 /** The grant as an access, its permissions loaded: one per reconcile, shared by its created accesses. */
@@ -179,6 +215,43 @@ function childrenOfGrant (all: AccessRow[], grantBaseId: string, now: number): A
       return false;
     }
   });
+}
+
+/**
+ * A session obtained by exchanging the shared access `accessBaseId` (token
+ * exchange of a shared access): bound to the access through `dataGrantId`,
+ * marked `accessExchange`.
+ */
+function isAccessExchangeSessionOf (access: AccessRow, accessBaseId: string): boolean {
+  const oauth = access?.clientData?.oauth;
+  return access?.type === 'app' && oauth?.dataGrantId === accessBaseId && oauth?.accessExchange === true;
+}
+
+const SUBJECT_ACCESS_CHANGED = { source: 'oauth2', cause: 'subject-access-changed' } as const;
+
+/**
+ * Delete the sessions obtained by exchanging the shared access `accessId`
+ * (expired ones included), with what goes with a session (its derived
+ * sessions, its index row). Run when the access's permissions or expiry
+ * change: such a session is not re-cut (its permissions may name streams
+ * below the access's own, which a stream-by-stream meet would drop), it ends,
+ * and its client exchanges again for a session cut to the access as it now
+ * stands. Resolves to the number deleted; a row that fails is logged.
+ */
+export async function deleteAccessExchangeSessionsOf (user: SessionUser, accessId: string, rows?: AccessRow[]): Promise<number> {
+  const storageLayer = await getStorageLayer();
+  const base = parseAccessRef(accessId).base;
+  const all = rows ?? await fromCallback((cb: NodeCallback) => storageLayer.accesses.find(user, {}, dbFindOptions, cb)) as AccessRow[];
+  let deleted = 0;
+  for (const session of (all ?? []).filter((a) => isAccessExchangeSessionOf(a, base))) {
+    try {
+      const outcome = await deleteAccessChainRecorded(user, { id: session.id }, SUBJECT_ACCESS_CHANGED);
+      if (outcome.deleted) deleted++;
+    } catch (err) {
+      getLogger('accesses:oauth-reconcile').error(`session ${session.id} of the shared access ${base} not deleted after the access changed: ${(err as Error).message}`);
+    }
+  }
+  return deleted;
 }
 
 // The repository's `find` returns live head rows only (it adds `deleted:
@@ -225,10 +298,21 @@ export async function reconcileSessionsOfGrant (user: SessionUser, grantId: stri
       logger.error(`webhooks of access ${row.id} not re-scoped after the change of its grant ${base}: ${(err as Error).message}`);
     }
     await recordAccessWrite(user.id, 'accesses.changed', { ...write, access: row, changed: ['permissions'] });
+    // Written storage-direct, so the update post-hook does not run: a row
+    // that lost relationshipReach or an anchor has its reach children swept
+    // here (an access a grant created is its own principal).
+    await sweepReachOfRewrite(user, row, permissions, logger);
   }
   let sessionDeleted = false;
   for (const session of sessions) {
     try {
+      // A session obtained by exchanging this (shared) access ends rather
+      // than being re-cut (see deleteAccessExchangeSessionsOf).
+      if (isAccessExchangeSessionOf(session, base)) {
+        if ((await deleteAccessChainRecorded(user, { id: session.id }, SUBJECT_ACCESS_CHANGED)).deleted) deleted++;
+        sessionDeleted = true;
+        continue;
+      }
       // The row's own permissions carry the session's selfRevoke override.
       const current = (session.permissions ?? []).filter((p) => p?.feature !== 'selfRevoke');
       // The chain's consent; a row minted before it was recorded falls back to
@@ -279,6 +363,9 @@ export async function reconcileSessionsOfGrant (user: SessionUser, grantId: stri
       await fromCallback((cb: NodeCallback) =>
         accessesRepository.updateOne(user, { id: child.id }, { permissions: eff.permissions, modified }, cb));
       await afterRewrite(child, eff.permissions, modified);
+      // Any session obtained by exchanging it ends (none today: such an
+      // access carries the grant's stamp and is never exchanged).
+      await deleteAccessExchangeSessionsOf(user, child.id);
       updated++;
     } catch (err) {
       // It has no refresh: it keeps its reach until the grant's next change
@@ -320,6 +407,8 @@ export async function reconcileSessionsOfGrant (user: SessionUser, grantId: stri
       }, cb)) as AccessRow | null;
       if (written != null) {
         await afterRewrite(access, eff.permissions, modified, write);
+        // A shared access narrowed here: the sessions obtained by exchanging it end.
+        await deleteAccessExchangeSessionsOf(user, listed.id);
         return 'updated';
       }
       access = await fromCallback((cb: NodeCallback) => accessesRepository.findOne(user, { id: listed.id }, dbFindOptions, cb)) as AccessRow | null;

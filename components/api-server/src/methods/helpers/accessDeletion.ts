@@ -186,6 +186,24 @@ function derivedOfSessions (all: AccessRow[], sessionIds: string[], now: number,
   return derived.concat(created);
 }
 
+/**
+ * The sessions obtained by exchanging one of `accesses` (token exchange of a
+ * shared access: `dataGrantId` names the access, marked `accessExchange`),
+ * not already in `known`. The sessions of the deleted access itself are its
+ * grant's (`sessionsOfGrant`); these are those of every access deleted with
+ * it (the shared accesses an app manages, what a grant's sessions created),
+ * which end with them.
+ */
+function exchangeSessionsOf (all: AccessRow[], accesses: AccessRow[], known: AccessRow[]): AccessRow[] {
+  const ids = new Set(accesses.map((a) => a.id));
+  const seen = new Set(known.map((a) => a.id));
+  return all.filter((a) => {
+    const oauth = a?.clientData?.oauth as { dataGrantId?: unknown; accessExchange?: unknown } | undefined;
+    return !seen.has(a.id) && a?.type === 'app' && oauth?.accessExchange === true &&
+      typeof oauth.dataGrantId === 'string' && ids.has(oauth.dataGrantId);
+  });
+}
+
 /** An OAuth session access: it names its consent grant. */
 function isOAuthSession (access: AccessRow): boolean {
   const oauth = access?.clientData?.oauth as { dataGrantId?: unknown } | undefined;
@@ -268,7 +286,9 @@ async function accessChainIds (user: DeletionUser, id: string): Promise<string[]
   const now = timestamp.now();
   const base = parseAccessRef(id).base;
   const related = managedAccessesOf(all, id, now);
-  const sessions = sessionsOfGrant(all, base, now, related);
+  const grantSessions = sessionsOfGrant(all, base, now, related);
+  // As deleteAccessChain: the sessions obtained by exchanging an access deleted with it.
+  const sessions = grantSessions.concat(exchangeSessionsOf(all, related.concat(grantSessions), related.concat(grantSessions)));
   // As deleteAccessChain: the derived sessions of the access (a session)
   // and of the grant's sessions go too.
   const derived = derivedOfSessions(all, [base].concat(sessions.map((a) => a.id)), now, related.concat(sessions));
@@ -352,8 +372,11 @@ async function deleteAccessChain (user: DeletionUser, params: {
     const all = await fromCallback((cb: NodeCallback) => accessesRepository.find(user, {}, dbFindOptions, cb)) as AccessRow[];
     if (params.relatedAccessesToDelete == null) related = managedAccessesOf(all, params.id, timestamp.now());
     const sessions = sessionsOfGrant(all, grantBaseId, timestamp.now(), related);
-    sessionIds = sessions.filter((a) => isSessionOfGrant(a, grantBaseId)).map((a) => a.id);
-    related = related.concat(sessions);
+    // The sessions obtained by exchanging a shared access deleted with this
+    // one (an app's managed accesses) end with it, and their derived ones.
+    const exchanged = exchangeSessionsOf(all, related.concat(sessions), related.concat(sessions));
+    sessionIds = sessions.filter((a) => isSessionOfGrant(a, grantBaseId)).map((a) => a.id).concat(exchanged.map((a) => a.id));
+    related = related.concat(sessions, exchanged);
     // The derived sessions (token exchange) of the access itself (a session)
     // and of the grant's sessions.
     const derived = derivedOfSessions(all, [grantBaseId].concat(sessionIds), timestamp.now(), related);
@@ -454,6 +477,7 @@ async function deleteAccessChain (user: DeletionUser, params: {
   // reverse-index: the row is retained with a `deleted` timestamp so a breach
   // scoped after revocation still resolves the accessId. Non-fatal.
   await tombstoneAccessesNonFatal(user.username, rowsToTombstone, timestamp.now());
+  sweepReachPrincipals(user, rowsToScrub.concat(related.filter((a) => !rowsToScrub.some((r) => r.id === a.id))));
   // A platform access (and what it manages) is invisible to the account's
   // other accesses: no change signal tells them one was deleted.
   if (!isPlatformAccess(accessToDelete as never)) {
@@ -466,6 +490,40 @@ async function deleteAccessChain (user: DeletionUser, params: {
     relatedAccessesToDelete: related,
     relatedDeletions: related.map((a) => ({ id: a.id })),
   };
+}
+
+/**
+ * A relationship reach principal ends with its access or its consent grant
+ * (cmc/src/reachSweep.ts): the children it obtained on accepting accounts are
+ * deleted through their relationships, whichever path deleted it (the OAuth
+ * routes, an operator revoke, a plugin teardown, accesses.delete, whose own
+ * post-hook does the same: a second delete of a child answers 404, taken as
+ * done). Only rows that may be a principal are concerned: an OAuth consent
+ * grant, or an access holding `relationshipReach: allowed`. Fire and forget:
+ * a child lives two hours at most and a failed delete is retried by the
+ * periodic pass.
+ */
+function sweepReachPrincipals (user: DeletionUser, rows: AccessRow[]): void {
+  const principals: string[] = [];
+  for (const row of rows) {
+    if (typeof row?.id !== 'string' || row.type === 'personal') continue;
+    const oauth = (row.clientData as { oauth?: { grantOf?: unknown } } | null | undefined)?.oauth;
+    const isGrant = oauth?.grantOf != null;
+    const holdsReach = (row.permissions as Array<{ feature?: unknown; setting?: unknown }> | undefined ?? [])
+      .some((p) => p?.feature === 'relationshipReach' && p.setting === 'allowed');
+    if (!isGrant && !holdsReach) continue;
+    const base = parseAccessRef(row.id).base;
+    principals.push('access:' + base, 'grant:' + base);
+  }
+  if (principals.length === 0) return;
+  const sweepAll = async (): Promise<void> => {
+    const { buildMemberSweep } = await import('./cmcMemberSweep.ts');
+    const sweep = await buildMemberSweep();
+    for (const principal of principals) await sweep.sweepReachPrincipal(user.id, principal);
+  };
+  sweepAll().catch((err: unknown) => {
+    getLogger('accesses').warn('The reach children of a deleted access could not be swept (they end at their expiry)', { error: String((err as Error)?.message ?? err) });
+  });
 }
 
 export { deleteAccessChain, accessChainIds, notifyScopedAccessChange, releaseAliasesIfUnused };

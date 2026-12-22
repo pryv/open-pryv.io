@@ -16,12 +16,13 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const { spawnSync } = require('node:child_process');
+const { childTestEnv } = require('test-helpers');
 
 const CLI = path.resolve(__dirname, '../../../bin/backup.js');
 const REPO_ROOT = path.resolve(__dirname, '../../../');
 
 function runCli (args) {
-  const env = { ...process.env };
+  const env = { ...process.env, ...childTestEnv() };
   delete env.PRYV_BACKUP_PASSPHRASE;
   const res = spawnSync('node', [CLI, ...args], { cwd: REPO_ROOT, encoding: 'utf8', env, timeout: 90000 });
   return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };

@@ -2418,7 +2418,9 @@ describe('[RG2C] Two-core integration tests', function () {
       o.platformDB = platformDB;
       o.erasures = null;
       o.staleErasureMs = 0;
-      o.ledgerConfig = { get: (key) => key === 'auth:adminAccessKey' ? ADMIN_KEY : undefined };
+      // the cores' key root: auth.keyRoot of the test configuration they read
+      const keyRoot = getConfigUnsafe(true).get('auth:keyRoot');
+      o.ledgerConfig = { get: (key) => key === 'auth:keyRoot' ? keyRoot : key === 'auth:adminAccessKey' ? ADMIN_KEY : undefined };
       o.logger = { debug () {}, info () {}, warn () {}, error () {} };
       const verdict = await o._erasedSinceBackup({ users: [], snapshotBefore }, [{ userId, username }], false);
       assert.deepStrictEqual(verdict.refused.map((r) => r.userId), [userId]);

@@ -21,7 +21,7 @@ const accessState = require('../src/routes/reg/accessState.ts');
 describe('[FPNS] accesses: feature permission names', function () {
   this.timeout(60_000);
 
-  const KNOWN = ['selfRevoke', 'secretSharing', 'webhooks', 'accessCreation', 'selfAudit'];
+  const KNOWN = ['selfRevoke', 'secretSharing', 'webhooks', 'accessCreation', 'selfAudit', 'relationshipReach'];
   let fixtures, username, token, user;
 
   before(async function () {

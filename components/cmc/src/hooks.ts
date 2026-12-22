@@ -31,6 +31,7 @@ const relationshipKey = require('./relationshipKey.ts');
 const chatOrch = require('./chatOrchestration.ts');
 const slugMod = require('./slug.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
+const reachStampMod: typeof import('./reachStamp.ts') = require('./reachStamp.ts');
 const memberPseudonym: typeof import('./memberPseudonym.ts') = require('./memberPseudonym.ts');
 
 type MallAccessesLike = import('./_types.ts').MallAccessesLike;
@@ -188,6 +189,13 @@ function createCmcContentValidationHook (deps: Deps): Middleware {
     const fromPeer = streamIds.includes(C.NS_INBOX) ||
       (accessCmc != null && C.RELATIONSHIP_ROLES.includes(accessCmc.role as string));
     const ownWrite = !fromPeer;
+    // A scope update turns a feature off, never on, and only reach.
+    if (type === C.ET_SYSTEM_SCOPE_UPDATE && validators.scopeUpdateFeaturesRefused(event.content)) {
+      return next(deps.errors.invalidOperation(
+        'A scope update may only turn relationship reach off (features: { reach: false }).',
+        { id: CmcErrorIds.SCOPE_UPDATE_FEATURE_REFUSED }
+      ));
+    }
     const validation = validators.validate(type as string, event.content, { knownFeaturesOnly: ownWrite, boundRequesterMeta: ownWrite });
     if (!validation.valid) {
       return next(deps.errors.invalidOperation(
@@ -1309,10 +1317,48 @@ function createInternalWriteGuardHook (deps: Deps): Middleware {
  * Pair: `createAccessUpdateForgePreventionHook` does the same for the
  * `params.update.clientData.cmc` path on `accesses.update`.
  */
-function createAccessCreateForgePreventionHook (deps: Deps): Middleware {
+function createAccessCreateForgePreventionHook (deps: Deps & { reach?: () => { enabled: boolean; maxTtl: number } }): Middleware {
   return function cmcAccessCreateForgePreventionHook (context, params, result, next) {
     const clientData = params?.clientData;
-    if (clientData == null || typeof clientData !== 'object' || clientData.cmc == null) return next();
+    if (clientData == null || typeof clientData !== 'object' || clientData.cmc == null) {
+      // On a relationship with reach, every access created through the
+      // consent grant names who it is for: an unstamped create is refused,
+      // whatever this core's reach switch says (the relationship's own term
+      // decides).
+      if (reachStampMod.isReachGrant(context.access as Parameters<typeof reachStampMod.isReachGrant>[0])) {
+        return next(deps.errors.forbidden(
+          'On a relationship with reach, an access created through the consent grant must carry a stamp naming who it is for',
+          { id: CmcErrorIds.STAMP_REQUIRED }
+        ));
+      }
+      return next();
+    }
+    // A reach child: the requesting core minting an access for one of its
+    // applications (reachStamp.ts).
+    const payload = clientData.cmc as { role?: unknown } | null;
+    if (payload != null && typeof payload === 'object' && payload.role === C.ROLE_REACH_CHILD) {
+      const settings = deps.reach?.() ?? { enabled: false, maxTtl: C.REACH_CONFIG_DEFAULTS.maxTtl };
+      const createParams = (params ?? {}) as Parameters<typeof reachStampMod.reachChildStamp>[2];
+      const verdict = reachStampMod.reachChildStamp(context.access as Parameters<typeof reachStampMod.reachChildStamp>[0], payload, createParams, settings);
+      if (!verdict.ok) {
+        if (verdict.kind === 'not-admitted') {
+          return next(deps.errors.invalidOperation(
+            'clientData.cmc is reserved for the CMC plugin and may not be supplied by user code',
+            { id: CmcErrorIds.CLIENTDATA_CMC_FORBIDDEN }
+          ));
+        }
+        if (verdict.kind === 'refused') {
+          return next(deps.errors.forbidden(
+            'This core does not create a reach access through this grant (' + verdict.reason + ')',
+            { id: CmcErrorIds.REACH_STAMP_REFUSED, reason: verdict.reason }
+          ));
+        }
+        return next(deps.errors.invalidOperation(verdict.message, { id: CmcErrorIds.REACH_STAMP_INVALID }));
+      }
+      params!.clientData = { ...clientData, cmc: verdict.stamp };
+      params!.permissions = verdict.permissions;
+      return next();
+    }
     // The one admitted write: a group's core minting a member's access on
     // this account through the delegable (`app`) consent grant it holds.
     // The stamp is rebuilt field by field from the authenticated grant, never
@@ -1429,14 +1475,29 @@ function createAccessUpdateForgePreventionHook (deps: Deps): Middleware {
  * refused; an update of OTHER `clientData` keys leaves the namespace as
  * stored and passes (a non-null `cmc` is refused by the forge hook before
  * this). The plugin's own writes go through the mall and never reach this
- * hook. Mirrors the DPoP binding guard.
+ * hook. Mirrors the DPoP binding guard. A reach child's permissions and
+ * expiry are changed by the personal access only.
  */
 function createAccessUpdateStampGuardHook (deps: Deps): Middleware {
-  return function cmcAccessUpdateStampGuard (_context, params, _result, next) {
+  return function cmcAccessUpdateStampGuard (context, params, _result, next) {
     const update = params?.update;
-    if (update == null || update.clientData === undefined) return next();
+    if (update == null) return next();
     const stored = params?.targetAccess?.clientData;
     if (stored == null || typeof stored !== 'object' || stored.cmc == null) return next();
+    // A reach access keeps what the accepting core admitted at its creation
+    // (read only, this core's maxTtl, the three forbids): only the personal
+    // access changes its permissions or its expiry. The plugin's own
+    // narrowing goes through the mall; deletion stays allowed.
+    const role = (stored.cmc as { role?: unknown } | null)?.role;
+    const isPersonal = (context?.access as { isPersonal?: () => boolean } | null | undefined)?.isPersonal?.() === true;
+    if (role === C.ROLE_REACH_CHILD && !isPersonal &&
+        (update.permissions !== undefined || update.expires !== undefined || update.expireAfter !== undefined)) {
+      return next(deps.errors.forbidden(
+        'The permissions and the expiry of a reach access are changed by the account owner only',
+        { id: CmcErrorIds.REACH_CHILD_UPDATE_REFUSED }
+      ));
+    }
+    if (update.clientData === undefined) return next();
     const sent = update.clientData;
     const removes = sent === null || (typeof sent === 'object' && Object.prototype.hasOwnProperty.call(sent, 'cmc'));
     if (!removes) return next();

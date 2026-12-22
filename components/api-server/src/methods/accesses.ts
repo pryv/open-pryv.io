@@ -10,6 +10,7 @@ import type { MethodContext as BaseMethodContext } from 'business/src/MethodCont
 import type { AccessType, Permission, StreamPermission } from 'business/src/types/public.ts';
 import type { DeletionNoticeRow } from 'storages/interfaces/baseStorage/DeletionNoticesLocalDB.ts';
 import { createStoredEventChangeNotifier } from './helpers/eventChangeNotifications.ts';
+import { cmcReachSettings } from './helpers/cmcReachSettings.ts';
 const require = createRequire(import.meta.url);
 const { isDeepStrictEqual } = require('node:util');
 const slugify = require('utils').slugify;
@@ -58,7 +59,7 @@ const { ACCESS_CREATION_FORBIDDEN_MESSAGE } = require('business/src/accesses/Acc
 // shared with the plugins' teardowns.
 const { deleteAccessChain, notifyScopedAccessChange } = require('./helpers/accessDeletion.ts');
 // A consent grant whose permissions change re-cuts its live OAuth sessions.
-const { reconcileSessionsOfGrant } = require('./helpers/oauthSessionReconcile.ts');
+const { reconcileSessionsOfGrant, deleteAccessExchangeSessionsOf } = require('./helpers/oauthSessionReconcile.ts');
 const cmc = require('cmc');
 const delegation = require('delegation');
 const { hiddenRegionOf } = require('business/src/streams/hiddenRegions.ts') as typeof import('business/src/streams/hiddenRegions.ts');
@@ -429,7 +430,12 @@ export default async function produceAccessesApiMethods (api: { register (...arg
 
   // CREATION
 
-  const cmcAccessCreateForgePreventionHook = cmc.createAccessCreateForgePreventionHook({ errors });
+  // The reach stamp is honoured only with this core's own `cmc:reach:enabled`,
+  // within its own `cmc:reach:maxTtl` (read at each create).
+  const cmcAccessCreateForgePreventionHook = cmc.createAccessCreateForgePreventionHook({
+    errors,
+    reach: () => cmcReachSettings(config),
+  });
   // A counterparty whose platform is not exchanged with creates no access and
   // changes none of those it made.
   const cmcPeerHostAccessGateHook = cmc.createPeerHostAccessGateHook({ errors, peerPolicy: cmcPeerPolicy(), mall: mallForCmc, logger: getLogger('cmc:peer-policy') });
@@ -962,6 +968,13 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     return typeof oauth?.dataGrantId === 'string' && oauth.dataGrantId.length > 0 ? oauth.dataGrantId : null;
   }
 
+  /** The lineage an OAuth session access records (with its grant), or null. */
+  function oauthLineageOfSession (creator: { type?: unknown; clientData?: unknown } | null | undefined): string | null {
+    if (oauthGrantOfSession(creator) == null) return null;
+    const lineage = (creator!.clientData as { oauth?: { lineage?: unknown } }).oauth?.lineage;
+    return lineage === 'registry' || lineage === 'cmc' || lineage === 'access' ? lineage : null;
+  }
+
   /** The launch context an OAuth session access records (with its grant), or null. */
   function oauthLaunchOfSession (creator: { type?: unknown; clientData?: unknown } | null | undefined): Record<string, unknown> | null {
     if (oauthGrantOfSession(creator) == null) return null;
@@ -1024,13 +1037,19 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     // withdrawal deletes it, whichever session created it and whether that
     // session still exists. `createdBy` stays the session. It inherits the
     // session's launch context too: the launch follows the session's
-    // authority wherever it goes.
+    // authority wherever it goes, and its lineage (a creator without one
+    // gives none).
     const grantOfCreator = oauthGrantOfSession(context.access);
     if (grantOfCreator != null) {
       const launchOfCreator = oauthLaunchOfSession(context.access);
+      const lineageOfCreator = oauthLineageOfSession(context.access);
       params.clientData = {
         ...(params.clientData ?? {}),
-        oauth: { dataGrantId: grantOfCreator, ...(launchOfCreator != null ? { launch: launchOfCreator } : {}) },
+        oauth: {
+          dataGrantId: grantOfCreator,
+          ...(lineageOfCreator != null ? { lineage: lineageOfCreator } : {}),
+          ...(launchOfCreator != null ? { launch: launchOfCreator } : {}),
+        },
       };
     }
     accessesRepository.insertOne(context.user, params, async function (err: (Error & { isDuplicateIndex: (k: string) => boolean }) | null, newAccess: { id: string; [k: string]: unknown } | undefined) {
@@ -1475,6 +1494,19 @@ export default async function produceAccessesApiMethods (api: { register (...arg
   async function reconcileOAuthSessionsOfUpdatedAccess (context: MethodContext, params: AccessesUpdateParams, result: AccessesUpdateResult, next: MethodNext) {
     // The update is written: its audit row names the access.
     context.auditIntegrityPayload = { accessId: params.targetBase! };
+    // The sessions obtained by exchanging this access (a shared access) end
+    // when its permissions or its expiry change: their client exchanges again
+    // for a session cut to the access as it now stands. Before the re-cut
+    // below, which would otherwise meet them stream by stream.
+    if (params.targetAccess?.type === 'shared' &&
+        (Array.isArray(params.update?.permissions) || Object.prototype.hasOwnProperty.call(params.update ?? {}, 'expires'))) {
+      try {
+        await deleteAccessExchangeSessionsOf(context.user, params.targetBase!);
+      } catch (err) {
+        getLogger('accesses').error(`sessions obtained by exchanging access ${params.targetBase} not deleted after its update ` +
+          `(they keep the previous reach until the access changes again or they expire): ${(err as Error).message}`);
+      }
+    }
     const updated = params.update?.permissions;
     // Run for the same set too: an update sent again finishes a narrowing an
     // earlier one left undone.

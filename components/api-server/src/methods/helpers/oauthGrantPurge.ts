@@ -40,7 +40,7 @@ type AccessRow = {
   type?: string;
   name?: string;
   deviceName?: string;
-  clientData?: { oauth?: { grantOf?: unknown; dataGrantId?: unknown; exchange?: unknown } } | null;
+  clientData?: { oauth?: { grantOf?: unknown; dataGrantId?: unknown; exchange?: unknown; accessExchange?: unknown } } | null;
 };
 type NodeCallback = (err: Error | null, result?: unknown) => void;
 
@@ -74,14 +74,36 @@ function isMintedFor (a: AccessRow, clientId: string): boolean {
  * The grants of `clientId` among an account's accesses: registry grants, and
  * those its sessions are bound to. Not the grant of a derived session (token
  * exchange): it is the grant of the client the subject token was issued to,
- * and purging the resource server deletes its derived sessions only.
+ * and purging the resource server deletes its derived sessions only. Nor the
+ * shared access a session obtained by exchanging it names: the access is the
+ * account's, purging the client deletes its sessions only.
  */
 function grantsOf (all: AccessRow[], clientId: string): AccessRow[] {
-  const bound = new Set(all.filter((a) => isMintedFor(a, clientId) && a.clientData?.oauth?.exchange == null)
+  const bound = new Set(all.filter((a) => isMintedFor(a, clientId) && a.clientData?.oauth?.exchange == null &&
+    a.clientData?.oauth?.accessExchange !== true)
     .map((a) => a.clientData?.oauth?.dataGrantId)
     .filter((id): id is string => typeof id === 'string')
     .map((id) => parseAccessRef(id).base));
   return all.filter((a) => a?.type !== 'personal' && (isRegistryGrantOf(a, clientId) || bound.has(parseAccessRef(a.id).base)));
+}
+
+/**
+ * Whether the account `userId` holds a live (not expired) registry grant of
+ * `clientId`; null when the account is not on this core (the operator CLI's
+ * `unbind` check: only the account's home core can tell).
+ */
+export async function hasLiveRegistryGrant (clientId: string, userId: string): Promise<boolean | null> {
+  const username = await (await getUsersLocalIndex()).getUsername(userId);
+  if (typeof username !== 'string' || username.length === 0) return null;
+  const storageLayer = await getStorageLayer();
+  // Its own projection (the purge's drops `deleted`): a deleted row, should
+  // the repository ever answer one, is never a live grant.
+  const all = (await fromCallback((cb: NodeCallback) =>
+    storageLayer.accesses.find({ id: userId, username }, { type: 'app', name: REGISTRY_GRANT_PREFIX + clientId }, null, cb)) as
+    Array<AccessRow & { expires?: number | null; deleted?: unknown }>) ?? [];
+  const now = Date.now() / 1000;
+  return all.some((a) => a?.type === 'app' && a.name === REGISTRY_GRANT_PREFIX + clientId && a.deviceName === REGISTRY_GRANT_DEVICE &&
+    a.deleted == null && !(typeof a.expires === 'number' && a.expires <= now));
 }
 
 /** Purge `clientId`'s grants, sessions and chains on this core. */
