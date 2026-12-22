@@ -61,7 +61,7 @@ import { notifyScopedAccessChange } from '../../methods/helpers/accessDeletion.t
 import { findOAuthSessionAccessIn, revokeOAuthSessionLocal } from '../../methods/helpers/oauthSessionRemoval.ts';
 import type { SessionRef } from '../../methods/helpers/oauthSessionRemoval.ts';
 import { deleteAccessChainRecorded } from '../../methods/helpers/accessWriteAudit.ts';
-import { effectiveSessionPermissions, effectiveChildPermissions } from '../../methods/helpers/oauthSessionReconcile.ts';
+import { effectiveSessionPermissions, effectiveChildPermissions, withForcedStreams } from '../../methods/helpers/oauthSessionReconcile.ts';
 import { reindexAccessNonFatal } from 'platform/src/accessIndex.ts';
 import { getExtension, frozenGrantState } from 'oauth2/src/extension.ts';
 import { getClient as getOAuthClient, issuedBeforeClientRevoke } from 'oauth2/src/storage.ts';
@@ -972,7 +972,7 @@ export function createSessions (env: GlueEnv) {
   }): Promise<{ permissions: Array<Record<string, unknown>>; hasReach: boolean }> {
     // The access as the "grant" of a created child: a requested stream below
     // one it holds is kept, its narrower entries below are appended, its
-    // forbidden restrictions reach the session.
+    // forbidden restrictions and its forced streams reach the session.
     const subject = { id: subjectAccessId, type: 'shared', permissions: canonicalPermissions(held) };
     if (!childClipOn()) return await effectiveChildPermissions(userId, subject, canonicalPermissions(requested));
     return await meetWithLimitedSubject(userId, subject, canonicalPermissions(requested));
@@ -1006,9 +1006,10 @@ export function createSessions (env: GlueEnv) {
     logic.attachManagingAccess(manager);
     const met = await effectiveChildPermissions(userId, limited, requested, logic);
     if (met.hasReach) {
-      // Its forced streams too: the session reads inside them, as the shared
-      // access does when used directly (both mutate `met.permissions`).
-      manager.inheritForcedStreams({ permissions: met.permissions as never });
+      // Its forced streams too (the subject's own are already carried): the
+      // session reads inside both, as the shared access does when used
+      // directly. Then its narrower entries (mutates `met.permissions`).
+      met.permissions = withForcedStreams(met.permissions, (manager.permissions ?? []) as unknown as Array<Record<string, unknown>>);
       await manager.inheritCarveOuts({ permissions: met.permissions as never });
     }
     return met;

@@ -45,6 +45,20 @@
   in `access-deletions-purge.test.js`, `[CCVT]` / `[CCVR]` (`business/test/unit/accesses-childClip.test.js`),
   `[ADR6]` (`business/test/unit/accesses-deletionRecordsPurge.test.js`), `[CCU30]`
   (`hfs-server/test/unit/child-clip-permissions.test.js`).
+- Forced streams through a meet: `methods/helpers/oauthSessionReconcile.ts` `withForcedStreams` (new, exported)
+  puts back the `forcedStreams` entries the stream-by-stream meet leaves out (they carry no setting).
+  `effectiveChildPermissions` keeps the child's own and adds the grant's (token exchange of a shared access, its
+  re-cut as a created or managed access); `effectiveSessionPermissions` adds the grant's (session mint, refresh and
+  re-cut); `meetWithLimitedSubject` adds the managing access's through it (no duplicate stream).
+  `oauth2/src/grants/access_exchange.ts` `heldPermissions` keeps the subject's `forcedStreams` entries (it kept
+  only entries with a setting).
+  `routes/oauth2/types.ts` `samePermissionKeys` compares a `forcedStreams` entry by its streams. Tests: `[OAXE30]`,
+  `[CCU25C]`, `[OAXE31]` in `oauth2-access-exchange.test.js`.
+- Reach anchors at creation: `business/src/accesses/reachAnchors.ts` (new) holds `anchorsOfPermissions`,
+  `anchorsCover` and `uncoveredAnchors`, moved from `cmc/src/reachRoster.ts` (which imports and re-exports them).
+  `AccessLogic.canManageAsChild` refuses a candidate holding `relationshipReach: allowed` with an app scope anchor
+  the creator does not anchor (creation, and update of a managed shared access). Tests: `[RFO14]`
+  (`business/test/unit/accessLogic-reach.test.js`), `[RRO9]` in `cmc-reach.test.js`.
 
 ### Key root: a declared change (row with two roots, change-root, reads under the previous root)
 

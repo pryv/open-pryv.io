@@ -46,6 +46,17 @@
   platform store can only set `enforce` (applied by each worker within the store's polling period); to turn it off,
   remove the row (the files then decide). Cost: one cached read of the managing
   access per worker per `caching.accessMaxAgeSeconds`.
+- Fix, whatever the setting: a shared access holding forced streams (an access migrated from v1, or one created by
+  an access that holds them) keeps them through a token exchange: the session it mints, and the resource server's
+  copy of that session, read only events inside them, as the shared access does when used directly (they read
+  outside them before). Likewise an OAuth session, and an access a session created, re-cut after a change of its
+  consent grant keep their own forced streams and receive the grant's.
+- **Behaviour change:** `accesses.create` refuses (`forbidden`) a shared access holding `relationshipReach: allowed`
+  when one of its relationship scopes (a stream under `:_cmc:apps:` it holds at `read` or above) is not a scope the
+  creating app access anchors itself, or below one. An app access that reads the scopes through `*` only anchors
+  none, so it can no longer hand reach on them (it reaches no relationship itself). The same rule applies when the
+  app access updates such a shared access ("new permissions exceed managing access scope"). Shared accesses created
+  before are listed by the roster as before with `accesses.childClip: off`; with `enforce` they reach nothing there.
 
 ### Key root: a declared change of the key root, core by core
 

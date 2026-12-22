@@ -25,6 +25,8 @@ import * as storages from 'storages';
 import { injectTestConfigSnapshot, withInjectedConfig } from 'test-helpers';
 import auditModule from 'audit';
 import { purgeClientGrants } from '../src/methods/helpers/oauthGrantPurge.ts';
+import { reconcileSessionsOfGrant } from '../src/methods/helpers/oauthSessionReconcile.ts';
+import { getStorageLayer } from 'storage';
 
 const REDIRECT_URI = 'https://app.access-exchange.test/redirect';
 const CONSENT_URL = 'https://auth.test/oauth2-authorize';
@@ -869,5 +871,111 @@ describe('[OAXE] OAuth token exchange of a shared access, end to end', function 
       const one = await coreRequest.get('/' + who.username + '/events/' + inA).set('Authorization', token);
       assert.equal(one.status, 403, JSON.stringify(one.body));
     });
+  });
+
+  /** Events posted by the owner, by the streams they sit in (`'a,c'` for an event in a and c). */
+  async function postEvents (who, ...streamSets) {
+    const ids = {};
+    for (const streamIds of streamSets) {
+      const res = await coreRequest.post('/' + who.username + '/events').set('Authorization', who.token).send({ streamIds, type: 'note/txt', content: streamIds.join(' ') });
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      ids[streamIds.join(',')] = res.body.event.id;
+    }
+    return ids;
+  }
+
+  const forcedOf = (row) => row.permissions.filter((p) => p.feature === 'forcedStreams').map((p) => p.streams);
+
+  it('[OAXE30] a shared access with its own forced streams: the exchanged session and the resource server\'s token keep them', async () => {
+    const who = await newUser();
+    const ev = await postEvents(who, ['a'], ['a', 'c']);
+    // A v1-migrated access (forced streams are not writable through the API).
+    const subjectToken = cuid();
+    await who.fu.access({ token: subjectToken, type: 'shared', name: 'v1-' + cuid(), permissions: [{ streamId: '*', level: 'read' }, { feature: 'forcedStreams', streams: ['c'] }] });
+    const direct = await readStream(who, subjectToken, 'a');
+    assert.equal(direct.status, 200, JSON.stringify(direct.body));
+    assert.deepEqual(direct.body.events.map((e) => e.id), [ev['a,c']], 'control: used directly, it reads inside c only');
+    const x = await exchanged(subjectToken, who.username, { scope: 'read/a read/c' });
+    const row = await rowByToken(who, x.access_token);
+    assert.deepEqual(forcedOf(row), [['c']], 'the stored session holds the forced streams: ' + JSON.stringify(row.permissions));
+    const d = await rsExchange(x.access_token);
+    assert.equal(d.status, 200, JSON.stringify(d.body));
+    const token = d.body.access_token;
+    assert.deepEqual(forcedOf(await rowByToken(who, token)), [['c']], 'the resource server\'s copy too');
+    // (The exchanged token itself is bound to the resource server: only its copy reads.)
+    const read = await readStream(who, token, 'a');
+    assert.equal(read.status, 200, JSON.stringify(read.body));
+    assert.deepEqual(read.body.events.map((e) => e.id), [ev['a,c']], 'nothing outside c');
+    const one = await coreRequest.get('/' + who.username + '/events/' + ev.a).set('Authorization', token);
+    assert.equal(one.status, 403, JSON.stringify(one.body));
+  });
+
+  it('[CCU25C] accesses.childClip enforce: the shared access\'s own forced streams and its managing app\'s both reach the exchanged session', async () => {
+    const who = await newUser();
+    const ev = await postEvents(who, ['a'], ['a', 'c'], ['a', 'd'], ['a', 'c', 'd']);
+    const appId = cuid();
+    await who.fu.access({ id: appId, token: cuid(), type: 'app', name: 'manager-' + cuid(), permissions: [{ streamId: '*', level: 'read' }, { feature: 'forcedStreams', streams: ['d'] }] });
+    const childToken = cuid();
+    await who.fu.access({ token: childToken, type: 'shared', name: 'v1-' + cuid(), permissions: [{ streamId: '*', level: 'read' }, { feature: 'forcedStreams', streams: ['c'] }], createdBy: appId, modifiedBy: appId });
+    await withInjectedConfig({ accesses: { childClip: 'enforce' } }, async () => {
+      const direct = await readStream(who, childToken, 'a');
+      assert.equal(direct.status, 200, JSON.stringify(direct.body));
+      assert.deepEqual(direct.body.events.map((e) => e.id), [ev['a,c,d']], 'control: used directly, it reads inside c and d only');
+      const x = await exchanged(childToken, who.username, { scope: 'read/a read/c' });
+      const row = await rowByToken(who, x.access_token);
+      assert.deepEqual(forcedOf(row), [['c'], ['d']], 'the stored session holds both: ' + JSON.stringify(row.permissions));
+      const d = await rsExchange(x.access_token);
+      assert.equal(d.status, 200, JSON.stringify(d.body));
+      const token = d.body.access_token;
+      assert.deepEqual(forcedOf(await rowByToken(who, token)), [['c'], ['d']], 'the resource server\'s copy too');
+      const read = await readStream(who, token, 'a');
+      assert.equal(read.status, 200, JSON.stringify(read.body));
+      assert.deepEqual(read.body.events.map((e) => e.id), [ev['a,c,d']], 'nothing outside c and d');
+      for (const outside of [ev.a, ev['a,c'], ev['a,d']]) {
+        const one = await coreRequest.get('/' + who.username + '/events/' + outside).set('Authorization', token);
+        assert.equal(one.status, 403, JSON.stringify(one.body));
+      }
+    });
+  });
+
+  it('[OAXE31] a grant re-cut: its session gets the grant\'s forced streams, an access the session created keeps its own and gets the grant\'s', async () => {
+    const who = await newUser();
+    const user = { id: who.userId, username: who.username };
+    const ev = await postEvents(who, ['a'], ['a', 'c'], ['a', 'd'], ['a', 'c', 'd']);
+    const grantId = cuid();
+    const sessionId = cuid();
+    const childToken = cuid();
+    const sessionToken = cuid();
+    await who.fu.access({ id: grantId, token: cuid(), type: 'app', name: 'grant-' + cuid(), permissions: [{ streamId: 'a', level: 'read' }, { streamId: 'b', level: 'read' }], clientData: { oauth: { grantOf: 'x' } } });
+    await who.fu.access({ id: sessionId, token: sessionToken, type: 'app', name: 'oauth:x', permissions: [{ streamId: 'a', level: 'read' }, { streamId: 'b', level: 'read' }], clientData: { oauth: { dataGrantId: grantId, chain: [{ streamId: 'a', level: 'read' }, { streamId: 'b', level: 'read' }] } } });
+    // Its own forced streams as a v1-migrated row holds them.
+    await who.fu.access({ token: childToken, type: 'shared', name: 'child-' + cuid(), permissions: [{ streamId: 'a', level: 'read' }, { streamId: 'b', level: 'read' }, { feature: 'forcedStreams', streams: ['d'] }], createdBy: sessionId, clientData: { oauth: { dataGrantId: grantId } } });
+    const storageLayer = await getStorageLayer();
+    // The grant narrowed (b dropped) and given forced streams, storage-direct.
+    await new Promise((resolve, reject) => storageLayer.accesses.updateOne(user, { id: grantId },
+      { permissions: [{ streamId: 'a', level: 'read' }, { feature: 'forcedStreams', streams: ['c'] }], modified: Date.now() / 1000 }, (err) => err ? reject(err) : resolve()));
+    const outcome = await reconcileSessionsOfGrant(user, grantId);
+    assert.deepEqual(outcome, { updated: 2, deleted: 0, failed: [] });
+    const session = await rowByToken(who, sessionToken);
+    assert.deepEqual(forcedOf(session), [['c']], JSON.stringify(session.permissions));
+    const child = await rowByToken(who, childToken);
+    assert.deepEqual(forcedOf(child), [['d'], ['c']], JSON.stringify(child.permissions));
+    assert.deepEqual(child.permissions.filter((p) => typeof p.streamId === 'string').map((p) => p.streamId + ':' + p.level), ['a:read']);
+    const read = await readStream(who, childToken, 'a');
+    assert.equal(read.status, 200, JSON.stringify(read.body));
+    assert.deepEqual(read.body.events.map((e) => e.id), [ev['a,c,d']], 'nothing outside c and d');
+    const sessionRead = await readStream(who, sessionToken, 'a');
+    assert.equal(sessionRead.status, 200, JSON.stringify(sessionRead.body));
+    assert.deepEqual(sessionRead.body.events.map((e) => e.id).sort(), [ev['a,c'], ev['a,c,d']].sort(), 'the session: inside c');
+    assert.deepEqual(await reconcileSessionsOfGrant(user, grantId), { updated: 0, deleted: 0, failed: [] }, 'nothing left to change');
+    // One more forced stream on the grant: a change of the forced streams alone is a change.
+    await new Promise((resolve, reject) => storageLayer.accesses.updateOne(user, { id: grantId },
+      { permissions: [{ streamId: 'a', level: 'read' }, { feature: 'forcedStreams', streams: ['c', 'b'] }], modified: Date.now() / 1000 }, (err) => err ? reject(err) : resolve()));
+    assert.deepEqual(await reconcileSessionsOfGrant(user, grantId), { updated: 2, deleted: 0, failed: [] });
+    assert.deepEqual(forcedOf(await rowByToken(who, sessionToken)), [['c', 'b']]);
+    assert.deepEqual(forcedOf(await rowByToken(who, childToken)), [['d'], ['c'], ['b']]);
+    const none = await readStream(who, childToken, 'a');
+    assert.equal(none.status, 200, JSON.stringify(none.body));
+    assert.deepEqual(none.body.events, [], 'no event sits in b, c and d');
   });
 });

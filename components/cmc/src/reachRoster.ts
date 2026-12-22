@@ -33,6 +33,7 @@ import type { ReachKeyMall } from './reachIds.ts';
 import * as relationshipKey from './relationshipKey.ts';
 import { hasReach } from './features.ts';
 import type { CmcAccessLike, CmcLogger, MallAccessesLike } from './_types.ts';
+import { REACH_ANCHOR_LEVELS, anchorsOfPermissions, anchorsCover } from 'business/src/accesses/reachAnchors.ts';
 
 type PermissionLike = { streamId?: unknown; level?: unknown; feature?: unknown; setting?: unknown };
 
@@ -68,24 +69,8 @@ type ReachAuthority = {
   clientId: string | null;
 };
 
-const APPS_PREFIX = C.NS_APPS + ':';
-const READ_LEVELS = new Set(['read', 'contribute', 'manage']);
-
-function canonical (id: string): string {
-  return C.canonicalLocalStreamId(id) as string;
-}
-
-/** The anchors of a permission list: canonical app scope stream ids held at read or above. */
-function anchorsOfPermissions (permissions: unknown): string[] {
-  if (!Array.isArray(permissions)) return [];
-  const out: string[] = [];
-  for (const p of permissions as PermissionLike[]) {
-    if (typeof p?.streamId !== 'string' || typeof p.level !== 'string' || !READ_LEVELS.has(p.level)) continue;
-    const id = canonical(p.streamId);
-    if (C.isUserCreatableStreamId(id) && !out.includes(id)) out.push(id);
-  }
-  return out;
-}
+// The anchors themselves (shared with the creation checks of an access).
+const READ_LEVELS = REACH_ANCHOR_LEVELS;
 
 /** The anchors of an access: every scope for the personal access (null). */
 function reachAnchorsOf (access: { isPersonal?: () => boolean; permissions?: unknown }): string[] | null {
@@ -112,14 +97,6 @@ async function callerAnchorsOf (caller: ReachCaller): Promise<string[] | null> {
     if (typeof level === 'string' && READ_LEVELS.has(level) && anchorsCover(managerAnchors, anchor)) kept.push(anchor);
   }
   return kept;
-}
-
-/** Whether `anchors` (null: every scope) cover `scopeStreamId`, by segment prefix. */
-function anchorsCover (anchors: string[] | null, scopeStreamId: string): boolean {
-  if (anchors == null) return true;
-  const id = canonical(scopeStreamId);
-  if (!id.startsWith(APPS_PREFIX)) return false;
-  return anchors.some((a) => id === a || id.startsWith(a + ':'));
 }
 
 function holdsReach (permissions: unknown): boolean {

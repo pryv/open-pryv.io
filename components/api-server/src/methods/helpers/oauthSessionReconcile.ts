@@ -101,15 +101,17 @@ const dbFindOptions = { projection: { calls: 0, deleted: 0 } };
  * the session keeps) and a narrower entry of the chain's own consent (a child
  * the grant no longer lists, under a broader parent) are appended at their
  * narrower level. Both passes only narrow and skip the streams the meet
- * already holds, so their order does not matter. `hasReach` is false when no
+ * already holds, so their order does not matter. The grant's forced streams
+ * reach the session too (`withForcedStreams`). `hasReach` is false when no
  * stream is left above `none` (a mask alone is no reach); the tree passes are
  * then skipped (they never create reach).
  */
 export async function effectiveSessionPermissions (
   userId: string, grant: { permissions?: PermissionEntry[] } & Record<string, unknown>, chainPermissions: PermissionEntry[]
 ): Promise<{ permissions: PermissionEntry[]; hasReach: boolean }> {
-  const effective = withoutUnheldRelationshipReach(
-    mergeStreamPermissions(chainPermissions, grant.permissions ?? [], 'meet').permissions as unknown as PermissionEntry[], grant.permissions ?? []);
+  const effective = withForcedStreams(withoutUnheldRelationshipReach(
+    mergeStreamPermissions(chainPermissions, grant.permissions ?? [], 'meet').permissions as unknown as PermissionEntry[], grant.permissions ?? []),
+  grant.permissions ?? []);
   const hasReach = effective.some((p) => typeof p.streamId === 'string' && p.level !== 'none');
   if (!hasReach) return { permissions: effective, hasReach };
   await new AccessLogic(userId, grant).inheritCarveOuts({ permissions: effective as never });
@@ -127,8 +129,10 @@ export async function effectiveSessionPermissions (
  * narrower entries below the streams it keeps (the tree pass of
  * `effectiveSessionPermissions`). Features: the restrictions a creator hands
  * down (`INHERITED_RESTRICTION_FEATURES`) reach the child when the grant
- * forbids them; its other feature entries are its own and kept. Never wider
- * than the child: a grant widened since leaves it as it is.
+ * forbids them; its other feature entries are its own and kept. Forced
+ * streams: the child's own are kept and the grant's added
+ * (`withForcedStreams`). Never wider than the child: a grant widened since
+ * leaves it as it is.
  */
 export async function effectiveChildPermissions (
   userId: string, grant: { permissions?: PermissionEntry[] } & Record<string, unknown>, childPermissions: PermissionEntry[],
@@ -152,8 +156,11 @@ export async function effectiveChildPermissions (
   const restrictions = grantPermissions.filter((p) => typeof p.feature === 'string' && p.setting === 'forbidden' &&
     INHERITED_RESTRICTION_FEATURES.includes(p.feature as string));
   const against = reach.concat(ownFeatures, restrictions);
-  const effective = withoutUnheldRelationshipReach(
-    mergeStreamPermissions(childPermissions, against, 'meet').permissions as unknown as PermissionEntry[], grantPermissions);
+  // The meet leaves out every `forcedStreams` entry (it has no setting): the
+  // child's own come back as they are, the grant's are added.
+  const effective = withForcedStreams(withoutUnheldRelationshipReach(
+    mergeStreamPermissions(childPermissions, against, 'meet').permissions as unknown as PermissionEntry[], grantPermissions),
+  childPermissions, grantPermissions);
   const hasReach = effective.some((p) => typeof p.streamId === 'string' && p.level !== 'none');
   if (!hasReach) return { permissions: effective, hasReach };
   await grantLogic.inheritCarveOuts({ permissions: effective as never });
@@ -170,6 +177,38 @@ function withoutUnheldRelationshipReach (permissions: PermissionEntry[], grantPe
   const held = grantPermissions.some((p) => p.feature === 'relationshipReach' && p.setting === 'allowed');
   if (held) return permissions;
   return permissions.filter((p) => !(p.feature === 'relationshipReach' && p.setting === 'allowed'));
+}
+
+/**
+ * `permissions` with the `forcedStreams` entries of each of `sources` added,
+ * in order: an entry is copied as it is, or, when `permissions` already
+ * forces some of its streams, as one entry of the others (none: not added).
+ * Forced streams only narrow (an event is read only when it sits in every
+ * one of them), so what a source forces is never shed: a v1-migrated access
+ * keeps them through a meet, which leaves them out (they carry no setting),
+ * and a grant's reach whatever is met with it. Returns a new array.
+ */
+export function withForcedStreams (permissions: PermissionEntry[], ...sources: PermissionEntry[][]): PermissionEntry[] {
+  const out = permissions.slice();
+  const held = new Set<string>();
+  for (const p of out) addForced(p);
+  for (const source of sources) {
+    for (const entry of source ?? []) {
+      if (entry?.feature !== 'forcedStreams' || !Array.isArray(entry.streams)) continue;
+      const streams = (entry.streams as unknown[]).filter((s): s is string => typeof s === 'string');
+      const missing = streams.filter((s, i) => !held.has(s) && streams.indexOf(s) === i);
+      if (missing.length === 0) continue;
+      const added = missing.length === entry.streams.length ? { ...entry, streams: [...missing] } : { feature: 'forcedStreams', streams: missing };
+      out.push(added);
+      addForced(added);
+    }
+  }
+  return out;
+
+  function addForced (p: PermissionEntry): void {
+    if (p?.feature !== 'forcedStreams' || !Array.isArray(p.streams)) return;
+    for (const s of p.streams) if (typeof s === 'string') held.add(s);
+  }
 }
 
 /** The reach children of `row`'s principal it no longer covers once its permissions are `permissions`, deleted. Never throws. */

@@ -380,6 +380,35 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
       }
     });
 
+    it('[RRO9] an app access creates a shared access with the feature only on scopes it anchors itself', async function () {
+      const reachPerm = { feature: 'relationshipReach', setting: 'allowed' };
+      const createChild = (token, permissions) => coreRequest.post(practice.accessesPath).set('Authorization', token)
+        .send({ type: 'shared', name: 'reach-child-' + cuid().slice(-8), permissions });
+      // Reads the scope through `*` only: it anchors no scope.
+      const star = await appAccess([{ streamId: '*', level: 'read' }, reachPerm]);
+      const starRoster = await roster(star.token);
+      assert.strictEqual(starRoster.status, 200, JSON.stringify(starRoster.body));
+      assert.deepStrictEqual(starRoster.body.entries, [], 'fixture: the app reaches no relationship');
+      const refused = await createChild(star.token, [{ streamId: relA.inviteStream, level: 'read' }, reachPerm]);
+      assert.strictEqual(refused.status, 403, JSON.stringify(refused.body));
+      assert.strictEqual(refused.body.error.id, 'forbidden', JSON.stringify(refused.body));
+      // The same child without the feature: the level rule alone, accepted.
+      const plain = await createChild(star.token, [{ streamId: relA.inviteStream, level: 'read' }]);
+      assert.strictEqual(plain.status, 201, JSON.stringify(plain.body));
+      // Anchored on another scope: refused too.
+      const other = await appAccess([{ streamId: '*', level: 'read' }, { streamId: relB.inviteStream, level: 'read' }, reachPerm]);
+      const otherRes = await createChild(other.token, [{ streamId: relA.inviteStream, level: 'read' }, reachPerm]);
+      assert.strictEqual(otherRes.status, 403, JSON.stringify(otherRes.body));
+      // The app anchors the scope itself: the child is created and reaches it.
+      const anchored = await appAccess([{ streamId: relA.inviteStream, level: 'read' }, reachPerm]);
+      const created = await createChild(anchored.token, [{ streamId: relA.inviteStream, level: 'read' }, reachPerm]);
+      assert.strictEqual(created.status, 201, JSON.stringify(created.body));
+      const childRoster = await roster(created.body.access.token);
+      assert.strictEqual(childRoster.status, 200, JSON.stringify(childRoster.body));
+      assert.strictEqual(childRoster.body.entries.length, 1, JSON.stringify(childRoster.body));
+      assert.strictEqual(childRoster.body.entries[0].reach, true);
+    });
+
     it('[CCU18] accesses.childClip enforce: a shared access created with the feature loses its anchors and the feature with its managing access', async function () {
       const accessStorage = (await require('storage').getStorageLayer()).accesses;
       const cache = require('cache').default;

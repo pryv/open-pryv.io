@@ -20,6 +20,7 @@ const { MANAGED_STORE_ID, MANAGED_STORE_ROOT, isManagedStream } = managedStorePo
 // Named-only stream regions (the shared-secrets namespace, the emails
 // container): their per-access rules live in one table.
 const { reachesNamedStream, namedRegionGrant, namedRegionFor } = require('../streams/hiddenRegions.ts') as typeof import('../streams/hiddenRegions.ts');
+const { anchorsOfPermissions, uncoveredAnchors } = require('./reachAnchors.ts') as typeof import('./reachAnchors.ts');
 
 const { getConfigSync } = require('@pryv/boiler');
 const { storeDataUtils, getMall } = require('mall');
@@ -37,6 +38,11 @@ function addAuditStreams () {
 // From the permission lexicon (permissionSet.ts): the level ranks, the
 // features a child inherits as restrictions, and the capability comparison.
 const { PermissionLevels, INHERITED_RESTRICTION_FEATURES, levelCapabilityExcess } = require('./permissionSet.ts');
+
+/** Whether a permission list holds `relationshipReach: allowed`. */
+function holdsRelationshipReach (permissions: Permission[] | undefined): boolean {
+  return (permissions ?? []).some((p) => 'feature' in p && p.feature === 'relationshipReach' && p.setting === 'allowed');
+}
 
 /**
  * Refusal message of webhooks.create / update / test / rotateSecret for an access carrying
@@ -688,6 +694,14 @@ class AccessLogic {
     }
     // can only manage shared accesses with permissions
     if (!hasStreamPermissions) return false;
+    // Relationship reach: the child's anchors (its app scope streams) must be
+    // anchors of this access too, or below one. A level reached through a
+    // broader entry (`*`) anchors nothing: this access reaches no
+    // relationship there, so neither may what it manages.
+    if (holdsRelationshipReach(candidate.permissions) &&
+        uncoveredAnchors(candidate.permissions, anchorsOfPermissions(this.permissions)).length > 0) {
+      return false;
+    }
 
     // Accepted: carry this access's forced streams and narrower entries into the child.
     this.inheritForcedStreams(candidate);
@@ -1207,7 +1221,8 @@ class AccessLogic {
     }
     if (featurePermission.feature === 'relationshipReach') {
       // Default deny: `forbidden` only narrows the child; `allowed` needs a
-      // creator that reaches relationships itself.
+      // creator that reaches relationships itself (and anchors the child's
+      // scopes, see canManageAsChild).
       return featurePermission.setting === 'forbidden' || this.canReachRelationships();
     }
   }
