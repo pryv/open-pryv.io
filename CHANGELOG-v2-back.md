@@ -15,6 +15,11 @@
 - `config/test-config.yml` sets `auth.keyRoot` to the test admin key (every derived key unchanged); tests that relied on
   the admin-key derivation set `auth.keyRoot: ''` explicitly where they test that path.
 
+### Portal default version 0.16.0
+
+- `admin/portalDefaults.ts` `PORTAL_VERSION` 0.16.0 (the `hostedSites` row a setup writes, the init wizard's portal
+  proxy); the three init-wizard profile snapshots follow.
+
 ### Accesses: use-time limit of a shared access to its managing access (`accesses.childClip`)
 
 - `business/src/accesses/managingAccess.ts` (new): `resolveManagingAccess` (the single place that says which access

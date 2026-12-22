@@ -14,6 +14,13 @@
   `bin/platform-config.js`, `bin/keys.js pin` and the others listed in INSTALL.md "The key root") refuse to run
   without it. `bin/keys.js status` still runs, to show the state.
 
+### Portal: platform portal 0.16.0
+
+- The default platform portal is 0.16.0 (https://pryv.github.io/app-web-platform-portal/0.16.0/): the OpenID Connect
+  signing keys wizard (generate, promote, retire, with the core's waits and a typed confirmation to force an act), the
+  OAuth extension's options (write-only, masked), and a force offered, with what it lifts, during a declared change of
+  the key root (platform secrets, telemetry headers, signing-key acts). Contract 1, unchanged.
+
 ### Accesses: a shared access can be limited to its managing access when it is used (opt-in in this release)
 
 - New setting `accesses.childClip` (`off` | `enforce`, per core; **`off` by default in this release, planned to
