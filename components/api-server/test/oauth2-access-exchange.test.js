@@ -891,7 +891,7 @@ describe('[OAXE] OAuth token exchange of a shared access, end to end', function 
     assert.deepEqual((await exchange(aliased.token, former, { scope: 'read/a' })).body, inactive);
   });
 
-  it('[OAXE29] concurrent first exchanges of other scopes at the bound: at most 16 sessions stay', async () => {
+  it('[OAXE29] concurrent first exchanges of other scopes at the bound: never more than 16 sessions, the bound still served after', async () => {
     const who = await newUser();
     const s = await share(who, [{ streamId: 'a', level: 'read' }, { streamId: 'b', level: 'read' }, { streamId: 'c', level: 'read' }]);
     const sets = [];
@@ -901,8 +901,17 @@ describe('[OAXE] OAuth token exchange of a shared access, end to end', function 
     for (const r of results) {
       assert.ok(r.status === 200 || r.body.error_description === 'too many sessions for this access', JSON.stringify(r.body));
     }
-    assert.ok(results.some((r) => r.status === 200));
-    assert.ok((await accesses(who)).filter((a) => a.name === 'oauth:' + axId).length <= 16);
+    // One slot was free: at most one wins (all may refuse themselves when
+    // they counted after each other's insert).
+    const won = results.filter((r) => r.status === 200).length;
+    assert.ok(won <= 1, 'won: ' + won);
+    const sessions = async () => (await accesses(who)).filter((a) => a.name === 'oauth:' + axId).length;
+    assert.equal(await sessions(), 15 + won);
+    // Sequentially, the free slot (if any) is served and the next refused.
+    const next = await exchange(s.token, who.username, { scope: sets[19] });
+    if (won === 0) assert.equal(next.status, 200, JSON.stringify(next.body));
+    else assert.deepEqual(next.body, { error: 'invalid_request', error_description: 'too many sessions for this access' });
+    assert.equal(await sessions(), 16);
   });
 
   it('[CCU25] accesses.childClip enforce: a shared access holding more than its managing app mints a session limited to the app', async () => {

@@ -1159,10 +1159,12 @@ export function createSessions (env: GlueEnv) {
           await deleteAccessChainRecorded(user, { id: minted.accessId }, { source: 'oauth2', cause: 'stream-moved' });
           throw subjectInactive();
         }
-        // Counted again: of concurrent first exchanges of other scopes, the
-        // sessions past the bound (the newest) go.
-        const rank = (await liveSessions()).findIndex((a) => a.id === minted!.accessId);
-        if (rank >= maxSessions) {
+        // Counted again, the new session among them: past the bound, the new
+        // session goes, whatever its `created` (stamped before the insert, so
+        // not the order of the inserts). Concurrent first exchanges may all
+        // refuse themselves; none stays past the bound.
+        const live = await liveSessions();
+        if (live.length > maxSessions && live.some((a) => a.id === minted!.accessId)) {
           await deleteAccessChainRecorded(user, { id: minted.accessId }, { source: 'oauth2', cause: 'access-exchange-replaced' });
           throw tooMany();
         }
