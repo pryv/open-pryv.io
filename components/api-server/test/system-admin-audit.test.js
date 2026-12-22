@@ -333,7 +333,9 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
     const nobody = 'syaunodel' + slug();
     assert.ok((await coreRequest.delete('/users/' + nobody)).status >= 400, 'refused without a credential');
     await pause(200);
-    const late = await trail(PLATFORM_TRAIL_USER_ID, 'auth.delete', since, 0);
+    // The record above can share its millisecond with `since` (read on the
+    // first poll, right after it was written): it is not a record of this call.
+    const late = (await trail(PLATFORM_TRAIL_USER_ID, 'auth.delete', since, 0)).filter((r) => r.id !== rec.id);
     assert.equal(late.length, 0, 'a refusal anyone can cause: syslog only: ' + JSON.stringify({ since, late }));
   });
 
