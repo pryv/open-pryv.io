@@ -1002,7 +1002,7 @@ describe('[OCLI] operator CLI: registry clients', () => {
     });
   });
 
-  describe('[CCB8] account binding', () => {
+  describe('account binding', () => {
     const { generateKeyPairSync } = require('node:crypto');
     const { bindClientIfAbsent, getClientBinding } = require('../src/storage.ts');
     const jwk = () => {
