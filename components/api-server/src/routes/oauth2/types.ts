@@ -199,14 +199,24 @@ export function withSessionSelfRevoke (permissions: Array<Record<string, unknown
 }
 
 /**
+ * The comparison key of one permission entry: `permissionKey`, except a
+ * `forcedStreams` entry, keyed by its sorted streams (it has no setting).
+ */
+export function comparablePermissionKey (p: Record<string, unknown>): string {
+  return p?.feature === 'forcedStreams' && Array.isArray(p.streams)
+    ? 'f|forcedStreams|' + JSON.stringify([...p.streams].sort())
+    : permissionKey(p as unknown as Permission);
+}
+
+/**
  * Whether two permission sets hold the same entries (order and display names
  * ignored). A set whose duplicate entries a merge collapsed compares as
- * changed, so the merge result is written.
+ * changed, so the merge result is written. A `forcedStreams` entry is
+ * compared by its streams (`comparablePermissionKey`).
  */
 export function samePermissionKeys (a: Array<Record<string, unknown>>, b: Array<Record<string, unknown>>): boolean {
-  const key = (p: Record<string, unknown>): string => permissionKey(p as unknown as Permission);
-  const ka: string[] = a.map(key);
-  const kb = new Set<string>(b.map(key));
+  const ka: string[] = a.map(comparablePermissionKey);
+  const kb = new Set<string>(b.map(comparablePermissionKey));
   return ka.length === kb.size && new Set(ka).size === kb.size && ka.every((k) => kb.has(k));
 }
 

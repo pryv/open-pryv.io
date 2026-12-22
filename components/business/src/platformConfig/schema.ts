@@ -1876,6 +1876,9 @@ export const CORE_SCHEMA: SchemaMap = Object.freeze({
   'access.openedOnlyByAuthPage': CORE({ enum: [true] }, 'live', STEP_UP),
   'access.requesterDisplay': CORE({ enum: ['off'] }, 'live', STEP_UP),
   'accesses.maxAliasesPerAccount': CORE(INT(1, 100000), 'live'),
+  // Read at each access load (MethodContext attachManagingAccess). The strict value only: a row turns it
+  // on for a core, turning it off again stays a file line.
+  'accesses.childClip': CORE({ enum: ['enforce'] }, 'live', STEP_UP),
   // Read once by the master's purge job when it starts (accesses/deletionRecordsPurge.ts); 0 keeps them.
   // Owner only, and a row never keeps them shorter than this core's files.
   'accesses.deletionRecords.retentionDays': CORE(INT(0, 36500), 'host-restart',

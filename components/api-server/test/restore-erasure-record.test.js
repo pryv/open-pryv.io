@@ -40,7 +40,7 @@ const { Deletion } = require('business/src/auth/deletion.ts');
 const { getErasuresLocal } = require('business/src/auth/erasures.ts');
 const { getUsersRepository } = require('business/src/users/index.ts');
 const { createAccountAutoDeletionSweep } = require('api-server/src/methods/helpers/autoDeletionSweep.ts');
-const { cmcAccountStatus, cmcLoopUserIds, guardCmcBackgroundWrites } = require('api-server/src/methods/helpers/cmcMall.ts');
+const { cmcAccountStatus, cmcLoopUserIds, resetCmcLoopUserIds, guardCmcBackgroundWrites } = require('api-server/src/methods/helpers/cmcMall.ts');
 const RestoreOrchestrator = require('business/src/backup/RestoreOrchestrator.ts').default;
 const { createFilesystemBackupReader } = require('storages/interfaces/backup/index.ts');
 
@@ -182,6 +182,8 @@ describe('[RSER] restore of an account with an erasure record', function () {
    */
   async function afterRestore (u) {
     const cmcStatus = await cmcAccountStatus(u.id);
+    // The account id list is kept for minutes: read again for the restored account.
+    resetCmcLoopUserIds();
     const cmcLoopVisits = (await cmcLoopUserIds()).includes(u.id);
     const refused = await backgroundWrite(u);
     await ageRecord(u);

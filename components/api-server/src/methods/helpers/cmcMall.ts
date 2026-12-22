@@ -232,20 +232,73 @@ function cmcReservedRecoveryDeps (mall: ReservedParentsDeps['mall'], logger: Res
 }
 
 /**
- * The accounts the CMC retry loop and member ledger pass visit: every account
- * of the core but those with an erasure record. An account whose erasure
- * stopped half way would otherwise have its queued deliveries re-sent on
- * every tick, their bookkeeping writes being refused (see the guard below).
- * One read of the erasures per tick.
+ * How long the account id list of `cmcLoopUserIds` is kept before the users
+ * index is listed again. The retry loop and the member ledger pass each call
+ * it every minute: a full listing of the users index on each call costs two
+ * table scans a minute on a large core.
+ *
+ * The cost of the delay: a record queued for an account created after the
+ * last listing waits at most this long (plus one loop interval, see
+ * cmc/src/bootRetryLoop.ts) for its first loop attempt, well
+ * inside its stale threshold (2 h for a trigger record, 30 h for a delivery);
+ * an expired shared secret of such an account is scrubbed at the next pass
+ * after it (its expiry is decided when it is read anyway). An account whose
+ * erasure finished meanwhile may stay listed this long: a pass for it finds
+ * no record (its data is gone) or fails and is logged, and every background
+ * write for it is dropped (`guardCmcBackgroundWrites`). There is no hook to drop the list at
+ * a registration or an erasure: they run on any worker or in a tool, the
+ * loop on one designated worker.
  */
-async function cmcLoopUserIds (): Promise<string[]> {
-  const usersRepository = await getUsersRepository();
-  const [users, erasures] = await Promise.all([
-    usersRepository.getAllUsersIdAndName(),
+const LOOP_ACCOUNT_IDS_TTL_MS = 10 * 60 * 1000;
+
+let loopAccountIds: { ids: string[]; at: number } | null = null;
+let loopAccountIdsRead: Promise<string[]> | null = null;
+// Bumped by a reset: a listing started before it is not kept.
+let loopAccountIdsGeneration = 0;
+
+/** Every account id of the core, from the users index, listed at most once per `LOOP_ACCOUNT_IDS_TTL_MS`. */
+async function loopAccountIdsOfCore (now: number): Promise<string[]> {
+  if (loopAccountIds != null && now - loopAccountIds.at < LOOP_ACCOUNT_IDS_TTL_MS) return loopAccountIds.ids;
+  if (loopAccountIdsRead == null) {
+    const generation = loopAccountIdsGeneration;
+    const read = (async () => {
+      const users = await (await getUsersRepository()).getAllUsersIdAndName();
+      const ids = users.map((u: { id: string }) => u.id);
+      if (generation === loopAccountIdsGeneration) loopAccountIds = { ids, at: now };
+      return ids;
+    })();
+    loopAccountIdsRead = read;
+    // Cleared whatever the outcome: a failed listing is tried again at the next call.
+    read.then(() => { if (loopAccountIdsRead === read) loopAccountIdsRead = null; },
+      () => { if (loopAccountIdsRead === read) loopAccountIdsRead = null; });
+  }
+  return await loopAccountIdsRead;
+}
+
+/** Forget the kept account id list: the next `cmcLoopUserIds` lists the users index again (tests). */
+function resetCmcLoopUserIds (): void {
+  loopAccountIds = null;
+  loopAccountIdsRead = null;
+  loopAccountIdsGeneration++;
+}
+
+/**
+ * The accounts the CMC retry loop and member ledger pass visit (and the scrub
+ * of expired shared secrets): every account of the core but those with an
+ * erasure record. An account whose erasure stopped half way would otherwise
+ * have its queued deliveries re-sent on every tick, their bookkeeping writes
+ * being refused (see the guard below). The account ids are kept for
+ * `LOOP_ACCOUNT_IDS_TTL_MS`, shared by every caller of this process; the
+ * erasure records are read at each call, so an account being erased is never
+ * visited, whatever the age of the list.
+ */
+async function cmcLoopUserIds (opts: { now?: number } = {}): Promise<string[]> {
+  const [ids, erasures] = await Promise.all([
+    loopAccountIdsOfCore(opts.now ?? Date.now()),
     (async () => (await getErasuresLocal()).listAll())(),
   ]);
   const erasing = new Set(erasures.map((r: { userId: string }) => r.userId));
-  return users.map((u: { id: string }) => u.id).filter((id: string) => !erasing.has(id));
+  return ids.filter((id: string) => !erasing.has(id));
 }
 
 /**
@@ -271,4 +324,4 @@ function buildBackgroundMallForCmc (): Promise<MallLike> {
   return cachedBackground;
 }
 
-export { buildMallForCmc, buildBackgroundMallForCmc, guardCmcBackgroundWrites, cmcAccountStatus, cmcReservedRecoveryDeps, cmcLoopUserIds, invalidateCmcAccessCache };
+export { buildMallForCmc, buildBackgroundMallForCmc, guardCmcBackgroundWrites, cmcAccountStatus, cmcReservedRecoveryDeps, cmcLoopUserIds, resetCmcLoopUserIds, LOOP_ACCOUNT_IDS_TTL_MS, invalidateCmcAccessCache };

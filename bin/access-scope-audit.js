@@ -27,8 +27,23 @@
 //     `forcedStreams` feature of accesses migrated from v1) the access does
 //     not carry, so its event reads are not kept inside them; accesses created
 //     before such streams were handed down to the accesses an app creates.
+//   - "lacks restrictions": the creator holds `webhooks`, `secretSharing` or
+//     `accessCreation` forbidden and the access does not;
+//   - "outliving its creator": the access has no expiry or a later one than
+//     its creator, or its creator has expired.
+//   - "reaches relationships its creator does not anchor": the access holds
+//     `relationshipReach: allowed` and a relationship scope (a stream under
+//     `:_cmc:apps:` at `read` or above) that its creator does not hold itself
+//     (nor a scope above it); created before such a child was refused. With
+//     `accesses.childClip: off` it keeps that reach until it is re-created
+//     within its creator's scopes; `enforce` drops it at use time.
+// A shared access created through an OAuth session is checked against the
+// consent grant the session holds.
 // Output: counts, then one line per access found (username, access id,
-// creator id, and the missing stream ids). Tokens are never printed.
+// creator id, and the missing stream ids). Tokens are never printed. The
+// closing lines say whether `accesses.childClip` is `enforce` on this core and
+// how many shared accesses it narrows (to their creator, at each call) or
+// refuses: run this before setting it.
 //
 // It also lists the live accesses whose non-personal creator is gone ("no
 // longer managed"): before this release a consent grant revoked through the
@@ -125,10 +140,28 @@ require('@pryv/boiler').init({
       usernames = [args.user];
     }
 
-    const counts = { users: usernames.length, usersConcerned: 0, checked: 0, carveOut: 0, exceedsLevel: 0, forcedStreams: 0, creatorGone: 0 };
+    const counts = {
+      users: usernames.length,
+      usersConcerned: 0,
+      checked: 0,
+      carveOut: 0,
+      exceedsLevel: 0,
+      forcedStreams: 0,
+      features: 0,
+      expiry: 0,
+      reach: 0,
+      creatorGone: 0,
+      clipNarrowed: 0,
+      clipRefused: 0,
+      clipSessions: 0
+    };
     const lines = [];
     const forcedLines = [];
+    const featureLines = [];
+    const expiryLines = [];
     const orphanLines = [];
+    const reachLines = [];
+    const dateOf = (seconds) => new Date(seconds * 1000).toISOString();
     for (const username of usernames) {
       const userId = byUsername[username];
       const user = { id: userId, username };
@@ -137,7 +170,26 @@ require('@pryv/boiler').init({
       const res = await auditAccessScope(userId, live || [], deleted || []);
       counts.checked += res.checked;
       counts.creatorGone += res.creatorGone;
-      if (res.findings.length > 0 || res.forcedStreams.length > 0) counts.usersConcerned++;
+      counts.clipNarrowed += res.childClip.narrowed;
+      counts.clipRefused += res.childClip.refused;
+      counts.clipSessions += res.childClip.exchangeSessions;
+      if (res.findings.length > 0 || res.forcedStreams.length > 0 || res.features.length > 0 || res.expiry.length > 0 || res.reach.length > 0) counts.usersConcerned++;
+      for (const f of res.reach) {
+        counts.reach++;
+        reachLines.push('    ' + username + ' access ' + f.accessId + ' (' + f.type + ', created by ' + f.creatorId +
+          '): reaches relationships its creator does not anchor (' + f.uncoveredAnchors.length + ' scope' + (f.uncoveredAnchors.length === 1 ? '' : 's') + ')');
+      }
+      for (const f of res.features) {
+        counts.features++;
+        featureLines.push('    ' + username + ' access ' + f.accessId + ' (' + f.type + ', created by ' + f.creatorId +
+          '): lacks its creator\'s restrictions ' + f.missingFeatures.map((n) => n + ': forbidden').join(', '));
+      }
+      for (const f of res.expiry) {
+        counts.expiry++;
+        const own = f.expires == null ? 'no expiry' : 'expires ' + dateOf(f.expires);
+        expiryLines.push('    ' + username + ' access ' + f.accessId + ' (' + f.type + ', created by ' + f.creatorId + '): ' +
+          (f.creatorExpired ? 'its creator expired ' + dateOf(f.creatorExpires) + ' (' + own + ')' : own + ', after its creator (' + dateOf(f.creatorExpires) + ')'));
+      }
       for (const f of res.forcedStreams) {
         counts.forcedStreams++;
         forcedLines.push('    ' + username + ' access ' + f.accessId + ' (' + f.type + ', created by ' + f.creatorId +
@@ -169,6 +221,9 @@ require('@pryv/boiler').init({
     console.log('  reaching a carve-out        ' + counts.carveOut);
     console.log('  exceeding creator\'s level   ' + counts.exceedsLevel);
     console.log('  lacking forced streams      ' + counts.forcedStreams);
+    console.log('  lacking restrictions        ' + counts.features);
+    console.log('  outliving their creator     ' + counts.expiry);
+    console.log('  reaching unanchored scopes  ' + counts.reach);
     console.log('  users concerned             ' + counts.usersConcerned);
     console.log('  no longer managed           ' + counts.creatorGone);
     for (const line of lines) console.log(line);
@@ -197,6 +252,37 @@ require('@pryv/boiler').init({
       console.log('  open what they name. Review them with the account owner and delete the ones');
       console.log('  that should not survive (accesses.delete with a personal token); this tool changes nothing.');
     }
+    if (featureLines.length > 0) {
+      console.log('');
+      console.log('  Lacking restrictions their creator holds (created before the restriction was set or handed down):');
+      for (const line of featureLines) console.log(line);
+    }
+    if (expiryLines.length > 0) {
+      console.log('');
+      console.log('  Outliving their creator, or whose creator has expired:');
+      for (const line of expiryLines) console.log(line);
+    }
+    if (reachLines.length > 0) {
+      console.log('');
+      console.log('  Holding relationshipReach on relationship scopes their creator does not anchor itself:');
+      for (const line of reachLines) console.log(line);
+      console.log('');
+      console.log('  Such an access is no longer accepted at creation. With accesses.childClip off it keeps');
+      console.log('  that reach until it is re-created within its creator\'s scopes (or narrowed with');
+      console.log('  accesses.update with a personal token); enforce drops it at use time. This tool changes nothing.');
+    }
+    const { childClipEnforced } = require('business/src/accesses/childClipConfig.ts');
+    const enforced = childClipEnforced(config);
+    console.log('');
+    console.log('  accesses.childClip is ' + (enforced ? 'enforce' : 'off') + ' on this core.');
+    console.log('  ' + (enforced ? 'With it, ' : 'Set to enforce, it would limit ') +
+      'the shared accesses listed above to their creator at each call: ' +
+      counts.clipNarrowed + ' narrowed, ' + counts.clipRefused + ' refused' + (enforced ? ' now.' : '.'));
+    console.log('  (A shared access whose creator left no trace, "creator absent", is not limited.)');
+    console.log('  Live sessions exchanged from those shared accesses: ' + counts.clipSessions + '. They keep the');
+    console.log('  reach they were minted with until they expire or are exchanged again.');
+    console.log('  An accesses.update of a creating app access with its own permissions rewrites the stored');
+    console.log('  permissions of the shared accesses it created to match.');
     await exitOnceWritten(0);
   } catch (err) {
     console.error('access-scope-audit: ' + ((err && err.stack) || err));
@@ -244,7 +330,9 @@ function printUsage (stream) {
   stream.write([
     'List the accesses an app access created that reach further than their creator',
     '(a stream the creator is kept out of, or a level above the creator\'s), and the ones',
-    'lacking forced streams their creator holds.',
+    'lacking forced streams or restrictions their creator holds, the ones outliving their',
+    'creator, the ones holding relationshipReach on scopes their creator does not anchor,',
+    'and what accesses.childClip: enforce changes on this core.',
     'Report only: nothing is written. Tokens are never printed.',
     '',
     'Usage:',

@@ -44,7 +44,7 @@ const { withInjectedConfig } = require('test-helpers');
 const { Deletion } = require('business/src/auth/deletion.ts');
 const { getErasuresLocal } = require('business/src/auth/erasures.ts');
 const { setPeerTransportForTests, getPeerTransportForTests } = require('business/src/outbound/peerFetch.ts');
-const { cmcLoopUserIds } = require('api-server/src/methods/helpers/cmcMall.ts');
+const { cmcLoopUserIds, resetCmcLoopUserIds } = require('api-server/src/methods/helpers/cmcMall.ts');
 
 const PEER_HOST = 'cmcer-peer.example.com';
 const SIGNAL_TIMEOUT_MS = 10_000;
@@ -336,13 +336,17 @@ describe('[CMCER] cmc orchestration of an account erased meanwhile', function ()
       assert.deepStrictEqual(await retryRecordsOf(account), [], 'retry record written for an account being erased');
       const warned = dropLines('warn', account.id);
       assert.strictEqual(warned.length, 1, 'one warning per account: ' + JSON.stringify(warned));
-      // The retry loop and the member ledger pass leave this account alone.
+      // The retry loop and the member ledger pass leave this account alone
+      // (the account id list read again, so the account is in it).
+      resetCmcLoopUserIds();
       assert.ok(!(await cmcLoopUserIds()).includes(account.id), 'an account being erased is visited by the loop');
     } finally {
       await store.delete(account.id);
     }
 
-    // The record gone, the account works as before.
+    // The record gone, the account works as before (the account id list,
+    // kept for minutes, read again: the account was created by this test).
+    resetCmcLoopUserIds();
     assert.ok((await cmcLoopUserIds()).includes(account.id), 'a live account is not visited by the loop');
     const peer2 = holdingPeer('offer', { held: false });
     setPeerTransportForTests(peer2.transport);

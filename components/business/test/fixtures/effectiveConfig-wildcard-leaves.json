@@ -7,6 +7,7 @@
   "access.requirePollChallenge",
   "access.unopenedRequestTtl",
   "accessTracking.isActive",
+  "accesses.childClip",
   "accesses.deletionRecords.retentionDays",
   "accesses.maxAliasesPerAccount",
   "account.autoDeletion.allowUserOptOut",

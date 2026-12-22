@@ -482,9 +482,11 @@ describe('[OAXU] OAuth2: token exchange of a shared access', () => {
     assert.deepEqual(heldPermissions([
       { streamId: 'a', level: 'manage' }, { streamId: 'b', level: 'contribute' }, { streamId: 'c', level: 'read' },
       { streamId: 'd', level: 'create-only' }, { streamId: 'e', level: 'none' }, { feature: 'selfRevoke', setting: 'forbidden' },
+      { feature: 'forcedStreams', streams: ['c', 7] },
     ]), [
       { streamId: 'a', level: 'read' }, { streamId: 'b', level: 'read' }, { streamId: 'c', level: 'read' },
       { streamId: 'd', level: 'none' }, { streamId: 'e', level: 'none' }, { feature: 'selfRevoke', setting: 'forbidden' },
+      { feature: 'forcedStreams', streams: ['c'] },
     ]);
     // A level that cannot read (a write-only scope token) asks for no reach.
     assert.deepEqual(requestedPermissions([

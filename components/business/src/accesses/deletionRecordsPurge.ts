@@ -19,15 +19,23 @@
  *
  * The index row goes first: when it cannot be removed, the access is left for
  * the next pass, so no index row is ever left pointing at a purged access.
+ *
+ * The record of an access that is not a personal one is kept while a live
+ * shared access names it as its managing access (`managingAccessIdOf`): with
+ * `accesses.childClip: enforce` that shared access is refused because of the
+ * record, and without it would work again, unlimited.
  */
 
 import type { Callback } from 'storages/interfaces/_shared/types.ts';
+import { managingAccessIdOf, stampedGrantOf } from './refs.ts';
 
 type UserRef = { id: string; username: string };
-type AccessRow = { id?: string; deleted?: number | null };
+type AccessRow = { id?: string; deleted?: number | null; type?: unknown; createdBy?: unknown; clientData?: unknown };
 
 export type AccessesRepo = {
   findIncludingDeletionsAndVersions (user: UserRef, query: Record<string, unknown>, options: Record<string, unknown>, callback: Callback<Array<AccessRow | null>>): void;
+  // live head rows only (no deletion record, no version row)
+  find (user: UserRef, query: Record<string, unknown>, options: Record<string, unknown>, callback: Callback<Array<AccessRow | null>>): void;
   removeMany (user: UserRef, query: Record<string, unknown>, callback: Callback<number>): void;
 };
 
@@ -47,6 +55,7 @@ export type PurgeResult = {
   records: number; // deletion records removed
   versions: number; // their version rows removed
   failed: number; // records left for the next pass
+  kept: number; // records kept: a live shared access names them as its managing access
 };
 
 const DAY_SECONDS = 24 * 3600;
@@ -62,13 +71,28 @@ export async function purgeAccessDeletionRecords (deps: PurgeDeps): Promise<Purg
   if (!(deps.retentionDays > 0)) throw new Error('purgeAccessDeletionRecords: retentionDays must be above 0');
   const now = deps.now ?? (() => Date.now() / 1000);
   const cutoff = now() - deps.retentionDays * DAY_SECONDS;
-  const result: PurgeResult = { users: 0, records: 0, versions: 0, failed: 0 };
+  const result: PurgeResult = { users: 0, records: 0, versions: 0, failed: 0, kept: 0 };
 
   for (const user of await deps.listUsers()) {
     let ids: string[];
     try {
       const rows = await call<Array<AccessRow | null>>((cb) => deps.accesses.findIncludingDeletionsAndVersions(user, { deleted: { $lt: cutoff }, headId: null }, {}, cb));
-      ids = rows.map((r) => r?.id).filter((id): id is string => typeof id === 'string');
+      const records = rows.filter((r): r is AccessRow & { id: string } => typeof r?.id === 'string');
+      const stillManaging = records.some((r) => r.type !== 'personal') ? await managingIdsOfLiveShared(deps.accesses, user) : new Set<string>();
+      // A kept record of a retired OAuth session leads to its consent grant:
+      // the grant's record is kept too.
+      for (let grew = true; grew;) {
+        grew = false;
+        for (const r of records) {
+          const grantId = r.type === 'app' && stillManaging.has(r.id) ? stampedGrantOf(r) : null;
+          if (grantId != null && !stillManaging.has(grantId)) { stillManaging.add(grantId); grew = true; }
+        }
+      }
+      ids = [];
+      for (const r of records) {
+        if (r.type !== 'personal' && stillManaging.has(r.id)) result.kept++;
+        else ids.push(r.id);
+      }
     } catch (err) {
       deps.logger?.warn(`[access-deletions-purge] could not read the deletion records of an account: ${(err as Error).message}`);
       continue;
@@ -102,6 +126,17 @@ export async function purgeAccessDeletionRecords (deps: PurgeDeps): Promise<Purg
   return result;
 }
 
+/** The ids the live shared accesses of an account name as their managing access. */
+async function managingIdsOfLiveShared (accesses: AccessesRepo, user: UserRef): Promise<Set<string>> {
+  const shared = await call<Array<AccessRow | null>>((cb) => accesses.find(user, { type: 'shared' }, {}, cb));
+  const ids = new Set<string>();
+  for (const row of shared ?? []) {
+    const id = row == null ? null : managingAccessIdOf(row);
+    if (id != null) ids.add(id);
+  }
+  return ids;
+}
+
 /**
  * Read `accesses:deletionRecords:retentionDays`: 0 (or absent) = never purge.
  * Returns null when off; throws on a value that is not a number of days >= 0.
@@ -129,7 +164,7 @@ export function startAccessDeletionRecordsPurge (deps: Omit<PurgeDeps, 'retentio
   const run = (): void => {
     purgeAccessDeletionRecords({ ...deps, retentionDays })
       .then((r) => {
-        if (r.records > 0 || r.failed > 0) deps.log(`[access-deletions-purge] removed ${r.records} deletion record(s) older than ${retentionDays} day(s) (${r.versions} version row(s), ${r.users} account(s), ${r.failed} left for the next pass)`);
+        if (r.records > 0 || r.failed > 0 || r.kept > 0) deps.log(`[access-deletions-purge] removed ${r.records} deletion record(s) older than ${retentionDays} day(s) (${r.versions} version row(s), ${r.users} account(s), ${r.failed} left for the next pass, ${r.kept} kept: still the managing access of a shared access)`);
       })
       .catch((err: Error) => deps.log(`[access-deletions-purge] failed: ${err.message}`));
   };

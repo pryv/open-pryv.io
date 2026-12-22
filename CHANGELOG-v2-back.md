@@ -2,6 +2,88 @@
 
 ## Unreleased
 
+### Accesses: use-time limit of a shared access to its managing access (`accesses.childClip`)
+
+- `business/src/accesses/managingAccess.ts` (new): `resolveManagingAccess` (the single place that says which access
+  a shared access is limited to: `createdBy`, the `clientData.oauth.dataGrantId` stamp, an OAuth session leading
+  to its grant, live or deletion record, depth cap and loop refusal; outcomes that cannot change are remembered on
+  the access), `managingAccessIdOf`, `childClipOn`, `attachResolvedManagingAccess`.
+  `business/src/accesses/childClipConfig.ts` (new): the setting's reading and its configuration check.
+- `AccessLogic.attachManagingAccess` / `isClipped` / `getStoreIdsWithPermissions`: every judgement takes the
+  narrower of the access's own answer and its managing access's (levels through the tree, managed store, exclusion
+  and forced-stream sets as unions, candidates from both, `canReadWholeStore`, the handed-down features); the level
+  caches are replaced when the managing object changes, and a computation writes into the cache it started with.
+  Injected own entries (own audit trail, account lock) and named-only regions (own shared-secret substream) are
+  not narrowed (a named-only region only when its verdict admits the access). A platform child access is met with
+  its platform root on the managed store too. `getManagingAccess()` gives the attached managing access to a reader
+  that judges what the maps do not express (the reach anchors). `narrowerLevel` answers `none` for an unknown level
+  name, also with the setting `off` (creation checks, the managed-store policy meet): it only narrows, and only a
+  row written storage-direct can hold such a name.
+- `managingAccessIdOf` and `stampedGrantOf` move to `accesses/refs.ts` (re-exported by `managingAccess.ts`).
+  `childClipOn()` reads `off` only while the configuration is not loaded; any other failure to read the setting is
+  thrown.
+- `accesses/deletionRecordsPurge.ts`: a record of a non-personal access that a live shared access names as its
+  managing access (and the grant of such a record of a retired OAuth session) is kept (`kept` in the result and the
+  log line); the repository passed in needs `find`.
+- `MethodContext.attachManagingAccess` replaces the two calls of `checkManagingAccessExpiry` (which still runs,
+  unchanged, with the setting `off`). Callers: `eventsGetUtils.ts` (other-store queries of a `*` replacement) and
+  `methods/streams.ts` (listing judged per stream for a limited access) no longer read the permission maps directly.
+- Readers outside a method context: `business/src/webhooks/repository.ts` `accessIsUsable` / `accessLogicOf`
+  (fire time and the managed-store admission), `routes/oauth2/sessions.ts` `readSubjectAccess` /
+  `meetWithSubject` (token exchange of a shared access: refused subject, limited mint with the managing access's
+  carve-outs, forced streams and restrictions, expiry no later than the resolved managing access's; with `enforce`
+  the resolver alone decides a refusal, an expired OAuth session row no longer does), `cmc/src/reachRoster.ts`
+  (anchors of a limited caller filtered by its limited level and by its managing access's own anchors).
+  `hfs-server/src/metadata_cache.ts` exports `SeriesMetadataImpl` (for its unit test).
+- `business/src/accesses/scopeAudit.ts` / `bin/access-scope-audit.js`: restrictions not carried, expiry beyond the
+  creator, orphan split, OAuth stamp and retired session followed to the grant (as many accesses as the resolver
+  follows), the closing count of what `enforce` changes and of the live sessions exchanged from those accesses.
+- Configuration: `config/default-config.yml`, platform-config schema (`CORE`, `live`, the strict value only),
+  `config/plugins/config-validation.js`, `bin/init.js` appendix, `INSTALL.md`.
+- Tests: `[CCUT]` (`api-server/test/accesses-child-clip.test.js`), `[CCU18]` in `cmc-reach.test.js`, `[CCU25]`,
+  `[CCU25B]`, `[CCU34]` in `oauth2-access-exchange.test.js`, `[ACCV10E]` in `accesses-carveouts.test.js`, `[ADP3]`
+  in `access-deletions-purge.test.js`, `[CCVT]` / `[CCVR]` (`business/test/unit/accesses-childClip.test.js`),
+  `[ADR6]` (`business/test/unit/accesses-deletionRecordsPurge.test.js`), `[CCU30]`
+  (`hfs-server/test/unit/child-clip-permissions.test.js`).
+- Forced streams through a meet: `methods/helpers/oauthSessionReconcile.ts` `withForcedStreams` (new, exported)
+  puts back the `forcedStreams` entries the stream-by-stream meet leaves out (they carry no setting).
+  `effectiveChildPermissions` keeps the child's own and adds the grant's (token exchange of a shared access, its
+  re-cut as a created or managed access); `effectiveSessionPermissions` adds the grant's (session mint, refresh and
+  re-cut); `meetWithLimitedSubject` adds the managing access's through it (no duplicate stream).
+  `oauth2/src/grants/access_exchange.ts` `heldPermissions` keeps the subject's `forcedStreams` entries (it kept
+  only entries with a setting).
+  `routes/oauth2/types.ts` `samePermissionKeys` compares a `forcedStreams` entry by its streams. Tests: `[OAXE30]`,
+  `[CCU25C]`, `[OAXE31]` in `oauth2-access-exchange.test.js`.
+- Reach anchors at creation: `business/src/accesses/reachAnchors.ts` (new) holds `anchorsOfPermissions`,
+  `anchorsCover` and `uncoveredAnchors`, moved from `cmc/src/reachRoster.ts` (which imports and re-exports them).
+  `AccessLogic.canManageAsChild` refuses a candidate holding `relationshipReach: allowed` with an app scope anchor
+  the creator does not anchor (creation, and update of a managed shared access). Tests: `[ALRA1]`
+  (`business/test/unit/accessLogic-reach.test.js`), `[RRO9]` in `cmc-reach.test.js`.
+- `withForcedStreams` adds `{ feature: 'forcedStreams', streams }` only (the streams not already forced), never a
+  copy of the source entry: a stored entry holding a `streamId` / `level` next to its streams no longer hands them
+  down past the meet. Tests: `[OFSU]` (`api-server/test/unit/oauth-forced-streams.test.js`), `[OAXE33]`
+  (`effectiveSessionPermissions` with a grant holding forced streams), `[OAXE32]` (a managed shared access re-cut
+  through `narrowManaged` gets its app access's).
+- `meetWithLimitedSubject` (`enforce`) adds the forced streams of every managing access up the chain
+  (`getManagingAccess()`, as attached by the resolver, at most three, a loop followed once), as
+  `AccessLogic.getForcedStreamsGetEventsStreamIds` does at direct use. Test: `[CCU25D]`.
+- `accessVersion` (`routes/oauth2/sessions.ts`) keys a `forcedStreams` entry by its streams through
+  `comparablePermissionKey` (new export of `routes/oauth2/types.ts`, also used by `samePermissionKeys`).
+- A derived session (a resource server's copy, `clientData.oauth.exchange.subjectAccessId`) naming a shared access
+  whose subject is an access-exchange session, or is no longer listed, is deleted by `reconcileSessionsOfGrant` and
+  `deleteAccessExchangeSessionsOf` instead of being re-cut as an ordinary session of the access (which met it with the
+  access alone and could drop the managing access's forced streams). Test: `[CCU25E]`.
+- `bin/access-scope-audit.js` and `business/src/accesses/scopeAudit.ts`: new `reach` findings, a shared access holding
+  `relationshipReach: allowed` with an app scope anchor its creator (the managing access, as the resolver follows
+  it) does not anchor; counted as narrowed by `enforce`; count line "reaching unanchored scopes". No re-cut of such
+  accesses. Test: `[ACCV10F]` in `accesses-carveouts.test.js`.
+- Tests of the anchor rule on `accesses.update`: `[RRO10]` in `cmc-reach.test.js` (the app and the owner on a managed
+  child, a covered update, the owner's own shared access, a legacy child: permission update refused, expiry update
+  accepted, update dropping the feature accepted); `[ALRA1]` extended (scope below, parent, prefix sibling, `:local:`
+  spelling); `[HSRA1]` in `cmc/test/handleSystem.test.js` (a replayed CMC scope update by an app writer: refused,
+  `canGrant` false for a writer that does not anchor the scope; the personal writer applies it). `[OAXE30]` asserts
+  the answered `scope` and an exchange whose scope does not name the forced stream.
+
 ### Dependencies: parse5 advisory
 
 - `overrides`: `parse5` `^8.1.1`, `parse5-parser-stream` `^8.1.1`, `parse5-htmlparser2-tree-adapter` `^8.0.2` (the
@@ -318,6 +400,23 @@
   `isBase64Key32` on both sides).
 - `autoDeletion/state.ts` also exports `LINK_KEY_PURPOSE`.
 - Tests: `[KRC8]`, `[KRC8a]`, `[KRCL]` (api-server, both engines).
+
+### CMC retry loop and member ledger pass: the account id list kept for 10 minutes
+
+- `api-server/src/methods/helpers/cmcMall.ts` `cmcLoopUserIds` (the `userIdsProvider` of the retry loop and of the
+  member ledger pass, each called every minute on the designated worker, and the account list of the expired shared
+  secrets scrub) listed the whole users index at each call: on a 35.8k-account PostgreSQL core, two full scans of
+  `users_index` a minute. It now keeps the account ids for `LOOP_ACCOUNT_IDS_TTL_MS` (10 minutes, a constant, no
+  setting), shared by every caller of the process (concurrent first calls share one listing; a failed listing is
+  tried again at the next call). The erasure records are still read at each call, so an account being erased is
+  left out at once, whatever the age of the list.
+- The cost: a record queued for an account created after the last listing waits up to 10 minutes more (plus one
+  loop interval) for its first loop attempt, inside its stale threshold (2 h for a trigger record, 30 h for a
+  delivery); an account whose erasure finished meanwhile may stay listed that long (a pass for it finds no record or
+  fails and is logged; its background writes are dropped by the account guard). No hook drops the list at a
+  registration or an erasure: they run on any worker or in a tool, the loop on one designated worker.
+- `resetCmcLoopUserIds()` (exported, tests): the next call lists the users index again; `[CMCER5]` and the restore
+  tests of `restore-erasure-record.test.js` use it. Test: `[CMLU]` (`api-server/test/cmc-loop-user-ids.test.js`).
 
 ## 2.0.0-rc.110 - 2026-12-21
 

@@ -7,6 +7,7 @@
 import { createRequire } from 'node:module';
 import type { UserStorage } from '../../../../storages/interfaces/baseStorage/UserStorage.ts';
 import type { Webhook as WebhookType } from './Webhook.ts';
+import type { ManagingAccessStorage } from '../accesses/managingAccess.ts';
 const require = createRequire(import.meta.url);
 const { fromCallback } = require('utils');
 const timestamp = require('unix-timestamp');
@@ -16,6 +17,7 @@ const { isFeatureForbidden } = require('../accesses/permissionSet.ts');
 const { deepMerge } = require('utils');
 const Webhook = require('./Webhook.ts').default;
 const AccessLogic = require('../accesses/AccessLogic.ts').default;
+const { childClipOn, attachResolvedManagingAccess } = require('../accesses/managingAccess.ts') as typeof import('../accesses/managingAccess.ts');
 const { getUsersRepository } = require('business/src/users/index.ts');
 const config = require('@pryv/boiler').getConfigUnsafe(true);
 
@@ -140,6 +142,11 @@ class Repository {
    * managing app access has not expired (the rule applied at authentication).
    * An access carrying `webhooks: forbidden` (possibly added after its
    * webhooks were created) is not usable either; only its own entries count.
+   * With `accesses.childClip: enforce`, a shared access is judged with its
+   * managing access as it is now (see `accesses/managingAccess.ts`): not
+   * usable once that access has expired or was deleted (it was no personal
+   * access), whatever its own expiry, nor while that access forbids
+   * `webhooks`.
    * Defensive: true when no accessesStorage was wired (never deactivate by mistake).
    */
   async accessIsUsable (user: User, accessId: string): Promise<boolean> {
@@ -148,6 +155,11 @@ class Repository {
     if (access == null || access.deleted != null) return false;
     if (isFeatureForbidden(access.permissions, 'webhooks')) return false;
     const now = timestamp.now();
+    if (childClipOn()) {
+      if (access.expires != null && now > access.expires) return false;
+      const logic = await this._clippedLogic(user, access);
+      return logic != null && logic.canUseWebhooks();
+    }
     if (access.expires != null) return now <= access.expires;
     if (access.type !== 'shared' || typeof access.createdBy !== 'string' || access.createdBy === 'system') return true;
     let base: string;
@@ -163,15 +175,31 @@ class Repository {
   /**
    * The access as it is now, permissions loaded (the cached access logic, or
    * one built from storage); null when it is gone or deleted. For the
-   * delivery-time check of managed-store changes (Webhook `admit`).
+   * delivery-time check of managed-store changes (Webhook `admit`). With
+   * `accesses.childClip: enforce`, limited by its managing access (null when
+   * refused, as in `accessIsUsable`).
    */
   async accessLogicOf (user: User, accessId: string): Promise<InstanceType<typeof AccessLogic> | null> {
     if (this.accessesStorage == null) return null;
     const found = await this._findAccess(user, accessId);
     if (found == null || found.deleted != null) return null;
+    if (childClipOn()) return await this._clippedLogic(user, found);
     const logic = found instanceof AccessLogic ? found : new AccessLogic(user.id, found as Record<string, unknown>);
+    // Switched off while this (cached) access was limited: unlimited again.
+    if (logic.isClipped()) logic.attachManagingAccess(null);
     await logic.loadPermissions();
     return logic;
+  }
+
+  /**
+   * @private The access as an AccessLogic, loaded, with its managing access
+   * attached (`accesses.childClip: enforce`); null when that one refuses it.
+   */
+  async _clippedLogic (user: User, found: object): Promise<InstanceType<typeof AccessLogic> | null> {
+    const logic = found instanceof AccessLogic ? found : new AccessLogic(user.id, found as Record<string, unknown>);
+    await logic.loadPermissions();
+    const storage = { accesses: this.accessesStorage } as unknown as ManagingAccessStorage;
+    return await attachResolvedManagingAccess(user, logic, { storage, useCache: true });
   }
 
   /** @private An access from the access cache, else from storage. */

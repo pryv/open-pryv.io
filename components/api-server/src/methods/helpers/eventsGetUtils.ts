@@ -44,7 +44,7 @@ type AccessLike = {
   clientData?: unknown;
   id?: string;
   token?: string;
-  _streamByStorePermissionsMap?: Record<string, Array<{ streamId: string }>>;
+  getStoreIdsWithPermissions: () => string[];
 };
 type MethodContext = {
   user: { id: string };
@@ -409,7 +409,9 @@ async function streamQueryCheckPermissionsAndReplaceStars (context: MethodContex
       // e.g. :system:email). Only applies to local store star queries: explicit
       // queries to other stores (like :_audit:) should not leak into unrelated stores.
       if (streamQuery.storeId !== storeDataUtils.LocalStoreId) continue;
-      for (const [otherStoreId, perms] of Object.entries(context.access._streamByStorePermissionsMap || {})) {
+      // The stores this access holds entries on (with those of its managing
+      // access when it is limited by one: candidates, judged one by one).
+      for (const otherStoreId of context.access.getStoreIdsWithPermissions()) {
         if (otherStoreId === streamQuery.storeId) continue;
         if (params.arrayOfStreamQueriesWithStoreId.some((q: StreamQueryItem) => q.storeId === otherStoreId)) continue;
         // Skip audit store: audit events should only appear via explicit :_audit: queries
@@ -417,7 +419,7 @@ async function streamQueryCheckPermissionsAndReplaceStars (context: MethodContex
         // Same for the managed store (high-volume platform records): explicit :_managed: queries only
         if (otherStoreId === MANAGED_STORE_ID) continue;
         const otherStreamIds: string[] = [];
-        for (const perm of Object.values(perms)) {
+        for (const perm of context.access.getStoresPermissions(otherStoreId)) {
           if (await context.access.canGetEventsOnStream(perm.streamId, otherStoreId)) {
             otherStreamIds.push(perm.streamId);
           }
