@@ -287,6 +287,9 @@ async function handleReachAccess (params: {
     }
     const bound: GrantBound = read.bound;
     if (bound.type !== 'app') { await giveBack(); return unavailable(); }
+    // The grant as read for this call: a child minted under another bound is
+    // replaced once, and the new one follows the grant as it now stands.
+    const boundDigest = ledger.storedDigestOf(bound.data, true);
     let permissions: StreamPermissionLike[];
     if (asked != null) {
       const within = withinBound(asked, bound);
@@ -323,10 +326,22 @@ async function handleReachAccess (params: {
       }
       const child = (r.body as { access?: PeerAccess } | null)?.access;
       const remaining = typeof child?.expires === 'number' ? child.expires - now() : 0;
-      if (child?.id != null && typeof child.token === 'string' && remaining >= settings.minTtl && childCarries(child, permissions)) {
+      if (child?.id != null && typeof child.token === 'string' && remaining >= settings.minTtl && stillAsMinted(record, child)) {
         return { id: child.id, token: child.token, expires: child.expires as number };
       }
       return 'stale';
+    };
+    // A record that says what the accepting core stored at the mint is
+    // compared with that (the grant may have restated entries below a
+    // carve-out, which the call did not ask): the child unchanged since, and
+    // the grant's bound unchanged since. A record without it (an earlier
+    // release) keeps the rule "exactly the entries asked", once: the next
+    // mint writes them.
+    const stillAsMinted = (record: ledger.StoredReachRecord, child: PeerAccess): boolean => {
+      if (typeof record.storedDigest === 'string' && typeof record.boundDigest === 'string') {
+        return record.boundDigest === boundDigest && ledger.storedDigestOf(child.permissions) === record.storedDigest;
+      }
+      return childCarries(child, permissions);
     };
 
     let existing = await ledger.readRecord(ledgerDeps, userId, recordId);
@@ -447,6 +462,8 @@ async function handleReachAccess (params: {
       state: 'live',
       stateChangedAt: now(),
       actor: { name: actor.name, ...(actor.clientId !== undefined ? { clientId: actor.clientId } : {}) },
+      storedDigest: ledger.storedDigestOf(child.permissions),
+      boundDigest,
     };
     // The record before the token: a record that cannot be written, or that
     // another worker wrote meanwhile, means the new child is deleted.

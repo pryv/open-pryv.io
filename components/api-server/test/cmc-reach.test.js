@@ -679,6 +679,35 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
       assert.ok(!JSON.stringify(ledger.body).includes(token));
     });
 
+    it('[RRU4] a grant with a carve-out and a readable stream below it: asking the parent twice answers the same access, which does not read the carve-out', async function () {
+      for (const [id, parentId] of [['rru-a', null], ['rru-a-b', 'rru-a'], ['rru-a-b-c', 'rru-a-b']]) {
+        await ensureStream(patient.streamsPath, patient.token, { id, name: id, ...(parentId != null ? { parentId } : {}) });
+      }
+      // The patient carves `rru-a-b` out of its grant and keeps `rru-a-b-c` readable.
+      const rel = await relate('mint-carved', { permissions: [{ streamId: 'rru-a', level: 'read' }] });
+      const carve = await scopeUpdate(rel, {
+        accessId: rel.grant.id,
+        newPermissions: [{ streamId: 'rru-a', level: 'read' }, { streamId: 'rru-a-b', level: 'none' }, { streamId: 'rru-a-b-c', level: 'read' }],
+      });
+      assert.strictEqual(carve.status, 201, JSON.stringify(carve.body));
+      assert.strictEqual((await settled(patient, carve.body.event.id)).status, 'completed');
+      const entry = await entryOf(practice.token, 'mint-carved');
+      const ask = () => reachAccess(practice.token, { id: entry.id, scope: entry.scope, permissions: [{ streamId: 'rru-a', level: 'read' }] });
+      const first = await ask();
+      assert.strictEqual(first.status, 200, JSON.stringify(first.body));
+      assert.strictEqual(first.body.reused, false);
+      const stored = await accessById(patient, first.body.access.id);
+      const streams = stored.permissions.filter((p) => p.streamId != null).map((p) => p.streamId + ':' + p.level).sort();
+      assert.deepStrictEqual(streams, ['rru-a-b-c:read', 'rru-a-b:none', 'rru-a:read'], 'the accepting core restated the entry below the carve-out');
+      const again = await ask();
+      assert.strictEqual(again.status, 200, JSON.stringify(again.body));
+      assert.strictEqual(again.body.reused, true);
+      assert.strictEqual(again.body.access.id, first.body.access.id);
+      const token = new URL(again.body.access.apiEndpoint).username;
+      assert.strictEqual((await coreRequest.get(patient.eventsPath).set('Authorization', token).query({ streams: ['rru-a'] })).status, 200);
+      assert.notStrictEqual((await coreRequest.get(patient.eventsPath).set('Authorization', token).query({ streams: ['rru-a-b'] })).status, 200);
+    });
+
     it('[RAS2B] an access name with a tab or a run of spaces is stamped with single spaces and mints', async function () {
       await relate('mint-name');
       const created = await coreRequest.post(practice.accessesPath).set('Authorization', practice.token).send({

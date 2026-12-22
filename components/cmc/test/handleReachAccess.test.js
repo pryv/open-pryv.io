@@ -80,7 +80,7 @@ function relationship ({ reach = true, completed = true, id = 'rel-1', scope = S
  * child stays until deleted and keeps its name (a create of a taken name
  * answers 409 `item-already-exists`, as the storage index does).
  */
-function fakePeer ({ bound = [{ streamId: 'notes', level: 'read' }, { streamId: 'vitals', level: 'contribute' }], grantType = 'app', create = null, createDelayMs = 0, now = () => Date.now() / 1000, beforeCreate = null } = {}) {
+function fakePeer ({ bound = [{ streamId: 'notes', level: 'read' }, { streamId: 'vitals', level: 'contribute' }], grantType = 'app', create = null, createDelayMs = 0, now = () => Date.now() / 1000, beforeCreate = null, storePermissions = (asked) => asked } = {}) {
   const calls = [];
   const children = new Map();
   const failing = { childRead: false, childDelete: false, list: false };
@@ -107,7 +107,7 @@ function fakePeer ({ bound = [{ streamId: 'notes', level: 'read' }, { streamId: 
       if (create != null) return create();
       const body = JSON.parse(init.body);
       if ([...children.values()].some((c) => c.name === body.name)) return json(409, { error: { id: 'item-already-exists' } });
-      const child = { id: 'child-' + (++n), token: 'childtok' + n, name: body.name, expires: Math.floor(now()) + body.expireAfter, permissions: body.permissions, clientData: { cmc: { ...(body.clientData?.cmc ?? {}), viaAccessId: 'grant-1' } } };
+      const child = { id: 'child-' + (++n), token: 'childtok' + n, name: body.name, expires: Math.floor(now()) + body.expireAfter, permissions: storePermissions(body.permissions), clientData: { cmc: { ...(body.clientData?.cmc ?? {}), viaAccessId: 'grant-1' } } };
       children.set(child.id, child);
       return json(201, { access: child });
     }
@@ -617,6 +617,82 @@ describe('[CMCRRM] cmc relationship reach: the reach access', () => {
     assert.equal(callsSince(peer, mark).filter((c) => c.method === 'POST').length, 1, 'the refused create only');
     assert.deepEqual([...peer.children.keys()], [first.access.id]);
     assert.equal(registry.log.filter((l) => l[0] === 'refund' && l[1] === 'mint').length, refundsBefore + 1);
+  });
+
+  // The accepting core restates, below a carve-out of the grant, an entry
+  // that matches the level asked (what `inheritCarveOuts` stores).
+  const withRestated = (asked) => [...asked, { streamId: 'notes-private', level: 'none' }, { streamId: 'notes-private-shared', level: 'read' }];
+  const NOTES = [{ streamId: 'notes', level: 'read' }];
+  const writes = (peer, mark) => callsSince(peer, mark).filter((c) => c.method === 'POST' || c.method === 'DELETE').map((c) => c.method);
+
+  it('[RRU1] a child stored with entries the call did not ask (a carve-out and a restated entry) is reused: no delete, no create, the same token, the mint token given back', async () => {
+    const mall = fakeMall({ accesses: [relationship()] });
+    const peer = fakePeer({ storePermissions: withRestated });
+    const registry = fakeRegistry();
+    const id = await aliceId(mall);
+    const first = await run({ mall, peer, registry, input: { id, permissions: NOTES } });
+    assert.equal(first.ok, true, JSON.stringify(first));
+    const mark = peer.calls.length;
+    const again = await run({ mall, peer, registry, input: { id, permissions: NOTES } });
+    assert.equal(again.ok, true, JSON.stringify(again));
+    assert.equal(again.reused, true);
+    assert.equal(again.access.id, first.access.id);
+    assert.equal(again.access.apiEndpoint, first.access.apiEndpoint);
+    assert.deepEqual(writes(peer, mark), []);
+    assert.equal(registry.log.filter((l) => l[0] === 'refund' && l[1] === 'mint').length, 1);
+  });
+
+  it('[RRU2] the owner narrowed or widened the child since: stale, deleted, minted once more; the call after that reuses', async () => {
+    for (const change of [(p) => p.filter((x) => x.streamId !== 'notes-private-shared'), (p) => [...p, { streamId: 'vitals', level: 'read' }]]) {
+      const mall = fakeMall({ accesses: [relationship()] });
+      const peer = fakePeer({ storePermissions: withRestated });
+      const id = await aliceId(mall);
+      const first = await run({ mall, peer, input: { id, permissions: NOTES } });
+      const stored = peer.children.get(first.access.id);
+      stored.permissions = change(stored.permissions);
+      let mark = peer.calls.length;
+      const second = await run({ mall, peer, input: { id, permissions: NOTES } });
+      assert.equal(second.reused, false);
+      assert.notEqual(second.access.id, first.access.id);
+      assert.deepEqual(writes(peer, mark), ['DELETE', 'POST']);
+      mark = peer.calls.length;
+      const third = await run({ mall, peer, input: { id, permissions: NOTES } });
+      assert.equal(third.reused, true);
+      assert.equal(third.access.id, second.access.id);
+      assert.deepEqual(writes(peer, mark), []);
+    }
+  });
+
+  it('[RRU3] the grant\'s bound changed since the mint: one re-mint, then reuse; a record without the two digests follows the earlier rule once, then carries them', async () => {
+    {
+      const bound = [{ streamId: 'notes', level: 'read' }, { streamId: 'vitals', level: 'contribute' }];
+      const mall = fakeMall({ accesses: [relationship()] });
+      const peer = fakePeer({ bound, storePermissions: withRestated });
+      const id = await aliceId(mall);
+      const first = await run({ mall, peer, input: { id, permissions: NOTES } });
+      bound.push({ streamId: 'notes-private', level: 'none' });
+      const second = await run({ mall, peer, input: { id, permissions: NOTES } });
+      assert.equal(second.reused, false);
+      assert.notEqual(second.access.id, first.access.id);
+      const third = await run({ mall, peer, input: { id, permissions: NOTES } });
+      assert.equal(third.reused, true);
+      assert.equal(third.access.id, second.access.id);
+    }
+    {
+      const mall = fakeMall({ accesses: [relationship()] });
+      const peer = fakePeer({ storePermissions: withRestated });
+      const id = await aliceId(mall);
+      const first = await run({ mall, peer, input: { id, permissions: NOTES } });
+      const record = reachRecords(mall)[0];
+      delete record.content.storedDigest;
+      delete record.content.boundDigest;
+      const second = await run({ mall, peer, input: { id, permissions: NOTES } });
+      assert.equal(second.reused, false, 'the earlier rule: the restated entry was not asked');
+      assert.notEqual(second.access.id, first.access.id);
+      assert.equal(typeof reachRecords(mall)[0].content.storedDigest, 'string');
+      const third = await run({ mall, peer, input: { id, permissions: NOTES } });
+      assert.equal(third.reused, true);
+    }
   });
 
   it('[RRM13] no token and no endpoint in the ledger record nor in the audit record', async () => {
