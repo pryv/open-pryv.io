@@ -296,7 +296,7 @@ describe('[INWZ] bin/init.js generated files', function () {
     assert.equal(readConfig(configDir).auth.keyRoot, '');
     const unset = checkConfig(configDir);
     assert.notStrictEqual(unset.status, 0, unset.output);
-    assert.match(unset.output, /auth\.keyRoot is not set: from 2\.0\.0-rc\.\d+ a core without it does not start/);
+    assert.match(unset.output, /auth\.keyRoot is not set: since 2\.0\.0-rc\.\d+ a core without it does not start/);
   });
 
   it('[INWZD] the appendix lists every services.email mail switch of default-config.yml, with its default, and no other', () => {

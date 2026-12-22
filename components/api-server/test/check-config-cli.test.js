@@ -1003,7 +1003,7 @@ describe('[CKKR] bin/check-config.js auth.keyRoot', function () {
     assert.notEqual(NO_ROOT, BASE);
     const unset = runCheck(NO_ROOT);
     assert.strictEqual(unset.status, 1, unset.stdout + unset.stderr);
-    assert.match(unset.stderr, /auth\.keyRoot is not set: from 2\.0\.0-rc\.\d+ a core without it does not start/);
+    assert.match(unset.stderr, /auth\.keyRoot is not set: since 2\.0\.0-rc\.\d+ a core without it does not start/);
     assert.match(unset.stderr, /set auth\.keyRoot to the current value of auth\.adminAccessKey on every core and restart/);
     assert.doesNotMatch(unset.stdout, /accountErasure\.ledger\.hmacKey and auth\.keyRoot are not set/, 'the ledger hint is gone, the error covers it');
     assert.ok(!(unset.stdout + unset.stderr).includes('an-admin-key'), 'no value printed');
@@ -1027,7 +1027,7 @@ describe('[CKKR] bin/check-config.js auth.keyRoot', function () {
     const { KEY_ROOT_MANDATORY_FROM } = require('business/src/keys/keyRoot.ts');
     const unset = runCheck(NO_ROOT);
     assert.strictEqual(unset.status, 1, unset.stdout + unset.stderr);
-    const named = (unset.stdout + unset.stderr).split('\n').filter((l) => l.includes('from ' + KEY_ROOT_MANDATORY_FROM + ' a core without it does not start'));
+    const named = (unset.stdout + unset.stderr).split('\n').filter((l) => l.includes('since ' + KEY_ROOT_MANDATORY_FROM + ' a core without it does not start'));
     assert.equal(named.length, 1, unset.stdout + unset.stderr);
   });
 

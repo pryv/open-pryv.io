@@ -330,7 +330,7 @@ describe('[KRCA5] a declared change of the key root on two cores started by bin/
     // the admin key changed, no auth.keyRoot: the key-root check says to set it to the former admin key (or, where
     // auth.keyRoot is mandatory, the configuration check refuses the missing setting first)
     const rotated = await assertRefused(cores.a, { auth__keyRoot: '', auth__adminAccessKey: STRAY_ROOT }, 'the admin key changed without auth.keyRoot',
-      /set auth\.keyRoot to the previous value of auth\.adminAccessKey|auth\.keyRoot is not set: from 2\.0\.0-rc\.\d+ a core without it does not start/);
+      /set auth\.keyRoot to the previous value of auth\.adminAccessKey|auth\.keyRoot is not set: since 2\.0\.0-rc\.\d+ a core without it does not start/);
     assert.doesNotMatch(rotated.output, /Forking \d+ API worker/);
     // the new root with the previous one, before begin: names the command to declare the change
     await assertRefused(cores.a, S1(), 'S1 before begin', /no change of the key root is declared: run `node bin\/keys\.js change-root begin`/);
