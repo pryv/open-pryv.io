@@ -12,6 +12,8 @@ import type { KvStore, UpdatedBy, Entry, WriteOptions } from './index.ts';
 import { updateSealedEntry } from './sealedUpdate.ts';
 import { openingKeys, openWithAny } from './secrets.ts';
 import { SIGNING_KEYS_MAX } from './schema.ts';
+import { keyRootChangeDeclared } from '../keys/keyRootGuard.ts';
+import type { KeyRootKv } from '../keys/keyRootGuard.ts';
 
 /**
  * The OpenID Connect signing keys of the platform (`oauth.signingKeys`, one
@@ -45,6 +47,10 @@ import { SIGNING_KEYS_MAX } from './schema.ts';
  * `PLATFORM_SIGNING_KEYS_FEATURE` in its core-info row) would publish a JWK
  * Set without the stored keys: generate and promote are refused while one is
  * listed (unless forced).
+ *
+ * The row is sealed under the key root: while a change of the key root is
+ * declared, every act is refused unless forced (the cores still under the other
+ * root could not open the row written), as any write of a platform secret.
  */
 
 export const SIGNING_KEYS_KEY = 'oauth.signingKeys';
@@ -198,6 +204,19 @@ export class SigningKeysCoresBehindError extends Error {
     this.cores = cores;
   }
 }
+/**
+ * Any act while a change of the key root is declared: the row would be sealed
+ * under the key root of this core, which the cores still under the other root
+ * cannot open (the callers map it to `platform-config-key-root-change-declared`).
+ */
+export class SigningKeysKeyRootChangeError extends Error {
+  constructor () {
+    super('a change of the key root is declared');
+    this.name = 'SigningKeysKeyRootChangeError';
+  }
+}
+/** The guard name recorded when `force` writes the row during a declared change of the key root. */
+export const KEY_ROOT_CHANGE_GUARD = 'key-root-change';
 /** The first generate while this core's files hold keys: the row would replace them on every core. */
 export class SigningKeysFilesNotAdoptedError extends Error {
   count: number;
@@ -388,6 +407,8 @@ export type SigningKeysActResult = {
   keysAfter: SigningKeyView[];
   forced: boolean;
   overridden: string[];
+  /** Whether a change of the key root was declared (the act was then forced). */
+  keyRootChangeDeclared: boolean;
   cores: CoreReadiness[];
   adopt?: AdoptOutcome;
 };
@@ -402,6 +423,9 @@ export type SigningKeysActResult = {
 export async function signingKeysAct (db: KvStore, config: Reader, coreId: string, action: SigningKeysAction, by: UpdatedBy,
   opts: SigningKeysActOptions): Promise<SigningKeysActResult> {
   const now = opts.now ?? Date.now();
+  // The row is sealed under the key root: refused during a declared change unless forced (checked before a key is generated).
+  const duringChange = await keyRootChangeDeclared(db as unknown as KeyRootKv);
+  if (duringChange && opts.force !== true) throw new SigningKeysKeyRootChangeError();
   const cores = await coresReadiness(db, opts.coreInfos);
   const waits = signingKeysWaits(config);
   let ctx: ActContext = { now, force: opts.force === true, waits, cores, overridden: [] };
@@ -443,7 +467,8 @@ export async function signingKeysAct (db: KvStore, config: Reader, coreId: strin
     keysBefore,
     keysAfter,
     forced: opts.force === true,
-    overridden: ctx.overridden,
+    overridden: duringChange ? [KEY_ROOT_CHANGE_GUARD, ...ctx.overridden] : ctx.overridden,
+    keyRootChangeDeclared: duringChange,
     cores
   };
   if (action === 'adopt') out.adopt = outcome;

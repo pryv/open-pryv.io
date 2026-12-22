@@ -2086,7 +2086,12 @@ keys), and the first **generate** while this core's files hold keys (`409
 oauth-signing-keys-files-not-adopted`: adopt them first). `force: true`
 (`--force`) lifts all of these (a compromised key: retire it now) and is
 recorded in the audit and the platform trail. A row this core cannot open is
-never changed partly (`409 platform-config-secret-unreadable`).
+never changed partly (`409 platform-config-secret-unreadable`). The row is
+sealed under the key root: while a change of the key root is declared, every
+act (adopt included) is refused (`409 platform-config-key-root-change-declared`)
+unless forced, as any write of a platform secret (the cores still under the
+other root could not open it); the forced act is warned and recorded
+(`keyRootChangeDeclared`, `overridden` names `key-root-change`).
 
 Moving file keys into the store: run `signing-keys adopt` on the shell of each
 core whose files hold keys, one after the other, within `idTokenTTL` (a core

@@ -1572,6 +1572,12 @@ async function signingKeysCommand (ctx, args) {
       console.log(err.message + '.');
       return adoptSkippedFull(row, err.outcome) ? EXIT_ADOPT_SKIPPED_FULL : 0;
     }
+    if (err instanceof row.SigningKeysKeyRootChangeError) {
+      const guard = require('../components/business/src/keys/keyRootGuard.ts');
+      console.error('platform-config: refused (' + guard.KEY_ROOT_CHANGE_WRITE_REFUSED_ID + '): ' +
+        guard.keyRootChangeWriteMessage('the OpenID Connect signing keys', 'repeat with --force'));
+      return 1;
+    }
     const known = [row.SigningKeysFullError, row.SigningKeyUnknownError, row.SigningKeyStateError, row.SigningKeyNotPublishedError, row.SigningKeyInUseError,
       row.SigningKeysCoresBehindError, row.SigningKeysFilesNotAdoptedError, pc.SecretKeyError, pc.InvalidValueError];
     const sealed = require('../components/business/src/platformConfig/sealedUpdate.ts');
@@ -1593,6 +1599,7 @@ async function signingKeysCommand (ctx, args) {
   for (const k of done.keysAfter) console.log(signingKeyLine(k, waits));
   if (done.keysAfter.length === 0) console.log('  (none: each core uses the keys of its own files again; OpenID Connect is off on a core without any)');
   if (done.forced && done.overridden.length > 0) console.log('forced past: ' + done.overridden.join(', '));
+  if (done.keyRootChangeDeclared) console.error('Warning: ' + key + ' ' + require('../components/business/src/keys/keyRootGuard.ts').KEY_ROOT_CHANGE_FORCED_WARNING);
   if (done.keysBefore.length === 0 && done.keysAfter.length > 0) {
     console.log('The first stored signing key turns OpenID Connect on on every core that applies the row (within platform.configPollSeconds).');
   }
@@ -1678,6 +1685,7 @@ async function recordSigningKeysAct (config, act, done) {
       kid: done.kid,
       thumbprint: done.thumbprint,
       ...(done.forced ? { force: true, overridden: done.overridden } : {}),
+      ...(done.keyRootChangeDeclared ? { keyRootChangeDeclared: true } : {}),
       ...(done.adopt != null ? { adopt: done.adopt } : {}),
       rev: done.rev,
       diff: { before: side(done.before, done.keysBefore), after: side(done.after, done.keysAfter) }
@@ -1904,12 +1912,12 @@ function parseArgs (list) {
     }
     default: throw new Error('unknown command ' + JSON.stringify(out.command));
   }
-  const signingKeysAct = out.command === 'signing-keys' && ['generate', 'promote', 'retire'].includes(out.sub);
+  const signingKeysAct = out.command === 'signing-keys' && ['generate', 'promote', 'retire', 'adopt'].includes(out.sub);
   if (out.withCoreRows && out.command !== 'import') throw new Error('--with-core-rows goes with import');
   if (out.keys != null && out.command !== 'seed') throw new Error('--keys goes with seed');
   if (out.force && !['set', 'unset', 'import', 'revert'].includes(out.command) && !(out.command === 'core' && (out.sub === 'set' || out.sub === 'unset')) &&
     !(out.command === 'secrets' && out.sub === 'rekey') && !signingKeysAct) {
-    throw new Error('--force goes with set, unset, import, revert, core set, core unset, secrets rekey or signing-keys generate / promote / retire');
+    throw new Error('--force goes with set, unset, import, revert, core set, core unset, secrets rekey or signing-keys generate / promote / retire / adopt');
   }
   if (out.shortenLedgerRetention && (!['set', 'unset'].includes(out.command) || out.key !== SHORTEN_KEY)) {
     throw new Error('--shorten-ledger-retention goes with set or unset of ' + SHORTEN_KEY + ' only');
@@ -2003,7 +2011,8 @@ function printUsage (stream) {
     '  node bin/platform-config.js signing-keys retire <kid> [--force]',
     '                                                remove a key that no longer signs (refused until the',
     '                                                id_tokens it signed expired); the last key only with --force',
-    '  node bin/platform-config.js signing-keys adopt  append this core\'s file keys (inline, or read from their',
+    '  node bin/platform-config.js signing-keys adopt [--force]',
+    '                                                append this core\'s file keys (inline, or read from their',
     '                                                privateKeyFile) to the stored set, skipping known ones; run',
     '                                                it on every core with file keys within oauth.idTokenTTL',
     '  node bin/platform-config.js cache show          this core\'s boot cache (the store values it applied at its',
@@ -2027,8 +2036,9 @@ function printUsage (stream) {
     '                    the password-reset and verification pages), refused without it: the cores whose files',
     '                    lack the line lose the value at once; set --secret, import: write a platform secret',
     '                    while a change of the key root is declared (warned, recorded in the platform trail);',
-    '                    signing-keys generate, promote, retire: act before the waits (a compromised key), or',
-    '                    while a change of the key root is declared, recorded in this core\'s platform trail',
+    '                    signing-keys generate, promote, retire: act before the waits (a compromised key);',
+    '                    signing-keys generate, promote, retire, adopt: act while a change of the key root is',
+    '                    declared; recorded in this core\'s platform trail',
     '  --shorten-ledger-retention',
     '                    set, unset of accountErasure.ledger.retentionDays only: lower or remove its store',
     '                    row, which the store otherwise only lengthens (the API, the portal and --force',

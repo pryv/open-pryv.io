@@ -114,6 +114,29 @@ describe('[PSSK] OpenID Connect signing keys of the platform (unit)', function (
     assert.equal(signingKeys.publicThumbprint(parsed), computeThumbprint({ kty: 'RSA', n: parsed.publicJwk.n, e: parsed.publicJwk.e }));
   });
 
+  it('[PSKR2] while a change of the key root is declared: every act refused before a key is generated, unless forced (the guard named, the change said)', async () => {
+    const { KEY_ROOT_CHECK_ROW } = require('business/src/keys/keyRootGuard.ts');
+    const { keyRootCheck } = require('business/src/keys/keyRoot.ts');
+    const db = memoryKv();
+    const config = reader();
+    const first = await row.signingKeysAct(db, config, 'pssk-a', 'generate', BY, { coreInfos: await currentCores(db) });
+    assert.equal(first.keyRootChangeDeclared, false);
+    const c1 = keyRootCheck(ROOT);
+    const c2 = keyRootCheck('pskr2-a-new-key-root-' + 'n'.repeat(24));
+    await db.setPlatformKv(KEY_ROOT_CHECK_ROW, JSON.stringify({ v: 1, checks: [c1, c2], writtenAt: Date.now(), coreId: 'pssk-a', change: { from: c1, to: c2, startedAt: Date.now(), by: 'pssk-a' } }));
+    const raw = await db.getPlatformKv(pc.ROW_PREFIX + KEY);
+    for (const [action, kid] of [['generate'], ['promote', first.kid], ['retire', first.kid], ['adopt']]) {
+      await assert.rejects(row.signingKeysAct(db, config, 'pssk-a', action, BY, { kid, coreInfos: await currentCores(db), files: [{ kid: 'f1', privateKeyPem: PEM_A }] }),
+        row.SigningKeysKeyRootChangeError, action);
+    }
+    assert.equal(await db.getPlatformKv(pc.ROW_PREFIX + KEY), raw, 'nothing written');
+    const forced = await row.signingKeysAct(db, config, 'pssk-a', 'generate', BY, { coreInfos: await currentCores(db), force: true });
+    assert.equal(forced.keyRootChangeDeclared, true);
+    assert.equal(forced.forced, true);
+    assert.deepEqual(forced.overridden, [row.KEY_ROOT_CHANGE_GUARD]);
+    assert.equal(forced.keysAfter.length, 2);
+  });
+
   it('[PSSK11] the acts: the first key signs at once; a second is published, promoted after the wait with every core current and reading the row, the former retired after the id_token lifetime; force lifts the waits and is said; the last key and the signing key; four at most', async () => {
     const db = memoryKv();
     const config = reader({ 'platform:configPollSeconds': 15, 'oauth:idTokenTTL': 300 });

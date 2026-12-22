@@ -421,7 +421,8 @@ The change (a single core is the same with one core):
    telemetry header write until the change is finished**: a secret written through a core under R2 is not applied by
    the cores still under R1. While the change is declared these writes are refused (409
    `platform-config-key-root-change-declared` on the API, an error from `bin/platform-config.js set --secret`, `import`
-   of a platform secret and `bin/observability.js set-header`); `force: true` (`--force`) writes one anyway, recorded
+   of a platform secret, `signing-keys generate` / `promote` / `retire` / `adopt` (the OpenID Connect signing keys
+   are a platform secret row; their API acts too) and `bin/observability.js set-header`); `force: true` (`--force`) writes one anyway, recorded
    in the trail. `secrets rekey --old-root-file` is refused while a core does not report the root in effect, as
    `--from-key-root-previous` is (step 3). The rows of a core, sealed under `core.secretsKey`, are not affected.
 3. When `change-root status` shows every core under the new root: `node bin/platform-config.js secrets rekey

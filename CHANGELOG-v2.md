@@ -100,7 +100,8 @@
   A platform without keys today is unchanged until the first key is generated.
 - Rotation acts (new): `GET /system/admin/oauth/signing-keys` (`config:read`: the stored keys by kid and RFC 7638
   thumbprint, which signs, the times of the rotation, the keys this core uses, whether it applies the row, the waits,
-  each core's release, whether it reads the row and loaded the current revision; never a private key), `POST
+  each core's release, whether it reads the row and loaded the current revision, `keyRootChangeDeclared`; never a
+  private key), `POST
   .../generate { force?, ifRev? }` (a new RSA-3072 key generated on the core, appended published; the only key signs at
   once), `POST .../promote { kid, force?, ifRev? }`, `POST .../retire { kid, force?, ifRev? }` (`config:write`, then
   `config:security` and `oauthClients:write` at scope platform, a recent second factor, the lockdown of `oauthClients`
@@ -110,7 +111,10 @@
   every core on the current revision; the last key), `oauth-signing-keys-full` (4 keys at most),
   `oauth-signing-keys-cores-behind` (a core of an earlier release, which would publish a JWK Set without the stored
   keys), `oauth-signing-keys-files-not-adopted` (the first key while this core's files hold some); `force: true` lifts
-  them but the full row (a compromised key) and is recorded.
+  them but the full row (a compromised key) and is recorded. The row is sealed under the key root: **while a change of
+  the key root is declared, every act is refused** (409 `platform-config-key-root-change-declared`, `data.key`; on the
+  command line `generate`, `promote`, `retire` and `adopt`) unless forced (`force: true`, `--force`: warned, recorded
+  with `keyRootChangeDeclared`, `overridden` names `key-root-change`).
 - **No route takes a private key.** The generic `PUT /system/admin/platform-config/oauth.signingKeys` is refused: 409
   `oauth-signing-keys-use-acts` (`data.key`, `data.acts`: the three act paths), after the lockdown, permission and pin
   refusals, nothing written; its `validateOnly` dry run still answers (with a warning that the write is refused). The
@@ -119,7 +123,7 @@
   oauth.signingKeys` (its platform-trail record carries the kids and thumbprints before and after). New audit method
   ids `system.oauthSigningKeys.get` / `.generate` / `.promote` / `.retire` and the platform-trail acts
   `admin.cli.oauthSigningKeys.generate` / `.promote` / `.retire` / `.adopt`.
-- `node bin/platform-config.js signing-keys status | generate | promote <kid> | retire <kid> [--force] | adopt`: the
+- `node bin/platform-config.js signing-keys status | generate | promote <kid> | retire <kid> [--force] | adopt [--force]`: the
   same from a core's shell (works while the API is down). **Moving file keys into the store:** `signing-keys adopt` on
   the shell of every core whose files hold keys, one after the other within `oauth.idTokenTTL` (or pin the key on the
   later cores until their turn), then rotate with the wizard, then remove the file lines one release later. An

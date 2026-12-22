@@ -16,8 +16,10 @@ import { SIGNING_KEYS_MAX } from 'business/src/platformConfig/schema.ts';
 import {
   SIGNING_KEYS_KEY, signingKeysAct, storedSigningKeys, coresReadiness, signingKeysWaits, idTokenTtlOf, fileKeysCount,
   SigningKeysFullError, SigningKeyUnknownError, SigningKeyStateError, SigningKeyNotPublishedError, SigningKeyInUseError,
-  SigningKeysCoresBehindError, SigningKeysFilesNotAdoptedError
+  SigningKeysCoresBehindError, SigningKeysFilesNotAdoptedError, SigningKeysKeyRootChangeError
 } from 'business/src/platformConfig/signingKeysRow.ts';
+import { keyRootChangeDeclared, keyRootChangeWriteMessage, KEY_ROOT_CHANGE_WRITE_REFUSED_ID, KEY_ROOT_CHANGE_FORCED_WARNING } from 'business/src/keys/keyRootGuard.ts';
+import type { KeyRootKv } from 'business/src/keys/keyRootGuard.ts';
 import type { SigningKeysAction, SigningKeysActResult } from 'business/src/platformConfig/signingKeysRow.ts';
 import { loadSigningKeys, publicThumbprint } from 'oauth2/src/signingKeys.ts';
 import { reloadAfterWrite, coreIdOf } from 'business/src/platformConfig/boot.ts';
@@ -44,8 +46,8 @@ import { platform } from 'platform';
  *   (kid, RFC 7638 thumbprint, which signs, the times of the rotation), the
  *   keys this core uses (`effective`, with their source), whether this core
  *   applies the row (or why not), the waits, each core's readiness (release,
- *   whether it reads the row, whether it loaded the current revision). Never
- *   a private key.
+ *   whether it reads the row, whether it loaded the current revision),
+ *   whether a change of the key root is declared. Never a private key.
  * - `POST .../generate`, `.../promote { kid, force?, ifRev? }`,
  *   `.../retire { kid, force?, ifRev? }` (`config:write`, then the owner
  *   permission `config:security` and `oauthClients:write` at scope platform,
@@ -55,7 +57,9 @@ import { platform } from 'platform';
  *   (`data.secondsLeft`, `data.cores`), `oauth-signing-key-in-use`
  *   (`data.secondsLeft`, `data.last`, `data.cores`: the cores that did not
  *   load the current revision), `oauth-signing-keys-cores-behind`
- *   (`data.cores`), `oauth-signing-keys-files-not-adopted` (`data.count`); all
+ *   (`data.cores`), `oauth-signing-keys-files-not-adopted` (`data.count`),
+ *   `platform-config-key-root-change-declared` (a change of the key root is
+ *   declared: the row is sealed under the key root); all
  *   but the full row lifted by `force: true` (recorded). And 400 `invalid-operation` (promote
  *   the key that signs, retire it while another exists), 404 (no such kid),
  *   409 `platform-config-secret-unreadable` (the row does not open here: never
@@ -138,6 +142,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     out.waits = signingKeysWaits(config);
     out.cores = await coresReadiness(db(), await coreInfos());
     out.coreId = coreId;
+    // While a change of the key root is declared, an act is refused unless forced (the row is sealed under the key root).
+    out.keyRootChangeDeclared = await keyRootChangeDeclared(db() as unknown as KeyRootKv);
     out.rev = await currentRev(db());
     return out;
   }
@@ -161,6 +167,10 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     if (err instanceof SigningKeysCoresBehindError) {
       return new APIError('oauth-signing-keys-cores-behind', `Not now: ${err.message}. Upgrade them first, or force it.`,
         { httpStatus: 409, data: { key: KEY, cores: err.cores } });
+    }
+    if (err instanceof SigningKeysKeyRootChangeError) {
+      return new APIError(KEY_ROOT_CHANGE_WRITE_REFUSED_ID, keyRootChangeWriteMessage('the OpenID Connect signing keys', 'repeat with `force: true`'),
+        { httpStatus: 409, data: { key: KEY } });
     }
     if (err instanceof SigningKeysFilesNotAdoptedError) {
       return new APIError('oauth-signing-keys-files-not-adopted', `Not now: ${err.message}; or force it.`, { httpStatus: 409, data: { key: KEY, count: err.count } });
@@ -192,6 +202,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       kid: done.kid,
       thumbprint: done.thumbprint,
       ...(done.forced ? { force: true, overridden: done.overridden } : {}),
+      ...(done.keyRootChangeDeclared ? { keyRootChangeDeclared: true } : {}),
       rev: done.rev,
       before: done.before == null ? null : { ...secretView(done.before.value), kids: done.keysBefore.map((k) => k.kid) },
       after: done.after == null ? null : { ...secretView(done.after.value), kids: done.keysAfter.map((k) => k.kid) }
@@ -242,11 +253,14 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     if (done.forced) result.overridden = done.overridden;
     result.rev = done.rev;
     // The first key turns OpenID Connect on on every core that applies the row; the last removed turns it off there.
+    const warnings: string[] = [];
+    if (done.keyRootChangeDeclared) warnings.push(KEY_ROOT_CHANGE_FORCED_WARNING);
     if (done.keysBefore.length === 0 && done.keysAfter.length > 0) {
-      result.warnings = ['the first stored signing key turns OpenID Connect on on every core that applies the row (the openid scope, the discovery document and the JWK Set)'];
+      warnings.push('the first stored signing key turns OpenID Connect on on every core that applies the row (the openid scope, the discovery document and the JWK Set)');
     } else if (done.keysBefore.length > 0 && done.keysAfter.length === 0) {
-      result.warnings = ['no stored signing key left: each core uses the keys of its own files again, OpenID Connect is off on a core without any'];
+      warnings.push('no stored signing key left: each core uses the keys of its own files again, OpenID Connect is off on a core without any');
     }
+    if (warnings.length > 0) result.warnings = warnings;
   });
 
   systemAPI.register('system.oauthSigningKeys.get',

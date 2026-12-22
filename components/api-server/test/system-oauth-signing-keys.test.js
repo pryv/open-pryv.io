@@ -368,6 +368,64 @@ describe('[PSSK] OpenID Connect signing keys of the platform through the API', f
     });
   });
 
+  it('[PSKR1] while a change of the key root is declared: every act refused (409, API and command line) unless forced, the forced act warned and recorded', async () => {
+    const { KEY_ROOT_CHECK_ROW } = require('business/src/keys/keyRootGuard.ts');
+    const { keyRootCheck, forgetRecordedKeyRootsForTests } = require('business/src/keys/keyRoot.ts');
+    const { spawnSync } = require('node:child_process');
+    const { childStorageEngineEnv } = require('test-helpers');
+    const root = nodePath.resolve(require.resolve('api-server/package.json'), '../../../');
+    const audit = require('audit').default;
+    const valid = audit.validApiCall;
+    const records = [];
+    audit.validApiCall = async function (context, result) { records.push(JSON.stringify(context.auditIntegrityPayload ?? null)); return await valid.call(this, context, result); };
+    const cli = (args) => {
+      const res = spawnSync('node', [nodePath.join(root, 'bin/platform-config.js'), ...args], {
+        cwd: root, env: { ...process.env, ...childStorageEngineEnv(), auth__keyRoot: adminKey, core__id: coreId }, encoding: 'utf8', timeout: 90000
+      });
+      return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };
+    };
+    const before = await db.getPlatformKv(KEY_ROOT_CHECK_ROW);
+    try {
+      await withMemoryConfig(keys, async () => {
+        const first = (await post('generate')).body.kid;
+        assert.equal((await get()).body.keyRootChangeDeclared, false);
+        const c1 = keyRootCheck(adminKey);
+        const c2 = keyRootCheck('pskr1-a-new-key-root-' + 'n'.repeat(24));
+        await db.setPlatformKv(KEY_ROOT_CHECK_ROW, JSON.stringify({ v: 1, checks: [c1, c2], writtenAt: Date.now(), coreId, change: { from: c1, to: c2, startedAt: Date.now(), by: coreId } }));
+        assert.equal((await get()).body.keyRootChangeDeclared, true, 'the view says so (the portal names it in its force dialog)');
+        const raw = await db.getPlatformKv(pc.ROW_PREFIX + KEY);
+        for (const [act, body] of [['generate', {}], ['promote', { kid: first }], ['retire', { kid: first }]]) {
+          const res = await post(act, body);
+          assert.equal(res.status, 409, act + ': ' + JSON.stringify(res.body));
+          assert.equal(res.body.error.id, 'platform-config-key-root-change-declared');
+          assert.match(res.body.error.message, /A change of the key root is declared: the OpenID Connect signing keys would be sealed .* repeat with `force: true`/);
+          assert.deepEqual(res.body.error.data, { key: KEY });
+        }
+        await coresCurrent();
+        const refused = cli(['signing-keys', 'generate']);
+        assert.equal(refused.status, 1, refused.stdout);
+        assert.match(refused.stderr, /refused \(platform-config-key-root-change-declared\): A change of the key root is declared: the OpenID Connect signing keys .* repeat with --force/);
+        assert.equal(await db.getPlatformKv(pc.ROW_PREFIX + KEY), raw, 'nothing written');
+        const forced = await post('generate', { force: true });
+        assert.equal(forced.status, 200, JSON.stringify(forced.body));
+        assert.deepEqual(forced.body.overridden, ['key-root-change']);
+        assert.ok(forced.body.warnings?.some((w) => /written during a declared change of the key root \(forced\)/.test(w)), JSON.stringify(forced.body));
+        assert.ok(records.some((r) => r.includes('"keyRootChangeDeclared":true') && r.includes('"force":true')), 'the forced act is recorded as such');
+        await coresCurrent();
+        const cliForced = cli(['signing-keys', 'retire', forced.body.kid, '--force']);
+        assert.equal(cliForced.status, 0, cliForced.stderr);
+        assert.match(cliForced.stdout, /forced past: key-root-change/);
+        assert.match(cliForced.stderr, /written during a declared change of the key root \(forced\)/);
+        assert.deepEqual((await opened()).map((e) => e.kid), [first]);
+      });
+    } finally {
+      audit.validApiCall = valid;
+      if (before == null) await db.deletePlatformKv(KEY_ROOT_CHECK_ROW);
+      else await db.setPlatformKv(KEY_ROOT_CHECK_ROW, before);
+      forgetRecordedKeyRootsForTests();
+    }
+  });
+
   it('[PSSK7] the command line: status, generate, promote refused then forced, adopt of this core\'s file keys (inline and from a file, a known one skipped), each act in the trail; no key printed', async () => {
     const { spawnSync } = require('node:child_process');
     const { childStorageEngineEnv } = require('test-helpers');
