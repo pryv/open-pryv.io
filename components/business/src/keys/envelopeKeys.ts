@@ -278,6 +278,66 @@ export function envelopeStartRule (id: EnvelopePurposeId, entry: EnvelopePurpose
   };
 }
 
+/** The counts of a `rekey-envelopes run` on a purpose (its walk, then its verifying pass). */
+export type RekeyRunCounts = { resealed: number; current: number; left: number; unopened: number; done: boolean };
+
+/**
+ * The entry `rekey-envelopes run` records, from the entry read again just
+ * before the write (`entry`): null, nothing recorded, unless it is still the
+ * re-key the run walked (the key in effect `to`, the re-key from `from` to
+ * `to`); the core may have restarted with other keys meanwhile, or the row
+ * may be gone. Pure.
+ */
+export function rekeyRunEntry (entry: EnvelopePurposeEntry | null | undefined, from: string, to: string,
+  counts: RekeyRunCounts, now: number): EnvelopePurposeEntry | null {
+  const r = entry?.rekey;
+  if (entry == null || entry.key !== to || r == null || r.to !== to || r.from !== from) return null;
+  const { resealed, current, left, unopened, done } = counts;
+  const rekey: EnvelopeRekey = { ...r, resealed, current, left, unopened, runAt: now };
+  delete rekey.doneAt;
+  delete rekey.acceptedUnopened;
+  if (done) rekey.doneAt = now;
+  if (done && unopened > 0) rekey.acceptedUnopened = unopened;
+  return { ...entry, rekey };
+}
+
+/**
+ * The key `rekey-envelopes forget` records the loss from: the former key of
+ * the open re-key, else the recorded key when it is not the key in effect
+ * (`cur`); null when there is nothing to forget. Pure.
+ */
+export function forgetFromOf (entry: EnvelopePurposeEntry | null | undefined, cur: string): string | null {
+  const open = openRekeyOf(entry);
+  if (open != null) return open.from;
+  return entry != null && entry.key !== cur ? entry.key : null;
+}
+
+/**
+ * The entry `rekey-envelopes forget` records: the key in effect `cur` with the
+ * re-key from `from` done, the loss accepted (`lost` rows, `notRead` accounts
+ * that could not be read). Null, nothing recorded, when the entry read again
+ * just before the write (`entry`) is not the one the command counted on
+ * (`asRead`). Pure.
+ */
+export function forgetEntry (entry: EnvelopePurposeEntry | null | undefined,
+  asRead: EnvelopePurposeEntry | null | undefined, cur: string, from: string,
+  counts: { lost: number; notRead: number }, now: number): EnvelopePurposeEntry | null {
+  if (JSON.stringify(entry ?? null) !== JSON.stringify(asRead ?? null)) return null;
+  const open = openRekeyOf(asRead);
+  return {
+    key: cur,
+    rekey: {
+      from,
+      to: cur,
+      startedAt: open?.startedAt ?? now,
+      ...(open?.runAt != null ? { runAt: open.runAt } : {}),
+      doneAt: now,
+      lossAccepted: counts.lost,
+      ...(counts.notRead > 0 ? { notRead: counts.notRead } : {})
+    }
+  };
+}
+
 /** The check values of the keys of every purpose in this configuration (null: no key). */
 export function envelopeChecksOf (config: ConfigReader): Record<EnvelopePurposeId, { cur: string | null; prev: string | null }> {
   const out = {} as Record<EnvelopePurposeId, { cur: string | null; prev: string | null }>;

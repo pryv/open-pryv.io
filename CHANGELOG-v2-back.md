@@ -30,11 +30,17 @@
   walks with the previous key (`--lose-previous`), records `notRead`; `status` no longer holds `removable` on rows
   opening under neither key.
 - `rqliteProcess.ts`: `startOptionsFromConfig(config, log, warn)` (the master's start options, now shared),
-  `answersAt(url)`, `outputToStderr`. `bin/keys.js` starts the core's own rqlited when nothing answers at its url
-  (not `external`) and stops it before it exits.
-- Tests: `[KRE1]`-`[KRE4]`, `[KRE6]` (business unit), `[KRE5]`, `[KREA1]`-`[KREA3]`, `[KREA5]`-`[KREA8]`, `[KRER1]`,
-  `[KRER2]` (api-server, both engines), `[KYT2]` extended (only `bin/keys.js` writes `key-root/envelopes/*`), `[KRBC2]` starts with no
-  envelopes row (its root moves the TOTP key).
+  `answersAt(url)`, `outputToStderr`, `ownRqlitedFacts(opts, url)` and the pure `ownRqlitedStartRefusal(facts)`
+  (refused when the HTTP API or the Raft port answers, without Raft state, with a join pending, or when the effective
+  uid is not the owner of the data dir); `stop()` resolves at once for a child that never spawned.
+  `bin/keys.js rekey-envelopes` (only) starts the core's own rqlited when the store does not answer and the core is
+  not `external` (the master's truthiness test), flags it from the spawn on, stops it on a failed start, on SIGINT,
+  SIGTERM, SIGHUP (exit 130, 143, 129) and before it exits; the other commands fail with a clear message.
+- `envelopeKeys.ts`: the pure `rekeyRunEntry`, `forgetFromOf`, `forgetEntry` (what `run` and `forget` record, null
+  when the entry moved under them), used by `bin/keys.js`.
+- Tests: `[KRE1]`-`[KRE4]`, `[KRE6]`-`[KRE8]` (business unit), `[KRE5]`, `[KREA1]`-`[KREA3]`, `[KREA5]`-`[KREA8]`,
+  `[KRER1]`, `[KRER2]` (api-server, both engines), `[KYT2]` extended (only `bin/keys.js` writes
+  `key-root/envelopes/*`), `[KRBC2]` starts with no envelopes row (its root moves the TOTP key).
 
 ### Key root: a declared change (row with two roots, change-root, reads under the previous root)
 

@@ -19,7 +19,7 @@ const crypto = require('node:crypto');
 
 const {
   envelopeKeyCheck, openWithKeys, envelopeKeysOf, envelopeKeyProblems, envelopeStartRule, envelopesAtBoot, envelopesBeforeTool,
-  envelopesRowKey, parseEnvelopesRow, openRekeyOf, ENVELOPES_ROW_PREFIX
+  envelopesRowKey, parseEnvelopesRow, openRekeyOf, ENVELOPES_ROW_PREFIX, rekeyRunEntry, forgetFromOf, forgetEntry
 } = require('../../src/keys/envelopeKeys.ts');
 const { classifyEnvelope, resealEnvelope, walkTotpSecrets, TOTP_SECRET_PATH } = require('../../src/keys/envelopeRekey.ts');
 const { keyRootAtBoot, KEY_ROOT_MISMATCH_ERROR_NAME } = require('../../src/keys/keyRootGuard.ts');
@@ -344,5 +344,82 @@ describe('[KRE] stored TOTP secrets moved to a new key', () => {
       assert.deepEqual(res.failed.map((f) => f.userId), ['a']);
       assert.deepEqual(profiles.items.get('a'), before, 'nothing written');
     }
+  });
+
+  it('[KRE7] the rqlited a tool starts for itself: only on a core that has run, is not running, as its user', () => {
+    const { ownRqlitedStartRefusal } = require('storages/engines/rqlite/src/rqliteProcess.ts');
+    const ok = {
+      url: 'http://localhost:4001',
+      dataDir: '/var/pryv/rqlite-data',
+      raftPort: 4002,
+      httpAnswers: false,
+      raftAnswers: false,
+      hasRaftState: true,
+      joinPending: false,
+      uid: 501,
+      dataDirOwner: 501
+    };
+    const why = (change) => ownRqlitedStartRefusal({ ...ok, ...change });
+    assert.equal(why({}), null, 'a core that has run, stopped, run by its user');
+    assert.equal(why({ uid: null }), null, 'no uid on this platform: not compared');
+    assert.match(why({ httpAnswers: true }), /answers at http:\/\/localhost:4001: there is nothing to start/);
+    assert.match(why({ raftAnswers: true }), /holds this core's Raft port 4002: the core is starting, or an rqlited/);
+    assert.match(why({ raftAnswers: true, hasRaftState: false }), /Raft port/, 'a held Raft port first');
+    assert.match(why({ hasRaftState: false }),
+      /never completed a start \(no Raft state in \/var\/pryv\/rqlite-data\).*Start the core first/);
+    assert.match(why({ hasRaftState: false, dataDirOwner: null }), /never completed a start/, 'no data dir');
+    assert.match(why({ joinPending: true }),
+      /never completed its join .*join-pending in \/var\/pryv\/rqlite-data.*Start the core first/);
+    assert.match(why({ uid: 0 }), /belongs to uid 501 and this tool runs as uid 0: run it as the user the core runs/);
+  });
+
+  describe('[KRE8] what `rekey-envelopes run` and `forget` record', () => {
+    const OLD = envelopeKeyCheck(K_OLD);
+    const NEW = envelopeKeyCheck(K_NEW);
+    const OTHER = envelopeKeyCheck(K_OTHER);
+    const open = { key: NEW, rekey: { from: OLD, to: NEW, startedAt: 1, runAt: 5, left: 2 } };
+    const none = { lost: 0, notRead: 0 };
+
+    it('[KRE8a] `run`: only on the re-key it walked; done, accepted unopened rows, a run that finds rows left', () => {
+      const counts = { resealed: 3, current: 4, left: 0, unopened: 0, done: true };
+      const run = (entry, from = OLD, to = NEW, c = counts) => rekeyRunEntry(entry, from, to, c, 9);
+      assert.deepEqual(run(open), {
+        key: NEW,
+        rekey: { from: OLD, to: NEW, startedAt: 1, runAt: 9, left: 0, resealed: 3, current: 4, unopened: 0, doneAt: 9 }
+      });
+      const accepted = run(open, OLD, NEW, { ...counts, unopened: 2 });
+      assert.equal(accepted.rekey.acceptedUnopened, 2);
+      assert.equal(accepted.rekey.doneAt, 9);
+      // a run that finds rows left clears what an earlier run recorded done
+      const doneBefore = { key: NEW, rekey: { ...open.rekey, doneAt: 7, acceptedUnopened: 1 } };
+      const again = run(doneBefore, OLD, NEW, { ...counts, left: 1, done: false });
+      assert.equal(again.rekey.doneAt, undefined);
+      assert.equal(again.rekey.acceptedUnopened, undefined);
+      assert.equal(again.rekey.left, 1);
+      // the row moved under the run: nothing recorded
+      assert.equal(run(null), null, 'the entry gone');
+      assert.equal(run({ key: NEW }), null, 'no re-key recorded');
+      assert.equal(run({ ...open, key: OTHER }), null, 'another key in effect');
+      assert.equal(run({ key: NEW, rekey: { ...open.rekey, to: OTHER } }), null, 'another target');
+      assert.equal(run({ key: NEW, rekey: { ...open.rekey, from: OTHER } }), null, 'another former key');
+      assert.equal(run(open, OLD, OTHER), null, 'the run walked another re-key');
+    });
+
+    it('[KRE8b] `forget`: the key the loss is from; recorded only on the entry it read, with accounts not read', () => {
+      assert.equal(forgetFromOf(open, NEW), OLD, 'an open re-key: its former key');
+      assert.equal(forgetFromOf({ key: OLD }, NEW), OLD, 'a key replaced: the recorded one');
+      assert.equal(forgetFromOf({ key: NEW }, NEW), null, 'nothing to forget');
+      assert.equal(forgetFromOf(null, NEW), null, 'no entry');
+      assert.deepEqual(forgetEntry(open, open, NEW, OLD, { lost: 3, notRead: 0 }, 9),
+        { key: NEW, rekey: { from: OLD, to: NEW, startedAt: 1, runAt: 5, doneAt: 9, lossAccepted: 3 } });
+      assert.deepEqual(forgetEntry({ key: OLD }, { key: OLD }, NEW, OLD, { lost: 0, notRead: 2 }, 9),
+        { key: NEW, rekey: { from: OLD, to: NEW, startedAt: 9, doneAt: 9, lossAccepted: 0, notRead: 2 } },
+        'the accounts not read recorded');
+      assert.equal(forgetEntry({ key: OLD }, null, NEW, OLD, none, 9), null, 'a row appeared meanwhile');
+      assert.equal(forgetEntry(null, { key: OLD }, NEW, OLD, none, 9), null, 'the row gone meanwhile');
+      const ranMeanwhile = { ...open, rekey: { ...open.rekey, runAt: 6 } };
+      assert.equal(forgetEntry(ranMeanwhile, open, NEW, OLD, none, 9), null, 'a run meanwhile');
+      assert.notEqual(forgetEntry(null, null, NEW, OLD, none, 9), null, 'no entry, still none');
+    });
   });
 });

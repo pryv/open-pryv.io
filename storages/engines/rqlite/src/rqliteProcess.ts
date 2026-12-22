@@ -135,7 +135,8 @@ type RqliteEngineConfig = {
  * used by the master's start and by a tool that needs the platform store of
  * a core that is not running (`bin/keys.js`).
  */
-function startOptionsFromConfig (config: { get: (key: string) => unknown }, log: (msg: string) => void, warn: (msg: string) => void): RqliteOpts {
+function startOptionsFromConfig (config: { get: (key: string) => unknown },
+  log: (msg: string) => void, warn: (msg: string) => void): RqliteOpts {
   const { readAuthConfig } = require('./auth.ts');
   const rqliteConfig = (config.get('storages:engines:rqlite') || {}) as RqliteEngineConfig;
   const httpPort = new URL(rqliteConfig.url || 'http://localhost:4001').port || 4001;
@@ -181,6 +182,78 @@ async function answersAt (url: string, timeoutMs: number = 1000): Promise<boolea
   const u = new URL(url);
   const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
   return await acceptsConnections(u.hostname, port, timeoutMs);
+}
+
+/** What `ownRqlitedStartRefusal` decides on, gathered by `ownRqlitedFacts`. */
+interface OwnRqlitedFacts {
+  /** `storages.engines.rqlite.url` */
+  url: string;
+  /** The data dir, absolute. */
+  dataDir: string;
+  raftPort: number;
+  /** Something accepts connections at `url` (the HTTP API). */
+  httpAnswers: boolean;
+  /** Something accepts connections on this core's Raft port. */
+  raftAnswers: boolean;
+  hasRaftState: boolean;
+  /** `JOIN_PENDING_FILE` is in the data dir. */
+  joinPending: boolean;
+  /** The effective uid of this process (null: not known on this platform). */
+  uid: number | null;
+  /** The uid owning the data dir (null: no data dir). */
+  dataDirOwner: number | null;
+}
+
+/**
+ * Why a tool must not start this core's rqlited for itself, or null when it
+ * may. Pure. Only a core that has run (Raft state in its data dir, no join
+ * left pending) and is not running (nothing on its HTTP API nor on its Raft
+ * port) is started, and only by the user owning its data dir: from an empty
+ * data dir rqlited would bootstrap or join a cluster, a pending join would be
+ * cleared, a second rqlited must never open a live data dir, and files created
+ * by another user would stop the core's next start.
+ */
+function ownRqlitedStartRefusal (f: OwnRqlitedFacts): string | null {
+  if (f.httpAnswers) return `the platform store answers at ${f.url}: there is nothing to start`;
+  if (f.raftAnswers) {
+    return `a process holds this core's Raft port ${f.raftPort}: the core is starting, or an rqlited of it is left ` +
+      'running. Wait until the core answers, or stop that rqlited, then run again';
+  }
+  if (!f.hasRaftState) {
+    return `this core's rqlited has never completed a start (no Raft state in ${f.dataDir}), and started here it ` +
+      'would bootstrap or join a cluster. Start the core first, or run this on a core that has run';
+  }
+  if (f.joinPending) {
+    return `the last start of this core never completed its join to the platform's cluster (${JOIN_PENDING_FILE} in ` +
+      `${f.dataDir}). Start the core first: its start joins again`;
+  }
+  if (f.uid != null && f.dataDirOwner != null && f.uid !== f.dataDirOwner) {
+    return `the data dir ${f.dataDir} belongs to uid ${f.dataDirOwner} and this tool runs as uid ${f.uid}: run it as ` +
+      'the user the core runs as (files an rqlited of another user creates there would stop the core\'s next start)';
+  }
+  return null;
+}
+
+/** The facts `ownRqlitedStartRefusal` decides on, for the start options `opts` and the HTTP API at `url`. */
+async function ownRqlitedFacts (opts: RqliteOpts, url: string): Promise<OwnRqlitedFacts> {
+  const dataDir = path.isAbsolute(opts.dataDir) ? opts.dataDir : path.resolve(process.cwd(), opts.dataDir);
+  const raftPort = opts.raftPort ?? 4002;
+  const httpAnswers = await answersAt(url);
+  // Raft binds loopback or all interfaces: loopback reaches it (as in `start()`).
+  const raftAnswers = await acceptsConnections('127.0.0.1', raftPort);
+  let dataDirOwner: number | null = null;
+  try { dataDirOwner = fs.statSync(dataDir).uid; } catch { /* no data dir */ }
+  return {
+    url,
+    dataDir,
+    raftPort,
+    httpAnswers,
+    raftAnswers,
+    hasRaftState: hasRaftState(dataDir),
+    joinPending: fs.existsSync(path.join(dataDir, JOIN_PENDING_FILE)),
+    uid: typeof process.geteuid === 'function' ? process.geteuid() : null,
+    dataDirOwner
+  };
 }
 
 /**
@@ -916,6 +989,11 @@ function stop (log: (msg: string) => void = console.log,
   return new Promise((resolve) => {
     const child = rqliteChild;
     if (child == null) return resolve();
+    if (child.pid == null) {
+      // Never spawned (the binary not found): nothing to stop, and no exit to wait for.
+      rqliteChild = null;
+      return resolve();
+    }
     log('Stopping rqlited...');
     const killTimer = setTimeout(() => {
       if (child.exitCode == null && child.signalCode == null) {
@@ -1032,4 +1110,9 @@ async function waitForExternal (url: string, timeoutMs: number | undefined, log:
   log(`External rqlited HTTP API ready in ${formatSeconds(elapsedMs)}`);
 }
 
-export { start, stop, isRunning, startOptionsFromConfig, answersAt, waitForExternal, waitForReady, resolveReadyTimeoutMs, buildArgs, bootWarnings, raftTlsProblem, joinWithoutCoreIpProblem, raftStartMode, joinAddressesFrom, joinAddressesProblem, configuredJoinTargets, hasRaftState, clearIncompleteJoin, JOIN_PENDING_FILE, DEFAULT_READY_TIMEOUT_MS, STOP_KILL_TIMEOUT_MS };
+export {
+  start, stop, isRunning, startOptionsFromConfig, answersAt, ownRqlitedFacts, ownRqlitedStartRefusal, waitForExternal,
+  waitForReady, resolveReadyTimeoutMs, buildArgs, bootWarnings, raftTlsProblem, joinWithoutCoreIpProblem, raftStartMode,
+  joinAddressesFrom, joinAddressesProblem, configuredJoinTargets, hasRaftState, clearIncompleteJoin, JOIN_PENDING_FILE,
+  DEFAULT_READY_TIMEOUT_MS, STOP_KILL_TIMEOUT_MS
+};

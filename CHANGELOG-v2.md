@@ -54,8 +54,11 @@
   with no enrolment at all, or with MFA off: the key in effect is recorded whatever its use, so setting or editing
   `secretsKey` for the first time is refused unless its value is the key in effect (a pin of the derived key
   passes); `forget --purpose totp --yes` then records 0 rows lost. While a re-key is open, a start with another key
-  than the way back is refused too. On a core that spawns its own rqlited, `bin/keys.js` starts it for the command
-  when the core is stopped or refused at its start, and stops it after.
+  than the way back is refused too. On a core that spawns its own rqlited, `bin/keys.js rekey-envelopes` starts it
+  for the command when the core is stopped or refused at its start, and stops it after (also on a signal); it
+  refuses on a core whose rqlited answers on its Raft port (starting), never completed a start or has a join
+  pending, and when run as another user than the owner of the rqlite data dir. The other `bin/keys.js` commands
+  never start it.
 - `rekey-envelopes status` says `secretsKeyPrevious` can be removed once every core is done and nothing is left under
   it, also when rows opening under neither key were accepted with `run --accept-unopened` (they are still listed).
   `forget` names apart the rows `secretsKeyPrevious` still opens (`run` moves them without loss) and records them as

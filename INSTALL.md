@@ -555,8 +555,9 @@ of its own), equal to it, or of another length. The procedure:
 A core start refuses `secretsKeyPrevious` removed before its re-key is recorded done ("put the former key back ...
 and run `rekey-envelopes run`"), a TOTP key changed without its former value in `secretsKeyPrevious` (the secrets
 stored on that core would not open), and, while a re-key is open, any key replacement but the way back to the key it
-started from (another key would leave the rows still under that one unreadable). A row that opens under neither key (damaged, or sealed under a key nobody holds) is
-left as it is and listed; `run --accept-unopened` records the re-key done with them (counted). For a key that was
+started from (another key would leave the rows still under that one unreadable). A row that opens under neither
+key (damaged, or sealed under a key nobody holds) is left as it is and listed; `run --accept-unopened` records the
+re-key done with them (counted). For a key that was
 replaced and whose former value is lost, `node bin/keys.js rekey-envelopes forget --purpose totp` counts the secrets
 of that core that do not open under the key in effect and, with `--yes`, records that key as the TOTP key of the
 core: those users sign in with a recovery code and enrol again. With `secretsKeyPrevious` in the configuration (a
@@ -564,10 +565,16 @@ re-key in progress), the secrets it opens are named apart, since `run` moves the
 to record them as lost unless `--lose-previous` is added. Accounts that cannot be read (a damaged account file, a
 storage error) are listed and recorded as not read, so `forget` always lets the core start. The core refused at its
 start has stopped its rqlited as it exited: on a core that spawns its own (`storages.engines.rqlite.external` not
-set), `bin/keys.js` starts it for the command when nothing answers at `storages.engines.rqlite.url`, and stops it
-after (run it with the core's configuration, the core not running). `run` and `forget` are recorded in the platform
-trail (`admin.cli.keys.envelopesRekeyed`: the check values of the two keys and counts, never a key, a secret nor an account
-id); exit code 2 when refused or not done, 3 when done but its record could not be written.
+set), `bin/keys.js rekey-envelopes` starts it for the command when nothing answers at `storages.engines.rqlite.url`
+nor on `storages.engines.rqlite.raftPort`, and stops it after, also on SIGINT, SIGTERM or SIGHUP. Run it with the
+core's configuration, the core not running (stop the unit or container that restarts it first), and as the user the
+core runs as: it refuses when another user owns the rqlite data dir (an rqlited started as root would leave files the
+core cannot open). It also refuses on a core that never completed a start (no Raft state in the data dir, or a join
+left pending): start the core first. On a multi-core node, the rqlited it starts takes part in the platform's cluster
+for the command. The other `bin/keys.js` commands never start it: they fail when the store does not answer. `run`
+and `forget` are recorded in the platform trail (`admin.cli.keys.envelopesRekeyed`: the check values of the two keys
+and counts, never a key, a secret nor an account id); exit code 2 when refused or not done, 3 when done but its record
+could not be written.
 
 A backup made before the re-key holds the secrets under the former key. `bin/backup.js --restore` run with
 `secretsKeyPrevious` set seals them under the key in effect as it imports them; without it, a secret that opens under

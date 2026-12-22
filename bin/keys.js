@@ -176,11 +176,17 @@ Commands:
            key, an envelope nor an account id). Exit code 2 when refused or
            not done, 3 when done but its record could not be written.
 
-Every command reads the platform store. On a core that spawns its own
-rqlited (storages.engines.rqlite.external not set) whose rqlited does not
-answer (the core is stopped, or refused at its start), the tool starts that
-rqlited with the core's settings for the command and stops it after; its
-output goes to stderr.
+Every command reads the platform store; the other commands fail when it does
+not answer. For rekey-envelopes only, on a core that spawns its own rqlited
+(storages.engines.rqlite.external not set) whose rqlited answers neither on
+its HTTP API nor on its Raft port (the core is stopped, or refused at its
+start), the tool starts that rqlited with the core's settings for the command
+and stops it after, also on SIGINT, SIGTERM or SIGHUP; its output goes to
+stderr. It is refused (exit code 2) on a core that never completed a start
+(no Raft state, or a join left pending: start the core first) and when run as
+another user than the owner of the data dir. On a multi-core node the
+rqlited it starts takes part in the platform's cluster for the command. Stop
+the unit or container that restarts a refused core first.
 
 Flags:
   --pin-file <file>    (status) a file written by pin, to check against this core
@@ -283,34 +289,58 @@ const keyRootGuard = require('../components/business/src/keys/keyRootGuard.ts');
   }
 })();
 
-/** Whether this command started the core's rqlited (stopped before it exits). */
+/** Whether this command started the core's rqlited (set from its spawn on; stopped before the command exits). */
 let ownRqlited = false;
+const rqlitedLog = (msg) => console.error('[rqlited] ' + msg);
 
 /**
- * The platform store of this core (opened as a core opens it). On a core that
- * spawns its own rqlited, when nothing answers at its address (the core is
- * stopped, or refused at its start: its master stops rqlited as it exits),
- * that rqlited is started with the core's settings for this command.
+ * The platform store of this core (opened as a core opens it). With
+ * `startOwnRqlited` (the `rekey-envelopes` commands only), on a core that
+ * spawns its own rqlited, has run, and whose rqlited answers neither on its
+ * HTTP API nor on its Raft port (the core is stopped, or refused at its start:
+ * its master stops rqlited as it exits), that rqlited is started with the
+ * core's settings for this command; otherwise a store that does not answer is
+ * an error saying why.
  */
-async function platformStore (config) {
-  await startOwnRqlitedIfDown(config);
+async function platformStore (config, { startOwnRqlited = false } = {}) {
+  await reachOwnRqlited(config, startOwnRqlited);
   const storages = require('storages');
   await storages.init(config);
   return storages.platformDB;
 }
 
-async function startOwnRqlitedIfDown (config) {
+async function reachOwnRqlited (config, mayStart) {
   if (ownRqlited || (config.get('storages:platform:engine') || 'rqlite') !== 'rqlite') return;
   const rqliteConfig = config.get('storages:engines:rqlite') || {};
-  if (rqliteConfig.external === true) return;
+  // The master's own test: an rqlite this core does not run is reached as before, never started.
+  if (rqliteConfig.external) return;
   const rqliteProcess = require('../storages/engines/rqlite/src/rqliteProcess.ts');
   const url = rqliteConfig.url || 'http://localhost:4001';
   if (await rqliteProcess.answersAt(url)) return;
+  if (!mayStart) {
+    throw new Error(`no platform store answers at ${url} (this core is stopped, starting, or refused at its start): ` +
+      'start the core first (only `bin/keys.js rekey-envelopes` starts this core\'s rqlited for itself)');
+  }
+  const opts = rqliteProcess.startOptionsFromConfig(config, rqlitedLog, rqlitedLog);
+  // Gathered again (HTTP included) just before deciding.
+  const facts = await rqliteProcess.ownRqlitedFacts(opts, url);
+  if (facts.httpAnswers) return;
+  const why = rqliteProcess.ownRqlitedStartRefusal(facts);
+  if (why != null) {
+    throw refusal(`no platform store answers at ${url}, and this core's rqlited is not started for this command: ` +
+      why + '. Nothing started.');
+  }
   console.error(`bin/keys.js: no platform store answers at ${url} (this core is stopped, or refused at its start): ` +
     'starting its rqlited for this command (stopped after it).');
-  const log = (msg) => console.error('[rqlited] ' + msg);
-  await rqliteProcess.start({ ...rqliteProcess.startOptionsFromConfig(config, log, log), outputToStderr: true });
+  stopOwnRqlitedOnSignal();
+  // From the spawn on: a start that fails with its child alive (not ready in time) is stopped too.
   ownRqlited = true;
+  try {
+    await rqliteProcess.start({ ...opts, outputToStderr: true });
+  } catch (err) {
+    await stopOwnRqlited();
+    throw err;
+  }
 }
 
 /** Stops the rqlited this command started, letting it take its snapshot. */
@@ -318,8 +348,24 @@ async function stopOwnRqlited () {
   if (!ownRqlited) return;
   ownRqlited = false;
   const rqliteProcess = require('../storages/engines/rqlite/src/rqliteProcess.ts');
-  const log = (msg) => console.error('[rqlited] ' + msg);
-  await rqliteProcess.stop(log, log);
+  await rqliteProcess.stop(rqlitedLog, rqlitedLog);
+}
+
+/**
+ * On SIGINT, SIGTERM or SIGHUP the rqlited this command started is stopped
+ * before it exits (128 + the signal's number): without it rqlited would
+ * outlive the tool, holding the core's ports and data dir.
+ */
+function stopOwnRqlitedOnSignal () {
+  let stopping = false;
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+    process.on(signal, () => {
+      if (stopping) return;
+      stopping = true;
+      console.error(`bin/keys.js: ${signal}: stopping the rqlited this command started`);
+      stopOwnRqlited().catch(() => {}).finally(() => process.exit(code));
+    });
+  }
 }
 
 const ROW_MEANING = {
@@ -1002,7 +1048,7 @@ const CORE_ENVELOPE_STATE = {
 
 async function rekeyEnvelopesCommand (config, args) {
   const ek = envelopeKeys();
-  const kv = await platformStore(config);
+  const kv = await platformStore(config, { startOwnRqlited: true });
   const coreId = String(config.get('core:id') || 'single');
   // The keys of the envelopes are this command's to check and record: not compared with the row here.
   const checked = await keyRootGuard.keyRootBeforeTool({ kv, config, tool: 'bin/keys.js rekey-envelopes', envelopes: false, pinsRequired: args.sub === 'status' ? false : undefined });
@@ -1155,17 +1201,10 @@ async function rekeyEnvelopesCommand (config, args) {
       const failed = res.failed.length + verify.failed.length;
       const done = left === 0 && failed === 0 && (unopened === 0 || args.acceptUnopened);
       const now = Date.now();
-      const written = await updateEnvelopesEntry(kv, coreId, id, (entry) => {
-        // Still the re-key this run walked (the core may have restarted with other keys meanwhile).
-        const r = entry?.rekey;
-        if (entry == null || entry.key !== check(k.current) || r == null || r.to !== check(k.current) || r.from !== check(k.previous)) return null;
-        const rekey = { ...r, resealed: res.resealed, current: verify.current, left, unopened, runAt: now };
-        delete rekey.doneAt;
-        delete rekey.acceptedUnopened;
-        if (done) rekey.doneAt = now;
-        if (done && unopened > 0) rekey.acceptedUnopened = unopened;
-        return { ...entry, rekey };
-      });
+      // Recorded only on the re-key this run walked (the core may have restarted with other keys meanwhile).
+      const counts = { resealed: res.resealed, current: verify.current, left, unopened, done };
+      const written = await updateEnvelopesEntry(kv, coreId, id,
+        (entry) => ek.rekeyRunEntry(entry, check(k.previous), check(k.current), counts, now));
       console.log(`${spec(id).title}: sealed again ${res.resealed}, already under the key in effect ${verify.current}, left under the previous key ${left}, ` +
         `opening under neither key ${unopened}` + (res.changedMeanwhile > 0 ? `, changed meanwhile ${res.changedMeanwhile} (kept as written by the core)` : '') +
         `, of ${res.accounts} account(s).`);
@@ -1208,8 +1247,7 @@ async function rekeyEnvelopesCommand (config, args) {
     const cur = check(k.current);
     const { row } = await readEnvelopesRow(kv, coreId);
     const entry = row?.purposes?.[id] ?? null;
-    const open = ek.openRekeyOf(entry);
-    const from = open != null ? open.from : (entry != null && entry.key !== cur ? entry.key : null);
+    const from = ek.forgetFromOf(entry, cur);
     if (from == null) {
       console.log('Nothing to forget for the ' + spec(id).title + ' on this core: no re-key is open and the key in effect is the one recorded (or none is recorded yet).');
       return 0;
@@ -1236,26 +1274,15 @@ async function rekeyEnvelopesCommand (config, args) {
       return 2;
     }
     if (underPrevious > 0 && !args.losePrevious) {
-      throw refusal(underPrevious + ' row(s) open under ' + spec(id).previousSetting + ': nothing recorded. Run `node bin/keys.js rekey-envelopes run` ' +
-        'to move them without loss, or add --lose-previous to record them as lost.');
+      throw refusal(underPrevious + ' row(s) open under ' + spec(id).previousSetting + ': nothing recorded. Run ' +
+        '`node bin/keys.js rekey-envelopes run` to move them without loss (if this core does not start with this ' +
+        'configuration, follow what its start says first), or add --lose-previous to record them as lost.');
     }
     const plan = trailPlanOrRefuse(config, ACT_ENVELOPES);
     const now = Date.now();
-    const asRead = JSON.stringify(entry);
-    const written = await updateEnvelopesEntry(kv, coreId, id, (e) => JSON.stringify(e) !== asRead
-      ? null
-      : ({
-          key: cur,
-          rekey: {
-            from,
-            to: cur,
-            startedAt: open?.startedAt ?? now,
-            ...(open?.runAt != null ? { runAt: open.runAt } : {}),
-            doneAt: now,
-            lossAccepted: lost,
-            ...(notRead > 0 ? { notRead } : {})
-          }
-        }));
+    // Written only if the entry is still the one counted on.
+    const written = await updateEnvelopesEntry(kv, coreId, id,
+      (e) => ek.forgetEntry(e, entry, cur, from, { lost, notRead }, now));
     if (written !== 'written') throw refusal('the row key-root/envelopes/' + coreId + ' moved meanwhile: nothing recorded, run again.');
     console.log(`Recorded on this core: the key in effect is the key of the ${spec(id).title}, ${lost} row(s) accepted as lost` +
       (notRead > 0 ? `, ${notRead} account(s) not read` : '') + '. The core now starts without ' + spec(id).previousSetting + '.');

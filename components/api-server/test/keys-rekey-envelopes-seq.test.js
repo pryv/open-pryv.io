@@ -365,6 +365,30 @@ describe('[KREA] bin/keys.js rekey-envelopes: the TOTP secrets moved to a new ke
     assert.equal(back.status, 0, back.stdout + back.stderr);
     await boot();
     assert.equal((await entry()).key, envelopeKeyCheck(K_DEF));
+
+    // `--lose-previous`: only with --yes; during a re-key it records the rows the previous key opens as lost
+    const usage = runCli(['rekey-envelopes', 'forget', '--purpose', 'totp', '--lose-previous'], envOf(K_NEW, K_DEF));
+    assert.equal(usage.status, 1, usage.stdout + usage.stderr);
+    assert.match(usage.stderr, /--lose-previous goes with --yes/);
+    await boot(totpOf(K_NEW, K_DEF));
+    assert.equal((await entry()).rekey.from, envelopeKeyCheck(K_DEF), 'a re-key from the key the rows are under');
+    const lose = runCli(['rekey-envelopes', 'forget', '--purpose', 'totp', '--yes', '--lose-previous'],
+      envOf(K_NEW, K_DEF));
+    assert.equal(lose.status, 0, lose.stdout + lose.stderr);
+    assert.match(lose.stdout, /[1-9]\d* of them open under services\.mfa\.methods\.totp\.secretsKeyPrevious/);
+    const lost = await entry();
+    assert.equal(lost.key, envelopeKeyCheck(K_NEW));
+    assert.equal(lost.rekey.from, envelopeKeyCheck(K_DEF));
+    assert.ok(lost.rekey.doneAt > 0 && lost.rekey.lossAccepted >= 2, JSON.stringify(lost));
+    await boot(totpOf(K_NEW));
+    assertNoSecret(usage.stdout + usage.stderr + lose.stdout + lose.stderr, 'forget --lose-previous');
+    // `forget` moved nothing: the rows are still under the stock key, the way back finds them there
+    await boot(totpOf(K_DEF, K_NEW));
+    const home = runCli(['rekey-envelopes', 'run', '--accept-unopened'], envOf(K_DEF, K_NEW));
+    assert.equal(home.status, 0, home.stdout + home.stderr);
+    assert.match(home.stdout, /sealed again 0,/);
+    await boot();
+    assert.equal((await entry()).key, envelopeKeyCheck(K_DEF));
   });
 
   it('[KREA5] races on this engine: a re-enrolment between the read and the write is kept; a code consumed with the envelope read before the re-seal is refused once', async () => {
@@ -540,7 +564,9 @@ describe('[KREA] bin/keys.js rekey-envelopes: the TOTP secrets moved to a new ke
     }
   });
 
-  it('[KREA8] a core refused at its start, its own rqlited stopped: `forget` starts that rqlited for the command, records, and stops it; the core then starts', async function () {
+  it('[KREA8] a core refused at its start, its own rqlited stopped: `rekey-envelopes` starts that rqlited for ' +
+    'the command and stops it; refused on a core starting, never started or with a join pending; the other ' +
+    'commands never start it', async function () {
     const rqliteProcess = require('storages/engines/rqlite/src/rqliteProcess.ts');
     const { DBrqlite } = require('storages/engines/rqlite/src/DBrqlite.ts');
     const { readAuthConfig } = require('storages/engines/rqlite/src/auth.ts');
@@ -571,6 +597,8 @@ describe('[KREA] bin/keys.js rekey-envelopes: the TOTP secrets moved to a new ke
       storages__engines__rqlite__raftPort: String(raftPort),
       storages__engines__rqlite__dataDir: dataDir,
       storages__engines__rqlite__binPath: bin,
+      // no log file: rqlited's output goes to the tool's own streams (stderr)
+      storages__engines__rqlite__logFile: '',
       ...envOf(K_OTHER)
     };
     try {
@@ -589,6 +617,59 @@ describe('[KREA] bin/keys.js rekey-envelopes: the TOTP secrets moved to a new ke
       assert.ok(!res.stdout.includes('[rqlited]'), 'the output of rqlited goes to stderr');
       assertNoSecret(res.stdout + res.stderr, 'forget with its own rqlited');
       assert.equal(await rqliteProcess.answersAt(url), false, 'the rqlited the tool started is stopped');
+
+      // The same path with --json: stdout holds the JSON and nothing else (rqlited writes to stderr).
+      const st = runCli(['rekey-envelopes', 'status', '--json'], cliEnv);
+      assert.ok([0, 2].includes(st.status), st.stdout + st.stderr);
+      assert.match(st.stderr, /starting its rqlited for this command/);
+      assert.equal(JSON.parse(st.stdout).purposes.totp.keyCheck, envelopeKeyCheck(K_OTHER), st.stdout);
+      assert.equal(await rqliteProcess.answersAt(url), false, 'stopped after `status` too');
+
+      // The other commands never start it: they say the store does not answer.
+      const plain = runCli(['status', '--json'], cliEnv);
+      assert.match(JSON.parse(plain.stdout).platformRowError, /no platform store answers at .*start the core first/,
+        plain.stdout);
+      assert.ok(!plain.stderr.includes('starting its rqlited'), plain.stderr);
+      assert.equal(await rqliteProcess.answersAt(url), false);
+
+      // A process on the Raft port (the core starting): refused, nothing started.
+      const holder = require('node:net').createServer();
+      await new Promise((resolve, reject) => {
+        holder.once('error', reject);
+        holder.listen(raftPort, '127.0.0.1', resolve);
+      });
+      try {
+        const held = runCli(['rekey-envelopes', 'status', '--json'], cliEnv);
+        assert.equal(held.status, 2, held.stdout + held.stderr);
+        assert.match(held.stderr, /a process holds this core's Raft port \d+: the core is starting.*Nothing started/);
+        assert.equal(held.stdout, '');
+      } finally {
+        await new Promise((resolve) => holder.close(resolve));
+      }
+      assert.equal(await rqliteProcess.answersAt(url), false);
+
+      // A join left pending: refused, the data dir untouched.
+      const marker = path.join(dataDir, rqliteProcess.JOIN_PENDING_FILE);
+      fs.writeFileSync(marker, 'test\n');
+      const listing = fs.readdirSync(dataDir).sort();
+      try {
+        const pending = runCli(['rekey-envelopes', 'status'], cliEnv);
+        assert.equal(pending.status, 2, pending.stdout + pending.stderr);
+        assert.match(pending.stderr, /never completed its join to the platform's cluster/);
+        assert.deepEqual(fs.readdirSync(dataDir).sort(), listing);
+      } finally {
+        fs.rmSync(marker);
+      }
+
+      // A core that never ran (an empty data dir): refused, the dir stays empty (no cluster bootstrapped nor joined).
+      const empty = fs.mkdtempSync(path.join(tmp, 'rqlite-empty-'));
+      const never = runCli(['rekey-envelopes', 'forget', '--purpose', 'totp', '--yes'],
+        { ...cliEnv, storages__engines__rqlite__dataDir: empty });
+      assert.equal(never.status, 2, never.stdout + never.stderr);
+      assert.match(never.stderr, /never completed a start \(no Raft state in .*Start the core first/);
+      assert.deepEqual(fs.readdirSync(empty), []);
+      assert.equal(await rqliteProcess.answersAt(url), false);
+      assertNoSecret(st.stdout + st.stderr + plain.stdout + plain.stderr + never.stdout + never.stderr, 'the refusals');
 
       db = await startStore();
       const e = parseEnvelopesRow(await db.getPlatformKv(rowKey)).purposes.totp;
