@@ -1,6 +1,9 @@
 ---
 auth:
   adminAccessKey: some_key_yo
+  # The key root: the test admin key, so every derived key is the one the admin key gave (tests that
+  # exercise the derivation from the admin key set auth.keyRoot to an empty string).
+  keyRoot: some_key_yo
   trustedApps: pryv-test@http://test.pryv.local, pryv-test-no-cors@*, *@https://*.rec.la*, *@https://*.backloop.dev*
   filesReadTokenSecret: 'some_token'
   # Required by config-validation REQUIRED_WHEN when a test override sets

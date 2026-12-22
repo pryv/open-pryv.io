@@ -291,10 +291,12 @@ describe('[INWZ] bin/init.js generated files', function () {
     fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^( {4}hmacKey: ).*$/m, "$1''"), { mode: 0o600 });
     assert.equal(readConfig(configDir).accountErasure.ledger.hmacKey, '');
     assert.doesNotMatch(checkConfig(configDir).output, /hmacKey and auth\.keyRoot are not set/);
-    // Without the key root either (a config written before), the warning stays.
+    // Without the key root either (a config written before): an error, such a core does not start.
     fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^( {2}keyRoot: ).*$/m, "$1''"), { mode: 0o600 });
     assert.equal(readConfig(configDir).auth.keyRoot, '');
-    assert.match(checkConfig(configDir).output, /hmacKey and auth\.keyRoot are not set/);
+    const unset = checkConfig(configDir);
+    assert.notStrictEqual(unset.status, 0, unset.output);
+    assert.match(unset.output, /auth\.keyRoot is not set: from 2\.0\.0-rc\.\d+ a core without it does not start/);
   });
 
   it('[INWZD] the appendix lists every services.email mail switch of default-config.yml, with its default, and no other', () => {

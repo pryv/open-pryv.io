@@ -37,6 +37,25 @@
   `docs/oauth2.md` describes the account binding by the operator, what lives after an `unbind`, and the end of
   exchanged sessions at a stream move.
 
+### BREAKING: a core without `auth.keyRoot` refuses to start
+
+- **A core without `auth.keyRoot` refuses to start** (exit 1, its configuration check names the setting and the
+  steps), as announced with the previous release candidates. Before upgrading, on the release the platform runs: set
+  `auth.keyRoot` to the current value of `auth.adminAccessKey` on every core and restart (every derived key stays the
+  same, nothing stored changes; the `key-root` setup check turns from `warn` to "equals auth.adminAccessKey"), then
+  rotate `auth.adminAccessKey`. New installs made with `bin/init.js` already have it.
+- `bin/check-config.js` reports a missing `auth.keyRoot` as an error, the `key-root` setup check as `blocking`, and
+  the command-line tools that check the key root (`bin/access-tokens.js`, `bin/admin.js`, `bin/backup.js`,
+  `bin/platform-config.js`, `bin/keys.js pin` and the others listed in INSTALL.md "The key root") refuse to run
+  without it. `bin/keys.js status` still runs, to show the state.
+
+### Portal: platform portal 0.16.0
+
+- The default platform portal is 0.16.0 (https://pryv.github.io/app-web-platform-portal/0.16.0/): the OpenID Connect
+  signing keys wizard (generate, promote, retire, with the core's waits and a typed confirmation to force an act), the
+  OAuth extension's options (write-only, masked), and a force offered, with what it lifts, during a declared change of
+  the key root (platform secrets, telemetry headers, signing-key acts). Contract 1, unchanged.
+
 ### Accesses: a shared access can be limited to its managing access when it is used (opt-in in this release)
 
 - New setting `accesses.childClip` (`off` | `enforce`, per core; **`off` by default in this release, planned to

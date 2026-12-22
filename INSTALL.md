@@ -282,10 +282,12 @@ telemetry credentials and the `mac` of the platform configuration's boot cache. 
 
 - The value is a string used as is (its UTF-8 bytes), never decoded; the same on every core; YAML only. It must
   differ from `auth.filesReadTokenSecret`, `cluster.peerKey` and the rqlite password.
-- When it is empty, the keys are derived from `auth.adminAccessKey`, as in earlier releases. That key is also sent as
-  a credential, so the core warns at every start, and the setup checks show `key-root` as `warn`. **From
-  2.0.0-rc.112 (at the latest 2.0.0) a core without `auth.keyRoot` does not start**: set it before upgrading to that
-  release, as below.
+- **It is required since 2.0.0-rc.112: a core without `auth.keyRoot` does not start** (its configuration check
+  names the setting and the steps below), `bin/check-config.js` reports it as an error, the `key-root` setup check as
+  `blocking`, and the command-line tools that check the root (listed below) refuse to run. Earlier releases derived
+  the keys from `auth.adminAccessKey`, which is also sent as a credential. `bin/keys.js status` still runs without it,
+  to show the state. Before upgrading a platform that has no `auth.keyRoot` yet, set it as below on the release it
+  runs, restart, then upgrade.
 - New installs: the wizard generates it; a core that joins later receives it in its bootstrap bundle (version 6,
   issued and consumed with this release or a later one). The bundle also carries the pinned TOTP and
   transfer-identity keys and `auth.keyRootPrevious` when the issuing core has them (then it is a version 7 bundle,
@@ -305,8 +307,9 @@ telemetry credentials and the `mac` of the platform configuration's boot cache. 
   `bin/cmc-scrub-credentials.js`, `bin/reconcile-user-cores.js`, `bin/oauth-client.js`, `bin/mail.js`,
   `bin/keys.js pin`) check it first and refuse to run with a root that is not the platform's, read-only commands
   included (a read under the wrong keys reports wrong things). The way out is the configuration (`--config` of the
-  core), never the row. They also refuse to run with no root at all once the platform has recorded one; before any
-  core of this release has started (no row yet) they run and say the root was not checked. `bin/platform-config.js
+  core), never the row. They also refuse to run without `auth.keyRoot`, and with no root at all once the platform
+  has recorded one; before any core of this release has started (no row yet) they run and say the root was not
+  checked. `bin/platform-config.js
   cache show` is not checked (it works while the store is down). The `key-root` setup check reports the row too:
   matching, not matching (`blocking`), absent (the next core start writes it) or not readable. A release without the
   check ignores the row.

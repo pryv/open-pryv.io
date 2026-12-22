@@ -25,7 +25,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const {
-  readKeyRootPrevious, describeKeyRoot, keyRootCheck, KEY_ROOT_MANDATORY_FROM, KEY_ROOT_UNSET_WARNING,
+  readKeyRootPrevious, describeKeyRoot, keyRootCheck, KEY_ROOT_MANDATORY_FROM, KEY_ROOT_UNSET_PROBLEM,
   KEY_ROOT_PREVIOUS_IS_ADMIN_KEY_WARNING
 } = require('../../src/keys/keyRoot.ts');
 const {
@@ -216,18 +216,33 @@ describe('[KRC] the previous key root and the progress rows', () => {
     assert.equal(parseProgressRow(kv.rows.get('key-root/core/core-b')).previous, keyRootCheck(R1));
   });
 
-  it('[KRM1] auth.keyRoot becomes mandatory from a named release: the warning, the setup check and default-config.yml name it', () => {
+  it('[KRM1] auth.keyRoot is mandatory: unset is a problem (both modes) naming the release and the steps, the setup check is blocking, default-config.yml says it', () => {
     assert.match(KEY_ROOT_MANDATORY_FROM, /^2\.0\.0(-rc\.\d+)?$/);
-    assert.ok(KEY_ROOT_UNSET_WARNING.includes('From ' + KEY_ROOT_MANDATORY_FROM + ' a core without auth.keyRoot does not start.'));
-    assert.deepEqual(describeKeyRoot(configOf({ 'auth:adminAccessKey': ADMIN })).warnings, [KEY_ROOT_UNSET_WARNING]);
+    assert.ok(KEY_ROOT_UNSET_PROBLEM.includes('from ' + KEY_ROOT_MANDATORY_FROM + ' a core without it does not start'));
+    assert.match(KEY_ROOT_UNSET_PROBLEM, /set auth\.keyRoot to the current value of auth\.adminAccessKey on every core and restart .*then rotate auth\.adminAccessKey/);
+    for (const production of [false, true]) {
+      const unset = describeKeyRoot(configOf({ 'auth:adminAccessKey': ADMIN }), { production });
+      assert.deepEqual([unset.problems, unset.warnings, unset.source], [[KEY_ROOT_UNSET_PROBLEM], [], 'adminAccessKey']);
+    }
     const check = setupChecks({ config: configOf({ 'auth:adminAccessKey': ADMIN }), certificates: [], pendingMigrations: 0, now: Date.now() })
       .find((c) => c.id === 'key-root');
-    assert.equal(check.status, 'warn');
+    assert.equal(check.status, 'blocking');
     assert.ok(check.detail.includes(KEY_ROOT_MANDATORY_FROM), check.detail);
+    assert.ok(!check.detail.includes(ADMIN), 'no value in the detail');
     const defaults = fs.readFileSync(path.resolve(__dirname, '../../../../config/default-config.yml'), 'utf8');
-    assert.ok(defaults.includes('from ' + KEY_ROOT_MANDATORY_FROM + ' a core'), 'default-config.yml names the release');
-    // no refusal yet
-    assert.deepEqual(describeKeyRoot(configOf({ 'auth:adminAccessKey': ADMIN }), { production: true }).problems, []);
+    assert.ok(defaults.includes('REQUIRED since ' + KEY_ROOT_MANDATORY_FROM + ': a core without it does'), 'default-config.yml names the release');
+    // no admin key and no root: nothing derived, no key-root problem (the admin key is required elsewhere)
+    assert.deepEqual(describeKeyRoot(configOf({})).problems, []);
+  });
+
+  it('[KRM3] a command-line tool refuses a configuration without auth.keyRoot, before it reads the store; with the root it runs', async () => {
+    const reads = [];
+    const kv = { getPlatformKv: async (k) => { reads.push(k); return null; }, getCoreRow: async (p, k) => { reads.push(p + k); return null; } };
+    await assert.rejects(keyRootBeforeTool({ kv, config: configOf({ 'auth:adminAccessKey': ADMIN }), tool: 'bin/krm3.js', warn: () => {} }),
+      (err) => err.name === 'KeyRootMismatchError' && err.message.startsWith('bin/krm3.js: ' + KEY_ROOT_UNSET_PROBLEM) && !err.message.includes(ADMIN));
+    assert.deepEqual(reads, [], 'the store was not read');
+    const status = await keyRootBeforeTool({ kv, config: configOf({ 'auth:adminAccessKey': ADMIN, 'auth:keyRoot': R1 }), tool: 'bin/krm3.js', warn: () => {} });
+    assert.equal(status.state, 'absent');
   });
 });
 

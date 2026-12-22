@@ -788,7 +788,8 @@ describe('[PCBW] the boot checks with the boot cache (config-validation.js valid
   /** A core whose files are this process's configuration changed by `edit`, and whose boot cache holds `platform`. */
   function coreWith (platform, edit = () => {}) {
     const tree = structuredClone(filesTree);
-    tree.auth = { ...tree.auth, adminAccessKey: ADMIN_KEY };
+    // the key root is the admin key (as in the test configuration): the cache below is signed under it
+    tree.auth = { ...tree.auth, adminAccessKey: ADMIN_KEY, keyRoot: ADMIN_KEY };
     tree.core = { ...tree.core, id: 'pcbw-a' };
     tree.platform = { ...tree.platform, configStore: { ignore: false, localOnly: [], cacheFile } };
     edit(tree);

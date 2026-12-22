@@ -258,18 +258,19 @@ describe('[KYT] the key-root check of the command-line tools', () => {
     const stored = kv.rows.get(KEY_ROOT_CHECK_ROW);
     assert.equal((await keyRootBeforeTool({ kv, config: configOf({ 'auth:keyRoot': ROOT }), tool: 'bin/x.js', warn })).state, 'match');
 
-    for (const [config, re] of [
-      [configOf({ 'auth:keyRoot': OTHER_ROOT }), /auth\.keyRoot is not the value the data was written under/],
-      [configOf({ 'auth:adminAccessKey': ADMIN }), /set auth\.keyRoot to the previous value of auth\.adminAccessKey/]
-    ]) {
-      const err = await refusal(keyRootBeforeTool({ kv, config, tool: 'bin/x.js', warn }));
-      assert.equal(err.name, KEY_ROOT_MISMATCH_ERROR_NAME);
-      assert.match(err.message, /^bin\/x\.js: the key root of this configuration is not the one/);
-      assert.match(err.message, re);
-      assert.match(err.message, /Refusing to run/);
-      assert.match(err.message, /bin\/keys\.js status/);
-      for (const s of [ROOT, OTHER_ROOT, ADMIN]) assert.ok(!err.message.includes(s));
-    }
+    const err = await refusal(keyRootBeforeTool({ kv, config: configOf({ 'auth:keyRoot': OTHER_ROOT }), tool: 'bin/x.js', warn }));
+    assert.equal(err.name, KEY_ROOT_MISMATCH_ERROR_NAME);
+    assert.match(err.message, /^bin\/x\.js: the key root of this configuration is not the one/);
+    assert.match(err.message, /auth\.keyRoot is not the value the data was written under/);
+    assert.match(err.message, /Refusing to run/);
+    assert.match(err.message, /bin\/keys\.js status/);
+    for (const s of [ROOT, OTHER_ROOT, ADMIN]) assert.ok(!err.message.includes(s));
+    // the admin key without auth.keyRoot: refused as unset, before the row is compared
+    const unset = await refusal(keyRootBeforeTool({ kv, config: configOf({ 'auth:adminAccessKey': ADMIN }), tool: 'bin/x.js', warn }));
+    assert.equal(unset.name, KEY_ROOT_MISMATCH_ERROR_NAME);
+    assert.match(unset.message, /^bin\/x\.js: auth\.keyRoot is not set: from 2\.0\.0-rc\.\d+ a core without it does not start/);
+    assert.match(unset.message, /Refusing to run/);
+    for (const s of [ROOT, OTHER_ROOT, ADMIN]) assert.ok(!unset.message.includes(s));
     // no root at all while the platform has recorded one: refused
     const noRoot = await refusal(keyRootBeforeTool({ kv, config: configOf({ 'auth:accessTokensKey': Buffer.alloc(32, 1).toString('base64') }), tool: 'bin/x.js', warn }));
     assert.equal(noRoot.name, KEY_ROOT_MISMATCH_ERROR_NAME);
@@ -381,12 +382,13 @@ describe('[KYC] the key-root setup check reads the platform row', () => {
     const notRead = run(set, null);
     assert.equal(notRead.status, 'warn');
     assert.match(notRead.detail, /could not be read/);
-    // the configuration warning stays, the row adds to it
+    // the configuration problem stays (auth.keyRoot unset is blocking on its own), the row adds to it
     const legacyMismatch = run({}, 'mismatch');
     assert.equal(legacyMismatch.status, 'blocking');
     assert.match(legacyMismatch.detail, /auth\.keyRoot is not set/);
     const legacyMatch = run({}, 'match');
-    assert.equal(legacyMatch.status, 'warn');
+    assert.equal(legacyMatch.status, 'blocking');
+    assert.match(legacyMatch.detail, /auth\.keyRoot is not set/);
     // not given: the configuration alone, as before
     assert.equal(run(set, undefined).detail, 'auth.keyRoot is set and differs from the admin key.');
     // no root at all: no check
