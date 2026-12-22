@@ -401,6 +401,23 @@
 - `autoDeletion/state.ts` also exports `LINK_KEY_PURPOSE`.
 - Tests: `[KRC8]`, `[KRC8a]`, `[KRCL]` (api-server, both engines).
 
+### CMC retry loop and member ledger pass: the account id list kept for 10 minutes
+
+- `api-server/src/methods/helpers/cmcMall.ts` `cmcLoopUserIds` (the `userIdsProvider` of the retry loop and of the
+  member ledger pass, each called every minute on the designated worker, and the account list of the expired shared
+  secrets scrub) listed the whole users index at each call: on a 35.8k-account PostgreSQL core, two full scans of
+  `users_index` a minute. It now keeps the account ids for `LOOP_ACCOUNT_IDS_TTL_MS` (10 minutes, a constant, no
+  setting), shared by every caller of the process (concurrent first calls share one listing; a failed listing is
+  tried again at the next call). The erasure records are still read at each call, so an account being erased is
+  left out at once, whatever the age of the list.
+- The cost: a record queued for an account created after the last listing waits up to 10 minutes more (plus one
+  loop interval) for its first loop attempt, inside its stale threshold (2 h for a trigger record, 30 h for a
+  delivery); an account whose erasure finished meanwhile may stay listed that long (a pass for it finds no record or
+  fails and is logged; its background writes are dropped by the account guard). No hook drops the list at a
+  registration or an erasure: they run on any worker or in a tool, the loop on one designated worker.
+- `resetCmcLoopUserIds()` (exported, tests): the next call lists the users index again; `[CMCER5]` and the restore
+  tests of `restore-erasure-record.test.js` use it. Test: `[CMLU]` (`api-server/test/cmc-loop-user-ids.test.js`).
+
 ## 2.0.0-rc.110 - 2026-12-21
 
 ### Group accounts: the bound of a member access is the grant as read
