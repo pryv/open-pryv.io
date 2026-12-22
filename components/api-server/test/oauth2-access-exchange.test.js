@@ -685,19 +685,102 @@ describe('[OAXE] OAuth token exchange of a shared access, end to end', function 
     assert.deepEqual([only.status, only.body.error], [400, 'invalid_scope']);
   });
 
-  it('[OAXE26] the same scope again after the access\'s reach moved (a stream moved, no update of the access): the row\'s permissions and chain follow', async () => {
+  it('[OAXE26] the access\'s reach moved (a stream moved, no update of the access): the session ends; the same scope again answers a session cut on the tree as it now stands', async () => {
     const who = await newUser();
     const s = await share(who, [{ streamId: 'a', level: 'read' }, { streamId: 'a2', level: 'none' }]);
     const x = await exchanged(s.token, who.username, { scope: 'read/a' });
     assert.deepEqual(streamsOf(await rowByToken(who, x.access_token)), ['a2:none', 'a:read']);
     const moved = await coreRequest.put('/' + who.username + '/streams/a2').set('Authorization', who.token).send({ parentId: 'b' });
     assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    assert.equal(await rowByToken(who, x.access_token), null, 'the session ended with the move');
     const again = await exchanged(s.token, who.username, { scope: 'read/a' });
-    assert.equal(again.access_token, x.access_token);
-    const row = await rowByToken(who, x.access_token);
+    assert.notEqual(again.access_token, x.access_token);
+    const row = await rowByToken(who, again.access_token);
     assert.deepEqual(streamsOf(row), ['a:read']);
     const chain = row.clientData.oauth.chain.filter((p) => typeof p.streamId === 'string').map((p) => p.streamId + ':' + p.level).sort();
     assert.deepEqual(chain, ['a:read']);
+  });
+
+  const move = (who, streamId, parentId) => coreRequest.put('/' + who.username + '/streams/' + streamId).set('Authorization', who.token).send({ parentId });
+
+  it('[AXM1] a session cut on a stream below the access\'s own: the owner moves that stream out of the access, the session is refused at once and a new exchange for it answers invalid_scope', async () => {
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }]);
+    const x = await exchanged(s.token, who.username, { scope: 'read/a1' });
+    // The session is audience-bound: the data API is read through the resource server's token.
+    const d = await rsExchange(x.access_token);
+    assert.equal(d.status, 200, JSON.stringify(d.body));
+    assert.equal((await readStream(who, d.body.access_token, 'a1')).status, 200);
+    const moved = await move(who, 'a1', 'b');
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    assert.deepEqual((await introspect(x.access_token)).body, { active: false });
+    assert.notEqual((await readStream(who, d.body.access_token, 'a1')).status, 200, 'the moved stream is no longer read');
+    const again = await exchange(s.token, who.username, { scope: 'read/a1' });
+    assert.equal(again.status, 400, JSON.stringify(again.body));
+    assert.equal(again.body.error, 'invalid_scope');
+  });
+
+  it('[AXM2] a move of any other stream of the account ends the session too; the next exchange answers a session with the same reach', async () => {
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }]);
+    const x = await exchanged(s.token, who.username, { scope: 'read/a' });
+    const moved = await move(who, 'c', 'd');
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    assert.deepEqual((await introspect(x.access_token)).body, { active: false });
+    const again = await exchanged(s.token, who.username, { scope: 'read/a' });
+    assert.notEqual(again.access_token, x.access_token);
+    assert.equal((await introspect(again.access_token)).body.active, true);
+    const d = await rsExchange(again.access_token);
+    assert.equal(d.status, 200, JSON.stringify(d.body));
+    assert.equal((await readStream(who, d.body.access_token, 'a')).status, 200);
+  });
+
+  it('[AXM3] a rename, a clientData update, and an update repeating the current parentId end nothing', async () => {
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }]);
+    const x = await exchanged(s.token, who.username, { scope: 'read/a' });
+    for (const update of [{ name: 'renamed-' + cuid().slice(-6) }, { clientData: { note: 'x' } }, { parentId: 'a' }]) {
+      const res = await coreRequest.put('/' + who.username + '/streams/' + ('parentId' in update ? 'a1' : 'b')).set('Authorization', who.token).send(update);
+      assert.equal(res.status, 200, JSON.stringify(update) + ' ' + JSON.stringify(res.body));
+      assert.equal((await introspect(x.access_token)).body.active, true, JSON.stringify(update));
+    }
+    const again = await exchanged(s.token, who.username, { scope: 'read/a' });
+    assert.equal(again.access_token, x.access_token, 'the same session');
+  });
+
+  it('[AXM4] a resource server\'s copy of the session ends with it on a move', async () => {
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }]);
+    const x = await exchanged(s.token, who.username, { scope: 'read/a' });
+    const d = await rsExchange(x.access_token);
+    assert.equal(d.status, 200, JSON.stringify(d.body));
+    assert.equal((await readStream(who, d.body.access_token, 'a')).status, 200);
+    assert.equal((await move(who, 'a2', 'b')).status, 200);
+    assert.deepEqual((await introspect(d.body.access_token)).body, { active: false });
+    assert.notEqual((await readStream(who, d.body.access_token, 'a')).status, 200);
+    assert.equal(await rowByToken(who, d.body.access_token), null);
+  });
+
+  it('[AXM5] the move succeeds when a session cannot be deleted; that session is left as it was, the others end', async () => {
+    const who = await newUser();
+    const s = await share(who, [{ streamId: 'a', level: 'read' }]);
+    const x = await exchanged(s.token, who.username, { scope: 'read/a' });
+    const row = await rowByToken(who, x.access_token);
+    const other = await exchanged((await share(who, [{ streamId: 'b', level: 'read' }])).token, who.username, { scope: 'read/b' });
+    const accessStorage = (await getStorageLayer()).accesses;
+    const findOne = accessStorage.findOne;
+    accessStorage.findOne = function (user, query, ...rest) {
+      if (query?.id === row.id) return rest[rest.length - 1](new Error('injected read failure'));
+      return findOne.call(this, user, query, ...rest);
+    };
+    try {
+      const moved = await move(who, 'a2', 'b');
+      assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    } finally {
+      accessStorage.findOne = findOne;
+    }
+    assert.ok(await rowByToken(who, x.access_token) != null, 'the session not deleted is still there');
+    assert.equal(await rowByToken(who, other.access_token), null, 'the other session ended');
   });
 
   it('[OAXE27] the managing app: its expiry caps the session, its expiry past refuses, its narrowing deletes the sessions of the shared access it manages', async () => {

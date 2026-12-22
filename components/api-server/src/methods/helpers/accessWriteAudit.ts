@@ -41,6 +41,8 @@ export type AccessWriteCause =
   'client-purged' | 'address-alias-deleted' |
   // a session obtained by exchanging a shared access: replaced, or ended by a change of the access
   'access-exchange-replaced' | 'subject-access-changed' |
+  // every session obtained by exchanging a shared access of the account: a stream was moved
+  'stream-moved' |
   // a session a client bound to one account obtained by client_credentials, replaced
   'client-credentials-replaced' |
   // an operator tool revoked it: its token was found stored where other accesses could read it
