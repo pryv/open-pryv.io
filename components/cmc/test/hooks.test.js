@@ -33,6 +33,7 @@ const {
   createEventDeleteGuardHook,
   createInternalWriteGuardHook,
   createAccessCreateForgePreventionHook,
+  createReachChildCreatedHook,
   createAccessUpdateForgePreventionHook,
   streamsParamReferencesCmc,
   _resetEnsuredUsersMemo,
@@ -1104,6 +1105,158 @@ describe('[CMCHOOK] cmc/hooks', () => {
       const mw = createAccessCreateForgePreventionHook({ errors: factory });
       const err = await runMiddleware(mw, {}, null, {});
       assert.equal(err, undefined);
+    });
+  });
+
+  describe('[CMCHOOK-RCH] reach children of a grant: the count before and the checks after a reach create', () => {
+    const NOW = 1_800_000_000;
+    const grant = (reach = true, id = 'grant-1') => ({
+      id,
+      type: 'app',
+      clientData: { cmc: { role: 'counterparty', features: { reach }, counterparty: { username: 'clinic', host: 'pryv.example.com' }, scopeStreamId: ':_cmc:apps:x:a', appCode: 'x' } },
+    });
+    const child = (id, { expires = NOW + 300, via = 'grant-1', role = 'reach-child', created = NOW - 10 } = {}) =>
+      ({ id, type: 'shared', expires, created, clientData: { cmc: { role, viaAccessId: via } } });
+    const createParams = () => ({
+      type: 'shared',
+      name: 'cmc-reach--x',
+      permissions: [{ streamId: 'notes', level: 'read' }],
+      expireAfter: 300,
+      clientData: { cmc: { role: 'reach-child', actor: { name: 'Care App' } } },
+    });
+    function fakeMall (accesses, { grantRow = grant(), failDelete = new Set() } = {}) {
+      const deleted = [];
+      const reads = [];
+      return {
+        deleted,
+        reads,
+        rows: accesses,
+        accesses: {
+          get: async () => accesses,
+          getOne: async (_u, { id }) => { reads.push(id); return grantRow; },
+          delete: async (_u, { id }) => {
+            if (failDelete.has(id)) throw new Error('storage down');
+            deleted.push(id);
+            const i = accesses.findIndex((a) => a.id === id);
+            if (i >= 0) accesses.splice(i, 1);
+            return { id };
+          },
+          create: async () => ({}),
+          update: async () => ({}),
+        },
+      };
+    }
+    const settings = (extra = {}) => () => ({ enabled: true, maxTtl: 7200, maxLivePerGrant: 2, ...extra });
+    const ctx = (access = grant()) => ({ user: { id: 'u1' }, access });
+
+    it('[RCAP1] at the cap the stamp is refused too-many; expired children are deleted and not counted; other grants\', member and unstamped accesses are not counted', async () => {
+      {
+        const { factory } = fakeErrors();
+        const mall = fakeMall([child('c1'), child('c2')]);
+        const err = await runMiddleware(createAccessCreateForgePreventionHook({ errors: factory, reach: settings(), mall, now: () => NOW }), ctx(), createParams(), {});
+        assert.ok(err instanceof Error);
+        assert.deepEqual(err.details, { id: 'cmc-reach-stamp-refused', reason: 'too-many' });
+      }
+      {
+        const { factory } = fakeErrors();
+        const mall = fakeMall([
+          child('c1'),
+          child('x1', { expires: NOW - 1 }), child('x2', { expires: NOW - 100 }), child('x3', { expires: NOW - 1 }),
+          child('o1', { via: 'grant-2' }), child('o2', { via: 'grant-2' }),
+          child('m1', { role: 'member-child' }), child('m2', { role: 'member-child' }),
+          { id: 'plain', type: 'shared', expires: NOW + 300 },
+        ], { failDelete: new Set(['x3']) });
+        const params = createParams();
+        const err = await runMiddleware(createAccessCreateForgePreventionHook({ errors: factory, reach: settings(), mall, now: () => NOW }), ctx(), params, {});
+        assert.equal(err, undefined, String(err?.message));
+        assert.deepEqual(mall.deleted.sort(), ['x1', 'x2'], 'the expired ones; a failed delete does not refuse');
+        assert.equal(params.clientData.cmc.viaAccessId, 'grant-1');
+      }
+      // At most fifty expired children deleted per create.
+      {
+        const { factory } = fakeErrors();
+        const many = Array.from({ length: 60 }, (_, i) => child('x' + i, { expires: NOW - 1 }));
+        const mall = fakeMall(many);
+        const err = await runMiddleware(createAccessCreateForgePreventionHook({ errors: factory, reach: settings(), mall, now: () => NOW }), ctx(), createParams(), {});
+        assert.equal(err, undefined);
+        assert.equal(mall.deleted.length, 50);
+      }
+    });
+
+    it('[RCAP3] the count after the insert: of creates that all passed the first count, those ranked past the cap are deleted and refused; the live count ends at the cap', async () => {
+      const { factory } = fakeErrors();
+      const rows = [child('n1', { created: NOW - 4 }), child('n2', { created: NOW - 3 }), child('n4', { created: NOW - 2 }), child('n3', { created: NOW - 2 })];
+      const mall = fakeMall(rows);
+      const hook = createReachChildCreatedHook({ errors: factory, reach: settings(), mall, now: () => NOW });
+      const outcomes = {};
+      for (const id of ['n1', 'n2', 'n3', 'n4']) {
+        const result = { access: { ...rows.find((r) => r.id === id) } };
+        const err = await runMiddleware(hook, ctx(), {}, result);
+        outcomes[id] = err == null ? 'kept' : err.details.reason;
+        if (err != null) assert.equal(result.access, undefined, 'no access answered');
+      }
+      // Same second: ordered by id (n3 before n4).
+      assert.deepEqual(outcomes, { n1: 'kept', n2: 'kept', n3: 'too-many', n4: 'too-many' });
+      assert.deepEqual(mall.rows.map((r) => r.id), ['n1', 'n2']);
+    });
+
+    it('[ROR1] the grant lost reach between the stamp and the insert: the child is deleted, the create answers cmc-reach-stamp-refused / reach-off, no access in the result; this core\'s switch off: disabled', async () => {
+      for (const [label, mallOpts, reachSettings, reason] of [
+        ['reach off', { grantRow: grant(false) }, settings(), 'reach-off'],
+        ['switch off', {}, settings({ enabled: false }), 'disabled'],
+      ]) {
+        const { factory } = fakeErrors();
+        const mall = fakeMall([child('new')], mallOpts);
+        const result = { access: { ...child('new') } };
+        const err = await runMiddleware(createReachChildCreatedHook({ errors: factory, reach: reachSettings, mall, now: () => NOW }), ctx(), {}, result);
+        assert.ok(err instanceof Error, label);
+        assert.deepEqual(err.details, { id: 'cmc-reach-stamp-refused', reason }, label);
+        assert.equal(result.access, undefined, label);
+        assert.deepEqual(mall.deleted, ['new'], label);
+      }
+    });
+
+    it('[ROR2] the grant deleted meanwhile: the same; the grant still on: answered untouched; an access that is not a reach child is never re-read', async () => {
+      {
+        const { factory } = fakeErrors();
+        const mall = fakeMall([child('new')], { grantRow: null });
+        const result = { access: { ...child('new') } };
+        const err = await runMiddleware(createReachChildCreatedHook({ errors: factory, reach: settings(), mall, now: () => NOW }), ctx(), {}, result);
+        assert.deepEqual(err.details, { id: 'cmc-reach-stamp-refused', reason: 'reach-off' });
+        assert.equal(result.access, undefined);
+      }
+      {
+        const { factory } = fakeErrors();
+        const mall = fakeMall([child('new')]);
+        const result = { access: { ...child('new') } };
+        const err = await runMiddleware(createReachChildCreatedHook({ errors: factory, reach: settings(), mall, now: () => NOW }), ctx(), {}, result);
+        assert.equal(err, undefined);
+        assert.equal(result.access.id, 'new');
+        assert.deepEqual(mall.reads, ['grant-1']);
+        assert.deepEqual(mall.deleted, []);
+      }
+      {
+        const { factory } = fakeErrors();
+        const mall = fakeMall([]);
+        for (const access of [{ id: 'plain', type: 'shared' }, child('m', { role: 'member-child' })]) {
+          const err = await runMiddleware(createReachChildCreatedHook({ errors: factory, reach: settings(), mall, now: () => NOW }), ctx(), {}, { access });
+          assert.equal(err, undefined);
+        }
+        assert.deepEqual(mall.reads, []);
+      }
+    });
+
+    it('[ROR4] the refused child cannot be deleted: the refusal is still answered and the failure logged with the access id', async () => {
+      const { factory } = fakeErrors();
+      const mall = fakeMall([child('new')], { grantRow: grant(false), failDelete: new Set(['new']) });
+      const logged = [];
+      const logger = { error: (msg, meta) => logged.push({ msg, meta }), warn: () => {} };
+      const result = { access: { ...child('new') } };
+      const err = await runMiddleware(createReachChildCreatedHook({ errors: factory, reach: settings(), mall, logger, now: () => NOW }), ctx(), {}, result);
+      assert.deepEqual(err.details, { id: 'cmc-reach-stamp-refused', reason: 'reach-off' });
+      assert.equal(result.access, undefined);
+      assert.equal(logged.length, 1);
+      assert.equal(logged[0].meta.accessId, 'new');
     });
   });
 

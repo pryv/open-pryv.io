@@ -420,6 +420,7 @@ const REACH_CONFIG_DEFAULTS = {
   askRatePerMinute: 3000,
   askBurst: 10000,
   inFlightWaitMs: 5000,
+  maxLivePerGrant: 32,
 } as const;
 // Back-channel info delivery (requester → accepter, post-acceptance).
 // After the requester mints the back-channel access (handleIncomingAccept),

@@ -32,6 +32,7 @@ const chatOrch = require('./chatOrchestration.ts');
 const slugMod = require('./slug.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
 const reachStampMod: typeof import('./reachStamp.ts') = require('./reachStamp.ts');
+const reachChildrenMod: typeof import('./reachChildren.ts') = require('./reachChildren.ts');
 const memberPseudonym: typeof import('./memberPseudonym.ts') = require('./memberPseudonym.ts');
 
 type MallAccessesLike = import('./_types.ts').MallAccessesLike;
@@ -1317,7 +1318,24 @@ function createInternalWriteGuardHook (deps: Deps): Middleware {
  * Pair: `createAccessUpdateForgePreventionHook` does the same for the
  * `params.update.clientData.cmc` path on `accesses.update`.
  */
-function createAccessCreateForgePreventionHook (deps: Deps & { reach?: () => { enabled: boolean; maxTtl: number } }): Middleware {
+type ReachCreateSettings = { enabled: boolean; maxTtl: number; maxLivePerGrant?: number };
+type ReachCreateDeps = Deps & {
+  reach?: () => ReachCreateSettings;
+  // The account's accesses: the grant's reach children (expired ones
+  // deleted, live ones counted against the cap). Without it, no count.
+  mall?: { accesses: MallAccessesLike };
+  logger?: import('./_types.ts').CmcLogger;
+  now?: () => number;
+};
+
+function reachCreateRefused (deps: Deps, reason: string): ApiError {
+  return deps.errors.forbidden(
+    'This core does not create a reach access through this grant (' + reason + ')',
+    { id: CmcErrorIds.REACH_STAMP_REFUSED, reason }
+  );
+}
+
+function createAccessCreateForgePreventionHook (deps: ReachCreateDeps): Middleware {
   return function cmcAccessCreateForgePreventionHook (context, params, result, next) {
     const clientData = params?.clientData;
     if (clientData == null || typeof clientData !== 'object' || clientData.cmc == null) {
@@ -1337,7 +1355,7 @@ function createAccessCreateForgePreventionHook (deps: Deps & { reach?: () => { e
     // applications (reachStamp.ts).
     const payload = clientData.cmc as { role?: unknown } | null;
     if (payload != null && typeof payload === 'object' && payload.role === C.ROLE_REACH_CHILD) {
-      const settings = deps.reach?.() ?? { enabled: false, maxTtl: C.REACH_CONFIG_DEFAULTS.maxTtl };
+      const settings: ReachCreateSettings = deps.reach?.() ?? { enabled: false, maxTtl: C.REACH_CONFIG_DEFAULTS.maxTtl };
       const createParams = (params ?? {}) as Parameters<typeof reachStampMod.reachChildStamp>[2];
       const verdict = reachStampMod.reachChildStamp(context.access as Parameters<typeof reachStampMod.reachChildStamp>[0], payload, createParams, settings);
       if (!verdict.ok) {
@@ -1347,17 +1365,18 @@ function createAccessCreateForgePreventionHook (deps: Deps & { reach?: () => { e
             { id: CmcErrorIds.CLIENTDATA_CMC_FORBIDDEN }
           ));
         }
-        if (verdict.kind === 'refused') {
-          return next(deps.errors.forbidden(
-            'This core does not create a reach access through this grant (' + verdict.reason + ')',
-            { id: CmcErrorIds.REACH_STAMP_REFUSED, reason: verdict.reason }
-          ));
-        }
+        if (verdict.kind === 'refused') return next(reachCreateRefused(deps, verdict.reason));
         return next(deps.errors.invalidOperation(verdict.message, { id: CmcErrorIds.REACH_STAMP_INVALID }));
       }
       params!.clientData = { ...clientData, cmc: verdict.stamp };
       params!.permissions = verdict.permissions;
-      return next();
+      // The grant's reach children: the expired ones deleted (one of them
+      // may hold the name asked), the live ones counted against the cap.
+      const userId = context.user?.id;
+      if (deps.mall == null || typeof userId !== 'string') return next();
+      const maxLive = settings.maxLivePerGrant ?? C.REACH_CONFIG_DEFAULTS.maxLivePerGrant;
+      return reachChildrenMod.beforeReachCreate(userId, String(context.access!.id), maxLive, { mall: deps.mall, logger: deps.logger, now: deps.now })
+        .then((r) => (r.ok ? next() : next(reachCreateRefused(deps, r.reason))), (err: unknown) => next(err));
     }
     // The one admitted write: a group's core minting a member's access on
     // this account through the delegable (`app`) consent grant it holds.
@@ -1393,6 +1412,38 @@ function createAccessCreateForgePreventionHook (deps: Deps & { reach?: () => { e
     }
     params!.clientData = { ...clientData, cmc: stamp };
     next();
+  };
+}
+
+/**
+ * After `createAccess`, for a reach child (`reachChildren.afterReachCreate`):
+ * the grant read again (reach turned off since the create loaded it, or this
+ * core's switch off: the new child is deleted and the create refused
+ * `cmc-reach-stamp-refused` / `reach-off` or `disabled`), then the grant's
+ * live reach children counted again (past the cap: deleted, refused
+ * `too-many`). Nothing is answered on a refusal: the token never leaves.
+ */
+function createReachChildCreatedHook (deps: ReachCreateDeps): Middleware {
+  return async function cmcReachChildCreatedHook (context, params, result, next) {
+    const maybe = result?.access as import('./_types.ts').CmcAccessLike | null | undefined;
+    const userId = context.user?.id;
+    if (maybe == null || maybe.clientData?.cmc?.role !== C.ROLE_REACH_CHILD || deps.mall == null || typeof userId !== 'string') return next();
+    const created = maybe;
+    const settings: ReachCreateSettings = deps.reach?.() ?? { enabled: false, maxTtl: C.REACH_CONFIG_DEFAULTS.maxTtl };
+    const maxLivePerGrant = settings.maxLivePerGrant ?? C.REACH_CONFIG_DEFAULTS.maxLivePerGrant;
+    let verdict: import('./reachChildren.ts').ReachCreateVerdict;
+    try {
+      verdict = await reachChildrenMod.afterReachCreate(userId, created, { enabled: settings.enabled, maxLivePerGrant }, { mall: deps.mall, logger: deps.logger, now: deps.now });
+    } catch (err: unknown) {
+      // Not judged: the child is not answered.
+      deps.logger?.error?.('cmc/reachChildren: the check after a reach create failed; the new child is deleted', { userId, accessId: created.id, error: String((err as Error)?.message || err) });
+      try { await deps.mall.accesses.delete(userId, { id: accessBaseId(created.id) ?? String(created.id) }); } catch (_e) { /* ends at its expiry */ }
+      delete result!.access;
+      return next(err);
+    }
+    if (verdict.ok) return next();
+    delete result!.access;
+    return next(reachCreateRefused(deps, verdict.reason));
   };
 }
 
@@ -1762,6 +1813,7 @@ export {
   createEventDeleteGuardHook,
   createInternalWriteGuardHook,
   createAccessCreateForgePreventionHook,
+  createReachChildCreatedHook,
   createAccessUpdateForgePreventionHook,
   createAccessProvisionAppScopeHook,
   extractAppScopeLeavesToProvision,

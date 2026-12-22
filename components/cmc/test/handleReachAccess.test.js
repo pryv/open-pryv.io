@@ -418,6 +418,28 @@ describe('[CMCRRM] cmc relationship reach: the reach access', () => {
     }
   });
 
+  it('[RCAP5] the accepting core at its cap (too-many): 429 cmc-reach-rate-limited, Retry-After 60, reason accepting-core-cap, the mint token given back; disabled and reach-off as before', async () => {
+    const refusedAs = (reason) => () => new Response(JSON.stringify({ error: { id: 'forbidden', data: { id: 'cmc-reach-stamp-refused', reason } } }), { status: 403 });
+    {
+      const mall = fakeMall({ accesses: [relationship()] });
+      const registry = fakeRegistry();
+      const r = await run({ mall, peer: fakePeer({ create: refusedAs('too-many') }), registry, input: { id: await aliceId(mall) } });
+      assert.equal(r.status, 429, JSON.stringify(r));
+      assert.equal(r.id, 'cmc-reach-rate-limited');
+      assert.equal(r.retryAfterSeconds, 60);
+      assert.deepEqual(r.data, { reason: 'accepting-core-cap' });
+      assert.ok(registry.log.some((l) => l[0] === 'refund' && l[1] === 'mint'), JSON.stringify(registry.log));
+      assert.equal(mall._accessUpdates.length, 0, 'this side\'s copy is not turned off');
+    }
+    for (const reason of ['disabled', 'reach-off']) {
+      const mall = fakeMall({ accesses: [relationship()] });
+      const r = await run({ mall, peer: fakePeer({ create: refusedAs(reason) }), input: { id: await aliceId(mall) } });
+      assert.equal(r.status, 400, reason);
+      assert.equal(r.id, 'cmc-reach-unavailable', reason);
+      assert.equal(mall._accessUpdates.length > 0, reason === 'reach-off', reason);
+    }
+  });
+
   it('[RRM10] a refusal as reach-off turns this side\'s copy off', async () => {
     const mall = fakeMall({ accesses: [relationship()] });
     const create = () => new Response(JSON.stringify({ error: { id: 'forbidden', data: { id: 'cmc-reach-stamp-refused', reason: 'reach-off' } } }), { status: 403 });

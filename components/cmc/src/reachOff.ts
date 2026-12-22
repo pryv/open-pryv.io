@@ -24,6 +24,7 @@ import { parseAccessRef } from 'business/src/accesses/refs.ts';
 import * as C from './constants.ts';
 import * as accessesUpdateHookMod from './accessesUpdateHook.ts';
 import * as relationshipRecord from './relationshipRecord.ts';
+import { isReachChildOf } from './reachChildren.ts';
 import type { CmcAccessLike, CmcLogger, MallAccessesLike, MallEventsLike } from './_types.ts';
 
 type ReachOffDeps = {
@@ -97,8 +98,7 @@ async function deleteReachChildren (userId: string, grantId: string, accessList:
   if (grantBase == null) return [];
   const failed: string[] = [];
   for (const a of accessList) {
-    const cmc = a?.clientData?.cmc as Record<string, unknown> | undefined;
-    if (cmc?.role !== C.ROLE_REACH_CHILD || baseOf(cmc.viaAccessId) !== grantBase) continue;
+    if (!isReachChildOf(a, grantBase)) continue;
     const id = baseOf(a.id);
     if (id == null) continue;
     try {

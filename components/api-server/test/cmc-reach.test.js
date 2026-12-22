@@ -294,6 +294,129 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
     });
   });
 
+  describe('[CMCRCH-CAP] the accepting core: expired reach accesses, the cap, reach off during a create', function () {
+    async function patientUser () {
+      const users = await require('business/src/users/index.ts').getUsersRepository();
+      return { id: await users.getUserIdForUsername(patient.username), username: patient.username };
+    }
+    async function expireOnPatient (accessId) {
+      const storageLayer = await require('storage').getStorageLayer();
+      const user = await patientUser();
+      await new Promise((resolve, reject) => storageLayer.accesses.updateOne(user, { id: accessId }, { expires: Math.floor(Date.now() / 1000) - 60 },
+        (err) => (err != null ? reject(err) : resolve())));
+    }
+    async function listedOnPatient () {
+      const res = await coreRequest.get(patient.accessesPath).set('Authorization', patient.token).query({ includeExpired: true });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      return res.body.accesses;
+    }
+    const reachChildrenOf = (accesses, grant) => accesses.filter((a) => a.clientData?.cmc?.role === 'reach-child' &&
+      a.clientData.cmc.viaAccessId?.split(':')[0] === grant.id.split(':')[0]);
+
+    it('[RRX6] accepting side alone: an expired reach access holding the name is deleted by the next stamped create of that name, which succeeds', async function () {
+      const rel = await relate('cap-namesake');
+      const name = 'cmc-reach--rrx6-' + cuid().slice(-8);
+      const first = await createThroughGrant(rel, REACH_BODY({ name }));
+      assert.strictEqual(first.status, 201, JSON.stringify(first.body));
+      await expireOnPatient(first.body.access.id);
+      const again = await createThroughGrant(rel, REACH_BODY({ name }));
+      assert.strictEqual(again.status, 201, JSON.stringify(again.body));
+      const ids = (await listedOnPatient()).map((a) => a.id.split(':')[0]);
+      assert.ok(!ids.includes(first.body.access.id.split(':')[0]), 'the expired one is deleted');
+      assert.ok(ids.includes(again.body.access.id.split(':')[0]));
+    });
+
+    it('[RCAP4] the expired reach accesses of the grant are deleted at the next stamp; those of another grant stay', async function () {
+      const rel = await relate('cap-expired');
+      const other = await relate('cap-expired-other');
+      const expired = [];
+      for (const r of [rel, rel, other]) {
+        const res = await createThroughGrant(r, REACH_BODY());
+        assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+        await expireOnPatient(res.body.access.id);
+        expired.push(res.body.access.id.split(':')[0]);
+      }
+      const res = await createThroughGrant(rel, REACH_BODY());
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      const ids = (await listedOnPatient()).map((a) => a.id.split(':')[0]);
+      assert.ok(!ids.includes(expired[0]) && !ids.includes(expired[1]), 'this grant\'s expired ones are deleted');
+      assert.ok(ids.includes(expired[2]), 'another grant\'s expired one stays');
+      // Leave no expired row behind for the integrity check.
+      const head = (await listedOnPatient()).find((a) => a.id.split(':')[0] === expired[2]);
+      const del = await coreRequest.delete(patient.accessesPath + '/' + encodeURIComponent(head.id)).set('Authorization', other.grant.token);
+      assert.strictEqual(del.status, 200, JSON.stringify(del.body));
+    });
+
+    it('[RCAP2] cap 2: two permission sets mint, a third answers 429 accepting-core-cap with Retry-After; asking a set again is a reuse; after one is deleted the third mints', async function () {
+      const restore = injectTestConfigSnapshot({ cmc: { reach: { enabled: true, maxLivePerGrant: 2 } } });
+      try {
+        const rel = await relate('cap-two');
+        const entry = await entryOf(practice.token, 'cap-two');
+        const ask = (permissions) => reachAccess(practice.token, { id: entry.id, scope: entry.scope, ...(permissions != null ? { permissions } : {}) });
+        const notes = await ask([{ streamId: 'notes', level: 'read' }]);
+        assert.strictEqual(notes.status, 200, JSON.stringify(notes.body));
+        const vitals = await ask([{ streamId: 'vitals', level: 'read' }]);
+        assert.strictEqual(vitals.status, 200, JSON.stringify(vitals.body));
+        const third = await ask();
+        assert.strictEqual(third.status, 429, JSON.stringify(third.body));
+        assert.strictEqual(third.body.error.data?.id, 'cmc-reach-rate-limited');
+        assert.strictEqual(third.body.error.data?.reason, 'accepting-core-cap');
+        assert.strictEqual(third.headers['retry-after'], '60');
+        assert.strictEqual(reachChildrenOf(await listedOnPatient(), rel.grant).length, 2, 'no third reach access on the patient account');
+        const again = await ask([{ streamId: 'notes', level: 'read' }]);
+        assert.strictEqual(again.status, 200, JSON.stringify(again.body));
+        assert.strictEqual(again.body.reused, true);
+        const head = await accessById(patient, vitals.body.access.id);
+        const del = await coreRequest.delete(patient.accessesPath + '/' + encodeURIComponent(head.id)).set('Authorization', patient.token);
+        assert.strictEqual(del.status, 200, JSON.stringify(del.body));
+        const thirdAgain = await ask();
+        assert.strictEqual(thirdAgain.status, 200, JSON.stringify(thirdAgain.body));
+      } finally {
+        restore();
+      }
+    });
+
+    it('[ROR3] reach turned off while a reach create is between the stamp and the insert: the create is refused reach-off and no reach access of the grant is left', async function () {
+      const rel = await relate('cap-race');
+      const storageLayer = await require('storage').getStorageLayer();
+      const accesses = storageLayer.accesses;
+      const name = 'cmc-reach--ror3-' + cuid().slice(-8);
+      let reached;
+      const atInsert = new Promise((resolve) => { reached = resolve; });
+      let release;
+      const gate = new Promise((resolve) => { release = resolve; });
+      const insertOne = accesses.insertOne;
+      accesses.insertOne = function (user, item, ...rest) {
+        if (item?.name !== name) return insertOne.call(this, user, item, ...rest);
+        reached();
+        gate.then(() => insertOne.call(this, user, item, ...rest));
+      };
+      try {
+        const pending = createThroughGrant(rel, REACH_BODY({ name })).then((r) => r);
+        await atInsert;
+        const update = await scopeUpdate(rel, { features: { reach: false } });
+        assert.strictEqual(update.status, 201, JSON.stringify(update.body));
+        assert.strictEqual((await settled(patient, update.body.event.id)).status, 'completed');
+        release();
+        const res = await pending;
+        assert.strictEqual(res.status, 403, JSON.stringify(res.body));
+        assert.deepStrictEqual(res.body.error.data, { id: 'cmc-reach-stamp-refused', reason: 'reach-off' });
+        assert.deepStrictEqual(reachChildrenOf(await listedOnPatient(), rel.grant), [], 'no reach access of the grant left');
+      } finally {
+        accesses.insertOne = insertOne;
+        release();
+      }
+    });
+
+    it('[RCAP6] cmc:reach:maxLivePerGrant: default 32; a positive integer is taken; anything else falls back to the default', function () {
+      const { cmcReachSettings } = require('api-server/src/methods/helpers/cmcReachSettings.ts');
+      const of = (v) => cmcReachSettings({ get: (k) => (k === 'cmc:reach:maxLivePerGrant' ? v : undefined) }).maxLivePerGrant;
+      assert.strictEqual(of(undefined), 32);
+      assert.strictEqual(of(5), 5);
+      for (const bad of [0, -3, 2.5, '8', null, Infinity]) assert.strictEqual(of(bad), 32, String(bad));
+    });
+  });
+
   function roster (token, query = {}) {
     return coreRequest.get('/' + practice.username + '/cmc/reach/roster').set('Authorization', token).query(query);
   }

@@ -26,10 +26,15 @@ type ReachSettings = {
   askRatePerMinute: number;
   askBurst: number;
   inFlightWaitMs: number;
+  maxLivePerGrant: number;
 };
 
 function positiveOr (v: unknown, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback;
+}
+
+function positiveIntegerOr (v: unknown, fallback: number): number {
+  return typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : fallback;
 }
 
 function cmcReachSettings (config: ConfigLike): ReachSettings {
@@ -50,6 +55,8 @@ function cmcReachSettings (config: ConfigLike): ReachSettings {
     askRatePerMinute: positiveOr(get('askRatePerMinute'), D.askRatePerMinute),
     askBurst: positiveOr(get('askBurst'), D.askBurst),
     inFlightWaitMs: positiveOr(get('inFlightWaitMs'), D.inFlightWaitMs),
+    // Accepting side: live reach accesses one consent grant may hold.
+    maxLivePerGrant: positiveIntegerOr(get('maxLivePerGrant'), D.maxLivePerGrant),
   };
 }
 

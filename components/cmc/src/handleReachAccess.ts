@@ -134,6 +134,9 @@ function peerErrorOf (body: unknown): { id?: string; reason?: string } {
 
 const PEER_ERROR_ID_RE = /^[A-Za-z0-9-]{1,100}$/;
 
+/** `Retry-After` when the accepting core's cap of live reach accesses is reached. */
+const ACCEPTING_CORE_CAP_RETRY_SECONDS = 60;
+
 /**
  * The reach child named `name` among the accesses the grant manages: expired
  * (its id), live, or none (not listed, or listed but not a reach child); null
@@ -403,6 +406,12 @@ async function handleReachAccess (params: {
       if (created.reason === 'http-4xx') {
         const peer = peerErrorOf(created.body);
         if (peer.id === CmcErrorIds.REACH_STAMP_REFUSED) {
+          // The accepting core holds as many live reach accesses of this
+          // relationship as it allows: a wait, not a refusal of the caller.
+          if (peer.reason === 'too-many') {
+            return refuse(429, CmcErrorIds.REACH_RATE_LIMITED, 'The accepting core holds as many reach accesses for this relationship as it allows; retry later.',
+              { retryAfterSeconds: ACCEPTING_CORE_CAP_RETRY_SECONDS, data: { reason: 'accepting-core-cap' } });
+          }
           if (peer.reason === 'reach-off') {
             try {
               await reachOff.applyRequestingSideReachOff(userId, relationship, { mall: { accesses: mall.accesses, events: mall.events }, logger: deps.logger });
