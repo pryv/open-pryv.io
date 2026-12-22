@@ -413,6 +413,11 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
         const noAnchor = await roster(child.token);
         assert.strictEqual(noAnchor.status, 200, JSON.stringify(noAnchor.body));
         assert.deepStrictEqual(noAnchor.body.entries, [], 'an anchor its managing access no longer reaches');
+        // The managing access reads everything but anchors no scope itself.
+        await narrowApp([{ streamId: '*', level: 'read' }, reachPerm]);
+        const starOnly = await roster(child.token);
+        assert.strictEqual(starOnly.status, 200, JSON.stringify(starOnly.body));
+        assert.deepStrictEqual(starOnly.body.entries, [], 'an anchor its managing access reads through `*` but does not anchor');
         // The managing access loses the feature.
         await narrowApp([{ streamId: relA.inviteStream, level: 'read' }]);
         const refused = await roster(child.token);

@@ -911,21 +911,26 @@ export function createSessions (env: GlueEnv) {
     // An access created by another one never outlives it (the data API
     // refuses it once its managing access expired): its expiry is the earlier.
     let expires = typeof access.expires === 'number' ? access.expires : null;
-    const managingBase = typeof access.createdBy === 'string' && access.createdBy !== 'system' ? managingBaseOf(access.createdBy) : null;
-    if (access.type === 'shared' && managingBase != null) {
-      const managing = await fromCallback((cb: (e: unknown, r: DataGrant | null) => void) =>
-        accessesRepository.findOne(user, { id: managingBase }, null, cb));
-      if (managing != null && typeof managing.expires === 'number') {
-        if (managing.expires <= now) return null;
-        expires = expires == null ? managing.expires : Math.min(expires, managing.expires);
-      }
-    }
-    // `accesses.childClip: enforce`: refused as the data API refuses it (its
-    // managing access expired or was deleted); the limit itself applies when
-    // the permissions are met (`meetWithSubject`).
     if (access.type === 'shared' && childClipOn()) {
+      // `accesses.childClip: enforce`: the managing access the data API limits
+      // it to decides (for one created through an OAuth session, the consent
+      // grant, whatever the session's own expiry): refused as the data API
+      // refuses it, and never past that access's expiry. The limit itself
+      // applies when the permissions are met (`meetWithSubject`).
       const resolution = await resolveSubjectManager(user, access);
       if (resolution.kind === 'expired' || resolution.kind === 'orphan') return null;
+      const managerExpires = resolution.kind === 'managed' ? (resolution.manager as unknown as { expires?: unknown }).expires : null;
+      if (typeof managerExpires === 'number') expires = expires == null ? managerExpires : Math.min(expires, managerExpires);
+    } else {
+      const managingBase = typeof access.createdBy === 'string' && access.createdBy !== 'system' ? managingBaseOf(access.createdBy) : null;
+      if (access.type === 'shared' && managingBase != null) {
+        const managing = await fromCallback((cb: (e: unknown, r: DataGrant | null) => void) =>
+          accessesRepository.findOne(user, { id: managingBase }, null, cb));
+        if (managing != null && typeof managing.expires === 'number') {
+          if (managing.expires <= now) return null;
+          expires = expires == null ? managing.expires : Math.min(expires, managing.expires);
+        }
+      }
     }
     const clientData = access.clientData != null && typeof access.clientData === 'object' ? access.clientData as Record<string, unknown> : {};
     const alias = typeof access.alias === 'string' && access.alias.length > 0 ? access.alias : null;
@@ -1000,7 +1005,12 @@ export function createSessions (env: GlueEnv) {
     await logic.loadPermissions();
     logic.attachManagingAccess(manager);
     const met = await effectiveChildPermissions(userId, limited, requested, logic);
-    if (met.hasReach) await manager.inheritCarveOuts({ permissions: met.permissions as never });
+    if (met.hasReach) {
+      // Its forced streams too: the session reads inside them, as the shared
+      // access does when used directly (both mutate `met.permissions`).
+      manager.inheritForcedStreams({ permissions: met.permissions as never });
+      await manager.inheritCarveOuts({ permissions: met.permissions as never });
+    }
     return met;
   }
 

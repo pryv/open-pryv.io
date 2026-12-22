@@ -114,6 +114,32 @@ export function isManagedBy (access: { createdBy?: unknown }, managingId: string
 export const SYSTEM_CREATED_BY = 'system';
 
 /**
+ * The id of the access that manages the shared access `row` (the one it is
+ * limited to when it is used, `managingAccess.ts`), or null when it names
+ * none: the consent grant it was stamped with when created through an OAuth
+ * session, else its creator.
+ */
+export function managingAccessIdOf (row: { type?: unknown; createdBy?: unknown; clientData?: unknown }): string | null {
+  if (row?.type !== 'shared') return null;
+  const createdBy = row.createdBy;
+  if (typeof createdBy !== 'string' || createdBy === SYSTEM_CREATED_BY) return null;
+  const grantId = stampedGrantOf(row);
+  if (grantId != null) return grantId;
+  try {
+    return managingAccessBase(createdBy);
+  } catch {
+    return null;
+  }
+}
+
+/** The consent grant an access was stamped with (server-owned), or null. */
+export function stampedGrantOf (row: unknown): string | null {
+  const clientData = (row as { clientData?: unknown } | null | undefined)?.clientData as { oauth?: { dataGrantId?: unknown } } | null | undefined;
+  const grantId = clientData?.oauth?.dataGrantId;
+  return typeof grantId === 'string' && grantId.length > 0 ? grantId : null;
+}
+
+/**
  * Render an `{ base, serial }` pair back to the wire format. Bare cuid
  * when serial is null/undefined; `<base>:<serial>` otherwise.
  */

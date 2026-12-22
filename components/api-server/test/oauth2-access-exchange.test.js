@@ -782,9 +782,14 @@ describe('[OAXE] OAuth token exchange of a shared access, end to end', function 
     const off = await exchanged(childToken, who.username, { scope: 'read/a read/b' });
     assert.deepEqual(streamsOf(await rowByToken(who, off.access_token)), ['a:read', 'b:read'], 'off: the stored permissions');
     await withInjectedConfig({ accesses: { childClip: 'enforce' } }, async () => {
-      const x = await exchanged(childToken, who.username, { scope: 'read/a read/b read/c' });
-      // b: a mask (the app holds nothing there), c: not held.
+      // The same scope: the session minted with the setting off is re-cut.
+      const x = await exchanged(childToken, who.username, { scope: 'read/a read/b' });
+      assert.equal(x.access_token, off.access_token, 'the same session, re-cut');
+      // b: a mask (the app holds nothing there).
       assert.deepEqual(streamsOf(await rowByToken(who, x.access_token)), ['a2:none', 'a:read', 'b:none']);
+      const wider = await exchanged(childToken, who.username, { scope: 'read/a read/b read/c' });
+      // c: not held.
+      assert.deepEqual(streamsOf(await rowByToken(who, wider.access_token)), ['a2:none', 'a:read', 'b:none']);
       // The resource server's own token for it reads.
       const d = await rsExchange(x.access_token);
       assert.equal(d.status, 200, JSON.stringify(d.body));
@@ -798,6 +803,71 @@ describe('[OAXE] OAuth token exchange of a shared access, end to end', function 
       assert.equal(one.status, 403, JSON.stringify(one.body));
       const onB = await readStream(who, token, 'b');
       assert.equal(onB.status, 403, JSON.stringify(onB.body));
+    });
+  });
+
+  it('[CCU34] accesses.childClip enforce: a shared access created through an OAuth session is exchanged within its grant (its expiry; an expired session row does not refuse it)', async () => {
+    const who = await newUser();
+    const now = Math.floor(Date.now() / 1000);
+    const grantId = cuid();
+    await who.fu.access({ id: grantId, token: cuid(), type: 'app', name: 'grant-' + cuid(), createdBy: 'system', modifiedBy: 'system', expires: now + 2 * 24 * 3600, permissions: [{ streamId: 'a', level: 'read' }] });
+    const oauth = { dataGrantId: grantId };
+    // (A shared access stamped with its grant is not exchangeable: the server-owned `oauth` marker.)
+    // Session retired and deleted (a deletion record), no expiry of its own: the grant's expiry bounds the session.
+    const goneSessionId = cuid();
+    await who.fu.access({ id: goneSessionId, token: cuid(), type: 'app', name: 'session-' + cuid(), createdBy: 'system', modifiedBy: 'system', clientData: { oauth }, permissions: [{ streamId: 'a', level: 'read' }] });
+    const ofGoneToken = cuid();
+    await who.fu.access({ token: ofGoneToken, type: 'shared', name: 'of-gone-' + cuid(), createdBy: goneSessionId, modifiedBy: goneSessionId, permissions: [{ streamId: 'a', level: 'read' }] });
+    await new Promise((resolve, reject) => storages.storageLayer.accesses.delete({ id: who.userId, username: who.username }, { id: goneSessionId }, (err) => (err ? reject(err) : resolve())));
+    // Session row still there but expired (retired), the child not stamped.
+    const sessionId = cuid();
+    await who.fu.access({ id: sessionId, token: cuid(), type: 'app', name: 'session-' + cuid(), createdBy: 'system', modifiedBy: 'system', expires: now - 10, clientData: { oauth }, permissions: [{ streamId: 'a', level: 'read' }] });
+    const ofSessionToken = cuid();
+    await who.fu.access({ token: ofSessionToken, type: 'shared', name: 'of-session-' + cuid(), createdBy: sessionId, modifiedBy: sessionId, permissions: [{ streamId: 'a', level: 'read' }] });
+    const inactive = { error: 'invalid_grant', error_description: 'subject token is not active' };
+    assert.deepEqual((await exchange(ofSessionToken, who.username, { scope: 'read/a', client: longId })).body, inactive, 'off: refused as before');
+    await withInjectedConfig({ accesses: { childClip: 'enforce' } }, async () => {
+      const x = await exchanged(ofGoneToken, who.username, { scope: 'read/a', client: longId });
+      assert.ok(x.expires_in <= 2 * 24 * 3600 + 5, 'not past the grant: ' + x.expires_in);
+      const row = await rowByToken(who, x.access_token);
+      assert.ok(row.expires <= now + 2 * 24 * 3600, 'stored: ' + row.expires);
+      const y = await exchanged(ofSessionToken, who.username, { scope: 'read/a', client: longId });
+      assert.ok(y.expires_in <= 2 * 24 * 3600 + 5, 'the grant decides: ' + y.expires_in);
+    });
+  });
+
+  it('[CCU25B] accesses.childClip enforce: the forced streams of the managing app reach the exchanged session and the resource server\'s token', async () => {
+    const who = await newUser();
+    const post = async (streamIds) => {
+      const res = await coreRequest.post('/' + who.username + '/events').set('Authorization', who.token).send({ streamIds, type: 'note/txt', content: streamIds.join(' ') });
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      return res.body.event.id;
+    };
+    const inA = await post(['a']);
+    const inAC = await post(['a', 'c']);
+    const appId = cuid();
+    await who.fu.access({ id: appId, token: cuid(), type: 'app', name: 'manager-' + cuid(), permissions: [{ streamId: '*', level: 'read' }, { feature: 'forcedStreams', streams: ['c'] }] });
+    // Created before forced streams were handed down.
+    const childToken = cuid();
+    await who.fu.access({ token: childToken, type: 'shared', name: 'legacy-' + cuid(), permissions: [{ streamId: '*', level: 'read' }], createdBy: appId, modifiedBy: appId });
+    await withInjectedConfig({ accesses: { childClip: 'enforce' } }, async () => {
+      const direct = await readStream(who, childToken, 'a');
+      assert.equal(direct.status, 200, JSON.stringify(direct.body));
+      assert.deepEqual(direct.body.events.map((e) => e.id), [inAC], 'control: used directly, it reads inside c only');
+      const x = await exchanged(childToken, who.username, { scope: 'read/a read/c' });
+      const row = await rowByToken(who, x.access_token);
+      const forced = row.permissions.filter((p) => p.feature === 'forcedStreams');
+      assert.deepEqual(forced.map((p) => p.streams), [['c']], 'the stored session holds the forced streams: ' + JSON.stringify(row.permissions));
+      const d = await rsExchange(x.access_token);
+      assert.equal(d.status, 200, JSON.stringify(d.body));
+      const token = d.body.access_token;
+      const copy = await rowByToken(who, token);
+      assert.deepEqual(copy.permissions.filter((p) => p.feature === 'forcedStreams').map((p) => p.streams), [['c']], 'the resource server\'s copy too');
+      const read = await readStream(who, token, 'a');
+      assert.equal(read.status, 200, JSON.stringify(read.body));
+      assert.deepEqual(read.body.events.map((e) => e.id), [inAC], 'nothing outside c');
+      const one = await coreRequest.get('/' + who.username + '/events/' + inA).set('Authorization', token);
+      assert.equal(one.status, 403, JSON.stringify(one.body));
     });
   });
 });

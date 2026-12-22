@@ -1455,8 +1455,9 @@ accesses:
   # `accessCreation` restrictions; it stops working once that app access has
   # expired or was deleted. Stored permissions are unchanged. Shared accesses
   # created by the account owner are not concerned. Before setting `enforce`,
-  # run `node bin/access-scope-audit.js` (read only). A per-core row may set
-  # `enforce` (applied at once); turning it off again stays a file line.
+  # run `node bin/access-scope-audit.js` (read only). A per-core row can only
+  # set `enforce` (applied by each worker within the store's polling period);
+  # to turn it off, remove the row (the files then decide).
   childClip: 'off'
 
 # === PER-CORE: local tracing toggle ===

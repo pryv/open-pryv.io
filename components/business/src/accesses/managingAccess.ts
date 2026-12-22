@@ -9,7 +9,7 @@ import { fromCallback } from 'utils';
 import { getConfigSync } from '@pryv/boiler';
 import cache from 'cache';
 import AccessLogic from './AccessLogic.ts';
-import { managingAccessBase, SYSTEM_CREATED_BY } from './refs.ts';
+import { managingAccessIdOf, stampedGrantOf } from './refs.ts';
 import { childClipEnforced } from './childClipConfig.ts';
 
 /**
@@ -26,7 +26,14 @@ import { childClipEnforced } from './childClipConfig.ts';
 
 type AccessLogicInstance = AccessLogic;
 
-/** Most managing accesses followed from one access (a loop is refused before that). */
+/**
+ * Most managing accesses followed from one access (a loop is refused before
+ * that). Every chain the API writes is within it; a longer one is refused
+ * (`orphan`, fail closed). One legacy shape needs four: a shared access with
+ * no stamp created by an exchange session, whose subject is itself a shared
+ * access with no stamp created by an OAuth session (session, subject, the
+ * subject's session, its grant). Stamped rows never need it.
+ */
 const MAX_DEPTH = 3;
 
 /**
@@ -78,16 +85,24 @@ export async function resolveManagingAccess (user: User, child: Child, options: 
   return resolution;
 }
 
+/** The two refusals of `getConfigSync` while the configuration is not loaded. */
+const CONFIG_NOT_LOADED = /^(boiler must be initialized with init\(\)|Config loaded before being fully initialized)/;
+
 /**
  * Whether `accesses.childClip` is `enforce` on this core, read now (the key
- * is live); false while the configuration is not loaded (unit contexts).
+ * is live); false while the configuration is not loaded (unit contexts, no
+ * request served). Any other failure to read it is thrown: never read as
+ * `off`.
  */
 export function childClipOn (): boolean {
+  let config: ReturnType<typeof getConfigSync>;
   try {
-    return childClipEnforced(getConfigSync());
-  } catch {
-    return false;
+    config = getConfigSync();
+  } catch (err) {
+    if (CONFIG_NOT_LOADED.test(String((err as Error | null)?.message ?? ''))) return false;
+    throw err;
   }
+  return childClipEnforced(config);
 }
 
 /**
@@ -103,27 +118,8 @@ export async function attachResolvedManagingAccess (user: User, child: AccessLog
   return child;
 }
 
-/** The id of the access that manages `row`, or null when it names none. */
-export function managingAccessIdOf (row: AccessRow): string | null {
-  if (row?.type !== 'shared') return null;
-  const createdBy = row.createdBy;
-  if (typeof createdBy !== 'string' || createdBy === SYSTEM_CREATED_BY) return null;
-  // Created through an OAuth session: the consent grant it was stamped with.
-  const grantId = stampedGrantOf(row);
-  if (grantId != null) return grantId;
-  try {
-    return managingAccessBase(createdBy);
-  } catch {
-    return null;
-  }
-}
-
-/** The consent grant an access was stamped with (server-owned), or null. */
-function stampedGrantOf (row: AccessRow): string | null {
-  const clientData = row?.clientData as { oauth?: { dataGrantId?: unknown } } | null | undefined;
-  const grantId = clientData?.oauth?.dataGrantId;
-  return typeof grantId === 'string' && grantId.length > 0 ? grantId : null;
-}
+/** The id of the access that manages `row`, or null when it names none (`refs.ts`). */
+export { managingAccessIdOf };
 
 function hasExpired (row: AccessRow): boolean {
   return typeof row.expires === 'number' && timestamp.now() > row.expires;

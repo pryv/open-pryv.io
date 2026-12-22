@@ -13,12 +13,24 @@
   deleted, whatever its own expiry. This also applies to shared accesses created before carve-outs, forced streams
   and restrictions were handed down at creation, whose stored permissions were never narrowed, and to a stream
   moved under a shared stream afterwards.
-- The same limit applies to what is not a direct API call of the shared access: its webhooks stop firing (they go
-  `inactive`) while the app access forbids `webhooks`, has expired or is gone; a token exchange of it
-  (`urn:pryv:params:oauth:token-type:access`) mints a session limited to the app access at the time of the
-  exchange (the session lives at most its exchange lifetime; an update of the app access ends it, as before); the
-  relationship reach methods answer `cmc-reach-forbidden` once the app access no longer holds
-  `relationshipReach: allowed`, and cover only the scopes the app access still reaches.
+- The same limit applies to what is not a direct API call of the shared access: a webhook of it tried while the app
+  access forbids `webhooks`, has expired or is gone goes `inactive` and stays so (it is reactivated through the API
+  once the app access allows it); a token exchange of it (`urn:pryv:params:oauth:token-type:access`) mints a
+  session limited to the app access at the time of the exchange, its forced streams included, and expiring no later
+  than the app access (the session lives at most its exchange lifetime; an update of the app access ends it, as
+  before); the relationship reach methods answer `cmc-reach-forbidden` once the app access no longer holds
+  `relationshipReach: allowed`, and cover only the scopes the app access itself still anchors (a `*` read anchors
+  none). A shared access created through an OAuth session is exchanged as long as its consent grant is valid, the
+  session row expired or not.
+- Not re-cut when the setting is turned on, or when the app access is narrowed outside the API (storage-direct, or a
+  stream moved under a shared stream): sessions already obtained by exchanging a shared access keep the reach they
+  were minted with until they expire or are exchanged again, and a webhook of a shared access keeps the scopes it
+  was prepared with, so it still signals a change in a stream the app access no longer holds (no data is read with
+  it). The remedy for both: an `accesses.update` of the app access with its own permissions rewrites the shared
+  accesses that reach further, which re-scopes their webhooks and ends the sessions exchanged from them.
+- `accesses.deletionRecords.retentionDays`: the purge keeps the deletion record of an access a live shared access
+  still names as its creator (with `enforce` that record is what refuses it; removed, the shared access would work
+  again, unlimited).
 - `selfRevoke` and `selfAudit` are not concerned: they stay each access's own (a shared access may still delete
   itself and read its own audit trail whatever its app access carries).
 - Stored permissions are unchanged: `accesses.get`, `accesses.getOne` and `access-info` return them as before. A
@@ -31,7 +43,8 @@
   session against its consent grant, and closes with whether the setting is on and how many shared accesses it
   narrows or refuses on this core. An `accesses.update` of a creating app access with its own permissions rewrites
   the stored permissions of what it created to match. The setting is read at each call: a per-core row of the
-  platform store may set `enforce`; turning it off again is a file line. Cost: one cached read of the managing
+  platform store can only set `enforce` (applied by each worker within the store's polling period); to turn it off,
+  remove the row (the files then decide). Cost: one cached read of the managing
   access per worker per `caching.accessMaxAgeSeconds`.
 
 ### Key root: a declared change of the key root, core by core

@@ -364,7 +364,7 @@ function requestClientIp (req: { headers: IncomingHttpHeaders; socket?: { remote
   return clientIp(req);
 }
 
-export { MetadataLoader, MetadataCache, requestClientIp };
+export { MetadataLoader, MetadataCache, requestClientIp, SeriesMetadataImpl };
 
 type UsernameEvent = {
   username: string;

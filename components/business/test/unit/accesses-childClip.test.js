@@ -15,7 +15,8 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { AccessLogic } from '../../src/accesses/AccessLogic.ts';
-import { resolveManagingAccess } from '../../src/accesses/managingAccess.ts';
+import { resolveManagingAccess, childClipOn } from '../../src/accesses/managingAccess.ts';
+import { getConfigSync } from '@pryv/boiler';
 import { childClipEnforced, childClipProblem } from '../../src/accesses/childClipConfig.ts';
 const require = createRequire(import.meta.url);
 const timestamp = require('unix-timestamp');
@@ -169,6 +170,26 @@ describe('[CCVT] AccessLogic: a shared access limited to its managing access', f
     assert.equal(reach.canReachRelationships(), false, 'the managing access no longer reaches relationships');
   });
 
+  it('[CCV10] a platform child access is met with its platform root on the managed store', async () => {
+    const M = (id) => ':_managed:' + id;
+    const root = (permissions) => logic({ id: 'ccv-root', type: 'app', token: 'ccv-root-t', permissions, clientData: { managedStorage: { role: 'root' } } });
+    const child = await logic({ id: 'ccv-pchild', type: 'shared', token: 'ccv-pchild-t', createdBy: 'ccv-root', permissions: [{ streamId: M('reports'), level: 'contribute' }], clientData: { managedStorage: { role: 'child', rootId: 'ccv-root' } } });
+    assert.equal(child.isPlatformAccess(), true, 'fixture: a platform child');
+    assert.equal(await child._getStreamPermissionLevel(M('reports')), 'contribute', 'unattached: its own');
+    child.attachManagingAccess(await root([{ streamId: M(''), level: 'manage' }]));
+    assert.equal(await child._getStreamPermissionLevel(M('reports')), 'contribute', 'a root holding more: its own');
+    assert.equal(await child.canCreateEventsOnStream(M('reports')), true);
+    child.attachManagingAccess(await root([{ streamId: M(''), level: 'read' }]));
+    assert.equal(await child._getStreamPermissionLevel(M('reports')), 'read', 'a root narrowed to read');
+    assert.equal(await child.canCreateEventsOnStream(M('reports')), false);
+    assert.equal(await child.canGetEventsOnStream('reports', '_managed'), true);
+    child.attachManagingAccess(await root([{ streamId: M('other'), level: 'read' }]));
+    assert.equal(await child._getStreamPermissionLevel(M('reports')), 'none', 'a root that lost the grant');
+    assert.equal(await child.canGetEventsOnStream('reports', '_managed'), false);
+    child.attachManagingAccess(null);
+    assert.equal(await child._getStreamPermissionLevel(M('reports')), 'contribute', 'detached: its own again');
+  });
+
   it('[CCV07] accesses.childClip: off (default, unset, the YAML 1.1 boolean) or enforce; any other value counts as enforce and is reported', () => {
     const cfg = (value) => ({ get: (key) => key === 'accesses:childClip' ? value : undefined });
     for (const v of [undefined, null, 'off', false]) {
@@ -179,6 +200,23 @@ describe('[CCVT] AccessLogic: a shared access limited to its managing access', f
     assert.equal(childClipProblem('enforce'), null);
     assert.equal(childClipEnforced(cfg('on')), true);
     assert.match(childClipProblem('on'), /must be 'off' or 'enforce'/);
+  });
+
+  it('[CCV11] childClipOn: a failure to read the setting is thrown, never read as off', function () {
+    let config;
+    try { config = getConfigSync(); } catch { return this.skip(); } // configuration not loaded in this run
+    const own = Object.prototype.hasOwnProperty.call(config, 'get');
+    const get = config.get;
+    config.get = function (key) {
+      if (key === 'accesses:childClip') throw new Error('ccv11 read failure');
+      return get.call(this, key);
+    };
+    try {
+      assert.throws(() => childClipOn(), /ccv11 read failure/);
+    } finally {
+      if (own) config.get = get; else delete config.get;
+    }
+    assert.equal(typeof childClipOn(), 'boolean', 'restored');
   });
 
   it('[CCU28] a level computed against a managing access replaced meanwhile is not served afterwards', async () => {
@@ -287,6 +325,20 @@ describe('[CCVR] resolution of the managing access', function () {
     assert.equal(r.kind, 'managed');
     assert.equal(r.manager, manager);
     assert.equal(st.reads, 0);
+  });
+
+  it('[CCV12] a storage failure rejects (fails closed), for the live row and for the deletion record', async () => {
+    const failing = (which) => ({
+      accesses: {
+        findOne (u, query, opts, cb) { if (which === 'findOne') return cb(new Error('ccv12 ' + which)); cb(null, null); },
+        findDeletionRecords (u, query, opts, cb) { if (which === 'findDeletionRecords') return cb(new Error('ccv12 ' + which)); cb(null, []); }
+      }
+    });
+    for (const which of ['findOne', 'findDeletionRecords']) {
+      const child = childRow('ccvr-app');
+      await assert.rejects(resolve(user(), child, failing(which)), new RegExp('ccv12 ' + which), which);
+      assert.equal(child._managingOutcome, undefined, which + ': nothing remembered');
+    }
   });
 
   it('[CCV06] a shared managing access is limited in turn; a loop or a chain past three accesses is refused', async () => {

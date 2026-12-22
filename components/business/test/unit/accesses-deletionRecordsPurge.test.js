@@ -22,6 +22,10 @@ function fakeRepo (rowsByUser, calls = []) {
       const rows = (rowsByUser[user.id] || []).filter((r) => r.headId == null && r.deleted != null && r.deleted < query.deleted.$lt);
       cb(null, rows);
     },
+    find (user, query, options, cb) {
+      calls.push(['live', user.id]);
+      cb(null, (rowsByUser[user.id] || []).filter((r) => r.headId == null && r.deleted == null && (query.type == null || r.type === query.type)));
+    },
     removeMany (user, query, cb) {
       const rows = rowsByUser[user.id] || [];
       let keep;
@@ -53,7 +57,7 @@ describe('[ADRP] access deletion records purge', function () {
       retentionDays: 30,
       now: () => NOW
     });
-    assert.deepEqual(r, { users: 1, records: 1, versions: 1, failed: 0 });
+    assert.deepEqual(r, { users: 1, records: 1, versions: 1, failed: 0, kept: 0 });
     assert.deepEqual(rows.u1.map((x) => x.id), ['recent', 'live']);
     assert.deepEqual(indexed, ['old']);
   });
@@ -103,6 +107,35 @@ describe('[ADRP] access deletion records purge', function () {
     });
     assert.equal(r.records, 450);
     assert.deepEqual(calls.filter((c) => c[2] === 'records').map((c) => c[3]), [200, 200, 50]);
+  });
+
+  it('[ADR6] the record of a non-personal access a live shared access names as its managing access is kept (and the grant of a kept retired session)', async function () {
+    const old = NOW - 40 * DAY;
+    const rows = {
+      u1: [
+        { id: 'app', type: 'app', deleted: old },
+        { id: 'child', type: 'shared', createdBy: 'app caller-1', deleted: null },
+        { id: 'grant', type: 'app', createdBy: 'system', deleted: old },
+        { id: 'session', type: 'app', createdBy: 'system', clientData: { oauth: { dataGrantId: 'grant' } }, deleted: old },
+        { id: 'ofSession', type: 'shared', createdBy: 'session', deleted: null },
+        { id: 'stampedGrant', type: 'app', createdBy: 'system', deleted: old },
+        { id: 'stamped', type: 'shared', createdBy: 'gone-session', clientData: { oauth: { dataGrantId: 'stampedGrant' } }, deleted: null },
+        { id: 'owner', type: 'personal', deleted: old },
+        { id: 'ofOwner', type: 'shared', createdBy: 'owner', deleted: null },
+        { id: 'deadChildApp', type: 'app', deleted: old },
+        { id: 'deadChild', type: 'shared', createdBy: 'deadChildApp', deleted: old },
+        { id: 'free', type: 'app', deleted: old }
+      ]
+    };
+    const r = await purgeAccessDeletionRecords({
+      accesses: fakeRepo(rows),
+      listUsers: async () => [{ id: 'u1', username: 'a' }],
+      retentionDays: 30,
+      now: () => NOW
+    });
+    assert.equal(r.kept, 4, JSON.stringify(r));
+    assert.deepEqual(rows.u1.filter((x) => x.deleted != null).map((x) => x.id).sort(), ['app', 'grant', 'session', 'stampedGrant']);
+    assert.equal(r.records, 4, 'owner, deadChildApp, deadChild and free removed');
   });
 
   it('[ADR5] retention 0 or absent is off; a bad value refuses the boot', function () {

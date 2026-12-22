@@ -145,7 +145,8 @@ require('@pryv/boiler').init({
       expiry: 0,
       creatorGone: 0,
       clipNarrowed: 0,
-      clipRefused: 0
+      clipRefused: 0,
+      clipSessions: 0
     };
     const lines = [];
     const forcedLines = [];
@@ -163,6 +164,7 @@ require('@pryv/boiler').init({
       counts.creatorGone += res.creatorGone;
       counts.clipNarrowed += res.childClip.narrowed;
       counts.clipRefused += res.childClip.refused;
+      counts.clipSessions += res.childClip.exchangeSessions;
       if (res.findings.length > 0 || res.forcedStreams.length > 0 || res.features.length > 0 || res.expiry.length > 0) counts.usersConcerned++;
       for (const f of res.features) {
         counts.features++;
@@ -254,6 +256,8 @@ require('@pryv/boiler').init({
       'the shared accesses listed above to their creator at each call: ' +
       counts.clipNarrowed + ' narrowed, ' + counts.clipRefused + ' refused' + (enforced ? ' now.' : '.'));
     console.log('  (A shared access whose creator left no trace, "creator absent", is not limited.)');
+    console.log('  Live sessions exchanged from those shared accesses: ' + counts.clipSessions + '. They keep the');
+    console.log('  reach they were minted with until they expire or are exchanged again.');
     console.log('  An accesses.update of a creating app access with its own permissions rewrites the stored');
     console.log('  permissions of the shared accesses it created to match.');
     await exitOnceWritten(0);

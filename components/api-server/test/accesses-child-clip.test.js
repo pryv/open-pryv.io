@@ -272,6 +272,26 @@ describe('[CCUT] accesses: a shared access is limited to its managing access at 
       }
     });
 
+    it('[CCU12B] managed store: a platform child access is held to its platform root, narrowed then without the grant', async function () {
+      const mall = await getMall();
+      if (!mall.storesById.has('_managed')) return this.skip();
+      const M = (id) => ':_managed:' + id;
+      const root = await plant({ type: 'app', name: 'platform:root ' + cuid(), permissions: [{ streamId: M(''), level: 'manage' }], clientData: { managedStorage: { role: 'root' } } });
+      const sid = 'ccu12b-' + cuid();
+      const created = await api('post', 'streams', root.token).send({ id: M(sid), name: sid, parentId: M('') });
+      assert.strictEqual(created.status, 201, JSON.stringify(created.body));
+      const made = await api('post', 'accesses', root.token).send({ type: 'shared', name: 'ccu12b', permissions: [{ streamId: M(sid), level: 'contribute' }] });
+      assert.strictEqual(made.status, 201, JSON.stringify(made.body));
+      const child = made.body.access;
+      assert.deepStrictEqual(child.clientData, { managedStorage: { role: 'child', rootId: root.id } }, 'fixture: a platform child');
+      assert.strictEqual((await createIn(child.token, M(sid))).status, 201, 'fixture: writes before');
+      await narrowDirect(root, [{ streamId: M(''), level: 'read' }]);
+      assertForbidden(await createIn(child.token, M(sid)), 'events.create once the root reads only');
+      assert.strictEqual((await eventsOf(child.token, [M(sid)])).status, 200, 'still reads there');
+      await narrowDirect(root, [{ streamId: M('other-' + cuid()), level: 'read' }]);
+      assertForbidden(await eventsOf(child.token, [M(sid)]), 'events.get once the root lost the grant');
+    });
+
     it('[CCU13] the shared access still reads its own audit trail; the managing access\'s is refused', async function () {
       const config = await getConfig();
       if (!config.get('audit:active')) return this.skip();
@@ -609,6 +629,56 @@ describe('[CCUT] accesses: a shared access is limited to its managing access at 
         accessStorage.findOne = findOne;
         accessStorage.findDeletionRecords = findDeletionRecords;
       }
+    });
+
+    it('[CCU33] a storage failure reading the managing access (live row, then deletion record) fails the request, never serves it unlimited', async function () {
+      const t = await tree();
+      const app = await appAccess([{ streamId: t.A, level: 'read' }, { streamId: t.B, level: 'none' }]);
+      const child = await legacyChild(app.id, [{ streamId: t.A, level: 'read' }]);
+      const goneId = cuid();
+      const ofGone = await legacyChild(goneId, [{ streamId: t.A, level: 'read' }]);
+      const findOne = accessStorage.findOne;
+      const findDeletionRecords = accessStorage.findDeletionRecords;
+      accessStorage.findOne = function (u, query, opts, cb) { if (query?.id === app.id) return cb(new Error('ccu33 findOne')); return findOne.call(this, u, query, opts, cb); };
+      accessStorage.findDeletionRecords = function (u, query, opts, cb) { if (query?.id === goneId) return cb(new Error('ccu33 deletion records')); return findDeletionRecords.call(this, u, query, opts, cb); };
+      try {
+        for (const [what, access] of [['live row', child], ['deletion record', ofGone]]) {
+          cache.unsetAccessLogic(user.id, app);
+          cache.unsetAccessLogic(user.id, access);
+          const res = await getOne(access.token, t.evB);
+          assert.notStrictEqual(res.status, 200, what + ': ' + JSON.stringify(res.body));
+          assert.ok(res.status >= 500, what + ': ' + res.status + ' ' + JSON.stringify(res.body));
+        }
+      } finally {
+        accessStorage.findOne = findOne;
+        accessStorage.findDeletionRecords = findDeletionRecords;
+      }
+      cache.unsetAccessLogic(user.id, child);
+      cache.unsetAccessLogic(user.id, ofGone);
+      assertForbidden(await getOne(child.token, t.evB), 'control: storage back, limited');
+      assert.strictEqual((await getOne(ofGone.token, t.evB)).status, 200, 'control: storage back, creator absent');
+    });
+
+    it('[CCU35] listing: an own entry listed before an own entry that holds it is listed once, inside it', async function () {
+      const t = await tree();
+      const app = await appAccess([{ streamId: t.A, level: 'read' }]);
+      const child = await legacyChild(app.id, [{ streamId: t.B, level: 'read' }, { streamId: t.A, level: 'read' }]);
+      const streams = await listedStreams(child.token);
+      assert.deepStrictEqual(streams.top, [t.A]);
+      assert.strictEqual(streams.all.filter((id) => id === t.B).length, 1, 'A/B once: ' + streams.all);
+    });
+
+    it('[CCU36] switched off while the shared access is cached and limited: the same cached access serves its own permissions, limited again once back on', async function () {
+      const t = await tree();
+      const app = await appAccess([{ streamId: t.A, level: 'read' }, { streamId: t.B, level: 'none' }]);
+      const child = await legacyChild(app.id, [{ streamId: t.A, level: 'read' }]);
+      assertForbidden(await getOne(child.token, t.evB), 'enforce: limited');
+      const cached = cache.getAccessLogicForId(user.id, child.id);
+      await withInjectedConfig({ accesses: { childClip: 'off' } }, async () => {
+        assert.strictEqual((await getOne(child.token, t.evB)).status, 200, 'off: its own permissions');
+        if (cached != null) assert.strictEqual(cache.getAccessLogicForId(user.id, child.id), cached, 'the same cached object');
+      });
+      assertForbidden(await getOne(child.token, t.evB), 'enforce again: limited');
     });
 
     it('[CCU32] accesses.get by the managing access and access-info by the shared access return the stored permissions', async function () {

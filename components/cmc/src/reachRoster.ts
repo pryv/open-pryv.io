@@ -46,6 +46,7 @@ type ReachCaller = {
   canReachRelationships: () => boolean;
   // Limited by a managing access at use time (`accesses.childClip: enforce`).
   isClipped?: () => boolean;
+  getManagingAccess?: () => ReachCaller | null;
   _getStreamPermissionLevel?: (streamId: string) => Promise<string | null | undefined>;
 };
 
@@ -95,15 +96,20 @@ function reachAnchorsOf (access: { isPersonal?: () => boolean; permissions?: unk
 /**
  * The anchors of the calling access as it is used: for an access limited by
  * a managing access, only those it still holds at `read` or above once
- * limited (an anchor the managing access no longer reaches is dropped).
+ * limited (an anchor the managing access no longer reaches is dropped) AND
+ * covered by the managing access's own anchors (as that one is used, in
+ * turn): a managing access whose own entries anchor no scope (a `*` read)
+ * reaches no relationship, so neither does what it manages.
  */
 async function callerAnchorsOf (caller: ReachCaller): Promise<string[] | null> {
   const anchors = reachAnchorsOf(caller);
   if (anchors == null || caller.isClipped?.() !== true || caller._getStreamPermissionLevel == null) return anchors;
+  const manager = caller.getManagingAccess?.() ?? null;
+  const managerAnchors = manager == null ? null : await callerAnchorsOf(manager);
   const kept: string[] = [];
   for (const anchor of anchors) {
     const level = await caller._getStreamPermissionLevel(anchor);
-    if (typeof level === 'string' && READ_LEVELS.has(level)) kept.push(anchor);
+    if (typeof level === 'string' && READ_LEVELS.has(level) && anchorsCover(managerAnchors, anchor)) kept.push(anchor);
   }
   return kept;
 }

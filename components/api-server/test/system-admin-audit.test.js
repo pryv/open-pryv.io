@@ -333,7 +333,8 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
     const nobody = 'syaunodel' + slug();
     assert.ok((await coreRequest.delete('/users/' + nobody)).status >= 400, 'refused without a credential');
     await pause(200);
-    assert.equal((await trail(PLATFORM_TRAIL_USER_ID, 'auth.delete', since, 0)).length, 0, 'a refusal anyone can cause: syslog only');
+    const late = await trail(PLATFORM_TRAIL_USER_ID, 'auth.delete', since, 0);
+    assert.equal(late.length, 0, 'a refusal anyone can cause: syslog only: ' + JSON.stringify({ since, late }));
   });
 
   it('[SYAU10] registrations opted in: a refused registration of a taken username, or of a taken email, stores neither in the platform trail', async () => {

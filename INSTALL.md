@@ -738,7 +738,9 @@ node bin/platform-config.js seed
   grant scoped to the core too; `core.hosting` needs `config:security` from a grant at scope platform and a recent
   second factor, and must name a hosting of the hierarchy (409 `core-hosting-unknown`). A row cannot turn a limit off
   (0 stays a file line), and a row of `accesses.deletionRecords.retentionDays` only keeps the records at least as long
-  as the core's own value (409 `platform-config-lengthen-only`). Nothing is written at upgrade. A rollback to an
+  as the core's own value (409 `platform-config-lengthen-only`). That purge keeps, past the retention, the record of
+  an access a live shared access still names as its creator (with `accesses.childClip: enforce` the record is what
+  refuses that shared access). Nothing is written at upgrade. A rollback to an
   earlier release ignores the per-core rows: they stay in the store, unread, and the core runs on its files.
 - Boot cache: the master of each core keeps a copy of the store values the core applied (both kinds of rows,
   never a secret nor a key marked sensitive) in `platform-config-cache.json` beside the user data root (the
@@ -1049,17 +1051,28 @@ access's `none` and `create-only` entries and forced streams, and its
 ("Access has expired.") once the app access has expired or was deleted. This
 covers shared accesses whose stored permissions were never narrowed (created by
 earlier releases, or before a stream was moved under a shared stream), its
-webhooks (not delivered while the app access forbids `webhooks` or is gone), a
-token exchange of it (the session is minted within the app access) and the
-relationship reach methods. `off` is planned to stop being the default in a
-later release. Stored
+webhooks (one tried while the app access forbids `webhooks` or is gone goes
+`inactive` and stays so: it is reactivated through the API once the app access
+allows it), a token exchange of it (the session is minted within the app
+access, its forced streams included, and expires no later than it) and the
+relationship reach methods (only the scopes the app access itself anchors).
+`off` is planned to stop being the default in a later release. Stored
 permissions are unchanged (`accesses.get` and `access-info` return them), shared
 accesses created by the account owner are not concerned, and one whose creator
 left no trace at all keeps working unlimited (`bin/access-scope-audit.js` lists
-it). Before turning it on, run `node bin/access-scope-audit.js` (read only) on
-the core. A per-core row of the platform store may set `enforce` (applied at
-once); turning it off again stays a file line. Cost: one cached read of the
-managing access per worker per `caching.accessMaxAgeSeconds`.
+it). Two things are not re-cut when the setting is turned on or the app access
+narrowed outside the API (written storage-direct, or a stream moved): sessions
+already obtained by exchanging a shared access keep the reach they were minted
+with until they expire or are exchanged again; and the scopes of a webhook of
+the shared access stay as prepared, so it still signals a change in a stream
+the app access no longer holds (no data is read with it). The remedy for both:
+an `accesses.update` of the app access with its own permissions rewrites the
+stored permissions of the shared accesses that reach further, which re-scopes
+their webhooks and ends the sessions exchanged from them. Before turning it on, run `node bin/access-scope-audit.js` (read only)
+on the core. A per-core row of the platform store can only set `enforce`
+(applied by each worker within the store's polling period); to turn it off,
+remove the row (the files then decide). Cost: one cached read of the managing
+access per worker per `caching.accessMaxAgeSeconds`.
 
 ### Storage used per account
 

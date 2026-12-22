@@ -190,6 +190,15 @@ class AccessLogic {
   }
 
   /**
+   * The attached managing access (see `attachManagingAccess`), or null: for a
+   * reader that judges something the permission maps do not express (the
+   * relationship reach anchors). Read only: never attach or load through it.
+   */
+  getManagingAccess (): AccessLogic | null {
+    return this._managing;
+  }
+
+  /**
    * The store ids this access holds stream permission entries on, with those
    * of the attached managing access, each once: the stores whose entries
    * `getStoresPermissions` gives as candidates.
@@ -1032,7 +1041,7 @@ class AccessLogic {
     if (own == null || own.level == null) return own;
     // A named-only region that decides alone for this access (its own
     // shared-secret substream) is not its managing access's to narrow.
-    if (namedRegionGrant(this, canonicalId) != null) return own;
+    if (namedRegionGrant(this, canonicalId) === true) return own;
     const [storeId] = storeDataUtils.parseStoreIdAndStoreItemId(canonicalId);
     const ownFullId = storeDataUtils.getFullItemId(storeId, own.streamId);
     if (isInjectedPermission({ streamId: ownFullId, level: own.level } as Permission, this.id)) return own;
@@ -1146,12 +1155,13 @@ class AccessLogic {
         if (own != null && policy != null) {
           entry = { streamId: own.streamId, level: own.level == null ? null : narrowerLevel(policy, own.level) };
         }
-        // Limited by a managing access: met with its level here too.
-        if (entry != null && entry.level != null && managing != null) {
-          const theirs = (await managing._managedStoreLevel(canonicalId))?.level ?? null;
-          entry = { streamId: entry.streamId, level: narrowerLevel(theirs, entry.level) };
-        }
       }
+    }
+    // Limited by a managing access (a platform child of its platform root
+    // included): met with its level here too.
+    if (entry != null && entry.level != null && managing != null) {
+      const theirs = (await managing._managedStoreLevel(canonicalId))?.level ?? null;
+      entry = { streamId: entry.streamId, level: narrowerLevel(theirs, entry.level) };
     }
     levels[canonicalId] = { revision, entry };
     return entry;

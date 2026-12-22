@@ -108,8 +108,10 @@ export type ScopeAuditResult = {
   features: FeaturesFinding[];
   expiry: ExpiryFinding[];
   // what `accesses.childClip: enforce` changes: accesses it narrows (reach,
-  // restrictions or lifetime) and accesses it refuses, each counted once
-  childClip: { narrowed: number; refused: number };
+  // restrictions or lifetime) and accesses it refuses, each counted once; and
+  // the live sessions exchanged from those (not re-cut: they keep the reach
+  // they were minted with until they expire or are exchanged again)
+  childClip: { narrowed: number; refused: number; exchangeSessions: number };
 };
 
 /** The stream ids of every `forcedStreams` feature entry of `permissions`, once each. */
@@ -149,7 +151,7 @@ type Creator =
   | { kind: 'live'; id: string; row: AccessRow }
   | { kind: 'gone'; id: string; creator: 'deleted' | 'absent' };
 
-/** Most OAuth hops followed (a session to its grant), as the use-time resolution does. */
+/** Most accesses followed from a child (a session to its grant included), as the use-time resolution does. */
 const MAX_HOPS = 3;
 
 /**
@@ -163,7 +165,7 @@ function creatorOf (child: AccessRow, byId: Map<string, AccessRow>, deletedById:
   if (first == null || first === child.id) return { kind: 'skip' };
   let id: string = first;
   const seen = new Set<string>([child.id as string]);
-  for (let hop = 0; hop <= MAX_HOPS; hop++) {
+  for (let hop = 0; hop < MAX_HOPS; hop++) {
     if (seen.has(id)) break;
     seen.add(id);
     const row: AccessRow | undefined = byId.get(id) ?? deletedById.get(id);
@@ -185,7 +187,7 @@ function creatorOf (child: AccessRow, byId: Map<string, AccessRow>, deletedById:
  */
 export async function auditAccessScope (userId: string, accesses: AccessRow[], deleted: AccessRow[] = [], now: number = Date.now() / 1000): Promise<ScopeAuditResult> {
   const result: ScopeAuditResult = {
-    checked: 0, creatorGone: 0, findings: [], orphans: [], forcedStreams: [], features: [], expiry: [], childClip: { narrowed: 0, refused: 0 }
+    checked: 0, creatorGone: 0, findings: [], orphans: [], forcedStreams: [], features: [], expiry: [], childClip: { narrowed: 0, refused: 0, exchangeSessions: 0 }
   };
   const byId = new Map<string, AccessRow>();
   for (const a of accesses) if (typeof a?.id === 'string') byId.set(a.id, a);
@@ -265,6 +267,13 @@ export async function auditAccessScope (userId: string, accesses: AccessRow[], d
     }
   }
   for (const id of refused) narrowed.delete(id);
-  result.childClip = { narrowed: narrowed.size, refused: refused.size };
+  let exchangeSessions = 0;
+  for (const a of accesses) {
+    const oauth = (a?.clientData as { oauth?: { accessExchange?: unknown; dataGrantId?: unknown } } | null | undefined)?.oauth;
+    if (a?.type !== 'app' || oauth?.accessExchange !== true || typeof oauth.dataGrantId !== 'string') continue;
+    if (typeof a.expires === 'number' && a.expires <= now) continue;
+    if (narrowed.has(oauth.dataGrantId) || refused.has(oauth.dataGrantId)) exchangeSessions++;
+  }
+  result.childClip = { narrowed: narrowed.size, refused: refused.size, exchangeSessions };
   return result;
 }

@@ -376,6 +376,11 @@ describe('[ACCV] accesses: creator carve-outs carried into child accesses', func
       const session = await plant({ type: 'app', permissions: read, createdBy: 'system', modifiedBy: 'system', clientData: { oauth: { dataGrantId: grant } } });
       const ofSession = await child(session);
       await fromCallback((cb) => accessStorage.delete(otherUser, { id: session }, cb));
+      // Sessions exchanged from a listed shared access: a live one counted, an expired one and one of an unlisted access not.
+      const exchangeOf = (subject, extra = {}) => plant({ type: 'app', permissions: read, createdBy: 'system', modifiedBy: 'system', clientData: { oauth: { dataGrantId: subject, accessExchange: true } }, ...extra });
+      await exchangeOf(lacksFeature);
+      await exchangeOf(outlives, { expires: now - 60 });
+      await exchangeOf(ofAbsent);
 
       const out = execFileSync(process.execPath, ['bin/access-scope-audit.js', '--user', other], {
         cwd: repoRoot,
@@ -393,6 +398,7 @@ describe('[ACCV] accesses: creator carve-outs carried into child accesses', func
       assert.match(out, /accesses\.childClip is off on this core\./);
       // Narrowed: lacksFeature, outlives, ofSession; refused: ofExpired, ofDeleted; ofAbsent: not limited.
       assert.match(out, /Set to enforce, it would limit .*: 3 narrowed, 2 refused\./, out);
+      assert.match(out, /Live sessions exchanged from those shared accesses: 1\./, out);
     });
 
     it('[ACCV10B] --help prints the usage and exits 0', function () {

@@ -14,23 +14,37 @@
   and forced-stream sets as unions, candidates from both, `canReadWholeStore`, the handed-down features); the level
   caches are replaced when the managing object changes, and a computation writes into the cache it started with.
   Injected own entries (own audit trail, account lock) and named-only regions (own shared-secret substream) are
-  not narrowed. `narrowerLevel` answers `none` for an unknown level name.
+  not narrowed (a named-only region only when its verdict admits the access). A platform child access is met with
+  its platform root on the managed store too. `getManagingAccess()` gives the attached managing access to a reader
+  that judges what the maps do not express (the reach anchors). `narrowerLevel` answers `none` for an unknown level
+  name, also with the setting `off` (creation checks, the managed-store policy meet): it only narrows, and only a
+  row written storage-direct can hold such a name.
+- `managingAccessIdOf` and `stampedGrantOf` move to `accesses/refs.ts` (re-exported by `managingAccess.ts`).
+  `childClipOn()` reads `off` only while the configuration is not loaded; any other failure to read the setting is
+  thrown.
+- `accesses/deletionRecordsPurge.ts`: a record of a non-personal access that a live shared access names as its
+  managing access (and the grant of such a record of a retired OAuth session) is kept (`kept` in the result and the
+  log line); the repository passed in needs `find`.
 - `MethodContext.attachManagingAccess` replaces the two calls of `checkManagingAccessExpiry` (which still runs,
   unchanged, with the setting `off`). Callers: `eventsGetUtils.ts` (other-store queries of a `*` replacement) and
   `methods/streams.ts` (listing judged per stream for a limited access) no longer read the permission maps directly.
 - Readers outside a method context: `business/src/webhooks/repository.ts` `accessIsUsable` / `accessLogicOf`
   (fire time and the managed-store admission), `routes/oauth2/sessions.ts` `readSubjectAccess` /
   `meetWithSubject` (token exchange of a shared access: refused subject, limited mint with the managing access's
-  carve-outs and restrictions), `cmc/src/reachRoster.ts` (anchors of a limited caller filtered by its limited
-  level).
+  carve-outs, forced streams and restrictions, expiry no later than the resolved managing access's; with `enforce`
+  the resolver alone decides a refusal, an expired OAuth session row no longer does), `cmc/src/reachRoster.ts`
+  (anchors of a limited caller filtered by its limited level and by its managing access's own anchors).
+  `hfs-server/src/metadata_cache.ts` exports `SeriesMetadataImpl` (for its unit test).
 - `business/src/accesses/scopeAudit.ts` / `bin/access-scope-audit.js`: restrictions not carried, expiry beyond the
-  creator, orphan split, OAuth stamp and retired session followed to the grant, and the closing count of what
-  `enforce` changes.
+  creator, orphan split, OAuth stamp and retired session followed to the grant (as many accesses as the resolver
+  follows), the closing count of what `enforce` changes and of the live sessions exchanged from those accesses.
 - Configuration: `config/default-config.yml`, platform-config schema (`CORE`, `live`, the strict value only),
   `config/plugins/config-validation.js`, `bin/init.js` appendix, `INSTALL.md`.
-- Tests: `[CCUT]` (`api-server/test/accesses-child-clip.test.js`), `[CCU18]` in `cmc-reach.test.js`, `[CCU25]` in
-  `oauth2-access-exchange.test.js`, `[ACCV10E]` in `accesses-carveouts.test.js`, `[CCVT]` / `[CCVR]`
-  (`business/test/unit/accesses-childClip.test.js`).
+- Tests: `[CCUT]` (`api-server/test/accesses-child-clip.test.js`), `[CCU18]` in `cmc-reach.test.js`, `[CCU25]`,
+  `[CCU25B]`, `[CCU34]` in `oauth2-access-exchange.test.js`, `[ACCV10E]` in `accesses-carveouts.test.js`, `[ADP3]`
+  in `access-deletions-purge.test.js`, `[CCVT]` / `[CCVR]` (`business/test/unit/accesses-childClip.test.js`),
+  `[ADR6]` (`business/test/unit/accesses-deletionRecordsPurge.test.js`), `[CCU30]`
+  (`hfs-server/test/unit/child-clip-permissions.test.js`).
 
 ### Key root: a declared change (row with two roots, change-root, reads under the previous root)
 

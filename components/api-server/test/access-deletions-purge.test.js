@@ -21,7 +21,7 @@ const { purgeAccessDeletionRecords } = require('business/src/accesses/deletionRe
  */
 describe('[ADPG] access deletion records purge', function () {
   this.timeout(30000);
-  let fixtures, username, userId, personalToken, platform, accesses;
+  let fixtures, fixtureUser, username, userId, personalToken, platform, accesses;
 
   function call (fn) {
     return new Promise((resolve, reject) => fn((err, res) => (err != null ? reject(err) : resolve(res))));
@@ -63,6 +63,7 @@ describe('[ADPG] access deletion records purge', function () {
     username = cuid();
     personalToken = cuid();
     const user = await fixtures.user(username);
+    fixtureUser = user;
     userId = user.attrs.id;
     await user.stream({ id: 'adpg', name: 'Adpg' });
     await user.access({ type: 'personal', token: personalToken });
@@ -127,5 +128,22 @@ describe('[ADPG] access deletion records purge', function () {
     assert.strictEqual(result.failed, 1);
     assert.ok((await deletionIds()).includes(old.id), 'record kept');
     assert.strictEqual((await purge(30)).records, 1, 'removed on the next pass');
+  });
+
+  it('[ADP3] the record of an app access a live shared access names as its creator is kept, removed once that shared access is gone', async function () {
+    const app = await createApp('adpg-managing-' + cuid());
+    await deleteApp(app.id);
+    // A shared access that escaped the cascade (written storage-direct).
+    const childId = cuid();
+    await fixtureUser.access({ id: childId, token: cuid(), type: 'shared', name: 'adpg-child-' + cuid(), createdBy: app.id, modifiedBy: app.id, permissions: [{ streamId: 'adpg', level: 'read' }] });
+    const user = { id: userId, username };
+    await call((cb) => accesses.updateMany(user, { id: app.id }, { $set: { deleted: timestamp.now() - 40 * 24 * 3600 } }, cb));
+    const result = await purge(30);
+    assert.strictEqual(result.kept, 1, JSON.stringify(result));
+    assert.ok((await deletionIds()).includes(app.id), 'record kept');
+    await call((cb) => accesses.removeOne(user, { id: childId }, cb));
+    const after = await purge(30);
+    assert.strictEqual(after.kept, 0, JSON.stringify(after));
+    assert.ok(!(await deletionIds()).includes(app.id), 'record removed');
   });
 });
