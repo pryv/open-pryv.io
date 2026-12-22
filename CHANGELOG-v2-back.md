@@ -18,9 +18,7 @@
   `bin/platform-config.js set --secret` and `import` (`--force`, in the trail record), `secrets rekey --old-root-file`
   (the lagging-core refusal of `--from-key-root-previous`, while a change is declared) and `seed --with-secrets`
   (platform secrets left out), `bin/observability.js set-header --force` (new audit method id `admin.cli.observability.headersForced`,
-  `audit/src/apiMethods/adminOps.ts`). `transferLinksRenewal` answers `{ renewal, changedAt }`;
-  `releaseTransferLinksRow(kv, coreId, at, changedAt)` rewrites a `released` row of an earlier change and carries
-  `left` / `unprocessed`; `transferLinksState(kv, coreIds, since, releasedSince)` (`missing: 'before-change'`).
+  `audit/src/apiMethods/adminOps.ts`).
 - `platformConfig/bootCache.ts`: `dropCacheOfFormerRoot(config)`, called by `defaultKeyRootGuard` right after
   `keyRootAtBoot` (before the master forks): a file used at the start signed under `auth.keyRootPrevious` that the row
   no longer records leaves the `store-cache` scope and is removed. `rewriteBootCache` removes such a file instead of
@@ -79,8 +77,7 @@
   `readKeyRootPreviousForPlatformRows` (the setting, unless this process last read a row that does not record it);
   `verifyKeyRoot` and `noteKeyRootRow` (called by `platformConfig/index.ts` `loadScope` before it opens rows) note
   the row's checks; workers inherit them from the master's environment. `secrets.ts` `openingKeys`,
-  `otlpHeaders.ts` `headersKeys` and `bootCache.ts` `previousMacKey` read through it; the transfer links keep
-  `readKeyRootPrevious`.
+  `otlpHeaders.ts` `headersKeys` and `bootCache.ts` `previousMacKey` read through it.
 - `bin/platform-config.js secrets rekey --from-key-root-previous`: `coresNotUnderThisRoot` (from
   `keyRootChangeState`); refused while a listed core does not report the root in effect, `--force` (now accepted
   there) warns and records `forced` and `coresNotUnderRoot`; the dry run names them.
@@ -92,34 +89,11 @@
   (business), `[PCB23]` (the boot cache signed again), `[KYT2]` extended (only `bin/keys.js` declares or settles a
   change), `[KRCA1]`-`[KRCA3]`, `[KRCA6]`, `[KRCA7]` (api-server, both engines, `keys-root-change-seq.test.js`),
   `[AUG8]` lists the new act.
-- Transfer links mailed again after a change: `autoDeletion/transfer.ts` `linkKeyId(key)` (HMAC under the link key,
-  16 hex), `linkRenewalDue` / `linkRenewalWaiting`, `LINK_RENEWAL_RETRY_SECONDS`; `TransferRecord` gains
-  `claimMailKeyId`, `namedKeyId` and `linkRenewal { keyId, at, doneAt? }`. `sweep.ts`: deps `linkKeyId`,
-  `linkRenewal` (read once per pass), `reportLinkRenewal`; every claim mail and notice at setup records its key id;
-  `renewLinks` reads the record again (changed meanwhile: next pass), marks it, then sends (`claim` or `named`, not
-  counted in `claimMailsSent`); `PassResult` gains `linksRenewed`, `linksWaiting`. `keys/keyRootGuard.ts`:
-  `transferLinksToRenew` (a change declared, or finished with `auth.keyRootPrevious` set), transfer-links rows
-  `key-root/links/<coreId>` (`writeTransferLinksRow`, `parseTransferLinksRow`, `transferLinksState`),
-  `keyRootChangeState.changedAt`. `autoDeletionPolicy.ts` `transferLinkKeyId`, `transferLinksOutliveRoot`;
-  `autoDeletionSweep.ts` wires them (`storages.platformDB`); `account.setAutoDeletion` records `namedKeyId`.
-  `bin/keys.js change-root status` adds `transferLinks` (per core, since the change was declared; after it, the last
-  report); `finish` output and INSTALL step 5 rewritten. A report counts only when made after the core's last start
-  (`transferLinksState` reads the progress rows: `missing: 'before-start'`), and `done` only when every listed core
-  is `released`, `off`, or a real pass that renews, processed every account and found nothing waiting; a core whose
-  link key comes from the root counts every transfer holding a live link (`liveLinkMail`); a dry run counts and
-  reports (`dryRun`); the row gains `unprocessed` (accounts failed or changed meanwhile, `PassResult.unprocessed`)
-  and `mailOff` (`PassResult.linksMailOff`: a mail kind off keeps the transfer waiting, no `doneAt`); after a
-  finished change a core without `auth.keyRootPrevious` marks its row `released` (`transferLinksRenewal`,
-  `releaseTransferLinksRow`). A renewal not sent for its transport, template or kind is unmarked (next pass), a
-  refused one stays marked (a day); the write after the send goes onto the record read again
-  (`settleRenewal`). `finish` prints the transfer-links block; status warns on a core with no pass since its start.
 - `bin/keys.js status --pin-file`: `pinnedDataRoot: false` (exit 2) for a file whose root is not `pinsFrom`.
   `keyRootGuard.ts`: the mismatch of a core under `pinsFrom` (the root before the first of several changes) gets
   `KEY_ROOT_CHANGED_FROM_THIS_ROOT`; a pin derived from `auth.keyRootPrevious` is named so in the start refusal; a
   comment on the follower read of `noteKeyRootRow`.
-- Tests: `[KRLR1]` (business, `autoDeletion-transfer.test.js`), `[KRLR2]` (business), `[KRC4]` extended (the two
-  wordings), `[KRLS1]`-`[KRLS5]` (api-server, both engines, `transfer-link-renewal-seq.test.js`), `[ACTR3A]` (the
-  key id of the notice at setup), `[KRCA6]` extended (a pin file from the new root, exit 2), `[KRCA8]` (exit 4, the
+- Tests: `[KRC4]` extended (the two wordings), `[KRCA6]` extended (a pin file from the new root, exit 2), `[KRCA8]` (exit 4, the
   record with `readBack: false`, through a preload that fails the read back); the `[KRCA]` suite forgets the noted
   roots before each test.
 
@@ -261,63 +235,6 @@
   re-cut); `oauthGrantPurge.grantsOf` leaves the access when the caller is purged; `accessDeletion.exchangeSessionsOf`
   deletes the sessions of a shared access deleted with its managing app. New access-write causes
   `access-exchange-replaced`, `subject-access-changed`.
-
-### Password reset and notices: auto-deletion notices, transfer claim mails
-
-- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
-  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
-- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
-
-### Account transfer: the sweep, the record, the links
-
-- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
-  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
-  completes the transfer once the claimant controls the account, cancels it on account use before a
-  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
-  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
-  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
-  schedule never loses it; a closed record is kept as the record.
-- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
-  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
-  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
-  link is the same and a database dump holds none. Rotating the source key invalidates the links in
-  flight.
-- The delegation methods register the owner's side of the handshake for the transfer
-  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
-  delegation on the core, transfers are not offered.
-- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
-  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
-- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
-  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
-  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
-  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
-- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
-- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
-  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
-- Platform configuration: `account.autoDeletion.transfer.claimWindowDays` is a data policy key
-  (`business/src/platformConfig/schema.ts`, owner only, live), so the schema holds 46 data policy keys;
-  `config/lockdown-profiles/gitops.yml` lists it. Tests `[PCD]` and `[PDX1]` list it.
-- Platform configuration: the six `sendAccountTransfer*` switches (`MAIL_SWITCH_KINDS`) and the six
-  `accountTransfer*Template` keys (`MAIL_TEMPLATE_KEYS`) are store keys, so `platformConfig/schema.ts` holds 90 keys
-  (78 in 2.0.0-rc.103); `config/lockdown-profiles/gitops.yml` lists them and
-  `system-platform-config-services.test.js` samples them.
-- `TransferSendOutcome` gains `no-template` (2.0.0-rc.107 mail fallback).
-- Key root (2.0.0-rc.108): `autoDeletion/state.ts` `resolveLinkKey` takes the root, as `resolveIdentityKey`.
-- Tests (2.0.0-rc.108): `[ACTR2C]` looks for the whole values in the stored ciphertext, as `[ADKS5]`: a 3- or
-  4-character fragment of the plain text ("Ada", "1980") occurs in random ciphertext now and then.
-
-### Key root: the account transfer parts
-
-- `api-server/src/methods/helpers/autoDeletionPolicy.ts`: `transferLinkKeys(config)` (the key in effect; with a
-  dedicated identity key equal to HKDF(root in effect, identity label), a pin, HKDF(root in effect, link label); with `auth.keyRootPrevious`, HKDF(previous root, link
-  label); without repeats). `account.transferClaim` and `account.transferDecline` accept a link under any of them;
-  links are still minted with `transferLinkKey`.
-- `keys/keyStatus.ts`: the transfer-links note says the former links still verify. `bin/keys.js pin`: `--purposes`
-  takes `transfer-identity`; `--include-identity` adds it (no-op without `--purposes`); the links warning is gone.
-- Bootstrap bundle v7: optional `platformSecrets.account.transferIdentitySecretsKey` (base64 of 32 bytes, read with
-  `isBase64Key32` on both sides).
-- `autoDeletion/state.ts` also exports `LINK_KEY_PURPOSE`.
-- Tests: `[KRC8]`, `[KRC8a]`, `[KRCL]` (api-server, both engines).
 
 ## 2.0.0-rc.110 - 2026-12-21
 

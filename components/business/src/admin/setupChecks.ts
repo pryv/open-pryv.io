@@ -58,8 +58,7 @@ function keyRootChangeParts (detail: SetupChecksInput['keyRootDetail']): Array<{
   if (detail.previous === 'not-recorded') {
     out.push({
       status: 'warn',
-      detail: 'auth.keyRootPrevious is not a key root this platform records (the change is finished, or the value is wrong): remove it ' +
-        'once `node bin/keys.js change-root status` shows no account transfer waiting for its links mailed again.'
+      detail: 'auth.keyRootPrevious is not a key root this platform records (the change is finished, or the value is wrong): remove it.'
     });
   }
   return out;

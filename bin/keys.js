@@ -91,19 +91,7 @@ Commands:
            (from its progress row: the root that passed the key-root check at
            its last start, which is not proof that the core serves) and its
            release; the platform secret rows and the telemetry headers still
-           under the previous root; per core, the open account transfers
-           still waiting for their beneficiary mail sent once more with links
-           under the link key in effect (from its auto-deletion sweep, while a
-           change is declared and after it while auth.keyRootPrevious is set
-           there). A count is that of the core's last sweep pass (the first
-           about 10 minutes after a start, then every
-           account.autoDeletion.sweepIntervalMs) and counts only when made
-           after the core's last start; a core with no such pass, in a dry run,
-           unable to mail links again, with accounts not processed or a mail
-           kind off is named as such and leaves the count not done. A count
-           is also judged against the times begin and finish recorded, from
-           the clock of the host where they ran: keep the clocks of the cores
-           and of that host in sync (NTP).
+           under the previous root.
     finish With the configuration of a core under the new root (auth.keyRoot
            the new root, auth.keyRootPrevious the former one): the row records
            the new root only. Refused unless every core runs under the new root
@@ -111,10 +99,7 @@ Commands:
            secret row nor the telemetry headers are left under the previous root
            (\`node bin/platform-config.js secrets rekey --from-key-root-previous\`).
            From then on the platform rows are no longer read under
-           auth.keyRootPrevious; it only verifies the transfer links. Remove it
-           once \`change-root status\` shows no transfer waiting for its links
-           from a sweep pass of every core made after its last start (finish
-           does not wait for them; it prints the same count).
+           auth.keyRootPrevious: remove it from every core.
     abort  With auth.keyRoot the previous root and auth.keyRootPrevious the new
            one: the row records the previous root only, under the same
            conditions mirrored (every core back under the previous root, no row
@@ -254,7 +239,7 @@ async function platformRowsUnder (kv, config, otherRootIkm) {
 
 const PREVIOUS_MEANING = {
   recorded: 'a root this platform records',
-  'not-recorded': 'NOT a root this platform records (the change is finished, or the value is wrong): the platform rows are no longer read under it; remove it once `change-root status` shows no account transfer waiting for its links'
+  'not-recorded': 'NOT a root this platform records (the change is finished, or the value is wrong): the platform rows are no longer read under it; remove it'
 };
 
 async function statusCommand (config, args) {
@@ -524,42 +509,8 @@ async function changeBlock (kv, config) {
  * finished one every core has released with nothing left waiting).
  */
 async function transferLinksBlock (kv, coreIds, change, changedFrom, changedAt) {
-  if (change == null && changedFrom == null) return {};
-  try {
-    const links = await keyRootGuard.transferLinksState(kv, coreIds, change != null ? change.startedAt : 0, changedAt ?? 0);
-    if (change == null && links.released && links.done) return {};
-    return {
-      transferLinks: {
-        waiting: links.waiting,
-        complete: links.complete,
-        done: links.done,
-        cores: links.cores.map((c) => {
-          const listed = c.listed ? {} : { listed: false };
-          if (c.report == null) {
-            return { id: c.id, reported: false, reason: c.missing, ...(c.last != null ? { lastAt: c.last.at } : {}), startedAt: c.startedAt, ...listed };
-          }
-          const r = c.report;
-          return {
-            id: c.id,
-            reported: true,
-            waiting: r.waiting,
-            renews: r.renews,
-            ...(r.off === true ? { off: true } : {}),
-            ...(r.dryRun === true ? { dryRun: true } : {}),
-            ...(r.unprocessed > 0 ? { unprocessed: r.unprocessed } : {}),
-            ...(r.mailOff > 0 ? { mailOff: r.mailOff } : {}),
-            ...(r.released === true ? { released: true } : {}),
-            ...(r.left > 0 ? { left: r.left } : {}),
-            at: r.at,
-            startedAt: c.startedAt,
-            ...listed
-          };
-        })
-      }
-    };
-  } catch (err) {
-    return { transferLinksError: err?.message ?? String(err) };
-  }
+  // No core of this release mails links again: nothing to count.
+  return {};
 }
 
 const iso = (ms) => new Date(ms).toISOString();
@@ -685,8 +636,6 @@ async function changeRootCommand (config, args) {
     console.log('anyway: the cores under the other root cannot open it until switched). Once every core runs under the new root:');
     console.log('  4. node bin/platform-config.js secrets rekey --from-key-root-previous (a dry run first, --dry-run);');
     console.log('  5. node bin/keys.js change-root finish.');
-    console.log('Meanwhile each core\'s auto-deletion sweep mails once more the beneficiary mail of every open account transfer');
-    console.log('whose links were made under another link key (`change-root status` counts those waiting).');
     const recorded = await recordStep(plan, {
       target: {},
       step: 'begin',
@@ -713,15 +662,10 @@ async function changeRootCommand (config, args) {
     console.log('Finished the change of the key root: the platform records the new root (check value ' + res.change.to + ') only.');
     console.log('From now on no core reads a platform secret row, the telemetry headers nor its boot cache under');
     console.log('auth.keyRootPrevious (from its next load of the platform configuration, at the latest its next start: a start');
-    console.log('reads its boot cache before the store, and drops one signed under auth.keyRootPrevious at its key-root check):');
-    console.log('it only still verifies the account-transfer links made under it. Each core\'s auto-deletion sweep mails once');
-    console.log('more, under the link key in effect, the beneficiary mail of every open transfer whose links were made under');
-    console.log('another key, while auth.keyRootPrevious is set there. Next, on every core: remove auth.keyRootPrevious once');
-    console.log('`node bin/keys.js change-root status` shows every core with 0 transfers waiting from a sweep pass made after its');
-    console.log('last start (the first pass comes about 10 minutes after a start, then one every account.autoDeletion.sweepIntervalMs,');
-    console.log('6 hours by default), and restart when convenient; rotate auth.adminAccessKey if it held the previous root; archive');
-    console.log('the previous root offline with the backups made under it (a restore of the platform store from before the change');
-    console.log('needs it). The pins stay: never remove them.');
+    console.log('reads its boot cache before the store, and drops one signed under auth.keyRootPrevious at its key-root check).');
+    console.log('Next, on every core: remove auth.keyRootPrevious and restart when convenient; rotate auth.adminAccessKey if it');
+    console.log('held the previous root; archive the previous root offline with the backups made under it (a restore of the');
+    console.log('platform store from before the change needs it). The pins stay: never remove them.');
     // The instruction and the state together (this does not refuse the step: it is done).
     const links = await transferLinksBlock(kv, coreIds, null, res.change.from, res.row.changed?.at ?? 0);
     if (links.transferLinks != null || links.transferLinksError != null) {

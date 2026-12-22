@@ -8,7 +8,7 @@
 /**
  * The key root: the source every purpose key without a dedicated setting is
  * derived from (HKDF-SHA256, one label per purpose): stored tokens and session
- * ids, the store-key hashes, transfer identities and links, the erasure ledger,
+ * ids, the store-key hashes, the erasure ledger,
  * TOTP secrets, the observability credentials, the SMS destination counters,
  * the `mac` of the platform configuration's boot cache.
  *
@@ -27,11 +27,9 @@
  * without touching stored data.
  *
  * `auth.keyRootPrevious` names the root the platform ran under before
- * `auth.keyRoot`: what was made under it and cannot be re-keyed (the transfer
- * links already mailed) is still accepted while it is set. Nothing is derived
- * from it for new data. The platform rows (secret rows, telemetry headers,
- * boot cache) are read under it only while the platform row records it
- * (`readKeyRootPreviousForPlatformRows`).
+ * `auth.keyRoot`. Nothing is derived from it for new data. The platform rows
+ * (secret rows, telemetry headers, boot cache) are read under it only while
+ * the platform row records it (`readKeyRootPreviousForPlatformRows`).
  */
 
 import { createHmac } from 'node:crypto';
@@ -124,9 +122,7 @@ export function forgetRecordedKeyRootsForTests (): void {
  * platform row that does not record it (after `change-root finish`, or a
  * stray value), so a row sealed under the former root is no longer applied.
  * Before any read of the row in this process (the boot cache, read before the
- * store), the setting as it is. The transfer links read
- * `readKeyRootPrevious` (they stay accepted while it is set). Throws as
- * `readKeyRootPrevious`.
+ * store), the setting as it is. Throws as `readKeyRootPrevious`.
  */
 export function readKeyRootPreviousForPlatformRows (config: ConfigReader): { ikm: string } | null {
   const previous = readKeyRootPrevious(config);
