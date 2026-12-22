@@ -1375,8 +1375,20 @@ function createAccessCreateForgePreventionHook (deps: ReachCreateDeps): Middlewa
       const userId = context.user?.id;
       if (deps.mall == null || typeof userId !== 'string') return next();
       const maxLive = settings.maxLivePerGrant ?? C.REACH_CONFIG_DEFAULTS.maxLivePerGrant;
-      return reachChildrenMod.beforeReachCreate(userId, String(context.access!.id), maxLive, { mall: deps.mall, logger: deps.logger, now: deps.now })
-        .then((r) => (r.ok ? next() : next(reachCreateRefused(deps, r.reason))), (err: unknown) => next(err));
+      const mall = deps.mall;
+      const grantId = String(context.access!.id);
+      // The verdict awaited in its own try, `next` called outside it: a
+      // storage error refuses the create, and the rest of the chain never
+      // runs inside this catch.
+      return (async () => {
+        let r: import('./reachChildren.ts').ReachCreateVerdict;
+        try {
+          r = await reachChildrenMod.beforeReachCreate(userId, grantId, maxLive, { mall, logger: deps.logger, now: deps.now });
+        } catch (err: unknown) {
+          return next(err);
+        }
+        return r.ok ? next() : next(reachCreateRefused(deps, r.reason));
+      })();
     }
     // The one admitted write: a group's core minting a member's access on
     // this account through the delegable (`app`) consent grant it holds.
@@ -1420,8 +1432,9 @@ function createAccessCreateForgePreventionHook (deps: ReachCreateDeps): Middlewa
  * the grant read again (reach turned off since the create loaded it, or this
  * core's switch off: the new child is deleted and the create refused
  * `cmc-reach-stamp-refused` / `reach-off` or `disabled`), then the grant's
- * live reach children counted again (past the cap: deleted, refused
- * `too-many`). Nothing is answered on a refusal: the token never leaves.
+ * live reach children counted again, the new one included (more than the
+ * cap: deleted, refused `too-many`). Nothing is answered on a refusal: the
+ * token never leaves.
  */
 function createReachChildCreatedHook (deps: ReachCreateDeps): Middleware {
   return async function cmcReachChildCreatedHook (context, params, result, next) {

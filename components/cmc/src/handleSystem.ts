@@ -712,7 +712,7 @@ async function turnReachOffOnly (args: {
   const notAllowed = relationshipHostFailure(deps, userId, chosen);
   if (notAllowed != null) return notAllowed;
   const off = await reachOffMod.applyAcceptingSideReachOff(userId, chosen, accessList, deps);
-  if (off.childrenNotDeleted.length > 0) {
+  if (off.childrenNotDeleted.length > 0 || off.relistFailed) {
     return { ok: false, reason: CmcErrorIds.SCOPE_UPDATE_REACH_CHILDREN_LEFT, detail: { accessId: chosen.id, accessIds: off.childrenNotDeleted } };
   }
   content.accessId = chosen.id;
@@ -951,7 +951,7 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
   // reach children are deleted before the requesting side is told.
   if (turnsReachOff && acc != null) {
     const off = await reachOffMod.applyAcceptingSideReachOff(userId, acc, accessList, deps);
-    if (off.childrenNotDeleted.length > 0) {
+    if (off.childrenNotDeleted.length > 0 || off.relistFailed) {
       return { ok: false, reason: CmcErrorIds.SCOPE_UPDATE_REACH_CHILDREN_LEFT, detail: { accessId, accessIds: off.childrenNotDeleted } };
     }
   }

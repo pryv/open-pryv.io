@@ -21,9 +21,12 @@
  *   new child is deleted and the create refused (`disabled` / `reach-off`).
  *   Reach off writes the grant before it lists the children to delete, so a
  *   create that loaded the grant before the switch and inserted after that
- *   list is caught here. Else the live children are counted again, ordered
- *   by `created` then id: a new child ranking at or past the cap (creates
- *   that all passed the first count) is deleted and refused `too-many`.
+ *   list is caught here. Else the live children are counted again, the new
+ *   one included: above the cap, the new child is deleted and refused
+ *   `too-many`. Creates that all passed the first count may all go (each is
+ *   answered 429 and retried); the count never stays above the cap,
+ *   whatever the order of the inserts and the checks: the last kept child
+ *   to be inserted saw every kept child at its check.
  *
  * The new child's delete failing is logged at `error` and the create is
  * still refused (its token never leaves); the child ends at its expiry.
@@ -123,7 +126,8 @@ async function readGrant (userId: string, grantBase: string, deps: ReachChildren
 
 /**
  * After a reach child was inserted: the grant read again (reach off since:
- * refused), then the live children counted again (past the cap: refused).
+ * refused), then the live children counted again, the new one included
+ * (above the cap: refused).
  * A refusal deletes the new child.
  */
 async function afterReachCreate (userId: string, created: CmcAccessLike, settings: { enabled: boolean; maxLivePerGrant: number }, deps: ReachChildrenDeps): Promise<ReachCreateVerdict> {
@@ -139,13 +143,12 @@ async function afterReachCreate (userId: string, created: CmcAccessLike, setting
     if (grant == null || !hasReach(grant.clientData?.cmc?.features)) {
       verdict = { ok: false, reason: 'reach-off' };
     } else {
+      // No ranking: the new child counts itself with every other live child
+      // it sees, and goes when they are more than the cap.
       const now = nowOf(deps);
-      const live = (await childrenOf(userId, grantBase, deps))
-        .filter((a) => !isExpired(a, now))
-        .map((a) => ({ id: baseOf(a.id) ?? '', created: Number((a as { created?: unknown }).created) || 0 }))
-        .sort((x, y) => (x.created - y.created) || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
-      const rank = live.findIndex((x) => x.id === createdBase);
-      if (rank >= settings.maxLivePerGrant) verdict = { ok: false, reason: 'too-many' };
+      const others = (await childrenOf(userId, grantBase, deps))
+        .filter((a) => !isExpired(a, now) && baseOf(a.id) !== createdBase).length;
+      if (others + 1 > settings.maxLivePerGrant) verdict = { ok: false, reason: 'too-many' };
     }
   }
   if (!verdict.ok && createdBase != null) {

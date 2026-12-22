@@ -1124,7 +1124,7 @@ describe('[CMCHOOK] cmc/hooks', () => {
       expireAfter: 300,
       clientData: { cmc: { role: 'reach-child', actor: { name: 'Care App' } } },
     });
-    function fakeMall (accesses, { grantRow = grant(), failDelete = new Set() } = {}) {
+    function fakeMall (accesses, { grantRow = grant(), failDelete = new Set(), failGet = false, failGetOne = false } = {}) {
       const deleted = [];
       const reads = [];
       return {
@@ -1132,8 +1132,8 @@ describe('[CMCHOOK] cmc/hooks', () => {
         reads,
         rows: accesses,
         accesses: {
-          get: async () => accesses,
-          getOne: async (_u, { id }) => { reads.push(id); return grantRow; },
+          get: async () => { if (failGet) throw new Error('listing down'); return accesses; },
+          getOne: async (_u, { id }) => { reads.push(id); if (failGetOne) throw new Error('grant read down'); return grantRow; },
           delete: async (_u, { id }) => {
             if (failDelete.has(id)) throw new Error('storage down');
             deleted.push(id);
@@ -1183,21 +1183,67 @@ describe('[CMCHOOK] cmc/hooks', () => {
       }
     });
 
-    it('[RCAP3] the count after the insert: of creates that all passed the first count, those ranked past the cap are deleted and refused; the live count ends at the cap', async () => {
+    it('[RCAP3] the count after the insert: of creates that all passed the first count, a child that sees more live children than the cap, itself included, is deleted and refused; the live count ends at or below the cap whatever the order of the checks', async () => {
+      for (const order of [['n1', 'n2', 'n3', 'n4'], ['n4', 'n3', 'n2', 'n1'], ['n3', 'n1', 'n4', 'n2']]) {
+        const { factory } = fakeErrors();
+        const rows = [child('n1', { created: NOW - 4 }), child('n2', { created: NOW - 3 }), child('n4', { created: NOW - 2 }), child('n3', { created: NOW - 2 })];
+        const mall = fakeMall(rows);
+        const hook = createReachChildCreatedHook({ errors: factory, reach: settings(), mall, now: () => NOW });
+        const refused = [];
+        for (const id of order) {
+          const result = { access: { ...child(id) } };
+          const err = await runMiddleware(hook, ctx(), {}, result);
+          if (err == null) continue;
+          assert.deepEqual(err.details, { id: 'cmc-reach-stamp-refused', reason: 'too-many' }, order.join());
+          assert.equal(result.access, undefined, 'no access answered');
+          refused.push(id);
+        }
+        assert.deepEqual([...mall.deleted].sort(), [...refused].sort(), 'each refused child deleted');
+        assert.ok(mall.rows.length <= 2, order.join() + ': ' + mall.rows.map((r) => r.id).join());
+      }
+    });
+
+    it('[RCAP7] an earlier create inserted last: it sees the cap passed and goes, even though its `created` is the earlier one; the live count ends at the cap', async () => {
+      // Cap 2, one live child. A and B both passed the first count, A's
+      // `created` before B's; B inserts and is checked, then A.
       const { factory } = fakeErrors();
-      const rows = [child('n1', { created: NOW - 4 }), child('n2', { created: NOW - 3 }), child('n4', { created: NOW - 2 }), child('n3', { created: NOW - 2 })];
+      const rows = [child('x', { created: NOW - 10 })];
       const mall = fakeMall(rows);
       const hook = createReachChildCreatedHook({ errors: factory, reach: settings(), mall, now: () => NOW });
-      const outcomes = {};
-      for (const id of ['n1', 'n2', 'n3', 'n4']) {
-        const result = { access: { ...rows.find((r) => r.id === id) } };
-        const err = await runMiddleware(hook, ctx(), {}, result);
-        outcomes[id] = err == null ? 'kept' : err.details.reason;
-        if (err != null) assert.equal(result.access, undefined, 'no access answered');
+      const b = child('b', { created: NOW - 3 });
+      rows.push(b);
+      assert.equal(await runMiddleware(hook, ctx(), {}, { access: { ...b } }), undefined, 'B kept');
+      const a = child('a', { created: NOW - 5 });
+      rows.push(a);
+      const result = { access: { ...a } };
+      const err = await runMiddleware(hook, ctx(), {}, result);
+      assert.ok(err instanceof Error, 'A refused');
+      assert.deepEqual(err.details, { id: 'cmc-reach-stamp-refused', reason: 'too-many' });
+      assert.equal(result.access, undefined);
+      assert.deepEqual(mall.deleted, ['a']);
+      assert.deepEqual(mall.rows.map((r) => r.id), ['x', 'b']);
+    });
+
+    it('[RCFC1] the count before the insert cannot list the accesses: the create is refused with that error, never let through', async () => {
+      const { factory } = fakeErrors();
+      const mall = fakeMall([], { failGet: true });
+      const params = createParams();
+      const err = await runMiddleware(createAccessCreateForgePreventionHook({ errors: factory, reach: settings(), mall, now: () => NOW }), ctx(), params, {});
+      assert.ok(err instanceof Error, 'refused');
+      assert.equal(err.message, 'listing down');
+    });
+
+    it('[RCFC2] the check after the insert cannot read the grant, or cannot list the accesses: the error is answered, no access in the result, the new child deleted', async () => {
+      for (const [label, opts] of [['grant read', { failGetOne: true }], ['listing', { failGet: true }]]) {
+        const { factory } = fakeErrors();
+        const mall = fakeMall([child('new')], opts);
+        const result = { access: { ...child('new') } };
+        const err = await runMiddleware(createReachChildCreatedHook({ errors: factory, reach: settings(), mall, logger: { error: () => {}, warn: () => {} }, now: () => NOW }), ctx(), {}, result);
+        assert.ok(err instanceof Error, label);
+        assert.equal(err.message, opts.failGetOne ? 'grant read down' : 'listing down', label);
+        assert.equal(result.access, undefined, label);
+        assert.deepEqual(mall.deleted, ['new'], label);
       }
-      // Same second: ordered by id (n3 before n4).
-      assert.deepEqual(outcomes, { n1: 'kept', n2: 'kept', n3: 'too-many', n4: 'too-many' });
-      assert.deepEqual(mall.rows.map((r) => r.id), ['n1', 'n2']);
     });
 
     it('[ROR1] the grant lost reach between the stamp and the insert: the child is deleted, the create answers cmc-reach-stamp-refused / reach-off, no access in the result; this core\'s switch off: disabled', async () => {

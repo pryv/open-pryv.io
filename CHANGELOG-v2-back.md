@@ -7,9 +7,14 @@
 - `cmc/src/reachChildren.ts` (new): `beforeReachCreate` (the grant's expired reach children deleted, at most 50
   per create, best effort; the live ones counted against `cmc:reach:maxLivePerGrant`), `afterReachCreate` (the
   grant re-read from storage: reach off, gone or this core's switch off deletes the new child; the live children
-  counted again, ordered by `created` then id), `isReachChildOf` (shared with `reachOff.deleteReachChildren`).
-  `cmc/src/hooks.ts`: the access-create forge hook's reach branch takes a `mall` and calls the first;
-  `createReachChildCreatedHook` (new, wired after `createAccess`) the second. `cmcReachSettings`: `maxLivePerGrant`.
+  counted again, the new one included: more than the cap deletes it, so the count never stays above the cap
+  whatever the order of concurrent creates), `isReachChildOf` (shared with `reachOff.deleteReachChildren`).
+  `cmc/src/hooks.ts`: the access-create forge hook's reach branch takes a `mall` and awaits the first (a storage
+  error refuses the create); `createReachChildCreatedHook` (new, wired after `createAccess`) the second.
+  `cmcReachSettings`: `maxLivePerGrant`.
+- `cmc/src/reachOff.ts` `applyAcceptingSideReachOff`: when the accesses cannot be listed again after the switch,
+  the list read before is used and `relistFailed` is answered; the scope-update triggers then fail
+  (`cmc-scope-update-reach-children-left`) and are retried, as when a child cannot be deleted.
 - `cmc/src/handleReachAccess.ts`: a `too-many` refusal maps to 429 `cmc-reach-rate-limited`,
   `data.reason: 'accepting-core-cap'`, `Retry-After: 60`. Reuse compares the child with what the accepting core
   stored at the mint (`storedDigest`) and the grant's bound at the mint (`boundDigest`), two optional fields of the
