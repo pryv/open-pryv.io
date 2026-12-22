@@ -379,6 +379,53 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
         restore();
       }
     });
+
+    it('[CCU18] accesses.childClip enforce: a shared access created with the feature loses its anchors and the feature with its managing access', async function () {
+      const accessStorage = (await require('storage').getStorageLayer()).accesses;
+      const cache = require('cache').default;
+      const { fromCallback } = require('utils');
+      const timestamp = require('unix-timestamp');
+      // A fixture account's id is its username.
+      const user = { id: practice.username, username: practice.username };
+      const reachPerm = { feature: 'relationshipReach', setting: 'allowed' };
+      const app = await appAccess([{ streamId: relA.inviteStream, level: 'read' }, reachPerm]);
+      // Created before: planted storage-direct, as the app would have created it.
+      const child = { id: cuid(), token: cuid() };
+      await practice.fixture.access({
+        ...child,
+        name: 'legacy-' + child.id,
+        type: 'shared',
+        permissions: [{ streamId: relA.inviteStream, level: 'read' }, reachPerm],
+        createdBy: app.id,
+        modifiedBy: app.id,
+      });
+      const narrowApp = async (permissions) => {
+        await fromCallback((cb) => accessStorage.updateOne(user, { id: app.id }, { permissions, modified: timestamp.now() }, cb));
+        cache.unsetAccessLogic(user.id, app);
+      };
+      const restore = injectTestConfigSnapshot({ accesses: { childClip: 'enforce' } });
+      try {
+        const before = await roster(child.token);
+        assert.strictEqual(before.status, 200, JSON.stringify(before.body));
+        assert.strictEqual(before.body.entries.length, 1, 'fixture: the anchored relationship ' + JSON.stringify(before.body));
+        // The managing access keeps the feature, loses the anchor.
+        await narrowApp([{ streamId: relB.inviteStream, level: 'read' }, reachPerm]);
+        const noAnchor = await roster(child.token);
+        assert.strictEqual(noAnchor.status, 200, JSON.stringify(noAnchor.body));
+        assert.deepStrictEqual(noAnchor.body.entries, [], 'an anchor its managing access no longer reaches');
+        // The managing access loses the feature.
+        await narrowApp([{ streamId: relA.inviteStream, level: 'read' }]);
+        const refused = await roster(child.token);
+        assert.strictEqual(refused.status, 403, JSON.stringify(refused.body));
+        assert.strictEqual(refused.body.error.data?.id, 'cmc-reach-forbidden');
+      } finally {
+        restore();
+      }
+      // The setting off: its own permissions, as before.
+      const off = await roster(child.token);
+      assert.strictEqual(off.status, 200, JSON.stringify(off.body));
+      assert.strictEqual(off.body.entries.length, 1, JSON.stringify(off.body));
+    });
   });
 
   function reachAccess (token, body) {

@@ -912,7 +912,11 @@ access's `none` and `create-only` entries and forced streams, and its
 `webhooks`, `secretSharing` and `accessCreation` restrictions; it is refused
 ("Access has expired.") once the app access has expired or was deleted. This
 covers shared accesses whose stored permissions were never narrowed (created by
-earlier releases, or before a stream was moved under a shared stream). Stored
+earlier releases, or before a stream was moved under a shared stream), its
+webhooks (not delivered while the app access forbids `webhooks` or is gone), a
+token exchange of it (the session is minted within the app access) and the
+relationship reach methods. `off` is planned to stop being the default in a
+later release. Stored
 permissions are unchanged (`accesses.get` and `access-info` return them), shared
 accesses created by the account owner are not concerned, and one whose creator
 left no trace at all keeps working unlimited (`bin/access-scope-audit.js` lists

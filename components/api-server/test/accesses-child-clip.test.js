@@ -15,11 +15,16 @@ const { execFileSync } = require('node:child_process');
 const timestamp = require('unix-timestamp');
 const { getConfig } = require('@pryv/boiler');
 const storage = require('storage');
-const { fromCallback } = require('utils');
+const http = require('node:http');
+const net = require('node:net');
+const { fromCallback, encryption } = require('utils');
 const { getMall } = require('mall');
 const cache = require('cache').default;
-const { childStorageEngineEnv } = require('test-helpers');
+const synchro = require('cache/src/synchro.ts');
+const { childStorageEngineEnv, pollUntil } = require('test-helpers');
 const { setPolicySourceForTests } = require('business/src/accesses/managedStorePolicy.ts');
+const { WEBHOOKS_FORBIDDEN_MESSAGE, ACCESS_CREATION_FORBIDDEN_MESSAGE } = require('business/src/accesses/AccessLogic.ts');
+const WebhooksRepository = require('business/src/webhooks/repository.ts').default;
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../');
 
@@ -278,6 +283,113 @@ describe('[CCUT] accesses: a shared access is limited to its managing access at 
       assert.strictEqual((await eventsOf(child.token, [':_audit:access-' + child.id])).status, 200);
       assertForbidden(await eventsOf(child.token, [':_audit:access-' + app.id]), 'the managing access\'s audit trail');
     });
+
+    it('[CCU13B] the shared access still reads its own shared-secret substream, which its managing access does not reach', async function () {
+      const t = await tree();
+      const app = await appAccess([{ streamId: t.A, level: 'read' }]);
+      const child = await legacyChild(app.id, [{ streamId: '*', level: 'read' }]);
+      const created = await api('post', 'shared-secrets', child.token)
+        .send({ ttl: 300, title: 'ccu13b', onConsumed: { message: 'Already used.' }, secret: { apiEndpoint: 'https://token@user.pryv.me/' } });
+      assert.strictEqual(created.status, 201, JSON.stringify(created.body));
+      const ns = ':_shared-secrets:' + child.id;
+      const listed = await eventsOf(child.token, [ns]);
+      assert.strictEqual(listed.status, 200, JSON.stringify(listed.body));
+      assert.ok(listed.body.events.some((e) => e.id === created.body.sharedSecret.id), 'its own pending secret');
+      assert.strictEqual((await getOne(child.token, created.body.sharedSecret.id)).status, 200);
+      assertForbidden(await getOne(child.token, t.evZ), 'control: the clip holds outside A');
+    });
+
+    it('[CCU10] the attachment of an event the managing access hides: refused with the token and with a read token', async function () {
+      const t = await tree();
+      const app = await appAccess([{ streamId: t.A, level: 'read' }, { streamId: t.B, level: 'none' }]);
+      const child = await legacyChild(app.id, [{ streamId: t.A, level: 'read' }]);
+      const upload = async (streamId) => {
+        const res = await api('post', 'events', personalToken)
+          .field('event', JSON.stringify({ streamIds: [streamId], type: 'file/attached' }))
+          .attach('file', Buffer.from('ccu10 ' + streamId), { filename: 'f.txt', contentType: 'text/plain' });
+        assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+        return { eventId: res.body.event.id, fileId: res.body.event.attachments[0].id };
+      };
+      const secret = (await getConfig()).get('auth:filesReadTokenSecret');
+      const byToken = (f) => api('get', 'events/' + f.eventId + '/' + f.fileId, child.token).buffer(true);
+      const byReadToken = (f) => coreRequest.get('/' + username + '/events/' + f.eventId + '/' + f.fileId)
+        .query({ readToken: encryption.fileReadToken(f.fileId, child.id, child.token, secret) }).buffer(true);
+      const inA = await upload(t.A);
+      const inB = await upload(t.B);
+      assert.strictEqual((await byToken(inA)).status, 200, 'control: an attachment in A');
+      assert.strictEqual((await byReadToken(inA)).status, 200, 'control: by read token');
+      assertForbidden(await byToken(inB), 'attachment in A/B, token');
+      assertForbidden(await byReadToken(inB), 'attachment in A/B, read token');
+    });
+  });
+
+  describe('features', function () {
+    const webhookOf = (token) => api('post', 'webhooks', token).send({ url: 'https://ccu-' + cuid().slice(-8) + '.example/hook' });
+
+    it('[CCU14] `webhooks: forbidden` given to the managing access: no webhook created, and an existing one is not delivered', async function () {
+      const t = await tree();
+      const app = await appAccess([{ streamId: t.A, level: 'read' }]);
+      const child = await legacyChild(app.id, [{ streamId: t.A, level: 'read' }]);
+      const hook = await webhookOf(child.token);
+      assert.strictEqual(hook.status, 201, JSON.stringify(hook.body));
+      const storageLayer = await storage.getStorageLayer();
+      const repo = new WebhooksRepository(storageLayer.webhooks, storageLayer.events, storageLayer.accesses);
+      assert.strictEqual(await repo.accessIsUsable(user, child.id), true, 'control: usable before');
+      await narrowDirect(app, [{ streamId: t.A, level: 'read' }, { feature: 'webhooks', setting: 'forbidden' }]);
+      const refused = await webhookOf(child.token);
+      assertForbidden(refused, 'webhooks.create');
+      assert.strictEqual(refused.body.error.message, WEBHOOKS_FORBIDDEN_MESSAGE);
+      await withInjectedConfig({ accesses: { childClip: 'off' } }, async () => {
+        assert.strictEqual(await repo.accessIsUsable(user, child.id), true, 'off: its own entries only');
+      });
+      // A fire attempt: the webhook goes inactive, no call is made.
+      const webhook = await repo.getById(user, hook.body.webhook.id);
+      let called = false;
+      webhook.makeCall = async () => { called = true; return { status: 200 }; };
+      await webhook.send('eventsChanged');
+      assert.strictEqual(called, false, 'not delivered');
+      assert.strictEqual(webhook.state, 'inactive');
+      assert.strictEqual((await repo.getById(user, hook.body.webhook.id)).state, 'inactive');
+      // The delivery-time view of the access is limited too.
+      const logic = await repo.accessLogicOf(user, child.id);
+      assert.strictEqual(logic.isClipped(), true);
+      assert.strictEqual(await logic.canGetEventsOnStream(t.Z, 'local'), false);
+    });
+
+    it('[CCU15] `secretSharing: forbidden` given to the managing access: no shared secret created', async function () {
+      const t = await tree();
+      const app = await appAccess([{ streamId: t.A, level: 'read' }]);
+      const child = await legacyChild(app.id, [{ streamId: t.A, level: 'read' }]);
+      const body = { ttl: 300, title: 'ccu15', onConsumed: { message: 'Already used.' }, secret: { apiEndpoint: 'https://token@user.pryv.me/' } };
+      assert.strictEqual((await api('post', 'shared-secrets', child.token).send(body)).status, 201, 'fixture: allowed before');
+      await narrowDirect(app, [{ streamId: t.A, level: 'read' }, { feature: 'secretSharing', setting: 'forbidden' }]);
+      const refused = await api('post', 'shared-secrets', child.token).send(body);
+      assert.strictEqual(refused.status, 403, JSON.stringify(refused.body));
+      assert.strictEqual(refused.body.error.data?.id, 'shared-secret-forbidden');
+    });
+
+    it('[CCU16] `accessCreation: forbidden` given to the managing access: no webhook created, with the access-creation answer', async function () {
+      const t = await tree();
+      const app = await appAccess([{ streamId: t.A, level: 'read' }]);
+      const child = await legacyChild(app.id, [{ streamId: t.A, level: 'read' }]);
+      await narrowDirect(app, [{ streamId: t.A, level: 'read' }, { feature: 'accessCreation', setting: 'forbidden' }]);
+      const refused = await webhookOf(child.token);
+      assertForbidden(refused, 'webhooks.create');
+      assert.strictEqual(refused.body.error.message, ACCESS_CREATION_FORBIDDEN_MESSAGE);
+    });
+
+    it('[CCU17] `selfRevoke` and `selfAudit` forbidden on the managing access stay its own: the shared access reads its trail and deletes itself', async function () {
+      const t = await tree();
+      const app = await appAccess([{ streamId: t.A, level: 'read' }, { feature: 'selfRevoke', setting: 'forbidden' }, { feature: 'selfAudit', setting: 'forbidden' }]);
+      const child = await legacyChild(app.id, [{ streamId: t.A, level: 'read' }]);
+      await listedEventIds(child.token);
+      if ((await getConfig()).get('audit:active')) {
+        assert.strictEqual((await eventsOf(child.token, [':_audit:access-' + child.id])).status, 200, 'its own audit trail');
+      }
+      const deleted = await api('delete', 'accesses/' + child.id, child.token);
+      assert.strictEqual(deleted.status, 200, JSON.stringify(deleted.body));
+      assert.strictEqual(deleted.body.accessDeletion?.id, child.id);
+    });
   });
 
   describe('validity and resolution', function () {
@@ -347,6 +459,29 @@ describe('[CCUT] accesses: a shared access is limited to its managing access at 
       assertForbidden(await getOne(ofGrant.token, t.evB), 'getOne in A/B');
       assert.strictEqual((await getOne(ofGrant.token, t.evA)).status, 200);
     });
+
+    it('[CCU24] created through an OAuth session (stamped with the grant): limited by the grant once the session is retired and gone', async function () {
+      const t = await tree();
+      const grant = await appAccess([{ streamId: t.A, level: 'read' }, { streamId: t.B, level: 'none' }], { createdBy: 'system', modifiedBy: 'system' });
+      const oauth = { dataGrantId: grant.id };
+      const session = await appAccess([{ streamId: t.A, level: 'read' }, { streamId: t.B, level: 'none' }],
+        { createdBy: 'system', modifiedBy: 'system', clientData: { oauth } });
+      const child = await legacyChild(session.id, [{ streamId: t.A, level: 'read' }], { clientData: { oauth } });
+      // Retired: the session expired.
+      await fromCallback((cb) => accessStorage.updateOne(user, { id: session.id }, { expires: timestamp.now() - 10, modified: timestamp.now() }, cb));
+      cache.unsetAccessLogic(user.id, session);
+      assert.strictEqual((await getOne(child.token, t.evA)).status, 200, 'session retired: works');
+      assertForbidden(await getOne(child.token, t.evB), 'session retired: the grant\'s `none`');
+      // Gone: no row and no deletion record left of the session.
+      await fromCallback((cb) => accessStorage.removeOne(user, { id: session.id }, cb));
+      cache.unsetAccessLogic(user.id, session);
+      cache.unsetAccessLogic(user.id, child);
+      assert.strictEqual((await getOne(child.token, t.evA)).status, 200, 'session gone: works');
+      assertForbidden(await getOne(child.token, t.evB), 'session gone: the grant\'s `none`');
+      await narrowDirect(grant, [{ streamId: t.Z, level: 'read' }]);
+      assertForbidden(await eventsOf(child.token, [t.A]), 'the grant narrowed: A');
+      assertForbidden(await getOne(child.token, t.evA), 'the grant narrowed: getOne in A');
+    });
   });
 
   describe('cache and stored permissions', function () {
@@ -362,6 +497,92 @@ describe('[CCUT] accesses: a shared access is limited to its managing access at 
       await narrowDirect(app, [{ streamId: t.A, level: 'read' }, { streamId: t.B, level: 'none' }]);
       assertForbidden(await createIn(child.token, t.A), 'the next write');
       assertForbidden(await getOne(child.token, t.evB), 'the next read');
+    });
+
+    it('[CCU27] another worker narrows the managing access: a broadcast missed holds until the max age, not past it; a broadcast received holds at once', async function () {
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const pair = async () => {
+        const t = await tree();
+        const app = await appAccess([{ streamId: t.A, level: 'contribute' }]);
+        const child = await legacyChild(app.id, [{ streamId: t.A, level: 'contribute' }]);
+        // Requests of each: both cached in this process.
+        assert.strictEqual((await api('get', 'access-info', app.token)).status, 200);
+        assert.strictEqual((await createIn(child.token, t.A)).status, 201);
+        return { t, app, child };
+      };
+      // Another worker's write: the row changes, this process is not told.
+      const narrowElsewhere = (app, A) => fromCallback((cb) =>
+        accessStorage.updateOne(user, { id: app.id }, { permissions: [{ streamId: A, level: 'read' }], modified: timestamp.now() }, cb));
+
+      const restore = injectTestConfigSnapshot({ caching: { accessMaxAgeSeconds: 2 } });
+      await cache.loadConfiguration();
+      try {
+        const missed = await pair();
+        await narrowElsewhere(missed.app, missed.t.A);
+        assert.strictEqual((await createIn(missed.child.token, missed.t.A)).status, 201, 'before the max age: the copy this process holds');
+        await sleep(2500);
+        assertForbidden(await createIn(missed.child.token, missed.t.A), 'after the max age');
+      } finally {
+        restore();
+        await cache.loadConfiguration();
+      }
+
+      const told = await pair();
+      const following = await pollUntil(async () => synchro.isFollowing(user.id), (v) => v === true, { timeoutMs: 3000 });
+      if (!following) return this.skip(); // no cache synchronisation in this run
+      const raw = await connectRawTcp((await getConfig()).get('tcpBroker:port'));
+      try {
+        await narrowElsewhere(told.app, told.t.A);
+        // What the other worker's `unsetAccessLogic` publishes.
+        raw.write(JSON.stringify({
+          t: 'pub',
+          scope: 'cache.' + user.id,
+          event: user.id,
+          payload: { action: synchro.MESSAGES.UNSET_ACCESS_LOGIC, accessId: told.app.id, accessToken: told.app.token }
+        }) + '\n');
+        const gone = await pollUntil(async () => cache.getAccessLogicForId(user.id, told.app.id), (v) => v == null, { timeoutMs: 3000 });
+        assert.strictEqual(gone, null, 'the broadcast reached this process');
+        assertForbidden(await createIn(told.child.token, told.t.A), 'after the broadcast');
+      } finally {
+        raw.destroy();
+      }
+    });
+
+    it('[CCU29] socket.io: the managing access narrowed, the shared access\'s scope on A is pruned at the re-validation and told nothing more', async function () {
+      const ioClient = require('socket.io-client');
+      const setupSocketIO = require('../src/socket-io/index.ts').default;
+      const t = await tree();
+      const app = await appAccess([{ streamId: t.A, level: 'read' }]);
+      const child = await legacyChild(app.id, [{ streamId: t.A, level: 'read' }]);
+      const server = http.createServer(global.app.expressApp);
+      const setup = await setupSocketIO(server, global.app.api, global.app.getCustomAuthFunction('test'));
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const conn = ioClient.connect(`http://127.0.0.1:${server.address().port}/${username}?auth=${child.token}`,
+        { forceNew: true, transports: ['websocket'], reconnection: false });
+      const emit = (name, arg) => new Promise((resolve, reject) => conn.emit(name, arg, (e, r) => (e ? reject(new Error(JSON.stringify(e))) : resolve(r))));
+      try {
+        const err = await new Promise((resolve) => { conn.once('connect', () => resolve(undefined)); conn.once('connect_error', (e) => resolve(e)); });
+        assert.strictEqual(err, undefined, 'connected: ' + err?.message);
+        const keys = [];
+        conn.on('notificationsChanged', (payload) => keys.push(...(payload?.keys ?? [])));
+        const ack = await emit('subscribe', { key: 'on-a', kind: 'events', query: { streams: [t.A] } });
+        assert.deepStrictEqual(ack.keys, ['on-a']);
+        assert.strictEqual((await createIn(personalToken, t.A)).status, 201);
+        await pollUntil(async () => keys.length, (n) => n > 0, { timeoutMs: 5000 });
+        assert.ok(keys.includes('on-a'), 'control: told of a write in A');
+        await narrowDirect(app, [{ streamId: t.Z, level: 'read' }]);
+        setup.manager.revalidateConnections();
+        const scopes = await pollUntil(async () => (await emit('getSubscriptions', {})).scopes, (s) => Object.keys(s ?? {}).length === 0, { timeoutMs: 10000 });
+        assert.deepStrictEqual(scopes, {}, 'the scope on A is pruned');
+        keys.length = 0;
+        assert.strictEqual((await createIn(personalToken, t.A)).status, 201);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        assert.deepStrictEqual(keys, [], 'told nothing more');
+      } finally {
+        conn.disconnect();
+        server.closeAllConnections();
+        await new Promise((resolve) => setup.io.close(() => resolve()));
+      }
     });
 
     it('[CCU31] setting off: the planted shared access reads A/B as before, and no managing access is read for one with an expiry', async function () {
@@ -406,3 +627,23 @@ describe('[CCUT] accesses: a shared access is limited to its managing access at 
     });
   });
 });
+
+/** A raw connection to the pub/sub broker, as another worker holds one. */
+function connectRawTcp (port) {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ port, host: '127.0.0.1' }, () => {
+      socket.removeListener('error', reject);
+    });
+    socket.once('error', reject);
+    let buffer = '';
+    socket.on('data', (chunk) => {
+      buffer += chunk.toString();
+      let nl;
+      while ((nl = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        if (line.length > 0 && JSON.parse(line).t === 'welcome') resolve(socket);
+      }
+    });
+  });
+}

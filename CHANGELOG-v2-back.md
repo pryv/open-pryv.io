@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Accesses: use-time limit of a shared access to its managing access (`accesses.childClip`)
+
+- `business/src/accesses/managingAccess.ts` (new): `resolveManagingAccess` (the single place that says which access
+  a shared access is limited to: `createdBy`, the `clientData.oauth.dataGrantId` stamp, an OAuth session leading
+  to its grant, live or deletion record, depth cap and loop refusal; outcomes that cannot change are remembered on
+  the access), `managingAccessIdOf`, `childClipOn`, `attachResolvedManagingAccess`.
+  `business/src/accesses/childClipConfig.ts` (new): the setting's reading and its configuration check.
+- `AccessLogic.attachManagingAccess` / `isClipped` / `getStoreIdsWithPermissions`: every judgement takes the
+  narrower of the access's own answer and its managing access's (levels through the tree, managed store, exclusion
+  and forced-stream sets as unions, candidates from both, `canReadWholeStore`, the handed-down features); the level
+  caches are replaced when the managing object changes, and a computation writes into the cache it started with.
+  Injected own entries (own audit trail, account lock) and named-only regions (own shared-secret substream) are
+  not narrowed. `narrowerLevel` answers `none` for an unknown level name.
+- `MethodContext.attachManagingAccess` replaces the two calls of `checkManagingAccessExpiry` (which still runs,
+  unchanged, with the setting `off`). Callers: `eventsGetUtils.ts` (other-store queries of a `*` replacement) and
+  `methods/streams.ts` (listing judged per stream for a limited access) no longer read the permission maps directly.
+- Readers outside a method context: `business/src/webhooks/repository.ts` `accessIsUsable` / `accessLogicOf`
+  (fire time and the managed-store admission), `routes/oauth2/sessions.ts` `readSubjectAccess` /
+  `meetWithSubject` (token exchange of a shared access: refused subject, limited mint with the managing access's
+  carve-outs and restrictions), `cmc/src/reachRoster.ts` (anchors of a limited caller filtered by its limited
+  level).
+- `business/src/accesses/scopeAudit.ts` / `bin/access-scope-audit.js`: restrictions not carried, expiry beyond the
+  creator, orphan split, OAuth stamp and retired session followed to the grant, and the closing count of what
+  `enforce` changes.
+- Configuration: `config/default-config.yml`, platform-config schema (`CORE`, `live`, the strict value only),
+  `config/plugins/config-validation.js`, `bin/init.js` appendix, `INSTALL.md`.
+- Tests: `[CCUT]` (`api-server/test/accesses-child-clip.test.js`), `[CCU18]` in `cmc-reach.test.js`, `[CCU25]` in
+  `oauth2-access-exchange.test.js`, `[ACCV10E]` in `accesses-carveouts.test.js`, `[CCVT]` / `[CCVR]`
+  (`business/test/unit/accesses-childClip.test.js`).
+
 ### Tests: a tool started by a test reaches the test's own databases
 
 - `components/test-helpers/src/testStorageEngines.ts`: `childStorageEngineEnv()` (alias `childTestEnv()`) also

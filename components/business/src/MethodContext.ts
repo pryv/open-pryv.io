@@ -14,8 +14,7 @@ const { fromCallback } = require('utils');
 const timestamp = require('unix-timestamp');
 const AccessLogic = require('./accesses/AccessLogic.ts').default;
 const { managingAccessBase } = require('./accesses/refs.ts');
-const { resolveManagingAccess } = require('./accesses/managingAccess.ts') as typeof import('./accesses/managingAccess.ts');
-const { childClipEnforced } = require('./accesses/childClipConfig.ts') as typeof import('./accesses/childClipConfig.ts');
+const { resolveManagingAccess, childClipOn } = require('./accesses/managingAccess.ts') as typeof import('./accesses/managingAccess.ts');
 const APIError = require('errors').APIError;
 const errors = require('errors').factory;
 const { getUsersRepository } = require('business/src/users/index.ts');
@@ -428,11 +427,7 @@ class MethodContext {
   async attachManagingAccess (storage: StorageLike) {
     const access = this.access;
     if (access == null) return;
-    let enforced = false;
-    try {
-      enforced = childClipEnforced(require('@pryv/boiler').getConfigSync());
-    } catch { /* config not booted (unit contexts): not enforced */ }
-    if (!enforced) {
+    if (!childClipOn()) {
       // Switched off while this (cached) access was limited: unlimited again.
       if (access.isClipped()) access.attachManagingAccess(null);
       return await this.checkManagingAccessExpiry(storage);

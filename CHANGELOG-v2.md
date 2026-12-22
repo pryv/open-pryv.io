@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+### Accesses: a shared access can be limited to its managing access when it is used (opt-in in this release)
+
+- New setting `accesses.childClip` (`off` | `enforce`, per core; **`off` by default in this release, planned to
+  become `enforce` by default in a later release**). With `enforce`, a shared access created by an app access (or
+  through an OAuth session: by that session's consent grant) is held, at each call, to what that app access holds
+  at that moment: per stream the narrower of the two levels (`create-only` and `read` together give nothing), the
+  app access's `none` and `create-only` entries and its forced streams, and its `webhooks`, `secretSharing` and
+  `accessCreation` restrictions. It stops working ("Access has expired.") once the app access has expired, or was
+  deleted, whatever its own expiry. This also applies to shared accesses created before carve-outs, forced streams
+  and restrictions were handed down at creation, whose stored permissions were never narrowed, and to a stream
+  moved under a shared stream afterwards.
+- The same limit applies to what is not a direct API call of the shared access: its webhooks stop firing (they go
+  `inactive`) while the app access forbids `webhooks`, has expired or is gone; a token exchange of it
+  (`urn:pryv:params:oauth:token-type:access`) mints a session limited to the app access at the time of the
+  exchange (the session lives at most its exchange lifetime; an update of the app access ends it, as before); the
+  relationship reach methods answer `cmc-reach-forbidden` once the app access no longer holds
+  `relationshipReach: allowed`, and cover only the scopes the app access still reaches.
+- `selfRevoke` and `selfAudit` are not concerned: they stay each access's own (a shared access may still delete
+  itself and read its own audit trail whatever its app access carries).
+- Stored permissions are unchanged: `accesses.get`, `accesses.getOne` and `access-info` return them as before. A
+  shared access created by the account owner is not concerned, nor is one whose creator left no trace at all (no
+  row, no deletion record): it keeps working and is listed by `bin/access-scope-audit.js`.
+- **Operator steps.** Before setting `enforce` on a core, run `node bin/access-scope-audit.js` there (read only).
+  It now also lists shared accesses lacking a restriction their creator holds, those outliving their creator (no
+  expiry or a later one, or a creator already expired), splits the accesses no longer managed into "creator
+  deleted" (refused with `enforce`) and "creator absent" (not limited), checks an access created through an OAuth
+  session against its consent grant, and closes with whether the setting is on and how many shared accesses it
+  narrows or refuses on this core. An `accesses.update` of a creating app access with its own permissions rewrites
+  the stored permissions of what it created to match. The setting is read at each call: a per-core row of the
+  platform store may set `enforce`; turning it off again is a file line. Cost: one cached read of the managing
+  access per worker per `caching.accessMaxAgeSeconds`.
+
 ### OAuth: client credentials for a registry client bound to one account
 
 - `bin/oauth-client.js create-registry --account-binding` (also on `update`, a vetted field) registers a client

@@ -44,6 +44,9 @@ type ReachCaller = {
   clientData?: { oauth?: { dataGrantId?: unknown; grantOf?: unknown; launch?: { reach?: { id?: unknown } | null } | null } | null } | null;
   isPersonal: () => boolean;
   canReachRelationships: () => boolean;
+  // Limited by a managing access at use time (`accesses.childClip: enforce`).
+  isClipped?: () => boolean;
+  _getStreamPermissionLevel?: (streamId: string) => Promise<string | null | undefined>;
 };
 
 /** A principal access row (read live), or null when gone. */
@@ -87,6 +90,22 @@ function anchorsOfPermissions (permissions: unknown): string[] {
 function reachAnchorsOf (access: { isPersonal?: () => boolean; permissions?: unknown }): string[] | null {
   if (typeof access.isPersonal === 'function' && access.isPersonal()) return null;
   return anchorsOfPermissions(access.permissions);
+}
+
+/**
+ * The anchors of the calling access as it is used: for an access limited by
+ * a managing access, only those it still holds at `read` or above once
+ * limited (an anchor the managing access no longer reaches is dropped).
+ */
+async function callerAnchorsOf (caller: ReachCaller): Promise<string[] | null> {
+  const anchors = reachAnchorsOf(caller);
+  if (anchors == null || caller.isClipped?.() !== true || caller._getStreamPermissionLevel == null) return anchors;
+  const kept: string[] = [];
+  for (const anchor of anchors) {
+    const level = await caller._getStreamPermissionLevel(anchor);
+    if (typeof level === 'string' && READ_LEVELS.has(level)) kept.push(anchor);
+  }
+  return kept;
 }
 
 /** Whether `anchors` (null: every scope) cover `scopeStreamId`, by segment prefix. */
@@ -140,7 +159,7 @@ async function reachAuthorityOf (caller: ReachCaller, deps: AuthorityDeps): Prom
   const launchId = caller.clientData?.oauth?.launch?.reach?.id;
   const launchReachId = typeof launchId === 'string' && launchId.length > 0 ? launchId : null;
   if (principal.kind === 'personal') return { principal, covers: () => true, launchReachId, clientId: null };
-  const callerAnchors = reachAnchorsOf(caller) ?? [];
+  const callerAnchors = (await callerAnchorsOf(caller)) ?? [];
   if (principal.kind === 'access') {
     return { principal, covers: (s) => anchorsCover(callerAnchors, s), launchReachId, clientId: null };
   }

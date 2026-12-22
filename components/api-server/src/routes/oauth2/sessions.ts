@@ -38,7 +38,10 @@ import type { DataGrant, GlueEnv, OAuthLineage } from './types.ts';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import { parseAccessRef, managingAccessBase } from 'business/src/accesses/refs.ts';
 import { accessMayBeAddressedAs } from 'business/src/accesses/aliasAddressing.ts';
-import { permissionKey } from 'business/src/accesses/permissionSet.ts';
+import { permissionKey, INHERITED_RESTRICTION_FEATURES } from 'business/src/accesses/permissionSet.ts';
+import AccessLogic from 'business/src/accesses/AccessLogic.ts';
+import { childClipOn, resolveManagingAccess } from 'business/src/accesses/managingAccess.ts';
+import type { ManagingAccessStorage, ManagingResolution } from 'business/src/accesses/managingAccess.ts';
 import type { Permission } from 'business/src/types/public.ts';
 import { getPlatform } from 'platform';
 import { createHash } from 'node:crypto';
@@ -917,6 +920,13 @@ export function createSessions (env: GlueEnv) {
         expires = expires == null ? managing.expires : Math.min(expires, managing.expires);
       }
     }
+    // `accesses.childClip: enforce`: refused as the data API refuses it (its
+    // managing access expired or was deleted); the limit itself applies when
+    // the permissions are met (`meetWithSubject`).
+    if (access.type === 'shared' && childClipOn()) {
+      const resolution = await resolveSubjectManager(user, access);
+      if (resolution.kind === 'expired' || resolution.kind === 'orphan') return null;
+    }
     const clientData = access.clientData != null && typeof access.clientData === 'object' ? access.clientData as Record<string, unknown> : {};
     const alias = typeof access.alias === 'string' && access.alias.length > 0 ? access.alias : null;
     return {
@@ -958,9 +968,46 @@ export function createSessions (env: GlueEnv) {
     // The access as the "grant" of a created child: a requested stream below
     // one it holds is kept, its narrower entries below are appended, its
     // forbidden restrictions reach the session.
-    return await effectiveChildPermissions(userId,
-      { id: subjectAccessId, type: 'shared', permissions: canonicalPermissions(held) },
-      canonicalPermissions(requested));
+    const subject = { id: subjectAccessId, type: 'shared', permissions: canonicalPermissions(held) };
+    if (!childClipOn()) return await effectiveChildPermissions(userId, subject, canonicalPermissions(requested));
+    return await meetWithLimitedSubject(userId, subject, canonicalPermissions(requested));
+  }
+
+  /**
+   * `meetWithSubject` with `accesses.childClip: enforce`: the access as it is
+   * used, limited by its managing access as it is now (a level the managing
+   * access no longer holds, its narrower entries, the restrictions it hands
+   * down). At mint only: the session lives at most the exchange lifetime at
+   * that reach, and an update of the managing access ends it.
+   */
+  async function meetWithLimitedSubject (userId: string, subject: { id: string; type: string; permissions: Array<Record<string, unknown>> },
+    requested: Array<Record<string, unknown>>): Promise<{ permissions: Array<Record<string, unknown>>; hasReach: boolean }> {
+    const username = await resolveUsername(userId);
+    const row = username == null ? null : await liveSharedAccess({ id: userId, username }, subject.id);
+    if (row == null) return { permissions: [], hasReach: false };
+    const resolution = await resolveSubjectManager({ id: userId, username: username as string }, row);
+    if (resolution.kind === 'expired' || resolution.kind === 'orphan') return { permissions: [], hasReach: false };
+    if (resolution.kind !== 'managed') return await effectiveChildPermissions(userId, subject, requested);
+    const manager = resolution.manager;
+    // The restrictions the managing access hands down, as the subject's own;
+    // the default-deny reach only while the managing access holds it.
+    const handedDown = INHERITED_RESTRICTION_FEATURES
+      .filter((feature) => manager._featureSetting(feature) === 'forbidden')
+      .map((feature) => ({ feature, setting: 'forbidden' }));
+    const own = subject.permissions.filter((p) => !(p.feature === 'relationshipReach' && !manager.canReachRelationships()));
+    const limited = { ...subject, permissions: own.concat(handedDown) };
+    const logic = new AccessLogic(userId, limited);
+    await logic.loadPermissions();
+    logic.attachManagingAccess(manager);
+    const met = await effectiveChildPermissions(userId, limited, requested, logic);
+    if (met.hasReach) await manager.inheritCarveOuts({ permissions: met.permissions as never });
+    return met;
+  }
+
+  /** The managing access of a shared access being exchanged (`accesses/managingAccess.ts`). */
+  async function resolveSubjectManager (user: { id: string; username: string }, row: DataGrant): Promise<ManagingResolution> {
+    return await resolveManagingAccess(user, row as Parameters<typeof resolveManagingAccess>[1],
+      { storage: storageLayer as unknown as ManagingAccessStorage, useCache: true });
   }
 
   /**

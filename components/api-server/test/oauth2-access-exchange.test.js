@@ -764,4 +764,40 @@ describe('[OAXE] OAuth token exchange of a shared access, end to end', function 
     assert.ok(results.some((r) => r.status === 200));
     assert.ok((await accesses(who)).filter((a) => a.name === 'oauth:' + axId).length <= 16);
   });
+
+  it('[CCU25] accesses.childClip enforce: a shared access holding more than its managing app mints a session limited to the app', async () => {
+    const who = await newUser();
+    const post = async (streamId) => {
+      const res = await coreRequest.post('/' + who.username + '/events').set('Authorization', who.token).send({ streamIds: [streamId], type: 'note/txt', content: streamId });
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      return res.body.event.id;
+    };
+    const inA = await post('a');
+    const inA2 = await post('a2');
+    const appId = cuid();
+    await who.fu.access({ id: appId, token: cuid(), type: 'app', name: 'manager-' + cuid(), permissions: [{ streamId: 'a', level: 'read' }, { streamId: 'a2', level: 'none' }] });
+    // Created before carve-outs were carried, and holding b its app no longer holds.
+    const childToken = cuid();
+    await who.fu.access({ token: childToken, type: 'shared', name: 'legacy-' + cuid(), permissions: [{ streamId: 'a', level: 'read' }, { streamId: 'b', level: 'read' }], createdBy: appId, modifiedBy: appId });
+    const off = await exchanged(childToken, who.username, { scope: 'read/a read/b' });
+    assert.deepEqual(streamsOf(await rowByToken(who, off.access_token)), ['a:read', 'b:read'], 'off: the stored permissions');
+    await withInjectedConfig({ accesses: { childClip: 'enforce' } }, async () => {
+      const x = await exchanged(childToken, who.username, { scope: 'read/a read/b read/c' });
+      // b: a mask (the app holds nothing there), c: not held.
+      assert.deepEqual(streamsOf(await rowByToken(who, x.access_token)), ['a2:none', 'a:read', 'b:none']);
+      // The resource server's own token for it reads.
+      const d = await rsExchange(x.access_token);
+      assert.equal(d.status, 200, JSON.stringify(d.body));
+      const token = d.body.access_token;
+      const read = await readStream(who, token, 'a');
+      assert.equal(read.status, 200, JSON.stringify(read.body));
+      const ids = read.body.events.map((e) => e.id);
+      assert.ok(ids.includes(inA), 'reads a');
+      assert.ok(!ids.includes(inA2), 'not the managing app\'s carve-out');
+      const one = await coreRequest.get('/' + who.username + '/events/' + inA2).set('Authorization', token);
+      assert.equal(one.status, 403, JSON.stringify(one.body));
+      const onB = await readStream(who, token, 'b');
+      assert.equal(onB.status, 403, JSON.stringify(onB.body));
+    });
+  });
 });

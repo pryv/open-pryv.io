@@ -6,9 +6,11 @@
  */
 import timestamp from 'unix-timestamp';
 import { fromCallback } from 'utils';
+import { getConfigSync } from '@pryv/boiler';
 import cache from 'cache';
 import AccessLogic from './AccessLogic.ts';
 import { managingAccessBase, SYSTEM_CREATED_BY } from './refs.ts';
+import { childClipEnforced } from './childClipConfig.ts';
 
 /**
  * Which access a `shared` access is limited to when it is used: the single
@@ -74,6 +76,31 @@ export async function resolveManagingAccess (user: User, child: Child, options: 
   const resolution = await resolveFrom(user, child, options, seen, 0);
   if (REMEMBERED.has(resolution.kind)) child._managingOutcome = resolution.kind as Child['_managingOutcome'];
   return resolution;
+}
+
+/**
+ * Whether `accesses.childClip` is `enforce` on this core, read now (the key
+ * is live); false while the configuration is not loaded (unit contexts).
+ */
+export function childClipOn (): boolean {
+  try {
+    return childClipEnforced(getConfigSync());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The resolution of `child`, applied to it: its managing access attached
+ * (none when it is not limited), or null when it is refused (`expired`,
+ * `orphan`). For the readers that load an access outside a method context
+ * (webhook delivery, token exchange). `child` must be loaded.
+ */
+export async function attachResolvedManagingAccess (user: User, child: AccessLogicInstance & Child, options: ResolveOptions): Promise<AccessLogicInstance | null> {
+  const resolution = await resolveManagingAccess(user, child, options);
+  if (resolution.kind === 'expired' || resolution.kind === 'orphan') return null;
+  child.attachManagingAccess(resolution.kind === 'managed' ? resolution.manager : null);
+  return child;
 }
 
 /** The id of the access that manages `row`, or null when it names none. */

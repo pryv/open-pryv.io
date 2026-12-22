@@ -341,6 +341,60 @@ describe('[ACCV] accesses: creator carve-outs carried into child accesses', func
       assert.strictEqual(fs.existsSync(auditDbPath), false, 'the tool created an audit database for the account');
     });
 
+    it('[ACCV10E] lists restrictions not carried, children outliving their creator, the orphan split, and what accesses.childClip changes', async function () {
+      // An account of its own: the closing counts are this account's.
+      const other = cuid();
+      const otherFixture = await getNewFixture().user(other);
+      const otherUser = { id: other, username: other };
+      const s = { A: 'a' + cuid(), B: 'b' + cuid() };
+      const a = await otherFixture.stream({ id: s.A, name: s.A });
+      await a.stream({ id: s.B, name: s.B });
+      const now = Date.now() / 1000;
+      const read = [{ streamId: s.A, level: 'read' }];
+      const plant = async (attrs) => {
+        const id = cuid();
+        await otherFixture.access({ name: attrs.type + ' ' + id, token: cuid(), ...attrs, id });
+        return id;
+      };
+      const child = (creator, extra = {}) => plant({ type: 'shared', permissions: read, createdBy: creator, modifiedBy: creator, ...extra });
+      // A restriction its creator holds and it does not.
+      const noHooks = await plant({ type: 'app', permissions: [...read, { feature: 'webhooks', setting: 'forbidden' }] });
+      const lacksFeature = await child(noHooks);
+      // Outliving a creator that expires later, and one whose creator has expired.
+      const expiring = await plant({ type: 'app', permissions: read, expires: now + 3600 });
+      const outlives = await child(expiring);
+      const expired = await plant({ type: 'app', permissions: read, expires: now - 60 });
+      const ofExpired = await child(expired, { expires: now + 3600 });
+      // Creator deleted (its deletion record says app), creator absent (no trace).
+      const deletedApp = await plant({ type: 'app', permissions: read });
+      const ofDeleted = await child(deletedApp);
+      await fromCallback((cb) => accessStorage.delete(otherUser, { id: deletedApp }, cb));
+      const absentCreator = cuid();
+      const ofAbsent = await child(absentCreator);
+      // Created through an OAuth session since retired and deleted: checked against the consent grant.
+      const grant = await plant({ type: 'app', permissions: [...read, { streamId: s.B, level: 'none' }], createdBy: 'system', modifiedBy: 'system' });
+      const session = await plant({ type: 'app', permissions: read, createdBy: 'system', modifiedBy: 'system', clientData: { oauth: { dataGrantId: grant } } });
+      const ofSession = await child(session);
+      await fromCallback((cb) => accessStorage.delete(otherUser, { id: session }, cb));
+
+      const out = execFileSync(process.execPath, ['bin/access-scope-audit.js', '--user', other], {
+        cwd: repoRoot,
+        env: { ...process.env, NODE_ENV: process.env.NODE_ENV || 'test', ...childStorageEngineEnv() },
+        encoding: 'utf8'
+      });
+      const line = (id) => out.split('\n').filter((l) => l.includes('access ' + id + ' ')).join('\n');
+      assert.match(line(lacksFeature), /created by .*\): lacks its creator's restrictions webhooks: forbidden/, out);
+      assert.match(line(outlives), /\): no expiry, after its creator \(/, out);
+      assert.match(line(ofExpired), /\): its creator expired /, out);
+      assert.match(line(ofDeleted), /no longer managed \(creator deleted; no expiry\)/, out);
+      assert.match(line(ofAbsent), /no longer managed \(creator absent; no expiry\)/, out);
+      assert.ok(line(ofSession).includes('created by ' + grant + '): reaches a carve-out (1 missing entry)'), out);
+      assert.ok(!line(ofSession).includes('no longer managed'), 'a retired session leads to its grant: ' + out);
+      assert.match(out, /accesses\.childClip is off on this core\./);
+      // Narrowed: lacksFeature, outlives, ofSession; refused: ofExpired, ofDeleted; ofAbsent: not limited.
+      assert.match(out, /Set to enforce, it would limit .*: 3 narrowed, 2 refused\./, out);
+    });
+
     it('[ACCV10B] --help prints the usage and exits 0', function () {
       const out = execFileSync(process.execPath, ['bin/access-scope-audit.js', '--help'], { cwd: repoRoot, encoding: 'utf8' });
       assert.match(out, /Report only: nothing is written/);
