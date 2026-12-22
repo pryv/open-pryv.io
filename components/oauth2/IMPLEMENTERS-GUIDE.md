@@ -122,7 +122,7 @@ Every grant + revoke path calls into `src/audit.ts`. Available event types:
 | `oauth.nonce.reused` | `{ clientId, userId, codeId }`: an OpenID Connect nonce replayed at a code exchange (no nonce in it) |
 | `oauth.token.issued.<grant_type>` | `{ clientId, grantedScope, userId?, accessId }`; a client bound to one account adds `dataGrantAccessId`, `bound: true`, `reused` |
 | `oauth.token.client_credentials_refused` | `{ clientId, reason }`: an authenticated client-credentials request of a client bound to one account refused (`not-entitled`, `request-shape`, `no-binding`, `wrong-core`, `account-unknown`, `account-suspended`, `no-grant`, `audience-binding-off`, `scope-refused`, `too-many-sessions`); syslog only |
-| `oauth.client.account_bound` | `{ clientId, userId, source? }`: a client registered with an account binding was bound, by its first consent or by the operator CLI's `bind` (`source: 'operator'`) |
+| `oauth.client.account_bound` | `{ clientId, userId, source? }`: a client registered with an account binding was bound by the operator CLI's `bind` (`source: 'operator'`); a consent never binds (a first consent of 2.0.0-rc.111 wrote it without `source`) |
 | `oauth.client.account_unbound` | `{ clientId, boundUserId, source: 'operator' }`: the operator CLI released a binding; syslog only |
 | `oauth.token.refreshed` | `{ clientId, userId, oldTokenId, newTokenId, retiredAccessId? }` |
 | `oauth.token.reuse_detected` | `{ clientId, userId, dataGrantAccessId?, codeId, reason }`: a consumed or ended refresh token presented again (`reason`: `revoked-token`, `foreign-client`, `within-grace`, `chain-revoked`) |

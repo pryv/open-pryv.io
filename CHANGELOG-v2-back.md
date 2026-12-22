@@ -2,7 +2,26 @@
 
 ## Unreleased
 
-### Relationship reach and client assertion review fixes
+### Relationship reach review fixes
+
+- `cmc/src/reachChildren.ts` (new): `beforeReachCreate` (the grant's expired reach children deleted, at most 50
+  per create, best effort; the live ones counted against `cmc:reach:maxLivePerGrant`), `afterReachCreate` (the
+  grant re-read from storage: reach off, gone or this core's switch off deletes the new child; the live children
+  counted again, ordered by `created` then id), `isReachChildOf` (shared with `reachOff.deleteReachChildren`).
+  `cmc/src/hooks.ts`: the access-create forge hook's reach branch takes a `mall` and calls the first;
+  `createReachChildCreatedHook` (new, wired after `createAccess`) the second. `cmcReachSettings`: `maxLivePerGrant`.
+- `cmc/src/handleReachAccess.ts`: a `too-many` refusal maps to 429 `cmc-reach-rate-limited`,
+  `data.reason: 'accepting-core-cap'`, `Retry-After: 60`. Reuse compares the child with what the accepting core
+  stored at the mint (`storedDigest`) and the grant's bound at the mint (`boundDigest`), two optional fields of the
+  reach ledger record (`reachLedger.storedDigestOf`).
+- `api-server/src/methods/helpers/oauthSessionReconcile.ts`: `deleteAccessExchangeSessionsOfAccount`, called by
+  `streams.update` on a `parentId` change (deletion cause `stream-moved`); a failure is logged, the move stands.
+- `oauth2/src/routes/accept.ts`, `offer.ts`: the account binding is read, never written, at consent
+  (`clientBindingRefusal`: `client-not-bound`, `client-bound-elsewhere`); `bindClientIfAbsent` is the CLI's `bind`
+  only. `oauth2/src/accountBinding.ts` (new) `boundAccountRefusal`: the refresh and code grants read the binding for
+  clients with `accountBinding`. `registryBootCheck.ts` warns about an account-bound client with no binding.
+- `cmc/src/memberMintRegistry.ts`: the per-process budget fallback is logged at `warn`, once a minute at most.
+- `previews-server/src/middleware/errors.ts`: an error's `httpHeaders` are set on the response.
 
 - `cmc/src/reachSweep.ts` `runPass`: the child of an expired record is deleted through the grant (`deleted`, 404
   included; a failed delete is `residual`, retried for 24 hours past the expiry, then `absent`); a record whose

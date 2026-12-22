@@ -2,8 +2,29 @@
 
 ## Unreleased
 
-### Fixes from an implementer's review (relationship reach, client assertions)
+### Relationship reach, shared-access exchange and account-bound clients: fixes from an implementer's review
 
+- **BREAKING** (clients registered with `--account-binding`): the first consent no longer binds the client. The
+  operator names the account with `bin/oauth-client.js bind <clientId> --username <name>`; until then every consent
+  is refused at `/oauth2/authorize/offer` (signed in) and `/oauth2/authorize/accept` (403 `access_denied`,
+  `reason: 'client-not-bound'`). A client already bound keeps its binding.
+- A client registered with `--account-binding` refreshes tokens and exchanges codes only for the account it is
+  bound to: after an `unbind` (or a binding to another account), the former account's refresh tokens and codes
+  answer `invalid_grant`, on every core.
+- The accepting core holds at most `cmc:reach:maxLivePerGrant` (new setting, default 32) live reach accesses per
+  relationship. Past it a create is refused (`cmc-reach-stamp-refused`, `data.reason: 'too-many'`) and
+  `cmc.reachAccess` answers 429 `cmc-reach-rate-limited` with `data.reason: 'accepting-core-cap'` and
+  `Retry-After: 60`. Expired reach accesses of the relationship are deleted at each new one.
+- Reach turned off while a reach access was being created: the access is not created (refused
+  `cmc-reach-stamp-refused` / `reach-off`, as for any create after reach off).
+- `cmc.reachAccess` answers the same access again when the relationship's consent grant holds a narrower entry
+  below a stream asked by name (it created a new access at every call); an access the account owner changed, or
+  one made under a grant changed since, is replaced once.
+- A `streams.update` that moves a stream ends the sessions obtained by exchanging a shared access of the account,
+  and the resource servers' copies of them; their clients exchange again and get a session cut on the stream tree
+  as it now stands (a session could keep reading a stream moved out of its access, up to its exchange lifetime).
+- A session bound to a resource server is refused by the previews server with its `WWW-Authenticate` challenge, as
+  at the API (the header was missing there).
 - `cmc.reachAccess` no longer fails with `cmc-reach-peer-rejected` (`item-already-exists`) once a reach access has
   expired while the application was idle: the expired access is deleted on the accepting account (by the
   requesting core's periodic pass, or by the next call when it meets it) and a new one is created. Accounts already
@@ -12,7 +33,9 @@
   any number of times, during the 60 seconds of clock tolerance after its `exp`.
 - A DPoP proof first used in the first second of its `iat` window could be presented again during the last second
   of that window: its `jti` now stays burnt until the window ends.
-- Documentation: `cmc-scope-update-reach-children-left` added to the error tables of the CMC implementers' guide.
+- Documentation: `cmc-scope-update-reach-children-left` added to the error tables of the CMC implementers' guide;
+  `docs/oauth2.md` describes the account binding by the operator, what lives after an `unbind`, and the end of
+  exchanged sessions at a stream move.
 
 ### Accesses: a shared access can be limited to its managing access when it is used (opt-in in this release)
 
