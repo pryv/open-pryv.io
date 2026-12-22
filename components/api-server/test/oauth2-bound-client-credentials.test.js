@@ -500,6 +500,77 @@ describe('[CCG] OAuth client_credentials of a client bound to one account, end t
     }
   });
 
+  it('[ABND9] unbind with nobody bound after: the refresh token and the pending code answer invalid_grant; the code\'s session minted at /accept is gone; binding the account again does not bring the refused chain back', async () => {
+    const cid = await registerBound(OFFLINE);
+    const alice = await newUser();
+    const tokens = await exchangeCode(cid, await consent(alice, cid, OFFLINE_SCOPE));
+    assert.equal(tokens.status, 200, JSON.stringify(tokens.body));
+    const pendingCode = await consent(alice, cid, OFFLINE_SCOPE);
+    assert.equal(pendingCode.status, 200, JSON.stringify(pendingCode.body));
+    const sessionIds = async () => (await accesses(alice)).filter((a) => a.name === 'oauth:' + cid).map((a) => a.id).sort();
+    const before = await sessionIds();
+    assert.equal(before.length, 2, 'the exchanged code\'s session and the pending code\'s');
+    // unbind, nobody bound.
+    assert.equal(await storage.deleteClientBinding(platformDB, cid), true);
+    const refreshed = await refresh(cid, tokens.body.refresh_token);
+    assert.deepEqual([refreshed.status, refreshed.body.error], [400, 'invalid_grant'], JSON.stringify(refreshed.body));
+    const exchanged = await exchangeCode(cid, pendingCode);
+    assert.deepEqual([exchanged.status, exchanged.body.error], [400, 'invalid_grant'], JSON.stringify(exchanged.body));
+    const after = await sessionIds();
+    assert.equal(after.length, 1, JSON.stringify(after));
+    assert.equal((await rowOf(alice, tokens.body.access_token))?.id, after[0], 'the pending code\'s session is the one gone');
+    // Bound again: the refused chain stays ended; a new consent is served.
+    await bind(alice, cid);
+    const again = await refresh(cid, tokens.body.refresh_token);
+    assert.deepEqual([again.status, again.body.error], [400, 'invalid_grant'], JSON.stringify(again.body));
+    const fresh = await exchangeCode(cid, await consent(alice, cid, OFFLINE_SCOPE));
+    assert.equal(fresh.status, 200, JSON.stringify(fresh.body));
+    assert.equal((await refresh(cid, fresh.body.refresh_token)).status, 200);
+  });
+
+  it('[ABND10] a binding that cannot be read at the late check of /accept (read once already by its early check), or at the code exchange: 500, nothing written for the consent, never read as unbound', async () => {
+    const cid = await registerBound(OFFLINE);
+    const alice = await newUser();
+    await bind(alice, cid);
+    const pendingCode = await consent(alice, cid, OFFLINE_SCOPE);
+    assert.equal(pendingCode.status, 200, JSON.stringify(pendingCode.body));
+    const grantBefore = await grantOf(alice, cid);
+    const sessionsBefore = (await accesses(alice)).filter((a) => a.name === 'oauth:' + cid).length;
+    const { state, offer } = await offerFor(alice, cid, 'read/a read/b');
+    assert.equal(offer.status, 200, JSON.stringify(offer.body));
+    const key = 'oauth-client-binding/' + cid;
+    // During /accept: the first read of the binding (the early check) answers,
+    // the next one (the late check, just before the consent is written) fails.
+    const getPlatformKv = platformDB.getPlatformKv;
+    let reads = 0;
+    platformDB.getPlatformKv = async function (k, ...rest) {
+      if (k === key && ++reads >= 2) throw new Error('injected binding read failure');
+      return await getPlatformKv.call(this, k, ...rest);
+    };
+    let accepted;
+    try {
+      const granted = offer.body.offer.permissions.map(({ currentlyGranted: _c, currentLevel: _l, ...p }) => p);
+      accepted = await coreRequest.post('/oauth2/authorize/accept')
+        .send({ state, username: alice.username, userToken: alice.token, grantedPermissions: granted, shownDigest: offer.body.shownDigest });
+    } finally {
+      platformDB.getPlatformKv = getPlatformKv;
+    }
+    assert.equal(reads, 2, 'the early check and the late one');
+    assert.equal(accepted.status, 500, JSON.stringify(accepted.body));
+    assert.equal(accepted.body.redirectTo, undefined);
+    assert.deepEqual(await grantOf(alice, cid), grantBefore, 'the grant unchanged');
+    assert.equal((await accesses(alice)).filter((a) => a.name === 'oauth:' + cid).length, sessionsBefore, 'no session minted');
+    // The code exchange.
+    const saved = await platformDB.getPlatformKv(key);
+    await platformDB.setPlatformKv(key, 'not json');
+    try {
+      const exchanged = await exchangeCode(cid, pendingCode);
+      assert.equal(exchanged.status, 500, JSON.stringify(exchanged.body));
+    } finally {
+      await platformDB.setPlatformKv(key, saved);
+    }
+  });
+
   it('[CCG7] after the grant is deleted: the same account consents again and gets tokens; another account is refused until unbind, then bind names it', async () => {
     const cid = await registerBound();
     const alice = await newUser();

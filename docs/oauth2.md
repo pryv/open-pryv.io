@@ -792,7 +792,11 @@ refused at `/offer` (signed in) and at `/accept`: `403 access_denied` with
 Another account than the bound one is refused the same way with `reason:
 'client-bound-elsewhere'`. Either refusal writes nothing and is audited with
 the attempting account on the platform trail. A binding made by a first
-consent in 2.0.0-rc.111 is honoured as it is. A developer-portal registration
+consent in 2.0.0-rc.111 is honoured as it is. **Upgrading from 2.0.0-rc.111:**
+before the upgrade, run `show <clientId>` for each client registered with
+`--account-binding` and `bind` every one that prints `not bound yet`; after
+it, such a client's consents are refused and its refresh tokens and codes
+answer `invalid_grant` (see below), which ends their chains for good. A developer-portal registration
 cannot carry the flag: only the operator CLI sets it. The binding outlives the grant: when the
 account deletes its grant, nobody else can take the client meanwhile, and
 the account's next consent is served again. It is its own platform key

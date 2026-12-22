@@ -1100,6 +1100,26 @@ describe('[OCLI] operator CLI: registry clients', () => {
       for (const t of texts) assert.doesNotMatch(t, /first (account|consent)|next account consenting/, t);
     });
 
+    it('[ABND8] update --account-binding: the bind step is printed while no account is bound, never once one is', async () => {
+      const platform = fakePlatform();
+      assert.equal((await run(cli.runCreateRegistry, platform, boundArgs('Cli.upd'))).error, null);
+      // The flag withdrawn then set again: the second update prints the binding lines.
+      const update = async () => {
+        const off = await run(cli.runUpdate, platform, ['update', 'Cli.upd', '--account-binding', 'false', '--grant-type', 'authorization_code']);
+        assert.equal(off.error, null, off.error?.message);
+        return await run(cli.runUpdate, platform, ['update', 'Cli.upd', '--account-binding', '--grant-type', 'authorization_code',
+          '--grant-type', 'client_credentials', '--approve']);
+      };
+      const before = await update();
+      assert.equal(before.error, null, before.error?.message);
+      assert.match(before.out, /NEXT STEP: name the account, on its home core:\n {11}node bin\/oauth-client.js bind Cli.upd --username <name>/);
+      await bindClientIfAbsent(platform, 'Cli.upd', { userId: 'u-upd', coreId: 'core-a', boundAt: 1 });
+      const after = await update();
+      assert.equal(after.error, null, after.error?.message);
+      assert.match(after.out, /bound to user id u-upd \(core core-a\): no bind needed/);
+      assert.doesNotMatch(after.out, /NEXT STEP: name the account/);
+    });
+
     it('[CCB13] bind names the account before any consent: first writer wins, idempotent for the same account, refused for another or an unbound row', async () => {
       const platform = fakePlatform();
       assert.equal((await run(cli.runCreateRegistry, platform, boundArgs('Cli.pre'))).error, null);

@@ -627,11 +627,17 @@ async function runBind (platform, args, getClient) {
 
 const BIND_FLAGS = { values: ['username'], booleans: [], own: [] };
 
-function printAccountBinding (row, indent = '     ') {
+/**
+ * The account-binding lines of a create or an update. `binding`: the client's
+ * stored binding, when it has one (the next step is then already done).
+ */
+function printAccountBinding (row, indent = '     ', binding = null) {
   console.log(indent + 'account binding: ' + (row.accountBinding === true
     ? 'serves the account named with bind (client_credentials on its grant); no account can consent before; unbind releases it'
     : 'withdrawn'));
-  if (row.accountBinding === true) {
+  if (row.accountBinding === true && binding != null) {
+    console.log(indent + 'bound to user id ' + binding.userId + ' (core ' + binding.coreId + '): no bind needed');
+  } else if (row.accountBinding === true) {
     console.log(indent + 'NEXT STEP: name the account, on its home core:');
     console.log(indent + '      node bin/oauth-client.js bind ' + row.clientId + ' --username <name>');
   }
@@ -1516,7 +1522,9 @@ async function runUpdate (platform, args, getClient, persistClient) {
       : 'withdrawn'));
   }
   if (canExchangeAccess != null || accessExchangeTTL != null) printAccessExchange(row);
-  if (accountBinding != null) printAccountBinding(row);
+  if (accountBinding != null) {
+    printAccountBinding(row, '     ', await oauthStorage().getClientBinding(platform, row.clientId ?? existing.clientId));
+  }
   // The flags that widen what the client may do, echoed as create-registry does.
   if (args.flags.audience != null || args.flagsScalar['any-audience'] != null) {
     console.log('     audiences:     ' + (row.anyAudience === true ? '(any audience)' : (row.allowedAudiences ?? []).join(', ')));

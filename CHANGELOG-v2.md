@@ -8,9 +8,15 @@
   operator names the account with `bin/oauth-client.js bind <clientId> --username <name>`; until then every consent
   is refused at `/oauth2/authorize/offer` (signed in) and `/oauth2/authorize/accept` (403 `access_denied`,
   `reason: 'client-not-bound'`). A client already bound keeps its binding.
-- A client registered with `--account-binding` refreshes tokens and exchanges codes only for the account it is
-  bound to: after an `unbind` (or a binding to another account), the former account's refresh tokens and codes
-  answer `invalid_grant`, on every core.
+- **BREAKING** (same clients): such a client refreshes tokens and exchanges codes only for the account it is bound
+  to. With no binding (the flag added by `update --account-binding` after an account had consented, or a binding
+  released by `unbind`), or a binding to another account, its refresh tokens and pending codes answer
+  `invalid_grant` on every core, and a refused refresh token ends its chain: binding the account afterwards does
+  not bring it back, the account consents again. On 2.0.0-rc.111 those refresh tokens worked.
+- **Upgrade step, before upgrading from 2.0.0-rc.111:** run `bin/oauth-client.js show <clientId>` for each client
+  registered with `--account-binding`; one that prints `not bound yet` must be bound with `bind` first, else its
+  consents are refused and its refresh tokens and codes answer `invalid_grant`, which ends their chains. After the
+  upgrade, the core logs a warning at boot for each account-bound client still without a binding.
 - The accepting core holds at most `cmc:reach:maxLivePerGrant` (new setting, default 32) live reach accesses per
   relationship. Past it a create is refused (`cmc-reach-stamp-refused`, `data.reason: 'too-many'`) and
   `cmc.reachAccess` answers 429 `cmc-reach-rate-limited` with `data.reason: 'accepting-core-cap'` and
