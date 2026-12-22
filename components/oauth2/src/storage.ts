@@ -1124,9 +1124,9 @@ export async function markDPoPJtiUsed (
  * `private_key_jwt` client-assertion jti single-use marker (RFC 7523
  * replay prevention). Atomic first-writer-wins: returns true when THIS
  * call recorded the (clientId, jti), false when it was already seen: two
- * concurrent identical assertions yield exactly one true. TTL is the
- * assertion's remaining lifetime (its `exp`); past that the exp check
- * rejects the replay anyway. Namespaced by clientId so two clients cannot
+ * concurrent identical assertions yield exactly one true. TTL is as long
+ * as the assertion is accepted (its `exp` plus the clock-skew tolerance);
+ * past that the exp check rejects the replay anyway. Namespaced by clientId so two clients cannot
  * collide (and one cannot burn another's jti). Swept with the rest of the
  * access-state keyspace.
  */

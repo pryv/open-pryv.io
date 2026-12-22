@@ -8,6 +8,11 @@
   expired while the application was idle: the expired access is deleted on the accepting account (by the
   requesting core's periodic pass, or by the next call when it meets it) and a new one is created. Accounts already
   in that state heal at their next call.
+- A `private_key_jwt` client assertion is single-use for as long as it is accepted: it could be presented again,
+  any number of times, during the 60 seconds of clock tolerance after its `exp`.
+- A DPoP proof first used in the first second of its `iat` window could be presented again during the last second
+  of that window: its `jti` now stays burnt until the window ends.
+- Documentation: `cmc-scope-update-reach-children-left` added to the error tables of the CMC implementers' guide.
 
 ### Accesses: a shared access can be limited to its managing access when it is used (opt-in in this release)
 

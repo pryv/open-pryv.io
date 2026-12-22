@@ -35,7 +35,7 @@ import { handleTokenExchange, TOKEN_EXCHANGE } from '../grants/token_exchange.ts
 import type { ReadSubjectSession, IssueDerivedSession } from '../grants/token_exchange.ts';
 import { ACCESS_SUBJECT_TOKEN_TYPE } from '../grants/access_exchange.ts';
 import type { ResolveSubjectAccount, ReadSubjectAccess, MeetWithSubject, IssueAccessSession } from '../grants/access_exchange.ts';
-import { verifyDPoPProof, DPoPProofError } from '../dpop.ts';
+import { verifyDPoPProof, DPoPProofError, dpopJtiBurnUntil } from '../dpop.ts';
 import { externalRequestUri } from '../externalUri.ts';
 import { markDPoPJtiUsed, getDpopKeyRevokedAt, recordDpopKeySeen } from '../storage.ts';
 import { logServerError } from '../serverLog.ts';
@@ -203,7 +203,7 @@ export function handleToken (deps: TokenDeps) {
           throw new DPoPProofError('key revoked');
         }
         const fresh = await markDPoPJtiUsed(
-          deps.platform, verified.jkt, verified.jti, Date.now() + 2 * clockSkewSeconds * 1000
+          deps.platform, verified.jkt, verified.jti, dpopJtiBurnUntil(verified.iat, clockSkewSeconds)
         );
         if (!fresh) throw new DPoPProofError('jti replayed');
         dpopJkt = verified.jkt;

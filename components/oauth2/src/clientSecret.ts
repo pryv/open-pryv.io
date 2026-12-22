@@ -217,9 +217,10 @@ export async function authenticateClient (params: {
           verified = await verifyWith(await getClientJwks(jwksUri, { unknownKid: true, now }));
         }
       }
-      // Burn the jti for its remaining lifetime: a replay within the window fails.
+      // Burn the jti for as long as the assertion is accepted (its `exp` plus
+      // the clock-skew tolerance): a replay within that window fails.
       const fresh = await markClientAssertionJtiUsed(
-        params.platform, params.clientId, verified.jti, verified.exp * 1000
+        params.platform, params.clientId, verified.jti, verified.acceptedUntil * 1000
       );
       if (!fresh) {
         logServerWarning('client ' + params.clientId + ': client assertion refused: jti already used');

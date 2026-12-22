@@ -11,6 +11,11 @@
   (`includeExpired`, once per call): an expired reach child of that name is deleted and the create tried once more;
   a live one is never deleted and is answered only through the ledger record, by id (two workers minting the same
   child no longer answer one 502).
+- `oauth2/src/clientAssertion.ts` answers `acceptedUntil` (`ceil(exp)` plus the clock-skew tolerance);
+  `oauth2/src/clientSecret.ts` burns the client-assertion `jti` until then (it was until `exp`).
+- `oauth2/src/dpop.ts` `dpopJtiBurnUntil`: the DPoP `jti` burn lasts twice the skew from its first use and at least
+  to the end of the proof's `iat` window; used by the token endpoint and by `MethodContext`. The OpenID nonce burn
+  already outlasts every code and id_token that can carry the nonce: unchanged.
 
 ### Accesses: use-time limit of a shared access to its managing access (`accesses.childClip`)
 
