@@ -401,6 +401,41 @@ describe('[ACCV] accesses: creator carve-outs carried into child accesses', func
       assert.match(out, /Live sessions exchanged from those shared accesses: 1\./, out);
     });
 
+    it('[ACCV10F] lists a shared access holding relationshipReach on a scope its creator does not anchor, and counts it as narrowed by accesses.childClip', async function () {
+      // An account of its own: the closing counts are this account's.
+      const other = cuid();
+      const otherFixture = await getNewFixture().user(other);
+      const scope = (name) => ':_cmc:apps:accv10f:' + name;
+      const reach = { feature: 'relationshipReach', setting: 'allowed' };
+      const plant = async (attrs) => {
+        const id = cuid();
+        await otherFixture.access({ name: attrs.type + ' ' + id, token: cuid(), ...attrs, id });
+        return id;
+      };
+      const child = (creator, permissions) => plant({ type: 'shared', permissions, createdBy: creator, modifiedBy: creator });
+      // Reads every scope through `*` only: it anchors none.
+      const star = await plant({ type: 'app', permissions: [{ streamId: '*', level: 'read' }, reach] });
+      const ofStar = await child(star, [{ streamId: scope('a'), level: 'read' }, reach]);
+      // Anchors scope a (and reads the rest through `*`).
+      const anchored = await plant({ type: 'app', permissions: [{ streamId: '*', level: 'read' }, { streamId: scope('a'), level: 'read' }, reach] });
+      const below = await child(anchored, [{ streamId: scope('a') + ':sub', level: 'read' }, reach]);
+      const elsewhere = await child(anchored, [{ streamId: scope('b'), level: 'read' }, reach]);
+      const noReach = await child(anchored, [{ streamId: scope('b'), level: 'read' }]);
+
+      const out = execFileSync(process.execPath, ['bin/access-scope-audit.js', '--user', other], {
+        cwd: repoRoot,
+        env: { ...process.env, NODE_ENV: process.env.NODE_ENV || 'test', ...childStorageEngineEnv() },
+        encoding: 'utf8'
+      });
+      const line = (id) => out.split('\n').filter((l) => l.includes('access ' + id + ' ')).join('\n');
+      assert.ok(line(ofStar).includes('created by ' + star + '): reaches relationships its creator does not anchor (1 scope)'), out);
+      assert.ok(line(elsewhere).includes('created by ' + anchored + '): reaches relationships its creator does not anchor (1 scope)'), out);
+      assert.ok(!line(below).includes('does not anchor'), 'a scope below its creator\'s anchor: ' + out);
+      assert.ok(!line(noReach).includes('does not anchor'), 'without the feature: ' + out);
+      assert.match(out, /reaching unanchored scopes\s+2\n/, out);
+      assert.match(out, /Set to enforce, it would limit .*: 2 narrowed, 0 refused\./, out);
+    });
+
     it('[ACCV10B] --help prints the usage and exits 0', function () {
       const out = execFileSync(process.execPath, ['bin/access-scope-audit.js', '--help'], { cwd: repoRoot, encoding: 'utf8' });
       assert.match(out, /Report only: nothing is written/);

@@ -409,6 +409,56 @@ describe('[CMCRCH] cmc relationship reach (in-process integration)', function ()
       assert.strictEqual(childRoster.body.entries[0].reach, true);
     });
 
+    it('[RRO10] accesses.update of a shared access holding the feature: its scopes must be its managing app\'s anchors or below one, whoever updates it', async function () {
+      const reachPerm = { feature: 'relationshipReach', setting: 'allowed' };
+      const diary = 'rro10-' + cuid().slice(-8);
+      await ensureStream(practice.streamsPath, practice.token, { id: diary, name: diary });
+      await ensureStream(practice.streamsPath, practice.token, { id: relA.inviteStream + ':sub', parentId: relA.inviteStream, name: 'sub' });
+      const update = (token, id, body) => coreRequest.put(practice.accessesPath + '/' + id).set('Authorization', token).send(body);
+      const refusedAsExceeding = (res, label) => {
+        assert.strictEqual(res.status, 400, label + ': ' + JSON.stringify(res.body));
+        assert.strictEqual(res.body.error.id, 'invalid-operation', label + ': ' + JSON.stringify(res.body));
+      };
+      const accepted = (res, label) => {
+        assert.strictEqual(res.status, 200, label + ': ' + JSON.stringify(res.body));
+        return res.body.access.id;
+      };
+      // Anchors scope A, reads the rest through `*`.
+      const app = await appAccess([{ streamId: '*', level: 'read' }, { streamId: relA.inviteStream, level: 'read' }, reachPerm]);
+      const created = await coreRequest.post(practice.accessesPath).set('Authorization', app.token)
+        .send({ type: 'shared', name: 'rro10-child-' + cuid().slice(-8), permissions: [{ streamId: relA.inviteStream, level: 'read' }, reachPerm] });
+      assert.strictEqual(created.status, 201, JSON.stringify(created.body));
+      let childId = created.body.access.id;
+      const widened = { permissions: [{ streamId: relA.inviteStream, level: 'read' }, { streamId: relB.inviteStream, level: 'read' }, reachPerm] };
+      refusedAsExceeding(await update(app.token, childId, widened), 'the app adds a scope it does not anchor');
+      refusedAsExceeding(await update(practice.token, childId, widened), 'the owner does the same: judged against the managing app');
+      childId = accepted(await update(app.token, childId, { permissions: [{ streamId: relA.inviteStream, level: 'read' }, { streamId: diary, level: 'read' }, reachPerm] }),
+        'another stream added, its scopes still anchored by the app');
+      accepted(await update(practice.token, childId, { permissions: [{ streamId: relA.inviteStream + ':sub', level: 'read' }, reachPerm] }),
+        'the owner moves it below the app\'s anchor');
+      // A shared access the owner created: no managing app, the owner decides.
+      const own = await coreRequest.post(practice.accessesPath).set('Authorization', practice.token)
+        .send({ type: 'shared', name: 'rro10-own-' + cuid().slice(-8), permissions: [{ streamId: relB.inviteStream, level: 'read' }, reachPerm] });
+      assert.strictEqual(own.status, 201, JSON.stringify(own.body));
+      accepted(await update(practice.token, own.body.access.id, widened), 'the owner\'s own shared access');
+      // Stored before the rule: anchored on scope B, which its managing app does not anchor.
+      const legacy = { id: cuid(), token: cuid() };
+      await practice.fixture.access({
+        ...legacy,
+        name: 'rro10-legacy-' + legacy.id,
+        type: 'shared',
+        permissions: [{ streamId: relB.inviteStream, level: 'read' }, reachPerm],
+        createdBy: app.id,
+        modifiedBy: app.id,
+      });
+      const keepsScopeB = { permissions: [{ streamId: relB.inviteStream, level: 'read' }, { streamId: diary, level: 'read' }, reachPerm] };
+      refusedAsExceeding(await update(app.token, legacy.id, keepsScopeB), 'legacy child, permission update by its app');
+      refusedAsExceeding(await update(practice.token, legacy.id, keepsScopeB), 'legacy child, permission update by the owner');
+      const legacyId = accepted(await update(practice.token, legacy.id, { expireAfter: 3600 }), 'legacy child, its expiry only');
+      accepted(await update(app.token, legacyId, { permissions: [{ streamId: relB.inviteStream, level: 'read' }, { streamId: diary, level: 'read' }] }),
+        'legacy child, the feature dropped');
+    });
+
     it('[CCU18] accesses.childClip enforce: a shared access created with the feature loses its anchors and the feature with its managing access', async function () {
       const accessStorage = (await require('storage').getStorageLayer()).accesses;
       const cache = require('cache').default;

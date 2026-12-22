@@ -8,6 +8,7 @@ import AccessLogic from './AccessLogic.ts';
 import { managingAccessIdOf } from './managingAccess.ts';
 import { managingAccessBase, SYSTEM_CREATED_BY } from './refs.ts';
 import { INHERITED_RESTRICTION_FEATURES } from './permissionSet.ts';
+import { anchorsOfPermissions, uncoveredAnchors } from './reachAnchors.ts';
 import type { Permission, PermissionLevel } from '../types/public.ts';
 
 /**
@@ -24,7 +25,12 @@ import type { Permission, PermissionLevel } from '../types/public.ts';
  * (children created before such streams were handed down to them); one
  * lacking a restriction its creator hands down (`webhooks`, `secretSharing`,
  * `accessCreation` forbidden); one that outlives its creator (no expiry or a
- * later one), or whose creator has expired.
+ * later one), or whose creator has expired; one holding
+ * `relationshipReach: allowed` with a relationship scope anchor (an app scope
+ * stream it holds at `read` or above) that its creator does not anchor itself
+ * (created before that was refused at creation, or anchored by its creator
+ * when it was created): it keeps that reach while `accesses.childClip` is
+ * `off`, and `enforce` drops it at use time.
  *
  * The creator is the access a shared access is limited to with
  * `accesses.childClip: enforce` (`managingAccess.ts`): for an access created
@@ -99,6 +105,15 @@ export type ExpiryFinding = {
   creatorExpired: boolean;
 };
 
+/** A checked access holding `relationshipReach: allowed` on scope anchors its creator does not anchor. */
+export type ReachFinding = {
+  accessId: string;
+  type: string;
+  creatorId: string;
+  // the access's app scope anchors its creator's own anchors do not cover
+  uncoveredAnchors: string[];
+};
+
 export type ScopeAuditResult = {
   checked: number; // accesses created by a non-personal access
   creatorGone: number; // created by a non-personal access that is deleted or unknown
@@ -107,6 +122,7 @@ export type ScopeAuditResult = {
   forcedStreams: ForcedStreamsFinding[];
   features: FeaturesFinding[];
   expiry: ExpiryFinding[];
+  reach: ReachFinding[];
   // what `accesses.childClip: enforce` changes: accesses it narrows (reach,
   // restrictions or lifetime) and accesses it refuses, each counted once; and
   // the live sessions exchanged from those (not re-cut: they keep the reach
@@ -122,6 +138,10 @@ function forcedStreamIds (permissions: AccessRow['permissions']): string[] {
     for (const id of perm.streams) if (typeof id === 'string' && !ids.includes(id)) ids.push(id);
   }
   return ids;
+}
+
+function holdsReach (permissions: AccessRow['permissions']): boolean {
+  return (permissions ?? []).some((p) => p?.feature === 'relationshipReach' && p.setting === 'allowed');
 }
 
 function forbids (permissions: AccessRow['permissions'], feature: string): boolean {
@@ -187,7 +207,7 @@ function creatorOf (child: AccessRow, byId: Map<string, AccessRow>, deletedById:
  */
 export async function auditAccessScope (userId: string, accesses: AccessRow[], deleted: AccessRow[] = [], now: number = Date.now() / 1000): Promise<ScopeAuditResult> {
   const result: ScopeAuditResult = {
-    checked: 0, creatorGone: 0, findings: [], orphans: [], forcedStreams: [], features: [], expiry: [], childClip: { narrowed: 0, refused: 0, exchangeSessions: 0 }
+    checked: 0, creatorGone: 0, findings: [], orphans: [], forcedStreams: [], features: [], expiry: [], reach: [], childClip: { narrowed: 0, refused: 0, exchangeSessions: 0 }
   };
   const byId = new Map<string, AccessRow>();
   for (const a of accesses) if (typeof a?.id === 'string') byId.set(a.id, a);
@@ -240,6 +260,16 @@ export async function auditAccessScope (userId: string, accesses: AccessRow[], d
       .map((p) => ({ streamId: p.streamId as string, level: p.level as PermissionLevel }));
     if (streamPerms.length === 0) continue;
     result.checked++;
+
+    // Relationship reach on scopes its creator does not anchor (the rule
+    // `AccessLogic.canManageAsChild` applies at creation and update).
+    if (holdsReach(child.permissions)) {
+      const uncovered = uncoveredAnchors(child.permissions, anchorsOfPermissions(creator.permissions));
+      if (uncovered.length > 0) {
+        result.reach.push({ accessId: child.id!, type: String(child.type), creatorId, uncoveredAnchors: uncovered });
+        if (clipped) narrowed.add(child.id!);
+      }
+    }
 
     const childForced = forcedStreamIds(child.permissions);
     const missingStreams = forcedStreamIds(creator.permissions).filter((id) => !childForced.includes(id));

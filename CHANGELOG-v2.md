@@ -39,8 +39,9 @@
 - **Operator steps.** Before setting `enforce` on a core, run `node bin/access-scope-audit.js` there (read only).
   It now also lists shared accesses lacking a restriction their creator holds, those outliving their creator (no
   expiry or a later one, or a creator already expired), splits the accesses no longer managed into "creator
-  deleted" (refused with `enforce`) and "creator absent" (not limited), checks an access created through an OAuth
-  session against its consent grant, and closes with whether the setting is on and how many shared accesses it
+  deleted" (refused with `enforce`) and "creator absent" (not limited), lists shared accesses holding
+  `relationshipReach: allowed` on a relationship scope their creator does not anchor itself, checks an access
+  created through an OAuth session against its consent grant, and closes with whether the setting is on and how many shared accesses it
   narrows or refuses on this core. An `accesses.update` of a creating app access with its own permissions rewrites
   the stored permissions of what it created to match. The setting is read at each call: a per-core row of the
   platform store can only set `enforce` (applied by each worker within the store's polling period); to turn it off,
@@ -49,14 +50,27 @@
 - Fix, whatever the setting: a shared access holding forced streams (an access migrated from v1, or one created by
   an access that holds them) keeps them through a token exchange: the session it mints, and the resource server's
   copy of that session, read only events inside them, as the shared access does when used directly (they read
-  outside them before). Likewise an OAuth session, and an access a session created, re-cut after a change of its
-  consent grant keep their own forced streams and receive the grant's.
+  outside them before). With `accesses.childClip: enforce` the session also gets the forced streams of the managing
+  access, and of each access that one is limited by in turn (chains of rows from earlier releases). Likewise an OAuth
+  session, and an access a session created, re-cut after a change of its consent grant keep their own forced streams
+  and receive the grant's; and a shared access an app access manages receives the app access's forced streams at the
+  app access's next update (`accesses.update`), whatever `accesses.childClip` says (the sessions exchanged from it end
+  once, as at any change of its permissions). A resource server's copy of a session exchanged from a shared access
+  now always ends with that session; it could be re-cut on its own against the shared access alone. For OAuth
+  extension authors: the permissions handed to the scope grammar's `echo` and to the hooks may now hold such an
+  entry, `{ feature: 'forcedStreams', streams: [...] }`, which has no `setting` (see `docs/oauth2.md`).
 - **Behaviour change:** `accesses.create` refuses (`forbidden`) a shared access holding `relationshipReach: allowed`
   when one of its relationship scopes (a stream under `:_cmc:apps:` it holds at `read` or above) is not a scope the
   creating app access anchors itself, or below one. An app access that reads the scopes through `*` only anchors
-  none, so it can no longer hand reach on them (it reaches no relationship itself). The same rule applies when the
-  app access updates such a shared access ("new permissions exceed managing access scope"). Shared accesses created
-  before are listed by the roster as before with `accesses.childClip: off`; with `enforce` they reach nothing there.
+  none, so it can no longer hand reach on them (it reaches no relationship itself). The same rule applies to an
+  `accesses.update` of such a shared access, by the app access or by the account owner (both are judged against the
+  app access that manages it): an update that keeps such a scope and the feature is refused ("new permissions exceed
+  managing access scope"), also for a shared access created before this release; an update of its expiry only is
+  not, and dropping the feature or the scope makes the update pass. The rule is also part of the chain check of a CMC
+  accept and scope update, whose triggers are written with a personal token, which it does not concern: no CMC flow
+  changes. Shared accesses created before are listed by `bin/access-scope-audit.js` ("reaching unanchored scopes");
+  with `accesses.childClip: off` they keep that reach (and the roster lists it) until they are re-created within the
+  app access's scopes; with `enforce` they reach nothing there.
 
 ### Key root: a declared change of the key root, core by core
 

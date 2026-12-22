@@ -57,8 +57,32 @@
 - Reach anchors at creation: `business/src/accesses/reachAnchors.ts` (new) holds `anchorsOfPermissions`,
   `anchorsCover` and `uncoveredAnchors`, moved from `cmc/src/reachRoster.ts` (which imports and re-exports them).
   `AccessLogic.canManageAsChild` refuses a candidate holding `relationshipReach: allowed` with an app scope anchor
-  the creator does not anchor (creation, and update of a managed shared access). Tests: `[RFO14]`
+  the creator does not anchor (creation, and update of a managed shared access). Tests: `[ALRA1]`
   (`business/test/unit/accessLogic-reach.test.js`), `[RRO9]` in `cmc-reach.test.js`.
+- `withForcedStreams` adds `{ feature: 'forcedStreams', streams }` only (the streams not already forced), never a
+  copy of the source entry: a stored entry holding a `streamId` / `level` next to its streams no longer hands them
+  down past the meet. Tests: `[OFSU]` (`api-server/test/unit/oauth-forced-streams.test.js`), `[OAXE33]`
+  (`effectiveSessionPermissions` with a grant holding forced streams), `[OAXE32]` (a managed shared access re-cut
+  through `narrowManaged` gets its app access's).
+- `meetWithLimitedSubject` (`enforce`) adds the forced streams of every managing access up the chain
+  (`getManagingAccess()`, as attached by the resolver, at most three, a loop followed once), as
+  `AccessLogic.getForcedStreamsGetEventsStreamIds` does at direct use. Test: `[CCU25D]`.
+- `accessVersion` (`routes/oauth2/sessions.ts`) keys a `forcedStreams` entry by its streams through
+  `comparablePermissionKey` (new export of `routes/oauth2/types.ts`, also used by `samePermissionKeys`).
+- A derived session (a resource server's copy, `clientData.oauth.exchange.subjectAccessId`) naming a shared access
+  whose subject is an access-exchange session, or is no longer listed, is deleted by `reconcileSessionsOfGrant` and
+  `deleteAccessExchangeSessionsOf` instead of being re-cut as an ordinary session of the access (which met it with the
+  access alone and could drop the managing access's forced streams). Test: `[CCU25E]`.
+- `bin/access-scope-audit.js` and `business/src/accesses/scopeAudit.ts`: new `reach` findings, a shared access holding
+  `relationshipReach: allowed` with an app scope anchor its creator (the managing access, as the resolver follows
+  it) does not anchor; counted as narrowed by `enforce`; count line "reaching unanchored scopes". No re-cut of such
+  accesses. Test: `[ACCV10F]` in `accesses-carveouts.test.js`.
+- Tests of the anchor rule on `accesses.update`: `[RRO10]` in `cmc-reach.test.js` (the app and the owner on a managed
+  child, a covered update, the owner's own shared access, a legacy child: permission update refused, expiry update
+  accepted, update dropping the feature accepted); `[ALRA1]` extended (scope below, parent, prefix sibling, `:local:`
+  spelling); `[HSRA1]` in `cmc/test/handleSystem.test.js` (a replayed CMC scope update by an app writer: refused,
+  `canGrant` false for a writer that does not anchor the scope; the personal writer applies it). `[OAXE30]` asserts
+  the answered `scope` and an exchange whose scope does not name the forced stream.
 
 ### Dependencies: parse5 advisory
 

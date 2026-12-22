@@ -1073,8 +1073,12 @@ the shared access stay as prepared, so it still signals a change in a stream
 the app access no longer holds (no data is read with it). The remedy for both:
 an `accesses.update` of the app access with its own permissions rewrites the
 stored permissions of the shared accesses that reach further, which re-scopes
-their webhooks and ends the sessions exchanged from them. Before turning it on, run `node bin/access-scope-audit.js` (read only)
-on the core. A per-core row of the platform store can only set `enforce`
+their webhooks and ends the sessions exchanged from them. A shared access
+holding `relationshipReach: allowed` on a relationship scope its app access
+does not anchor itself (created before such an access was refused at creation)
+keeps that reach with `off` until it is re-created within the app access's
+scopes; `enforce` drops it at use time. Before turning it on, run `node bin/access-scope-audit.js` (read only)
+on the core: it lists those too ("reaching unanchored scopes"). A per-core row of the platform store can only set `enforce`
 (applied by each worker within the store's polling period); to turn it off,
 remove the row (the files then decide). Cost: one cached read of the managing
 access per worker per `caching.accessMaxAgeSeconds`.

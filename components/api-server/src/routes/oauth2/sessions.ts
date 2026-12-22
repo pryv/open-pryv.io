@@ -38,11 +38,10 @@ import type { DataGrant, GlueEnv, OAuthLineage } from './types.ts';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import { parseAccessRef, managingAccessBase } from 'business/src/accesses/refs.ts';
 import { accessMayBeAddressedAs } from 'business/src/accesses/aliasAddressing.ts';
-import { permissionKey, INHERITED_RESTRICTION_FEATURES } from 'business/src/accesses/permissionSet.ts';
+import { INHERITED_RESTRICTION_FEATURES } from 'business/src/accesses/permissionSet.ts';
 import AccessLogic from 'business/src/accesses/AccessLogic.ts';
 import { childClipOn, resolveManagingAccess } from 'business/src/accesses/managingAccess.ts';
 import type { ManagingAccessStorage, ManagingResolution } from 'business/src/accesses/managingAccess.ts';
-import type { Permission } from 'business/src/types/public.ts';
 import { getPlatform } from 'platform';
 import { createHash } from 'node:crypto';
 import cache from 'cache';
@@ -54,7 +53,7 @@ import { isAddressAliasShape } from 'business/src/users/aliasShape.ts';
 import { bindableAddressAliases, consentAddressAliases } from '../../methods/helpers/addressAliases.ts';
 import { canonicalStreamId } from 'mall/src/helpers/storeDataUtils.ts';
 import {
-  withSessionSelfRevoke, accessesRepo, samePermissionKeys, SESSION_NAME_PREFIX, DERIVED_DEVICE_PREFIX, ACCESS_EXCHANGE_DEVICE_PREFIX,
+  withSessionSelfRevoke, accessesRepo, samePermissionKeys, comparablePermissionKey, SESSION_NAME_PREFIX, DERIVED_DEVICE_PREFIX, ACCESS_EXCHANGE_DEVICE_PREFIX,
   CLIENT_CREDENTIALS_DEVICE_PREFIX, REGISTRY_GRANT_PREFIX, REGISTRY_GRANT_DEVICE, validLineage, lineageOfConsentGrant,
 } from './types.ts';
 import { notifyScopedAccessChange } from '../../methods/helpers/accessDeletion.ts';
@@ -952,10 +951,11 @@ export function createSessions (env: GlueEnv) {
   /**
    * What a session minted from a shared access depends on: its permissions
    * (levels included) and its own expiry, as one comparable string (not
-   * `modified`: a write that changes neither must not refuse an exchange).
+   * `modified`: a write that changes neither must not refuse an exchange). A
+   * forced streams entry is keyed by its streams, as `samePermissionKeys` does.
    */
   function accessVersion (access: DataGrant): string {
-    const keys = canonicalPermissions(access.permissions ?? []).map((p) => permissionKey(p as unknown as Permission)).sort();
+    const keys = canonicalPermissions(access.permissions ?? []).map((p) => comparablePermissionKey(p as Record<string, unknown>)).sort();
     return JSON.stringify({ permissions: keys, expires: typeof access.expires === 'number' ? access.expires : null });
   }
 
@@ -1006,13 +1006,30 @@ export function createSessions (env: GlueEnv) {
     logic.attachManagingAccess(manager);
     const met = await effectiveChildPermissions(userId, limited, requested, logic);
     if (met.hasReach) {
-      // Its forced streams too (the subject's own are already carried): the
-      // session reads inside both, as the shared access does when used
-      // directly. Then its narrower entries (mutates `met.permissions`).
-      met.permissions = withForcedStreams(met.permissions, (manager.permissions ?? []) as unknown as Array<Record<string, unknown>>);
+      // The forced streams of every managing access up the chain too (the
+      // subject's own are already carried): the session reads inside all of
+      // them, as the shared access does when used directly (its managing
+      // access limited in turn by its own). Then the managing access's
+      // narrower entries (mutates `met.permissions`).
+      met.permissions = withForcedStreams(met.permissions, ...managingChainPermissions(manager));
       await manager.inheritCarveOuts({ permissions: met.permissions as never });
     }
     return met;
+  }
+
+  /**
+   * The permissions of `manager` and of each access it is limited by in turn
+   * (`getManagingAccess`, attached by the resolver, which follows at most
+   * three accesses), nearest first; a loop is followed once.
+   */
+  function managingChainPermissions (manager: InstanceType<typeof AccessLogic>): Array<Array<Record<string, unknown>>> {
+    const out: Array<Array<Record<string, unknown>>> = [];
+    const seen = new Set<unknown>();
+    for (let m: InstanceType<typeof AccessLogic> | null = manager; m != null && !seen.has(m); m = m.getManagingAccess()) {
+      seen.add(m);
+      out.push((m.permissions ?? []) as unknown as Array<Record<string, unknown>>);
+    }
+    return out;
   }
 
   /** The managing access of a shared access being exchanged (`accesses/managingAccess.ts`). */

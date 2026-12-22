@@ -1277,6 +1277,38 @@ describe('[CMCHS] cmc/handleSystem', () => {
       }
     });
 
+    // A scope update keeping relationship reach on a grant anchored on an app
+    // scope, replayed from a stored trigger: the writer is judged by AccessLogic
+    // itself. Only the personal access applies it (live, the gate admits no
+    // other writer); an app writer is refused, and the reach anchor rule says
+    // it could not grant the set either when it does not anchor the scope.
+    it('[HSRA1] a replayed scope update keeping reach: an app writer is refused (and cannot grant a scope it does not anchor), the personal access applies it', async () => {
+      require('test-helpers/src/api-server-tests-config.ts');
+      await require('business/src/system-streams/index.ts').init();
+      const REACH = { feature: 'relationshipReach', setting: 'allowed' };
+      const SCOPE = { streamId: ':_cmc:apps:my-app:study', level: 'read' };
+      const grantR = { ...GRANT_A, createdBy: 'acc-app-w', permissions: [...GRANT_A.permissions, SCOPE, REACH] };
+      const newPermissions = [{ streamId: 'fertility', level: 'read' }, SCOPE, REACH];
+      const rows = [
+        ['app reading the scope through `*`', { id: 'acc-app-w', type: 'app', name: 'w', permissions: [{ streamId: '*', level: 'manage' }, REACH] }, { ok: false, canGrant: false }],
+        ['app anchoring the scope', { id: 'acc-app-w', type: 'app', name: 'w', permissions: [{ streamId: '*', level: 'manage' }, SCOPE, REACH] }, { ok: false, canGrant: true }],
+        ['personal access', { ...PERSONAL, id: 'acc-app-w' }, { ok: true }],
+      ];
+      for (const [label, writer, expected] of rows) {
+        const mall = mallWith([grantR, writer], []);
+        const trigger = { ...answer({ accessId: 'acc-grant-a', newPermissions }), createdBy: writer.id };
+        const { fetch } = fakeFetch({ status: 201, body: { event: { id: 'r-1' } } });
+        const r = await handleSystemScopeUpdate({ userId: 'u1', triggerEvent: trigger, selfIdentity: SELF, deps: { mall, fetch, retryContext: RETRY } });
+        assert.equal(r.ok, expected.ok, label + ': ' + JSON.stringify(r));
+        assert.equal(mall.calls.accessesUpdated.length, expected.ok ? 1 : 0, label);
+        if (!expected.ok) {
+          assert.equal(r.reason, 'cmc-insufficient-permissions', label);
+          assert.equal(r.detail.canUpdate, false, label + ': an app updates only the shared accesses it created');
+          assert.equal(r.detail.canGrant, expected.canGrant, label);
+        }
+      }
+    });
+
     it('[HS44] the applied record is written to the trigger before the peer is contacted', async () => {
       const trigger = answer({ scopeRequestEventId: 'req-1', accept: true });
       // The trigger is stored, as on the live path: the outcome is merged onto it.
