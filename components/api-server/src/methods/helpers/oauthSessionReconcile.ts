@@ -317,19 +317,19 @@ export async function deleteAccessExchangeSessionsOf (user: SessionUser, accessI
   return deleted;
 }
 
-const STREAM_MOVED = { source: 'oauth2', cause: 'stream-moved' } as const;
-
 /**
  * Delete every session obtained by exchanging a shared access of the account
  * (expired ones included), then the resource servers' copies of them left
- * without their subject. Run when a stream of the account is moved: such a
- * session may name a stream below the access's own, and a move can take that
- * stream out of the access (or put another under a session's stream) with no
- * change of the access itself. Its client exchanges again for a session cut
- * on the tree as it now stands. Resolves to the number deleted and the ids
- * that could not be (each logged).
+ * without their subject. Run when a stream of the account is moved, or
+ * deleted for good (`cause: 'stream-deleted'`: its id may then be created
+ * again under another parent): such a session may name a stream below the
+ * access's own, and a move can take that stream out of the access (or put
+ * another under a session's stream) with no change of the access itself. Its
+ * client exchanges again for a session cut on the tree as it now stands.
+ * Resolves to the number deleted and the ids that could not be (each logged).
  */
-export async function deleteAccessExchangeSessionsOfAccount (user: SessionUser): Promise<{ deleted: number; failed: string[] }> {
+export async function deleteAccessExchangeSessionsOfAccount (user: SessionUser, cause: 'stream-moved' | 'stream-deleted' = 'stream-moved'): Promise<{ deleted: number; failed: string[] }> {
+  const recorded = { source: 'oauth2', cause } as const;
   const storageLayer = await getStorageLayer();
   const all = (await fromCallback((cb: NodeCallback) => storageLayer.accesses.find(user, {}, dbFindOptions, cb)) as AccessRow[]) ?? [];
   const isExchangeSession = (a: AccessRow) => a?.type === 'app' && a.clientData?.oauth?.accessExchange === true;
@@ -348,13 +348,13 @@ export async function deleteAccessExchangeSessionsOfAccount (user: SessionUser):
   const failed: string[] = [];
   for (const session of sessions.concat(copies)) {
     try {
-      const outcome = await deleteAccessChainRecorded(user, { id: session.id }, STREAM_MOVED);
+      const outcome = await deleteAccessChainRecorded(user, { id: session.id }, recorded);
       if (outcome.deleted) deleted++;
     } catch (err) {
       // A copy already gone with its subject.
       if ((err as { id?: unknown })?.id === 'unknown-resource') continue;
       failed.push(session.id);
-      getLogger('accesses:oauth-reconcile').error(`session ${session.id} obtained by exchanging a shared access not deleted after a stream move: ${(err as Error).message}`);
+      getLogger('accesses:oauth-reconcile').error(`session ${session.id} obtained by exchanging a shared access not deleted after a stream ${cause === 'stream-moved' ? 'move' : 'deletion'}: ${(err as Error).message}`);
     }
   }
   return { deleted, failed };

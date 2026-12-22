@@ -20,9 +20,12 @@
 - `cmc.reachAccess` answers the same access again when the relationship's consent grant holds a narrower entry
   below a stream asked by name (it created a new access at every call); an access the account owner changed, or
   one made under a grant changed since, is replaced once.
-- A `streams.update` that moves a stream ends the sessions obtained by exchanging a shared access of the account,
+- A `streams.update` that moves a stream, or a `streams.delete` that deletes one for good (its id can then be
+  created again under another parent), ends the sessions obtained by exchanging a shared access of the account,
   and the resource servers' copies of them; their clients exchange again and get a session cut on the stream tree
   as it now stands (a session could keep reading a stream moved out of its access, up to its exchange lifetime).
+  An exchange in flight during such a change answers `invalid_grant` when the permissions computed again after its
+  insert differ.
 - A session bound to a resource server is refused by the previews server with its `WWW-Authenticate` challenge, as
   at the API (the header was missing there).
 - `cmc.reachAccess` no longer fails with `cmc-reach-peer-rejected` (`item-already-exists`) once a reach access has

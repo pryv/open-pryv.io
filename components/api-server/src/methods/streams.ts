@@ -669,14 +669,15 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
    * what the access reaches without changing the access. The move is done
    * either way: a session not deleted is logged with its id.
    */
-  async function endExchangedSessions (context: MethodContext): Promise<void> {
+  async function endExchangedSessions (context: MethodContext, cause: 'stream-moved' | 'stream-deleted' = 'stream-moved'): Promise<void> {
+    const what = cause === 'stream-moved' ? 'streams.update: a stream was moved' : 'streams.delete: a stream was deleted for good';
     try {
-      const { failed } = await deleteAccessExchangeSessionsOfAccount({ id: context.user.id as string, username: String(context.user.username) });
+      const { failed } = await deleteAccessExchangeSessionsOfAccount({ id: context.user.id as string, username: String(context.user.username) }, cause);
       if (failed.length > 0) {
-        getLogger('streams').error('streams.update: a stream was moved, but sessions obtained by exchanging a shared access were not ended: ' + failed.join(', '));
+        getLogger('streams').error(what + ', but sessions obtained by exchanging a shared access were not ended: ' + failed.join(', '));
       }
     } catch (err) {
-      getLogger('streams').error('streams.update: a stream was moved, but the sessions obtained by exchanging a shared access could not be listed: ' + String((err as Error)?.message || err));
+      getLogger('streams').error(what + ', but the sessions obtained by exchanging a shared access could not be listed: ' + String((err as Error)?.message || err));
     }
   }
 
@@ -894,6 +895,10 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
         logger.error('Failed deleted some streams', err);
       }
     }
+    // The ids are free: one created again under another parent would be read
+    // by a session cut on the tree before (as for a move). Done before the
+    // answer ends.
+    await endExchangedSessions(context, 'stream-deleted');
     singleItemDeletedStream.push({ id: params.id });
     singleItemDeletedStream.push(null); // close stream
     pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_STREAMS_CHANGED);

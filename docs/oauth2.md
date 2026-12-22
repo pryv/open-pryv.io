@@ -1350,13 +1350,18 @@ A session may name a stream below one the access holds. A move of any
 stream of the account (`streams.update` changing `parentId`) ends every
 session obtained by exchanging a shared access of the account, and the
 resource servers' copies of them: a move may take a stream out of an access
-(or put one under a session's stream) without changing the access itself.
-The client exchanges again and gets a session cut on the tree as it now
-stands (`invalid_scope` when nothing it asked is left). A rename, a
-`clientData` update, or an update repeating the current `parentId` ends
-nothing. Ordinary registry sessions (re-cut at each refresh, bounded by the
-access-token lifetime) and bound `client_credentials` sessions (five minutes)
-are not ended by a move.
+(or put one under a session's stream) without changing the access itself. A
+stream deleted for good (the second `streams.delete`, not trashing) does the
+same: its id is free again and may be created under another parent. The
+client exchanges again and gets a session cut on the tree as it now stands
+(`invalid_scope` when nothing it asked is left). An exchange in flight during
+the move (its permissions computed before it, its session inserted after the
+move listed the sessions to end) computes the permissions again after the
+insert: when they differ, the new session is deleted and the answer is
+`invalid_grant`. A rename, a `clientData` update, or an update repeating the
+current `parentId` ends nothing. Ordinary registry sessions (re-cut at each
+refresh, bounded by the access-token lifetime) and bound `client_credentials`
+sessions (five minutes) are not ended by a move.
 
 **Response** (`Cache-Control: no-store`): `access_token`, `issued_token_type`,
 `token_type: Bearer`, `expires_in`, `scope` (the extension's echo over what the

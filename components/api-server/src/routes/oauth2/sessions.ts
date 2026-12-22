@@ -1064,7 +1064,7 @@ export function createSessions (env: GlueEnv) {
     return row?.type === 'app' && oauth?.accessExchange === true && oauth.dataGrantId === subjectAccessId;
   }
 
-  async function issueAccessSession ({ userId, username, clientId, subjectAccessId, subjectVersion, audience, grammarTokens, permissions, expiresAt, notBefore, maxSessions }: {
+  async function issueAccessSession ({ userId, username, clientId, subjectAccessId, subjectVersion, audience, grammarTokens, permissions, expiresAt, notBefore, maxSessions, stillMet }: {
     userId: string;
     username: string;
     clientId: string;
@@ -1076,6 +1076,7 @@ export function createSessions (env: GlueEnv) {
     expiresAt: number;
     notBefore: number | null;
     maxSessions: number;
+    stillMet?: () => Promise<boolean>;
   }): Promise<{ accessId: string; accessToken: string; expires: number; reused: boolean }> {
     const user = { id: userId, username };
     const accessesRepository = accessesRepo(storageLayer, 'oauth2.issueAccessSession');
@@ -1141,6 +1142,21 @@ export function createSessions (env: GlueEnv) {
         // owner's update has not seen it).
         if (!atVersion(await liveSharedAccess(user, subjectAccessId))) {
           await deleteAccessChainRecorded(user, { id: minted.accessId }, { source: 'oauth2', cause: 'subject-access-changed' });
+          throw subjectInactive();
+        }
+        // The permissions computed again: a stream moved between the meet and
+        // the insert (the move's end of the account's exchanged sessions
+        // listed them before this one existed) leaves the access at its
+        // version but changes what it reaches; the new session goes.
+        let met: boolean;
+        try {
+          met = stillMet == null || await stillMet();
+        } catch (err: unknown) {
+          await deleteAccessChainRecorded(user, { id: minted.accessId }, { source: 'oauth2', cause: 'subject-access-changed' });
+          throw err;
+        }
+        if (!met) {
+          await deleteAccessChainRecorded(user, { id: minted.accessId }, { source: 'oauth2', cause: 'stream-moved' });
           throw subjectInactive();
         }
         // Counted again: of concurrent first exchanges of other scopes, the

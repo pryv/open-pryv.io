@@ -20,7 +20,11 @@
   stored at the mint (`storedDigest`) and the grant's bound at the mint (`boundDigest`), two optional fields of the
   reach ledger record (`reachLedger.storedDigestOf`).
 - `api-server/src/methods/helpers/oauthSessionReconcile.ts`: `deleteAccessExchangeSessionsOfAccount`, called by
-  `streams.update` on a `parentId` change (deletion cause `stream-moved`); a failure is logged, the move stands.
+  `streams.update` on a `parentId` change (deletion cause `stream-moved`) and by `streams.delete` once a stream is
+  deleted for good (cause `stream-deleted`, new); a failure is logged, the move or the deletion stands.
+- `oauth2/src/grants/access_exchange.ts`: `IssueAccessSession` takes `stillMet`, which the handler sets to compute
+  the meet again (`permissionSetKey` compares); `api-server` `issueAccessSession` calls it after a first insert and
+  deletes the new session when it answers false (cause `stream-moved`) or throws.
 - `oauth2/src/routes/accept.ts`, `offer.ts`: the account binding is read, never written, at consent
   (`clientBindingRefusal`: `client-not-bound`, `client-bound-elsewhere`); `bindClientIfAbsent` is the CLI's `bind`
   only. `oauth2/src/accountBinding.ts` (new) `boundAccountRefusal`: the refresh and code grants read the binding for

@@ -151,6 +151,14 @@ export type IssueAccessSession = (params: {
   expiresAt: number;
   notBefore: number | null;
   maxSessions: number;
+  /**
+   * Called on a first mint, right after the insert: false when the
+   * permissions computed again now differ from `permissions` (a stream moved
+   * between the meet and the insert, which changes what the access reaches
+   * without changing its version). The new session is then deleted
+   * (`subject-inactive`); a throw deletes it too.
+   */
+  stillMet?: () => Promise<boolean>;
 }) => Promise<{ accessId: string; accessToken: string; expires: number; reused: boolean }>;
 
 export type AccessExchangeDeps = {
@@ -294,14 +302,15 @@ export async function handleAccessExchange (deps: AccessExchangeDeps, params: Ac
   // 11. The permissions: what the scope asks, at `read`, met with what the
   //     access holds (capped at `read`, `create-only` a mask) through the
   //     stream tree; then the features no such session holds.
+  const meetParams = {
+    userId,
+    subjectAccessId: subject.accessId,
+    held: heldPermissions(subject.permissions),
+    requested: requestedPermissions(resolved.offer.permissions),
+  };
   let met: { permissions: ExtPermission[]; hasReach: boolean };
   try {
-    met = await deps.meetWithSubject({
-      userId,
-      subjectAccessId: subject.accessId,
-      held: heldPermissions(subject.permissions),
-      requested: requestedPermissions(resolved.offer.permissions),
-    });
+    met = await deps.meetWithSubject(meetParams);
   } catch (err: unknown) {
     logServerError('access exchange: permissions could not be computed', err);
     return { ok: false, status: 500, error: 'server_error', description: FAILED };
@@ -355,6 +364,13 @@ export async function handleAccessExchange (deps: AccessExchangeDeps, params: Ac
       expiresAt,
       notBefore,
       maxSessions: MAX_SESSIONS_PER_ACCESS,
+      // The meet computed again after a first insert: a stream move whose
+      // end of sessions listed them before this one existed leaves it cut on
+      // the tree before the move otherwise.
+      stillMet: async () => {
+        const again = await deps.meetWithSubject(meetParams);
+        return again.hasReach && permissionSetKey(withForbiddenFeatures(again.permissions)) === permissionSetKey(minted);
+      },
     });
   } catch (err: unknown) {
     const code = (err as { code?: string } | null)?.code;
@@ -488,4 +504,16 @@ export function withForbiddenFeatures (permissions: ExtPermission[]): ExtPermiss
   return permissions
     .filter((p) => !(typeof p.feature === 'string' && ACCESS_EXCHANGE_FORBIDDEN_FEATURES.includes(p.feature)))
     .concat(ACCESS_EXCHANGE_FORBIDDEN_FEATURES.map((feature) => ({ feature, setting: 'forbidden' })));
+}
+
+/** A key equal for two permission lists holding the same entries, in any order (an entry's keys in any order). */
+export function permissionSetKey (permissions: ExtPermission[]): string {
+  const canonical = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(canonical);
+    if (v != null && typeof v === 'object') {
+      return Object.keys(v as Record<string, unknown>).sort().map((k) => [k, canonical((v as Record<string, unknown>)[k])]);
+    }
+    return v;
+  };
+  return (permissions ?? []).map((p) => JSON.stringify(canonical(p))).sort().join('\n');
 }
