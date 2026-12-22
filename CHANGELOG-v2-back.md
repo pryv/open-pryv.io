@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Dependencies: parse5 advisory
+
+- `overrides`: `parse5` `^8.1.1`, `parse5-parser-stream` `^8.1.1`, `parse5-htmlparser2-tree-adapter` `^8.0.2` (the
+  mail templates' inliner reaches them through `email-templates` > `juice` > `cheerio`, which pins the 7.x line):
+  GHSA-wp8c-jm64-5g84, a denial of service through incorrect low-surrogate pairing in parse5 7.0.0 to 8.1.0, failed
+  the runtime dependency audit.
+
 ### Key root: a declared change (row with two roots, change-root, reads under the previous root)
 
 - `keys/keyRootGuard.ts`: `keyRootChangeDeclared(kv)` (strong read), `KEY_ROOT_CHANGE_WRITE_REFUSED_ID`
