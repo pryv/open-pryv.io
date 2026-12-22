@@ -1,6 +1,40 @@
 # Changelog - API Changes
 
-## Unreleased
+## 2.0.0-rc.111 - 2026-12-22
+
+### Operator notices for this release
+
+Each point is detailed in its section below (or in CHANGELOG-v2-back).
+
+- **Upcoming BREAKING: `auth.keyRoot` mandatory from 2.0.0-rc.112** (at the latest 2.0.0): a core without it then
+  refuses to start. Before upgrading to that release, set `auth.keyRoot` to the current value of
+  `auth.adminAccessKey` on every core and restart (nothing stored changes), then rotate `auth.adminAccessKey`.
+- **OpenID Connect signing keys: one set per platform.** `oauth.signingKeys` is now a sealed row of the platform
+  store, generated and rotated by the core (`/system/admin/oauth/signing-keys`, `bin/platform-config.js
+  signing-keys`, the portal). **The first stored key turns OpenID Connect on on every core that applies the row.**
+  A core that keeps its own file keys pins the key (`platform.configStore.localOnly: [oauth.signingKeys]`). To move
+  file keys into the store, run `signing-keys adopt` on the shell of each core whose files hold keys, one after the
+  other within `oauth.idTokenTTL`, then remove the file lines one release later. No route takes a private key.
+  Generate and promote are refused while a core of an earlier release is listed: upgrade every core first. A
+  platform without signing keys is unchanged until one is generated.
+- **The options of the OAuth extension** (`oauth.extensionOptions`) can be a sealed platform row, applied at the
+  next start of the workers; a core whose extension needs other options pins the key.
+- **Key root: a declared change** (`bin/keys.js change-root begin | status | finish | abort`), core by core without
+  stopping the platform (`INSTALL.md`, "Changing the key root"). While a change is declared, writes of platform
+  secrets and telemetry headers and the signing-key acts are refused unless forced. Nothing to do unless changing
+  the root.
+- **Correction to 2.0.0-rc.110:** `bin/keys.js pin` also writes, by default, a third dedicated key (with no use in
+  this release) besides the TOTP and erasure-ledger keys, and a version 7 bootstrap bundle carries it when it is
+  set: copy the whole pin file to every core.
+- **OAuth and group accounts (registry clients), off unless set:** the exchange of a shared access for a session
+  bound to a resource server (`canExchangeAccess`, `accessExchangeTTL`, 90 days at most); `client_credentials` for
+  a client bound to one account (`accountBinding`, `bind` / `unbind` on the command line); relationship reach
+  (`cmc:reach:enabled` on both platforms and the patient's `reach: true`; new error id
+  `cmc-reach-child-update-refused`).
+- **Query strings:** an array parameter takes up to 1000 values (it was refused past 20); a query beyond 1000
+  parameters is refused with `400 invalid-request-structure` (it was cut silently).
+- **Dependencies:** `parse5` 8.1.1 through `overrides` (GHSA-wp8c-jm64-5g84, the mail templates' inliner). No
+  migration. Pull the new image, or check out the tag and run `npm install`.
 
 ### Key root: a declared change of the key root, core by core
 

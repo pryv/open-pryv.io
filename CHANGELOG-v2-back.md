@@ -1,6 +1,6 @@
 # Changelog - Internal (no API impact)
 
-## Unreleased
+## 2.0.0-rc.111 - 2026-12-22
 
 ### Dependencies: parse5 advisory
 
