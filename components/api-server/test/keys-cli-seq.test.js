@@ -263,13 +263,13 @@ describe('[KYA] bin/keys.js and the key-root check of the tools', function () {
     for (const [file, args] of [['access-tokens.js', ['status']], ['erasures.js', ['--list']], ['platform-config.js', ['list']]]) {
       const res = runCli(file, args, env);
       assert.equal(res.status, 1, file + ': ' + res.stdout + res.stderr);
-      assert.ok(res.stderr.includes('bin/' + file + ': auth.keyRoot is not set: from '), file + ': ' + res.stderr);
+      assert.ok(res.stderr.includes('bin/' + file + ': auth.keyRoot is not set: since '), file + ': ' + res.stderr);
       assert.match(res.stderr, /set auth\.keyRoot to the current value of auth\.adminAccessKey on every core and restart/, file);
       assertNoSecret(res.stdout + res.stderr, file);
     }
     const pin = runCli('keys.js', ['pin', '--out', path.join(tmp, 'pin-unset.yml')], env);
     assert.equal(pin.status, 1, pin.stdout + pin.stderr);
-    assert.match(pin.stderr, /bin\/keys\.js pin: auth\.keyRoot is not set: from /);
+    assert.match(pin.stderr, /bin\/keys\.js pin: auth\.keyRoot is not set: since /);
     assert.ok(!fs.existsSync(path.join(tmp, 'pin-unset.yml')), 'nothing written');
     assert.equal(runCli('keys.js', ['status'], env).status, 0, 'status shows the state');
     assert.equal(await platformDB.getPlatformKv(KEY_ROOT_CHECK_ROW), row, 'the row is unchanged');
