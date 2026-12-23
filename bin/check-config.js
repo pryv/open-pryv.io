@@ -305,6 +305,9 @@ for (const key of ['adminAccessKey', 'filesReadTokenSecret']) {
   for (const p of describeKeyRoot(configReader, { production: true }).problems) {
     if (!report.problems.includes(p)) warnings.push(`${p.split(':')[0]}: a production core refuses to boot with it`);
   }
+  // The `...Previous` keys of a re-key of stored envelopes (`bin/keys.js rekey-envelopes`).
+  const { envelopeKeyProblems } = require('../components/business/src/keys/envelopeKeys.ts');
+  problems.push(...envelopeKeyProblems(configReader).map((p) => p.message));
 }
 
 // core.secretsKey: this core's key for its own secrets in the platform store

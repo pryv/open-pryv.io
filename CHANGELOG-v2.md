@@ -65,6 +65,39 @@
   OAuth extension's options (write-only, masked), and a force offered, with what it lifts, during a declared change of
   the key root (platform secrets, telemetry headers, signing-key acts). Contract 1, unchanged.
 
+### Key root: the TOTP secrets moved to a key of their own without loss
+
+- New: `node bin/keys.js rekey-envelopes prepare | status | run | forget` moves the stored TOTP secrets to a new
+  random key of their own, core running, without losing an enrolment (INSTALL.md, "Moving the TOTP secrets to a key
+  of their own"). Done before a change of the key root, TOTP needs no pin and leaves the former root for good; after
+  one, it takes TOTP off the pin. `run` and `forget` are recorded in the platform trail
+  (`admin.cli.keys.envelopesRekeyed`: check values and counts only).
+- New setting `services.mfa.methods.totp.secretsKeyPrevious` (SECRET, YAML only, platform-wide): the former TOTP key
+  while the secrets move; read only, never written under. Refused without `secretsKey`, equal to it, or not 32 bytes.
+- **Operator action may be needed.** Changed: a core refuses to start when its TOTP key changed (the dedicated key
+  edited, or the key the root derives moved) and the former value is not in `secretsKeyPrevious`, and when
+  `secretsKeyPrevious` is removed before the re-key of that core is recorded done. Before, such a core started and
+  every enrolled user's codes failed silently. `node bin/keys.js rekey-envelopes forget --purpose totp --yes`
+  records an intended loss. The first start on this release records the key in effect (no refusal): do not change
+  the TOTP key, nor the root it is derived from, in the restart that brings this release. The refusal also applies
+  with no enrolment at all, or with MFA off: the key in effect is recorded whatever its use, so setting or editing
+  `secretsKey` for the first time is refused unless its value is the key in effect (a pin of the derived key
+  passes); `forget --purpose totp --yes` then records 0 rows lost. While a re-key is open, a start with another key
+  than the way back is refused too. On a core that spawns its own rqlited, `bin/keys.js rekey-envelopes` starts it
+  for the command when the core is stopped or refused at its start, and stops it after (also on a signal), its
+  output appended to `storages.engines.rqlite.logFile` or to `<dataDir>.keys-tool.log`; it
+  refuses on a core whose rqlited answers on its Raft port (starting), never completed a start or has a join
+  pending, and when run as another user than the owner of the rqlite data dir. The other `bin/keys.js` commands
+  never start it.
+- `rekey-envelopes status` says `secretsKeyPrevious` can be removed once every core is done and nothing is left under
+  it, also when rows opening under neither key were accepted with `run --accept-unopened` (they are still listed).
+  `forget` names apart the rows `secretsKeyPrevious` still opens (`run` moves them without loss) and records them as
+  lost only with `--lose-previous`; accounts it cannot read are recorded as not read.
+- `bin/backup.js --restore` with `secretsKeyPrevious` set seals a TOTP secret found under the previous key under the
+  key in effect; one that opens under neither key is restored as it is and named in the log.
+- `bin/keys.js status` and the `key-root` setup check show an open re-key; `change-root begin` accepts a TOTP key of
+  its own as it accepts a pin.
+
 ### Accesses: a shared access can be limited to its managing access when it is used (opt-in in this release)
 
 - New setting `accesses.childClip` (`off` | `enforce`, per core; **`off` by default in this release, planned to

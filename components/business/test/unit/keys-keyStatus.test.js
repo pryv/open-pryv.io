@@ -358,6 +358,12 @@ describe('[KYT] the key-root check of the command-line tools', () => {
     const keysSrc = fs.readFileSync(path.join(repo, 'bin/keys.js'), 'utf8');
     assert.match(keysSrc, /declareKeyRootChange\(/);
     assert.match(keysSrc, /settleKeyRootChange\(/);
+    // The rows of the stored envelopes' keys (`key-root/envelopes/<core>`): the core start and `bin/keys.js rekey-envelopes` only.
+    for (const file of files.filter((f) => f !== 'bin/keys.js')) {
+      const src = fs.readFileSync(path.join(repo, file), 'utf8');
+      assert.doesNotMatch(src, /writeEnvelopesRow|envelopesAtBoot|ENVELOPES_ROW_PREFIX|envelopesRowKey|key-root\/envelopes\//, file + ' must not write the envelopes row');
+    }
+    assert.match(keysSrc, /writeEnvelopesRow\(/);
   });
 });
 

@@ -11,7 +11,8 @@ import type { MfaMethod, MfaClientRequest } from './MfaMethod.ts';
 import type { Profile as ProfileType } from './Profile.ts';
 import { base32Encode, base32Decode, totpVerify } from './totp.ts';
 import { encrypt, decrypt } from '../acme/AtRestEncryption.ts';
-import { resolveTotpKey } from './totpKeys.ts';
+import { resolveTotpKey, resolveTotpKeyPrevious } from './totpKeys.ts';
+import { openWithKeys } from '../keys/envelopeKeys.ts';
 import { checkNoEnrolmentContent } from './smsRequest.ts';
 
 /**
@@ -32,6 +33,7 @@ type TotpCfg = {
   periodSeconds?: number;
   driftSteps?: number;
   secretsKey?: string;
+  secretsKeyPrevious?: string;
   [k: string]: unknown;
 };
 
@@ -111,7 +113,10 @@ class TotpService implements MfaMethod {
       throw errors.invalidParametersFormat('No TOTP enrolment for this user.', { id: 'invalid-mfa-code' });
     }
     const key = await this.#key();
-    const secretB32 = decrypt(p.totp.secret, key).toString('utf8');
+    // While a re-key moves the stored secrets (`bin/keys.js rekey-envelopes`), a secret not
+    // re-sealed yet opens under the previous key. Never re-sealed here: the tool is the one writer.
+    const previous = resolveTotpKeyPrevious(this.cfg);
+    const secretB32 = (previous == null ? decrypt(p.totp.secret, key) : openWithKeys(p.totp.secret, [key, previous]).clear).toString('utf8');
     const keyBytes = base32Decode(secretB32);
     const code = String((clientRequest.body || {}).code ?? '');
     const accepted = totpVerify(keyBytes, code, {

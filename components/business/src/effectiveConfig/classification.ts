@@ -151,6 +151,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['services.mfa.methods.totp.periodSeconds', P, p],
   ['services.mfa.methods.totp.driftSteps', P, p],
   ['services.mfa.methods.totp.secretsKey', S, p],
+  ['services.mfa.methods.totp.secretsKeyPrevious', S, p],
   ['services.mfa.methods.sms.active', P, p],
   ['services.mfa.methods.sms.mode', P, p],
   // A platform row (sealed), which a core may override with a row of its own.

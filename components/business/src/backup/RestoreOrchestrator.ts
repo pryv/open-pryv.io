@@ -111,6 +111,8 @@ class RestoreOrchestrator {
   discardTimeoutMs: number | null = null;
   /** The account-transfer identity key (not set: resolved from the config; tests). */
   transferIdentityKey: Buffer | null | undefined = undefined;
+  /** The TOTP keys, in effect and previous (not set: resolved from the config; tests). */
+  totpKeys: { current: Buffer | null; previous: Buffer | null } | undefined = undefined;
   /** The core's record of account erasures in progress (not set: not consulted). */
   erasures: ErasureRecordsLike | null = null;
   /** How long an erasure record stays untouched before its erasure counts as stopped (set with `erasures`). */
@@ -661,6 +663,53 @@ class RestoreOrchestrator {
     });
   }
 
+  /**
+   * The profile items of an account, with its TOTP secret sealed again under
+   * the TOTP key in effect when it opens only under the previous one
+   * (`services.mfa.methods.totp.secretsKeyPrevious`: a backup made before a
+   * re-key). A secret that opens under neither key is kept as it is and
+   * reported: the user signs in with a recovery code and enrols again.
+   */
+  async _resealTotpSecret (items: unknown[], userId: string): Promise<unknown[]> {
+    const { classifyEnvelope, resealEnvelope, TOTP_PROFILE_ID } = require('../keys/envelopeRekey.ts') as typeof import('../keys/envelopeRekey.ts');
+    type Item = { id?: string; data?: { mfa?: { totp?: { secret?: unknown } } } };
+    const index = items.findIndex((i) => (i as Item)?.id === TOTP_PROFILE_ID && typeof (i as Item).data?.mfa?.totp?.secret === 'string');
+    if (index === -1) return items;
+    const item = items[index] as Item & { data: { mfa: { totp: { secret: string } } } };
+    let keys: { current: Buffer | null; previous: Buffer | null };
+    try {
+      keys = await this._totpKeys();
+    } catch (err: unknown) {
+      this.logger.warn(`the TOTP secret of user ${userId} is restored as it is: the TOTP keys cannot be read (${(err as Error).message})`);
+      return items;
+    }
+    if (keys.current == null) return items;
+    const secret = item.data.mfa.totp.secret;
+    const cls = classifyEnvelope(secret, { current: keys.current, previous: keys.previous });
+    if (cls === 'current') return items;
+    if (cls === 'neither') {
+      this.logger.warn(`the TOTP secret of user ${userId} opens under neither the TOTP key in effect nor ` +
+        `${keys.previous == null ? 'a previous one (services.mfa.methods.totp.secretsKeyPrevious is not set)' : 'services.mfa.methods.totp.secretsKeyPrevious'}: ` +
+        'restored as it is, the user signs in with a recovery code and enrols again (a backup made under a former TOTP key: set that key in ' +
+        'services.mfa.methods.totp.secretsKeyPrevious and restore again)');
+      return items;
+    }
+    const resealed = resealEnvelope(secret, keys.previous as Buffer, keys.current);
+    const out = items.slice();
+    out[index] = { ...item, data: { ...item.data, mfa: { ...item.data.mfa, totp: { ...item.data.mfa.totp, secret: resealed } } } };
+    this.logger.info(`the TOTP secret of user ${userId} was sealed again under the TOTP key in effect (it was under the previous one)`);
+    return out;
+  }
+
+  /** The TOTP keys of this platform (`totpKeys` set: tests). */
+  async _totpKeys (): Promise<{ current: Buffer | null; previous: Buffer | null }> {
+    if (this.totpKeys !== undefined) return this.totpKeys;
+    const { getConfig } = require('@pryv/boiler');
+    const config = await getConfig();
+    const { resolveTotpKeys } = require('../mfa/totpKeys.ts') as typeof import('../mfa/totpKeys.ts');
+    return await resolveTotpKeys(config.get('services:mfa:methods:totp'));
+  }
+
   /** The account-transfer identity key of this platform (`transferIdentityKey` set: tests). */
   async _transferIdentityKey (): Promise<Buffer | null> {
     if (this.transferIdentityKey !== undefined) return this.transferIdentityKey;
@@ -718,8 +767,9 @@ class RestoreOrchestrator {
       profile.push(item);
     }
     if (profile.length > 0) {
+      const items = await this._resealTotpSecret(profile, targetUserId);
       await fromCallback(
-        (cb: NodeCallback) => this.storageLayer.profile.importAll(user, profile, cb)
+        (cb: NodeCallback) => this.storageLayer.profile.importAll(user, items, cb)
       );
     }
 

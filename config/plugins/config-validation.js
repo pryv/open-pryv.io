@@ -216,6 +216,11 @@ function checkKeyRoot (config, problems) {
   for (const message of describeKeyRoot(config, { production: process.env.NODE_ENV === 'production' }).problems) {
     problems.push({ message, path: ['auth', 'keyRoot'], payload: { path: 'auth:keyRoot' } });
   }
+  // The `...Previous` key of a purpose whose stored envelopes are moved (`bin/keys.js rekey-envelopes`).
+  const { envelopeKeyProblems } = require('../../components/business/src/keys/envelopeKeys.ts');
+  for (const { setting, message } of envelopeKeyProblems(config)) {
+    problems.push({ message, path: setting.split('.'), payload: { path: setting.replace(/\./g, ':') } });
+  }
   // `core.secretsKey`, the key of this core's own secrets in the platform store: when set, a real secret.
   const { describeCoreSecretsKey } = require('../../components/business/src/platformConfig/secrets.ts');
   for (const message of describeCoreSecretsKey(config, { production: process.env.NODE_ENV === 'production' }).problems) {

@@ -436,6 +436,10 @@ export async function keyRootAtBoot (opts: {
   if (status.change != null && status.runsUnder === 'from' && status.previous == null) log('[key-root] ' + KEY_ROOT_CHANGE_FROM_INFO);
   if (status.change != null && status.runsUnder === 'to' && status.previous == null) warn('[key-root] ' + KEY_ROOT_CHANGE_NO_PREVIOUS);
   if (status.state === 'match' && status.check != null) await writeProgressRow(opts, status.check, status.previous);
+  // The keys of the stored envelopes (TOTP secrets): a key changed without its former value refuses the start.
+  // Loaded here: envelopeKeys.ts reaches the purpose modules.
+  const { envelopesAtBoot } = await import('./envelopeKeys.ts');
+  await envelopesAtBoot({ kv, config, coreId, log, warn, now: opts.now, release: opts.release });
   return status;
 }
 
@@ -491,6 +495,10 @@ export async function keyRootBeforeTool (opts: {
   warn?: (msg: string) => void;
   /** false: a configuration under the new root of a change runs without its pins (`bin/keys.js`, which makes them). */
   pinsRequired?: boolean;
+  /** false: the keys of the stored envelopes are not compared with this core's row (`bin/keys.js`, which records them). */
+  envelopes?: boolean;
+  /** This core's id (default: `core.id` of the configuration). */
+  coreId?: string | null;
 }): Promise<KeyRootStatus> {
   const warn = opts.warn ?? ((msg: string) => process.stderr.write(msg + '\n'));
   if (readKeyRoot(opts.config)?.source === 'adminAccessKey') {
@@ -527,6 +535,11 @@ export async function keyRootBeforeTool (opts: {
   }
   if (status.state === 'absent') warn(`${opts.tool}: the platform has not recorded its key root yet (no core of this release has started): the key root is not checked.`);
   if (status.state === 'unreadable') warn(`${opts.tool}: the platform store row ${KEY_ROOT_CHECK_ROW} is not readable: the key root is not checked.`);
+  if (opts.envelopes !== false) {
+    const { envelopesBeforeTool } = await import('./envelopeKeys.ts');
+    const coreId = opts.coreId !== undefined ? opts.coreId : (opts.config.get('core:id') as string | null | undefined) ?? null;
+    await envelopesBeforeTool({ kv: opts.kv, config: opts.config, coreId: coreId === '' ? null : String(coreId ?? 'single'), tool: opts.tool, warn });
+  }
   return status;
 }
 
@@ -902,9 +915,15 @@ export async function declareKeyRootChange (opts: {
   if (row.checks.includes(to)) problems.push('auth.keyRoot is already a root this platform records.');
 
   const { changePinProblems } = await import('./keyStatus.ts');
+  const { ENVELOPE_PURPOSES } = await import('./envelopeKeys.ts');
+  const ownKeySettings: string[] = Object.values(ENVELOPE_PURPOSES).map((s) => s.setting);
   for (const p of changePinProblems(config, (root as { ikm: string }).ikm)) {
+    // A purpose is ready when pinned, or when it holds a key of its own (its stored envelopes moved there first).
+    const ownKey = ownKeySettings.includes(p.setting)
+      ? ', or move its stored data to a key of its own first (`node bin/keys.js rekey-envelopes`, see "Moving the TOTP secrets to a key of their own")'
+      : '';
     problems.push(p.problem === 'not-dedicated'
-      ? `${p.setting} is not set: pin it first (\`node bin/keys.js pin\` with the current configuration, before the change), on every core.`
+      ? `${p.setting} is not set: pin it first (\`node bin/keys.js pin\` with the current configuration, before the change)${ownKey}, on every core.`
       : `${p.setting} is derived from the new root: it must hold the key the previous root derives (\`node bin/keys.js pin --from-previous-root\`).`);
   }
   // After an earlier change, the pinned data is under the root before the first change, not under the previous root.

@@ -162,7 +162,6 @@ if (cluster.isPrimary) {
       if (rqliteAuthModule.removeAuthFile(authFile)) log(`Removed the rqlite credentials file ${authFile}: this core spawns no rqlited`);
     };
     if (platformEngine === 'rqlite') {
-      const httpPort = new URL(rqliteConfig.url || 'http://localhost:4001').port || 4001;
       // Credentials on the HTTP API (storages.engines.rqlite.auth): sent on
       // every call when a password is set; required by the spawned rqlited
       // unless auth.enforce is false. An external rqlited gets them sent only.
@@ -177,41 +176,9 @@ if (cluster.isPrimary) {
         await rqliteProcess.waitForExternal(rqliteConfig.url || 'http://localhost:4001', rqliteConfig.readyTimeoutMs, log, warn,
           rqliteAuth != null ? basicAuthHeader(rqliteAuth) : null);
       } else {
-        await rqliteProcess.start({
-          coreId: config.get('core:id') || 'single',
-          binPath: rqliteConfig.binPath || 'bin-ext/rqlited',
-          dataDir: rqliteConfig.dataDir || 'var-pryv/rqlite-data',
-          httpPort: parseInt(httpPort),
-          raftPort: rqliteConfig.raftPort || 4002,
-          dnsDomain: config.get('dns:domain') || null,
-          // rqlited DNS-based peer discovery is opt-in. Multi-core deploys
-          // set `cluster.discoveryEnabled: true`; single-core deploys leave
-          // it false even when `dns.domain` is set, otherwise rqlited boots
-          // into a 30 s timeout looking for peers via the embedded DNS that
-          // hasn't started yet (it's started further down in this same file).
-          discoveryEnabled: config.get('cluster:discoveryEnabled') === true,
-          // A non-voter core replicates the platform DB and forwards writes
-          // to the leader but never counts toward quorum, so it cannot stall
-          // the cluster if it goes unreachable. Recommended for the extra
-          // cores of a 2-core deployment (keeps the first core a 1-of-1
-          // quorum). Promote to voter only at >=3 cores.
-          nonVoter: config.get('core:nonVoter') === true,
-          coreIp: config.get('core:ip') || null,
-          // The HTTP API listens on loopback unless explicitly bound elsewhere.
-          httpBindAddr: rqliteConfig.httpBindAddr || null,
-          tls: rqliteConfig.tls || null,
-          auth: rqliteAuth,
-          // How long to wait for rqlited's HTTP API at boot. Nodes with a
-          // large platform dataset or slow disks can need more than the
-          // default; the boot fails (and the supervisor restarts the
-          // container) when this budget is exceeded.
-          readyTimeoutMs: rqliteConfig.readyTimeoutMs,
-          // rqlited writes to the master's stdout / stderr, or appends to
-          // this file when set; never to pipes the master reads.
-          logFile: rqliteConfig.logFile || null,
-          log,
-          warn
-        });
+        // The options from this core's configuration (shared with bin/keys.js,
+        // which starts the rqlited of a core that is not running).
+        await rqliteProcess.start(rqliteProcess.startOptionsFromConfig(config, log, warn));
       }
     } else {
       log(`Platform engine '${platformEngine}' — not starting rqlited`);

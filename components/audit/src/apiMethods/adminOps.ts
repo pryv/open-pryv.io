@@ -35,6 +35,11 @@
  * with `bin/keys.js change-root` (`step`: begin, finish or abort; `from` and
  * `to`: the check values of the two roots, never a key; the cores passed
  * with --ignore-core and `forced` when --force was given).
+ * `admin.cli.keys.envelopesRekeyed`: a run of `bin/keys.js rekey-envelopes
+ * run` or `forget` on this core (per purpose: the check values of the keys it
+ * moved from and to, never a key; counts of rows sealed again, already under
+ * the key in effect, left, opening under neither key, accepted unopened, and
+ * for `forget` the rows accepted as lost; never an envelope nor an account id).
  * `admin.cli.observability.headersForced`: a `bin/observability.js set-header
  * --force` while a change of the key root is declared (a write refused
  * without it): the number of headers, never a name nor a value.
@@ -46,6 +51,7 @@ export const CLI_ACTS: readonly string[] = Object.freeze([
   'admin.cli.delegation.delegatesAudited',
   'admin.cli.access.revoked',
   'admin.cli.keyRoot.change',
+  'admin.cli.keys.envelopesRekeyed',
   'admin.cli.observability.headersForced'
 ]);
 export const all: readonly string[] = Object.freeze([

@@ -63,6 +63,50 @@
 - `admin/portalDefaults.ts` `PORTAL_VERSION` 0.16.0 (the `hostedSites` row a setup writes, the init wizard's portal
   proxy); the three init-wizard profile snapshots follow.
 
+### Key root: re-key of stored envelopes (TOTP secrets)
+
+- `keys/envelopeKeys.ts` (new): the purposes whose envelopes are re-keyed (`ENVELOPE_PURPOSES`, TOTP only so far),
+  `envelopeKeysOf` (key in effect, its source, previous key), `envelopeKeyProblems` (wired into
+  `config/plugins/config-validation.js` and `bin/check-config.js`), `openWithKeys`, `envelopeKeyCheck` (16 hex of an
+  HMAC under HKDF(key, `envelope-key-check-v1`)), the per-core row `key-root/envelopes/<coreId>` (`v: 1`, per purpose
+  the check value of the key in effect at the last start and the re-key `{ from, to, startedAt, resealed, current,
+  left, unopened, runAt, doneAt, acceptedUnopened, lossAccepted }`), the pure start rule `envelopeStartRule`,
+  `envelopesAtBoot` (called by `keyRootAtBoot` after the key-root check and the progress row: refusals thrown as
+  `KeyRootMismatchError`, the row written with an insert-if-absent or a compare-and-set, read or write failures warn)
+  and `envelopesBeforeTool` (read-only warnings from `keyRootBeforeTool`, `envelopes: false` for `bin/keys.js`). A row
+  missing at a start while a previous key is set opens a re-key from it.
+- `keys/envelopeRekey.ts` (new): `classifyEnvelope`, `resealEnvelope` (round trip checked before returning),
+  `walkTotpSecrets` (`count` / `dry-run` / `run`; one `compareAndSetJson` per row guarded by the stored envelope, a
+  lost condition read once more; `beforeWrite` and `stopAfter` hooks for tests).
+- `mfa/totpKeys.ts`: `resolveTotpKeyPrevious`, `resolveTotpKeys`, `TOTP_KEY_SETTING`, `TOTP_KEY_PREVIOUS_SETTING`;
+  `TotpService.verify` opens under the key in effect then the previous one (no re-seal at use).
+- `backup/RestoreOrchestrator.ts`: `_resealTotpSecret` before the profile import, `totpKeys` override for tests.
+- `bin/keys.js`: `rekey-envelopes` (the only writer of the row with the core start), `envelopes` block of `status`;
+  `admin/setupChecks.ts` input `envelopesRekeyOpen`; audit act `admin.cli.keys.envelopesRekeyed` (`adminOps.ts`
+  `CLI_ACTS`); classification and schema entries for `services.mfa.methods.totp.secretsKeyPrevious` (secret,
+  platform-wide, YAML only, fingerprinted like its sibling).
+- `envelopeStartRule`: while a re-key is open, a changed key passes only as the way back (`cur === open.from`).
+  `resealEnvelope` and `walkTotpSecrets` take a `seal` override (tests). `bin/keys.js rekey-envelopes run` records
+  its counts only on the re-key it walked (`updateEnvelopesEntry` answers `written` / `moved` / `raced`); `forget`
+  walks with the previous key (`--lose-previous`), records `notRead`; `status` no longer holds `removable` on rows
+  opening under neither key.
+- `rqliteProcess.ts`: `startOptionsFromConfig(config, log, warn)` (the master's start options, now shared),
+  `answersAt(url)`, `ownRqlitedFacts(opts, url)` and the pure `ownRqlitedStartRefusal(facts)`
+  (refused when the HTTP API or the Raft port answers, without Raft state, with a join pending, or when the effective
+  uid is not the owner of the data dir); `stop()` resolves at once for a child that never spawned.
+  `bin/keys.js rekey-envelopes` (only) starts the core's own rqlited when the store does not answer and the core is
+  not `external` (the master's truthiness test), flags it from the spawn on, stops it on a failed start, on SIGINT,
+  SIGTERM, SIGHUP, SIGQUIT (exit 130, 143, 129, 131, once rqlited has exited: every caller awaits one shared stop)
+  and before it exits; its output goes to the configured `logFile` or `<dataDir>.keys-tool.log`, never to the
+  tool's stderr (a closed pipe there killed rqlited with SIGPIPE during its snapshot-on-close); the other commands
+  fail with a clear message.
+- `envelopeKeys.ts`: the pure `rekeyRunEntry`, `forgetFromOf`, `forgetEntry` (what `run` and `forget` record, null
+  when the entry moved under them), used by `bin/keys.js`.
+- Tests: `[KRE1]`-`[KRE4]`, `[KRE6]`, `[KRE8]` (business unit), `[RQOS1]` (rqlite engine), `[KRE5]`,
+  `[KREA1]`-`[KREA3]`, `[KREA5]`-`[KREA9]`,
+  `[KRER1]`, `[KRER2]` (api-server, both engines), `[KYT2]` extended (only `bin/keys.js` writes
+  `key-root/envelopes/*`), `[KRBC2]` starts with no envelopes row (its root moves the TOTP key).
+
 ### Accesses: use-time limit of a shared access to its managing access (`accesses.childClip`)
 
 - `business/src/accesses/managingAccess.ts` (new): `resolveManagingAccess` (the single place that says which access
